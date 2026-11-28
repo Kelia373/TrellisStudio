@@ -111,6 +111,7 @@ pub(crate) enum Pending {
     /// The empty list the history's Clear wrote for a project.
     ClearHistory(String),
     Snapshots(crate::snapshots::Call),
+    Ssh(crate::ssh::Call),
     Canvas(crate::canvas_host::CanvasWsPending),
     Browser(crate::browser_host::BrowserWsPending),
 }
@@ -211,6 +212,7 @@ impl State {
             );
         }
         self.list_chats();
+        self.ssh_begin();
         self.layout_step(LayoutEvent::StartHydrate);
         self.palette_link_reset();
     }
@@ -420,6 +422,8 @@ impl State {
                 scope,
                 delta: state,
             } => self.browser_screencast_frame(&scope, &state),
+            Output::WatchState { watch: WsWatchName::Ssh, state, .. } => self.ssh_watched(Some(state), None),
+            Output::WatchDelta { watch: WsWatchName::Ssh, delta, .. } => self.ssh_watched(None, Some(delta)),
             Output::WatchRefused { watch, error, .. } => {
                 log::warn!(
                     "[app] watch {watch:?} refused: {}: {}",
@@ -566,6 +570,7 @@ impl State {
             Pending::ReadHistory(project) => self.history_read(project, result),
             Pending::ClearHistory(project) => self.history_cleared(project, result),
             Pending::Snapshots(call) => self.snapshots_replied(call, result),
+            Pending::Ssh(call) => self.ssh_replied(call, result),
             Pending::Canvas(call) => self.canvas_ws_reply(call, result),
             Pending::Browser(call) => self.browser_ws_reply(call, result),
             Pending::Mcp(effect) => self.mcp_loaded(*effect, result),
@@ -573,7 +578,7 @@ impl State {
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
             Pending::ListChats => {
-                match result.map(|r| r.map(serde_json::from_value::<Vec<Chat>>)) {
+                match result.map(|r| r.map(parse_chat_list)) {
                     Ok(Some(Ok(list))) => self.chats.replace(list),
                     Ok(Some(Err(e))) => log::warn!("[app] unreadable chat list: {e}"),
                     Ok(None) => self.chats.replace(Vec::new()),
@@ -940,3 +945,21 @@ pub(crate) fn stored_value(reply: Option<Value>) -> Option<Value> {
         .map(persistence::unwrap_stored)
         .filter(|v| !v.is_null())
 }
+
+fn parse_chat_list(value: Value) -> Result<Vec<Chat>, &'static str> {
+    let rows = value.as_array().ok_or("expected chat list array")?;
+    Ok(rows.iter().filter_map(|row| {
+        match serde_json::from_value::<Chat>(row.clone()) {
+            Ok(chat) => Some(chat),
+            Err(_) => {
+                let id = row.get("sessionId").and_then(Value::as_str).unwrap_or("unknown");
+                log::warn!("[app] skipping unreadable chat id={id}");
+                None
+            }
+        }
+    }).collect())
+}
+
+#[cfg(test)]
+#[path = "sync_chat_tests.rs"]
+mod sync_chat_tests;

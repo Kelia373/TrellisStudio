@@ -157,6 +157,7 @@ on:
       - 'src/renderer/lib/persistence-trim.ts'
       - 'src/renderer/stores/command-history-store.ts'
       - 'src/renderer/stores/snapshot-store.ts'
+      - 'src/renderer/stores/ssh-store.ts'
       - 'src/renderer/lib/bug-report-api.ts'
       - 'src/renderer/components/onboarding/land-onboarding.ts'
       - 'src/renderer/components/onboarding/onboarding-gate.ts'
@@ -440,7 +441,8 @@ jobs:
           name: hello-web
           path: apps/rune/target/web/
 
-  # The troupe-server of the PR head, for the live lanes that drive the browser pane against a
+  # The troupe-server of the PR head, for the live lanes that drive the browser pane
+  # (troupe-preview) against a
   # server at the same head (local src-tauri builds are not used for evidence).
   live-server:
     name: troupe-server for live lanes
