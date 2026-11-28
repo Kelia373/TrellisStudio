@@ -8,7 +8,7 @@ Facts:
 - License: MIT. Source code: https://github.com/gnoviawan/troupe
 - Platforms: macOS (Apple silicon and Intel), Windows, Linux. troupe-server runs on Linux and serves the web version.
 - Install: Homebrew (`brew tap gnoviawan/termul && brew install --cask troupe`), the install script, or a download from https://github.com/gnoviawan/troupe/releases/latest
-- Former name: Termul (also "Termul Manager"). The Homebrew tap is still called gnoviawan/termul.
+- Old name: Troupe was called Termul before version 0.5.0. The Homebrew tap still has the old name: gnoviawan/termul.
 
 ## Docs
 
