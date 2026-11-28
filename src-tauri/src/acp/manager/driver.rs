@@ -573,32 +573,34 @@ pub(super) async fn drive_connection(
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     // `TreeKillAgent` is `AcpAgent` on unix; on Windows it puts the agent in a
     // kill-on-close Job Object so killing it also reaps self-spawned workers.
-    let agent = TreeKillAgent::new(config.to_mcp_server(shim_dir.as_deref())).with_debug(
-        move |line: &str, direction: LineDirection| match direction {
-            LineDirection::Stderr => {
-                stderr_ring.push(line);
-                if redact_output {
-                    log::debug!("[acp] {debug_agent_id} stderr ({} bytes)", line.len());
-                } else {
-                    log::debug!("[acp] {debug_agent_id} stderr {line}");
+    let agent = TreeKillAgent::new(config.to_mcp_server(shim_dir.as_deref()))
+        .with_exit_grace(profile.exit_grace)
+        .with_debug(
+            move |line: &str, direction: LineDirection| match direction {
+                LineDirection::Stderr => {
+                    stderr_ring.push(line);
+                    if redact_output {
+                        log::debug!("[acp] {debug_agent_id} stderr ({} bytes)", line.len());
+                    } else {
+                        log::debug!("[acp] {debug_agent_id} stderr {line}");
+                    }
                 }
-            }
-            LineDirection::Stdin => {
-                if trace_raw {
-                    log::debug!("[acp] {debug_agent_id} -> {line}");
-                } else {
-                    log::debug!("[acp] {debug_agent_id} -> ({} bytes)", line.len());
+                LineDirection::Stdin => {
+                    if trace_raw {
+                        log::debug!("[acp] {debug_agent_id} -> {line}");
+                    } else {
+                        log::debug!("[acp] {debug_agent_id} -> ({} bytes)", line.len());
+                    }
                 }
-            }
-            LineDirection::Stdout => {
-                if trace_raw {
-                    log::debug!("[acp] {debug_agent_id} <- {line}");
-                } else {
-                    log::debug!("[acp] {debug_agent_id} <- ({} bytes)", line.len());
+                LineDirection::Stdout => {
+                    if trace_raw {
+                        log::debug!("[acp] {debug_agent_id} <- {line}");
+                    } else {
+                        log::debug!("[acp] {debug_agent_id} <- ({} bytes)", line.len());
+                    }
                 }
-            }
-        },
-    );
+            },
+        );
 
     // Per-handler clones (handlers must be `Send` and may be called repeatedly).
     // Each handler gets its own clone of the sink fan-out; `Arc` clones are
@@ -608,14 +610,13 @@ pub(super) async fn drive_connection(
     let notif_agent_id = agent_id.clone();
     let notif_state = driver_state.clone();
     // Lives as long as this connection: dropping the handle aborts it.
-    let _unprompted_sweeper = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
-        sweep_unprompted_work(
+    let _unprompted_sweeper =
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(sweep_unprompted_work(
             driver_state.clone(),
             sinks.clone(),
             host_plan_server.clone(),
             agent_id.clone(),
-        ),
-    ));
+        )));
     let notif_plan_server = host_plan_server.clone();
     // AD-8: capture persistence into the notification closure so the host can
     // gate `session_info_update` fan-out on `title_source`. When a background

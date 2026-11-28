@@ -273,3 +273,74 @@ async fn protocol_shutdown_kills_a_launcher_that_ignores_stdin_eof() {
         "grandchild {grandchild} survived protocol shutdown"
     );
 }
+
+/// An agent that, like Antigravity's PyInstaller launcher, needs a moment
+/// after stdin EOF to clean up (remove its unpack folder) before it exits.
+/// Its cleanup is a marker file written 1.5s after EOF.
+fn slow_cleanup_agent(marker: &std::path::Path) -> TreeKillAgent {
+    TreeKillAgent::new(McpServer::Stdio(
+        McpServerStdio::new("slow-cleanup", PathBuf::from("sh")).args(vec![
+            "-c".to_string(),
+            "cat >/dev/null; sleep 1.5; : > \"$1\"".to_string(),
+            "slow-cleanup".to_string(),
+            marker.display().to_string(),
+        ]),
+    ))
+}
+
+fn cleanup_marker(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "troupe-exit-grace-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+#[tokio::test]
+async fn a_failed_protocol_still_lets_the_agent_finish_its_cleanup() {
+    // An initialize timeout ends the client's main closure with an error. The
+    // agent must still get its exit grace after stdin EOF instead of having
+    // its tree terminated at once (that left Antigravity's 143 MB unpack
+    // folder in %TEMP% on every failed start).
+    let marker = cleanup_marker("error");
+    let agent = slow_cleanup_agent(&marker).with_exit_grace(Duration::from_secs(8));
+    let result = tokio::time::timeout(
+        PID_TIMEOUT,
+        Client
+            .builder()
+            .connect_with(agent, async move |_cx: ConnectionTo<Agent>| {
+                Err::<(), _>(agent_client_protocol::Error::internal_error())
+            }),
+    )
+    .await
+    .expect("connection settles after the failed protocol");
+
+    assert!(result.is_err(), "the protocol error is still reported");
+    assert!(
+        marker.exists(),
+        "the agent was terminated before it finished cleaning up"
+    );
+    let _ = std::fs::remove_file(&marker);
+}
+
+#[tokio::test]
+async fn a_clean_shutdown_waits_for_the_agent_exit_grace() {
+    let marker = cleanup_marker("clean");
+    let agent = slow_cleanup_agent(&marker).with_exit_grace(Duration::from_secs(8));
+    let result = tokio::time::timeout(
+        PID_TIMEOUT,
+        Client
+            .builder()
+            .connect_with(agent, async move |_cx: ConnectionTo<Agent>| Ok(())),
+    )
+    .await
+    .expect("connection settles after protocol shutdown");
+
+    assert!(result.is_ok(), "clean shutdown is not an error: {result:?}");
+    assert!(
+        marker.exists(),
+        "the agent was terminated inside its exit grace"
+    );
+    let _ = std::fs::remove_file(&marker);
+}

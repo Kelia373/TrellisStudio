@@ -46,6 +46,24 @@ pub(super) fn initialize_timeout(config: &AgentConfig) -> Duration {
         })
 }
 
+/// Exit grace for Antigravity. Its Windows build is a PyInstaller one-file
+/// bundle: every start unpacks ~143 MB into `%TEMP%\_MEI*`, and the launcher
+/// removes that folder only when it exits on its own, 2.6-3.6s after stdin EOF
+/// on a GitHub Windows runner. A tree kill inside that window leaves the
+/// folder behind on every spawn and every failed start.
+const ANTIGRAVITY_EXIT_GRACE: Duration = Duration::from_secs(8);
+
+/// How long `config`'s agent may take to exit after its protocol ends before
+/// its process tree is terminated.
+pub(super) fn agent_exit_grace(config: &AgentConfig) -> Duration {
+    if config.config_id.as_deref() == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID)
+    {
+        ANTIGRAVITY_EXIT_GRACE
+    } else {
+        crate::acp::agent_process::SHUTDOWN_GRACE_PERIOD
+    }
+}
+
 /// `session/new` timeout. Precedence: `TROUPE_ACP_SESSION_NEW_TIMEOUT_SECS`
 /// (env, operator/diagnostic; seconds, must be > 0) → in-process UI override
 /// ([`set_session_new_timeout_override`]) → [`SESSION_NEW_TIMEOUT`]. Useful

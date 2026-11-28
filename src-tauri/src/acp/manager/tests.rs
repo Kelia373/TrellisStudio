@@ -1151,6 +1151,26 @@ fn antigravity_gets_a_longer_initialize_budget_than_other_agents() {
     assert_eq!(AgentRuntimeProfile::resolve(&codex).init_timeout, INIT_TIMEOUT);
 }
 
+/// Antigravity's launcher removes its `%TEMP%\_MEI*` unpack folder 2.6-3.6s
+/// after stdin EOF; the 1s default grace terminated it first and leaked the
+/// folder on every spawn.
+#[test]
+fn antigravity_gets_a_longer_exit_grace_than_other_agents() {
+    let antigravity = sample_config(
+        crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID,
+        "agy_acp_server.exe",
+        &[],
+    );
+    let grace = AgentRuntimeProfile::resolve(&antigravity).exit_grace;
+    assert!(grace >= Duration::from_secs(5), "antigravity grace {grace:?}");
+
+    let codex = sample_config("acp-registry:codex-acp", "codex", &[]);
+    assert_eq!(
+        AgentRuntimeProfile::resolve(&codex).exit_grace,
+        crate::acp::agent_process::SHUTDOWN_GRACE_PERIOD
+    );
+}
+
 /// `TROUPE_ACP_INIT_TIMEOUT_SECS` overrides every agent's initialize budget;
 /// zero and junk are ignored.
 #[test]

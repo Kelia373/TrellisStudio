@@ -107,13 +107,17 @@ fn is_stripped_antigravity_credential(name: &str) -> bool {
 const STDERR_CAPTURE_LIMIT: usize = 64 * 1024;
 const STDERR_READ_BUFFER_SIZE: usize = 8 * 1024;
 const STDERR_LINE_TRUNCATION_MARKER: &str = "… [stderr line truncated]";
-const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(1);
+/// How long an agent may take to exit after its protocol ends (stdin closed)
+/// before its whole tree is terminated. Per agent via
+/// [`TreeKillAgent::with_exit_grace`].
+pub(crate) const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(1);
 
 /// An external ACP agent process whose whole process tree dies with the
 /// connection. See the module docs.
 pub struct TreeKillAgent {
     server: McpServer,
     debug_callback: Option<DebugCallback>,
+    exit_grace: Duration,
 }
 
 impl TreeKillAgent {
@@ -123,7 +127,19 @@ impl TreeKillAgent {
         Self {
             server,
             debug_callback: None,
+            exit_grace: SHUTDOWN_GRACE_PERIOD,
         }
+    }
+
+    /// How long the agent may take to exit on its own once the protocol ends,
+    /// whether it ended cleanly or with an error, before its tree is
+    /// terminated. A launcher that cleans up on stdin EOF (Antigravity's
+    /// PyInstaller one-file build removes its `%TEMP%\_MEI*` unpack folder)
+    /// needs longer than the 1s default.
+    #[must_use]
+    pub fn with_exit_grace(mut self, grace: Duration) -> Self {
+        self.exit_grace = grace;
+        self
     }
 
     /// Invoke `callback` for every line sent (stdin) or received
@@ -143,7 +159,7 @@ impl ConnectTo<Client> for TreeKillAgent {
         self,
         client: impl ConnectTo<<Client as Role>::Counterpart>,
     ) -> Result<(), agent_client_protocol::Error> {
-        connect(self.server, self.debug_callback, client).await
+        connect(self.server, self.debug_callback, self.exit_grace, client).await
     }
 }
 
@@ -546,6 +562,7 @@ where
 async fn connect(
     server: McpServer,
     debug_callback: Option<DebugCallback>,
+    exit_grace: Duration,
     client: impl ConnectTo<<Client as Role>::Counterpart>,
 ) -> Result<(), agent_client_protocol::Error> {
     use futures::io::BufReader;
@@ -624,15 +641,21 @@ async fn connect(
     let main_race = Box::pin(async move {
         match futures::future::select(protocol_future, child_wait).await {
             Either::Left((result, child_wait)) => {
-                result?;
-                match futures::future::select(child_wait, timer(SHUTDOWN_GRACE_PERIOD)).await {
-                    Either::Left((child, _)) => finish_child_exit(child?).await,
+                // The protocol future owned stdin, so the agent now sees EOF.
+                // Give it the exit grace on a clean end AND on an error (an
+                // initialize timeout, a client failure): terminating the tree
+                // at once kills a launcher mid-cleanup.
+                match futures::future::select(child_wait, timer(exit_grace)).await {
+                    Either::Left((child, _)) => {
+                        result?;
+                        finish_child_exit(child?).await
+                    }
                     Either::Right((_, child_wait)) => {
                         log::debug!(
-                            "[acp] agent process {pid} did not exit after protocol shutdown; terminating its tree"
+                            "[acp] agent process {pid} did not exit within {exit_grace:?} after protocol shutdown; terminating its tree"
                         );
                         drop(child_wait);
-                        Ok(())
+                        result
                     }
                 }
             }

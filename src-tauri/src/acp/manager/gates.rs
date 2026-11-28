@@ -530,6 +530,9 @@ pub(super) struct AgentRuntimeProfile {
     /// How long the agent may take to answer `initialize`
     /// ([`initialize_timeout`]).
     pub(super) init_timeout: Duration,
+    /// How long the agent may take to exit after its protocol ends
+    /// ([`agent_exit_grace`]).
+    pub(super) exit_grace: Duration,
 }
 
 /// True for the managed Claude ACP agent and for a process launched from the
@@ -628,6 +631,7 @@ impl AgentRuntimeProfile {
             summarize_thinking: requests_summarized_thinking(config),
             native_subagents: super::native_subagents::uses_native_subagents(config),
             init_timeout: super::initialize_timeout(config),
+            exit_grace: super::agent_exit_grace(config),
         }
     }
 }
