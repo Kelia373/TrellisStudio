@@ -92,6 +92,7 @@ jobs:
           cp -R website-docs/build/client/docs landing/dist/docs
           test -f landing/dist/docs/index.html
           test -f landing/dist/docs/404.html
+          test -f landing/dist/docs/sitemap.xml
 
       - name: Deploy to Cloudflare Pages
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
