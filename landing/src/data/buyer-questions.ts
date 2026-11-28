@@ -101,7 +101,7 @@ export const BUYER_QUESTIONS: BuyerQuestion[] = [
     id: 'old-name',
     question: 'Is Troupe the app that had another name before?',
     answer:
-      'Yes. Troupe was called Termul before version 0.5.0. Your Termul settings, projects and logins carry over to Troupe.',
+      'Yes. Troupe was called Termul before version 0.5.0. Your settings, projects and logins carry over.',
     links: [{ label: 'Install Troupe', href: DOCS.install }],
   },
   {
