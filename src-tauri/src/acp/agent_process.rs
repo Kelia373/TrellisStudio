@@ -107,8 +107,8 @@ fn is_stripped_antigravity_credential(name: &str) -> bool {
 const STDERR_CAPTURE_LIMIT: usize = 64 * 1024;
 const STDERR_READ_BUFFER_SIZE: usize = 8 * 1024;
 const STDERR_LINE_TRUNCATION_MARKER: &str = "… [stderr line truncated]";
-/// How long an agent may take to exit after its protocol ends (stdin closed)
-/// before its whole tree is terminated. Per agent via
+/// How long an agent may take to exit after its protocol ends before its
+/// whole tree is terminated, unless the agent asks for longer with
 /// [`TreeKillAgent::with_exit_grace`].
 pub(crate) const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(1);
 
@@ -131,11 +131,12 @@ impl TreeKillAgent {
         }
     }
 
-    /// How long the agent may take to exit on its own once the protocol ends,
-    /// whether it ended cleanly or with an error, before its tree is
-    /// terminated. A launcher that cleans up on stdin EOF (Antigravity's
-    /// PyInstaller one-file build removes its `%TEMP%\_MEI*` unpack folder)
-    /// needs longer than the 1s default.
+    /// Let the agent exit on its own for up to `grace` once the connection
+    /// ends (its stdin is closed) before its tree is terminated. The SDK drops
+    /// this transport as soon as the client's main closure returns, so a
+    /// longer grace hands the running process to a short-lived thread instead
+    /// of killing it from `Drop`. Antigravity's PyInstaller launcher removes
+    /// its `%TEMP%\_MEI*` unpack folder only when it exits by itself.
     #[must_use]
     pub fn with_exit_grace(mut self, grace: Duration) -> Self {
         self.exit_grace = grace;
@@ -180,15 +181,20 @@ mod process {
     pub(super) type Stderr = Compat<tokio::process::ChildStderr>;
 
     /// Owns the agent child. Terminating (or dropping) it kills the child's
-    /// whole process group.
+    /// whole process group; with a `drop_grace`, dropping it first lets the
+    /// child exit on its own for that long.
     pub(super) struct TreeGuard {
-        child: tokio::process::Child,
+        child: Option<tokio::process::Child>,
         pub(super) pid: u32,
+        pub(super) drop_grace: Option<std::time::Duration>,
     }
 
     impl TreeGuard {
         pub(super) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-            self.child.wait().await
+            match self.child.as_mut() {
+                Some(child) => child.wait().await,
+                None => Err(std::io::Error::other("agent process already handed off")),
+            }
         }
 
         pub(super) fn terminate(&mut self) {
@@ -199,13 +205,28 @@ mod process {
             // SAFETY: `killpg` has no memory-safety preconditions; the pid
             // came from this process's own spawn.
             unsafe { libc::killpg(self.pid as libc::pid_t, libc::SIGKILL) };
-            drop(self.child.start_kill());
+            if let Some(child) = self.child.as_mut() {
+                drop(child.start_kill());
+            }
         }
     }
 
     impl Drop for TreeGuard {
         fn drop(&mut self) {
-            self.terminate();
+            let (Some(grace), Some(mut child)) = (self.drop_grace.take(), self.child.take()) else {
+                self.terminate();
+                return;
+            };
+            let pid = self.pid;
+            super::spawn_deferred_teardown(pid, move || {
+                let exited =
+                    super::wait_for_exit_within(grace, || matches!(child.try_wait(), Ok(Some(_))));
+                super::log_deferred_exit(pid, grace, exited);
+                // Reach any worker the agent left in its process group.
+                // SAFETY: as in `terminate`.
+                unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+                drop(child.start_kill());
+            });
         }
     }
 
@@ -251,7 +272,16 @@ mod process {
             .take()
             .ok_or_else(|| internal_error("Failed to open stderr"))?
             .compat();
-        Ok((stdin, stdout, stderr, TreeGuard { child, pid }))
+        Ok((
+            stdin,
+            stdout,
+            stderr,
+            TreeGuard {
+                child: Some(child),
+                pid,
+                drop_grace: None,
+            },
+        ))
     }
 }
 
@@ -269,15 +299,21 @@ mod process {
 
     /// Owns the agent child and its job. Terminating (or dropping) it kills
     /// the whole tree; with no job it falls back to killing the direct child.
+    /// With a `drop_grace`, dropping it first lets the child exit on its own
+    /// for that long.
     pub(super) struct TreeGuard {
-        child: async_process::Child,
+        child: Option<async_process::Child>,
         job: Option<KillOnCloseJob>,
         pub(super) pid: u32,
+        pub(super) drop_grace: Option<std::time::Duration>,
     }
 
     impl TreeGuard {
         pub(super) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-            self.child.status().await
+            match self.child.as_mut() {
+                Some(child) => child.status().await,
+                None => Err(std::io::Error::other("agent process already handed off")),
+            }
         }
 
         pub(super) fn terminate(&mut self) {
@@ -289,13 +325,36 @@ mod process {
                 }
             }
             // Fallback without a job (and a harmless double tap with one).
-            drop(self.child.kill());
+            if let Some(child) = self.child.as_mut() {
+                drop(child.kill());
+            }
         }
     }
 
     impl Drop for TreeGuard {
         fn drop(&mut self) {
-            self.terminate();
+            let (Some(grace), Some(mut child)) = (self.drop_grace.take(), self.child.take()) else {
+                self.terminate();
+                return;
+            };
+            // The job moves with the child: closing it here would kill the
+            // tree (kill-on-close) before the grace ran.
+            let job = self.job.take();
+            let pid = self.pid;
+            super::spawn_deferred_teardown(pid, move || {
+                let exited = super::wait_for_exit_within(grace, || {
+                    matches!(child.try_status(), Ok(Some(_)))
+                });
+                super::log_deferred_exit(pid, grace, exited);
+                if let Some(job) = &job {
+                    if let Err(error) = job.terminate() {
+                        log::warn!(
+                            "[acp] TerminateJobObject failed; agent descendants may survive: {error}"
+                        );
+                    }
+                }
+                drop(child.kill());
+            });
         }
     }
 
@@ -345,11 +404,24 @@ mod process {
         if job.is_some() {
             log::debug!("[acp] agent process {pid} assigned to a kill-on-close job");
         }
-        Ok((stdin, stdout, stderr, TreeGuard { child, job, pid }))
+        Ok((
+            stdin,
+            stdout,
+            stderr,
+            TreeGuard {
+                child: Some(child),
+                job,
+                pid,
+                drop_grace: None,
+            },
+        ))
     }
 }
 
 use process::TreeGuard;
+
+mod deferred_exit;
+use deferred_exit::{log_deferred_exit, spawn_deferred_teardown, wait_for_exit_within};
 
 #[derive(Default)]
 struct StderrTail {
@@ -568,7 +640,8 @@ async fn connect(
     use futures::io::BufReader;
     use futures::StreamExt as _;
 
-    let (child_stdin, child_stdout, child_stderr, guard) = process::spawn(&server)?;
+    let (child_stdin, child_stdout, child_stderr, mut guard) = process::spawn(&server)?;
+    guard.drop_grace = (exit_grace > SHUTDOWN_GRACE_PERIOD).then_some(exit_grace);
     let pid = guard.pid;
 
     let (stderr_tx, stderr_rx) = futures::channel::oneshot::channel::<String>();
@@ -641,21 +714,15 @@ async fn connect(
     let main_race = Box::pin(async move {
         match futures::future::select(protocol_future, child_wait).await {
             Either::Left((result, child_wait)) => {
-                // The protocol future owned stdin, so the agent now sees EOF.
-                // Give it the exit grace on a clean end AND on an error (an
-                // initialize timeout, a client failure): terminating the tree
-                // at once kills a launcher mid-cleanup.
-                match futures::future::select(child_wait, timer(exit_grace)).await {
-                    Either::Left((child, _)) => {
-                        result?;
-                        finish_child_exit(child?).await
-                    }
+                result?;
+                match futures::future::select(child_wait, timer(SHUTDOWN_GRACE_PERIOD)).await {
+                    Either::Left((child, _)) => finish_child_exit(child?).await,
                     Either::Right((_, child_wait)) => {
                         log::debug!(
-                            "[acp] agent process {pid} did not exit within {exit_grace:?} after protocol shutdown; terminating its tree"
+                            "[acp] agent process {pid} did not exit after protocol shutdown; terminating its tree"
                         );
                         drop(child_wait);
-                        result
+                        Ok(())
                     }
                 }
             }
