@@ -10,6 +10,8 @@ export const LICENSE_URL = `${GITHUB_REPO_URL}/blob/dev/LICENSE`;
 export const DOCS_URL = '/docs/';
 export const DOCS = {
   gettingStarted: '/docs/getting-started',
+  install: '/docs/getting-started/install',
+  agents: '/docs/agents',
   agentSetup: '/docs/agent-setup',
   remote: '/docs/remote',
   serverApi: '/docs/server-api',
