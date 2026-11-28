@@ -124,9 +124,10 @@ impl TabOwner {
             if claimed_session.is_some() {
                 return false;
             }
-        } else if self.session_id.is_empty() || !subscribed_to_owner {
-            return false;
-        } else if claimed_session.is_some_and(|session| session != self.session_id) {
+        } else if self.session_id.is_empty()
+            || !subscribed_to_owner
+            || claimed_session.is_some_and(|session| session != self.session_id)
+        {
             return false;
         }
         if claimed_project.is_some_and(|project| project != self.project_id) {
