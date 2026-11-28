@@ -25,6 +25,9 @@ on:
       # tools/parity/vectors/out/). A change to one runs the model's
       # staleness test on its own PR; record.ts checks this list is complete.
       - 'src/renderer/components/chat/agent-model-selector/selector-model.ts'
+      - 'src/renderer/components/chat/agent-model-selector/favorite-models.ts'
+      - 'src/renderer/components/chat/agent-model-selector/provider-setup.ts'
+      - 'src/renderer/components/chat/agent-model-selector/SelectorFooter.tsx'
       - 'src/renderer/components/chat/background-commands.ts'
       - 'src/renderer/components/chat/chat-attachments.ts'
       - 'src/renderer/components/chat/composer-send-blocks.ts'

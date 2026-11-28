@@ -257,6 +257,7 @@ const { setupRecorder, setupScenarios } = await import('./stores/setup')
 const { bugReportRecorder, bugReportScenarios } = await import('./stores/bug-report')
 const { subagentsRecorder, subagentsScenarios } = await import('./stores/subagents')
 const { accountsRecorder, accountsScenarios } = await import('./stores/accounts')
+const { selectorRecorder, selectorScenarios } = await import('./stores/selector')
 const {
   automationDraftRecorder,
   automationDraftScenarios,
@@ -300,7 +301,8 @@ const STORES: Array<[StoreRecorder, Scenario[]]> = [
     automationRoutesScenarios
   ],
   [subagentsRecorder, subagentsScenarios],
-  [accountsRecorder, accountsScenarios]
+  [accountsRecorder, accountsScenarios],
+  [selectorRecorder, selectorScenarios]
 ]
 
 const write = process.env.RECORD_VECTORS === '1'
