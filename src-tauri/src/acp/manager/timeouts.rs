@@ -21,6 +21,31 @@ use super::*;
 // diagnostic backstop. On either idle or hard timeout → cancel +
 // `CANCEL_GRACE` → an `agent_error` and a `timeout` terminator for the turn.
 
+/// `initialize` budget for Antigravity's `agy_acp_server`. Its process start
+/// (a bundled Python runtime) alone took 27-29s on a user's Windows machine
+/// and 10-21s on a GitHub Windows runner, more when Troupe starts it for a
+/// chat, the model list and a sign-in at the same time.
+const ANTIGRAVITY_INIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long to wait for `config`'s agent to answer `initialize`. Precedence:
+/// `TROUPE_ACP_INIT_TIMEOUT_SECS` (env, operator/diagnostic; seconds, must be
+/// > 0) → a per-agent default for slow-starting agents → [`INIT_TIMEOUT`].
+pub(super) fn initialize_timeout(config: &AgentConfig) -> Duration {
+    crate::brand_env::value("ACP_INIT_TIMEOUT_SECS")
+        .and_then(|v| v.parse().ok())
+        .filter(|secs: &u64| *secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| {
+            if config.config_id.as_deref()
+                == Some(crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID)
+            {
+                ANTIGRAVITY_INIT_TIMEOUT
+            } else {
+                INIT_TIMEOUT
+            }
+        })
+}
+
 /// `session/new` timeout. Precedence: `TROUPE_ACP_SESSION_NEW_TIMEOUT_SECS`
 /// (env, operator/diagnostic; seconds, must be > 0) → in-process UI override
 /// ([`set_session_new_timeout_override`]) → [`SESSION_NEW_TIMEOUT`]. Useful

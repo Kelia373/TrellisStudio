@@ -41,6 +41,12 @@ describe('requestTimeoutMs', () => {
     expect(requestTimeoutMs('import_agent_session')).toBeGreaterThanOrEqual(120_000)
   })
 
+  it('outlasts the host initialize budget when starting an agent', () => {
+    // The host gives Antigravity 120 s to answer initialize.
+    expect(requestTimeoutMs('spawn_agent')).toBeGreaterThan(120_000)
+    expect(requestTimeoutMs('start_antigravity_account_login')).toBeGreaterThan(120_000)
+  })
+
   it('bounds the auth handshake request by the handshake timeout', () => {
     expect(requestTimeoutMs('authenticate')).toBe(HANDSHAKE_TIMEOUT_MS)
   })
