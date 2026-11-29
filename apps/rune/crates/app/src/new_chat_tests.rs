@@ -1,0 +1,165 @@
+//! New chat (rail, `+` menu, shortcut, quick chat) and the `+` menu's new tabs. Composer-first:
+//! nothing here starts an agent until the launcher's Send.
+
+use client::ws::Command;
+use rune::{Env, Runtime};
+use serde_json::{Value, json};
+use troupe_protocol::ws::WsRequestType;
+
+use crate::State;
+use crate::composer::Host;
+use crate::new_chat::{QUICK, QuickView};
+use crate::tests::{present, read_reply, showing_alpha, tap};
+
+/// Alpha shown with `chat-1` open in its only pane, and two agents read.
+fn alpha_with_a_tab() -> State {
+    let mut s = showing_alpha();
+    s.apply(read_reply(7, Value::Null));
+    s.apply(read_reply(8, Value::Null));
+    s.agents_loaded(Some(json!([{ "id": "cfg-a", "name": "A", "command": "a" }])));
+    s.last_agent_loaded(Some(json!({ "agentId": "cfg-a", "mode": "acp" })));
+    s.install_new_chat("chat-1", "agent-1");
+    s.workspace
+        .step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+    s
+}
+
+fn shown(s: State) -> Runtime<State> {
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    rt
+}
+
+fn pane(s: &State) -> String {
+    s.workspace.tree().active_pane_id.clone()
+}
+
+fn calls(s: &State, kind: WsRequestType) -> Vec<Value> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { kind: k, payload, .. } if *k == kind => Some(payload.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn started_nothing(s: &State) -> bool {
+    calls(s, WsRequestType::SpawnAgent).is_empty() && calls(s, WsRequestType::CreateSession).is_empty()
+}
+
+/// Taps the topmost element labelled `label` (a menu item has no key of its own).
+fn tap_label(rt: &mut Runtime<State>, label: &str) {
+    let rect = rt
+        .elements()
+        .iter()
+        .rev()
+        .find(|e| e.label.as_deref() == Some(label) && !e.exiting)
+        .map(|e| e.rect)
+        .unwrap_or_else(|| panic!("nothing labelled {label}"));
+    let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+    rt.frame(0.1);
+}
+
+#[test]
+fn the_plus_menus_new_chat_opens_the_launcher_over_a_pane_with_tabs() {
+    let mut rt = shown(alpha_with_a_tab());
+    let pane = pane(&rt.state);
+    let launcher = ui::workspace::launcher_key(&pane);
+    assert!(!present(&rt, &launcher));
+    tap(&mut rt, &format!("new-tab-{pane}"));
+    tap_label(&mut rt, "New chat");
+    assert!(present(&rt, &launcher), "the launcher covers the pane");
+    assert!(started_nothing(&rt.state), "composer-first: no agent before Send");
+    tap(&mut rt, &format!("agent-launcher-close-{pane}"));
+    assert!(!present(&rt, &launcher), "its close control hides it");
+}
+
+#[test]
+fn the_rail_new_chat_opens_the_launcher() {
+    let mut rt = shown(alpha_with_a_tab());
+    let pane = pane(&rt.state);
+    tap(&mut rt, "rail-new-chat");
+    assert!(present(&rt, &ui::workspace::launcher_key(&pane)));
+    assert!(started_nothing(&rt.state));
+}
+
+#[test]
+fn the_plus_menus_new_terminal_asks_for_a_shell_in_that_pane() {
+    let mut rt = shown(alpha_with_a_tab());
+    let pane = pane(&rt.state);
+    tap(&mut rt, &format!("new-tab-{pane}"));
+    tap_label(&mut rt, "New terminal");
+    let panes: Vec<_> = rt.state.terms.sessions.spawning.values().map(|w| w.pane.clone()).collect();
+    assert_eq!(panes, [Some(pane)], "one spawn, for that pane");
+}
+
+#[test]
+fn the_shortcut_toggles_the_launcher_and_escape_closes_it() {
+    let mut s = alpha_with_a_tab();
+    let pane = pane(&s);
+    s.fire("newTerminal", &mut rune::Tx::default());
+    assert_eq!(s.workspace.launcher_pane(), Some(pane.as_str()));
+    s.fire("newTerminal", &mut rune::Tx::default());
+    assert_eq!(s.workspace.launcher_pane(), None, "the shortcut again closes it");
+    s.fire("newTerminal", &mut rune::Tx::default());
+    assert!(s.close_launcher_overlay());
+    assert_eq!(s.workspace.launcher_pane(), None);
+    assert!(started_nothing(&s));
+}
+
+#[test]
+fn send_starts_the_agent_and_the_chat_lands_in_the_launchers_pane() {
+    let mut s = alpha_with_a_tab();
+    let pane = pane(&s);
+    s.open_new_chat(None, None, "test");
+    let host = Host::Launcher("p-a".into());
+    s.draft_mut(&host).edit.insert("go");
+    s.composer_send(&host);
+    let spawned = calls(&s, WsRequestType::SpawnAgent);
+    assert_eq!(spawned.len(), 1, "Send starts the agent");
+    assert_eq!(spawned[0]["projectId"], "p-a");
+    assert_eq!(s.composer.launching.as_ref().and_then(|l| l.pane.clone()), Some(pane.clone()));
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-9" }))));
+    s.launch_created("agent-9".into(), Ok(Some(json!({ "sessionId": "chat-9" }))));
+    let leaf = model::workspace::find_leaf(s.workspace.root(), &pane).expect("the pane");
+    assert_eq!(leaf.active_tab_id.as_deref(), Some("chat-chat-9"), "the chat's tab is active there");
+    assert_eq!(s.workspace.launcher_pane(), None, "the tab replaces the launcher");
+}
+
+#[test]
+fn a_quick_chat_launches_with_no_project_and_shows_in_the_quick_view() {
+    let mut s = alpha_with_a_tab();
+    s.open_new_quick_chat("test");
+    assert_eq!(s.new_chat.quick, Some(QuickView::Launcher));
+    let rt = shown(s);
+    assert!(present(&rt, "quick-chat-main"));
+    let mut s = rt.state;
+    let host = Host::Launcher(QUICK.into());
+    s.draft_mut(&host).edit.insert("hi");
+    s.composer_send(&host);
+    let spawned = calls(&s, WsRequestType::SpawnAgent);
+    assert_eq!(spawned.len(), 1);
+    assert!(spawned[0].get("projectId").is_none(), "a quick chat's agent has no project");
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-q" }))));
+    let created = calls(&s, WsRequestType::CreateSession);
+    assert_eq!(created[0], json!({ "agentId": "agent-q", "kind": "quick" }));
+    s.launch_created("agent-q".into(), Ok(Some(json!({ "sessionId": "chat-q" }))));
+    assert_eq!(s.new_chat.quick, Some(QuickView::Chat("chat-q".into())));
+    s.select_project("p-b");
+    assert_eq!(s.new_chat.quick, None, "a project leaves the quick view");
+}
+
+#[test]
+fn new_chat_in_another_project_waits_for_it_to_show() {
+    let mut s = alpha_with_a_tab();
+    s.open_new_chat(Some("p-b"), None, "test");
+    assert_eq!(s.new_chat.when_shown.as_deref(), Some("p-b"));
+    assert_eq!(s.active_project().map(|p| p.id.as_str()), Some("p-b"));
+    assert!(started_nothing(&s));
+}
