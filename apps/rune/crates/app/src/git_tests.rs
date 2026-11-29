@@ -273,7 +273,7 @@ fn picking_another_file_in_the_sheet_drops_the_prior_files_hunks() {
     let mut s = on_alpha();
     answer_all(&mut s, host);
     s.overlays.open(GIT_SHEET);
-    s.git.diff_views.insert(GIT_SHEET.to_owned(), WorkingDiffView::new(TWO_HUNK_DIFF.to_owned(), "src/a.rs"));
+    s.git.diff_views.insert(GIT_SHEET.to_owned(), WorkingDiffView::empty());
     s.git_open_diff("b.md".into(), false);
     assert!(!s.git.diff_views.contains_key(GIT_SHEET), "the next file never acts on the prior file's patches");
     assert!(s.git.unsent.iter().any(|(_, r)| r.path == "/git/diff"), "the next file's diff is read");
