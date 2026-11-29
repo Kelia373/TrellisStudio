@@ -20,6 +20,7 @@ pub mod overlay;
 pub mod persistence;
 pub mod prefs;
 pub mod projects;
+pub mod selector;
 pub mod settings;
 pub mod setup;
 pub mod shell_layout;

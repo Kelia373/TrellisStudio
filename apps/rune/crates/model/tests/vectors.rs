@@ -9,6 +9,7 @@ mod bug_report;
 mod common;
 mod git;
 mod github;
+mod selector;
 mod settings;
 mod setup;
 mod snapshots;
@@ -350,6 +351,7 @@ fn replays_every_vector() {
                 "provider-usage" => settings::replay_accounts(vector),
                 "browser-session" => replay::<browser::BrowserSession>(vector),
                 "browser-control" => replay::<browser::BrowserControl>(vector),
+                "selector" => selector::replay(vector),
                 other => Err(format!("no replay for store {other}")),
             };
             match result {

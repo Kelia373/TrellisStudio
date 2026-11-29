@@ -259,6 +259,7 @@ const { subagentsRecorder, subagentsScenarios } = await import('./stores/subagen
 const { accountsRecorder, accountsScenarios } = await import('./stores/accounts')
 const { browserSessionRecorder, browserSessionScenarios } = await import('./stores/browser-session')
 const { browserControlRecorder, browserControlScenarios } = await import('./stores/browser-control')
+const { selectorRecorder, selectorScenarios } = await import('./stores/selector')
 const {
   automationDraftRecorder,
   automationDraftScenarios,
@@ -304,7 +305,8 @@ const STORES: Array<[StoreRecorder, Scenario[]]> = [
   [subagentsRecorder, subagentsScenarios],
   [accountsRecorder, accountsScenarios],
   [browserSessionRecorder, browserSessionScenarios],
-  [browserControlRecorder, browserControlScenarios]
+  [browserControlRecorder, browserControlScenarios],
+  [selectorRecorder, selectorScenarios]
 ]
 
 const write = process.env.RECORD_VECTORS === '1'
