@@ -244,17 +244,15 @@ fn a_dependent_prompt_carries_each_dependency_result_tail_capped() {
 }
 
 #[test]
-fn the_wake_line_names_progress_started_and_blocked_tasks() {
+fn the_wake_line_names_progress_starting_and_blocked_tasks() {
     assert_eq!(
         task_graph_line(
             3,
             5,
             &["Task b".to_string(), "Task c".to_string()],
-            &[],
             &["Task d".to_string()],
-            &[],
         ),
-        "Task graph: 3 of 5 succeeded; started: Task b, Task c; blocked: Task d."
+        "Task graph: 3 of 5 succeeded; starting: Task b, Task c; blocked: Task d."
     );
 
     let notice = WakeNotice::Settled {
@@ -270,12 +268,12 @@ fn the_wake_line_names_progress_started_and_blocked_tasks() {
         error: None,
         workspace: None,
         graph_line: Some(
-            "Task graph: 3 of 5 succeeded; started: Task b, Task c; blocked: Task d.".to_string(),
+            "Task graph: 3 of 5 succeeded; starting: Task b, Task c; blocked: Task d.".to_string(),
         ),
     };
     let prompt = format_wake_prompt(&[notice]);
     assert!(
-        prompt.contains("Task graph: 3 of 5 succeeded; started: Task b, Task c; blocked: Task d."),
+        prompt.contains("Task graph: 3 of 5 succeeded; starting: Task b, Task c; blocked: Task d."),
         "{prompt}"
     );
 }

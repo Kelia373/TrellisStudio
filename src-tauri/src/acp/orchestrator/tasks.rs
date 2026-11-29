@@ -628,24 +628,37 @@ fn tail_chars(text: &str, max: usize) -> (&str, bool) {
 pub(crate) fn task_graph_line(
     succeeded: usize,
     total: usize,
-    started: &[String],
-    queued: &[String],
+    starting: &[String],
     blocked: &[String],
-    failed: &[String],
 ) -> String {
     let mut line = format!("Task graph: {succeeded} of {total} succeeded");
-    for (label, titles) in [
-        ("started", started),
-        ("queued", queued),
-        ("blocked", blocked),
-        ("failed", failed),
-    ] {
+    for (label, titles) in [("starting", starting), ("blocked", blocked)] {
         if !titles.is_empty() {
             let _ = write!(line, "; {label}: {}", titles.join(", "));
         }
     }
     line.push('.');
     line
+}
+
+impl TaskSettleEffects {
+    /// The wake line for this settle, or `None` when the graph did not change.
+    pub(crate) fn wake_line(&self) -> Option<String> {
+        let titles = |effects: &[TaskEffect]| {
+            effects
+                .iter()
+                .map(|effect| effect.title.clone())
+                .collect::<Vec<_>>()
+        };
+        self.changed.then(|| {
+            task_graph_line(
+                self.succeeded,
+                self.total,
+                &titles(&self.ready),
+                &titles(&self.blocked),
+            )
+        })
+    }
 }
 
 #[cfg(test)]

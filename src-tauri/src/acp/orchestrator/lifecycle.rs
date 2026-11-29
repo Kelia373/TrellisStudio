@@ -374,7 +374,14 @@ impl OrchestratorEngine {
                 graph_effects,
             )
         };
-        let graph_line = self.after_run_settled(&root, graph_effects).await;
+        let graph_line = graph_effects.wake_line();
+        {
+            let engine = self.clone();
+            let root = root.clone();
+            self.handle.spawn(async move {
+                engine.after_run_settled(&root, graph_effects).await;
+            });
+        }
         if let Some(workspace) = &mut record.workspace {
             if workspace.mode == SubagentWorkspaceMode::Worktree {
                 if let Some(path) = workspace.path.clone() {

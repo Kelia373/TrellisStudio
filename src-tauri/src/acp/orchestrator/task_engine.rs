@@ -9,8 +9,8 @@ use crate::acp::orchestrator::engine::OrchestratorEngine;
 use crate::acp::orchestrator::lifecycle::now_millis;
 use crate::acp::orchestrator::run::{CallerRef, RunId, StartError, StopOrigin};
 use crate::acp::orchestrator::tasks::{
-    task_graph_line, TaskEffect, TaskGraph, TaskGraphError, TaskId, TaskRunOutcome,
-    TaskSettleEffects, TaskSnapshot, TaskSpec,
+    TaskEffect, TaskGraph, TaskGraphError, TaskId, TaskRunOutcome, TaskSettleEffects, TaskSnapshot,
+    TaskSpec,
 };
 
 /// A graph creation refusal: either the graph itself is invalid or one task
@@ -19,19 +19,6 @@ use crate::acp::orchestrator::tasks::{
 pub enum TaskCreateError {
     Graph(TaskGraphError),
     Start(StartError),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LaunchStatus {
-    Started,
-    Queued,
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TaskLaunchOutcome {
-    title: String,
-    status: LaunchStatus,
 }
 
 impl OrchestratorEngine {
@@ -101,7 +88,7 @@ impl OrchestratorEngine {
     /// Claim and launch every queued task of `root`. Starts race for capacity
     /// through the same reservation `subagent_start` uses; losers are requeued
     /// and claimed again by the next settle.
-    pub(super) async fn pump_task_graph(self: &Arc<Self>, root: &str) -> Vec<TaskLaunchOutcome> {
+    pub(super) async fn pump_task_graph(self: &Arc<Self>, root: &str) {
         let ready = {
             let mut graphs = self.task_graphs.lock();
             graphs
@@ -112,24 +99,16 @@ impl OrchestratorEngine {
         self.launch_ready_tasks(root, ready).await
     }
 
-    async fn launch_ready_tasks(
-        self: &Arc<Self>,
-        root: &str,
-        ready: Vec<TaskEffect>,
-    ) -> Vec<TaskLaunchOutcome> {
+    async fn launch_ready_tasks(self: &Arc<Self>, root: &str, ready: Vec<TaskEffect>) {
         join_all(ready.into_iter().map(|effect| {
             let engine = self.clone();
             let root = root.to_string();
             async move { engine.launch_graph_task(&root, effect).await }
         }))
-        .await
+        .await;
     }
 
-    async fn launch_graph_task(
-        self: &Arc<Self>,
-        root: &str,
-        effect: TaskEffect,
-    ) -> TaskLaunchOutcome {
+    async fn launch_graph_task(self: &Arc<Self>, root: &str, effect: TaskEffect) {
         let plan = {
             let graphs = self.task_graphs.lock();
             graphs
@@ -137,10 +116,7 @@ impl OrchestratorEngine {
                 .and_then(|graph| graph.plan(&effect.task_id))
         };
         let Some(plan) = plan else {
-            return TaskLaunchOutcome {
-                title: effect.title,
-                status: LaunchStatus::Failed,
-            };
+            return;
         };
         let run = RunId::mint();
         let marked = {
@@ -150,10 +126,7 @@ impl OrchestratorEngine {
                 .is_some_and(|graph| graph.mark_running(&effect.task_id, run.clone()))
         };
         if !marked {
-            return TaskLaunchOutcome {
-                title: effect.title,
-                status: LaunchStatus::Failed,
-            };
+            return;
         }
         let started = self
             .start_with_id_until(
@@ -177,19 +150,11 @@ impl OrchestratorEngine {
                 if cancelled_while_starting {
                     let _ = self.stop_run(&run, root, StopOrigin::Parent).await;
                 }
-                TaskLaunchOutcome {
-                    title: effect.title,
-                    status: LaunchStatus::Started,
-                }
             }
             Err(StartError::Capacity { .. }) => {
                 let mut graphs = self.task_graphs.lock();
                 if let Some(graph) = graphs.get_mut(root) {
                     graph.requeue(&effect.task_id);
-                }
-                TaskLaunchOutcome {
-                    title: effect.title,
-                    status: LaunchStatus::Queued,
                 }
             }
             Err(error)
@@ -211,15 +176,8 @@ impl OrchestratorEngine {
                         at_ms: now_millis(),
                     },
                 );
-                TaskLaunchOutcome {
-                    title: effect.title,
-                    status: LaunchStatus::Failed,
-                }
             }
-            Err(_) => TaskLaunchOutcome {
-                title: effect.title,
-                status: LaunchStatus::Failed,
-            },
+            Err(_) => {}
         }
     }
 
@@ -237,42 +195,18 @@ impl OrchestratorEngine {
             .unwrap_or_default()
     }
 
-    /// Launch newly ready tasks after a graph settle, or pump queued tasks
-    /// after an unrelated run freed capacity. Returns the wake line when the
-    /// settle changed the graph.
+    /// Launch the tasks a graph settle made ready, or pump queued tasks after
+    /// an unrelated run freed capacity.
     pub(super) async fn after_run_settled(
         self: &Arc<Self>,
         root: &str,
         effects: TaskSettleEffects,
-    ) -> Option<String> {
-        let launches = if effects.changed {
-            self.launch_ready_tasks(root, effects.ready.clone()).await
+    ) {
+        if effects.changed {
+            self.launch_ready_tasks(root, effects.ready).await;
         } else {
-            self.pump_task_graph(root).await
-        };
-        if !effects.changed {
-            return None;
+            self.pump_task_graph(root).await;
         }
-        let titles = |status| {
-            launches
-                .iter()
-                .filter(|launch| launch.status == status)
-                .map(|launch| launch.title.clone())
-                .collect::<Vec<_>>()
-        };
-        let blocked = effects
-            .blocked
-            .iter()
-            .map(|task| task.title.clone())
-            .collect::<Vec<_>>();
-        Some(task_graph_line(
-            effects.succeeded,
-            effects.total,
-            &titles(LaunchStatus::Started),
-            &titles(LaunchStatus::Queued),
-            &blocked,
-            &titles(LaunchStatus::Failed),
-        ))
     }
 
     /// Forget the graph with its chat. Live runs are stopped by the chat-close
