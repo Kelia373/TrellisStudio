@@ -50,14 +50,14 @@ fn record_str<'a>(tool: &'a model::acp::types::Object, path: &[&str]) -> Option<
 }
 
 /// `isSubagentRunning` then `subagentStatus`, for a dispatch whose turn is still running
-/// (`turn_active`) or has ended.
-pub fn status(tool: &model::acp::types::Object, turn_active: bool) -> Status {
+/// (`turn_active`) or has ended. Nothing runs once the chat's agent is gone (`agent_live`).
+pub fn status(tool: &model::acp::types::Object, turn_active: bool, agent_live: bool) -> Status {
     let Some(rec) = record(tool) else { return Status::Stopped };
     let activity = rec.get("activity").and_then(Value::as_str).unwrap_or("unknown");
     let live = rec.pointer("/caps/liveProgress").and_then(Value::as_bool).unwrap_or(false);
     let background = rec.get("background").and_then(Value::as_bool).unwrap_or(false);
     let completed = tool.get("status").and_then(Value::as_str) == Some("completed");
-    if matches!(activity, "running" | "requires_action") && (live || turn_active || (background && completed)) {
+    if agent_live && matches!(activity, "running" | "requires_action") && (live || turn_active || (background && completed)) {
         return Status::Running;
     }
     match activity {
@@ -161,9 +161,9 @@ fn avatar<S>(t: &Tokens, state: &S, tool: &model::acp::types::Object, lenses: Le
 }
 
 /// `SubagentRow`: avatar, title, status, and the chevron that opens the panel.
-fn subagent_row<S: 'static>(t: &'static Tokens, state: &S, session: &str, tool: &model::acp::types::Object, turn_active: bool, lenses: Lenses<S>) -> El {
+fn subagent_row<S: 'static>(t: &'static Tokens, state: &S, session: &str, tool: &model::acp::types::Object, turn_active: bool, agent_live: bool, lenses: Lenses<S>) -> El {
     let c = &t.colors;
-    let st = status(tool, turn_active);
+    let st = status(tool, turn_active, agent_live);
     let wait = waiting(tool, st);
     let name = title(tool);
     let (session, id) = (session.to_owned(), tool_id(tool));
@@ -191,12 +191,13 @@ fn subagent_row<S: 'static>(t: &'static Tokens, state: &S, session: &str, tool: 
 /// counts.
 pub fn group<S: 'static>(t: &'static Tokens, state: &S, session: &str, tools: &[&model::acp::types::Object], turn_active: bool, lenses: Lenses<S>) -> El {
     let c = &t.colors;
-    let rows: Vec<El> = tools.iter().map(|tool| subagent_row(t, state, session, tool, turn_active, lenses)).collect();
+    let agent_live = (lenses.acp)(state).session_agent_live(session);
+    let rows: Vec<El> = tools.iter().map(|tool| subagent_row(t, state, session, tool, turn_active, agent_live, lenses)).collect();
     let card = col().w_full().gap(2.0).padding(4.0).radius(12.0).border(1.0, c.border).fill(c.card).children(rows);
     if tools.len() < 2 {
         return col().w_full().my(6.0).child(card);
     }
-    let statuses: Vec<Status> = tools.iter().map(|tool| status(tool, turn_active)).collect();
+    let statuses: Vec<Status> = tools.iter().map(|tool| status(tool, turn_active, agent_live)).collect();
     let counts = [Status::Running, Status::Done, Status::Failed, Status::Stopped]
         .into_iter()
         .filter_map(|s| {
@@ -238,6 +239,8 @@ pub struct PanelSpec<'a> {
     pub index: usize,
     pub total: usize,
     pub turn_active: bool,
+    /// `isSessionAgentLive` for the chat.
+    pub agent_live: bool,
     pub stopping: bool,
     pub agent_name: &'a str,
     /// The subagent agent's glyph, resolved by the host.
@@ -248,7 +251,7 @@ pub struct PanelSpec<'a> {
 /// status with Stop; the task and the work; "You can't message it." and Back to chat.
 pub fn panel<S: 'static>(t: &'static Tokens, p: PanelSpec, lenses: Lenses<S>) -> El {
     let c = &t.colors;
-    let st = status(p.tool, p.turn_active);
+    let st = status(p.tool, p.turn_active, p.agent_live);
     let wait = waiting(p.tool, st);
     let close = |label: &'static str| {
         let session = p.session.to_owned();

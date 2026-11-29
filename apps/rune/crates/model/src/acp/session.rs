@@ -254,8 +254,15 @@ fn running_after_turn(call: &Object, record: &Value, latest_turn: bool) -> bool 
 }
 
 /// `runningBackgroundSubagents`: the background subagents of a chat that
-/// have not ended, by call id.
-fn running_background(calls: &[Object], boundary: Option<&Boundary>) -> Vec<String> {
+/// have not ended, by call id. None when its agent is gone (`agent_live`).
+fn running_background(
+    calls: &[Object],
+    boundary: Option<&Boundary>,
+    agent_live: bool,
+) -> Vec<String> {
+    if !agent_live {
+        return Vec::new();
+    }
     calls
         .iter()
         .filter_map(|call| {
@@ -270,7 +277,22 @@ fn running_background(calls: &[Object], boundary: Option<&Boundary>) -> Vec<Stri
         .collect()
 }
 
+/// `AGENT_EXITED_ERROR`: the end of a subagent whose agent process exited.
+const AGENT_EXITED_ERROR: &str = "the agent process exited before finishing";
+
 impl State {
+    /// `isSessionAgentLive`: a chat held `closed` or `error`, or on an agent
+    /// in `error`, has no live owner; one not held cannot be judged.
+    pub fn session_agent_live(&self, session_id: &str) -> bool {
+        let Some(session) = self.sessions.get(session_id) else {
+            return true;
+        };
+        if matches!(session.status, SessionStatus::Closed | SessionStatus::Error) {
+            return false;
+        }
+        self.agent_status.get(&session.agent_id) != Some(&json!("error"))
+    }
+
     /// `runningBackgroundSubagents(...).length > 0` for the session.
     pub(crate) fn runs_background_subagents(&self, session_id: &str) -> bool {
         let Some(calls) = self.tool_calls.get(session_id) else {
@@ -286,7 +308,12 @@ impl State {
                     timestamp: Some(message.timestamp),
                 })
         });
-        !running_background(calls, boundary.as_ref()).is_empty()
+        !running_background(
+            calls,
+            boundary.as_ref(),
+            self.session_agent_live(session_id),
+        )
+        .is_empty()
     }
 
     pub(crate) fn on_session_created(
@@ -471,8 +498,8 @@ impl State {
     }
 
     /// `cancelRunningSubagents`: the agent process is gone, so a subagent it
-    /// reports live, or a background launch that never ended, ends as
-    /// `unexplained`.
+    /// reports live, or a background launch that never ended, ends `failed`
+    /// with the error the host persists for it.
     pub(crate) fn cancel_running_subagents(
         &mut self,
         session_ids: &[String],
@@ -493,7 +520,7 @@ impl State {
                         timestamp: Some(message.timestamp),
                     })
             });
-            let background_ids = running_background(calls, boundary.as_ref());
+            let background_ids = running_background(calls, boundary.as_ref(), true);
             let mut count = 0;
             for call in calls.iter_mut() {
                 let call_id = js::string_of(call.get("toolCallId"));
@@ -513,7 +540,7 @@ impl State {
                     .cloned()
                     .unwrap_or(json!(ended_at));
                 record["activity"] = json!("idle");
-                record["end"] = json!({ "reason": "unexplained" });
+                record["end"] = json!({ "reason": "failed", "error": AGENT_EXITED_ERROR });
                 record["endedAt"] = ended;
             }
             if count > 0 {
