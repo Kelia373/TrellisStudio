@@ -173,7 +173,7 @@ fn palette_shortcut_bubbles_while_plain_keys_forward_on_browser_pane() {
         key: Key::Command('k'),
         mods: Mods {
             cmd: true,
-            ctrl: true,
+            ctrl: cfg!(not(target_os = "macos")),
             ..Default::default()
         },
     };
