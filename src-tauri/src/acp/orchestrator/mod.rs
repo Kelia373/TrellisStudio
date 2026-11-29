@@ -89,6 +89,7 @@ pub fn install(
         OrchestratorEngine::new(manager, data_dir, installed_agents, handle).with_relay(relay);
     engine.store = store;
     let engine = Arc::new(engine);
+    engine.attach_activity_source();
     wake_sink.attach(&engine);
     host_plan_server.set_orchestrator(Arc::clone(&engine));
     worktree::sweep(&engine.handle, project_roots);

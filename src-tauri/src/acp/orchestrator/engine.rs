@@ -71,6 +71,14 @@ impl OrchestratorEngine {
         self
     }
 
+    /// Report this engine's runs to the manager's activity probe, so the idle
+    /// reaper keeps a parent agent while its runs work (issue #2222).
+    pub(crate) fn attach_activity_source(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let source: std::sync::Weak<dyn crate::acp::manager::ParentActivitySource> = weak;
+        self.manager.set_parent_activity_source(source);
+    }
+
     /// The run the caller's session belongs to (the spawning run of a
     /// nested call), with the ids a new run derives from it.
     fn caller_context(&self, caller: &CallerRef) -> (String, Option<RunId>, AgentId, u8) {
@@ -296,6 +304,7 @@ impl OrchestratorEngine {
                 cancel: cancel.clone(),
             },
         );
+        ledger.touch_parent(&checks.parent_agent);
         Ok(Reservation {
             engine: self.clone(),
             run,
@@ -754,8 +763,23 @@ struct StartChecks {
     settings: OrchestratorSettings,
 }
 
+impl crate::acp::manager::ParentActivitySource for OrchestratorEngine {
+    fn parent_activity(&self, agent_id: &AgentId) -> crate::acp::manager::ParentActivity {
+        let ledger = self.ledger.lock();
+        crate::acp::manager::ParentActivity {
+            busy_runs: ledger.busy_runs_of_agent(agent_id),
+            last_active_at: ledger.parent_touched.get(agent_id).copied(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod engine_tests;
+
 #[cfg(test)]
 pub(crate) use engine_tests::engine_with_installed;
+
+#[cfg(test)]
+#[path = "reaper_tests.rs"]
+mod reaper_tests;

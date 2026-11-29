@@ -364,6 +364,7 @@ impl OrchestratorEngine {
                 cancel: cancel.clone(),
             },
         );
+        ledger.touch_parent(&meta.parent_agent);
         Ok(Reservation {
             engine: self.clone(),
             run: run.clone(),
