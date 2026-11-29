@@ -49,8 +49,29 @@ pub(crate) fn agent_ref_data(s: &State, agent_id: &str, name: Option<&str>) -> A
     })
 }
 
-/// A launcher/chat composer chip's current agent.
+/// A launcher/chat composer chip's current agent. An armed switch advertises
+/// its target (`useComposerAgent`), and a live chat whose config is not loaded
+/// still resolves by its running agent id.
 pub(crate) fn shown_data(s: &State, host: &crate::composer::Host) -> Option<AgentIconData> {
+    if let crate::composer::Host::Chat(session_id) = host {
+        if let Some(target) = s.armed_config(session_id) {
+            if let Some(config) = s.composer.agents.iter().find(|agent| agent.id == target) {
+                return Some(config_data(config));
+            }
+            return Some(AgentIconData { agent_id: Some(target), template_id: None, name: None, icon: None, definition_icon: None });
+        }
+        if let Some(config) = s.shown_agent(host) {
+            return Some(config_data(config));
+        }
+        let session = s.chat.acp.sessions.get(session_id)?;
+        return (!session.agent_id.is_empty()).then(|| AgentIconData {
+            agent_id: Some(session.agent_id.clone()),
+            template_id: None,
+            name: None,
+            icon: None,
+            definition_icon: None,
+        });
+    }
     s.shown_agent(host).map(config_data)
 }
 

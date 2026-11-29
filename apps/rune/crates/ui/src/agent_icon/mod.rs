@@ -443,10 +443,7 @@ pub fn prepare_svg(svg: &str, brand: Option<&AgentBrandColor>, fallback: Color, 
             return Some(replace_current_color(&out, "url(#rune-agent-brand)"));
         }
         (None, Some(colour)) => colour.to_owned(),
-        (None, None) => {
-            let hex = fallback.hex();
-            hex[..7].to_owned()
-        }
+        (None, None) => fallback.hex(),
     };
     Some(replace_current_color(&svg, &replacement))
 }

@@ -108,7 +108,7 @@ fn brand_gradient_and_fallback_colour_prepare_current_colour() {
     assert!(prepared.contains("url(#rune-agent-brand)"));
 
     let plain = prepare_svg(&svg("plain"), None, Color::WHITE, false).expect("prepared");
-    assert!(plain.contains("fill=\"#ffffff\""));
+    assert!(plain.contains("fill=\"#ffffffff\""));
 }
 
 #[test]
