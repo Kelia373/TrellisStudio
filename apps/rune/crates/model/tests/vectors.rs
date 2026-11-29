@@ -8,6 +8,7 @@ mod automations;
 mod common;
 mod git;
 mod github;
+mod selector;
 mod settings;
 mod setup;
 mod snapshots;
@@ -347,6 +348,7 @@ fn replays_every_vector() {
                 "automation-routes" => replay::<automations::RoutesStore>(vector),
                 "subagents" => settings::replay_subagents(vector),
                 "provider-usage" => settings::replay_accounts(vector),
+                "selector" => selector::replay(vector),
                 other => Err(format!("no replay for store {other}")),
             };
             match result {
