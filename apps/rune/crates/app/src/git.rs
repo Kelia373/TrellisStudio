@@ -61,7 +61,7 @@ pub struct WorkingDiffView {
 impl WorkingDiffView {
     fn new(text: String, path: &str) -> WorkingDiffView {
         let files = rune_kit::diff::parse(&text);
-        let hunks = hunk::actions(&files, path);
+        let hunks = hunk::actions(&text, &files, path);
         let mut view = DiffState::new(files);
         view.set_annotations(
             hunks

@@ -7,7 +7,7 @@ const DIFF: &str = "diff --git a/foo.txt b/foo.txt\nindex 1111111..2222222 10064
 #[test]
 fn one_action_carries_a_self_contained_patch_of_its_hunk() {
     let files = parse(DIFF);
-    let actions = actions(&files, "foo.txt");
+    let actions = actions(DIFF, &files, "foo.txt");
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].at, LineRef::new(Side::New, 1));
     assert_eq!(
@@ -20,7 +20,7 @@ fn one_action_carries_a_self_contained_patch_of_its_hunk() {
 fn every_hunk_gets_its_own_patch_in_order() {
     let diff = "--- a/foo.txt\n+++ b/foo.txt\n@@ -1,2 +1,2 @@\n ctx1\n-del1\n+add1\n@@ -10,2 +11,2 @@\n ctx2\n-del2\n+add2\n";
     let files = parse(diff);
-    let actions = actions(&files, "foo.txt");
+    let actions = actions(diff, &files, "foo.txt");
     assert_eq!(actions.len(), 2);
     assert!(actions[0].patch.contains("@@ -1,2 +1,2 @@"));
     assert!(actions[1].patch.contains("@@ -10,2 +11,2 @@"));
@@ -35,7 +35,7 @@ fn every_hunk_gets_its_own_patch_in_order() {
 fn a_deleted_line_that_looks_like_a_file_header_stays_in_the_body() {
     let diff = "--- a/foo.sql\n+++ b/foo.sql\n@@ -1,2 +1,2 @@\n context\n--- comment\n+-- new\n";
     let files = parse(diff);
-    let actions = actions(&files, "foo.sql");
+    let actions = actions(diff, &files, "foo.sql");
     assert_eq!(actions.len(), 1);
     assert!(
         actions[0]
@@ -48,7 +48,7 @@ fn a_deleted_line_that_looks_like_a_file_header_stays_in_the_body() {
 fn the_no_newline_marker_follows_the_line_it_marks() {
     let diff = "--- a/foo.txt\n+++ b/foo.txt\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
     let files = parse(diff);
-    let actions = actions(&files, "foo.txt");
+    let actions = actions(diff, &files, "foo.txt");
     assert_eq!(actions.len(), 1);
     assert_eq!(
         actions[0]
@@ -60,9 +60,19 @@ fn the_no_newline_marker_follows_the_line_it_marks() {
 }
 
 #[test]
+fn the_patch_preserves_the_raw_header_count_spelling_and_carriage_returns() {
+    let diff = "--- a/foo.txt\n+++ b/foo.txt\n@@ -1 +1 @@ fn main\n-old\r\n+new\r\n";
+    let files = parse(diff);
+    let actions = actions(diff, &files, "foo.txt");
+    assert_eq!(actions.len(), 1);
+    assert!(actions[0].patch.contains("@@ -1 +1 @@ fn main\n"), "{}", actions[0].patch);
+    assert!(actions[0].patch.contains("-old\r\n+new\r\n"), "{}", actions[0].patch);
+}
+
+#[test]
 fn binary_files_have_no_hunk_action() {
     let diff = "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ\n";
     let files = parse(diff);
     assert!(files[0].binary);
-    assert!(actions(&files, "logo.png").is_empty());
+    assert!(actions(diff, &files, "logo.png").is_empty());
 }
