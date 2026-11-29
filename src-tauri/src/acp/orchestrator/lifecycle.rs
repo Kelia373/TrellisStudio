@@ -288,6 +288,8 @@ impl OrchestratorEngine {
                             run_id: entry.run.clone(),
                             title: entry.title.clone(),
                             agent_name: entry.identity.name.clone(),
+                            agent_id: entry.identity.agent_id.clone(),
+                            config_id: entry.identity.config_id.clone(),
                         },
                         state: summary.state,
                         result: summary.result,
