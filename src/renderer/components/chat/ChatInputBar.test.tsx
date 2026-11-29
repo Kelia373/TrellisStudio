@@ -3264,6 +3264,17 @@ describe('ChatInputBar prompt history (ArrowUp / ArrowDown)', () => {
     expect(screen.getByText('History 1/3')).toBeInTheDocument()
   })
 
+  it('leaves ArrowUp to an open slash menu that matches nothing', async () => {
+    await renderReady()
+    setComposerValue('/no-such-command')
+    setComposerCaret('/no-such-command'.length)
+    await waitFor(() => expect(screen.getByText(/No commands match/)).toBeInTheDocument())
+
+    pressComposerKey('ArrowUp')
+    expect(getComposerValue()).toBe('/no-such-command')
+    expect(screen.queryByText(/^History \d+\/\d+$/)).not.toBeInTheDocument()
+  })
+
   it('does nothing when the chat has no prompts yet', async () => {
     composerMessages.current = []
     await renderReady()

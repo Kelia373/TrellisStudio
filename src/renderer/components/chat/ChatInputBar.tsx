@@ -424,12 +424,14 @@ export function ChatInputBar({
   })
 
   const { onHistoryKeyDown, position: historyPosition } = useComposerPromptHistory({
+    sessionId: session.id,
     messages,
     value,
     setValue,
     editorRef,
     scheduleRestoreCaret,
     onRecall: (text) => updateMentionsStable(text, text.length),
+    menuOpen: slashOpen || mentionMenuOpen,
     enabled: !disabled && !sending && draftHydrated && !isMobileShell
   })
 
@@ -504,8 +506,8 @@ export function ChatInputBar({
       // surface-specific (the running chatbox cancels a busy turn on Escape
       // and morphs send/stop). Ctrl/Cmd+Enter is part of the frozen
       // accessibility baseline (parity with `AgentLauncher`).
-      if (onSlashOrMentionKeyDown(event) === true) return true
       if (onHistoryKeyDown(event) === true) return true
+      if (onSlashOrMentionKeyDown(event) === true) return true
       if (event.key === 'Escape' && busy) {
         event.preventDefault()
         onCancel()

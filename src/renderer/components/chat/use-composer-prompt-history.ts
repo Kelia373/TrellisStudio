@@ -12,6 +12,8 @@ import {
 } from './composer-history'
 
 interface UseComposerPromptHistoryArgs {
+  /** The chat the composer belongs to; a browse ends when it changes. */
+  sessionId: string
   messages: readonly ChatMessage[]
   value: string
   setValue: Dispatch<SetStateAction<string>>
@@ -19,6 +21,12 @@ interface UseComposerPromptHistoryArgs {
   scheduleRestoreCaret: (displayOffset: number) => void
   /** Keep the @-mention tracker in step with a recalled prompt. */
   onRecall?: (text: string) => void
+  /**
+   * A slash or mention menu is open. A browse does not start then (the menu
+   * owns the arrows, also with no matching rows), but a running browse keeps
+   * them: a recalled `/command` prompt opens the slash menu.
+   */
+  menuOpen: boolean
   /** Off while the composer cannot take input, and on the phone shell. */
   enabled: boolean
 }
@@ -40,36 +48,41 @@ interface Browse {
   entries: readonly string[]
   /** The composer values that mean "the recalled prompt, unedited". */
   shown: readonly string[]
+  /** The chat whose prompts these are. */
+  sessionId: string | null
 }
 
-const IDLE_BROWSE: Browse = { nav: PROMPT_HISTORY_IDLE, entries: [], shown: [] }
+const IDLE_BROWSE: Browse = { nav: PROMPT_HISTORY_IDLE, entries: [], shown: [], sessionId: null }
 
 /**
  * ArrowUp on the first line of the composer recalls the chat's earlier
  * prompts; ArrowDown on the last line walks back and finally restores the
  * unsent draft. An edit to a recalled prompt ends browsing: the edited text is
- * the new draft. Slash and mention menus keep their arrows because the host
- * runs their key handler first.
+ * the new draft. Run it before the slash and mention menu keys: it leaves the
+ * arrows to an open menu unless a browse is running.
  *
  * Nothing is computed while the user is not browsing: the transcript is read
  * once, on the ArrowUp that starts a browse, so a streaming turn costs nothing.
  */
 export function useComposerPromptHistory({
+  sessionId,
   messages,
   value,
   setValue,
   editorRef,
   scheduleRestoreCaret,
   onRecall,
+  menuOpen,
   enabled
 }: UseComposerPromptHistoryArgs): ComposerPromptHistory {
   // Read on key press only, so a new transcript does not rebuild the handler.
   const messagesRef = useRef(messages)
   messagesRef.current = messages
   const [browse, setBrowse] = useState<Browse>(IDLE_BROWSE)
-  // Browsing holds only while the composer still shows the recalled prompt.
-  // A send, an edit or a chat switch changes `value` and so ends it.
-  const browsing = browse.nav.index >= 0 && browse.shown.includes(value)
+  // Browsing holds only while the composer still shows the recalled prompt of
+  // this chat. A send, an edit or a chat switch ends it.
+  const browsing =
+    browse.nav.index >= 0 && browse.sessionId === sessionId && browse.shown.includes(value)
 
   const onHistoryKeyDown = useCallback(
     (event: KeyboardEvent): boolean | undefined => {
@@ -78,8 +91,9 @@ export function useComposerPromptHistory({
       if (!direction) return undefined
       const editor = editorRef.current
       if (!editor || editor.isDestroyed || !caretOnEdgeLine(editor, direction)) return undefined
-      // ArrowDown outside a browse is the editor's; skip the transcript read.
-      if (!browsing && direction === 'newer') return undefined
+      // Outside a browse, ArrowDown is the editor's and an open menu keeps
+      // ArrowUp; skip the transcript read.
+      if (!browsing && (direction === 'newer' || menuOpen)) return undefined
       const nav = browsing ? browse.nav : PROMPT_HISTORY_IDLE
       const entries = browsing ? browse.entries : promptHistoryFromMessages(messagesRef.current)
       const step = stepPromptHistory(nav, entries, direction, value)
@@ -89,7 +103,12 @@ export function useComposerPromptHistory({
       const text = step.text
       setBrowse(
         step.state.index >= 0
-          ? { nav: step.state, entries, shown: [text, editorDisplayValue(editor, text)] }
+          ? {
+              nav: step.state,
+              entries,
+              shown: [text, editorDisplayValue(editor, text)],
+              sessionId
+            }
           : IDLE_BROWSE
       )
       setValue(text)
@@ -97,7 +116,18 @@ export function useComposerPromptHistory({
       scheduleRestoreCaret(text.length)
       return true
     },
-    [enabled, editorRef, browsing, browse, value, setValue, onRecall, scheduleRestoreCaret]
+    [
+      enabled,
+      editorRef,
+      browsing,
+      browse,
+      menuOpen,
+      sessionId,
+      value,
+      setValue,
+      onRecall,
+      scheduleRestoreCaret
+    ]
   )
 
   return {
