@@ -798,9 +798,11 @@ fn a_large_output_is_bounded_scrolls_and_copies_whole() {
     assert!(viewport.rect[3] <= 320.0 + 0.5, "box height {}", viewport.rect[3]);
     let before = shown.rect[1];
     let (x, y) = rt.find("automation-output-scroll").expect("viewport");
-    rt.wheel(x, y, 200.0);
-    rt.frame(0.1);
-    rt.frame(0.5);
+    // A negative delta scrolls the content up, as in Rune's own wheel tests.
+    rt.wheel(x, y, -400.0);
+    for _ in 0..30 {
+        rt.frame(0.016);
+    }
     let after = find(&rt, "automation-output-text").rect[1];
     assert!(after < before, "the output scrolls: {before} -> {after}");
     crate::tests::tap(&mut rt, "automation-output-copy");
