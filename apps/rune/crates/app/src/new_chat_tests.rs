@@ -59,11 +59,15 @@ fn tap_label(rt: &mut Runtime<State>, label: &str) {
         .find(|e| e.label.as_deref() == Some(label) && !e.exiting)
         .map(|e| e.rect)
         .unwrap_or_else(|| panic!("nothing labelled {label}"));
+    for e in rt.elements().iter().filter(|e| e.label.as_deref() == Some(label)) { eprintln!("DBG {:?} {:?} {:?} exiting={}", e.key, e.role, e.rect, e.exiting); }
     let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
+    // The app's poll carries out what the workspace asked for (`persist_workspace`).
+    rt.state.persist_workspace();
     rt.frame(0.1);
+    rt.frame(0.15);
 }
 
 #[test]
@@ -74,6 +78,9 @@ fn the_plus_menus_new_chat_opens_the_launcher_over_a_pane_with_tabs() {
     assert!(!present(&rt, &launcher));
     tap(&mut rt, &format!("new-tab-{pane}"));
     tap_label(&mut rt, "New chat");
+    for i in 0..5 { rt.frame(0.2 + f64::from(i) * 0.1); }
+    for e in rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("launcher") || k.starts_with("pane-") || k.contains("content"))) { eprintln!("DBGK {:?} {:?} ex={}", e.key, e.rect, e.exiting); }
+    eprintln!("DBG launcher_pane={:?} tree={:?} reqs={:?} menu={:?}", rt.state.workspace.launcher_pane(), rt.state.workspace.tree().agent_launcher_pane_id, rt.state.workspace.requests, rt.state.workspace.menu);
     assert!(present(&rt, &launcher), "the launcher covers the pane");
     assert!(started_nothing(&rt.state), "composer-first: no agent before Send");
     tap(&mut rt, &format!("agent-launcher-close-{pane}"));
