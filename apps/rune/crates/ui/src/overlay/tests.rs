@@ -169,8 +169,10 @@ fn on_entry_follows_the_pushed_sentinels_across_backs_and_forwards() {
     assert!(!h.on_entry());
     assert_eq!(h.reconcile(2), Some(HistoryStep::Push(1..3)));
     assert!(h.on_entry());
-    // Escape closed both overlays: our own back step consumes the entries.
+    // Escape closed both overlays: our own back step consumes the entries. Until its popstate
+    // lands the page is still on a sentinel, or the hash router would read the entry early.
     assert_eq!(h.reconcile(0), Some(HistoryStep::Back(2)));
+    assert!(h.on_entry());
     assert_eq!(h.popstate(0), 0);
     assert!(!h.on_entry());
     // The user backing out one entry at a time is on a sentinel until the last one closes.
