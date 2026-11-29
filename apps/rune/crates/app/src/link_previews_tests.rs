@@ -54,16 +54,13 @@ fn scan_finds_user_bare_links_and_settled_agent_bare_links_only() {
 #[test]
 fn malformed_and_null_replies_settle_as_misses_without_panicking() {
     let mut state = State::default();
-    let url = "https://example.com/".to_owned();
-    state.chat.previews.borrow_mut().begin(&url);
-    state.link_preview_fetched(url.clone(), Ok(json!({ "title": 3 })));
-    assert_eq!(
-        state.chat.previews.borrow().peek(&url),
-        link_previews::Peek::Miss
-    );
-    state.link_preview_fetched(url.clone(), Ok(Value::Null));
-    assert_eq!(
-        state.chat.previews.borrow().peek(&url),
-        link_previews::Peek::Miss
-    );
+    for (name, body) in [("malformed", json!({ "title": 3 })), ("null", Value::Null)] {
+        let url = format!("https://{name}.example.com/");
+        state.chat.previews.borrow_mut().begin(&url);
+        state.link_preview_fetched(url.clone(), Ok(body));
+        assert_eq!(
+            state.chat.previews.borrow().peek(&url),
+            link_previews::Peek::Miss
+        );
+    }
 }

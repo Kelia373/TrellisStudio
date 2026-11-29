@@ -20,6 +20,13 @@ pub struct LinkChipView {
     pub icon: Option<Pixels>,
 }
 
+/// The source an image should resolve after explicit-link hiding. Reference-style
+/// images share their definition with links, so the hidden scheme can reach an
+/// image even though only links use it to stay chipless.
+pub(super) fn image_source(src: &str) -> &str {
+    src.strip_prefix(EXPLICIT_SCHEME).unwrap_or(src)
+}
+
 /// `src` with bare web URLs rewritten as `[chip label](url)`. Fences, inline
 /// code, explicit links and HTML tags keep their text byte for byte.
 pub fn rewrite_chips(

@@ -53,6 +53,23 @@ fn only_http_urls_with_hosts_count() {
 }
 
 #[test]
+fn several_links_split_and_composer_sentinels_stop_one() {
+    assert_eq!(
+        split_links("a http://a.dev b https://b.dev/x"),
+        vec![
+            LinkSegment::Text("a ".into()),
+            LinkSegment::Link("http://a.dev".into()),
+            LinkSegment::Text(" b ".into()),
+            LinkSegment::Link("https://b.dev/x".into()),
+        ]
+    );
+    assert_eq!(
+        split_links("https://a.dev\u{E000}skill\u{E001}")[0],
+        LinkSegment::Link("https://a.dev".into())
+    );
+}
+
+#[test]
 fn cache_deduplicates_inflight_and_evicts_the_first_settled_entry() {
     let mut cache = LinkPreviews::default();
     assert!(cache.begin("https://a.dev/"));

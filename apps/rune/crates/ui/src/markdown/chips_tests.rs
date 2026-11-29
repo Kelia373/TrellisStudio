@@ -79,3 +79,12 @@ fn gfm_domains_are_permissive_except_late_underscores() {
     assert!(out.contains("[chip https://foo..com/x](<https://foo..com/x>)"), "{out}");
     assert!(out.contains("https://a_b.c/x"), "{out}");
 }
+
+#[test]
+fn image_sources_unwrap_the_explicit_link_hiding() {
+    let out = rewrite_chips("![alt](https://img.dev/x.png)", true, &mut lookup);
+    let hidden = "termul-explicit:https://img.dev/x.png";
+    assert!(out.contains(hidden), "{out}");
+    assert_eq!(image_source(hidden), "https://img.dev/x.png");
+    assert_eq!(image_source("https://img.dev/x.png"), "https://img.dev/x.png");
+}

@@ -147,7 +147,7 @@ pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: b
                 link(s, classify(url), tx);
             }
         })
-        .images(move |src| images(src))
+        .images(move |src| images(chips::image_source(src)))
         .highlighter(highlighter());
     if let Some(chips) = &hooks.link_chips {
         let chips = chips.clone();
