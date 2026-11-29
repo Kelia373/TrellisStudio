@@ -22,9 +22,13 @@ pub const SECRETS_DIALOG: &str = "automation-secrets";
 /// A secrets call, and the list read it answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretFetch {
-    List { project: String, request: u64 },
-    Set,
-    Delete,
+    List {
+        project: String,
+        request: u64,
+    },
+    /// A write, for the project it was sent for.
+    Set(String),
+    Delete(String),
 }
 
 #[derive(Debug, Default)]
@@ -81,7 +85,12 @@ impl State {
         };
         let secrets = &mut self.automations.secrets;
         if secrets.project.as_deref() != Some(project.as_str()) {
-            *secrets = SecretsUi::default();
+            // The request counter survives, so an old project's late read never matches.
+            let request = secrets.request;
+            *secrets = SecretsUi {
+                request,
+                ..SecretsUi::default()
+            };
         }
         secrets.project = Some(project);
         secrets.editing = None;
@@ -144,11 +153,11 @@ impl State {
         secrets.busy = true;
         self.automation_send(
             Call::SetSecret {
-                project_id: project,
+                project_id: project.clone(),
                 name,
                 value,
             },
-            AutoFetch::Secret(SecretFetch::Set),
+            AutoFetch::Secret(SecretFetch::Set(project)),
         );
     }
 
@@ -162,10 +171,10 @@ impl State {
         self.automations.secrets.busy = true;
         self.automation_send(
             Call::DeleteSecret {
-                project_id: project,
+                project_id: project.clone(),
                 name,
             },
-            AutoFetch::Secret(SecretFetch::Delete),
+            AutoFetch::Secret(SecretFetch::Delete(project)),
         );
     }
 
@@ -183,21 +192,23 @@ impl State {
                     return;
                 }
                 match crate::automations::decode::<Vec<String>>("list_secrets", result) {
-                    Ok(names) => secrets.stored = Some(names.into_iter().collect()),
+                    Ok(names) => {
+                        secrets.stored = Some(names.into_iter().collect());
+                        secrets.error = None;
+                    }
                     Err(error) => secrets.error = Some(error),
                 }
             }
-            SecretFetch::Set | SecretFetch::Delete => {
+            SecretFetch::Set(project) | SecretFetch::Delete(project)
+                if secrets.project.as_deref() != Some(project.as_str()) => {}
+            SecretFetch::Set(_) | SecretFetch::Delete(_) => {
                 secrets.busy = false;
-                let operation = if fetch == SecretFetch::Set {
-                    "set_secret"
-                } else {
-                    "delete_secret"
-                };
+                let set = matches!(fetch, SecretFetch::Set(_));
+                let operation = if set { "set_secret" } else { "delete_secret" };
                 match crate::automations::decode::<serde_json::Value>(operation, result) {
                     Ok(_) => {
                         secrets.error = None;
-                        if fetch == SecretFetch::Set {
+                        if set {
                             secrets.editing = None;
                         }
                         self.secrets_reload();

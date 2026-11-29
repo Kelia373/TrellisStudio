@@ -580,7 +580,7 @@ fn a_parked_run_opens_on_its_approval_step_and_approve_waits_for_the_message() {
     assert_eq!(sent.len(), 1, "{:?}", calls(&s));
     assert_eq!(sent[0].path, "/api/automation-runs/run-3/approval");
     assert_eq!(sent[0].body, Some(json!({ "node_id": "gate", "approved": true })));
-    assert_eq!(s.automations.deciding, Some(true));
+    assert_eq!(s.automations.deciding, Some(("run-3".to_owned(), true)));
     // A second press while the first is in flight sends nothing.
     s.automation_decide(false);
     assert_eq!(s.automations.unsent.len(), 1);
@@ -736,4 +736,26 @@ fn secrets_list_set_and_delete_without_keeping_or_showing_a_value() {
     );
     assert_eq!(s.automations.secrets.error.as_deref(), Some("keyring locked"));
     assert!(!s.automations.secrets.busy);
+}
+
+#[test]
+fn a_late_reply_frees_only_its_own_decision_and_secret_write() {
+    let mut s = on_parked_run();
+    answer_all(&mut s, &host);
+    s.automation_decide(false);
+    let (old, _) = s.automations.unsent.pop().expect("decide");
+    // Another decision is in flight when the first one's reply lands.
+    s.automations.deciding = Some(("run-3".into(), true));
+    s.automation_replied(old, Ok(json!(true)));
+    assert_eq!(s.automations.deciding, Some(("run-3".to_owned(), true)));
+    // A write sent for another project leaves this project's dialog as it is.
+    s.automation_open_secrets();
+    s.automations.unsent.clear();
+    s.automations.secrets.busy = true;
+    s.automation_replied(
+        AutoFetch::Secret(crate::automation_secrets::SecretFetch::Delete("elsewhere".into())),
+        Err(client::http::HttpError::Network("gone".into())),
+    );
+    assert!(s.automations.secrets.busy);
+    assert_eq!(s.automations.secrets.error, None);
 }

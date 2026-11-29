@@ -81,6 +81,8 @@ fn the_decide_card_shows_only_in_the_iteration_that_waits() {
         serde_json::from_value(json!({ "from": "each", "port": "item", "to": "gate" }))
             .expect("edge"),
     );
+    // Before the steps load no iteration is known, so the card (and its retry) shows.
+    assert!(parked_here(&looped, "gate", &overlay(&looped, &[], &picks)));
     picks.insert("each".to_owned(), 1);
     let waiting = overlay(&looped, &steps, &picks);
     assert_eq!(

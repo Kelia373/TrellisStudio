@@ -99,7 +99,12 @@ pub fn parked_here(run: &Run, node_id: &str, overlay: &Overlay) -> bool {
     }
     match overlay.loop_of.get(node_id) {
         None => true,
-        Some(loop_id) => overlay.loops.get(loop_id).and_then(|l| l.picked) == iteration,
+        // No iteration known yet (the steps have not loaded): the card shows, so a failed
+        // read can offer "Try again".
+        Some(loop_id) => match overlay.loops.get(loop_id).and_then(|l| l.picked) {
+            None => true,
+            picked => picked == iteration,
+        },
     }
 }
 

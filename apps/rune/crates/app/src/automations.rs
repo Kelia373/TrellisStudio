@@ -59,8 +59,8 @@ pub enum Act {
     Approve,
     Cancel,
     Seen,
-    /// The approval card's Approve (`true`) or Reject.
-    Decide(bool),
+    /// The approval card's Approve (`true`) or Reject, for the run it was sent for.
+    Decide(String, bool),
 }
 
 impl Act {
@@ -73,7 +73,7 @@ impl Act {
             Act::Approve => "Could not approve",
             Act::Cancel => "Could not cancel the run",
             Act::Seen => "Could not mark the failures seen",
-            Act::Decide(_) => "Could not record the decision",
+            Act::Decide(..) => "Could not record the decision",
         }
     }
 }
@@ -162,8 +162,8 @@ pub struct AutomationsUi {
     pub output_folded: Option<String>,
     /// The approval park the open run was last seen on (`parkKey`): a new one opens its step.
     pub park: Option<(String, Option<u64>)>,
-    /// The decision in flight: Approve (`true`) or Reject.
-    pub deciding: Option<bool>,
+    /// The decision in flight: its run, and Approve (`true`) or Reject.
+    pub deciding: Option<(String, bool)>,
     pub secrets: crate::automation_secrets::SecretsUi,
     /// Loop iterations the run view shows, by for_each id.
     pub picks: BTreeMap<String, u64>,
@@ -498,8 +498,11 @@ impl State {
     }
 
     fn automation_acted(&mut self, act: Act, result: Result<Value, HttpError>) {
-        if let Act::Decide(_) = act {
-            self.automations.deciding = None;
+        if let Act::Decide(run_id, approved) = &act {
+            // Only the reply to the decision in flight frees the card.
+            if self.automations.deciding.as_ref() == Some(&(run_id.clone(), *approved)) {
+                self.automations.deciding = None;
+            }
             match result {
                 Err(e) => {
                     let text = message(e);
@@ -547,7 +550,7 @@ impl State {
                         run.automation_id,
                         run.id
                     );
-                    self.automations.run_id = Some(run.id);
+                    self.automation_open_run(run.id);
                 }
                 Err(e) => {
                     self.toast_error(&format!("{}: unexpected reply: {e}", act.failure()), "")
@@ -694,14 +697,14 @@ impl State {
             return;
         }
         let run_id = run.id.clone();
-        self.automations.deciding = Some(approved);
+        self.automations.deciding = Some((run_id.clone(), approved));
         self.automation_send(
             Call::DecideApproval {
-                run_id,
+                run_id: run_id.clone(),
                 node_id,
                 approved,
             },
-            AutoFetch::Act(Act::Decide(approved)),
+            AutoFetch::Act(Act::Decide(run_id, approved)),
         );
     }
 

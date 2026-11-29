@@ -127,7 +127,11 @@ fn approval_card(s: &State, t: &'static Tokens, run: &Run, steps: Option<&[Step]
     let gated = !s.writes_admitted();
     let message = approval_message(run, steps);
     let failed = steps.is_none() && ui.steps.error.is_some();
-    let pending = ui.deciding;
+    let pending = ui
+        .deciding
+        .as_ref()
+        .filter(|(id, _)| *id == run.id)
+        .map(|(_, approved)| *approved);
     let mut card = col()
         .key("automation-approval")
         .role("region")
