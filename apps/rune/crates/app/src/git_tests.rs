@@ -271,7 +271,7 @@ fn a_stale_hunk_toasts_reacts_failure_without_the_patch() {
 #[test]
 fn a_binary_diff_shows_no_hunk_control_and_sends_no_hunk_write() {
     let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1111111..2222222 100644\nBinary files a/src/a.rs and b/src/a.rs differ\n";
-    let mut rt = runtime_with_diff(diff, false);
+    let rt = runtime_with_diff(diff, false);
     assert!(hunk_keys(&rt).is_empty(), "binary files have no hunks to stage");
     assert!(!rt.elements().iter().any(|e| e.label.as_deref() == Some("Stage hunk")));
     assert!(!rt.state.git.unsent.iter().any(|(_, r)| r.path == "/git/stage-hunk"));
