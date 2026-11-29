@@ -75,6 +75,8 @@ pub struct Hooks<S> {
     pub pick_agent: OnAdd<S>,
     /// A chat's agent switch: an agent row, the cancel button, Wait or Cancel turn and switch.
     pub switch: super::agent_menu::OnSwitch<S>,
+    /// The agent and model selector (`SelectorPanelV2`), when the host draws it.
+    pub selector: super::selector::SelectorHooks<S>,
     pub remove_attachment: OnIndex<S>,
     pub queue: OnQueue<S>,
     /// The mode chip and the context ring.
@@ -99,6 +101,7 @@ impl<S> Clone for Hooks<S> {
             agent: self.agent.clone(),
             pick_agent: self.pick_agent.clone(),
             switch: self.switch.clone(),
+            selector: self.selector.clone(),
             remove_attachment: self.remove_attachment.clone(),
             queue: self.queue.clone(),
             control: self.control.clone(),
@@ -152,6 +155,8 @@ pub struct Spec<'a> {
     pub agent_open: bool,
     /// A chat's agent switch; the launcher has none.
     pub switch: Option<super::agent_menu::SwitchView>,
+    /// The agent and model selector; when set it replaces the plain agent menu.
+    pub selector: Option<super::selector::SelectorSpec<'a>>,
     /// The working copy under the card.
     pub foot: Foot,
     pub attachments: &'a [Attachment],
@@ -662,7 +667,15 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
         .gap(4.0)
         .items_center()
         .min_w(0.0);
-    if let Some(agent) = &spec.agent {
+    if let Some(selector) = &spec.selector {
+        let close = hooks.agent.clone();
+        let chip = super::selector::selector_chip(t, selector, &hooks.selector, move |s: &mut S| close(s, false), layer);
+        if spec.place == Place::Phone {
+            start = start.child(chip);
+        } else {
+            end = end.child(chip);
+        }
+    } else if let Some(agent) = &spec.agent {
         let chip = super::agent_menu::agent_chip(t, &spec, agent, hooks, layer);
         if spec.place == Place::Phone {
             start = start.child(chip);

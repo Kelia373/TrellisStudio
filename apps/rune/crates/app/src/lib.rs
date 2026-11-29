@@ -12,11 +12,16 @@
 
 #![forbid(unsafe_code)]
 
+mod agent_auth;
+#[cfg(test)]
+mod agent_auth_tests;
 mod agent_host;
 mod agent_icons;
 mod agent_switch;
 #[cfg(test)]
 mod agent_switch_tests;
+#[cfg(test)]
+mod composer_selector_tests;
 mod answers;
 mod browser_host;
 mod bug_report;
@@ -51,6 +56,9 @@ mod command_editor_view;
 mod command_history;
 mod composer;
 mod composer_agents;
+mod composer_selector;
+mod composer_selector_setup;
+mod composer_selector_view;
 mod composer_sheet;
 mod composer_view;
 mod controls;
@@ -87,6 +95,7 @@ mod history_host;
 mod host;
 mod ids;
 mod keys;
+mod link_previews;
 mod launch;
 mod new_chat;
 #[cfg(test)]
@@ -258,6 +267,8 @@ pub struct State {
     pub mcp_ui: settings_mcp::McpUi,
     pub subagents_ui: settings_subagents::SubagentsUi,
     pub accounts_ui: settings_accounts::AccountsUi,
+    /// The browser-auth paste-back and device-code prompts.
+    pub agent_auth: agent_auth::AgentAuthUi,
     pub(crate) sync: sync::Sync,
     /// The Report a Bug dialog.
     pub bug: bug_report::BugReportUi,
@@ -339,6 +350,7 @@ impl Default for State {
             mcp_ui: settings_mcp::McpUi::default(),
             subagents_ui: settings_subagents::SubagentsUi::default(),
             accounts_ui: settings_accounts::AccountsUi::default(),
+            agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
             first_run: first_run::FirstRun::default(),
@@ -462,6 +474,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Before `sync_new_chat`, so the launcher New chat opened gets its focus this poll.
     changed |= state.run_workspace_requests();
     state.sync_new_chat(tx);
+    state.link_previews_tick();
     state.read_agents();
     changed |= state.flush_chat();
     let (retried, next_retry) = state.fire_retries(now);
@@ -473,10 +486,12 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.sync_editors();
     state.sync_explorer();
     let next_git = state.git_tick();
+    changed |= state.github_reap_owner();
     let next_github = state.github_tick();
     let next_mcp = state.mcp_tick(now);
     let next_catalog = state.catalog_tick(now);
     let next_accounts = state.accounts_tick(now);
+    let next_selector = state.selector_tick(now);
     let next_completion = state.pump_command_editors(tx);
     state.history_tick();
     let next_first_run = state.first_run_tick(now);
@@ -503,6 +518,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_first_run,
         next_catalog,
         next_accounts,
+        next_selector,
         next_completion,
         next_automation,
         next_preview,

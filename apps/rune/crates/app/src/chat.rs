@@ -56,6 +56,10 @@ pub struct ChatUi {
     pub(crate) pending_arm: std::collections::BTreeMap<String, (String, f64)>,
     /// Pictures for images in replies; set up with the app's waker.
     pub images: Option<std::rc::Rc<crate::chat_images::ChatImages>>,
+    /// Link-chip previews for this renderer session.
+    pub previews: std::rc::Rc<std::cell::RefCell<model::link_previews::LinkPreviews>>,
+    /// Bare links reported by rendered rows, scanned once per message version.
+    pub(crate) link_scan: std::rc::Rc<std::cell::RefCell<crate::link_previews::LinkScan>>,
 }
 
 /// `ACP_EVENTS` to store action, for the session events the model handles.
@@ -325,7 +329,7 @@ impl State {
                     json!({ "agentId": agent_id, "sessionId": session_id }),
                     Pending::Host("Could not stop the turn"),
                 ),
-                Effect::ActionRejected { message } if self.mcp_rejected(&message) => {}
+                Effect::ActionRejected { message } if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) => {}
                 Effect::ActionRejected { message } => {
                     self.composer.rejected = true;
                     self.toast_error("Could not send your message", &message);
@@ -340,9 +344,7 @@ impl State {
                     Err(e) => log::warn!("[automations] ignored an automation_changed event with an unexpected shape: {e}"),
                 },
                 Effect::RequestAutomationResync => self.automation_changed(None),
-                Effect::PersistModelCatalog { config_id, .. } => {
-                    log::info!("[chat] model list of {config_id} not saved: the Rune client has no catalog store yet");
-                }
+                Effect::PersistModelCatalog { config_id, catalog } => self.persist_model_catalog(config_id, catalog),
                 other => {
                     if let Some(other) = self
                         .run_control(other)
@@ -355,6 +357,7 @@ impl State {
                 }
             }
         }
+        self.agent_auth_prune();
         self.arm_when_turn_cleared();
     }
 

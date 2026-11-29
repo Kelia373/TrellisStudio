@@ -1,0 +1,421 @@
+//! The selector's persistence at work: favorites keep React's key and shape with one write in
+//! flight, and a saved model list whose read failed is asked again.
+
+use client::ws::{Command, Output};
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsError, WsRequestType};
+use ui::composer::selector::{NavKey, SelectorAct};
+
+use crate::composer::Host;
+use crate::tests::loaded;
+
+/// The store calls sent since `from`, as (call, key, value).
+fn store_calls(s: &crate::State, kind: WsRequestType, from: usize) -> Vec<(u64, String, Value)> {
+    s.sync.sent[from..]
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { call, kind: k, payload, .. } if *k == kind => Some((
+                *call,
+                payload["key"].as_str().unwrap_or_default().to_owned(),
+                payload.get("value").map(|v| v.get("data").cloned().unwrap_or_else(|| v.clone())).unwrap_or(Value::Null),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ok(s: &mut crate::State, call: u64) {
+    s.apply(Output::Reply { call, result: Ok(Some(json!({ "revision": 1 }))) });
+}
+
+/// Answers the pending favorites read with `stored` (`None`: nothing stored yet).
+fn answer_favorites_read(s: &mut crate::State, stored: Option<Value>) {
+    let key = s.device_key("termul.favoriteModels.v1");
+    let call = store_calls(s, WsRequestType::StoreRead, 0)
+        .into_iter()
+        .rev()
+        .find(|(_, k, _)| *k == key)
+        .map(|(c, _, _)| c)
+        .expect("the favorites were read");
+    let reply = match stored {
+        Some(list) => json!({ "revision": 2, "value": { "_version": 1, "data": list } }),
+        None => json!({ "revision": 0 }),
+    };
+    s.apply(Output::Reply { call, result: Ok(Some(reply)) });
+}
+
+fn star(model: &str) -> SelectorAct {
+    SelectorAct::ToggleFavorite {
+        config_id: "agent-1".into(),
+        model_id: model.into(),
+        options: None,
+        in_favorites: false,
+    }
+}
+
+#[test]
+fn favorites_save_one_write_at_a_time_under_reacts_key() {
+    let mut s = loaded();
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    let from = s.sync.sent.len();
+    s.selector_act(&host, star("opus"), &mut tx);
+    assert!(store_calls(&s, WsRequestType::StoreWrite, from).is_empty(), "held until the stored list is read");
+    answer_favorites_read(&mut s, None);
+    let key = s.device_key("termul.favoriteModels.v1");
+    let writes = store_calls(&s, WsRequestType::StoreWrite, from);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].1, key);
+    let first = &writes[0].2;
+    assert_eq!(first.as_array().map(Vec::len), Some(1));
+    assert_eq!(first[0]["configId"], "agent-1");
+    assert_eq!(first[0]["modelId"], "opus");
+    assert!(first[0]["addedAt"].as_str().is_some_and(|t| t.ends_with('Z')), "an ISO time");
+
+    s.selector_act(&host, star("sonnet"), &mut tx);
+    assert_eq!(store_calls(&s, WsRequestType::StoreWrite, from).len(), 1, "the second toggle waits for the first write");
+    ok(&mut s, writes[0].0);
+    let writes = store_calls(&s, WsRequestType::StoreWrite, from);
+    assert_eq!(writes.len(), 2, "the queued toggle goes out after the reply");
+    let models: Vec<&str> = writes[1].2.as_array().unwrap().iter().filter_map(|f| f["modelId"].as_str()).collect();
+    assert_eq!(models, ["opus", "sonnet"], "the whole list, both starred");
+    ok(&mut s, writes[1].0);
+    assert_eq!(s.composer.selector.favorites.list().len(), 2);
+}
+
+#[test]
+fn a_refused_favorite_write_rolls_the_star_back() {
+    let mut s = loaded();
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    let from = s.sync.sent.len();
+    s.selector_act(&host, star("opus"), &mut tx);
+    answer_favorites_read(&mut s, None);
+    let writes = store_calls(&s, WsRequestType::StoreWrite, from);
+    let error = WsError { code: "store_error".into(), message: "disk full".into(), details: None };
+    s.apply(Output::Reply { call: writes[0].0, result: Err(error) });
+    assert!(s.composer.selector.favorites.list().is_empty(), "the optimistic star is undone");
+}
+
+#[test]
+fn a_saved_model_list_whose_read_failed_is_read_again() {
+    let mut s = loaded();
+    s.agents_loaded(Some(json!([{ "id": "agent-1", "name": "Agent", "command": "agent", "args": [], "env": {} }])));
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    let catalog_key = s.device_key("agents/model-catalog/agent-1");
+    let catalog_reads = |s: &crate::State, from: usize| -> Vec<u64> {
+        store_calls(s, WsRequestType::StoreRead, from).into_iter().filter(|(_, k, _)| *k == catalog_key).map(|(c, _, _)| c).collect()
+    };
+
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    let reads = catalog_reads(&s, from);
+    assert_eq!(reads.len(), 1, "opening the panel reads the agent's saved list");
+    let error = WsError { code: "store_error".into(), message: String::new(), details: None };
+    s.apply(Output::Reply { call: reads[0], result: Err(error) });
+    assert!(!s.composer.selector.catalogs.is_read("agent-1"), "a failed read records nothing");
+
+    s.selector_act(&host, SelectorAct::Open(false), &mut tx);
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    let reads = catalog_reads(&s, from);
+    assert_eq!(reads.len(), 1, "the next opening asks again");
+    s.apply(Output::Reply { call: reads[0], result: Ok(Some(json!({ "revision": 0 }))) });
+    assert!(s.composer.selector.catalogs.is_read("agent-1"), "an empty read is a result");
+
+    s.selector_act(&host, SelectorAct::Open(false), &mut tx);
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    assert!(catalog_reads(&s, from).is_empty(), "a resolved read is not repeated");
+}
+
+/// Answers the `acp/agents` read with `list`, as the host does.
+fn read_agents(s: &mut crate::State, list: Value) {
+    let call = store_calls(s, WsRequestType::StoreRead, 0)
+        .into_iter()
+        .rev()
+        .find(|(_, k, _)| k == "shared/lww/acp/agents")
+        .map(|(c, _, _)| c);
+    match call {
+        Some(call) => s.apply(Output::Reply { call, result: Ok(Some(json!({ "revision": 3, "value": { "_version": 1, "data": list } }))) }),
+        None => panic!("the agent configs were never read"),
+    }
+}
+
+/// Agent 1 is saved; the host's catalog offers Gemini, not set up yet.
+const SAVED: &str = r#"[{ "id": "agent-1", "name": "Agent", "command": "agent", "args": [], "env": {} }]"#;
+const GEMINI: &str = "acp-registry:gemini";
+
+fn with_catalog() -> (crate::State, Host) {
+    let mut s = loaded();
+    s.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), crate::sync::Pending::ReadAgents);
+    read_agents(&mut s, serde_json::from_str(SAVED).unwrap());
+    s.composer.selector.acp_catalog = Some(json!({ "agents": [
+        { "id": "gemini", "name": "Gemini", "status": "ready", "installed": { "command": "gemini", "args": ["--acp"] } }
+    ]}));
+    (s, Host::Launcher("p-a".into()))
+}
+
+fn agents_writes(s: &crate::State, from: usize) -> Vec<(u64, Value)> {
+    s.sync.sent[from..]
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { call, kind: WsRequestType::StoreWrite, payload, .. } if payload["key"] == "shared/lww/acp/agents" => {
+                Some((*call, payload.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn raw_agents(s: &crate::State) -> Vec<Value> {
+    s.composer.agents.iter().map(|a| a.raw.clone()).collect()
+}
+
+#[test]
+fn setup_saves_the_agent_list_over_its_revision_and_rolls_back_when_refused() {
+    let (mut s, host) = with_catalog();
+    let before = raw_agents(&s);
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.selector_act(&host, SelectorAct::OpenSetup(GEMINI.into()), &mut tx);
+
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::SetupStart, &mut tx);
+    let writes = agents_writes(&s, from);
+    assert_eq!(writes.len(), 1, "one write of the whole list");
+    assert_eq!(writes[0].1["baseRevision"], 3, "over the revision read");
+    let ids: Vec<&str> = writes[0].1["value"]["data"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert_eq!(ids, ["agent-1", GEMINI], "Gemini is appended to the saved list");
+    assert_eq!(raw_agents(&s).len(), 2, "the list shows it at once");
+    assert_eq!(s.draft(&host).map(|d| d.selector.setup_save.clone()), Some(model::selector::SaveState::Saving));
+
+    let error = WsError { code: "store_error".into(), message: "disk full".into(), details: None };
+    s.apply(Output::Reply { call: writes[0].0, result: Err(error) });
+    assert_eq!(
+        s.draft(&host).map(|d| d.selector.setup_save.clone()),
+        Some(model::selector::SaveState::Failed { message: "disk full".into() }),
+        "the setup screen shows the failure"
+    );
+    assert_eq!(raw_agents(&s), before, "the list is restored exactly as read");
+    assert!(s.toasts.visible().is_empty(), "no generic settings toast");
+}
+
+#[test]
+fn a_saved_agent_starts_and_signs_in_with_a_typed_key_then_starts_again() {
+    let (mut s, host) = with_catalog();
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.selector_act(&host, SelectorAct::OpenSetup(GEMINI.into()), &mut tx);
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::SetupStart, &mut tx);
+    let writes = agents_writes(&s, from);
+    s.apply(Output::Reply { call: writes[0].0, result: Ok(Some(json!({ "revision": 4 }))) });
+    s.flush_chat();
+    assert_eq!(s.draft(&host).map(|d| d.selector.setup_save.clone()), Some(model::selector::SaveState::Idle));
+
+    // The save starts the agent in the project folder.
+    let spawn = store_calls_of(&s, WsRequestType::SpawnAgent).pop().expect("the saved agent starts");
+    assert_eq!(spawn.1["config"]["configId"], GEMINI);
+    let methods = json!([{ "id": "gemini-key", "name": "Use an API key", "type": "env_var" }]);
+    s.apply(Output::Reply { call: spawn.0, result: Ok(Some(json!({ "agentId": "agent-g", "capabilities": {}, "authMethods": methods }))) });
+    s.flush_chat();
+    // Its session asks for a sign-in.
+    let key = model::acp::State::prepare_key(GEMINI, "/w/alpha");
+    s.chat.acp.prepare_chat_errors.insert(key, json!({ "category": "auth", "label": "Sign in to Gemini", "detail": "" }));
+    let draft = s.draft(&host).expect("draft");
+    let view = s.selector_setup_view(&host, draft).expect("the setup screen");
+    assert!(matches!(view.phase, model::selector::SetupPhase::SignIn { .. }), "{:?}", view.phase);
+    let sign = view.sign_in.expect("sign-in actions");
+    assert_eq!(sign.methods.iter().map(|m| (m.id.as_str(), m.kind.as_str())).collect::<Vec<_>>(), [("gemini-key", "api-key")]);
+
+    s.draft_mut(&host).selector_api_key = rune::TextEdit::new("sk-typed-key");
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::SignInApiKey { config_id: GEMINI.into(), method_id: "gemini-key".into() }, &mut tx);
+    s.flush_chat();
+    let auth = store_calls_of(&s, WsRequestType::AuthenticateAgent);
+    let (auth_call, payload) = auth.last().cloned().expect("authenticate goes to the host");
+    assert_eq!(payload, json!({ "agentId": "agent-g", "methodId": "gemini-key", "apiKey": "sk-typed-key" }));
+    assert!(s.draft(&host).is_some_and(|d| d.selector_api_key.text.is_empty()), "the typed key is not kept");
+    assert!(s.sync.sent.len() > from);
+
+    let before = s.sync.sent.len();
+    s.apply(Output::Reply { call: auth_call, result: Ok(Some(json!({}))) });
+    s.flush_chat();
+    assert!(s.composer.selector.signing_in.is_none(), "the method stops spinning");
+    let again = s.sync.sent[before..].iter().any(|c| {
+        matches!(c, Command::Call { kind: WsRequestType::CreateSession | WsRequestType::SpawnAgent, .. })
+    });
+    assert!(again, "the agent starts again after the sign-in");
+}
+
+/// The calls of `kind` sent so far, with their ids.
+fn store_calls_of(s: &crate::State, kind: WsRequestType) -> Vec<(u64, Value)> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { call, kind: k, payload, .. } if *k == kind => Some((*call, payload.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_star_tapped_before_the_favorites_read_never_shrinks_the_stored_list() {
+    let mut s = loaded();
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.selector_act(&host, star("opus"), &mut tx);
+    assert!(store_calls(&s, WsRequestType::StoreWrite, from).is_empty(), "no write before the read lands");
+    assert!(s.composer.selector.favorites.contains(&model::selector::favorite_key("agent-1", "opus", None)), "the star shows");
+
+    let stored = json!([
+        { "configId": "agent-1", "modelId": "sonnet", "addedAt": "2026-11-01T00:00:00.000Z" },
+        { "configId": "agent-2", "modelId": "gpt", "addedAt": "2026-11-02T00:00:00.000Z" }
+    ]);
+    answer_favorites_read(&mut s, Some(stored));
+    let writes = store_calls(&s, WsRequestType::StoreWrite, from);
+    assert_eq!(writes.len(), 1);
+    let mut models: Vec<&str> = writes[0].2.as_array().unwrap().iter().filter_map(|f| f["modelId"].as_str()).collect();
+    models.sort_unstable();
+    assert_eq!(models, ["gpt", "opus", "sonnet"], "the stored list plus the new star");
+}
+
+#[test]
+fn a_failed_favorites_read_writes_nothing_and_is_asked_again() {
+    let mut s = loaded();
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    let from = s.sync.sent.len();
+    s.selector_act(&host, star("opus"), &mut tx);
+    let key = s.device_key("termul.favoriteModels.v1");
+    let reads = |s: &crate::State| store_calls(s, WsRequestType::StoreRead, from).into_iter().filter(|(_, k, _)| *k == key).count();
+    assert_eq!(reads(&s), 1);
+    let (call, _, _) = store_calls(&s, WsRequestType::StoreRead, from).into_iter().rfind(|(_, k, _)| *k == key).unwrap();
+    let error = WsError { code: "store_error".into(), message: "busy".into(), details: None };
+    s.apply(Output::Reply { call, result: Err(error) });
+    assert!(store_calls(&s, WsRequestType::StoreWrite, from).is_empty(), "a failed read never writes");
+    let due = s.selector_tick(s.now).expect("a retry is scheduled");
+    assert_eq!(reads(&s), 1, "not before its time");
+    s.selector_tick(due);
+    assert_eq!(reads(&s), 2, "the read is asked again");
+    answer_favorites_read(&mut s, None);
+    assert_eq!(store_calls(&s, WsRequestType::StoreWrite, from).len(), 1, "then the held star is written");
+}
+
+#[test]
+fn reads_lost_before_the_link_are_asked_again_on_connect() {
+    let mut s = loaded();
+    s.agents_loaded(Some(serde_json::from_str(SAVED).unwrap()));
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    let fav_key = s.device_key("termul.favoriteModels.v1");
+    let catalog_key = s.device_key("agents/model-catalog/agent-1");
+    let count = |s: &crate::State, key: &str| store_calls(s, WsRequestType::StoreRead, 0).iter().filter(|(_, k, _)| k == key).count();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    assert_eq!((count(&s, &fav_key), count(&s, &catalog_key)), (1, 1));
+    // Those calls never answer (no link yet); reopening asks for nothing while they look out.
+    s.selector_act(&host, SelectorAct::Open(false), &mut tx);
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    assert_eq!((count(&s, &fav_key), count(&s, &catalog_key)), (1, 1));
+    // A new link clears both flags, so the next opening reads again.
+    s.begin();
+    s.selector_act(&host, SelectorAct::Open(false), &mut tx);
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    assert_eq!((count(&s, &fav_key), count(&s, &catalog_key)), (2, 2));
+}
+
+#[test]
+fn the_launchers_model_pick_is_applied_to_its_new_chat() {
+    // As `new_chat_tests`: alpha shown, its reads answered, one agent picked.
+    let mut s = crate::tests::showing_alpha();
+    s.apply(crate::tests::read_reply(7, Value::Null));
+    s.apply(crate::tests::read_reply(8, Value::Null));
+    s.agents_loaded(Some(serde_json::from_str(SAVED).unwrap()));
+    s.last_agent_loaded(Some(json!({ "agentId": "agent-1", "mode": "acp" })));
+    s.open_new_chat(None, None, "test");
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::PickModel { config_id: None, model_id: "opus".into(), values: None }, &mut tx);
+    assert!(s.composer.selector.launcher_picks.contains_key(&host), "the pick waits for the launch");
+    s.draft_mut(&host).edit.insert("go");
+    s.composer_send(&host);
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-9" }))));
+    let models = json!({ "currentModelId": "sonnet", "availableModels": [
+        { "modelId": "sonnet", "name": "Sonnet" }, { "modelId": "opus", "name": "Opus" }
+    ]});
+    s.launch_created("agent-9".into(), Ok(Some(json!({ "sessionId": "chat-9", "models": models }))));
+    s.flush_chat();
+    let set = store_calls_of(&s, WsRequestType::SetModel);
+    assert_eq!(set.last().map(|(_, p)| (p["sessionId"].clone(), p["modelId"].clone())), Some((json!("chat-9"), json!("opus"))));
+    assert!(s.composer.selector.launcher_picks.is_empty(), "the pick is used once");
+}
+
+#[test]
+fn arrows_move_the_search_highlight_and_enter_picks_the_row() {
+    let mut s = loaded();
+    s.agents_loaded(Some(json!([
+        { "id": "cfg-x", "name": "Zeta" },
+        { "id": "cfg-a", "name": "Alpha One" },
+        { "id": "cfg-b", "name": "Alpha Two" }
+    ])));
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.draft_mut(&host).selector_search = rune::TextEdit::new("alpha");
+    s.selector_act(&host, SelectorAct::SearchChanged, &mut tx);
+    let hl = |s: &crate::State| s.draft(&host).map(|d| d.selector.highlight);
+    assert_eq!(hl(&s), Some(0));
+    s.selector_act(&host, SelectorAct::SearchKey(NavKey::Down), &mut tx);
+    assert_eq!(hl(&s), Some(1));
+    s.selector_act(&host, SelectorAct::SearchKey(NavKey::Down), &mut tx);
+    assert_eq!(hl(&s), Some(0), "Down wraps to the first row");
+    s.selector_act(&host, SelectorAct::SearchKey(NavKey::Up), &mut tx);
+    assert_eq!(hl(&s), Some(1), "Up wraps to the last row");
+    s.selector_act(&host, SelectorAct::SearchKey(NavKey::Enter), &mut tx);
+    assert_eq!(s.composer.picked.as_deref(), Some("cfg-b"), "Enter picks the highlighted agent");
+    s.selector_act(&host, SelectorAct::SearchKey(NavKey::Escape), &mut tx);
+    s.selector_act(&host, SelectorAct::SearchKey(NavKey::Escape), &mut tx);
+    assert!(!s.draft(&host).is_some_and(|d| d.agent_open), "Escape closes the panel");
+}
+
+#[test]
+fn a_typed_api_key_is_never_drawn() {
+    let (mut s, host) = with_catalog();
+    s.open_new_chat(None, None, "test");
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.selector_act(&host, SelectorAct::OpenSetup(GEMINI.into()), &mut tx);
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::SetupStart, &mut tx);
+    let writes = agents_writes(&s, from);
+    s.apply(Output::Reply { call: writes[0].0, result: Ok(Some(json!({ "revision": 4 }))) });
+    s.flush_chat();
+    let spawn = store_calls_of(&s, WsRequestType::SpawnAgent).pop().expect("the saved agent starts");
+    let methods = json!([{ "id": "gemini-key", "name": "Use an API key", "type": "env_var" }]);
+    s.apply(Output::Reply { call: spawn.0, result: Ok(Some(json!({ "agentId": "agent-g", "capabilities": {}, "authMethods": methods }))) });
+    s.flush_chat();
+    let key = model::acp::State::prepare_key(GEMINI, "/w/alpha");
+    s.chat.acp.prepare_chat_errors.insert(key, json!({ "category": "auth", "label": "Sign in to Gemini", "detail": "" }));
+    const SECRET: &str = "sk-live-0123456789";
+    s.draft_mut(&host).selector_api_key = rune::TextEdit::new(SECRET);
+
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.05);
+    let elements = rt.elements();
+    assert!(
+        elements.iter().any(|e| e.label.as_deref() == Some("API key")),
+        "the sign-in screen shows its API key field"
+    );
+    for e in &elements {
+        for shown in [e.text.as_deref(), e.label.as_deref()].into_iter().flatten() {
+            assert!(!shown.contains(SECRET) && !shown.contains("0123456789"), "the key is drawn in {:?}: {shown}", e.key);
+        }
+    }
+    assert_eq!(rt.state.draft(&host).map(|d| d.selector_api_key.text.clone()).as_deref(), Some(SECRET), "the real value stays for submit");
+}

@@ -39,6 +39,8 @@ mod html_preview;
 // NTFS directory junctions (worktree symlink fallback, Claude account linker).
 #[cfg(windows)]
 mod junction;
+// Removes a leftover pre-rename (0.4.x) install on Windows startup (#2156).
+mod legacy_uninstall;
 mod logging;
 pub mod mcp_catalog;
 mod media_bytes;
@@ -540,14 +542,6 @@ fn is_shell_available(shell_path: &str) -> bool {
     {
         Path::new(shell_path).exists()
     }
-}
-
-/// Register default application migrations
-///
-/// This function is called during app setup to register all known migrations.
-/// Add new migrations here as the application schema evolves.
-fn register_default_migrations(_manager: &MigrationManager) {
-    // Intentionally left empty until real migrations are implemented.
 }
 
 fn get_main_webview_window<R: tauri::Runtime>(
@@ -1338,6 +1332,10 @@ pub fn run() {
             // Startup diagnostic banner (issue #244): version, OS/arch, build
             // channel, session id, and resolved log path on a single line.
             logging::log_startup_banner(&handle);
+            // A leftover 0.4.x uninstaller can delete the shared agent
+            // history through the account junctions (#2156).
+            #[cfg(windows)]
+            legacy_uninstall::spawn_remove_legacy_install();
             brand_env::flush_deprecations();
             for key in &engine_scrub.changed {
                 log::warn!("[perimeter] removed engine debug setting from the environment: {key}");
@@ -2093,43 +2091,11 @@ pub fn run() {
             app.manage(remote_state);
 
             // Register default migrations
-            register_default_migrations(migration_manager.as_ref());
+            migrations::register_default_migrations(migration_manager.as_ref());
 
-            let migration_result = migration_manager.run_migrations();
-            let mut migration_failures = Vec::new();
-
-            if !migration_result.success {
-                migration_failures.push(
-                    migration_result
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "unknown migration error".to_string()),
-                );
-            }
-
-            if let Some(results) = migration_result.data.as_ref() {
-                for result in results.iter().filter(|result| !result.success) {
-                    migration_failures.push(format!(
-                        "Migration {} failed: {}",
-                        result.version,
-                        result.error.as_deref().unwrap_or("unknown migration error")
-                    ));
-                }
-
-                if migration_failures.is_empty() && !results.is_empty() {
-                    log::info!(
-                        "Completed {} data migration(s) during startup",
-                        results.len()
-                    );
-                }
-            }
-
-            if !migration_failures.is_empty() {
-                let failure_message = format!(
-                    "Data migration startup failed:\n{}",
-                    migration_failures.join("\n")
-                );
-
+            if let Err(failure_message) =
+                migrations::run_startup_migrations(migration_manager.as_ref())
+            {
                 let _ = app.emit("startup-migration-failed", failure_message.clone());
                 log::error!("{}", failure_message);
 

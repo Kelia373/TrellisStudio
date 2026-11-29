@@ -7,16 +7,26 @@ use std::rc::Rc;
 
 use super::timeline::{Activity, Item, Row, RowKind, message_text, tool_id};
 use super::{Ctx, placeholder, tool_call};
-use crate::markdown;
+use crate::markdown::{self, LinkChipView, classify};
 use crate::type_::sans;
-use crate::{BubbleAlign, BubbleVariant, IconActionButton, IconActionSize};
+use crate::{BubbleAlign, BubbleLink, BubbleVariant, IconActionButton, IconActionSize};
+
+fn scan_message<S>(ctx: &Ctx<S>, message: &model::acp::types::ChatMessage) {
+    if let Some(scan) = &ctx.hooks.link_scan {
+        scan(&ctx.session, message, false);
+    }
+}
 
 pub(super) fn build<S: 'static>(ctx: &Ctx<S>, s: &S, r: &Row, n: usize) -> El {
     let messages = ctx.messages(s);
     let last = n + 1 == ctx.rows.len();
     let body = match &r.kind {
-        RowKind::User(i) => messages.get(*i).map(|m| user(ctx, &message_text(m), last)),
+        RowKind::User(i) => messages.get(*i).map(|m| {
+            scan_message(ctx, m);
+            user(ctx, &message_text(m), last)
+        }),
         RowKind::Reply { index, tail } => messages.get(*index).map(|m| {
+            scan_message(ctx, m);
             let streaming = m.streaming && last;
             reply(ctx, &m.id, &message_text(m), streaming, *tail && !m.streaming, last)
         }),
@@ -66,12 +76,14 @@ fn actions<S: 'static>(ctx: &Ctx<S>, text: String, user: bool, pinned: bool) -> 
 
 /// The user's turn: a tinted bubble at the end of the row, `max-w-[85%]`, with its actions.
 fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
-    let (shown, spans) = pills_inline(ctx.t, words);
-    let bubble = crate::Bubble::new(shown)
-        .spans(spans)
-        .variant(BubbleVariant::Tinted)
-        .align(BubbleAlign::End)
-        .build(ctx.t);
+    let (shown, spans, links) = user_inline(ctx.t, words, &ctx.hooks);
+    let bubble = crate::Bubble::new(shown).spans(spans).links(links).variant(BubbleVariant::Tinted).align(BubbleAlign::End);
+    let on_link = ctx.hooks.on_link.clone();
+    let bubble = bubble.build_with_links(ctx.t, move |s: &mut S, url: &str, tx: &mut rune::Tx| {
+        if tx.button() != rune::PointerButton::Middle {
+            on_link(s, classify(url), tx);
+        }
+    });
     col()
         .w_full()
         .py(8.0)
@@ -80,25 +92,53 @@ fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
         .child(col().w_frac(0.85).items_end().gap(4.0).child(bubble).child(actions(ctx, crate::composer::wire::copy_text(words), true, last)))
 }
 
-/// A sent message's composer tokens as their labels on a chip (`ChatMessage`'s inline pills).
-fn pills_inline(t: &theme::Tokens, display: &str) -> (String, Vec<rune::Span>) {
-    if !display.contains(|c: char| ('\u{E000}'..='\u{E00F}').contains(&c)) {
-        return (display.to_owned(), Vec::new());
+
+/// React caps the chip label at about 48 columns; keep the same compact bubble.
+fn chip_label(label: &str) -> String {
+    const MAX: usize = 48;
+    if label.chars().count() <= MAX {
+        return label.to_owned();
     }
+    let mut short: String = label.chars().take(MAX - 1).collect();
+    short.push('…');
+    short
+}
+
+/// A sent message's composer tokens and bare URLs as their chips (`UserMessageText`).
+fn user_inline<S>(t: &theme::Tokens, display: &str, hooks: &crate::markdown::Hooks<S>) -> (String, Vec<rune::Span>, Vec<BubbleLink>) {
     let mut out = String::new();
     let mut spans = Vec::new();
+    let mut links = Vec::new();
     for part in crate::composer::parse_display(display).parts {
         match part {
-            crate::composer::Part::Text(text) => out.push_str(&text),
             crate::composer::Part::Pill(pill) => {
                 let start = out.len();
                 out.push_str(&pill.label());
                 let ink = if matches!(pill, crate::composer::Pill::Skill { .. }) { t.colors.primary } else { t.colors.foreground };
                 spans.push(rune::Span::new(start, out.len()).bg(t.colors.muted, 3.0).color(ink).weight(500.0));
             }
+            crate::composer::Part::Text(text) => {
+                for segment in model::link_previews::split_links(&text) {
+                    match segment {
+                        model::link_previews::LinkSegment::Text(text) => out.push_str(&text),
+                        model::link_previews::LinkSegment::Link(url) => {
+                            let chip = hooks.link_chips.as_ref().and_then(|chips| chips(&url, true));
+                            if let Some(LinkChipView { label, icon }) = chip {
+                                let label = chip_label(&label);
+                                let start = out.len();
+                                out.push_str(&label);
+                                spans.push(rune::Span::new(start, out.len()).color(t.colors.primary).underline(t.colors.primary).weight(500.0));
+                                links.push(BubbleLink { range: start..out.len(), url, icon });
+                            } else {
+                                out.push_str(&url);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    (out, spans)
+    (out, spans, links)
 }
 
 /// A visible reply: its prose in a ghost bubble, then the turn's actions on its tail, shown
@@ -254,6 +294,7 @@ fn step<S: 'static>(ctx: &Ctx<S>, s: &S, item: &Item, active: bool) -> El {
         }
         Item::Message(i) => {
             let Some(m) = messages.get(*i) else { return el() };
+            scan_message(ctx, m);
             markdown::prose(t, &format!("md-{}", m.id), &message_text(m), active && m.streaming, &ctx.hooks)
         }
         Item::Switch(_) => el(),
@@ -276,3 +317,7 @@ fn tool_card<S: 'static>(ctx: &Ctx<S>, s: &S, tool: &model::acp::types::Object) 
     };
     tool_call::card(ctx.t, &key, tool, tool_call::Shown { open: reader.is_tool_open(&key), expanded: &expanded }, actions)
 }
+
+#[cfg(test)]
+#[path = "rows_tests.rs"]
+mod tests;

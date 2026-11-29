@@ -161,6 +161,13 @@ impl State {
             Ok(created) => self.acp_step(model::acp::Event::SessionCreated(created)),
             Err(e) => log::warn!("[launch] the session reply's options are unreadable: {e}"),
         }
+        // The model and options the launcher's selector picked (`applyPendingLauncherOptions`).
+        if let Some(picks) = self.take_launcher_picks(&launch.project_id, &launch.config_id) {
+            match serde_json::from_value(picks) {
+                Ok(picks) => self.acp_step(Event::ApplyPendingLauncherOptions(session_id.clone(), Some(picks), 0)),
+                Err(e) => log::warn!("[launch] unreadable launcher picks: {e}"),
+            }
+        }
         if launch.quick() {
             self.composer.namespaces.insert(session_id.clone(), format!("config:{}", launch.config_id));
             return self.quick_launched(session_id, launch);

@@ -14,7 +14,7 @@ use crate::State;
 use crate::composer::Host;
 
 /// `TURN_CLEAR_TIMEOUT_MS`: how long cancel-then-switch waits for the turn to end.
-const TURN_CLEAR_TIMEOUT_S: f64 = 5.0;
+pub(crate) const TURN_CLEAR_TIMEOUT_S: f64 = 5.0;
 
 impl State {
     /// The config a chat's armed switch targets (`session.switching.toConfigId`).
@@ -127,11 +127,16 @@ impl State {
         for session in ready {
             if let Some((config, _)) = self.chat.pending_arm.remove(&session) {
                 self.arm_switch(&session, &config);
+                // The selector's cancel-then-switch arms with the model it picked.
+                if let Some(pick) = self.composer.selector.arm_picks.remove(&session) {
+                    self.arm_model_pick(&session, &config, pick);
+                }
             }
         }
     }
 
     fn drop_pending_arm(&mut self, session: &str) {
+        self.composer.selector.arm_picks.remove(session);
         if let Some((config, _)) = self.chat.pending_arm.remove(session) {
             log::info!("[composer] chat {session} drops its held switch to {config}");
         }
@@ -143,6 +148,7 @@ impl State {
         let expired: Vec<String> =
             self.chat.pending_arm.iter().filter(|(_, (_, due))| *due <= now).map(|(session, _)| session.clone()).collect();
         for session in &expired {
+            self.composer.selector.arm_picks.remove(session);
             let Some((config, _)) = self.chat.pending_arm.remove(session) else { continue };
             log::warn!("[composer] cancel-then-switch to {config} failed for {session}: the turn did not end in time");
             self.toasts.push(now, ToastKind::Error, "Could not switch the agent: Error: timed out waiting for turn to clear", None);

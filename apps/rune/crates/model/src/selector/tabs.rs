@@ -507,10 +507,91 @@ where
         .collect()
 }
 
-/// Base case- and accent-insensitive sort key approximating
-/// `localeCompare(undefined, { sensitivity: 'base' })`.
-fn base_sort_key(text: &str) -> String {
-    text.to_lowercase()
+/// Base letters of the precomposed Latin-1 Supplement and Latin Extended-A letters, from
+/// U+00C0: what canonical decomposition leaves once the combining mark is dropped. `\0`
+/// marks a letter the table does not fold; [`expansion`] and [`letter_weight`] handle the
+/// ones ICU's root collation still treats specially (`Æ`, `ß`, `ı`, `þ`, …).
+const LATIN_BASES: &str = concat!(
+    "AAAAAA\0CEEEEIIII\0NOOOOO\0\0UUUUY\0\0", // U+00C0..U+00DF
+    "aaaaaa\0ceeeeiiii\0nooooo\0\0uuuuy\0y", // U+00E0..U+00FF
+    "AaAaAaCcCcCcCcDd\0\0EeEeEeEeEeGgGgGgGgHh\0\0IiIiIiIiI\0\0\0Jj", // U+0100..U+0135
+    "Kk\0LlLlLl\0\0\0\0NnNnNn\0\0\0OoOoOo\0\0RrRrRrSsSsSsSsTtTt\0\0", // U+0136..U+0167
+    "UuUuUuUuUuUuWwYyYZzZzZz\0", // U+0168..U+017F
+);
+
+/// ASCII punctuation and symbols in ICU root collation order (measured with
+/// `localeCompare(…, { sensitivity: 'base' })`); all of them sort before digits and letters.
+const ICU_PUNCT: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+
+/// Letters ICU folds to one or two other base letters at primary strength.
+fn expansion(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        'Æ' | 'æ' => "ae",
+        'Œ' | 'œ' => "oe",
+        'Ĳ' | 'ĳ' => "ij",
+        'ß' => "ss",
+        'Ø' | 'ø' => "o",
+        'Ð' | 'ð' | 'Đ' | 'đ' => "d",
+        'Ħ' | 'ħ' => "h",
+        'Ł' | 'ł' | 'Ŀ' | 'ŀ' => "l",
+        'ſ' => "s",
+        'ŉ' => "n",
+        _ => return None,
+    })
+}
+
+/// Primary weight of an ASCII letter; ICU's own letters (`ı`, `ĸ`, `ŋ`, `ŧ`, `þ`) sort just
+/// after the letter they follow.
+fn letter_weight(ch: char) -> Option<u32> {
+    let after = |base: char| (u32::from(base) - u32::from('a')) * 2 + 0x1001;
+    match ch {
+        'a'..='z' => Some((u32::from(ch) - u32::from('a')) * 2 + 0x1000),
+        'A'..='Z' => letter_weight(ch.to_ascii_lowercase()),
+        'ı' => Some(after('i')),
+        'ĸ' => Some(after('q')),
+        'Ŋ' | 'ŋ' => Some(after('n')),
+        'Ŧ' | 'ŧ' => Some(after('t')),
+        'Þ' | 'þ' => Some(after('z')),
+        _ => None,
+    }
+}
+
+/// Appends one character's primary weights.
+fn push_weights(ch: char, out: &mut Vec<u32>) {
+    if let Some(expanded) = expansion(ch) {
+        out.extend(expanded.chars().filter_map(letter_weight));
+        return;
+    }
+    let code = u32::from(ch);
+    let ch = match LATIN_BASES.as_bytes().get(code.wrapping_sub(0xC0) as usize) {
+        Some(&b) if (0xC0..=0x17F).contains(&code) && b != 0 => char::from(b),
+        _ => ch,
+    };
+    let weight = if ch.is_whitespace() {
+        1
+    } else if let Some(idx) = ICU_PUNCT.find(ch) {
+        2 + idx as u32
+    } else if let Some(d) = ch.to_digit(10).filter(|_| ch.is_ascii_digit()) {
+        0x100 + d
+    } else if let Some(w) = letter_weight(ch) {
+        w
+    } else {
+        // Anything else sorts after the Latin letters, case-folded, by code point.
+        0x10_0000 + u32::from(ch.to_lowercase().next().unwrap_or(ch))
+    };
+    out.push(weight);
+}
+
+/// Sort key matching `localeCompare(undefined, { sensitivity: 'base' })` (ICU root collation
+/// at primary strength) for Latin names: case and accents are ignored, `Æ` sorts as `ae`,
+/// spaces and punctuation sort before digits, digits before letters. Equal keys mean
+/// `localeCompare` returns 0.
+pub(crate) fn base_sort_key(text: &str) -> Vec<u32> {
+    let mut out = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        push_weights(ch, &mut out);
+    }
+    out
 }
 
 /// `orderAgentTabs`: ready, then setup, then install, each A to Z.
@@ -519,7 +600,7 @@ pub fn order_agent_tabs<F>(tabs: &[AgentTab], mut group_of: F) -> Vec<AgentTab>
 where
     F: FnMut(&AgentTab) -> AgentGroup,
 {
-    let mut keyed: Vec<(u8, String, usize, AgentTab)> = tabs
+    let mut keyed: Vec<(u8, Vec<u32>, usize, AgentTab)> = tabs
         .iter()
         .enumerate()
         .map(|(idx, tab)| (group_of(tab).rank(), base_sort_key(&tab.name), idx, tab.clone()))

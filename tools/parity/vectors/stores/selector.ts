@@ -351,6 +351,49 @@ const contextOption: SessionConfigOption = {
   ]
 }
 
+// Names that exercise ICU base-strength ordering: accents, case, expansions (Æ, ß),
+// letters ICU keeps separate (ı, Þ) and punctuation before digits before letters.
+const BASE_SORT_NAMES = [
+  'Zed',
+  'Øresund',
+  'oak',
+  'Ozone',
+  'Æther',
+  'adder',
+  'afar',
+  'Straße',
+  'strasse',
+  'strbt',
+  'Łódź',
+  'lodz',
+  'Lp',
+  'dad',
+  'Đuro',
+  'Due',
+  'Ðx',
+  'Þor',
+  'zz',
+  'a-b',
+  'a b',
+  'a1',
+  'a:b',
+  'a_b',
+  'ab',
+  'Claude Code',
+  'Claude-Code',
+  'Claude2',
+  'Ilk',
+  'ıla',
+  'iz',
+  'Éclair',
+  'eagle',
+  'Apple',
+  'ébène',
+  'Ölberg',
+  'Çava',
+  'cello'
+]
+
 export const selectorScenarios: Scenario[] = [
   {
     name: 'names_tooltips_and_capabilities',
@@ -567,6 +610,16 @@ export const selectorScenarios: Scenario[] = [
         configs: [claudeCfg, codexCfg],
         currentConfigId: 'acp-registry:claude-acp',
         capacity: 3
+      }),
+      // localeCompare(…, { sensitivity: 'base' }): accents and case sort with their base letter.
+      read('orderAndSplit', {
+        tabs: BASE_SORT_NAMES.map((name, i) => {
+          const c = cfg(`custom:${i}`, name)
+          return { configId: c.id, name, config: c, entry: null }
+        }),
+        configs: BASE_SORT_NAMES.map((name, i) => cfg(`custom:${i}`, name)),
+        currentConfigId: null,
+        capacity: 40
       }),
       read('tabTrackCapacity', 300, 36, 8),
       read('tabTrackCapacity', 20, 36, 8),

@@ -9,6 +9,7 @@ mod doc;
 pub mod field;
 mod foot;
 pub mod menu;
+pub mod selector;
 mod send;
 mod uri;
 pub mod view;

@@ -264,7 +264,7 @@ pub fn transcript<S: 'static>(
     let count = rows.len();
     let away = (lenses.reader)(state).is_away(session_id);
     let ctx = Rc::new(Ctx { t, session: session_id.to_owned(), rows, lenses, hooks });
-    let (keys, build) = (ctx.clone(), ctx.clone());
+    let (keys, build, visible) = (ctx.clone(), ctx.clone(), ctx.clone());
     let list = col()
         .key(format!("chat-rows-{session_id}"))
         .w_full()
@@ -279,7 +279,24 @@ pub fn transcript<S: 'static>(
                 Some(row) => rows::build(&build, s, row, n),
                 None => el(),
             },
-        );
+        )
+        .on_visible_rows(move |s: &mut S, range| {
+            let Some(scan) = visible.hooks.link_scan.clone() else {
+                return false;
+            };
+            let messages = visible.messages(s);
+            for n in range {
+                let index = match visible.rows.get(n).map(|row| &row.kind) {
+                    Some(RowKind::User(index)) => Some(*index),
+                    Some(RowKind::Reply { index, .. }) => Some(*index),
+                    _ => None,
+                };
+                if let Some(message) = index.and_then(|index| messages.get(index)) {
+                    scan(&visible.session, message, true);
+                }
+            }
+            false
+        });
     let fade = |top: bool| {
         let e = el()
             .w_full()

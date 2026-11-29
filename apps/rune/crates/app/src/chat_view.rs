@@ -9,7 +9,8 @@ use theme::Tokens;
 use ui::chat::{Lenses, Reader};
 use ui::overlay::dialog::{Dialog, DialogKind};
 use ui::{Button, ButtonSize, ButtonVariant};
-use ui::markdown::{Hooks, LinkTarget, TABLE_ZOOM};
+use model::link_previews::{self, Peek};
+use ui::markdown::{Hooks, LinkChipView, LinkTarget, TABLE_ZOOM};
 use ui::type_::sans;
 
 use crate::State;
@@ -35,14 +36,16 @@ pub(crate) fn lenses() -> Lenses<State> {
 
 fn hooks(s: &State) -> Hooks<State> {
     let images = s.chat.images.clone();
+    let chip_images = s.chat.images.clone();
+    let previews = s.chat.previews.clone();
+    let scan_previews = s.chat.previews.clone();
+    let scan = s.chat.link_scan.clone();
+    let wake = s.waker.clone();
+    let has_host = s.host.is_some();
     Hooks {
-        on_link: Rc::new(|s: &mut State, target: LinkTarget, tx: &mut rune::Tx| match target {
+        on_link: Rc::new(|s: &mut State, target: LinkTarget, _tx: &mut rune::Tx| match target {
             LinkTarget::File(path) => s.open_file_link(&path),
-            LinkTarget::Url(url) => {
-                if let Err(e) = tx.open_url(&url) {
-                    log::warn!("[chat] could not open {url}: {e}");
-                }
-            }
+            LinkTarget::Url(url) => s.request_link_open(&url),
             LinkTarget::Fragment(_) => {}
         }),
         on_table_zoom: Rc::new(|s: &mut State, table: String| {
@@ -50,6 +53,40 @@ fn hooks(s: &State) -> Hooks<State> {
             s.overlays.open(TABLE_ZOOM);
         }),
         images: Rc::new(move |src: &str| images.as_ref().and_then(|store| store.get(src))),
+        link_scan: Some(Rc::new(move |session: &str, message: &model::acp::types::ChatMessage, visible: bool| {
+            let (urls, entered) = {
+                let mut scan = scan.borrow_mut();
+                let urls = scan.scan_message(session, message, visible);
+                let entered = urls.iter().any(|url| !scan.active_contains(url));
+                (urls, entered)
+            };
+            if !has_host || !entered {
+                return;
+            }
+            let needs_fetch = {
+                let cache = scan_previews.borrow();
+                urls.iter().any(|url| matches!(cache.peek(url), Peek::Unknown))
+            };
+            if needs_fetch && let Some(wake) = &wake {
+                wake();
+            }
+        })),
+        link_chips: Some(Rc::new(move |url: &str, resolve: bool| {
+            let (label, icon) = {
+                let cache = previews.borrow();
+                let peek = cache.peek(url);
+                let label = link_previews::chip_label(url, peek, resolve);
+                let icon = match peek {
+                    Peek::Ready(preview) => preview.icon_data_uri.as_deref().and_then(|src| {
+                        let image = chip_images.as_ref()?.get(src)?;
+                        (image.is_ready() && image.error().is_none()).then(|| image.pixels().clone())
+                    }),
+                    _ => None,
+                };
+                (label, icon)
+            };
+            Some(LinkChipView { label, icon })
+        })),
     }
 }
 
