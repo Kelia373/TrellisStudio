@@ -37,9 +37,7 @@ impl OrchestratorEngine {
         let root = self.caller_root(&caller);
         let ids = {
             let mut graphs = self.task_graphs.lock();
-            let graph = graphs
-                .entry(root.clone())
-                .or_insert_with(TaskGraph::default);
+            let graph = graphs.entry(root.clone()).or_default();
             graph
                 .add_tasks(caller, specs)
                 .map_err(TaskCreateError::Graph)?
@@ -157,16 +155,13 @@ impl OrchestratorEngine {
                     graph.requeue(&effect.task_id);
                 }
             }
-            Err(error)
-                if matches!(
-                    error,
-                    StartError::Disabled
-                        | StartError::UnknownAgent { .. }
-                        | StartError::AgentNotAllowed(_)
-                        | StartError::Depth { .. }
-                        | StartError::InvalidInput(_)
-                ) =>
-            {
+            Err(
+                StartError::Disabled
+                | StartError::UnknownAgent { .. }
+                | StartError::AgentNotAllowed(_)
+                | StartError::Depth { .. }
+                | StartError::InvalidInput(_),
+            ) => {
                 // These refusals happen before a capacity slot or child exists,
                 // so no abort path will report this pre-minted run.
                 self.note_task_graph_settle(

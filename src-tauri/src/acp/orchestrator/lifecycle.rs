@@ -463,9 +463,7 @@ impl OrchestratorEngine {
             let mut ledger = self.ledger.lock();
             let starting = ledger.starting.get(run).map(|start| start.cancel.clone());
             let Some(entry) = ledger.runs.get_mut(run) else {
-                let Some(cancel) = starting else {
-                    return None;
-                };
+                let cancel = starting?;
                 if !ledger
                     .starting
                     .get(run)

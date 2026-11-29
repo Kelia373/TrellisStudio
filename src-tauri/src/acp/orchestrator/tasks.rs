@@ -23,10 +23,6 @@ impl TaskId {
             &uuid::Uuid::new_v4().simple().to_string()[..12]
         ))
     }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 /// The graph state one task is in.
@@ -229,20 +225,11 @@ impl GraphTask {
 
 /// One root chat's task graph. Every mutation is atomic and synchronous;
 /// capacity, spawning and waking belong to the engine.
+#[derive(Default)]
 pub(crate) struct TaskGraph {
     tasks: BTreeMap<TaskId, GraphTask>,
     keys: HashMap<String, TaskId>,
     order: Vec<TaskId>,
-}
-
-impl Default for TaskGraph {
-    fn default() -> Self {
-        Self {
-            tasks: BTreeMap::new(),
-            keys: HashMap::new(),
-            order: Vec::new(),
-        }
-    }
 }
 
 impl TaskGraph {
