@@ -110,6 +110,8 @@ pub(crate) enum Pending {
     Subagents(crate::settings_subagents::SubagentCall),
     /// An Accounts page read or change.
     Accounts(crate::settings_accounts::AccountsCall),
+    /// A loopback redirect pasted into an agent browser-auth prompt.
+    AgentAuthRedirect(String),
     /// The empty list the history's Clear wrote for a project.
     ClearHistory(String),
     Snapshots(crate::snapshots::Call),
@@ -268,6 +270,9 @@ impl State {
             return;
         }
         self.composer.agents_asked = true;
+        // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
+        // arrive on this watch rather than on a session log.
+        self.send(Command::Watch { watch: WsWatchName::Agents, scope: String::new() });
         self.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), Pending::ReadAgents);
         self.call(WsRequestType::GetAcpAgentOverlay, json!({}), Pending::ReadAgentOverlay);
         let key = self.device_key("agents/last-selected");
@@ -411,6 +416,16 @@ impl State {
                 scope,
                 delta: state,
             } => self.store_watched(&scope, &state),
+            Output::WatchState {
+                watch: WsWatchName::Agents,
+                state,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchState(state)),
+            Output::WatchDelta {
+                watch: WsWatchName::Agents,
+                delta,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchDelta(delta)),
             Output::WatchDelta {
                 watch: WsWatchName::ChatHistory,
                 ..
@@ -585,6 +600,7 @@ impl State {
             Pending::McpSave(effect, action) => self.mcp_saved(*effect, action, result),
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
+            Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
             Pending::ListChats => {
                 match result.map(|r| r.map(parse_chat_list)) {
                     Ok(Some(Ok((list, namespaces)))) => {

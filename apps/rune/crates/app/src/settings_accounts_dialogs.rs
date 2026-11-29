@@ -3,6 +3,7 @@
 //! (`AddAccountFlow.tsx` with the Claude link sign-in of `LinkSignInStep.tsx`). A sign-in code is
 //! a credential: it goes to the host and is never logged or kept after the step ends.
 
+use model::acp::{Effect, Event, Killer};
 use model::settings::accounts::{self as rules, Provider, Readiness};
 use rune::{El, TextEdit, Tx, col, row, text};
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use ui::type_::{mono, sans};
 use ui::{Button, ButtonSize, ButtonVariant, Input};
 
 use crate::State;
-use crate::settings_accounts::{AccountsCall, Act, Target, kind};
+use crate::settings_accounts::{AccountsCall, Act, AgentSignIn, Target, kind, sign_in_config_id, sign_in_methods, sign_in_start};
 use crate::sync::Pending;
 
 const RENAME: &str = "account-rename";
@@ -39,6 +40,8 @@ pub enum Link {
 pub enum Step {
     Name,
     Signing(Link),
+    /// Codex or Antigravity: pick a method, then wait for the host sign-in.
+    AgentSigning(AgentSignIn),
     Done,
     Failed(String),
 }
@@ -66,11 +69,41 @@ impl State {
 
     /// Whether `id`'s link sign-in runs in the Add dialog.
     pub(crate) fn accounts_signing_in(&self, id: &str) -> bool {
-        self.accounts_ui.add.as_ref().is_some_and(|a| matches!(a.step, Step::Signing(_)) && a.account.as_ref().is_some_and(|t| t.id == id))
+        self.accounts_ui.sign_in.as_ref().is_some_and(|sign| sign.running() && sign.target.id == id)
+            || self.accounts_ui.add.as_ref().is_some_and(|a| {
+                (matches!(a.step, Step::Signing(_)) || matches!(a.step, Step::AgentSigning(_))) && a.account.as_ref().is_some_and(|t| t.id == id)
+            })
+    }
+
+    /// The active Codex or Antigravity sign-in, whether it is a row's own dialog or
+    /// the Add account flow's sign-in step.
+    fn active_agent_sign(&self) -> Option<AgentSignIn> {
+        if let Some(sign) = &self.accounts_ui.sign_in {
+            return Some(sign.clone());
+        }
+        self.accounts_ui.add.as_ref().and_then(|flow| match &flow.step {
+            Step::AgentSigning(sign) => Some(sign.clone()),
+            _ => None,
+        })
+    }
+
+    fn write_agent_sign(&mut self, next: AgentSignIn) {
+        if self.accounts_ui.sign_in.as_ref().is_some_and(|sign| sign.target == next.target) {
+            self.accounts_ui.sign_in = Some(next);
+            return;
+        }
+        if let Some(flow) = &mut self.accounts_ui.add
+            && matches!(&flow.step, Step::AgentSigning(sign) if sign.target == next.target)
+        {
+            flow.step = Step::AgentSigning(next);
+        }
     }
 
     /// The flow's Cancel: a link sign-in still waiting is stopped on the host.
     pub(crate) fn accounts_close_add(&mut self) {
+        if self.accounts_ui.add.as_ref().is_some_and(|flow| matches!(&flow.step, Step::AgentSigning(sign) if sign.running())) {
+            return;
+        }
         let Some(flow) = self.accounts_ui.add.take() else { return };
         if let (Step::Signing(_), Some(t)) = (&flow.step, &flow.account) {
             self.call(WsRequestType::CancelClaudeLogin, json!({ "accountId": t.id }), Pending::Accounts(AccountsCall::Cancel(t.id.clone())));
@@ -91,10 +124,11 @@ impl State {
         self.command(kind(p, Act::Add), json!({ "name": name }), Pending::Accounts(AccountsCall::Add(p)));
     }
 
-    /// A row's Sign in: a Claude account signs in with the link in the Add dialog's sign-in step.
+    /// A row's Sign in: Claude uses the link step; Codex and Antigravity use
+    /// their own method pick (`CodexSignInDialog` and `AntigravitySignInDialog`).
     pub(crate) fn accounts_sign_in(&mut self, target: Target) {
         if target.provider != Provider::Claude {
-            self.toast_later(&format!("Signing in to a {} account", target.provider.name()));
+            self.accounts_ui.sign_in = Some(AgentSignIn::new(target));
             return;
         }
         let provider = target.provider;
@@ -102,11 +136,160 @@ impl State {
         self.accounts_start_sign_in();
     }
 
+    /// The row dialog's Cancel. A running host sign-in cannot be stopped here:
+    /// the provider's own sign-in window has the cancel.
+    pub(crate) fn accounts_close_sign_in(&mut self) {
+        if self.accounts_ui.sign_in.as_ref().is_some_and(AgentSignIn::running) {
+            return;
+        }
+        self.accounts_ui.sign_in = None;
+    }
+
+    /// The stored launch config as `start_*_account_login` wants it. Only the
+    /// spawn fields cross the wire; the account's own home is set on the host.
+    fn provider_sign_in_config(&self, p: Provider) -> Result<Value, String> {
+        let canonical = sign_in_config_id(p);
+        let stored = self
+            .composer
+            .agents
+            .iter()
+            .find(|agent| {
+                let raw = &agent.raw;
+                if p == Provider::Antigravity {
+                    return agent.id == canonical;
+                }
+                agent.id == canonical
+                    || agent.id == "codex-acp"
+                    || raw.get("templateId").and_then(Value::as_str) == Some("codex-acp")
+                    || raw.get("args").and_then(Value::as_array).is_some_and(|args| {
+                        args.iter().filter_map(Value::as_str).any(|arg| {
+                            arg == "codex-acp"
+                                || arg == "@agentclientprotocol/codex-acp"
+                                || arg.starts_with("@agentclientprotocol/codex-acp@")
+                                || arg == "@zed-industries/codex-acp"
+                                || arg.starts_with("@zed-industries/codex-acp@")
+                        })
+                    })
+            })
+            .ok_or_else(|| format!("The {} agent is not set up on this host.", p.name()))?;
+        let mut config = serde_json::Map::new();
+        config.insert("configId".into(), json!(canonical));
+        for field in ["name", "command", "args", "env", "allowTerminal"] {
+            if let Some(value) = stored.raw.get(field) {
+                config.insert(field.into(), value.clone());
+            }
+        }
+        Ok(Value::Object(config))
+    }
+
+    /// A method button of the Codex or Antigravity sign-in step.
+    pub(crate) fn accounts_pick_sign_in_method(&mut self, method: String) {
+        let Some(mut sign) = self.active_agent_sign() else { return };
+        if sign.running() || !sign_in_methods(sign.target.provider).iter().any(|(id, _)| *id == method) {
+            return;
+        }
+        sign.method = Some(method.clone());
+        sign.error = None;
+        let target = sign.target.clone();
+        self.write_agent_sign(sign);
+        let config = match self.provider_sign_in_config(target.provider) {
+            Ok(config) => config,
+            Err(message) => return self.accounts_agent_sign_failed(&target, message),
+        };
+        let Some(kind) = sign_in_start(target.provider) else { return };
+        log::info!("[settings.Accounts] {} sign-in started", target.provider.id());
+        self.command(kind, json!({ "accountId": target.id, "config": config }), Pending::Accounts(AccountsCall::LoginStart(target, method)));
+    }
+
+    /// Put a failed attempt back at the row dialog's method pick, or at the Add
+    /// flow's failed step (`onFailed` in the React provider wiring).
+    fn accounts_agent_sign_failed(&mut self, target: &Target, message: String) {
+        if self.accounts_ui.sign_in.as_ref().is_some_and(|sign| sign.target == *target) {
+            if let Some(sign) = &mut self.accounts_ui.sign_in {
+                sign.method = None;
+                sign.agent_id = None;
+                sign.error = Some(message);
+            }
+            return;
+        }
+        if let Some(flow) = &mut self.accounts_ui.add
+            && flow.account.as_ref() == Some(target)
+        {
+            flow.step = Step::Failed(message);
+        }
+    }
+
+    /// The sign-in agent started: register it as a spawn reply, then run the
+    /// picked authenticate method through the acp model.
+    fn accounts_login_started(&mut self, target: Target, method: String, result: Result<Option<Value>, WsError>) {
+        let reply = match result {
+            Ok(Some(reply)) => reply,
+            Ok(None) => return self.accounts_agent_sign_failed(&target, "The host sent no sign-in agent.".into()),
+            Err(e) => return self.accounts_agent_sign_failed(&target, e.message),
+        };
+        let Some(agent_id) = reply.get("agentId").and_then(Value::as_str).map(str::to_owned) else {
+            return self.accounts_agent_sign_failed(&target, "The host sent no sign-in agent.".into());
+        };
+        let advertised: Vec<&str> = reply.get("authMethods").and_then(Value::as_array).into_iter().flatten().filter_map(|m| m.get("id").and_then(Value::as_str)).collect();
+        if !advertised.is_empty() && !advertised.contains(&method.as_str()) {
+            self.kill_sign_in_agent(&agent_id);
+            return self.accounts_agent_sign_failed(&target, "Cannot sign in: this authentication method is no longer advertised.".into());
+        }
+        let mut sign = match self.active_agent_sign().filter(|sign| sign.target == target && sign.method.as_deref() == Some(method.as_str())) {
+            Some(sign) => sign,
+            None => {
+                self.kill_sign_in_agent(&agent_id);
+                return;
+            }
+        };
+        sign.agent_id = Some(agent_id.clone());
+        self.write_agent_sign(sign);
+        match serde_json::from_value::<model::acp::agents::AgentSpawnedEvent>(reply) {
+            Ok(spawned) => self.acp_step(Event::AgentSpawned(spawned)),
+            Err(_) => {
+                self.kill_sign_in_agent(&agent_id);
+                return self.accounts_agent_sign_failed(&target, "The host sent an unreadable sign-in agent.".into());
+            }
+        }
+        self.acp_step(Event::AuthenticateAgent(agent_id, method, None));
+    }
+
+    /// Stop the temporary sign-in agent, as the React flow's `finally` does.
+    fn kill_sign_in_agent(&mut self, agent_id: &str) {
+        self.run_agent_command(Effect::KillAgent { agent_id: agent_id.to_owned(), by: Killer::Quiet });
+    }
+
+    /// The authenticate round-trip ended. Success closes a row sign-in and
+    /// completes an Add flow; failure returns the row dialog to its method pick.
+    pub(crate) fn accounts_agent_auth_settled(&mut self, agent_id: &str, outcome: Result<(), String>) {
+        let Some(sign) = self.active_agent_sign().filter(|sign| sign.agent_id.as_deref() == Some(agent_id)) else { return };
+        let target = sign.target.clone();
+        self.kill_sign_in_agent(agent_id);
+        match outcome {
+            Ok(()) => {
+                log::info!("[settings.Accounts] {} sign-in finished", target.provider.id());
+                if self.accounts_ui.sign_in.as_ref().is_some_and(|active| active.target == target) {
+                    self.accounts_ui.sign_in = None;
+                    self.accounts_reload(target.provider);
+                    self.accounts_usage(target.provider, true);
+                    self.toasts.push(self.now, ui::overlay::ToastKind::Success, format!("{} is signed in", target.name), None);
+                } else if let Some(flow) = &mut self.accounts_ui.add
+                    && flow.account.as_ref() == Some(&target)
+                {
+                    flow.step = Step::Done;
+                    self.accounts_reload(target.provider);
+                    self.accounts_usage(target.provider, true);
+                }
+            }
+            Err(message) => self.accounts_agent_sign_failed(&target, message),
+        }
+    }
+
     pub(crate) fn accounts_start_sign_in(&mut self) {
         let Some(flow) = &mut self.accounts_ui.add else { return };
         let Some(t) = flow.account.clone() else { return };
         if flow.provider != Provider::Claude {
-            flow.step = Step::Failed(format!("Signing in to a {} account is not in this client yet.", flow.provider.name()));
+            flow.step = Step::AgentSigning(AgentSignIn::new(t));
             return;
         }
         flow.step = Step::Signing(Link::Starting);
@@ -137,6 +320,10 @@ impl State {
 
     pub(crate) fn accounts_add_answered(&mut self, call: AccountsCall, result: Result<Option<Value>, WsError>) {
         if let AccountsCall::Cancel(_) = call {
+            return;
+        }
+        if let AccountsCall::LoginStart(target, method) = call {
+            self.accounts_login_started(target, method, result);
             return;
         }
         let Some(flow) = &mut self.accounts_ui.add else { return };
@@ -298,6 +485,70 @@ fn link_body(t: &'static Tokens, flow: &AddFlow, link: &Link, name: &str) -> Vec
     out
 }
 
+
+/// `CodexSignInStep` and `AntigravitySignInStep`: the method buttons while no
+/// method runs, then the wait. The sign-in URL or device code itself arrives as
+/// the agent's own prompt; neither is logged here.
+fn agent_sign_in_body(t: &'static Tokens, sign: &AgentSignIn) -> Vec<El> {
+    let p = sign.target.provider;
+    let name = sign.target.name.as_str();
+    let description = match (p, sign.method.as_deref()) {
+        (Provider::Codex, None) => "Codex accounts use a ChatGPT login. Sign in with the browser, or use a device code on another device.".to_owned(),
+        (Provider::Codex, Some("chat-gpt")) => "Your browser opened ChatGPT. Sign in with the account you want to add, then come back here.".to_owned(),
+        (Provider::Codex, Some(_)) => "Enter the code from the sign-in window on any device, then come back here.".to_owned(),
+        (Provider::Antigravity, None) => "Antigravity accounts use a Google login. Sign in with a Google account, or with Gemini Enterprise for a work account.".to_owned(),
+        (Provider::Antigravity, Some("oauth-personal")) => "The sign-in window opened Google. Sign in with the account you want to add, then come back here.".to_owned(),
+        (Provider::Antigravity, Some(_)) => "The sign-in window opened Google. Sign in with your Gemini Enterprise account, then come back here.".to_owned(),
+        _ => String::new(),
+    };
+    let mut out = vec![header(t, &format!("Sign in to {name}"), &description)];
+    if sign.method.is_none() {
+        let mut methods = col().key("methods").w_full().gap(8.0).items_stretch();
+        for (i, (id, label)) in sign_in_methods(p).iter().enumerate() {
+            let method = (*id).to_owned();
+            let variant = if i == 0 { ButtonVariant::Default } else { ButtonVariant::Secondary };
+            methods = methods.child(Button::new(*label).variant(variant).size(ButtonSize::Sm).build(t).key(format!("method-{id}")).on_press(move |s: &mut State| s.accounts_pick_sign_in_method(method.clone())));
+        }
+        out.push(methods);
+    } else {
+        out.push(
+            row()
+                .key("waiting")
+                .gap(8.0)
+                .items_center()
+                .child(ui::Spinner::new().size(16.0).decorative().build(t.colors.muted_foreground, false))
+                .child(text("Waiting for the sign-in…").font(sans(14.0, 400.0, 20.0)).color(t.colors.muted_foreground)),
+        );
+    }
+    if let Some(error) = &sign.error {
+        out.push(error_line(t, "sign-in-error", error));
+    }
+    out
+}
+
+fn agent_sign_in_footer(t: &'static Tokens, running: bool, add_flow: bool) -> El {
+    Button::new("Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).disabled(running).build(t).key("cancel").on_press(move |s: &mut State| {
+        if add_flow {
+            s.accounts_close_add();
+        } else {
+            s.accounts_close_sign_in();
+        }
+    })
+}
+
+/// A row's Codex or Antigravity sign-in dialog (`CodexSignInDialog` and
+/// `AntigravitySignInDialog`). It stays open while the host sign-in runs.
+fn agent_sign_in_dialog(_s: &State, t: &'static Tokens, sign: &AgentSignIn, layer: &mut Vec<El>) {
+    let running = sign.running();
+    Dialog::new("account-sign-in", "")
+        .width(400.0)
+        .child(col().key("agent-sign-in").w_full().gap(16.0).items_stretch().children(agent_sign_in_body(t, sign)))
+        .footer(agent_sign_in_footer(t, running, false))
+        .open(true)
+        .on_close(|s: &mut State| s.accounts_close_sign_in())
+        .build(t, layer);
+}
+
 /// The Add account dialog at its step.
 fn add_dialog(s: &State, t: &'static Tokens, flow: &AddFlow, layer: &mut Vec<El>) {
     let c = &t.colors;
@@ -359,6 +610,10 @@ fn add_dialog(s: &State, t: &'static Tokens, flow: &AddFlow, layer: &mut Vec<El>
             let submitting = matches!(link, Link::Submitting { .. });
             footer.push(Button::new(if submitting { "Checking…" } else { "Finish sign-in" }).size(ButtonSize::Sm).disabled(!matches!(link, Link::Awaiting { .. })).build(t).key("finish").on_press(|s: &mut State| s.accounts_finish_link()));
         }
+        Step::AgentSigning(sign) => {
+            body.extend(agent_sign_in_body(t, sign));
+            footer.push(agent_sign_in_footer(t, sign.running(), true));
+        }
         Step::Done => {
             body.push(header(t, &format!("{name} is ready"), &format!("New chats in projects that use {name} sign in with it.")));
             body.push(summary(s, t, flow));
@@ -368,9 +623,7 @@ fn add_dialog(s: &State, t: &'static Tokens, flow: &AddFlow, layer: &mut Vec<El>
         Step::Failed(reason) => {
             body.push(header(t, "Sign-in did not finish", &format!("{reason} {name} stays in your list, signed out.")));
             footer.push(cancel("Close"));
-            if flow.provider == Provider::Claude {
-                footer.push(Button::new("Try again").size(ButtonSize::Sm).build(t).key("try-again").on_press(|s: &mut State| s.accounts_start_sign_in()));
-            }
+            footer.push(Button::new("Try again").size(ButtonSize::Sm).build(t).key("try-again").on_press(|s: &mut State| s.accounts_start_sign_in()));
         }
     }
     if !matches!(flow.step, Step::Failed(_)) {
@@ -468,6 +721,9 @@ pub fn dialogs(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     let ui = &s.accounts_ui;
     if let Some(flow) = &ui.add {
         add_dialog(s, t, flow, layer);
+    }
+    if let Some(sign) = &ui.sign_in {
+        agent_sign_in_dialog(s, t, sign, layer);
     }
     if ui.renaming.is_some() {
         rename_dialog(s, t, layer);

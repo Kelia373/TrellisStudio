@@ -58,7 +58,32 @@ pub struct AccountsUi {
     /// The provider whose automatic switching waits for the risk warning.
     pub risk: Option<Provider>,
     pub add: Option<crate::settings_accounts_dialogs::AddFlow>,
+    /// A Codex or Antigravity row's own sign-in dialog.
+    pub sign_in: Option<AgentSignIn>,
     next_usage: Option<f64>,
+}
+
+/// A Codex or Antigravity sign-in as the user moves through it (`CodexSignInRun`
+/// and `AntigravitySignInRun`): the method pick, then the host round-trip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentSignIn {
+    pub target: Target,
+    /// The method running; `None` while the user picks one.
+    pub method: Option<String>,
+    /// The sign-in agent the host spawned, while authenticate runs.
+    pub agent_id: Option<String>,
+    /// Why the last attempt failed, back at the method pick.
+    pub error: Option<String>,
+}
+
+impl AgentSignIn {
+    pub fn new(target: Target) -> Self {
+        Self { target, method: None, agent_id: None, error: None }
+    }
+
+    pub fn running(&self) -> bool {
+        self.method.is_some()
+    }
 }
 
 /// What an accounts reply is for.
@@ -71,6 +96,8 @@ pub enum AccountsCall {
     Rename(Target),
     Remove(Target),
     Add(Provider),
+    /// `start_*_account_login` for the target and picked method.
+    LoginStart(Target, String),
     LinkStart(String),
     LinkFinish(String),
     Cancel(String),
@@ -120,6 +147,31 @@ pub(crate) fn kind(p: Provider, act: Act) -> WsRequestType {
         (Provider::Antigravity, Act::Add) => W::AddAntigravityAccount,
         (Provider::Antigravity, Act::Rename) => W::RenameAntigravityAccount,
         (Provider::Antigravity, Act::Remove) => W::RemoveAntigravityAccount,
+    }
+}
+
+/// `CODEX_SIGN_IN_METHODS` and `ANTIGRAVITY_SIGN_IN_METHODS`.
+pub(crate) fn sign_in_methods(p: Provider) -> &'static [(&'static str, &'static str)] {
+    match p {
+        Provider::Codex => &[("chat-gpt", "Sign in with ChatGPT"), ("chat-gpt-device-code", "Use a device code")],
+        Provider::Antigravity => &[("oauth-personal", "Log in with Google"), ("oauth-business", "Log in with Gemini Enterprise")],
+        Provider::Claude => &[],
+    }
+}
+
+pub(crate) fn sign_in_start(p: Provider) -> Option<WsRequestType> {
+    match p {
+        Provider::Codex => Some(WsRequestType::StartCodexAccountLogin),
+        Provider::Antigravity => Some(WsRequestType::StartAntigravityAccountLogin),
+        Provider::Claude => None,
+    }
+}
+
+pub(crate) fn sign_in_config_id(p: Provider) -> &'static str {
+    match p {
+        Provider::Codex => "acp-registry:codex-acp",
+        Provider::Antigravity => "acp-registry:antigravity-acp",
+        Provider::Claude => "",
     }
 }
 
