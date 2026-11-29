@@ -104,8 +104,14 @@ const POPUP_SELECTOR =
 type Key = 'body' | 'cell'
 
 interface UseComposerFoldOptions {
-  /** Flag on, desktop, docked (not the start screen or its morph), wide pane. */
+  /** Flag on, desktop, docked (not the start screen), wide pane. */
   enabled: boolean
+  /**
+   * Motion `layout` is moving the composer (the first-send morph): geometry
+   * changes are applied without a glide, so the morph's spring carries them
+   * and the fold is part of that one motion.
+   */
+  layoutDriven: boolean
   /** Text or attachments in the composer: a draft keeps it open. */
   hasContent: boolean
   reduced: boolean
@@ -128,10 +134,16 @@ export interface ComposerFold {
   }
   /** After a send: fold back to one line; focus stays in the editor. */
   foldAfterSend: () => void
+  /**
+   * Run `focus` (an editor focus) without opening the composer: a menu that
+   * hands focus back to the editor on close leaves a one-line composer as it was.
+   */
+  focusQuietly: (focus: () => void) => void
 }
 
 export function useComposerFold({
   enabled,
+  layoutDriven,
   hasContent,
   reduced,
   sending,
@@ -153,6 +165,8 @@ export function useComposerFold({
   expandedRef.current = expanded
   const reducedRef = useRef(reduced)
   reducedRef.current = reduced
+  const layoutDrivenRef = useRef(layoutDriven)
+  layoutDrivenRef.current = layoutDriven
   const hasContentRef = useRef(hasContent)
   hasContentRef.current = hasContent
   const blurTimerRef = useRef<number | null>(null)
@@ -175,7 +189,7 @@ export function useComposerFold({
     (key: Key, el: HTMLElement, frames: Keyframe[], duration: number, easing: string) => {
       animsRef.current[key]?.cancel()
       animsRef.current[key] = undefined
-      if (reducedRef.current || typeof el.animate !== 'function') return
+      if (reducedRef.current || layoutDrivenRef.current || typeof el.animate !== 'function') return
       try {
         animsRef.current[key] = el.animate(frames, { duration, easing })
       } catch (err) {
@@ -264,16 +278,11 @@ export function useComposerFold({
     const to = measure()
     if (!to) return
     if (!wasEnabledRef.current) {
-      // Docking after the start screen: the composer was laid out open, so
-      // glide from the open geometry (a send there folds it once it lands).
+      // Turning on (the first send's morph, or a pane widening past 400px):
+      // place it at once. During the morph its spring moves the composer
+      // from the start screen straight to this geometry, in one motion.
       wasEnabledRef.current = true
-      const from = composerFoldGeometry({
-        expanded: true,
-        editorH: cell?.offsetHeight ?? COMPOSER_FOLD_MIN_HEIGHT,
-        leftGroupW: 0,
-        rightGroupW: 0
-      })
-      glide(from, to, COMPOSER_GLIDE_MS, COMPOSER_GLIDE_EASE)
+      apply(to)
       return
     }
     const from = onScreen()
@@ -322,6 +331,18 @@ export function useComposerFold({
     []
   )
 
+  const focusQuietly = useCallback((focus: () => void) => {
+    // Tiptap focuses on the next frame; the flag is spent by that focus event
+    // and cleared anyway if focus never comes.
+    quietFocusRef.current = true
+    focus()
+    if (quietTimerRef.current !== null) window.clearTimeout(quietTimerRef.current)
+    quietTimerRef.current = window.setTimeout(() => {
+      quietTimerRef.current = null
+      quietFocusRef.current = false
+    }, 250)
+  }, [])
+
   // A send makes the editor read-only, which drops its focus. Give it back
   // once the send is done (unless focus went somewhere else meanwhile)
   // without opening the composer: it stays on one line until the next key.
@@ -330,16 +351,8 @@ export function useComposerFold({
     refocusRef.current = false
     const active = document.activeElement
     if (!enabled || (active && active !== document.body)) return
-    // Tiptap focuses on the next frame; the flag is spent by that focus event
-    // and cleared anyway if focus never comes.
-    quietFocusRef.current = true
-    focusEditor()
-    if (quietTimerRef.current !== null) window.clearTimeout(quietTimerRef.current)
-    quietTimerRef.current = window.setTimeout(() => {
-      quietTimerRef.current = null
-      quietFocusRef.current = false
-    }, 250)
-  }, [sending, enabled, focusEditor])
+    focusQuietly(focusEditor)
+  }, [sending, enabled, focusEditor, focusQuietly])
 
   const onFocus = useCallback((event: React.FocusEvent<HTMLDivElement>) => {
     if (blurTimerRef.current !== null) {
@@ -402,6 +415,7 @@ export function useComposerFold({
     leftRef,
     rightRef,
     bodyProps: { onFocus, onBlur, onMouseDown },
-    foldAfterSend
+    foldAfterSend,
+    focusQuietly
   }
 }

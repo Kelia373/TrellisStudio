@@ -2961,6 +2961,85 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     expect(body()).toHaveAttribute('data-composer-body', 'open')
   })
 
+  it('moves focus to the editor when the last attachment is removed, then folds on click-away', async () => {
+    renderInputBar({ imageCapable: true })
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    const file = new File(['png'], 'shot.png', { type: 'image/png' })
+    const dataTransfer = {
+      files: [] as unknown as FileList,
+      items: [{ kind: 'file', getAsFile: () => file }]
+    } as unknown as DataTransfer
+    fireEvent.drop(screen.getByRole('textbox'), { dataTransfer })
+    await screen.findByRole('button', { name: 'shot.png' })
+    // An attachment keeps it open.
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    const remove = screen.getByRole('button', { name: /Remove / })
+    remove.focus()
+    fireEvent.click(remove)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'shot.png' })).toBeNull())
+    // The chip's button unmounts: focus lands on the editor, not the page.
+    await waitFor(() => expect(editor().contains(document.activeElement)).toBe(true))
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    await focusAway()
+    expect(body()).toHaveAttribute('data-composer-body', 'rest')
+  })
+
+  it('stays on one line when the + menu closes with Escape', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Add to chat' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    const menu = await screen.findByRole('menu')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    // Focus goes back to the editor, quietly: the composer keeps its one line.
+    await waitFor(() => expect(editor().contains(document.activeElement)).toBe(true))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(body()).toHaveAttribute('data-composer-body', 'rest')
+  })
+
+  it('lands the first send of a new chat on one line as the morph starts', async () => {
+    const onSend = vi.fn()
+    const view = renderInputBar({ startScreen: true, onSend })
+    await waitFor(() =>
+      expect(document.querySelector('[data-composer-editor="true"]')).not.toBeNull()
+    )
+    fireEvent.focusIn(editor())
+    setComposerValue('first prompt')
+    const send = screen.getByRole('button', { name: 'Send message' })
+    await waitFor(() => expect(send).toBeEnabled())
+    fireEvent.click(send)
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith('first prompt'))
+    // The chat leaves the start screen: the morph's spring carries the
+    // composer straight to the one-line bar (no fold after it lands).
+    const s = session()
+    view.rerender(
+      <TooltipProvider>
+        <ChatInputBar
+          session={s}
+          busy={false}
+          disabled={false}
+          onSend={onSend}
+          onSendBlocks={vi.fn()}
+          onCancel={vi.fn()}
+          commands={[]}
+          configOptions={[]}
+          modes={s.modes}
+          onSetConfig={mockSetConfig}
+          onSetMode={mockSetMode}
+          onSetModel={mockSetModel}
+          startScreen={false}
+        />
+      </TooltipProvider>
+    )
+    expect(document.querySelector('[data-composer-morph="frame"]')).not.toBeNull()
+    expect(body()).toHaveAttribute('data-composer-body', 'rest')
+  })
+
   it('keeps the start screen composer open', () => {
     renderInputBar({ startScreen: true })
     expect(body()).toBeNull()

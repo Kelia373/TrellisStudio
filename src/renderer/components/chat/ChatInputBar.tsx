@@ -378,22 +378,35 @@ export function ChatInputBar({
   const slashOpen = composerSlashOpen && !sending
   const mentionMenuOpen = mentions.menuOpen && !disabled && !sending && !slashOpen
   // Docked desktop composer that opens on focus (flag `termul.composerOpensOnFocus`):
-  // the ring joins the toolbar and the editor grows to six lines. It folds to
-  // one line once the start-screen morph has landed, on a wide pane only.
+  // the ring joins the toolbar and the editor grows to six lines. On a wide
+  // pane only; the first send's morph lands it straight on the one-line bar.
   const [opensOnFocus] = useState(isComposerOpensOnFocusEnabled)
   const focusEditorEnd = useCallback(() => {
     editorRef.current?.commands.focus('end', { scrollIntoView: false })
   }, [])
   const dockedFold = opensOnFocus && !isMobileShell && !startScreen
-  const foldEnabled = dockedFold && !morph.frame.layout && toolbarMode === 'wide'
+  const foldEnabled = dockedFold && toolbarMode === 'wide'
   const fold = useComposerFold({
     enabled: foldEnabled,
+    layoutDriven: Boolean(morph.frame.layout),
     hasContent: value.length > 0 || attachments.length > 0,
     reduced,
     sending,
     focusEditor: focusEditorEnd
   })
-  const { foldAfterSend } = fold
+  const { foldAfterSend, focusQuietly } = fold
+  // The chip's remove button unmounts with the chip: keep focus in the
+  // composer (on the editor) instead of dropping it on the page. The viewer
+  // dialog restores its own focus. The phone skips it (no keyboard pop-up).
+  const removeAttachmentKeepFocus = useCallback(
+    (id: string) => {
+      const active = document.activeElement
+      removeAttachment(id)
+      if (isMobileShell || (active instanceof Element && active.closest('[role="dialog"]'))) return
+      focusEditorEnd()
+    },
+    [removeAttachment, isMobileShell, focusEditorEnd]
+  )
 
   const { handleValueChange, handleComposerPaste } = useComposerDraftStart({
     draftEmpty: value.length === 0 && attachments.length === 0,
@@ -606,10 +619,12 @@ export function ChatInputBar({
       pickFiles,
       insertTrigger: (trigger: '@' | '/') => insertComposerTrigger(editorRef.current, trigger),
       blurEditor: () => blurComposerEditor(editorRef.current),
-      focusEditor: () => editorRef.current?.commands.focus(undefined, { scrollIntoView: false }),
+      // A menu closing hands focus back without opening a one-line composer.
+      focusEditor: () =>
+        focusQuietly(() => editorRef.current?.commands.focus(undefined, { scrollIntoView: false })),
       insertTool: (id: TermulToolId) => insertComposerTool(editorRef.current, id)
     }),
-    [canPick, canPickImages, pickFiles]
+    [canPick, canPickImages, pickFiles, focusQuietly]
   )
   const sendButton = (
     <ComposerSendButton
@@ -707,7 +722,7 @@ export function ChatInputBar({
                 )}
                 <AttachmentPreviewGroup
                   attachments={attachments}
-                  onRemove={removeAttachment}
+                  onRemove={removeAttachmentKeepFocus}
                   removeDisabled={disabled || sending}
                 />
                 {/* Opens on focus: the body's height and the editor's place are
