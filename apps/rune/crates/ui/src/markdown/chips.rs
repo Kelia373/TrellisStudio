@@ -46,7 +46,7 @@ pub fn rewrite_chips(
     resolve: bool,
     lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
 ) -> String {
-    let mut replacements = reference_replacements(src);
+    let mut replacements = Vec::new();
     parser_replacements(src, resolve, lookup, &mut replacements);
     apply_replacements(src, replacements)
 }
@@ -63,27 +63,19 @@ pub fn bare_urls(src: &str) -> Vec<String> {
     urls
 }
 
-/// Reference definitions carry no inline parser events, so hide their destinations
-/// through the parser's own recognized-definition spans. Multiline destinations
-/// and definitions in containers are included; indented code and fences are not
-/// definitions and therefore leave no spans here.
-fn reference_replacements(src: &str) -> Vec<Replacement> {
-    let parser = Parser::new_ext(src, parser_options());
-    parser
-        .reference_definitions()
-        .iter()
-        .filter_map(|(_, def)| {
-            if !link_previews::is_http_url(&def.dest) {
-                return None;
-            }
-            let (start, end) = reference_destination_span(src, def.span.clone())?;
-            Some(Replacement {
-                start,
-                end,
-                text: hidden_destination(&def.dest),
-            })
-        })
-        .collect()
+/// One parser-recognized reference definition's hidden destination, if its
+/// source span yields the destination token. The parser's first pass decides
+/// whether the definition and its suffix are valid.
+fn reference_replacement(src: &str, span: std::ops::Range<usize>, dest: &str) -> Option<Replacement> {
+    if !link_previews::is_http_url(dest) {
+        return None;
+    }
+    let (start, end) = reference_destination_span(src, span)?;
+    Some(Replacement {
+        start,
+        end,
+        text: hidden_destination(dest),
+    })
 }
 
 fn reference_destination_span(src: &str, span: std::ops::Range<usize>) -> Option<(usize, usize)> {
@@ -153,10 +145,20 @@ fn parser_replacements(
     lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
     replacements: &mut Vec<Replacement>,
 ) {
-    let opts = parser_options();
+    let parser = Parser::new_ext(src, parser_options());
+    let refs: Vec<_> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, def)| (def.span.clone(), def.dest.to_string()))
+        .collect();
+    for (span, dest) in refs {
+        if let Some(replacement) = reference_replacement(src, span, &dest) {
+            replacements.push(replacement);
+        }
+    }
     let mut linked = 0usize;
     let mut blocked = 0usize;
-    for (event, range) in Parser::new_ext(src, opts).into_offset_iter() {
+    for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
                 blocked += 1;
