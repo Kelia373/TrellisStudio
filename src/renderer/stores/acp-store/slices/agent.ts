@@ -190,10 +190,7 @@ export function forgetAuthMethodForConfig(configId: string): void {
  * Promoted into `pendingSignIn` by `_onAgentSpawned`; cleared on
  * teardown via `clearPendingSignIn`.
  */
-const earlyBrowserOpen = new Map<
-  AgentId,
-  { url: string; agentOpened?: true; agentName?: string }
->()
+const earlyBrowserOpen = new Map<AgentId, { url: string; agentOpened?: true; agentName?: string }>()
 
 /** Test-only: reset authenticate dedupe + authenticated-agent tracking. */
 export function _resetAcpAuthForTesting(): void {
