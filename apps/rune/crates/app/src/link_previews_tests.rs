@@ -22,6 +22,18 @@ fn scan_finds_user_bare_links_and_settled_agent_bare_links_only() {
         vec![
             message(Role::User, "see https://user.dev/a.", false),
             message(
+                Role::User,
+                &format!(
+                    "{} plain",
+                    ui::composer::Pill::File {
+                        display: "https://inside-pill.dev/file".into(),
+                        abs_path: "/tmp/file".into(),
+                    }
+                    .token()
+                ),
+                false,
+            ),
+            message(
                 Role::Agent,
                 "reply https://agent.dev/x and [mine](https://explicit.dev/)",
                 false,
@@ -36,6 +48,7 @@ fn scan_finds_user_bare_links_and_settled_agent_bare_links_only() {
     assert!(!urls.contains("https://explicit.dev/"));
     assert!(!urls.contains("https://skip.dev/"));
     assert!(!urls.contains("https://thought.dev/"));
+    assert!(!urls.contains("https://inside-pill.dev/file"));
 }
 
 #[test]

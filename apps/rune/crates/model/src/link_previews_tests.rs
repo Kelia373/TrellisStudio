@@ -42,7 +42,8 @@ fn balanced_closers_and_unicode_stay_in_the_url() {
 fn only_http_urls_with_hosts_count() {
     assert!(is_http_url("HTTPS://Example.com/x"));
     assert!(!is_http_url("ftp://example.com/x"));
-    assert!(!is_http_url("https:///x"));
+    assert!(is_http_url("https:///x"), "WHATWG URL parsing treats the path as the host, as React does");
+    assert!(!is_http_url("https://"));
     assert_eq!(
         split_links("go xhttps://example.com or https://"),
         vec![LinkSegment::Text(
@@ -97,6 +98,7 @@ fn chip_labels_follow_the_react_fallback_order() {
         "A site"
     );
     let bare = LinkPreview {
+        title: None,
         site_name: None,
         ..preview
     };

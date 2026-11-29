@@ -7,7 +7,7 @@
 //! in [`classify`](super::classify). That scheme is not `http(s)`, so rune-kit's
 //! icon pass leaves the link alone.
 
-use model::link_previews::{self, LinkSegment};
+use model::link_previews;
 use rune::Pixels;
 
 /// The hidden destination scheme of an explicit Markdown web link.
@@ -63,6 +63,116 @@ pub fn bare_urls(src: &str) -> Vec<String> {
     urls
 }
 
+struct BareLink {
+    start: usize,
+    end: usize,
+    dest: String,
+}
+
+fn scan_gfm_links(line: &str, seg_start: usize, seg_end: usize) -> Vec<BareLink> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = seg_start;
+    while i < seg_end {
+        let rest = &line[i..seg_end];
+        let (prefix_len, www) = if rest.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+            (8, false)
+        } else if rest.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
+            (7, false)
+        } else if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www.")) {
+            (4, true)
+        } else {
+            i += rest.chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        let valid_prev = if www {
+            i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r' | b'(' | b'*' | b'_' | b'[' | b']' | b'~')
+        } else {
+            i == 0 || !bytes[i - 1].is_ascii_alphabetic()
+        };
+        if !valid_prev {
+            i += prefix_len;
+            continue;
+        }
+        let raw_len = rest
+            .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+            .unwrap_or(rest.len());
+        let mut end = i + raw_len;
+        trim_gfm_autolink(line, i, prefix_len, &mut end);
+        let matched = &line[i..end];
+        if valid_autolink_domain(&matched[prefix_len..]) {
+            let dest = if www { format!("http://{matched}") } else { matched.to_owned() };
+            out.push(BareLink { start: i, end, dest });
+            i = end;
+        } else {
+            i += prefix_len;
+        }
+    }
+    out
+}
+
+fn trim_gfm_autolink(text: &str, start: usize, prefix_len: usize, end: &mut usize) {
+    loop {
+        let slice = &text[start..*end];
+        if slice.len() <= prefix_len {
+            break;
+        }
+        let Some(last) = slice.chars().next_back() else { break };
+        if matches!(last, '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"') {
+            *end -= last.len_utf8();
+            continue;
+        }
+        if last == ')' {
+            let body = &slice[prefix_len..];
+            let opens = body.bytes().filter(|&b| b == b'(').count();
+            let closes = body.bytes().filter(|&b| b == b')').count();
+            if closes > opens {
+                *end -= 1;
+                continue;
+            }
+            break;
+        }
+        if last == ']' {
+            let body = &slice[prefix_len..];
+            let opens = body.bytes().filter(|&b| b == b'[').count();
+            let closes = body.bytes().filter(|&b| b == b']').count();
+            if closes > opens {
+                *end -= 1;
+                continue;
+            }
+            break;
+        }
+        if last == ';' {
+            let before_semi = &slice[..slice.len() - 1];
+            if let Some(amp) = before_semi.rfind('&') {
+                let entity = &before_semi[amp + 1..];
+                if !entity.is_empty() && entity.bytes().all(|b| b.is_ascii_alphanumeric()) && amp >= prefix_len {
+                    *end = start + amp;
+                    continue;
+                }
+            }
+            *end -= 1;
+            continue;
+        }
+        break;
+    }
+}
+
+fn valid_autolink_domain(after_prefix: &str) -> bool {
+    let len = after_prefix
+        .char_indices()
+        .find(|(_, c)| {
+            !matches!(c, '-' | '.' | '_') && (c.is_whitespace() || c.is_control() || c.is_ascii_punctuation())
+        })
+        .map_or(after_prefix.len(), |(i, _)| i);
+    let domain = &after_prefix[..len];
+    if domain.is_empty() {
+        return false;
+    }
+    let segments: Vec<&str> = domain.split('.').collect();
+    !segments.iter().rev().take(2).any(|segment| segment.contains('_'))
+}
+
 fn rewrite_line(
     line: &str,
     resolve: bool,
@@ -89,7 +199,7 @@ fn rewrite_line(
             let close = line[i + run..]
                 .find(&"`".repeat(run))
                 .map(|n| i + run + n + run);
-            push_plain(&mut out, &line[plain..i], resolve, lookup);
+            push_plain(&mut out, line, plain, i, resolve, lookup);
             match close {
                 Some(end) => {
                     out.push_str(&line[i..end]);
@@ -105,10 +215,10 @@ fn rewrite_line(
         }
         if c == '<' {
             if let Some(end) = angle_link_end(line, i) {
-                let url = trim_angle_url(&line[i + 1..end]);
-                push_plain(&mut out, &line[plain..i], resolve, lookup);
-                if link_previews::is_http_url(&url) {
-                    push_chip(&mut out, &url, resolve, lookup);
+                let url = &line[i + 1..end];
+                push_plain(&mut out, line, plain, i, resolve, lookup);
+                if link_previews::is_http_url(url) {
+                    push_chip(&mut out, url, url, resolve, lookup);
                 } else {
                     out.push_str(&line[i..end + 1]);
                 }
@@ -117,12 +227,12 @@ fn rewrite_line(
                 continue;
             }
             if let Some(end) = line[i..].find('>').map(|n| i + n) {
-                push_plain(&mut out, &line[plain..i], resolve, lookup);
+                push_plain(&mut out, line, plain, i, resolve, lookup);
                 out.push_str(&line[i..end + 1]);
                 i = end + 1;
                 plain = i;
             } else {
-                push_plain(&mut out, &line[plain..i], resolve, lookup);
+                push_plain(&mut out, line, plain, i, resolve, lookup);
                 out.push_str(&line[i..]);
                 return out;
             }
@@ -130,55 +240,59 @@ fn rewrite_line(
         }
         if c == '[' || (c == '!' && line[i + 1..].starts_with('[')) {
             if let Some((end, rewritten, _valid)) = explicit_link(line, i) {
-                push_plain(&mut out, &line[plain..i], resolve, lookup);
+                push_plain(&mut out, line, plain, i, resolve, lookup);
                 out.push_str(&rewritten);
                 i = end;
                 plain = i;
                 continue;
             }
             if looks_like_unfinished_link(line, i) {
-                push_plain(&mut out, &line[plain..i], resolve, lookup);
+                push_plain(&mut out, line, plain, i, resolve, lookup);
                 out.push_str(&line[i..]);
                 return out;
             }
         }
         i += width;
     }
-    push_plain(&mut out, &line[plain..], resolve, lookup);
+    push_plain(&mut out, line, plain, line.len(), resolve, lookup);
     out
 }
 
 fn push_plain(
     out: &mut String,
-    plain: &str,
+    line: &str,
+    start: usize,
+    end: usize,
     resolve: bool,
     lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
 ) {
-    if plain.is_empty() {
+    if start >= end {
         return;
     }
-    for part in link_previews::split_links(plain) {
-        match part {
-            LinkSegment::Text(text) => out.push_str(&text),
-            LinkSegment::Link(url) => push_chip(out, &url, resolve, lookup),
-        }
+    let mut cursor = start;
+    for link in scan_gfm_links(line, start, end) {
+        out.push_str(&line[cursor..link.start]);
+        push_chip(out, &line[link.start..link.end], &link.dest, resolve, lookup);
+        cursor = link.end;
     }
+    out.push_str(&line[cursor..end]);
 }
 
 fn push_chip(
     out: &mut String,
-    url: &str,
+    raw: &str,
+    dest: &str,
     resolve: bool,
     lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
 ) {
-    if let Some(chip) = lookup(url, resolve) {
+    if let Some(chip) = lookup(dest, resolve) {
         out.push('[');
         out.push_str(&label_escape(&chip.label));
         out.push_str("](<");
-        out.push_str(url);
+        out.push_str(dest);
         out.push_str(">)");
     } else {
-        out.push_str(url);
+        out.push_str(raw);
     }
 }
 
@@ -198,10 +312,6 @@ fn angle_link_end(line: &str, at: usize) -> Option<usize> {
     let end = at + rel;
     let inner = &line[at + 1..end];
     (!inner.chars().any(char::is_whitespace) && inner.len() > "https://".len()).then_some(end)
-}
-
-fn trim_angle_url(inner: &str) -> String {
-    link_previews::trim_url_candidate(inner)
 }
 
 /// `(end, rewritten, valid)`. `valid` means the brackets formed an inline link;

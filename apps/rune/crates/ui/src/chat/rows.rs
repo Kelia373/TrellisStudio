@@ -66,11 +66,14 @@ fn actions<S: 'static>(ctx: &Ctx<S>, text: String, user: bool, pinned: bool) -> 
 
 /// The user's turn: a tinted bubble at the end of the row, `max-w-[85%]`, with its actions.
 fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
-    let (shown, spans) = pills_inline(ctx.t, words);
-    let (shown, spans, links) = link_chips(shown, spans, &ctx.hooks);
+    let (shown, spans, links) = user_inline(ctx.t, words, &ctx.hooks);
     let bubble = crate::Bubble::new(shown).spans(spans).links(links).variant(BubbleVariant::Tinted).align(BubbleAlign::End);
     let on_link = ctx.hooks.on_link.clone();
-    let bubble = bubble.build_with_links(ctx.t, move |s: &mut S, url: &str, tx: &mut rune::Tx| on_link(s, classify(url), tx));
+    let bubble = bubble.build_with_links(ctx.t, move |s: &mut S, url: &str, tx: &mut rune::Tx| {
+        if tx.button() != rune::PointerButton::Middle {
+            on_link(s, classify(url), tx);
+        }
+    });
     col()
         .w_full()
         .py(8.0)
@@ -80,62 +83,40 @@ fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
 }
 
 
-/// A sent message's bare URLs as link chips: the chip label replaces only the URL's
-/// text, so composer pill spans around it keep their ranges after the shift.
-fn link_chips<S>(shown: String, spans: Vec<rune::Span>, hooks: &crate::markdown::Hooks<S>) -> (String, Vec<rune::Span>, Vec<BubbleLink>) {
-    let Some(chips) = &hooks.link_chips else { return (shown, spans, Vec::new()) };
-    let mut out = String::with_capacity(shown.len());
-    let mut links = Vec::new();
-    let mut edits: Vec<(usize, usize, usize)> = Vec::new();
-    let mut at = 0;
-    for part in model::link_previews::split_links(&shown) {
-        match part {
-            model::link_previews::LinkSegment::Text(text) => { out.push_str(&text); at += text.len(); }
-            model::link_previews::LinkSegment::Link(url) => {
-                let end = at + url.len();
-                if let Some(LinkChipView { label, icon }) = chips(&url, true) {
-                    let start = out.len();
-                    out.push_str(&label);
-                    let label_end = out.len();
-                    edits.push((at, end, label_end - start));
-                    links.push(BubbleLink { range: start..label_end, url, icon });
-                } else { out.push_str(&url); }
-                at = end;
-            }
-        }
-    }
-    if edits.is_empty() { return (shown, spans, Vec::new()) }
-    let pos = |p: usize| -> usize {
-        let mut delta = 0isize;
-        for &(start, end, new_len) in &edits {
-            if p >= end { delta += new_len as isize - (end - start) as isize; }
-            else if p > start { return (start as isize + delta + new_len as isize) as usize }
-        }
-        (p as isize + delta) as usize
-    };
-    let spans = spans.into_iter().map(|span| rune::Span { start: pos(span.start as usize) as u32, end: pos(span.end as usize) as u32, ..span }).collect();
-    (out, spans, links)
-}
-
-/// A sent message's composer tokens as their labels on a chip (`ChatMessage`'s inline pills).
-fn pills_inline(t: &theme::Tokens, display: &str) -> (String, Vec<rune::Span>) {
-    if !display.contains(|c: char| ('\u{E000}'..='\u{E00F}').contains(&c)) {
-        return (display.to_owned(), Vec::new());
-    }
+/// A sent message's composer tokens and bare URLs as their chips (`UserMessageText`).
+fn user_inline<S>(t: &theme::Tokens, display: &str, hooks: &crate::markdown::Hooks<S>) -> (String, Vec<rune::Span>, Vec<BubbleLink>) {
     let mut out = String::new();
     let mut spans = Vec::new();
+    let mut links = Vec::new();
     for part in crate::composer::parse_display(display).parts {
         match part {
-            crate::composer::Part::Text(text) => out.push_str(&text),
             crate::composer::Part::Pill(pill) => {
                 let start = out.len();
                 out.push_str(&pill.label());
                 let ink = if matches!(pill, crate::composer::Pill::Skill { .. }) { t.colors.primary } else { t.colors.foreground };
                 spans.push(rune::Span::new(start, out.len()).bg(t.colors.muted, 3.0).color(ink).weight(500.0));
             }
+            crate::composer::Part::Text(text) => {
+                for segment in model::link_previews::split_links(&text) {
+                    match segment {
+                        model::link_previews::LinkSegment::Text(text) => out.push_str(&text),
+                        model::link_previews::LinkSegment::Link(url) => {
+                            let chip = hooks.link_chips.as_ref().and_then(|chips| chips(&url, true));
+                            if let Some(LinkChipView { label, icon }) = chip {
+                                let start = out.len();
+                                out.push_str(&label);
+                                spans.push(rune::Span::new(start, out.len()).color(t.colors.primary).underline(t.colors.primary).weight(500.0));
+                                links.push(BubbleLink { range: start..out.len(), url, icon });
+                            } else {
+                                out.push_str(&url);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    (out, spans)
+    (out, spans, links)
 }
 
 /// A visible reply: its prose in a ghost bubble, then the turn's actions on its tail, shown
@@ -313,3 +294,7 @@ fn tool_card<S: 'static>(ctx: &Ctx<S>, s: &S, tool: &model::acp::types::Object) 
     };
     tool_call::card(ctx.t, &key, tool, tool_call::Shown { open: reader.is_tool_open(&key), expanded: &expanded }, actions)
 }
+
+#[cfg(test)]
+#[path = "rows_tests.rs"]
+mod tests;

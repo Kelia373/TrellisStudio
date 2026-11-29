@@ -137,17 +137,31 @@ pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bo
 }
 
 /// The rune-kit `Markdown` for one prose run, with Troupe's hooks.
-pub(crate) fn markdown<S: 'static>(_t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> Markdown {
+pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> Markdown {
     let link = hooks.on_link.clone();
     let images = hooks.images.clone();
     let mut md = Markdown::new(src)
         .streaming(streaming)
-        .on_link_tx(move |s: &mut S, url: &str, tx: &mut rune::Tx| link(s, classify(url), tx))
+        .on_link_tx(move |s: &mut S, url: &str, tx: &mut rune::Tx| {
+            if tx.button() != rune::PointerButton::Middle {
+                link(s, classify(url), tx);
+            }
+        })
         .images(move |src| images(src))
         .highlighter(highlighter());
     if let Some(chips) = &hooks.link_chips {
         let chips = chips.clone();
-        md = md.link_favicon(move |url| chips(url, true).and_then(|chip| chip.icon));
+        let accent = t.colors.primary;
+        md = md
+            .link_favicon(move |url| chips(url, true).and_then(|chip| chip.icon))
+            .link_help(move |url| model::link_previews::is_http_url(url).then(|| url.to_owned()))
+            .link_style(move |url| {
+                if !model::link_previews::is_http_url(url) {
+                    return None;
+                }
+                let span = rune::Span::new(0, 0).color(accent).underline(accent).weight(500.0);
+                Some((span, rune::LinkPaint::new().color(accent).underline(accent)))
+            });
     }
     md
 }

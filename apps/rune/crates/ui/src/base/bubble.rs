@@ -125,13 +125,13 @@ impl Bubble {
         let words = if self.spans.is_empty() { text(self.body) } else { rune::rich(self.body, self.spans) };
         let mut words = words.font(BUBBLE_TEXT).color(ink).wrap();
         for chip in self.links {
-            let icon = match chip.icon {
-                Some(pixels) => InlineIcon::image(pixels).radius(2.0),
-                None => InlineIcon::glyph(&i::GLOBE).color(ink),
+            let (icon, size) = match chip.icon {
+                Some(pixels) => (InlineIcon::image(pixels).radius(2.0), 14.0),
+                None => (InlineIcon::glyph(&i::GLOBE).color(c.muted_foreground), 12.0),
             };
             words = words
-                .inline_icon(chip.range.start, icon.size(16.0).gap(6.0))
-                .link(Link::new(chip.range.clone(), chip.url.clone()).hover(LinkPaint::new().underline(ink)).help(chip.url));
+                .inline_icon(chip.range.start, icon.size(size).gap(4.0))
+                .link(Link::new(chip.range.clone(), chip.url.clone()).hover(LinkPaint::new().underline(t.colors.primary)).help(chip.url));
         }
         let words = wire(words);
         let mut content = col().child(words);

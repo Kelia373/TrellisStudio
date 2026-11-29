@@ -147,48 +147,11 @@ pub fn trim_url_candidate(raw: &str) -> String {
     raw[..end].to_owned()
 }
 
-fn authority(url: &str) -> &str {
-    let scheme = if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
-        7
-    } else if url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
-        8
-    } else {
-        0
-    };
-    url[scheme..]
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-}
-
-fn host_of(url: &str) -> &str {
-    let authority = authority(url)
-        .rsplit_once('@')
-        .map_or(authority(url), |(_, host)| host);
-    if let Some(rest) = authority.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or("");
-    }
-    authority.split(':').next().unwrap_or("")
-}
-
 /// A string that parses as an `http(s)` URL with a host (`isHttpUrl`).
 pub fn is_http_url(text: &str) -> bool {
-    if !http_at(text, 0) {
-        return false;
-    }
-    let scheme_len = if text
-        .get(..7)
-        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
-    {
-        7
-    } else {
-        8
-    };
-    let after = &text[scheme_len..];
-    if after.len() + scheme_len != text.len() {
-        return false;
-    }
-    !host_of(text).is_empty()
+    url::Url::parse(text).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|host| !host.is_empty())
+    })
 }
 
 /// `splitLinks`: text and bare `http(s)` URL segments, in order.
@@ -246,11 +209,16 @@ pub fn split_links(text: &str) -> Vec<LinkSegment> {
 
 /// The hostname without a leading `www.`, the chip label before a title loads.
 pub fn link_host_label(url: &str) -> String {
-    let host = host_of(url).to_ascii_lowercase();
+    let Ok(parsed) = url::Url::parse(url) else {
+        return url.to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return url.to_owned();
+    };
     if host.is_empty() {
         return url.to_owned();
     }
-    host.strip_prefix("www.").unwrap_or(&host).to_owned()
+    host.strip_prefix("www.").unwrap_or(host).to_owned()
 }
 
 /// `LinkChip`'s label: page title, then site name; a settled miss (or a link
