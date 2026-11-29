@@ -679,10 +679,11 @@ fn the_inspector_draws_the_approval_card_and_the_steps_output() {
 fn secrets_list_set_and_delete_without_keeping_or_showing_a_value() {
     let mut s = on_alpha();
     answer_all(&mut s, &host);
+    // The automation's own project, as React passes `automation.project_id`.
     s.automation_open_secrets();
     assert_eq!(
         calls(&s),
-        ["GET /api/automation-secrets?project_id=p-a".to_owned()]
+        ["GET /api/automation-secrets?project_id=project-1".to_owned()]
     );
     let (tag, _) = s.automations.unsent.pop().expect("list");
     s.automation_replied(tag, Ok(json!(["API_KEY", "OLD"])));
@@ -714,19 +715,19 @@ fn secrets_list_set_and_delete_without_keeping_or_showing_a_value() {
     assert_eq!(request.method.as_str(), "PUT");
     assert_eq!(
         request.body,
-        Some(json!({ "project_id": "p-a", "name": "HOOK_KEY", "value": "hunter2" }))
+        Some(json!({ "project_id": "project-1", "name": "HOOK_KEY", "value": "hunter2" }))
     );
     s.automation_replied(tag, Ok(Value::Null));
     assert_eq!(s.automations.secrets.editing, None);
     assert_eq!(
         calls(&s),
-        ["GET /api/automation-secrets?project_id=p-a".to_owned()]
+        ["GET /api/automation-secrets?project_id=project-1".to_owned()]
     );
     s.automations.unsent.clear();
     s.automation_delete_secret("OLD".into());
     assert_eq!(
         calls(&s),
-        ["DELETE /api/automation-secrets?project_id=p-a&name=OLD".to_owned()]
+        ["DELETE /api/automation-secrets?project_id=project-1&name=OLD".to_owned()]
     );
     let (tag, _) = s.automations.unsent.pop().expect("delete");
     s.automation_replied(
