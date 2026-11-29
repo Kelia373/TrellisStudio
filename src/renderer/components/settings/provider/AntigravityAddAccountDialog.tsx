@@ -20,6 +20,8 @@ interface AntigravityAddAccountDialogProps {
   hasSignedInAccount: boolean
   /** Latest usage reads, to summarise the new Account when it is ready. */
   usage: Record<string, AntigravityAccountUsage>
+  /** Accounts whose usage check is running. */
+  checkingAccountIds?: ReadonlySet<string>
   /** Called after the Account list changed (created, signed in, default). */
   onChanged: () => Promise<void>
   /** Read the new Account's usage after it signed in. */
@@ -33,6 +35,7 @@ interface AntigravityAddAccountDialogProps {
  */
 export function AntigravityAddAccountDialog({
   usage,
+  checkingAccountIds,
   ...props
 }: AntigravityAddAccountDialogProps): React.JSX.Element {
   const provider: AddAccountProvider<AntigravityAccountView> = {
@@ -45,10 +48,15 @@ export function AntigravityAddAccountDialog({
     summary: (account) => {
       const read = usage[account.id]
       const primary = primaryAntigravityWindow(read)
+      const checking = checkingAccountIds?.has(account.id) === true
       return {
-        plan: planLabel(read?.planType ?? null),
+        plan: planLabel(read?.planType ?? null) ?? (checking ? 'Checking…' : null),
         usageLabel: primary ? antigravityWindowLabel(primary) : 'Usage',
-        usageValue: primary ? `${Math.round(primary.percent)}% used` : 'not started'
+        usageValue: primary
+          ? `${Math.round(primary.percent)}% used`
+          : checking
+            ? 'Checking…'
+            : 'not started'
       }
     },
     renderSignIn: ({ account, onSignedIn, onFailed, onCancel, setLocked }) => (

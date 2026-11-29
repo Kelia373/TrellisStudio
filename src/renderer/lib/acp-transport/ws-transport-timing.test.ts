@@ -47,6 +47,11 @@ describe('requestTimeoutMs', () => {
     expect(requestTimeoutMs('start_antigravity_account_login')).toBeGreaterThan(120_000)
   })
 
+  it('outlasts the host Antigravity usage check budget', () => {
+    // The host check runs up to 180 s, the agent start included.
+    expect(requestTimeoutMs('check_antigravity_usage')).toBeGreaterThan(180_000)
+  })
+
   it('bounds the auth handshake request by the handshake timeout', () => {
     expect(requestTimeoutMs('authenticate')).toBe(HANDSHAKE_TIMEOUT_MS)
   })

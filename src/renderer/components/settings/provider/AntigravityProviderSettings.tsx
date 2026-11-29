@@ -275,8 +275,13 @@ export function AntigravityProviderSettings(): React.JSX.Element {
               (a) => antigravityAccountReadiness(a, usage[a.id]) === 'ready'
             )}
             usage={usage}
+            checkingAccountIds={checkingAccountIds}
             onChanged={reload}
-            onSignedIn={() => refreshUsage(true)}
+            onSignedIn={async (account) => {
+              await refreshUsage(true)
+              // A new login has no usage read yet: read its plan and usage now.
+              void check(account)
+            }}
           />
           <AntigravitySignInDialog
             account={signingIn}
@@ -286,6 +291,7 @@ export function AntigravityProviderSettings(): React.JSX.Element {
               await reload()
               await refreshUsage(true)
               toast.success(`${account.name} is signed in`)
+              void check(account)
             }}
           />
           <AccountNameDialog

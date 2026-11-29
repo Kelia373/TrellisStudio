@@ -62,6 +62,8 @@ const SESSION_OPEN_TIMEOUT_MS = 90_000 // host session new/reopen cap 60 s (+ gr
 const IMPORT_SESSION_TIMEOUT_MS = 150_000 // host: 60 s replay + 30 s agent close (+ persistence, grace)
 /** Host `initialize` budget is 30 s, 120 s for Antigravity (slow process start on Windows). */
 const AGENT_SPAWN_TIMEOUT_MS = 150_000
+/** Host Antigravity usage check budget is 180 s, its agent start included. */
+const ANTIGRAVITY_USAGE_CHECK_TIMEOUT_MS = 210_000
 
 const FIXED_REQUEST_TIMEOUTS_MS: Partial<Record<WsRequestType, number>> = {
   install_acp_agent: INSTALL_TIMEOUT_MS,
@@ -72,6 +74,7 @@ const FIXED_REQUEST_TIMEOUTS_MS: Partial<Record<WsRequestType, number>> = {
   import_agent_session: IMPORT_SESSION_TIMEOUT_MS,
   spawn_agent: AGENT_SPAWN_TIMEOUT_MS,
   start_antigravity_account_login: AGENT_SPAWN_TIMEOUT_MS,
+  check_antigravity_usage: ANTIGRAVITY_USAGE_CHECK_TIMEOUT_MS,
   authenticate: HANDSHAKE_TIMEOUT_MS
 }
 
