@@ -12,6 +12,9 @@
 
 #![forbid(unsafe_code)]
 
+mod agent_auth;
+#[cfg(test)]
+mod agent_auth_tests;
 mod agent_host;
 mod agent_icons;
 mod agent_switch;
@@ -264,6 +267,8 @@ pub struct State {
     pub mcp_ui: settings_mcp::McpUi,
     pub subagents_ui: settings_subagents::SubagentsUi,
     pub accounts_ui: settings_accounts::AccountsUi,
+    /// The browser-auth paste-back and device-code prompts.
+    pub agent_auth: agent_auth::AgentAuthUi,
     pub(crate) sync: sync::Sync,
     /// The Report a Bug dialog.
     pub bug: bug_report::BugReportUi,
@@ -345,6 +350,7 @@ impl Default for State {
             mcp_ui: settings_mcp::McpUi::default(),
             subagents_ui: settings_subagents::SubagentsUi::default(),
             accounts_ui: settings_accounts::AccountsUi::default(),
+            agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
             first_run: first_run::FirstRun::default(),
@@ -479,6 +485,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.sync_editors();
     state.sync_explorer();
     let next_git = state.git_tick();
+    changed |= state.github_reap_owner();
     let next_github = state.github_tick();
     let next_mcp = state.mcp_tick(now);
     let next_catalog = state.catalog_tick(now);

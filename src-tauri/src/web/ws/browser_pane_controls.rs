@@ -88,6 +88,8 @@ pub(super) struct ClipboardPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DialogPayload {
     tab_id: String,
+    /// The `dialog.id` of the tab view the user answered.
+    dialog_id: u64,
     action: String,
     #[serde(default)]
     text: Option<String>,
@@ -482,16 +484,16 @@ async fn dialog(
             "dialog prompt text is too long".to_string(),
         ));
     }
-    let tabs = drivable_tab(
+    drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
         payload.project_id.as_deref(),
         env,
     )?;
-    let params = match payload.action.as_str() {
-        "accept" => json!({ "accept": true, "promptText": payload.text.unwrap_or_default() }),
-        "dismiss" => json!({ "accept": false }),
+    let accept = match payload.action.as_str() {
+        "accept" => true,
+        "dismiss" => false,
         _ => {
             return Err((
                 WsErrorCode::Unsupported,
@@ -499,9 +501,11 @@ async fn dialog(
             ))
         }
     };
-    CdpTransport::call(tabs.as_ref(), &payload.tab_id, CdpMethod::PageHandleJavaScriptDialog, params)
+    // Through the automation core, which holds the dialog and its answer
+    // budget: the tab view drops the dialog and the budget finds it closed.
+    crate::browser_automation::answer_tab_dialog(&payload.tab_id, payload.dialog_id, accept, payload.text)
         .await
-        .map_err(|e| (WsErrorCode::Unsupported, format!("dialog failed ({:?})", e.kind)))?;
+        .map_err(|e| (WsErrorCode::Unsupported, format!("dialog failed: {e}")))?;
     Ok(json!({}))
 }
 

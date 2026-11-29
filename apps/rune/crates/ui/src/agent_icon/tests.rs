@@ -211,3 +211,35 @@ fn sanitizer_keeps_local_references_and_refuses_encoded_or_remote_ones() {
     );
     assert_eq!(sanitize_svg(r#"<svg viewBox="0 0 1 1"><style>path{fill:red}</style></svg>"#), None);
 }
+
+#[test]
+fn repeat_renders_do_not_parse_again() {
+    let icons = AgentIcons::new(std::sync::Arc::new(|| {}));
+    let t = theme::tokens("termul", true);
+    let custom = svg("memoized");
+    let input = AgentIconInput { template_id: Some("claude-acp"), icon: Some(custom.as_str()), ..AgentIconInput::default() };
+    let parses = || super::SVG_PARSES.with(|count| count.get());
+
+    super::SVG_PARSES.with(|count| count.set(0));
+    icons.view(t, input, 16.0, 2.0, t.colors.foreground, true);
+    let cold = parses();
+    assert!(cold > 0, "the first render parses the custom icon");
+
+    icons.view(t, input, 16.0, 2.0, t.colors.foreground, true);
+    assert_eq!(parses(), cold, "a repeat render reuses the memoized SVG");
+
+    icons.view(t, input, 28.0, 2.0, t.colors.foreground, true);
+    assert_eq!(parses(), cold, "the prepared bytes are resolution-independent, so another size reuses them");
+
+    icons.view(t, input, 16.0, 1.0, t.colors.foreground, true);
+    let rescaled = parses();
+    assert!(rescaled > cold, "a new scale prepares its own bytes once");
+    icons.view(t, input, 16.0, 1.0, t.colors.foreground, true);
+    assert_eq!(parses(), rescaled, "the rescaled repeat reuses its memo entry");
+
+    let invalid = AgentIconInput { template_id: Some("claude-acp"), icon: Some("<svg viewBox='0 0 1 1'><script>alert(1)</script></svg>"), ..AgentIconInput::default() };
+    icons.view(t, invalid, 16.0, 2.0, t.colors.foreground, true);
+    let rejected = parses();
+    icons.view(t, invalid, 16.0, 2.0, t.colors.foreground, true);
+    assert_eq!(parses(), rejected, "an invalid icon caches its rejection instead of reparsing every frame");
+}

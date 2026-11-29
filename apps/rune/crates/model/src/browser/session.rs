@@ -180,6 +180,10 @@ pub enum BrowserDialogKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserDialog {
+    /// The host's dialog id, sent back with the answer so a stale answer
+    /// never reaches the page's next dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub kind: BrowserDialogKind,
     pub message: String,
     #[serde(default, alias = "default_text")]

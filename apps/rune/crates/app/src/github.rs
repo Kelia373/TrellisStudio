@@ -543,6 +543,26 @@ impl State {
         self.overlays.is_open(overlay) && self.github.owner.as_deref() == Some(github::item_key(&at.cwd, at.repo, at.number).as_str())
     }
 
+    /// The tab an item overlay is open for went away: the menu or confirm is neither drawn nor
+    /// closable any more, so it closes here rather than sit on the back stack unseen. A tab in
+    /// a split or another pane keeps the overlay; a parked project's closes with the switch.
+    pub(crate) fn github_reap_owner(&mut self) -> bool {
+        let Some(owner) = self.github.owner.clone() else { return false };
+        let shown = model::workspace::leaves(self.workspace.root())
+            .into_iter()
+            .flat_map(|leaf| leaf.tabs.iter())
+            .filter_map(item_ref)
+            .any(|at| github::item_key(&at.cwd, at.repo, at.number) == owner);
+        if shown {
+            return false;
+        }
+        for overlay in [ITEM_MENU, STATE_BUTTON_MENU, MERGE_METHOD, MERGE_CONFIRM] {
+            self.overlays.close(overlay);
+        }
+        self.github.owner = None;
+        true
+    }
+
     /// The item tab's Refresh: the item, its checks and the repository meta, past the cache.
     pub fn github_refresh_item(&mut self, at: &ItemRef) {
         let refresh = Some(LoadOptions { refresh: Some(true) });
