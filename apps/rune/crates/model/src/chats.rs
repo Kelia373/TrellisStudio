@@ -37,6 +37,12 @@ pub struct Chat {
     pub worktree_path: Option<String>,
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// `config:<agentConfigId>` when the chat runs on a saved agent config.
+    #[serde(default)]
+    pub stable_agent_namespace: Option<String>,
+    /// The host-side agent process id, when the row has one.
+    #[serde(default)]
+    pub runtime_agent_id: Option<String>,
 }
 
 fn untitled() -> String {

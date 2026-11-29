@@ -5881,6 +5881,7 @@ dependencies = [
  "js-sys",
  "log",
  "model",
+ "roxmltree 0.20.0",
  "rune",
  "rune-kit",
  "serde",

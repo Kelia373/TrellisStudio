@@ -22,6 +22,14 @@ pub(crate) fn lenses() -> Lenses<State> {
         step: |s: &mut State, e| s.acp_step(e),
         stop_subagent: |s: &mut State, session, id| s.stop_subagent(session, id),
         open_file: |s: &mut State, path| s.open_file_link(&path),
+        agent_glyph: |s: &State, t: &Tokens, agent_id, config_id, name, size| {
+            let data = crate::agent_icons::agent_ref_data(s, config_id.unwrap_or(agent_id), name);
+            crate::agent_icons::view(s, t, &data, size)
+        },
+        session_glyph: |s: &State, t: &Tokens, session_id, size| {
+            let data = crate::agent_icons::chat_data(s, session_id);
+            crate::agent_icons::view(s, t, &data, size)
+        },
     }
 }
 
@@ -96,6 +104,10 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
     let stopping = status == ui::chat::subagents::Status::Running
         && ui::chat::subagents::subagent_id(tool).is_some_and(|id| s.chat.reader.is_stopping(&id));
     let agent = s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned()));
+    let rec = tool.get("subagent").cloned().unwrap_or_default();
+    let text = |path: &[&str]| path.iter().try_fold(Some(&rec), |v, k| v?.get(*k)).and_then(serde_json::Value::as_str);
+    let glyph_data = crate::agent_icons::agent_ref_data(s, text(&["agent", "configId"]).or(text(&["agent", "agentId"])).unwrap_or_default(), text(&["agent", "name"]));
+    let glyph = crate::agent_icons::view(s, t, &glyph_data, 16.0);
     let spec = ui::chat::subagents::PanelSpec {
         session: session_id,
         tool,
@@ -104,6 +116,7 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
         turn_active,
         stopping,
         agent_name: agent.as_deref().unwrap_or("The agent"),
+        glyph,
     };
     Some(ui::chat::subagents::panel(t, spec, lenses()))
 }

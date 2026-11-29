@@ -12,7 +12,7 @@ use theme::Tokens;
 use troupe_protocol::ws::{WsError, WsRequestType};
 use ui::base::Switch;
 use ui::overlay::{Menu, MenuItem};
-use ui::settings::{Stepper, card, group, letter_tile, notice, segmented, setting, stepper, switch_row};
+use ui::settings::{Stepper, card, group, notice, segmented, setting, stepper, switch_row};
 use ui::type_::{mono, sans};
 use ui::{Button, ButtonSize, Input, Textarea};
 
@@ -281,7 +281,7 @@ fn profile_row(s: &State, t: &'static Tokens, p: &Object, all: &[Object], layer:
         .items_center()
         .radius(6.0)
         .hover(c.foreground.alpha(0.03))
-        .child(letter_tile(t, &agent_name, 28.0))
+        .child(crate::agent_icons::view(s, t, &crate::agent_icons::agent_ref_data(s, p["agentId"].as_str().unwrap_or_default(), Some(&agent_name)), 28.0))
         .child(words)
         .on_press(move |s: &mut State| s.subagents_toggle(&toggle_id));
     let mut tools = row().key("tools").gap(8.0).items_center();

@@ -1,0 +1,128 @@
+use serde_json::json;
+
+use super::*;
+
+fn svg(id: &str) -> String {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16"><path fill="currentColor" d="M0 0h16v16H0z" data-id="{id}"/></svg>"#)
+}
+
+#[test]
+fn resolves_registry_icon_name_and_brand() {
+    let catalog = AgentIconCatalog::new(&bundled_overrides());
+    let got = resolve(
+        &catalog,
+        AgentIconInput { template_id: Some("claude-acp"), ..AgentIconInput::default() },
+    );
+    assert_eq!(got.display_name, "Claude Agent");
+    assert!(got.svg.as_deref().is_some_and(|icon| icon.contains("<svg")));
+    let brand = got.brand_color.expect("the Troupe overlay brands Claude");
+    assert_eq!(brand.dark, "#D97757");
+}
+
+#[test]
+fn custom_icon_wins_and_uploaded_icon_is_unbranded() {
+    let catalog = AgentIconCatalog::new(&bundled_overrides());
+    let custom = svg("custom");
+    let got = resolve(
+        &catalog,
+        AgentIconInput {
+            template_id: Some("claude-acp"),
+            icon: Some(&custom),
+            ..AgentIconInput::default()
+        },
+    );
+    assert_eq!(got.svg.as_deref(), Some(custom.as_str()));
+    assert_eq!(got.brand_color, None);
+}
+
+#[test]
+fn overlay_only_agent_and_legacy_alias_resolve() {
+    let own = AgentOverride {
+        id: "made-up".into(),
+        name: Some("Made Up".into()),
+        icon: Some(svg("made")),
+        ..AgentOverride::default()
+    };
+    let mut overrides = bundled_overrides();
+    overrides.push(own);
+    let catalog = AgentIconCatalog::new(&overrides);
+    let got = resolve(&catalog, AgentIconInput { template_id: Some("made-up"), ..AgentIconInput::default() });
+    assert_eq!(got.display_name, "Made Up");
+    assert!(got.svg.as_deref().is_some_and(|icon| icon.contains("data-id=\"made\"")));
+
+    let opencode = resolve(
+        &catalog,
+        AgentIconInput { agent_id: Some("acp-registry:opencode-v2"), ..AgentIconInput::default() },
+    );
+    assert_eq!(opencode.template_id.as_deref(), Some("opencode"));
+    assert_eq!(opencode.display_name, "OpenCode");
+}
+
+#[test]
+fn definition_icon_beats_catalog_and_letter_is_last_fallback() {
+    let catalog = AgentIconCatalog::new(&bundled_overrides());
+    let definition = svg("definition");
+    let got = resolve(
+        &catalog,
+        AgentIconInput {
+            template_id: Some("claude-acp"),
+            definition_icon: Some(&definition),
+            ..AgentIconInput::default()
+        },
+    );
+    assert_eq!(got.svg.as_deref(), Some(definition.as_str()));
+
+    let none = resolve(&catalog, AgentIconInput { name: Some("plain"), ..AgentIconInput::default() });
+    assert_eq!(none.svg, None);
+    assert_eq!(none.display_name, "plain");
+}
+
+#[test]
+fn sanitizer_accepts_safe_svg_and_removes_root_size() {
+    let clean = sanitize_svg(r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="8" viewBox="0 0 9 8"><path fill="currentColor" d="M0 0h1v1H0z"/></svg>"#).expect("safe SVG");
+    assert!(!clean.contains("width=\"9\""));
+    assert!(!clean.contains("height=\"8\""));
+    assert!(clean.contains("viewBox"));
+}
+
+#[test]
+fn malformed_dangerous_remote_and_oversized_svgs_are_refused() {
+    assert_eq!(sanitize_svg("<svg viewBox='0 0 1 1'><path>"), None);
+    assert_eq!(sanitize_svg(r#"<svg viewBox="0 0 1 1"><script>alert(1)</script></svg>"#), None);
+    assert_eq!(sanitize_svg(r#"<svg viewBox="0 0 1 1"><image href="x.svg"/></svg>"#), None);
+    assert_eq!(sanitize_svg(r#"<svg viewBox="0 0 1 1"><use href="https://example.invalid/x.svg#y"/></svg>"#), None);
+    assert_eq!(sanitize_svg(r#"<svg width="1" height="1"><path fill="currentColor"/></svg>"#), None);
+    let huge = format!(r#"<svg viewBox="0 0 1 1"><path d="{}"/></svg>"#, "M0".repeat(MAX_ICON_BYTES));
+    assert_eq!(sanitize_svg(&huge), None);
+}
+
+#[test]
+fn brand_gradient_and_fallback_colour_prepare_current_colour() {
+    let brand = AgentBrandColor {
+        light: "#111111".into(),
+        dark: "#eeeeee".into(),
+        gradient: Some(AgentBrandGradient { light: ["#111111".into(), "#222222".into()], dark: ["#eeeeee".into(), "#dddddd".into()] }),
+    };
+    let prepared = prepare_svg(&svg("brand"), Some(&brand), Color::WHITE, true).expect("prepared");
+    assert!(prepared.contains("linearGradient"));
+    assert!(prepared.contains("url(#rune-agent-brand)"));
+
+    let plain = prepare_svg(&svg("plain"), None, Color::WHITE, false).expect("prepared");
+    assert!(plain.contains("fill=\"#ffffff\""));
+}
+
+#[test]
+fn parses_host_overlay_reply() {
+    let reply = json!({
+        "overrides": [{
+            "id": "claude-acp",
+            "name": "Claude",
+            "brandColor": {"light": "#111111", "dark": "#eeeeee"}
+        }],
+        "source": "cache"
+    });
+    let overrides = overlay_overrides(&reply);
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0].name.as_deref(), Some("Claude"));
+    assert_eq!(overrides[0].brand_color.as_ref().map(|b| b.dark.as_str()), Some("#eeeeee"));
+}

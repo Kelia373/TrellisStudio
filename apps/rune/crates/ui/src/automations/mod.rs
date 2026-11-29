@@ -24,7 +24,7 @@ pub fn glyph(name: &str) -> &'static Icon {
 pub fn kind_icon(kind: NodeKind) -> &'static Icon {
     glyph(match kind {
         NodeKind::Http => "Globe",
-        NodeKind::Agent => "Bot",
+        NodeKind::Agent => "Sparkles",
         NodeKind::Transform => "Braces",
         NodeKind::Condition => "GitBranch",
         NodeKind::Fail => "XCircle",
@@ -103,6 +103,8 @@ pub fn step_glyph(t: &Tokens, view: StepView, size: f32) -> El {
 /// What one card shows.
 pub struct Face {
     pub icon: &'static Icon,
+    /// A dynamic glyph (an agent logo); `icon` is the fallback for every other kind.
+    pub visual: Option<El>,
     pub title: String,
     pub subtitle: String,
     /// The subtitle names a broken setting.
@@ -171,10 +173,12 @@ pub fn card(t: &Tokens, face: Face) -> El {
                 } else {
                     c.muted
                 })
-                .child(icon(face.icon, 16.0).color(if face.selected {
-                    c.foreground
-                } else {
-                    c.secondary_foreground
+                .child(face.visual.unwrap_or_else(|| {
+                    icon(face.icon, 16.0).color(if face.selected {
+                        c.foreground
+                    } else {
+                        c.secondary_foreground
+                    })
                 })),
         )
         .child(

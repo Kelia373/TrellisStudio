@@ -236,6 +236,13 @@ fn main_area(
                 model::workspace::Tab::Git { cwd, .. } => model::git::changed_file_count(&s.git.cache, cwd),
                 _ => 0,
             },
+            glyph: &|tab: &model::workspace::Tab| match tab {
+                model::workspace::Tab::AgentChat { session_id, .. } => {
+                    let data = crate::agent_icons::chat_data(s, session_id);
+                    Some(crate::agent_icons::view(s, t, &data, 12.0))
+                }
+                _ => None,
+            },
             dark: true,
         };
         let view = ui::workspace::view(&s.workspace, workspace, t, cx, slots, layer);

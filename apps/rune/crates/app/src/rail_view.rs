@@ -417,11 +417,7 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat) -> El {
         .items_center()
         .radius(8.0)
         .hover(c.row_hover)
-        .child(
-            icon(glyph("Bot"), 12.0)
-                .color(c.muted_foreground)
-                .a11y_hidden(),
-        )
+        .child(crate::agent_icons::view(s, t, &crate::agent_icons::chat_data(s, &chat.session_id), 12.0))
         .child(
             text(chat.label().to_owned())
                 .font(sans(12.0, 400.0, 16.0))

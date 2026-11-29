@@ -41,7 +41,7 @@ impl State {
 
     /// A chat's own agent config (`useCurrentAgentConfigId`), else none; the launcher's pick,
     /// else the first config.
-    fn shown_agent(&self, host: &Host) -> Option<&AgentConfig> {
+    pub(crate) fn shown_agent(&self, host: &Host) -> Option<&AgentConfig> {
         let agents = &self.composer.agents;
         let by_id = |id: &str| agents.iter().find(|a| a.id == id);
         match host {
@@ -172,6 +172,7 @@ impl State {
                 id: a.id.clone(),
                 name: a.name.clone(),
                 picked: shown == Some(a.id.as_str()),
+                visual: Some(crate::agent_icons::config_data(a)),
             })
             .collect()
     }

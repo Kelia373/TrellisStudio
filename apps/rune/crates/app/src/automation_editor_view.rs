@@ -158,6 +158,7 @@ pub fn editor(_s: &State, t: &'static Tokens, ed: &EditorUi, phone: bool) -> El 
         offset_min: crate::automations_view::offset_min(),
     };
     let (cards, wires) = cards_and_wires(
+        s,
         t,
         &draft.doc.graph,
         &draft.doc.trigger,

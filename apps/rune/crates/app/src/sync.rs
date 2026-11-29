@@ -76,6 +76,8 @@ pub(crate) enum Pending {
     Payload(Box<model::acp::Effect>),
     /// The agent configs (`acp/agents`).
     ReadAgents,
+    /// Troupe's agent-logo/name/brand overlay (`get_acp_agent_overlay`).
+    ReadAgentOverlay,
     /// The launcher's last agent (`agents/last-selected`).
     ReadLastAgent,
     /// A prompt the model dispatched; its reply settles the turn.
@@ -266,6 +268,7 @@ impl State {
         }
         self.composer.agents_asked = true;
         self.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), Pending::ReadAgents);
+        self.call(WsRequestType::GetAcpAgentOverlay, json!({}), Pending::ReadAgentOverlay);
         let key = self.device_key("agents/last-selected");
         self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::ReadLastAgent);
     }
@@ -524,6 +527,11 @@ impl State {
                         self.last_agent_loaded(None);
                     }
                 }
+            },
+            Pending::ReadAgentOverlay => match result {
+                Ok(Some(reply)) => self.agent_icons.apply_overlay(&reply),
+                Ok(None) => {}
+                Err(e) => log::warn!("[app] reading the agent overlay failed: {}", e.code),
             },
             Pending::Prompt { session_id, turn_id } => self.prompt_settled(session_id, turn_id, result),
             Pending::Answer(answer) => self.answer_settled(*answer, result),

@@ -38,6 +38,7 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
             tab: &|_| None,
             title: &|_| None,
             badge: &|_| 0,
+            glyph: &|_| None,
             dark: true,
         },
         &mut layer,
