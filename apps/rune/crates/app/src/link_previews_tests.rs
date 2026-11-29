@@ -166,12 +166,16 @@ fn five_hundred_visible_links_settle_without_an_eviction_refetch_loop() {
     assert_eq!(started.len(), 500);
     assert_eq!(cache.inflight_len(), 0);
     assert_eq!(cache.queued_len(), 0);
-    for n in 0..200 {
-        assert_eq!(cache.peek(&format!("https://l{n}.dev/")), link_previews::Peek::Unknown);
+    let (mut misses, mut unknowns) = (0, 0);
+    for n in 0..500 {
+        match cache.peek(&format!("https://l{n}.dev/")) {
+            link_previews::Peek::Miss => misses += 1,
+            link_previews::Peek::Unknown => unknowns += 1,
+            other => panic!("settled link {n} is {other:?}"),
+        }
     }
-    for n in 200..500 {
-        assert_eq!(cache.peek(&format!("https://l{n}.dev/")), link_previews::Peek::Miss);
-    }
+    assert_eq!(misses, LinkPreviews::MAX_ENTRIES);
+    assert_eq!(unknowns, 500 - LinkPreviews::MAX_ENTRIES);
 
     scan.scan_message("chat-1", &user, true);
     let scan_again = scan.take_rendered();
