@@ -649,7 +649,7 @@ export function AgentChatPanel({
   // prompt (no text) is still retryable via the blocks.
   const lastUserBlocks = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') return messages[i].blocks
+      if (messages[i].role === 'user' && !messages[i].subagentUpdate) return messages[i].blocks
     }
     return null
   }, [messages])
@@ -785,7 +785,8 @@ export function AgentChatPanel({
     const progressId = session?.worktreeProgressId
     if (progressId) {
       const firstUser = items.findIndex(
-        (item) => item.kind === 'message' && item.message.role === 'user'
+        (item) =>
+          item.kind === 'message' && item.message.role === 'user' && !item.message.subagentUpdate
       )
       items.splice(firstUser >= 0 ? firstUser + 1 : 0, 0, {
         kind: 'worktree',

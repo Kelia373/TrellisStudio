@@ -79,6 +79,7 @@ import type {
   McpInstallResolvedEvent,
   PendingMcpInstall
 } from '@/lib/mcp-install-request'
+import type { SubagentUpdate } from '@/lib/subagent-update'
 import type { QueuedPrompt } from '../prompt-queue-orchestration'
 
 /** A prompt command's state while the chat waits to confirm it (AD-6). */
@@ -161,6 +162,12 @@ export interface ChatMessage {
    * device that loads it.
    */
   readOnlyGuard?: string
+  /**
+   * Structured host wake payload recorded in the prompt block's ACP `_meta`.
+   * Its presence means this user-role row is a sub-agent update event, not a
+   * user-authored turn: the timeline renders the event instead of a bubble.
+   */
+  subagentUpdate?: SubagentUpdate
   /**
    * Set on the optimistic user bubble this device appends when its user sends.
    * A replayed history turn or another device's live echo never has it, so
