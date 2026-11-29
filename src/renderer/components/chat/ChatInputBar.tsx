@@ -596,6 +596,8 @@ export function ChatInputBar({
       onSetConfig={onSetConfig}
       onSetModel={onSetModel}
       compact={!fold.expanded}
+      // The first-send morph moves the pill itself (Motion `position`).
+      compactSlide={!firstSendMorph}
       phone={
         isMobileShell
           ? {
@@ -736,7 +738,13 @@ export function ChatInputBar({
                 <div
                   ref={fold.bodyRef}
                   data-composer-body={foldEnabled ? (fold.expanded ? 'open' : 'rest') : undefined}
-                  className={cn(foldEnabled && 'relative overflow-hidden')}
+                  // No clip during the first-send morph: Motion draws the toolbar
+                  // controls where they were while the card scales, and send would
+                  // be cut at the card's edge. The one-line editor fits without it.
+                  className={cn(
+                    foldEnabled && 'relative',
+                    foldEnabled && !firstSendMorph && 'overflow-hidden'
+                  )}
                   {...fold.bodyProps}
                 >
                   {/* Pointer-only focus aid for the padding; the editor is the accessible target. */}
@@ -878,9 +886,12 @@ export function ChatInputBar({
                           <CodexAccountChip sessionId={session.id} />
                           <AntigravityAccountChip sessionId={session.id} />
                         </motion.div>
-                        <motion.div
+                        {/* Each control moves on its own (`position`) in the first-send
+                        morph: Motion measures a box from its left edge, so a right
+                        group that narrows (the compact model pill) would throw
+                        send 66px left for a frame. */}
+                        <div
                           ref={fold.rightRef}
-                          {...morph.content}
                           className={cn(
                             // #859: no wrap in narrow mode — the chip rows scroll
                             // horizontally instead of stacking to 3 lines.
@@ -891,7 +902,8 @@ export function ChatInputBar({
                           {/* #859: a narrow toolbar scrolls the model chip
                           horizontally instead of wrapping it. */}
                           {selectorMounted ? (
-                            <div
+                            <motion.div
+                              {...morph.content}
                               className={cn(
                                 'flex min-w-0 items-center justify-end',
                                 toolbarMode === 'narrow'
@@ -901,7 +913,7 @@ export function ChatInputBar({
                               data-composer-toolbar-row={toolbarMode === 'narrow' ? '1' : 'single'}
                             >
                               {modelSelector}
-                            </div>
+                            </motion.div>
                           ) : null}
                           {/* Opens on focus: the ring sits by send, so it never moves. */}
                           {dockedFold ? (
@@ -912,8 +924,10 @@ export function ChatInputBar({
                               compactSignals={compactSignals}
                             />
                           ) : null}
-                          {sendButton}
-                        </motion.div>
+                          <motion.div className="flex" {...morph.content}>
+                            {sendButton}
+                          </motion.div>
+                        </div>
                       </>
                     )}
                   </div>

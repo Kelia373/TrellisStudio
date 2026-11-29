@@ -344,6 +344,8 @@ export function ModeChip({
         // Square, the icon centred. Hit area: 32×40 (the pill's own), and
         // 36×40 for the 28px warning pill.
         compact && 'justify-center px-0',
+        // Opening: the tint widens from the icon square with the label.
+        danger && labelReveal.className && 'animate-chip-tint-in motion-reduce:animate-none',
         compact &&
           (danger
             ? 'w-7 after:-inset-x-1 after:-inset-y-1.5 @[400px]:pointer-fine:after:-inset-y-1.5'

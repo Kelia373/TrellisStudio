@@ -2907,6 +2907,8 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     )
     // Send stays visible (disabled) at rest.
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+    // The body clips the open/fold glide (lifted only for the first-send morph).
+    expect(body()).toHaveClass('overflow-hidden')
   })
 
   it('opens when the editor takes focus and shows the full mode label', async () => {
@@ -2922,6 +2924,8 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     expect(chip).not.toHaveClass('w-7')
     // The name fades in after a 60ms delay, once the placeholder has risen.
     expect(within(chip).getByText('Bypass permissions')).toHaveClass('animate-label-in')
+    // The warning tint widens on the same delay (a clip-path, no layout change).
+    expect(chip).toHaveClass('animate-chip-tint-in')
     await focusAway()
     expect(body()).toHaveAttribute('data-composer-body', 'rest')
     expect(chip.textContent).toBe('')
@@ -3090,6 +3094,8 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     )
     expect(document.querySelector('[data-composer-morph="frame"]')).not.toBeNull()
     expect(body()).toHaveAttribute('data-composer-body', 'rest')
+    // Nothing clips the toolbar while it travels (Send stays whole).
+    expect(body()).not.toHaveClass('overflow-hidden')
     // The placeholder hides while it travels, then shows again as soon as the
     // composer carries no transform (jsdom never sets one: it lands on the
     // next frame), well before Motion reports the spring complete.

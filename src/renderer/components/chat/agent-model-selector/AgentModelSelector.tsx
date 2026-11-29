@@ -103,6 +103,11 @@ interface AgentModelSelectorProps {
    * the effort and the chevron. The accessible name keeps both.
    */
   compact?: boolean
+  /**
+   * Slide the content when `compact` changes (default). Off while something
+   * else already moves the pill, such as the composer's first-send morph.
+   */
+  compactSlide?: boolean
 }
 
 /**
@@ -159,14 +164,15 @@ export function AgentModelSelector({
   marker,
   onOpenChange,
   v2PanelProps,
-  compact = false
+  compact = false,
+  compactSlide = true
 }: AgentModelSelectorProps): React.JSX.Element | null {
   const isMobile = useMobileWebShell()
   const reducedMotion = useReducedMotion() ?? false
   // Composer that opens on focus: the effort and chevron slide and fade in on
   // open; at rest they go at once and the toolbar glide takes up the width.
   const labelReveal = useLabelReveal(compact)
-  const slideRef = useCompactSlide<HTMLButtonElement>(compact, reducedMotion)
+  const slideRef = useCompactSlide<HTMLButtonElement>(compact, reducedMotion || !compactSlide)
   const sessionAgent = useComposerAgentLabel(sessionId)
   const sessionSource = useSessionSelectorSource(sessionId)
   const capabilities = useAcpStore((s) =>
