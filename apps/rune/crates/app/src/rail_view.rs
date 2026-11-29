@@ -39,8 +39,10 @@ pub fn body(
         .px(if collapsed { 0.0 } else { 8.0 })
         .gap(1.0)
         .child(
-            shell::nav_row(t, &i::CHAT_EDIT, "New chat", collapsed, !has_project)
-                .key("rail-new-chat"),
+            // With no project, New chat opens a quick chat (`newChatKind`).
+            shell::nav_row(t, &i::CHAT_EDIT, "New chat", collapsed, false)
+                .key("rail-new-chat")
+                .on_press(|s: &mut State| s.open_new_chat(None, None, "rail")),
         )
         .child(
             shell::nav_row(t, &i::SEARCH_LIST, "Search", collapsed, false)
@@ -162,7 +164,7 @@ pub fn body(
                 Some(
                     shell::rail_button(t, &i::PLUS, "New quick chat", 20.0, 12.0, false)
                         .key("rail-new-quick-chat")
-                        .on_press(|s: &mut State| s.toast_later("New quick chat")),
+                        .on_press(|s: &mut State| s.open_new_quick_chat("quick-chats-header")),
                 ),
             ))
             .child(quick)
@@ -321,6 +323,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
             .child(shell::project_badge(t, &project.name, &project.color))
             .child(rename_field(t, &r.edit)),
         None => {
+            let chat_in = id.clone();
             let trailing = is_active.then(|| {
                 shell::rail_button(
                     t,
@@ -330,6 +333,8 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
                     12.0,
                     false,
                 )
+                .key(format!("rail-new-chat-in-{}", project.id))
+                .on_press(move |s: &mut State| s.open_new_chat(Some(&chat_in), None, "project-row"))
             });
             shell::project_row(
                 t,

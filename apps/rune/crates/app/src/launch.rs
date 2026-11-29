@@ -12,6 +12,7 @@ use ui::composer::field;
 
 use crate::State;
 use crate::composer::Host;
+use crate::new_chat::{QUICK, QuickView};
 use crate::sync::Pending;
 
 /// A launch in flight: the draft's send, waiting for its session.
@@ -22,6 +23,15 @@ pub struct Launch {
     pub config_id: String,
     pub cwd: String,
     pub send: Send,
+    /// The pane the launcher covered: the new chat's tab lands there.
+    pub pane: Option<String>,
+}
+
+impl Launch {
+    /// A quick chat: no project, a folder the host mints.
+    pub fn quick(&self) -> bool {
+        self.project_id == QUICK
+    }
 }
 
 impl State {
@@ -59,23 +69,32 @@ impl State {
             .and_then(|p| p.path.clone())
             .unwrap_or_default();
         log::info!("[launch] starting {config_id} in {project_id}");
+        let quick = project_id == QUICK;
+        let pane = (!quick).then(|| {
+            self.workspace
+                .launcher_pane()
+                .map_or_else(|| self.workspace.tree().active_pane_id.clone(), str::to_owned)
+        });
         self.composer.launching = Some(Launch {
             project_id: project_id.clone(),
             config_id,
             cwd,
             send,
+            pane,
         });
-        self.command(
-            WsRequestType::SpawnAgent,
-            json!({ "config": config, "projectId": project_id }),
-            Pending::LaunchSpawn,
-        );
+        // A quick chat's agent is keyed by no project (`QUICK_CHAT_AGENT_CWD`).
+        let spawn = if quick {
+            json!({ "config": config })
+        } else {
+            json!({ "config": config, "projectId": project_id })
+        };
+        self.command(WsRequestType::SpawnAgent, spawn, Pending::LaunchSpawn);
     }
 
     /// A launch needs the saved agent read, and `project_id`'s own workspace tree showing, so
     /// the new tab lands in that project.
     pub(crate) fn launcher_ready(&self, project_id: &str) -> bool {
-        self.composer.picked_read && self.workspace.project() == Some(project_id)
+        self.composer.picked_read && (project_id == QUICK || self.workspace.project() == Some(project_id))
     }
 
     fn launch_failed(&mut self, step: &str, e: &WsError) {
@@ -108,11 +127,13 @@ impl State {
             self.toast_error(crate::composer_agents::NO_IMAGES, "");
             return;
         }
-        self.command(
-            WsRequestType::CreateSession,
-            json!({ "agentId": agent_id, "cwd": launch.cwd, "projectId": launch.project_id }),
-            Pending::LaunchSession(agent_id),
-        );
+        // `kind: "quick"` asks the host for the chat's folder; the client sends none.
+        let create = if launch.quick() {
+            json!({ "agentId": agent_id, "kind": "quick" })
+        } else {
+            json!({ "agentId": agent_id, "cwd": launch.cwd, "projectId": launch.project_id })
+        };
+        self.command(WsRequestType::CreateSession, create, Pending::LaunchSession(agent_id));
     }
 
     pub(crate) fn launch_created(&mut self, agent_id: String, result: Result<Option<Value>, WsError>) {
@@ -140,6 +161,10 @@ impl State {
             Ok(created) => self.acp_step(model::acp::Event::SessionCreated(created)),
             Err(e) => log::warn!("[launch] the session reply's options are unreadable: {e}"),
         }
+        if launch.quick() {
+            self.composer.namespaces.insert(session_id.clone(), format!("config:{}", launch.config_id));
+            return self.quick_launched(session_id, launch);
+        }
         // One chat per project carries the shared id, so the newest launch is the one matched.
         self.composer.morphed.retain(|_, project| *project != launch.project_id);
         self.composer
@@ -163,11 +188,28 @@ impl State {
         draft.attachments.clear();
         if self.workspace.project() == Some(launch.project_id.as_str()) {
             self.workspace
-                .step(model::workspace::Event::AddAgentChatTab(session_id.clone(), None));
+                .step(model::workspace::Event::AddAgentChatTab(session_id.clone(), launch.pane.clone()));
         } else {
             log::warn!("[launch] {} is not on screen; chat {session_id} opens from the rail", launch.project_id);
         }
-        let event = match launch.send {
+        self.send_launch(session_id, launch.send);
+    }
+
+    /// A quick chat started: it opens in the quick chat view, where its launcher was.
+    fn quick_launched(&mut self, session_id: String, launch: Launch) {
+        let draft = self.draft_mut(&Host::Launcher(QUICK.to_owned()));
+        draft.edit.clear();
+        draft.attachments.clear();
+        if self.new_chat.quick == Some(QuickView::Launcher) {
+            self.new_chat.quick = Some(QuickView::Chat(session_id.clone()));
+        } else {
+            log::info!("[launch] the quick chat view closed; quick chat {session_id} opens from the rail");
+        }
+        self.send_launch(session_id, launch.send);
+    }
+
+    fn send_launch(&mut self, session_id: String, send: Send) {
+        let event = match send {
             Send::Text { text } => Event::SendPrompt(session_id, text),
             Send::Blocks { wire, display } => Event::SendPromptBlocks(
                 session_id,

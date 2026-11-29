@@ -739,9 +739,14 @@ impl State {
         self.run(logs);
         for request in std::mem::take(&mut self.workspace.requests) {
             match request {
+                ui::workspace::Request::NewChat { pane } => self.open_new_chat(None, Some(pane), "new-tab-menu"),
                 ui::workspace::Request::NewTerminal { pane } => self.new_terminal(Some(pane)),
+                ui::workspace::Request::NewTerminalWith { pane, shell } => {
+                    log::info!("[term] new tab menu opens a terminal with {shell} in pane {pane}");
+                    self.spawn_terminal_with(Some(pane), None, Some(shell));
+                }
+                ui::workspace::Request::DetectShells => self.detect_shells(),
                 ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
-                other => log::info!("[app] workspace request not wired in the Rune shell yet: {other:?}"),
             }
         }
         if self.workspace.revision == self.sync.persisted_revision {

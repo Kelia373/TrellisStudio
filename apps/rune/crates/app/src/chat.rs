@@ -142,6 +142,11 @@ impl State {
                 Tab::AgentChat { session_id, .. } => Some(session_id.clone()),
                 _ => None,
             })
+            // The quick chat view's chat is open as a tab is.
+            .chain(self.quick_chat_tab().and_then(|tab| match tab {
+                Tab::AgentChat { session_id, .. } => Some(session_id),
+                _ => None,
+            }))
             .collect();
         // The model remaps a switched chat's tab only when it knows the tab is open.
         self.chat.acp.book.open_chat_tabs = tabs.iter().cloned().collect();
@@ -266,13 +271,18 @@ impl State {
 
     /// A launched chat: its folder, project and agent config come from the launch.
     pub(crate) fn install_launched_chat(&mut self, session_id: &str, agent_id: &str, launch: &crate::launch::Launch) {
-        let meta = json!({
-            "agentId": agent_id,
-            "turnActive": false,
-            "cwd": launch.cwd,
-            "projectId": launch.project_id,
-            "agentConfigId": launch.config_id,
-        });
+        // A quick chat has no project; its folder is the host's.
+        let meta = if launch.quick() {
+            json!({ "agentId": agent_id, "turnActive": false, "kind": "quick", "agentConfigId": launch.config_id })
+        } else {
+            json!({
+                "agentId": agent_id,
+                "turnActive": false,
+                "cwd": launch.cwd,
+                "projectId": launch.project_id,
+                "agentConfigId": launch.config_id,
+            })
+        };
         self.install_chat(session_id, meta);
     }
 
