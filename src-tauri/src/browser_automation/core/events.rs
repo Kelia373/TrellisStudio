@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use tauri::Url;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::dialogs::Disposition;
+use super::dialogs::{Answerer, Disposition};
 use super::page_events::log_external_launch;
 use super::surface::TabSurface;
 use super::tabs::{Owner, TabRegistry, TabView};
@@ -124,10 +124,15 @@ pub(super) fn apply(registry: &mut TabRegistry, label: &str, event: TabEvent) ->
             message,
             default_text,
         } => {
-            let navigating = record.agent_navigating();
+            let answerer = match record.owner {
+                Owner::User => Answerer::User,
+                Owner::Agent { .. } => Answerer::Agent {
+                    navigating: record.agent_navigating(),
+                },
+            };
             let disposition = record
                 .dialogs
-                .opened(id, kind, &message, default_text.as_deref(), navigating);
+                .opened(id, kind, &message, default_text.as_deref(), answerer);
             Applied::Dialog {
                 id,
                 kind,

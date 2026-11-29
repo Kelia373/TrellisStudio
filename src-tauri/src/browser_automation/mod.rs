@@ -121,6 +121,27 @@ pub trait BrowserHost: Send + Sync {
     fn agent_tab_owner(&self, _label: &str) -> Option<(String, String)> {
         None
     }
+    /// The registry's current view of tab `label` (with any dialog
+    /// blocking it), for a pane that re-attaches.
+    fn tab_view(&self, _label: &str) -> Option<TabView> {
+        None
+    }
+    /// Whether the user stopped `session_id`'s agent browsing (latched
+    /// until the user's next turn).
+    fn session_stopped(&self, _session_id: &str) -> bool {
+        false
+    }
+    /// The user answered the script dialog blocking tab `label` on the
+    /// browser pane: OK (with `text` for a prompt) or Cancel. Errors when
+    /// no dialog blocks the tab.
+    fn answer_tab_dialog<'a>(
+        &'a self,
+        _label: &'a str,
+        _accept: bool,
+        _text: Option<String>,
+    ) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("browser host is not available".to_string()) })
+    }
     /// The registered engine's frozen capability table and traits.
     fn engine_facts(&self) -> EngineFacts;
 }
@@ -222,6 +243,27 @@ pub async fn destroy_tab(label: &str) {
 #[cfg_attr(windows, allow(dead_code))]
 pub fn agent_tab_owner(label: &str) -> Option<(String, String)> {
     browser_host().and_then(|host| host.agent_tab_owner(label))
+}
+
+/// The current view of tab `label`, if the host knows it.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn tab_view(label: &str) -> Option<TabView> {
+    browser_host().and_then(|host| host.tab_view(label))
+}
+
+/// Whether the user stopped `session_id`'s agent browsing.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn session_stopped(session_id: &str) -> bool {
+    browser_host().is_some_and(|host| host.session_stopped(session_id))
+}
+
+/// The browser pane's answer to the script dialog blocking `label`.
+#[cfg_attr(windows, allow(dead_code))]
+pub async fn answer_tab_dialog(label: &str, accept: bool, text: Option<String>) -> Result<(), String> {
+    match browser_host() {
+        Some(host) => host.answer_tab_dialog(label, accept, text).await,
+        None => Err("browser host is not available".to_string()),
+    }
 }
 
 /// Capture a native PNG screenshot of a browser tab's visible viewport.

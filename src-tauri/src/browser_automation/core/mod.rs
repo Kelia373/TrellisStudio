@@ -560,6 +560,28 @@ impl BrowserHost for DesktopBrowserHost {
         }
     }
 
+    fn tab_view(&self, label: &str) -> Option<TabView> {
+        self.registry.lock().view(label)
+    }
+
+    fn session_stopped(&self, session_id: &str) -> bool {
+        self.gate.is_stopped(session_id)
+    }
+
+    fn answer_tab_dialog<'a>(
+        &'a self,
+        label: &'a str,
+        accept: bool,
+        text: Option<String>,
+    ) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.answer_held_dialog(label, accept, text.as_deref())
+                .await
+                .map(drop)
+                .map_err(|e| e.message)
+        })
+    }
+
     fn agent_tab_owner(&self, label: &str) -> Option<(String, String)> {
         if tabs::parse_label(label) != Some(tabs::LabelKind::Agent) {
             return None;

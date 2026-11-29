@@ -67,11 +67,8 @@ pub async fn install(
     );
     let tabs = Arc::new(Tabs::new(processes.clone(), policy));
     processes.attach(&tabs);
-    crate::browser_host::install(processes.clone());
+    crate::browser_host::install(processes);
     let sinks: Vec<Arc<dyn EventSink>> = vec![relay.clone()];
-    // The pane host also hears Stop, so it can refuse user input on an
-    // agent tab until the user stops that agent (React's take-over rule).
-    let host_sinks: Vec<Arc<dyn EventSink>> = vec![relay.clone(), processes as Arc<dyn EventSink>];
 
     let tickets = Arc::new(HostTickets::for_relay(Arc::clone(relay)));
     match relay.rendezvous() {
@@ -95,7 +92,7 @@ pub async fn install(
             sessions: root.join("sessions"),
         }),
         Arc::new(ChromiumEngine::new(tabs)),
-        host_sinks,
+        sinks.clone(),
         HostServices {
             permissions: tickets,
             policy: policy_service,
