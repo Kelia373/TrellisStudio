@@ -386,6 +386,7 @@ export function ChatInputBar({
   }, [])
   const dockedFold = opensOnFocus && !isMobileShell && !startScreen
   const foldEnabled = dockedFold && toolbarMode === 'wide'
+  const firstSendMorph = !startScreen && Boolean(morph.frame.layout)
   const fold = useComposerFold({
     enabled: foldEnabled,
     layoutDriven: Boolean(morph.frame.layout),
@@ -737,6 +738,10 @@ export function ChatInputBar({
                   <motion.div
                     ref={fold.cellRef}
                     data-composer-row
+                    // First-send morph: the placeholder fades out while it
+                    // travels and back in once the composer lands (index.css).
+                    data-composer-morphing={firstSendMorph ? 'true' : undefined}
+                    data-composer-settled={dockedFold && !firstSendMorph ? 'true' : undefined}
                     className={cn(
                       'flex items-start',
                       isMobileShell

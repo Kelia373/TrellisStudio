@@ -62,7 +62,7 @@ The docked desktop composer (flag `termul.composerOpensOnFocus`, on by default; 
 - The size change answers a question (the composer opened, a line was added), and the controls stay put, so nothing the user aims at moves.
 - The editor (Tiptap) changes its own height outside a React render, so a Motion `layout` snapshot always comes after the change. `useComposerFold` sets the body height and the editor's place itself and plays a WAAPI FLIP from what is on screen. A change mid-glide picks up from there; nothing restarts or stacks.
 - The toolbar is laid out from the body's bottom and the editor is anchored to the bottom, so the glide is a height change and a translate, never a scale: text never stretches.
-- The start screen composer stays open. On the first send the composer takes its one-line layout as the morph starts, so the morph's spring carries it from the start-screen card straight to the one-line bar: one motion, no fold after it lands. A pane narrower than 400px and the phone keep the always-open composer.
+- The start screen composer stays open. On the first send the composer takes its one-line layout as the morph starts, so the morph's spring carries it from the start-screen card straight to the one-line bar: one motion, no fold after it lands. The placeholder would be clipped at the editor's top edge while it travels, so it is hidden for the morph (120ms fade out) and fades back in (150ms) once the morph lands; reduced motion shows it at once. Normal open and fold never fade it. A pane narrower than 400px and the phone keep the always-open composer.
 - Reduced motion: the composer opens, folds and grows at once.
 
 Do not copy this for other surfaces; a collapsible section still uses grid rows.

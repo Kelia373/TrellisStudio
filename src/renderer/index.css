@@ -1202,6 +1202,23 @@
     text-overflow: ellipsis;
     pointer-events: none;
   }
+  /* First-send morph (chat-start-morph.tsx): the placeholder slides into the
+     one-line bar and would be clipped at the editor's top edge on the way,
+     so it fades out at the morph's start (120ms) and back in once it lands
+     (150ms). Only the morph sets the attribute; open and fold never fade. */
+  [data-composer-morphing] [data-composer-editor="true"] p.is-empty:first-child::before {
+    opacity: 0;
+    transition: opacity 120ms var(--ease-out);
+  }
+  [data-composer-settled] [data-composer-editor="true"] p.is-empty:first-child::before {
+    transition: opacity 150ms var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-composer-morphing] [data-composer-editor="true"] p.is-empty:first-child::before,
+    [data-composer-settled] [data-composer-editor="true"] p.is-empty:first-child::before {
+      transition: none;
+    }
+  }
 }
 
 /* Agent chat markdown prose (ref: key-agent-chat-pane mockup) */
