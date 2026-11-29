@@ -1,9 +1,12 @@
 import { act, renderHook } from '@testing-library/react'
 import type { Editor } from '@tiptap/core'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage } from '@/stores/acp-store'
 import { useComposerPromptHistory } from './use-composer-prompt-history'
+
+const { logFrontendError } = vi.hoisted(() => ({ logFrontendError: vi.fn(async () => {}) }))
+vi.mock('@/lib/log-api', () => ({ logFrontendError }))
 
 /** A one-line composer with the caret on it: every arrow is on an edge line. */
 const editor = {
@@ -52,6 +55,10 @@ function renderHistory(initial: Props) {
 }
 
 describe('useComposerPromptHistory', () => {
+  beforeEach(() => {
+    logFrontendError.mockClear()
+  })
+
   it('ends browsing when the chat changes, even if the new chat shows the same text', () => {
     const { result, rerender } = renderHistory({
       sessionId: 'chat-a',
@@ -115,5 +122,76 @@ describe('useComposerPromptHistory', () => {
     })
     expect(result.current.value).toBe('first prompt')
     expect(result.current.position).toEqual({ index: 2, total: 2 })
+  })
+
+  it('forgets a browse once an edit ends it, so undoing the edit does not bring it back', () => {
+    const { result } = renderHistory({
+      sessionId: 'chat-a',
+      messages: [prompt('a1', 'hello')]
+    })
+    act(() => {
+      result.current.setValue('draft')
+    })
+    act(() => {
+      result.current.onHistoryKeyDown(arrow('ArrowUp'))
+    })
+    expect(result.current.value).toBe('hello')
+
+    act(() => {
+      result.current.setValue('hello!')
+    })
+    act(() => {
+      result.current.setValue('hello')
+    })
+
+    expect(result.current.position).toBeNull()
+    // ArrowDown is the editor's: the old draft does not replace the edit.
+    expect(result.current.onHistoryKeyDown(arrow('ArrowDown'))).toBeUndefined()
+    expect(result.current.value).toBe('hello')
+  })
+
+  it('does not bring a browse back after switching to another chat and back', () => {
+    const messagesA = [prompt('a1', 'hello')]
+    const { result, rerender } = renderHistory({ sessionId: 'chat-a', messages: messagesA })
+    act(() => {
+      result.current.setValue('draft in a')
+    })
+    act(() => {
+      result.current.onHistoryKeyDown(arrow('ArrowUp'))
+    })
+    expect(result.current.position).toEqual({ index: 1, total: 1 })
+
+    rerender({ sessionId: 'chat-b', messages: [prompt('b1', 'other')] })
+    rerender({ sessionId: 'chat-a', messages: messagesA })
+
+    // The composer still shows the recalled prompt, but that browse is over.
+    expect(result.current.value).toBe('hello')
+    expect(result.current.position).toBeNull()
+    expect(result.current.onHistoryKeyDown(arrow('ArrowDown'))).toBeUndefined()
+    expect(result.current.value).toBe('hello')
+  })
+
+  it('logs where a browse starts and ends without the prompt or draft text', () => {
+    const { result } = renderHistory({
+      sessionId: 'chat-a',
+      messages: [prompt('a1', 'secret prompt text')]
+    })
+    act(() => {
+      result.current.setValue('secret draft text')
+    })
+    act(() => {
+      result.current.onHistoryKeyDown(arrow('ArrowUp'))
+    })
+    act(() => {
+      result.current.onHistoryKeyDown(arrow('ArrowDown'))
+    })
+
+    const messages = logFrontendError.mock.calls.map(([payload]) => payload.message)
+    expect(messages).toContain('browse started (session chat-a, 1 prompts)')
+    expect(messages).toContain('browse ended (session chat-a, draft restored)')
+    expect(messages.join(' ')).not.toMatch(/secret/)
+    for (const [payload] of logFrontendError.mock.calls) {
+      expect(payload.source).toBe('composer-prompt-history')
+    }
   })
 })

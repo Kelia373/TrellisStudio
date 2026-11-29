@@ -1,7 +1,8 @@
 import type { Editor } from '@tiptap/core'
-import { type Dispatch, type SetStateAction, useCallback, useRef, useState } from 'react'
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 import { docToDisplayText } from '@/lib/composer/doc-to-prompt'
 import { draftFromTokens } from '@/lib/composer/draft-from-tokens'
+import { logFrontendError } from '@/lib/log-api'
 import type { ChatMessage } from '@/stores/acp-store'
 import {
   PROMPT_HISTORY_IDLE,
@@ -54,6 +55,13 @@ interface Browse {
 
 const IDLE_BROWSE: Browse = { nav: PROMPT_HISTORY_IDLE, entries: [], shown: [], sessionId: null }
 
+const LOG_SOURCE = 'composer-prompt-history'
+
+/** Boundary and failure logs. Never pass prompt or draft text here. */
+function logHistory(level: 'info' | 'warn', message: string): void {
+  void logFrontendError({ level, source: LOG_SOURCE, message })
+}
+
 /**
  * ArrowUp on the first line of the composer recalls the chat's earlier
  * prompts; ArrowDown on the last line walks back and finally restores the
@@ -83,6 +91,16 @@ export function useComposerPromptHistory({
   // this chat. A send, an edit or a chat switch ends it.
   const browsing =
     browse.nav.index >= 0 && browse.sessionId === sessionId && browse.shown.includes(value)
+  // Forget an ended browse, so undoing the edit or coming back to the chat
+  // cannot revive it with its old position and draft.
+  const ended = browse.nav.index >= 0 && !browsing
+  const endedSessionId = browse.sessionId
+  useEffect(() => {
+    if (!ended) return
+    const reason = endedSessionId === sessionId ? 'composer changed' : 'chat switched'
+    logHistory('info', `browse ended (session ${endedSessionId}, ${reason})`)
+    setBrowse(IDLE_BROWSE)
+  }, [ended, endedSessionId, sessionId])
 
   const onHistoryKeyDown = useCallback(
     (event: KeyboardEvent): boolean | undefined => {
@@ -101,6 +119,11 @@ export function useComposerPromptHistory({
       event.preventDefault()
       if (step.text === null) return true
       const text = step.text
+      if (!browsing) {
+        logHistory('info', `browse started (session ${sessionId}, ${entries.length} prompts)`)
+      } else if (step.state.index < 0) {
+        logHistory('info', `browse ended (session ${sessionId}, draft restored)`)
+      }
       setBrowse(
         step.state.index >= 0
           ? {
@@ -158,10 +181,25 @@ function caretOnEdgeLine(editor: Editor, direction: PromptHistoryDirection): boo
   if (direction === 'older' ? block !== 0 : block !== doc.childCount - 1) return false
   try {
     return editor.view.endOfTextblock(direction === 'older' ? 'up' : 'down')
-  } catch {
+  } catch (err) {
     // No layout to measure (a detached or test DOM): the paragraph check holds.
+    if (!layoutFallbackLogged) {
+      layoutFallbackLogged = true
+      logHistory('warn', `caret line check fell back to paragraphs: ${errorText(err)}`)
+    }
     return true
   }
+}
+
+/** The layout fallback can repeat on every key; log it once per app run. */
+let layoutFallbackLogged = false
+
+/**
+ * The error's kind only: a ProseMirror message can quote the doc content,
+ * which is the user's prompt.
+ */
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err
 }
 
 /**
@@ -171,7 +209,8 @@ function caretOnEdgeLine(editor: Editor, direction: PromptHistoryDirection): boo
 function editorDisplayValue(editor: Editor, text: string): string {
   try {
     return docToDisplayText(editor.schema.nodeFromJSON(draftFromTokens(text)))
-  } catch {
+  } catch (err) {
+    logHistory('warn', `recalled prompt did not parse to an editor doc: ${errorText(err)}`)
     return text
   }
 }
