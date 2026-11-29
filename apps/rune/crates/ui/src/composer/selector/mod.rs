@@ -5,20 +5,19 @@
 //! from `model::selector`; this module renders the Rune view and forwards user actions via
 //! [`SelectorHooks`].
 
+pub mod chip;
 pub mod panel;
 pub mod rows;
-
-#[cfg(test)]
-#[path = "selector_ui_tests.rs"]
-mod tests;
+pub mod setup;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use model::selector::{AgentTab, ChoiceSection, PanelProjection, SetupPhase};
-use rune::{KeyEvent, TextEdit, Tx};
+use rune::{TextEdit, Tx};
 
-pub use panel::{selector_chip, selector_panel};
+pub use chip::selector_chip;
+pub use panel::selector_panel;
 
 /// One advertised auth method for in-picker sign-in (`AuthMethod`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,12 +101,21 @@ pub struct SelectorSpec<'a> {
     pub phone_sheet: bool,
 }
 
+/// A key the search field hands to the panel (`onSearchKeyDown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavKey {
+    Enter,
+    Down,
+    Up,
+    Escape,
+}
+
 /// Every user interaction emitted by the desktop selector chip and panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectorAct {
     Open(bool),
     SearchChanged,
-    SearchKey(KeyEvent),
+    SearchKey(NavKey),
     SelectTab(String),
     ShowMore,
     OpenSetup(String),

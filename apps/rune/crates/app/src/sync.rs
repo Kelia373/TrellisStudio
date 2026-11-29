@@ -113,6 +113,8 @@ pub(crate) enum Pending {
     Snapshots(crate::snapshots::Call),
     Ssh(crate::ssh::Call),
     Canvas(crate::canvas_host::CanvasWsPending),
+    /// A favorites or saved model list read or write of the composer's selector.
+    Selector(crate::composer_selector::SelectorCall),
 }
 
 /// A device read: not answered yet, or answered (`None` when the key is empty).
@@ -332,6 +334,7 @@ impl State {
         for (tag, result) in fetched {
             match tag {
                 crate::host::Fetch::Skills(root) => self.skills_listed(root, result),
+                crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
@@ -544,6 +547,7 @@ impl State {
             Pending::McpSave(effect, action) => self.mcp_saved(*effect, action, result),
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
+            Pending::Selector(call) => self.selector_replied(call, result),
             Pending::ListChats => {
                 match result.map(|r| r.map(parse_chat_list)) {
                     Ok(Some(Ok(list))) => self.chats.replace(list),

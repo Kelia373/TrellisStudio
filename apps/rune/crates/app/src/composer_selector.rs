@@ -1,0 +1,586 @@
+//! The composer's agent and model selector at work (`AgentModelSelector`, `SelectorPanelV2`,
+//! `useSelectorPanelState`, `useAgentSwitch`): opening the panel, search and its keys, the
+//! agent tabs, model picks (on the composer's agent, on the chat's own agent while a switch is
+//! armed, or on another agent, which arms the switch), the option flyouts, and favorites.
+//!
+//! Favorites keep React's key and shape (`termul.favoriteModels.v1`, one JSON array on this
+//! device) with one write in flight; a newer toggle while it runs goes out after it. Saved model
+//! lists (`agents/model-catalog/<config>`) are read on demand, and a failed read is asked again.
+
+use std::collections::BTreeMap;
+
+use model::acp::Event;
+use model::selector::{
+    self as sel, EscapeOutcome, FAVORITES_STORAGE_KEY, FavoriteWrite, FavoritesStore, PanelView, PersistedCatalogs,
+    SwitchModelPick,
+};
+use rune::{TextEdit, Tx};
+use serde_json::{Map, Value, json};
+use troupe_protocol::ws::{WsError, WsRequestType};
+use ui::composer::selector::{NavKey, SelectorAct};
+
+use crate::State;
+use crate::composer::Host;
+use crate::composer_selector_view::{model_config_id, tab_in};
+use crate::sync::{Pending, stored_value};
+
+/// The selector's app-wide state: favorites, saved model lists, the host's agent catalog.
+#[derive(Default)]
+pub struct SelectorUi {
+    pub favorites: FavoritesStore,
+    favorites_asked: bool,
+    /// The toggles the write on the wire carries; settled together.
+    fav_inflight: Vec<FavoriteWrite>,
+    /// Toggles made while a write was out: the next write carries them.
+    fav_queued: Vec<FavoriteWrite>,
+    pub catalogs: PersistedCatalogs,
+    /// The host's `/acp/catalog` reply.
+    pub acp_catalog: Option<Value>,
+    acp_catalog_asked: bool,
+    /// The launcher's picks before its chat exists, by host: (config, `LauncherPicks` JSON).
+    pub launcher_picks: BTreeMap<Host, (String, Value)>,
+    /// A model pick a cancel-then-switch arms with, by session.
+    pub(crate) arm_picks: BTreeMap<String, SwitchModelPick>,
+}
+
+/// A selector read or write on the wire.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SelectorCall {
+    ReadFavorites,
+    WriteFavorites,
+    ReadCatalog(String),
+}
+
+/// One composer's panel state (kept in its draft).
+pub(crate) fn fresh_search() -> TextEdit {
+    TextEdit::new("")
+}
+
+/// `new Date().toISOString()` for a time in seconds since the epoch.
+fn iso_now(now: f64) -> String {
+    model::snapshots::iso(now * 1000.0)
+}
+
+impl State {
+    /// The agent the launcher's chip names: the pick, else the first config.
+    pub(crate) fn shown_agent_id(&self, host: &Host) -> Option<String> {
+        match host {
+            Host::Chat(id) => self.chat_config_id(id),
+            Host::Launcher(_) => {
+                let agents = &self.composer.agents;
+                self.composer
+                    .picked
+                    .as_deref()
+                    .and_then(|id| agents.iter().find(|a| a.id == id))
+                    .or_else(|| agents.first())
+                    .map(|a| a.id.clone())
+            }
+        }
+    }
+
+    /// Opening the panel: a fresh panel per opening (`generation`), and the reads it lists from.
+    fn selector_opened(&mut self, host: &Host) {
+        let draft = self.draft_mut(host);
+        draft.selector.reset();
+        draft.selector_search = fresh_search();
+        self.read_favorites();
+        self.fetch_acp_catalog();
+        let ids: Vec<String> = self.composer.agents.iter().map(|a| a.id.clone()).collect();
+        for id in ids {
+            self.read_catalog(&id);
+        }
+    }
+
+    /// One press, key or edit in a composer's selector.
+    pub(crate) fn selector_act(&mut self, host: &Host, act: SelectorAct, tx: &mut Tx) {
+        match act {
+            SelectorAct::Open(open) => {
+                if open && self.composer_locked(host) {
+                    return;
+                }
+                self.composer_agent_menu(host, open);
+                if open {
+                    self.selector_opened(host);
+                    tx.focus(format!("{}-selector-search", host.key()), false);
+                } else {
+                    self.draft_mut(host).selector.reset();
+                }
+            }
+            SelectorAct::SearchChanged => {
+                let draft = self.draft_mut(host);
+                let query = draft.selector_search.text().to_owned();
+                draft.selector.set_query(query);
+            }
+            SelectorAct::SearchKey(key) => self.selector_key(host, key, tx),
+            SelectorAct::SelectTab(config_id) => self.selector_open_agent(host, &config_id, tx),
+            SelectorAct::ShowMore => self.draft_mut(host).selector.show_more(),
+            SelectorAct::OpenSetup(config_id) => self.draft_mut(host).selector.open_setup(config_id),
+            SelectorAct::SetupBack => {
+                let ui = &mut self.draft_mut(host).selector;
+                ui.setup_config_id = None;
+                ui.setup_save = sel::SaveState::Idle;
+            }
+            SelectorAct::PickModel { config_id, model_id, values } => {
+                self.selector_pick(host, config_id.as_deref(), &model_id, values, tx);
+            }
+            SelectorAct::ToggleFavorite { config_id, model_id, options, in_favorites: _ } => {
+                let key = sel::favorite_key(config_id, model_id, options);
+                let on = !self.composer.selector.favorites.contains(&key);
+                let added_at = iso_now(self.now);
+                if let Some(write) = self.composer.selector.favorites.begin_set(key, on, added_at) {
+                    self.composer.selector.fav_queued.push(write);
+                    self.flush_favorites();
+                }
+            }
+            SelectorAct::ToggleFlyout(id) => self.draft_mut(host).selector.open_flyout = id,
+            SelectorAct::SetOption { option_id, value } => self.selector_set_option(host, &option_id, Value::String(value)),
+            SelectorAct::ToggleOption { option_id, checked } => {
+                let ctx = self.selector_ctx(host);
+                let option = ctx.options.iter().find(|o| o.get("id").and_then(Value::as_str) == Some(option_id.as_str()));
+                let wire = match option {
+                    Some(o) if o.get("type").and_then(Value::as_str) == Some("boolean") => Some(Value::Bool(checked)),
+                    Some(o) => {
+                        let stored = sel::stored_config_value(o);
+                        sel::opposite_fast_mode_value(o, stored.as_deref()).and_then(|next| sel::wire_config_value(o, &next))
+                    }
+                    None => None,
+                };
+                if let Some(wire) = wire {
+                    self.selector_set_option(host, &option_id, wire);
+                }
+            }
+            SelectorAct::RetryModels => {
+                let ids: Vec<String> = self.composer.agents.iter().map(|a| a.id.clone()).collect();
+                for id in ids {
+                    self.read_catalog(&id);
+                }
+            }
+            SelectorAct::Wait => {
+                self.draft_mut(host).selector.confirm = None;
+                self.selector_close(host, tx);
+            }
+            SelectorAct::CancelTurnAndSwitch => {
+                let Some((config_id, pick)) = self.draft_mut(host).selector.confirm.take() else { return };
+                let Host::Chat(session) = host else { return };
+                self.selector_close(host, tx);
+                log::info!("[composer] chat {session} stops its turn to switch to {config_id}");
+                self.composer.selector.arm_picks.insert(session.clone(), pick);
+                self.acp_step(Event::CancelPrompt(session.clone()));
+                self.chat.pending_arm.insert(session.clone(), (config_id, self.now + crate::agent_switch::TURN_CLEAR_TIMEOUT_S));
+                self.arm_when_turn_cleared();
+            }
+            SelectorAct::CancelSwitch => self.composer_switch(host, ui::composer::agent_menu::SwitchAct::Cancel, tx),
+            SelectorAct::OpenSheet => self.open_model_sheet(host),
+            act @ (SelectorAct::SetupStart
+            | SelectorAct::SetupRetry
+            | SelectorAct::Install(_)
+            | SelectorAct::StatusSignIn
+            | SelectorAct::SignInMethod { .. }
+            | SelectorAct::SignInApiKey { .. }
+            | SelectorAct::SignInGateway { .. }) => {
+                log::info!("[composer] selector action not wired in the Rune client yet: {}", act_name(&act));
+            }
+        }
+    }
+
+    fn selector_close(&mut self, host: &Host, tx: &mut Tx) {
+        self.composer_agent_menu(host, false);
+        self.draft_mut(host).selector.reset();
+        tx.focus(format!("{}-field", host.key()), false);
+    }
+
+    /// Escape, the arrows and Enter in the search field (`onSearchKeyDown`).
+    fn selector_key(&mut self, host: &Host, key: NavKey, tx: &mut Tx) {
+        match key {
+            NavKey::Escape => {
+                if self.draft_mut(host).selector.on_escape() == EscapeOutcome::ClosePanel {
+                    self.selector_close(host, tx);
+                } else if self.draft(host).is_some_and(|d| d.selector.query.is_empty()) {
+                    self.draft_mut(host).selector_search = fresh_search();
+                }
+            }
+            NavKey::Down | NavKey::Up => {
+                let count = self.selector_rows(host).len();
+                let ui = &mut self.draft_mut(host).selector;
+                if count == 0 {
+                    return;
+                }
+                ui.highlight = match key {
+                    NavKey::Down => (ui.highlight + 1) % count,
+                    _ => (ui.highlight + count - 1) % count,
+                };
+            }
+            NavKey::Enter => {
+                let rows = self.selector_rows(host);
+                let at = self.draft(host).map_or(0, |d| d.selector.highlight);
+                match rows.into_iter().nth(at) {
+                    Some(SearchRow::Model { config_id, model_id }) => {
+                        self.selector_pick(host, config_id.as_deref(), &model_id, None, tx);
+                    }
+                    Some(SearchRow::Agent(config_id)) => self.selector_open_agent(host, &config_id, tx),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// The search results in the order the panel lists them.
+    fn selector_rows(&self, host: &Host) -> Vec<SearchRow> {
+        let ctx = self.selector_ctx(host);
+        let projection = self.selector_projection(host, &ctx, false);
+        let PanelView::Search { own, others, agents, .. } = projection.view else { return Vec::new() };
+        let effective = projection.effective_id;
+        own.into_iter()
+            .map(|m| SearchRow::Model { config_id: effective.clone(), model_id: m.value })
+            .chain(others.into_iter().map(|h| SearchRow::Model { config_id: Some(h.config_id), model_id: h.model.value }))
+            .chain(agents.into_iter().map(|t| SearchRow::Agent(t.config_id)))
+            .collect()
+    }
+
+    /// `openAgent`: the launcher selects that agent; a chat only shows its models. An agent not
+    /// set up opens its setup.
+    fn selector_open_agent(&mut self, host: &Host, config_id: &str, tx: &mut Tx) {
+        let ctx = self.selector_ctx(host);
+        let projection = self.selector_projection(host, &ctx, false);
+        let Some(tab) = tab_in(&projection, config_id) else { return };
+        if sel::agent_group(&tab, &ctx.configs, ctx.current.as_deref()) == sel::AgentGroup::Setup {
+            self.draft_mut(host).selector.open_setup(tab.config_id);
+            return;
+        }
+        if matches!(host, Host::Launcher(_)) {
+            let ui = &mut self.draft_mut(host).selector;
+            ui.confirm = None;
+            ui.view = None;
+            ui.query.clear();
+            self.draft_mut(host).selector_search = fresh_search();
+            self.select_launcher_agent(host, &tab.config_id, tx);
+            return;
+        }
+        let current = ctx.current.clone();
+        let draft = self.draft_mut(host);
+        draft.selector.open_agent_view(&tab, current.as_deref());
+        draft.selector.query.clear();
+        draft.selector_search = fresh_search();
+        self.read_catalog(&tab.config_id);
+    }
+
+    /// The launcher's agent for its next chat (`rememberLastSelectedAgent`).
+    fn select_launcher_agent(&mut self, host: &Host, config_id: &str, _tx: &mut Tx) {
+        if !self.composer.agents.iter().any(|a| a.id == config_id) {
+            return;
+        }
+        log::info!("[composer] launcher agent: {config_id}");
+        self.composer.picked = Some(config_id.to_owned());
+        self.composer.selector.launcher_picks.retain(|h, (cfg, _)| h != host || cfg == config_id);
+        let key = "agents/last-selected";
+        self.write(key, json!({ "agentId": config_id, "mode": "acp" }), Pending::Write(key.to_owned()));
+    }
+
+    /// `pick`: a model on the composer's agent, on the chat's own agent while a switch is armed
+    /// (keeps the agent), or on another agent (arms the switch, or holds it while busy). The
+    /// panel stays open: the model's effort levels come next.
+    fn selector_pick(
+        &mut self,
+        host: &Host,
+        config_id: Option<&str>,
+        model_id: &str,
+        values: Option<BTreeMap<String, String>>,
+        tx: &mut Tx,
+    ) {
+        let ctx = self.selector_ctx(host);
+        let Some(config_id) = config_id.map(str::to_owned).or_else(|| ctx.effective().map(str::to_owned)) else { return };
+        let values_map = values.clone().map(|v| v.into_iter().map(|(k, v)| (k, Value::String(v))).collect::<Map<_, _>>());
+        if sel::same_config(Some(&config_id), ctx.effective()) {
+            match host {
+                Host::Chat(session) => {
+                    if ctx.armed.is_some() {
+                        let option = model_config_id(ctx.catalog().as_ref());
+                        self.arm_model_pick(session, &config_id, SwitchModelPick {
+                            model_id: model_id.to_owned(),
+                            model_config_id: option,
+                            values,
+                        });
+                    } else {
+                        log::info!("[composer] chat {session} model: {model_id}");
+                        self.acp_step(Event::PickModel(session.clone(), model_id.to_owned(), values_map));
+                    }
+                }
+                Host::Launcher(_) => self.launcher_model_pick(host, &config_id, model_id, values, &ctx.catalog()),
+            }
+            return;
+        }
+        let known = sel::known_catalog(&self.chat.acp, &self.composer.selector.catalogs, &ctx.cwd, &config_id);
+        if let Host::Chat(session) = host
+            && sel::same_config(Some(&config_id), ctx.current.as_deref())
+        {
+            // `pickCurrentModel`: keep the chat's agent, then pick on it.
+            log::info!("[composer] chat {session} keeps its agent and picks {model_id}");
+            self.composer_switch(host, ui::composer::agent_menu::SwitchAct::Cancel, tx);
+            self.acp_step(Event::PickModel(session.clone(), model_id.to_owned(), values_map));
+            self.draft_mut(host).selector.view = None;
+            return;
+        }
+        let pick = SwitchModelPick { model_id: model_id.to_owned(), model_config_id: model_config_id(known.as_ref()), values };
+        match host {
+            Host::Chat(session) => {
+                if self.selector_gate(host).0 {
+                    let ui = &mut self.draft_mut(host).selector;
+                    ui.query.clear();
+                    ui.view = Some(config_id.clone());
+                    ui.confirm = Some((config_id, pick));
+                    self.draft_mut(host).selector_search = fresh_search();
+                    return;
+                }
+                let session = session.clone();
+                log::info!("[composer] chat {session} arms a switch to {config_id} with {model_id}");
+                self.acp_step(Event::ArmAgentSwitch(session.clone(), config_id.clone(), 0));
+                self.arm_model_pick(&session, &config_id, pick);
+            }
+            Host::Launcher(_) => {
+                self.select_launcher_agent(host, &config_id, tx);
+                self.launcher_model_pick(host, &config_id, model_id, pick.values, &known);
+                self.draft_mut(host).selector.view = None;
+            }
+        }
+    }
+
+    /// `armModelPick`: the armed switch takes the model and its values (the pick's, else the
+    /// values saved for that model), with the model in its config option when the list came
+    /// from one.
+    pub(crate) fn arm_model_pick(&mut self, session: &str, config_id: &str, pick: SwitchModelPick) {
+        if self.armed_config(session).as_deref() != Some(config_id) {
+            return;
+        }
+        let mut values: Map<String, Value> = match pick.values {
+            Some(v) => v.into_iter().map(|(k, v)| (k, Value::String(v))).collect(),
+            None => self.saved_values_json(config_id, &pick.model_id),
+        };
+        if let Some(option) = &pick.model_config_id {
+            values.insert(option.clone(), Value::String(pick.model_id.clone()));
+        }
+        let mut picks = json!({ "modelId": pick.model_id });
+        if !values.is_empty() {
+            picks["configValues"] = Value::Object(values);
+        }
+        match serde_json::from_value(picks) {
+            Ok(picks) => self.acp_step(Event::SetSwitchPendingOption(session.to_owned(), picks)),
+            Err(e) => log::warn!("[composer] unreadable switch pick: {e}"),
+        }
+    }
+
+    fn saved_values_json(&self, config_id: &str, model_id: &str) -> Map<String, Value> {
+        match self.chat.saved_picks.get(config_id) {
+            Some(crate::controls::SavedPicks::Read(saved)) => saved
+                .get("modelValues")
+                .and_then(|m| m.get(model_id))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+            _ => Map::new(),
+        }
+    }
+
+    /// The launcher's model pick (`handleSetModel` with no prepared session): held for the
+    /// launch and saved as the agent's choice (`persistComposerOptions`).
+    fn launcher_model_pick(
+        &mut self,
+        host: &Host,
+        config_id: &str,
+        model_id: &str,
+        values: Option<BTreeMap<String, String>>,
+        catalog: &Option<sel::ModelCatalog>,
+    ) {
+        let option = model_config_id(catalog.as_ref());
+        let mut patch = json!({ "modelId": model_id });
+        let mut config_values = Map::new();
+        if let Some(option) = &option {
+            config_values.insert(option.clone(), json!(model_id));
+        }
+        if let Some(values) = &values {
+            patch["modelValues"] = json!({ model_id: values });
+            for (k, v) in values {
+                config_values.insert(k.clone(), json!(v));
+            }
+        }
+        if let Some(option) = &option {
+            patch["configValues"] = json!({ option: model_id });
+        }
+        let entry = self.composer.selector.launcher_picks.entry(host.clone()).or_insert_with(|| (config_id.to_owned(), json!({})));
+        if entry.0 != config_id {
+            *entry = (config_id.to_owned(), json!({}));
+        }
+        entry.1["modelId"] = json!(model_id);
+        if !config_values.is_empty() {
+            let merged = entry.1.get("configValues").and_then(Value::as_object).cloned().unwrap_or_default();
+            let mut merged = merged;
+            merged.extend(config_values);
+            entry.1["configValues"] = Value::Object(merged);
+        }
+        log::info!("[composer] launcher model for {config_id}: {model_id}");
+        self.save_picks(config_id.to_owned(), patch);
+    }
+
+    /// An option from the footer or the Edit flyout: the chat's agent sets it (an armed switch
+    /// holds it for its target); the launcher keeps it for the launch and saves it.
+    fn selector_set_option(&mut self, host: &Host, option_id: &str, value: Value) {
+        match host {
+            Host::Chat(session) => {
+                if self.armed_config(session).is_some() {
+                    let picks = json!({ "configValues": { option_id: value } });
+                    match serde_json::from_value(picks) {
+                        Ok(picks) => self.acp_step(Event::SetSwitchPendingOption(session.clone(), picks)),
+                        Err(e) => log::warn!("[composer] unreadable switch pick: {e}"),
+                    }
+                    return;
+                }
+                log::info!("[composer] chat {session} option {option_id}");
+                self.acp_step(Event::SetConfigOption(session.clone(), option_id.to_owned(), value, None));
+            }
+            Host::Launcher(_) => {
+                let Some(config_id) = self.shown_agent_id(host) else { return };
+                let stored = match &value {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                let entry =
+                    self.composer.selector.launcher_picks.entry(host.clone()).or_insert_with(|| (config_id.clone(), json!({})));
+                if entry.0 != config_id {
+                    *entry = (config_id.clone(), json!({}));
+                }
+                let mut values = entry.1.get("configValues").and_then(Value::as_object).cloned().unwrap_or_default();
+                values.insert(option_id.to_owned(), value);
+                entry.1["configValues"] = Value::Object(values);
+                let model = self.selector_ctx(host).catalog().and_then(|c| c.current_value);
+                let mut patch = json!({ "configValues": { option_id: stored } });
+                if let Some(model) = model {
+                    patch["modelValues"] = json!({ model: { option_id: stored } });
+                }
+                self.save_picks(config_id, patch);
+            }
+        }
+    }
+
+    /// The picks a launcher held for `config_id`, taken for its new chat.
+    pub(crate) fn take_launcher_picks(&mut self, project_id: &str, config_id: &str) -> Option<Value> {
+        let host = Host::Launcher(project_id.to_owned());
+        let (cfg, picks) = self.composer.selector.launcher_picks.remove(&host)?;
+        (cfg == config_id).then_some(picks)
+    }
+
+    // ----- favorites -----
+
+    fn read_favorites(&mut self) {
+        if self.composer.selector.favorites_asked || self.host.is_none() {
+            return;
+        }
+        self.composer.selector.favorites_asked = true;
+        let key = self.device_key(FAVORITES_STORAGE_KEY);
+        self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::Selector(SelectorCall::ReadFavorites));
+    }
+
+    /// One favorites write at a time: the whole list, as the localStorage adapter writes it.
+    fn flush_favorites(&mut self) {
+        let ui = &mut self.composer.selector;
+        if !ui.fav_inflight.is_empty() || ui.fav_queued.is_empty() {
+            return;
+        }
+        ui.fav_inflight = std::mem::take(&mut ui.fav_queued);
+        let list = serde_json::to_value(ui.favorites.list()).unwrap_or(Value::Array(Vec::new()));
+        log::info!("[composer] saving {} favorite models", ui.favorites.list().len());
+        self.write(FAVORITES_STORAGE_KEY, list, Pending::Selector(SelectorCall::WriteFavorites));
+    }
+
+    // ----- saved model lists and the host catalog -----
+
+    fn read_catalog(&mut self, config_id: &str) {
+        if self.host.is_none() || !self.composer.selector.catalogs.request_read(config_id) {
+            return;
+        }
+        let key = self.device_key(&sel::model_catalog_key(config_id));
+        self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::Selector(SelectorCall::ReadCatalog(config_id.to_owned())));
+    }
+
+    /// `PersistModelCatalog`: the list a live chat advertised, saved for this device.
+    pub(crate) fn persist_model_catalog(&mut self, config_id: String, catalog: Value) {
+        self.composer.selector.catalogs.on_persisted(&config_id, catalog.clone());
+        let key = sel::model_catalog_key(&config_id);
+        self.write(&key, catalog, Pending::Write(key.clone()));
+    }
+
+    fn fetch_acp_catalog(&mut self) {
+        if self.composer.selector.acp_catalog_asked {
+            return;
+        }
+        if let Some(host) = &mut self.host {
+            self.composer.selector.acp_catalog_asked = true;
+            host.fetch("/acp/catalog".to_owned(), crate::host::Fetch::AcpCatalog);
+        }
+    }
+
+    pub(crate) fn acp_catalog_fetched(&mut self, result: Result<Value, client::http::HttpError>) {
+        match result {
+            Ok(catalog) => self.composer.selector.acp_catalog = Some(catalog),
+            Err(e) => {
+                log::warn!("[composer] the agent catalog read failed: {e}");
+                self.composer.selector.acp_catalog_asked = false;
+            }
+        }
+    }
+
+    pub(crate) fn selector_replied(&mut self, call: SelectorCall, result: Result<Option<Value>, WsError>) {
+        match call {
+            SelectorCall::ReadFavorites => match result {
+                Ok(reply) => {
+                    let raw = stored_value(reply).map(|v| match v {
+                        Value::String(s) => s,
+                        other => other.to_string(),
+                    });
+                    let loaded = sel::parse_favorites(raw.as_deref());
+                    self.composer.selector.favorites.reload(loaded);
+                }
+                Err(e) => {
+                    log::warn!("[composer] reading the favorite models failed: {}", e.code);
+                    self.composer.selector.favorites_asked = false;
+                }
+            },
+            SelectorCall::WriteFavorites => {
+                let writes = std::mem::take(&mut self.composer.selector.fav_inflight);
+                match result {
+                    Ok(_) => writes.iter().for_each(|w| self.composer.selector.favorites.confirm(w)),
+                    Err(e) => {
+                        log::warn!("[composer] saving the favorite models failed: {}", e.code);
+                        writes.iter().for_each(|w| self.composer.selector.favorites.rollback(w));
+                        self.toast_error("Could not update favorites", &e.message);
+                    }
+                }
+                self.flush_favorites();
+            }
+            SelectorCall::ReadCatalog(config_id) => match result {
+                Ok(reply) => self.composer.selector.catalogs.on_read(&config_id, stored_value(reply)),
+                Err(e) => {
+                    log::warn!("[composer] reading a saved model list failed: {}", e.code);
+                    self.composer.selector.catalogs.on_read_failed(&config_id);
+                }
+            },
+        }
+    }
+}
+
+/// A search result row, in list order.
+enum SearchRow {
+    Model { config_id: Option<String>, model_id: String },
+    Agent(String),
+}
+
+fn act_name(act: &SelectorAct) -> &'static str {
+    match act {
+        SelectorAct::SetupStart => "setup start",
+        SelectorAct::SetupRetry => "setup retry",
+        SelectorAct::Install(_) => "install",
+        SelectorAct::StatusSignIn => "sign in",
+        SelectorAct::SignInMethod { .. } => "sign-in method",
+        SelectorAct::SignInApiKey { .. } => "API key sign-in",
+        SelectorAct::SignInGateway { .. } => "gateway sign-in",
+        _ => "other",
+    }
+}

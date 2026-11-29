@@ -249,3 +249,31 @@ fn project_panel_search_and_more() {
         other => panic!("expected More view, got {other:?}"),
     }
 }
+
+#[test]
+fn base_sort_key_folds_accents_and_case_like_locale_compare() {
+    assert_eq!(tabs::base_sort_key("Éclair"), "eclair");
+    assert_eq!(tabs::base_sort_key("Ölberg Çava"), "olberg cava");
+    // Letters without a canonical decomposition keep their own code point.
+    assert_eq!(tabs::base_sort_key("Øresund"), "øresund");
+    let names = ["Zed", "Éclair", "eagle", "Apple", "ébène", "Ölberg", "oak", "Çava", "cello"];
+    let mut sorted: Vec<&str> = names.to_vec();
+    sorted.sort_by_key(|n| tabs::base_sort_key(n));
+    assert_eq!(
+        sorted,
+        ["Apple", "Çava", "cello", "eagle", "ébène", "Éclair", "oak", "Ölberg", "Zed"]
+    );
+}
+
+#[test]
+fn failed_catalog_read_leaves_entry_unset_for_retry() {
+    let mut store = PersistedCatalogs::default();
+    assert!(store.request_read("acp-registry:claude-acp"));
+    assert!(!store.request_read("acp-registry:claude-acp"), "one read in flight");
+    store.on_read_failed("acp-registry:claude-acp");
+    assert!(!store.is_read("acp-registry:claude-acp"));
+    assert!(store.request_read("acp-registry:claude-acp"), "next load retries");
+    store.on_read("acp-registry:claude-acp", None);
+    assert!(store.is_read("acp-registry:claude-acp"));
+    assert!(!store.request_read("acp-registry:claude-acp"), "a resolved empty read sticks");
+}

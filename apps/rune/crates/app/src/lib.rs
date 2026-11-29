@@ -47,6 +47,8 @@ mod command_editor_view;
 mod command_history;
 mod composer;
 mod composer_agents;
+mod composer_selector;
+mod composer_selector_view;
 mod composer_sheet;
 mod composer_view;
 mod controls;

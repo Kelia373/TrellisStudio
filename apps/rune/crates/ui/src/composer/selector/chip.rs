@@ -7,7 +7,7 @@ use theme::icons as i;
 
 use super::panel::selector_panel;
 use super::rows::agent_glyph;
-use super::{SelectorAct, SelectorHooks, SelectorSpec};
+use super::{NavKey, SelectorAct, SelectorHooks, SelectorSpec};
 use crate::overlay::{Placement, Popover};
 use crate::type_::sans;
 
@@ -179,14 +179,15 @@ pub(super) fn search_bar<S: 'static>(
         on_change(s, SelectorAct::SearchChanged, tx);
     })
     .on_input_key(move |s: &mut S, k: &KeyEvent, tx: &mut Tx| {
-        if matches!(
-            k.key,
-            rune::Key::Enter | rune::Key::ArrowDown | rune::Key::ArrowUp | rune::Key::Escape
-        ) {
-            on_key(s, SelectorAct::SearchKey(k.clone()), tx);
-            return true;
-        }
-        false
+        let nav = match k.key {
+            rune::Key::Enter => NavKey::Enter,
+            rune::Key::Down => NavKey::Down,
+            rune::Key::Up => NavKey::Up,
+            rune::Key::Escape => NavKey::Escape,
+            _ => return false,
+        };
+        on_key(s, SelectorAct::SearchKey(nav), tx);
+        true
     });
 
     let mut bar = row()

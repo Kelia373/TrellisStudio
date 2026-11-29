@@ -330,9 +330,7 @@ impl State {
                     Err(e) => log::warn!("[automations] ignored an automation_changed event with an unexpected shape: {e}"),
                 },
                 Effect::RequestAutomationResync => self.automation_changed(None),
-                Effect::PersistModelCatalog { config_id, .. } => {
-                    log::info!("[chat] model list of {config_id} not saved: the Rune client has no catalog store yet");
-                }
+                Effect::PersistModelCatalog { config_id, catalog } => self.persist_model_catalog(config_id, catalog),
                 other => {
                     if let Some(other) = self
                         .run_control(other)

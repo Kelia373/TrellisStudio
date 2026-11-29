@@ -55,6 +55,9 @@ pub struct Draft {
     pub queue_toggled: bool,
     /// The agent a busy chat's menu holds until Wait or Cancel turn and switch.
     pub switch_confirm: Option<String>,
+    /// The agent and model selector's panel (`useSelectorPanelState`) and its search field.
+    pub selector: model::selector::PanelUiState,
+    pub selector_search: TextEdit,
 }
 
 impl Default for Draft {
@@ -72,6 +75,8 @@ impl Default for Draft {
             usage_open: false,
             queue_toggled: false,
             switch_confirm: None,
+            selector: model::selector::PanelUiState::default(),
+            selector_search: crate::composer_selector::fresh_search(),
         }
     }
 }
@@ -122,6 +127,8 @@ pub struct ComposerUi {
     pub launching: Option<crate::launch::Launch>,
     /// The composer the phone's Add to chat sheet writes into.
     pub sheet_host: Option<Host>,
+    /// The agent and model selector's favorites, saved model lists and agent catalog.
+    pub selector: crate::composer_selector::SelectorUi,
 }
 
 pub const NO_DRAFT: &str = "";
@@ -574,6 +581,19 @@ impl State {
         };
         let (agent_host, pick_agent_host, sheet_host, queue_host) = (host.clone(), host.clone(), host.clone(), host.clone());
         let (control_host, switch_host) = (host.clone(), host.clone());
+        let selector = {
+            let (act_host, search_host) = (host.clone(), host.clone());
+            let field = |f: fn(&mut crate::composer::Draft) -> &mut TextEdit, host: Host| {
+                Rc::new(move |s: &mut State| f(s.draft_mut(&host))) as Rc<dyn for<'a> Fn(&'a mut State) -> &'a mut TextEdit>
+            };
+            ui::composer::selector::SelectorHooks {
+                act: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.selector_act(&act_host, act, tx)),
+                search_edit: field(|d| &mut d.selector_search, search_host),
+                api_key_edit: field(|d| &mut d.selector_search, host.clone()),
+                gateway_url_edit: field(|d| &mut d.selector_search, host.clone()),
+                gateway_key_edit: field(|d| &mut d.selector_search, host.clone()),
+            }
+        };
         let (edit_host, key_host, paste_host, pick_host, hover_host, menu_host, add_host, rm_host) = (
             host.clone(),
             host.clone(),
@@ -614,6 +634,7 @@ impl State {
             queue: Rc::new(move |s: &mut State, act: QueueAct, tx: &mut Tx| s.composer_queue(&queue_host, act, tx)),
             pick_agent: Rc::new(move |s: &mut State, id: &str, tx: &mut Tx| s.composer_pick_agent(&pick_agent_host, id, tx)),
             switch: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.composer_switch(&switch_host, act, tx)),
+            selector,
             remove_attachment: Rc::new(move |s: &mut State, n: usize| {
                 if s.composer_locked(&rm_host) {
                     return;

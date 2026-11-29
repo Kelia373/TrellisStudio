@@ -43,6 +43,7 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         agents: s.agent_choices(host),
         agent_open: draft.agent_open,
         switch: s.switch_view(host),
+        selector: s.selector_spec(host, place),
         foot: s.foot(host),
         attachments: &draft.attachments,
         menu: s.menu_view(host),

@@ -568,6 +568,20 @@ export const selectorScenarios: Scenario[] = [
         currentConfigId: 'acp-registry:claude-acp',
         capacity: 3
       }),
+      // localeCompare(…, { sensitivity: 'base' }): accents and case sort with their base letter.
+      read('orderAndSplit', {
+        tabs: ['Zed', 'Éclair', 'eagle', 'Apple', 'ébène', 'Ölberg', 'oak', 'Çava', 'cello'].map(
+          (name, i) => {
+            const c = cfg(`custom:${i}`, name)
+            return { configId: c.id, name, config: c, entry: null }
+          }
+        ),
+        configs: ['Zed', 'Éclair', 'eagle', 'Apple', 'ébène', 'Ölberg', 'oak', 'Çava', 'cello'].map(
+          (name, i) => cfg(`custom:${i}`, name)
+        ),
+        currentConfigId: null,
+        capacity: 20
+      }),
       read('tabTrackCapacity', 300, 36, 8),
       read('tabTrackCapacity', 20, 36, 8),
       read('agentTrackCapacity', { rail: 'top', touch: false, width: null }),

@@ -507,10 +507,35 @@ where
         .collect()
 }
 
-/// Base case- and accent-insensitive sort key approximating
-/// `localeCompare(undefined, { sensitivity: 'base' })`.
-fn base_sort_key(text: &str) -> String {
-    text.to_lowercase()
+/// Base letters of the precomposed Latin-1 Supplement and Latin Extended-A letters, from
+/// U+00C0: what canonical decomposition leaves once the combining mark is dropped. `\0`
+/// marks a letter with no decomposition (`Æ`, `Ð`, `×`, `Ø`, `Þ`, `ß`, `đ`, `ı`, `ĸ`, `ł`,
+/// `ŉ`, `ŋ`, `œ`, `ŧ`), which sorts as itself.
+const LATIN_BASES: &str = concat!(
+    "AAAAAA\0CEEEEIIII\0NOOOOO\0\0UUUUY\0\0", // U+00C0..U+00DF
+    "aaaaaa\0ceeeeiiii\0nooooo\0\0uuuuy\0y", // U+00E0..U+00FF
+    "AaAaAaCcCcCcCcDd\0\0EeEeEeEeEeGgGgGgGgHh\0\0IiIiIiIiI\0\0\0Jj", // U+0100..U+0135
+    "Kk\0LlLlLl\0\0\0\0NnNnNn\0\0\0OoOoOo\0\0RrRrRrSsSsSsSsTtTt\0\0", // U+0136..U+0167
+    "UuUuUuUuUuUuWwYyYZzZzZz\0", // U+0168..U+017F
+);
+
+/// One character's base letter (`é` → `e`), or the character itself.
+fn base_letter(ch: char) -> char {
+    let code = ch as u32;
+    if !(0xC0..=0x17F).contains(&code) {
+        return ch;
+    }
+    match LATIN_BASES.as_bytes().get((code - 0xC0) as usize) {
+        Some(&b) if b != 0 => char::from(b),
+        _ => ch,
+    }
+}
+
+/// Case- and accent-insensitive sort key matching
+/// `localeCompare(undefined, { sensitivity: 'base' })` for Latin names: accented letters sort
+/// with their base letter (`Éclair` between `eagle` and `Zed`), case is ignored.
+pub(crate) fn base_sort_key(text: &str) -> String {
+    text.chars().map(base_letter).collect::<String>().to_lowercase()
 }
 
 /// `orderAgentTabs`: ready, then setup, then install, each A to Z.
