@@ -307,6 +307,23 @@ describe('BrowserAuthDialogHost', () => {
     expect(screen.queryByRole('button', { name: 'Complete sign-in' })).not.toBeInTheDocument()
   })
 
+  it('keeps the paste-back on a remote client for a URL the agent opened on the host', () => {
+    // The host's localhost callback is out of reach of a remote browser.
+    mockIsTauriContext.mockReturnValue(false)
+    dialogStoreState.pendingSignIn = {
+      'sign-in-agent': {
+        kind: 'browser',
+        url: AUTH_URL,
+        agentOpened: true,
+        agentName: 'Google Antigravity'
+      }
+    }
+    render(<BrowserAuthDialogHost />)
+    expect(mockOpenUrl).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Paste the redirect address')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Complete sign-in' })).toBeInTheDocument()
+  })
+
   it('does not auto-open a URL other than the one the sign-in authorized', () => {
     mockIsTauriContext.mockReturnValue(true)
     dialogStoreState.pendingSignIn = {

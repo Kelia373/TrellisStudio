@@ -190,7 +190,10 @@ export function forgetAuthMethodForConfig(configId: string): void {
  * Promoted into `pendingSignIn` by `_onAgentSpawned`; cleared on
  * teardown via `clearPendingSignIn`.
  */
-const earlyBrowserOpen = new Map<AgentId, string>()
+const earlyBrowserOpen = new Map<
+  AgentId,
+  { url: string; agentOpened?: true; agentName?: string }
+>()
 
 /** Test-only: reset authenticate dedupe + authenticated-agent tracking. */
 export function _resetAcpAuthForTesting(): void {
@@ -924,7 +927,7 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
           [e.agentId]: 'connected'
         },
         ...(early !== undefined
-          ? { pendingSignIn: { ...s.pendingSignIn, [e.agentId]: { kind: 'browser', url: early } } }
+          ? { pendingSignIn: { ...s.pendingSignIn, [e.agentId]: { kind: 'browser', ...early } } }
           : {})
       }
     }),
@@ -1294,7 +1297,13 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
           source: 'acp-store:_onBrowserOpenRequest'
         })
       }
-      earlyBrowserOpen.set(e.agentId, e.url)
+      earlyBrowserOpen.set(e.agentId, {
+        url: e.url,
+        ...(e.agentOpened === true ? { agentOpened: true as const } : {}),
+        ...(typeof e.agentName === 'string' && e.agentName.length > 0
+          ? { agentName: e.agentName }
+          : {})
+      })
       void logFrontendError({
         level: 'info',
         message: `[acp] browser-open request buffered pending agent registration (agentId=${e.agentId})`,

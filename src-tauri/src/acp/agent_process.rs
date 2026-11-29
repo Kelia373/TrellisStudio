@@ -213,7 +213,13 @@ mod process {
 
     impl Drop for TreeGuard {
         fn drop(&mut self) {
-            let (Some(grace), Some(mut child)) = (self.drop_grace.take(), self.child.take()) else {
+            // Without a grace the child stays in `self`, so `terminate` can
+            // still kill it directly (no job, or no process group).
+            let Some(grace) = self.drop_grace.take() else {
+                self.terminate();
+                return;
+            };
+            let Some(mut child) = self.child.take() else {
                 self.terminate();
                 return;
             };
@@ -333,7 +339,13 @@ mod process {
 
     impl Drop for TreeGuard {
         fn drop(&mut self) {
-            let (Some(grace), Some(mut child)) = (self.drop_grace.take(), self.child.take()) else {
+            // Without a grace the child stays in `self`, so `terminate` can
+            // still kill it directly (no job, or no process group).
+            let Some(grace) = self.drop_grace.take() else {
+                self.terminate();
+                return;
+            };
+            let Some(mut child) = self.child.take() else {
                 self.terminate();
                 return;
             };

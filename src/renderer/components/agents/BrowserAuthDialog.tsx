@@ -282,7 +282,9 @@ export function BrowserAuthDialogHost(): React.JSX.Element {
             agentId={agentId}
             agentName={agentNames[agentId] ?? prompt.agentName ?? 'Agent'}
             url={prompt.url}
-            agentOpened={prompt.agentOpened === true}
+            // A remote client's browser cannot reach the host's localhost
+            // callback, so it keeps the paste-back even for an agent-opened URL.
+            agentOpened={prompt.agentOpened === true && desktopCanOpenBrowser}
             autoOpen={
               autoOpenBrowserUrl[agentId] === prompt.url &&
               (desktopCanOpenBrowser || agentNames[agentId] === 'Factory Droid')

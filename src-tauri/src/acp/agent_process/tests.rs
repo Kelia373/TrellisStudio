@@ -222,21 +222,25 @@ fn dropping_the_job_kills_the_whole_tree() {
 }
 
 /// `_MEI*` folders in the temp dir: the per-start unpack folders of a
-/// PyInstaller one-file launcher.
+/// PyInstaller one-file launcher. An unreadable temp directory fails the
+/// test: an empty set would read as a clean exit.
 fn unpack_folders() -> std::collections::HashSet<PathBuf> {
-    std::fs::read_dir(std::env::temp_dir())
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with("_MEI"))
+    let temp = std::env::temp_dir();
+    std::fs::read_dir(&temp)
+        .unwrap_or_else(|error| panic!("could not read {}: {error}", temp.display()))
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|error| {
+                    panic!("could not read an entry of {}: {error}", temp.display())
                 })
-                .collect()
+                .path()
         })
-        .unwrap_or_default()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("_MEI"))
+        })
+        .collect()
 }
 
 /// Start the real agent, answer `initialize`, close the connection, and
