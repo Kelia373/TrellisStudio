@@ -3052,13 +3052,15 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     )
     expect(document.querySelector('[data-composer-morph="frame"]')).not.toBeNull()
     expect(body()).toHaveAttribute('data-composer-body', 'rest')
-    // The placeholder hides while it travels. Landing (Motion's
-    // onLayoutAnimationComplete, which jsdom never fires) clears the
-    // attribute; the docked composer then carries data-composer-settled,
-    // asserted below, so the CSS fades the placeholder back in.
-    const row = document.querySelector('[data-composer-row]')
-    expect(row).toHaveAttribute('data-composer-morphing', 'true')
-    expect(row).not.toHaveAttribute('data-composer-settled')
+    // The placeholder hides while it travels, then shows again as soon as the
+    // composer carries no transform (jsdom never sets one: it lands on the
+    // next frame), well before Motion reports the spring complete.
+    const row = () => document.querySelector('[data-composer-row]')
+    expect(row()).toHaveAttribute('data-composer-morphing', 'true')
+    expect(row()).not.toHaveAttribute('data-composer-settled')
+    await waitFor(() => expect(row()).toHaveAttribute('data-composer-settled', 'true'))
+    expect(row()).not.toHaveAttribute('data-composer-morphing')
+    expect(document.querySelector('[data-composer-morph="frame"]')).not.toBeNull()
   })
 
   it('never hides the placeholder on a normal open and fold', () => {

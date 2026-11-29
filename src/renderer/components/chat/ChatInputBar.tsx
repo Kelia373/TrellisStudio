@@ -72,6 +72,7 @@ import {
 } from './composer/insert-selection-context'
 import { useChatConnectors } from './composer/use-chat-connectors'
 import { COMPOSER_FOLD_MAX_HEIGHT, useComposerFold } from './composer/use-composer-fold'
+import { useMorphLanded } from './composer/use-morph-landed'
 import { useTermulTools } from './composer/use-termul-tools'
 import { buildComposerSend } from './composer-send-blocks'
 import { FileMentionMenu } from './FileMentionMenu'
@@ -396,6 +397,10 @@ export function ChatInputBar({
     focusEditor: focusEditorEnd
   })
   const { foldAfterSend, focusQuietly } = fold
+  // The placeholder hides while the first-send morph travels and fades back
+  // in as soon as the composer lands on screen (index.css).
+  const morphLanded = useMorphLanded(firstSendMorph, fold.cellRef)
+  const placeholderTravelling = firstSendMorph && !morphLanded
   // The chip's remove button unmounts with the chip: keep focus in the
   // composer (on the editor) instead of dropping it on the page. The viewer
   // dialog restores its own focus. The phone skips it (no keyboard pop-up).
@@ -738,10 +743,10 @@ export function ChatInputBar({
                   <motion.div
                     ref={fold.cellRef}
                     data-composer-row
-                    // First-send morph: the placeholder fades out while it
-                    // travels and back in once the composer lands (index.css).
-                    data-composer-morphing={firstSendMorph ? 'true' : undefined}
-                    data-composer-settled={dockedFold && !firstSendMorph ? 'true' : undefined}
+                    data-composer-morphing={placeholderTravelling ? 'true' : undefined}
+                    data-composer-settled={
+                      dockedFold && !placeholderTravelling ? 'true' : undefined
+                    }
                     className={cn(
                       'flex items-start',
                       isMobileShell
