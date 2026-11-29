@@ -27,7 +27,7 @@ use super::*;
 mod controls;
 
 #[cfg(unix)]
-use crate::browser_host::{self, input::PaneInput, BrowserHost, TabOwner};
+use crate::browser_host::{self, input::PaneInput, is_write_auth_class, BrowserHost, TabOwner};
 
 const NO_HOST: &str = "capability_unavailable";
 
@@ -250,12 +250,16 @@ fn authorize_tab(
             "tab belongs to another project".to_string(),
         ));
     }
-    if caller_principal(env).as_deref() == Some("remote-read-only")
-        || caller_principal(env).is_none()
-    {
+    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
+        ));
+    }
+    if owner.project_only && env.registry.canonical_root(&owner.project_id).is_none() {
+        return Err((
+            WsErrorCode::Forbidden,
+            "tab belongs to another project".to_string(),
         ));
     }
     let subscribed = !owner.project_only && !env.subscriptions.clients_for(&owner.session_id).is_empty();
@@ -272,6 +276,40 @@ fn authorize_tab(
         ));
     }
     Ok(())
+}
+
+/// Refuse a request that would drive `tab_id` while an agent controls it.
+/// React shows a read-only agent toolbar until the user presses Stop
+/// (`BrowserControls`: `agentControlled && !agentStopped`), and only then
+/// lets the user navigate, type or answer the page; the server enforces
+/// the same rule so a client cannot skip it.
+#[cfg(unix)]
+fn refuse_agent_drive(host: &BrowserHost, tab_id: &str) -> Result<(), (WsErrorCode, String)> {
+    if host.tab_owner(tab_id).is_some() {
+        return Ok(());
+    }
+    match crate::browser_automation::agent_tab_owner(tab_id) {
+        Some((session_id, _)) if !host.session_stopped(&session_id) => Err((
+            WsErrorCode::Forbidden,
+            "an agent is driving this tab; stop it to take over".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`known_tab`] for requests that drive the page (navigation, input,
+/// history, zoom, find, editing clipboard actions, dialogs, uploads).
+#[cfg(unix)]
+fn drivable_tab(
+    host: &BrowserHost,
+    tab_id: &str,
+    claimed_session: Option<&str>,
+    claimed_project: Option<&str>,
+    env: &HandlerEnv,
+) -> Result<Arc<crate::browser_automation::engine::chromium::Tabs>, (WsErrorCode, String)> {
+    authorize_tab(host, tab_id, claimed_session, claimed_project, env)?;
+    refuse_agent_drive(host, tab_id)?;
+    known_tab(host, tab_id, claimed_session, claimed_project, env)
 }
 
 #[cfg(unix)]
@@ -299,10 +337,7 @@ async fn open(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    if !matches!(
-        caller_principal(env).as_deref(),
-        Some("host-token" | "host-local" | "host-ungated")
-    ) {
+    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
@@ -420,7 +455,7 @@ async fn navigate(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -469,7 +504,7 @@ async fn input(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -523,7 +558,15 @@ fn screencast_watch_allowed_with_host(
             "open or attach the tab before watching it",
         )));
     }
-    if let Err((code, message)) = authorize_tab(&host, scope, None, None, env) {
+    // The grant proves an earlier open/attach on this channel carried the
+    // project claim; re-check the owner's project and auth class now.
+    let project_claim = host
+        .tab_owner(scope)
+        .filter(|owner| owner.project_only)
+        .map(|owner| owner.project_id);
+    if let Err((code, message)) =
+        authorize_tab(&host, scope, None, project_claim.as_deref(), env)
+    {
         return Err(Box::new(WsReply::err(id, code, message)));
     }
     Ok(host)

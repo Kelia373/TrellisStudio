@@ -19,19 +19,33 @@ use super::{BrowserWsPending, now_u64};
 use crate::State;
 use crate::sync::Pending;
 
+/// The small status dot of the "Agent driving" pill.
+fn el_dot(color: rune::Color) -> El {
+    rune::el().size(6.0, 6.0).radius(3.0).fill(color)
+}
+
 impl State {
     /// Forwards IME composition events to the focused browser pane.
     pub(crate) fn browser_ime(&mut self, ime: &rune::Ime, tx: &mut Tx) -> bool {
-        let Some(focused_key) = tx.focused() else {
+        let focused = tx.focused().map(str::to_owned);
+        self.browser_ime_on(focused.as_deref(), ime)
+    }
+
+    /// [`Self::browser_ime`] for the element keyed `focused`. Gated exactly like
+    /// keys: a read-only (agent-controlled, not stopped) tab gets no preedit
+    /// or commit text. The event is still consumed, so it never falls through
+    /// to a file editor that is not focused.
+    pub(crate) fn browser_ime_on(&mut self, focused: Option<&str>, ime: &rune::Ime) -> bool {
+        let Some(tab_id) = focused.and_then(|k| k.strip_prefix("browser-surface-")) else {
             return false;
         };
-        let Some(tab_id) = focused_key.strip_prefix("browser-surface-").map(str::to_owned) else {
-            return false;
-        };
+        if self.browser_read_only(tab_id) {
+            return true;
+        }
         let Some(event) = input::ime_event(ime) else {
             return false;
         };
-        self.browser_send_input(&tab_id, event);
+        self.browser_send_input(tab_id, event);
         true
     }
 
@@ -52,13 +66,7 @@ impl State {
         if !down {
             return KeyDisposition::Forward;
         }
-        let agent_controlled = self
-            .browser
-            .session
-            .tabs
-            .get(tab_id)
-            .and_then(|t| t.agent_controlled)
-            .unwrap_or(false);
+        let agent_controlled = self.browser_read_only(tab_id);
         if key.is_command('c') && !key.mods.shift && !key.mods.alt {
             self.browser_clipboard(tab_id, "copy", None);
             return KeyDisposition::Handled;
@@ -282,9 +290,7 @@ impl State {
         let id = browser_tab_id.clone();
         let tab_state = self.browser.session.tabs.get(browser_tab_id);
         let rt = self.browser.panes.get(browser_tab_id);
-        let agent_controlled = tab_state
-            .and_then(|tb| tb.agent_controlled)
-            .unwrap_or(false);
+        let read_only = self.browser_read_only(browser_tab_id);
         let crashed = tab_state.is_some_and(|tb| tb.crashed);
         let touch_mode = phone
             || tab_state.is_some_and(|tb| tb.viewport_preset == ViewportPreset::Mobile);
@@ -299,35 +305,74 @@ impl State {
         let id_fwd = id.clone();
         let id_reload = id.clone();
 
-        let url_field = text_input(&url_edit, sans(12.0, 400.0, 18.0))
-            .single_line()
-            .key(format!("browser-url-input-{id}"))
-            .role("textbox")
-            .label("Address bar")
-            .placeholder("Enter URL or localhost port…".to_owned(), c.muted_foreground)
-            .color(c.foreground)
-            .grow(1.0)
-            .px(8.0)
-            .py(4.0)
-            .radius(6.0)
-            .fill(c.secondary.alpha(0.5))
-            .on_submit(move |s: &mut State, _tx: &mut Tx| {
-                let raw = s
-                    .browser
-                    .panes
-                    .get(&id_nav)
-                    .map(|r| r.url_edit.text.clone())
-                    .unwrap_or_default();
-                s.browser_navigate(&id_nav, &raw);
-            })
-            .on_edit(move |s: &mut State| {
-                s.ensure_browser_tab(&id_edit);
-                let rt = s.browser.panes.get_mut(&id_edit).expect("browser pane");
-                rt.url_dirty = true;
-                &mut rt.url_edit
-            });
+        // An agent-controlled tab gets React's read-only agent toolbar: no
+        // editable address and every navigation control disabled, until the
+        // user stops the agent (`BrowserControls`: `agentControlled && !agentStopped`).
+        let url_field = if read_only {
+            let shown = tab_state.map(|tb| tb.url.clone()).unwrap_or_default();
+            row()
+                .key(format!("browser-url-readonly-{id}"))
+                .role("textbox")
+                .label("Address bar (read-only while an agent drives)")
+                .grow(1.0)
+                .min_w(0.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(c.secondary.alpha(0.5))
+                .child(
+                    text(shown)
+                        .font(sans(12.0, 400.0, 18.0))
+                        .color(c.muted_foreground),
+                )
+        } else {
+            text_input(&url_edit, sans(12.0, 400.0, 18.0))
+                .single_line()
+                .key(format!("browser-url-input-{id}"))
+                .role("textbox")
+                .label("Address bar")
+                .placeholder("Enter URL or localhost port…".to_owned(), c.muted_foreground)
+                .color(c.foreground)
+                .grow(1.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(c.secondary.alpha(0.5))
+                .on_submit(move |s: &mut State, _tx: &mut Tx| {
+                    let raw = s
+                        .browser
+                        .panes
+                        .get(&id_nav)
+                        .map(|r| r.url_edit.text.clone())
+                        .unwrap_or_default();
+                    s.browser_navigate(&id_nav, &raw);
+                })
+                .on_edit(move |s: &mut State| {
+                    s.ensure_browser_tab(&id_edit);
+                    let rt = s.browser.panes.get_mut(&id_edit).expect("browser pane");
+                    rt.url_dirty = true;
+                    &mut rt.url_edit
+                })
+        };
 
-        let bar = row()
+        let nav_button = |glyph: &'static rune::Icon, label: &str, key: String| {
+            let b = ui::shell::rail_button(t, glyph, label, 26.0, 13.0, false).key(key);
+            if read_only {
+                b.opacity(0.4).focusable(false)
+            } else {
+                b
+            }
+        };
+        let mut back = nav_button(&i::ARROW_LEFT, "Back", format!("browser-back-{id}"));
+        let mut fwd = nav_button(&i::ARROW_RIGHT, "Forward", format!("browser-forward-{id}"));
+        let mut reload = nav_button(&i::ROTATE_CW, "Reload", format!("browser-reload-{id}"));
+        if !read_only {
+            back = back.on_press(move |s: &mut State| s.browser_history(&id_back, "back"));
+            fwd = fwd.on_press(move |s: &mut State| s.browser_history(&id_fwd, "forward"));
+            reload = reload.on_press(move |s: &mut State| s.browser_history(&id_reload, "reload"));
+        }
+
+        let mut bar = row()
             .key(format!("browser-bar-{id}"))
             .w_full()
             .h(38.0)
@@ -335,23 +380,26 @@ impl State {
             .gap(6.0)
             .items_center()
             .fill(c.background)
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
-            .child(
-                ui::shell::rail_button(t, &i::ARROW_LEFT, "Back", 26.0, 13.0, false)
-                    .key(format!("browser-back-{id}"))
-                    .on_press(move |s: &mut State| s.browser_history(&id_back, "back")),
-            )
-            .child(
-                ui::shell::rail_button(t, &i::ARROW_RIGHT, "Forward", 26.0, 13.0, false)
-                    .key(format!("browser-forward-{id}"))
-                    .on_press(move |s: &mut State| s.browser_history(&id_fwd, "forward")),
-            )
-            .child(
-                ui::shell::rail_button(t, &i::ROTATE_CW, "Reload", 26.0, 13.0, false)
-                    .key(format!("browser-reload-{id}"))
-                    .on_press(move |s: &mut State| s.browser_history(&id_reload, "reload")),
-            )
-            .child(url_field);
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border);
+        if read_only {
+            bar = bar.child(
+                row()
+                    .key(format!("browser-agent-driving-{id}"))
+                    .h(24.0)
+                    .px(10.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(12.0)
+                    .fill(c.primary.alpha(0.15))
+                    .child(el_dot(c.primary))
+                    .child(
+                        text("Agent driving".to_owned())
+                            .font(sans(12.0, 500.0, 16.0))
+                            .color(c.primary),
+                    ),
+            );
+        }
+        let bar = bar.child(back).child(fwd).child(reload).child(url_field);
 
         let viewport = if !crashed
             && let Some(rt) = rt
@@ -362,7 +410,7 @@ impl State {
                     tab_id: &id,
                     pixels: &rt.pixels,
                     touch_mode,
-                    read_only: agent_controlled,
+                    read_only,
                     fixed_size: None,
                 },
                 t,
@@ -444,7 +492,7 @@ impl State {
             can_go_back: tab.is_some_and(|tb| tb.can_go_back),
             can_go_forward: tab.is_some_and(|tb| tb.can_go_forward),
             has_url: tab.is_some_and(|tb| !tb.url.is_empty()),
-            agent_controlled: tab.and_then(|tb| tb.agent_controlled).unwrap_or(false),
+            agent_controlled: self.browser_read_only(&tab_id),
         };
         build_context_menu(
             props,

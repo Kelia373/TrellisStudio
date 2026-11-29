@@ -191,3 +191,114 @@ fn palette_shortcut_bubbles_while_plain_keys_forward_on_browser_pane() {
         KeyDisposition::Forward
     );
 }
+
+/// An agent tab opened through `browser_agent_tab`, with the sent queue cleared.
+fn state_with_agent_tab() -> State {
+    let mut s = state_with_project();
+    s.apply(Output::RawEvent {
+        sid: Some("sess-1".into()),
+        seq: 1,
+        kind: "browser_agent_tab".into(),
+        payload: json!({
+            "action": "opened",
+            "tabId": "agent-tab-9",
+            "sessionId": "sess-1",
+            "projectId": "proj-1",
+            "url": "http://127.0.0.1:8199/"
+        }),
+    });
+    s.sync.sent.clear();
+    s
+}
+
+fn stop_agent(s: &mut State, stopped: bool) {
+    s.apply(Output::RawEvent {
+        sid: None,
+        seq: 0,
+        kind: "browser_stop_changed".into(),
+        payload: json!({ "sessionId": "sess-1", "stopped": stopped }),
+    });
+    s.sync.sent.clear();
+}
+
+fn sent_kinds(s: &State) -> Vec<String> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::RawCall { kind, .. } => Some(kind.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn ime_on_agent_controlled_tab_is_swallowed_until_the_agent_is_stopped() {
+    let mut s = state_with_agent_tab();
+    let focused = Some("browser-surface-agent-tab-9");
+    let preedit = rune::Ime::Preedit("か".into(), None, Vec::new());
+    let commit = rune::Ime::Commit("漢字".into());
+
+    // Consumed (so it cannot fall through to a file editor) but never sent.
+    assert!(s.browser_ime_on(focused, &preedit));
+    assert!(s.browser_ime_on(focused, &commit));
+    assert!(sent_kinds(&s).is_empty(), "IME reached an agent tab: {:?}", sent_kinds(&s));
+
+    // After Stop the user may type, as in React.
+    stop_agent(&mut s, true);
+    assert!(s.browser_ime_on(focused, &commit));
+    assert_eq!(sent_kinds(&s), vec!["browser_tab_input".to_owned()]);
+}
+
+#[test]
+fn toolbar_and_editing_actions_do_nothing_on_agent_controlled_tab() {
+    let mut s = state_with_agent_tab();
+    let tab = "agent-tab-9";
+    assert!(s.browser_read_only(tab));
+
+    s.browser_history(tab, "back");
+    s.browser_history(tab, "forward");
+    s.browser_history(tab, "reload");
+    s.browser_navigate(tab, "https://example.com");
+    s.browser_clipboard(tab, "paste", Some("x".into()));
+    s.browser_clipboard(tab, "cut", None);
+    s.browser_send_input(tab, json!({ "kind": "text", "text": "x" }));
+    let mut tx = rune::Tx::default();
+    s.browser_context_action(tab, ui::browser::ContextAction::Reload, &mut tx);
+    assert!(sent_kinds(&s).is_empty(), "agent tab was driven: {:?}", sent_kinds(&s));
+
+    // Copying still works on a read-only tab.
+    s.browser_clipboard(tab, "copy", None);
+    assert_eq!(sent_kinds(&s), vec!["browser_tab_clipboard".to_owned()]);
+
+    // Stop hands the controls to the user; the next turn takes them back.
+    stop_agent(&mut s, true);
+    assert!(!s.browser_read_only(tab));
+    s.browser_history(tab, "back");
+    s.browser_navigate(tab, "https://example.com");
+    assert_eq!(
+        sent_kinds(&s),
+        vec!["browser_tab_history".to_owned(), "browser_tab_navigate".to_owned()]
+    );
+    stop_agent(&mut s, false);
+    s.browser_history(tab, "reload");
+    assert!(sent_kinds(&s).is_empty());
+}
+
+#[test]
+fn screencast_frame_larger_than_the_pane_allows_is_refused() {
+    let mut s = state_with_agent_tab();
+    let tab = "agent-tab-9";
+    let b64 = base64::engine::general_purpose::STANDARD.encode(CHROMIUM_BANDS);
+    let frame = json!({ "format": "jpeg", "data": b64, "width": 1280, "height": 800 });
+
+    // A 100×100 pt pane accepts at most 375 px a side: a 1280×800 frame is refused.
+    s.browser.panes.get_mut(tab).unwrap().measured = (100.0, 100.0);
+    s.browser_screencast_frame(tab, &frame);
+    assert!(!s.browser.panes[tab].has_frame);
+
+    // A pane big enough for it decodes it.
+    s.browser.panes.get_mut(tab).unwrap().measured = (800.0, 600.0);
+    s.browser_screencast_frame(tab, &frame);
+    assert!(s.browser.panes[tab].has_frame);
+}

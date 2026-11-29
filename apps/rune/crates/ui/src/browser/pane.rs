@@ -81,7 +81,9 @@ pub fn surface<S: 'static>(
         .label("Browser viewport")
         .pixels(props.pixels)
         .fill(t.colors.background)
-        .focusable(true)
+        // A read-only surface never takes text focus, so no key or IME text
+        // can be routed to it (agent-controlled tab, not stopped).
+        .focusable(!read_only)
         .pointer_buttons([
             PointerButton::Middle,
             PointerButton::Back,
@@ -115,7 +117,9 @@ pub fn surface<S: 'static>(
     })
     .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
         if d.phase == Phase::Down {
-            tx.focus(&focus_drag, false);
+            if !read_only {
+                tx.focus(&focus_drag, false);
+            }
             on_focus(s, &tab_drag);
         }
         if read_only {
@@ -148,7 +152,9 @@ pub fn surface<S: 'static>(
         on_input(s, &tab_drag, ev);
     })
     .on_secondary_press(move |s: &mut S, at: PointerPress, tx: &mut Tx| {
-        tx.focus(&focus_ctx, false);
+        if !read_only {
+            tx.focus(&focus_ctx, false);
+        }
         on_focus(s, &tab_ctx);
         on_context_menu(s, &tab_ctx, at, tx);
     })

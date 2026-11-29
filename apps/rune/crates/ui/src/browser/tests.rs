@@ -128,3 +128,98 @@ fn bubbles_app_level_shortcuts_out_of_browser_pane() {
     assert!(should_bubble_shortcut("newBrowserTab"));
     assert!(!should_bubble_shortcut("closeTab"));
 }
+
+/// `CHROMIUM_BANDS` with its SOF header rewritten to declare `w`×`h`.
+fn with_declared_size(w: u16, h: u16) -> Vec<u8> {
+    let mut bytes = CHROMIUM_BANDS.to_vec();
+    let sof = bytes
+        .windows(2)
+        .position(|m| m[0] == 0xFF && matches!(m[1], 0xC0 | 0xC1 | 0xC2))
+        .expect("SOF marker");
+    // FF Cx, length (2), precision (1), height (2), width (2).
+    bytes[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
+    bytes[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
+    bytes
+}
+
+#[test]
+fn frames_above_the_absolute_ceiling_are_refused_from_the_header() {
+    use super::{MAX_FRAME_SIDE, decode_jpeg_capped};
+    assert!(decode_jpeg(&with_declared_size(4097, 800)).is_none());
+    assert!(decode_jpeg(&with_declared_size(1280, 60000)).is_none());
+    assert!(decode_jpeg_capped(&with_declared_size(5000, 800), (u32::MAX, u32::MAX)).is_none());
+    assert!(MAX_FRAME_SIDE < 5000);
+}
+
+#[test]
+fn frames_above_the_pane_cap_are_refused_and_the_cap_tracks_pane_size() {
+    use super::{MAX_FRAME_SIDE, decode_base64_jpeg_capped, decode_jpeg_capped, frame_cap};
+    assert!(decode_jpeg_capped(CHROMIUM_BANDS, (1279, 800)).is_none());
+    assert!(decode_jpeg_capped(CHROMIUM_BANDS, (1280, 799)).is_none());
+    assert!(decode_jpeg_capped(CHROMIUM_BANDS, (1280, 800)).is_some());
+
+    assert_eq!(frame_cap((100.0, 200.0)), (375, 750));
+    assert_eq!(frame_cap((0.0, 0.0)), (MAX_FRAME_SIDE, MAX_FRAME_SIDE));
+    assert_eq!(frame_cap((5000.0, f32::NAN)), (MAX_FRAME_SIDE, MAX_FRAME_SIDE));
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(CHROMIUM_BANDS);
+    assert!(decode_base64_jpeg_capped(&b64, frame_cap((100.0, 100.0))).is_none());
+    assert!(decode_base64_jpeg_capped(&b64, frame_cap((800.0, 600.0))).is_some());
+    let huge = "A".repeat(super::MAX_ENCODED_FRAME + 4);
+    assert!(decode_base64_jpeg_capped(&huge, (MAX_FRAME_SIDE, MAX_FRAME_SIDE)).is_none());
+}
+
+#[derive(Default)]
+struct SurfaceState {
+    read_only: bool,
+    focus_calls: usize,
+    inputs: usize,
+    focused: Option<String>,
+}
+
+fn surface_view(s: &SurfaceState, _cx: &mut rune::Cx<SurfaceState>) -> rune::El {
+    let t = theme::tokens("termul", true);
+    let pixels = rune::Pixels::new();
+    super::surface(
+        super::PaneSurfaceProps {
+            tab_id: "t1",
+            pixels: &pixels,
+            touch_mode: false,
+            read_only: s.read_only,
+            fixed_size: Some((400.0, 300.0)),
+        },
+        t,
+        super::PaneCallbacks {
+            on_focus: |s: &mut SurfaceState, _| s.focus_calls += 1,
+            on_input: |s: &mut SurfaceState, _, _| s.inputs += 1,
+            on_key: |_, _, _, _, _| super::KeyDisposition::Forward,
+            on_context_menu: |_, _, _, _| {},
+            on_layout: |_, _, _, _| {},
+        },
+    )
+}
+
+fn click_and_read_focus(read_only: bool) -> SurfaceState {
+    let state = SurfaceState { read_only, ..SurfaceState::default() };
+    let mut rt = rune::Runtime::new(state, surface_view, (400.0, 300.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.pointer_down(200.0, 150.0);
+    rt.frame(0.016);
+    rt.pointer_up(200.0, 150.0);
+    rt.frame(0.032);
+    rt.update(|s, tx| s.focused = tx.focused().map(str::to_owned));
+    rt.frame(0.048);
+    std::mem::take(&mut rt.state)
+}
+
+#[test]
+fn clicking_a_read_only_surface_never_takes_text_focus() {
+    let editable = click_and_read_focus(false);
+    assert_eq!(editable.focused.as_deref(), Some("browser-surface-t1"));
+    assert!(editable.inputs > 0, "editable surface forwards the click");
+
+    let read_only = click_and_read_focus(true);
+    assert_eq!(read_only.focused, None, "read-only surface took text focus");
+    assert_eq!(read_only.inputs, 0);
+    assert_eq!(read_only.focus_calls, 1, "the pane is still selected");
+}

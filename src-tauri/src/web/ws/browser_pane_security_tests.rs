@@ -668,12 +668,12 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
 
     // Owner with same principal passes authz on all control requests (reaches absent engine -> not_found).
     for (req_type, payload) in [
-        ("browser_tab_history", json!({ "tabId": USER_TAB, "action": "back" })),
-        ("browser_tab_zoom", json!({ "tabId": USER_TAB, "factor": 1.25 })),
-        ("browser_tab_find", json!({ "tabId": USER_TAB, "query": "hello" })),
-        ("browser_tab_clipboard", json!({ "tabId": USER_TAB, "action": "copy" })),
-        ("browser_tab_dialog", json!({ "tabId": USER_TAB, "action": "accept" })),
-        ("browser_tab_screenshot", json!({ "tabId": USER_TAB })),
+        ("browser_tab_history", json!({ "tabId": USER_TAB, "action": "back", "projectId": "proj-1" })),
+        ("browser_tab_zoom", json!({ "tabId": USER_TAB, "factor": 1.25, "projectId": "proj-1" })),
+        ("browser_tab_find", json!({ "tabId": USER_TAB, "query": "hello", "projectId": "proj-1" })),
+        ("browser_tab_clipboard", json!({ "tabId": USER_TAB, "action": "copy", "projectId": "proj-1" })),
+        ("browser_tab_dialog", json!({ "tabId": USER_TAB, "action": "accept", "projectId": "proj-1" })),
+        ("browser_tab_screenshot", json!({ "tabId": USER_TAB, "projectId": "proj-1" })),
     ] {
         let reply = handle_with_host("ok".into(), req_type, &payload, &owner_env, &rig.host).await;
         assert_eq!(err_code(&reply), "not_found", "owner passes authz on {req_type}");
@@ -696,7 +696,7 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
     let big_find = handle_with_host(
         "bf".into(),
         "browser_tab_find",
-        &json!({ "tabId": USER_TAB, "query": "a".repeat(600) }),
+        &json!({ "tabId": USER_TAB, "query": "a".repeat(600), "projectId": "proj-1" }),
         &owner_env,
         &rig.host,
     )
@@ -708,6 +708,7 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
         "browser_tab_file_chooser",
         &json!({
             "tabId": USER_TAB,
+            "projectId": "proj-1",
             "selector": "input[type=file]",
             "files": [outside_file.to_string_lossy()]
         }),
@@ -716,4 +717,166 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
     )
     .await;
     assert_eq!(err_code(&escape_upload), "forbidden");
+}
+
+fn register_project(rig: &TestRig, id: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rig.registry.set(
+        vec![ProjectSummary {
+            id: id.into(),
+            name: "Project".into(),
+            color: "blue".into(),
+            path: Some(dir.path().to_string_lossy().into_owned()),
+            is_archived: false,
+            is_default: false,
+        }],
+        None,
+    );
+    dir
+}
+
+/// A standalone (project-only) tab needs the same scope as a session tab:
+/// the project claim and the server-verified auth class. A writer without
+/// the claim, with another project's claim, or a tab whose owner had no
+/// verified principal is refused on every handler and on the watch.
+#[tokio::test]
+async fn project_only_tab_requires_project_claim_and_auth_class() {
+    let rig = TestRig::new().await;
+    let _dir = register_project(&rig, "proj-1");
+    const PRINCIPAL_LESS: &str = "tab-00000000-0000-4000-8000-000000000003";
+    rig.host.claim_user_tab(
+        USER_TAB,
+        TabOwner::project_only("proj-1", Some("host-token".into())),
+    );
+    rig.host
+        .claim_user_tab(PRINCIPAL_LESS, TabOwner::project_only("proj-1", None));
+    rig.host.mark_test_tab_live(USER_TAB);
+    rig.host.mark_test_tab_live(PRINCIPAL_LESS);
+    let (env, tx, _rx) = rig.client_env(&[], Some("device-a"));
+
+    for claim in [None, Some("proj-2")] {
+        for req_type in [
+            "browser_tab_attach",
+            "browser_tab_close",
+            "browser_tab_navigate",
+            "browser_tab_input",
+            "browser_tab_history",
+            "browser_tab_screenshot",
+        ] {
+            let mut payload = json!({
+                "tabId": USER_TAB, "url": "https://example.com", "action": "reload",
+                "event": { "kind": "text", "text": "x" }
+            });
+            if let Some(project) = claim {
+                payload["projectId"] = json!(project);
+            }
+            let obj = payload.as_object_mut().unwrap();
+            match req_type {
+                "browser_tab_navigate" => {
+                    obj.remove("action");
+                    obj.remove("event");
+                }
+                "browser_tab_input" => {
+                    obj.remove("action");
+                    obj.remove("url");
+                }
+                "browser_tab_history" => {
+                    obj.remove("url");
+                    obj.remove("event");
+                }
+                _ => {
+                    obj.remove("action");
+                    obj.remove("url");
+                    obj.remove("event");
+                }
+            }
+            let reply = handle_with_host("r".into(), req_type, &payload, &env, &rig.host).await;
+            assert_eq!(err_code(&reply), "forbidden", "{req_type} with claim {claim:?}");
+        }
+    }
+
+    // With the claim the owner is authorised, but a principal-less owner never is.
+    assert!(authorize_tab(&rig.host, USER_TAB, None, Some("proj-1"), &env).is_ok());
+    assert!(authorize_tab(&rig.host, PRINCIPAL_LESS, None, Some("proj-1"), &env).is_err());
+
+    // The watch re-checks the owner's project: a granted channel may watch
+    // until the project leaves the registry.
+    rig.host.grant(USER_TAB, &tx);
+    assert!(
+        screencast_watch_allowed_with_host("w", USER_TAB, &env, Arc::clone(&rig.host)).is_ok()
+    );
+    rig.registry.set(vec![], None);
+    assert!(
+        screencast_watch_allowed_with_host("w", USER_TAB, &env, Arc::clone(&rig.host)).is_err()
+    );
+    assert!(authorize_tab(&rig.host, USER_TAB, None, Some("proj-1"), &env).is_err());
+}
+
+/// React keeps an agent tab read-only (`agentControlled && !agentStopped`)
+/// until the user presses Stop. The server refuses every driving request
+/// from the owning chat until `browser_stop_changed` latches the session,
+/// while attach, history query, copy and screenshot stay allowed.
+#[test]
+fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
+    let _host_lock = crate::browser_automation::TEST_HOST_LOCK.lock().unwrap();
+    let _clear = ClearHost;
+    let spy = Arc::new(SpyAutomationHost::default());
+    spy.agent_owners
+        .lock()
+        .insert(AGENT_TAB.to_string(), ("chat-a".into(), "proj-1".into()));
+    crate::browser_automation::set_browser_host(spy.clone());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let rig = TestRig::new().await;
+        rig.host.mark_test_tab_live(AGENT_TAB);
+        let (env, _tx, _rx) = rig.client_env(&["chat-a"], Some("device-a"));
+
+        let driving = [
+            ("browser_tab_navigate", json!({ "tabId": AGENT_TAB, "url": "https://example.com" })),
+            ("browser_tab_input", input_payload(AGENT_TAB)),
+            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "back" })),
+            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "forward" })),
+            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "reload" })),
+            ("browser_tab_zoom", json!({ "tabId": AGENT_TAB, "factor": 1.25 })),
+            ("browser_tab_find", json!({ "tabId": AGENT_TAB, "query": "hello" })),
+            ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "paste", "text": "x" })),
+            ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "cut" })),
+            ("browser_tab_dialog", json!({ "tabId": AGENT_TAB, "action": "accept" })),
+        ];
+        let reading = [
+            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "query" })),
+            ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "copy" })),
+            ("browser_tab_screenshot", json!({ "tabId": AGENT_TAB })),
+        ];
+
+        for (req_type, payload) in &driving {
+            let reply = handle_with_host("d".into(), req_type, payload, &env, &rig.host).await;
+            assert_eq!(err_code(&reply), "forbidden", "agent drives: {req_type} {payload}");
+        }
+        for (req_type, payload) in &reading {
+            let reply = handle_with_host("r".into(), req_type, payload, &env, &rig.host).await;
+            assert_eq!(err_code(&reply), "not_found", "read stays allowed: {req_type}");
+        }
+
+        // Stop arrives through the host's event sink, as the automation host emits it.
+        let stop = |stopped: bool| crate::web::sink::AcpEvent {
+            sid: Some("chat-a".into()),
+            type_: "acp:browser_stop_changed",
+            payload: json!({ "sessionId": "chat-a", "stopped": stopped }),
+        };
+        crate::web::EventSink::emit(rig.host.as_ref(), &stop(true));
+        for (req_type, payload) in &driving {
+            let reply = handle_with_host("s".into(), req_type, payload, &env, &rig.host).await;
+            assert_eq!(err_code(&reply), "not_found", "stopped: user may drive {req_type}");
+        }
+
+        // The user's next turn clears Stop: the agent drives again.
+        crate::web::EventSink::emit(rig.host.as_ref(), &stop(false));
+        let reply = handle_with_host("c".into(), driving[0].0, &driving[0].1, &env, &rig.host).await;
+        assert_eq!(err_code(&reply), "forbidden");
+    });
 }

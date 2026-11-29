@@ -14,7 +14,7 @@
 
 pub mod input;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -121,7 +121,14 @@ impl TabOwner {
             return false;
         }
         if self.project_only {
-            if claimed_session.is_some() {
+            // No chat subscription scopes a standalone tab, so the caller
+            // must claim its project and share its server-verified auth
+            // class; an owner without one is never drivable.
+            if claimed_session.is_some()
+                || claimed_project != Some(self.project_id.as_str())
+                || !self.principal.as_deref().is_some_and(is_write_auth_class)
+                || principal != self.principal.as_deref()
+            {
                 return false;
             }
         } else if self.session_id.is_empty()
@@ -142,6 +149,11 @@ impl TabOwner {
         }
         true
     }
+}
+
+/// The server-verified auth classes that may open and drive pane tabs.
+pub fn is_write_auth_class(principal: &str) -> bool {
+    matches!(principal, "host-token" | "host-local" | "host-ungated")
 }
 
 struct Running {
@@ -169,6 +181,10 @@ pub struct BrowserHost {
     user_project: Mutex<HashMap<String, String>>,
     /// Stable owner of each pane-opened tab, surviving reconnects.
     tab_owners: Mutex<HashMap<String, TabOwner>>,
+    /// Sessions whose agent browsing the user stopped (latched until the
+    /// user's next turn), from `browser_stop_changed`. Only then may the
+    /// user drive that session's agent tabs, as the React toolbar allows.
+    stopped_sessions: Mutex<HashSet<String>>,
     /// Which live connections may currently watch which tab's screencast.
     grants: Mutex<Vec<(String, OutboundSender)>>,
     tabs: Mutex<Weak<Tabs>>,
@@ -198,6 +214,7 @@ impl BrowserHost {
             tab_profile: Mutex::new(HashMap::new()),
             user_project: Mutex::new(HashMap::new()),
             tab_owners: Mutex::new(HashMap::new()),
+            stopped_sessions: Mutex::new(HashSet::new()),
             grants: Mutex::new(Vec::new()),
             tabs: Mutex::new(Weak::new()),
             #[cfg(test)]
@@ -233,6 +250,21 @@ impl BrowserHost {
     /// Stable owner recorded for `label`, if any.
     pub fn tab_owner(&self, label: &str) -> Option<TabOwner> {
         self.tab_owners.lock().get(label).cloned()
+    }
+
+    /// Record a `browser_stop_changed` for `session_id`.
+    pub fn note_stop_changed(&self, session_id: &str, stopped: bool) {
+        let mut set = self.stopped_sessions.lock();
+        if stopped {
+            set.insert(session_id.to_string());
+        } else {
+            set.remove(session_id);
+        }
+    }
+
+    /// Whether the user stopped `session_id`'s agent browsing.
+    pub fn session_stopped(&self, session_id: &str) -> bool {
+        self.stopped_sessions.lock().contains(session_id)
     }
 
     /// Whether `label` is currently open in the engine.
@@ -429,6 +461,31 @@ impl FrameSink for BrowserHost {
             });
         true
     }
+}
+
+/// Watches the automation host's events for the Stop latch, so pane
+/// requests can tell when the user took over an agent's tabs.
+impl crate::web::EventSink for BrowserHost {
+    fn emit(&self, event: &crate::web::sink::AcpEvent) {
+        if let Some((session_id, stopped)) = stop_change(event) {
+            self.note_stop_changed(&session_id, stopped);
+        }
+    }
+}
+
+/// `(session_id, stopped)` of a `browser_stop_changed` event.
+fn stop_change(event: &crate::web::sink::AcpEvent) -> Option<(String, bool)> {
+    if event.type_.trim_start_matches("acp:") != "browser_stop_changed" {
+        return None;
+    }
+    let session_id = event
+        .payload
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .or(event.sid.as_deref())
+        .filter(|s| !s.is_empty())?;
+    let stopped = event.payload.get("stopped")?.as_bool()?;
+    Some((session_id.to_string(), stopped))
 }
 
 static INSTALLED: std::sync::OnceLock<Arc<BrowserHost>> = std::sync::OnceLock::new();

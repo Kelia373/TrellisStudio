@@ -4,7 +4,9 @@
 //!
 //! Every handler enters through [`super::known_tab`] (or [`super::authorize_tab`]
 //! first when validating file paths), so it inherits the write capability gate,
-//! principal check, and project/session ownership check. All page scripts run
+//! principal check, and project/session ownership check. Handlers that drive
+//! the page go through [`super::drivable_tab`], which also refuses an agent tab
+//! until the user stops that agent. All page scripts run
 //! in an isolated world via `CdpMethod::RuntimeCallFunctionOn` and never log
 //! page text, queries, URLs, or clipboard contents.
 
@@ -18,7 +20,10 @@ use crate::browser_automation::engine::cdp::{self, CdpMethod, CdpTransport};
 use crate::browser_automation::engine::chromium::Tabs;
 use crate::browser_host::BrowserHost;
 
-use super::{authorize_tab, known_tab, parse, resolve_owner, HandlerEnv, PaneResult, WsErrorCode};
+use super::{
+    authorize_tab, drivable_tab, known_tab, parse, resolve_owner, HandlerEnv, PaneResult,
+    WsErrorCode,
+};
 
 const MAX_FIND_QUERY: usize = 512;
 const MAX_CLIPBOARD_TEXT: usize = 64 * 1024;
@@ -205,7 +210,12 @@ async fn history(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    let tabs = known_tab(
+    let gate = if payload.action == "query" {
+        known_tab
+    } else {
+        drivable_tab
+    };
+    let tabs = gate(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -252,7 +262,7 @@ async fn zoom(
             "zoom factor must be finite".to_string(),
         ));
     }
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -282,7 +292,7 @@ async fn find(
             "find query is too long".to_string(),
         ));
     }
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -359,7 +369,13 @@ async fn clipboard(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    let tabs = known_tab(
+    // Copy and select-all only read the page; cut and paste edit it.
+    let gate = if matches!(payload.action.as_str(), "cut" | "paste") {
+        drivable_tab
+    } else {
+        known_tab
+    };
+    let tabs = gate(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -458,7 +474,7 @@ async fn dialog(
             "dialog prompt text is too long".to_string(),
         ));
     }
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -534,7 +550,7 @@ async fn file_chooser(
         }
         verified.push(canonical.to_string_lossy().into_owned());
     }
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),

@@ -16,7 +16,7 @@ use model::workspace::Event as WorkspaceEvent;
 use rune::{Pixels, PointerPress, TextEdit};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsWatchName};
-use ui::browser::decode_base64_jpeg;
+use ui::browser::{decode_base64_jpeg_capped, frame_cap};
 
 use crate::State;
 use crate::editor_host::epoch_ms;
@@ -159,6 +159,9 @@ impl State {
 
     /// Navigates `tab_id` to `raw_url` (normalizing shorthand inputs like `:3000`).
     pub fn browser_navigate(&mut self, tab_id: &str, raw_url: &str) {
+        if self.browser_read_only(tab_id) {
+            return;
+        }
         let Some(url) = normalize_browser_input_url(raw_url) else {
             return;
         };
@@ -225,8 +228,36 @@ impl State {
         );
     }
 
+    /// Whether `tab_id` is read-only to the user: an agent controls it and the
+    /// user has not stopped that agent. Mirrors React's `BrowserControls`
+    /// (`agentControlled && !agentStopped`) and the server's drive gate.
+    #[must_use]
+    pub fn browser_read_only(&self, tab_id: &str) -> bool {
+        let agent_controlled = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .and_then(|t| t.agent_controlled)
+            .unwrap_or(false);
+        if !agent_controlled {
+            return false;
+        }
+        let host_tab = self.browser.panes.get(tab_id).and_then(|rt| rt.host_tab_id.as_deref());
+        let session = self
+            .browser
+            .control
+            .agent_tab_session(tab_id)
+            .or_else(|| host_tab.and_then(|h| self.browser.control.agent_tab_session(h)))
+            .or_else(|| self.browser.panes.get(tab_id).and_then(|rt| rt.session_id.as_deref()));
+        !session.is_some_and(|sid| self.browser.control.is_session_stopped(sid))
+    }
+
     /// Sends a history navigation or reload command (`back` | `forward` | `reload` | `hardReload`).
     pub fn browser_history(&mut self, tab_id: &str, action: &str) {
+        if self.browser_read_only(tab_id) {
+            return;
+        }
         let Some(host_tab_id) = self
             .browser
             .panes
@@ -259,6 +290,9 @@ impl State {
 
     /// Runs a page clipboard operation (`copy` | `cut` | `paste` | `select_all`).
     pub fn browser_clipboard(&mut self, tab_id: &str, action: &str, text: Option<String>) {
+        if matches!(action, "cut" | "paste") && self.browser_read_only(tab_id) {
+            return;
+        }
         let Some(host_tab_id) = self
             .browser
             .panes
@@ -284,6 +318,9 @@ impl State {
 
     /// Sends one `PaneInput` JSON payload to `browser_tab_input`.
     pub fn browser_send_input(&mut self, tab_id: &str, event: Value) {
+        if self.browser_read_only(tab_id) {
+            return;
+        }
         let Some(host_tab_id) = self
             .browser
             .panes
@@ -364,8 +401,16 @@ impl State {
         let Some(encoded) = payload.get("data").and_then(Value::as_str) else {
             return;
         };
-        let Some(frame) = decode_base64_jpeg(encoded) else {
-            log::warn!("[browser] failed to decode screencast frame");
+        // Bound the frame by the pane it paints into (the larger of its laid-out
+        // size and the viewport last requested), before decoding allocates.
+        let pane = self.browser.panes.get(&tab_id).map_or((0.0, 0.0), |rt| {
+            let (lw, lh) = rt
+                .last_size
+                .map_or((0.0, 0.0), |(w, h, _)| (w as f32, h as f32));
+            (rt.measured.0.max(lw), rt.measured.1.max(lh))
+        });
+        let Some(frame) = decode_base64_jpeg_capped(encoded, frame_cap(pane)) else {
+            log::warn!("[browser] refused or failed to decode screencast frame");
             return;
         };
         if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
