@@ -59,13 +59,19 @@ fn tap_label(rt: &mut Runtime<State>, label: &str) {
         .find(|e| e.label.as_deref() == Some(label) && !e.exiting)
         .map(|e| e.rect)
         .unwrap_or_else(|| panic!("nothing labelled {label}"));
-    for e in rt.elements().iter().filter(|e| e.label.as_deref() == Some(label)) { eprintln!("DBG {:?} {:?} {:?} exiting={}", e.key, e.role, e.rect, e.exiting); }
     let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
-    // The app's poll carries out what the workspace asked for (`persist_workspace`).
-    rt.state.persist_workspace();
+    poll(rt);
+}
+
+/// The app's poll step for the workspace's requests: it reports the change, so the frame
+/// redraws with what the request put on screen.
+fn poll(rt: &mut Runtime<State>) {
+    if rt.state.run_workspace_requests() {
+        rt.invalidate();
+    }
     rt.frame(0.1);
     rt.frame(0.15);
 }
@@ -78,10 +84,12 @@ fn the_plus_menus_new_chat_opens_the_launcher_over_a_pane_with_tabs() {
     assert!(!present(&rt, &launcher));
     tap(&mut rt, &format!("new-tab-{pane}"));
     tap_label(&mut rt, "New chat");
-    for i in 0..5 { rt.frame(0.2 + f64::from(i) * 0.1); }
-    for e in rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("launcher") || k.starts_with("pane-") || k.contains("content"))) { eprintln!("DBGK {:?} {:?} ex={}", e.key, e.rect, e.exiting); }
-    eprintln!("DBG launcher_pane={:?} tree={:?} reqs={:?} menu={:?}", rt.state.workspace.launcher_pane(), rt.state.workspace.tree().agent_launcher_pane_id, rt.state.workspace.requests, rt.state.workspace.menu);
     assert!(present(&rt, &launcher), "the launcher covers the pane");
+    assert_eq!(
+        rt.state.new_chat.focus.as_deref(),
+        Some(crate::new_chat::launcher_field("p-a").as_str()),
+        "its composer takes the focus on the next poll"
+    );
     assert!(started_nothing(&rt.state), "composer-first: no agent before Send");
     tap(&mut rt, &format!("agent-launcher-close-{pane}"));
     assert!(!present(&rt, &launcher), "its close control hides it");
@@ -168,5 +176,27 @@ fn new_chat_in_another_project_waits_for_it_to_show() {
     s.open_new_chat(Some("p-b"), None, "test");
     assert_eq!(s.new_chat.when_shown.as_deref(), Some("p-b"));
     assert_eq!(s.active_project().map(|p| p.id.as_str()), Some("p-b"));
+    assert!(started_nothing(&s));
+}
+
+#[test]
+fn a_new_chat_request_reports_a_change_so_the_frame_redraws() {
+    let mut s = alpha_with_a_tab();
+    let pane = pane(&s);
+    s.workspace.new_tab(ui::workspace::Request::NewChat { pane: pane.clone() });
+    assert!(s.run_workspace_requests(), "the poll redraws after a request");
+    assert_eq!(s.workspace.launcher_pane(), Some(pane.as_str()));
+    assert!(!s.run_workspace_requests(), "nothing asked, nothing to redraw");
+}
+
+#[test]
+fn the_palette_opens_new_chat_and_new_quick_chat() {
+    let mut s = alpha_with_a_tab();
+    let pane = pane(&s);
+    s.run_command("new-chat");
+    assert_eq!(s.workspace.launcher_pane(), Some(pane.as_str()));
+    s.run_command("new-quick-chat");
+    assert_eq!(s.new_chat.quick, Some(QuickView::Launcher));
+    assert_eq!(s.workspace.launcher_pane(), None, "the quick view drops the project launcher");
     assert!(started_nothing(&s));
 }

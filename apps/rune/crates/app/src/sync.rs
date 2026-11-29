@@ -734,10 +734,13 @@ impl State {
 
     /// Write the visible project's record when it changed (`persistState`), and carry out what
     /// the workspace asked for.
-    pub(crate) fn persist_workspace(&mut self) {
-        let logs = std::mem::take(&mut self.workspace.logs);
-        self.run(logs);
-        for request in std::mem::take(&mut self.workspace.requests) {
+    /// Carries out what the workspace asked for (the `+` menu's New chat, a terminal). True
+    /// when it asked anything, so the frame redraws: a request changes what is on screen (the
+    /// launcher overlay) after the press that made it.
+    pub(crate) fn run_workspace_requests(&mut self) -> bool {
+        let requests = std::mem::take(&mut self.workspace.requests);
+        let asked = !requests.is_empty();
+        for request in requests {
             match request {
                 ui::workspace::Request::NewChat { pane } => self.open_new_chat(None, Some(pane), "new-tab-menu"),
                 ui::workspace::Request::NewTerminal { pane } => self.new_terminal(Some(pane)),
@@ -749,6 +752,14 @@ impl State {
                 ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
             }
         }
+        asked
+    }
+
+    pub(crate) fn persist_workspace(&mut self) {
+        let logs = std::mem::take(&mut self.workspace.logs);
+        self.run(logs);
+        // A request a handler made after this frame's poll began.
+        self.run_workspace_requests();
         if self.workspace.revision == self.sync.persisted_revision {
             return;
         }

@@ -448,6 +448,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_terminals(now);
     changed |= state.blink_flipped();
     state.sync_chats();
+    // Before `sync_new_chat`, so the launcher New chat opened gets its focus this poll.
+    changed |= state.run_workspace_requests();
     state.sync_new_chat(tx);
     state.read_agents();
     changed |= state.flush_chat();
