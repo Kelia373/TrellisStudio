@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils'
 import type { AcpSession } from '@/stores/acp-store'
 import { ComposerPill } from './ComposerPill'
 import { flattenConfigOptionValues } from './chat-input-bar-config'
+import { useLabelReveal } from './composer/use-label-reveal'
 import { ModeIcon, ModeMenuList, modeChipLabel, modeKind } from './mode-menu'
 import { KNOWN_CATEGORY_HEADINGS } from './slash-menu-model'
 import { useOptimisticSelect } from './use-optimistic-select'
@@ -312,6 +313,7 @@ export function ModeChip({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const lastInputType = useRef<'mouse' | 'touch' | null>(null)
   const { displayValue, pending, select } = useOptimisticSelect(modes?.currentModeId, onSelect)
+  const labelReveal = useLabelReveal(compact)
 
   if (!modes || modes.availableModes.length === 0) return null
 
@@ -339,10 +341,13 @@ export function ModeChip({
         'gap-1.5',
         danger &&
           'h-7 min-h-7 rounded-lg bg-warning/[0.12] px-2.5 text-warning hover:text-warning disabled:text-warning/60',
-        // Square, the icon centred; the hit area grows past the 28px warning
-        // pill so it stays at least 36×40.
+        // Square, the icon centred. Hit area: 32×40 (the pill's own), and
+        // 36×40 for the 28px warning pill.
         compact && 'justify-center px-0',
-        compact && (danger ? 'w-7 after:-inset-x-1' : 'w-8')
+        compact &&
+          (danger
+            ? 'w-7 after:-inset-x-1 after:-inset-y-1.5 @[400px]:pointer-fine:after:-inset-y-1.5'
+            : 'w-8')
       )}
     >
       {pending ? (
@@ -351,8 +356,7 @@ export function ModeChip({
         <ModeIcon modeId={current?.id} size={14} />
       )}
       {compact ? null : (
-        // Opening the composer: the name fades in while the row glides.
-        <span className="animate-in fade-in-0 duration-150 ease-out motion-reduce:animate-none">
+        <span className={labelReveal.className} onAnimationEnd={labelReveal.onAnimationEnd}>
           {modeLabel}
         </span>
       )}
