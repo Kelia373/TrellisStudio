@@ -163,7 +163,7 @@ impl State {
                 let Some((config_id, pick)) = self.draft_mut(host).selector.confirm.take() else { return };
                 let Host::Chat(session) = host else { return };
                 self.selector_close(host, tx);
-                log::info!("[composer] chat {session} stops its turn to switch to {config_id}");
+                log::info!("[composer] a chat stops its turn to switch agents");
                 self.composer.selector.arm_picks.insert(session.clone(), pick);
                 self.acp_step(Event::CancelPrompt(session.clone()));
                 self.chat.pending_arm.insert(session.clone(), (config_id, self.now + crate::agent_switch::TURN_CLEAR_TIMEOUT_S));
@@ -269,7 +269,7 @@ impl State {
         if !self.composer.agents.iter().any(|a| a.id == config_id) {
             return;
         }
-        log::info!("[composer] launcher agent: {config_id}");
+        log::info!("[composer] the launcher picked an agent");
         self.composer.picked = Some(config_id.to_owned());
         self.composer.selector.launcher_picks.retain(|h, (cfg, _)| h != host || cfg == config_id);
         let key = "agents/last-selected";
@@ -301,7 +301,7 @@ impl State {
                             values,
                         });
                     } else {
-                        log::info!("[composer] chat {session} model: {model_id}");
+                        log::info!("[composer] a chat picked a model");
                         self.acp_step(Event::PickModel(session.clone(), model_id.to_owned(), values_map));
                     }
                 }
@@ -314,7 +314,7 @@ impl State {
             && sel::same_config(Some(&config_id), ctx.current.as_deref())
         {
             // `pickCurrentModel`: keep the chat's agent, then pick on it.
-            log::info!("[composer] chat {session} keeps its agent and picks {model_id}");
+            log::info!("[composer] a chat keeps its agent and picks a model");
             self.composer_switch(host, ui::composer::agent_menu::SwitchAct::Cancel, tx);
             self.acp_step(Event::PickModel(session.clone(), model_id.to_owned(), values_map));
             self.draft_mut(host).selector.view = None;
@@ -332,7 +332,7 @@ impl State {
                     return;
                 }
                 let session = session.clone();
-                log::info!("[composer] chat {session} arms a switch to {config_id} with {model_id}");
+                log::info!("[composer] a chat arms an agent switch with a model");
                 self.acp_step(Event::ArmAgentSwitch(session.clone(), config_id.clone(), 0));
                 self.arm_model_pick(&session, &config_id, pick);
             }
@@ -416,7 +416,7 @@ impl State {
             merged.extend(config_values);
             entry.1["configValues"] = Value::Object(merged);
         }
-        log::info!("[composer] launcher model for {config_id}: {model_id}");
+        log::info!("[composer] the launcher picked a model");
         self.save_picks(config_id.to_owned(), patch);
     }
 
@@ -433,7 +433,7 @@ impl State {
                     }
                     return;
                 }
-                log::info!("[composer] chat {session} option {option_id}");
+                log::info!("[composer] a chat set an option");
                 self.acp_step(Event::SetConfigOption(session.clone(), option_id.to_owned(), value, None));
             }
             Host::Launcher(_) => {

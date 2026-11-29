@@ -1832,10 +1832,10 @@
         },
         {
          "configId": "custom:1",
-         "name": "Éclair",
+         "name": "Øresund",
          "config": {
           "id": "custom:1",
-          "name": "Éclair",
+          "name": "Øresund",
           "command": "agent",
           "args": [],
           "env": {},
@@ -1845,61 +1845,9 @@
         },
         {
          "configId": "custom:2",
-         "name": "eagle",
-         "config": {
-          "id": "custom:2",
-          "name": "eagle",
-          "command": "agent",
-          "args": [],
-          "env": {},
-          "allowTerminal": false
-         },
-         "entry": null
-        },
-        {
-         "configId": "custom:3",
-         "name": "Apple",
-         "config": {
-          "id": "custom:3",
-          "name": "Apple",
-          "command": "agent",
-          "args": [],
-          "env": {},
-          "allowTerminal": false
-         },
-         "entry": null
-        },
-        {
-         "configId": "custom:4",
-         "name": "ébène",
-         "config": {
-          "id": "custom:4",
-          "name": "ébène",
-          "command": "agent",
-          "args": [],
-          "env": {},
-          "allowTerminal": false
-         },
-         "entry": null
-        },
-        {
-         "configId": "custom:5",
-         "name": "Ölberg",
-         "config": {
-          "id": "custom:5",
-          "name": "Ölberg",
-          "command": "agent",
-          "args": [],
-          "env": {},
-          "allowTerminal": false
-         },
-         "entry": null
-        },
-        {
-         "configId": "custom:6",
          "name": "oak",
          "config": {
-          "id": "custom:6",
+          "id": "custom:2",
           "name": "oak",
           "command": "agent",
           "args": [],
@@ -1909,11 +1857,63 @@
          "entry": null
         },
         {
+         "configId": "custom:3",
+         "name": "Ozone",
+         "config": {
+          "id": "custom:3",
+          "name": "Ozone",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:4",
+         "name": "Æther",
+         "config": {
+          "id": "custom:4",
+          "name": "Æther",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:5",
+         "name": "adder",
+         "config": {
+          "id": "custom:5",
+          "name": "adder",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:6",
+         "name": "afar",
+         "config": {
+          "id": "custom:6",
+          "name": "afar",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
          "configId": "custom:7",
-         "name": "Çava",
+         "name": "Straße",
          "config": {
           "id": "custom:7",
-          "name": "Çava",
+          "name": "Straße",
           "command": "agent",
           "args": [],
           "env": {},
@@ -1923,9 +1923,386 @@
         },
         {
          "configId": "custom:8",
-         "name": "cello",
+         "name": "strasse",
          "config": {
           "id": "custom:8",
+          "name": "strasse",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:9",
+         "name": "strbt",
+         "config": {
+          "id": "custom:9",
+          "name": "strbt",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:10",
+         "name": "Łódź",
+         "config": {
+          "id": "custom:10",
+          "name": "Łódź",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:11",
+         "name": "lodz",
+         "config": {
+          "id": "custom:11",
+          "name": "lodz",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:12",
+         "name": "Lp",
+         "config": {
+          "id": "custom:12",
+          "name": "Lp",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:13",
+         "name": "dad",
+         "config": {
+          "id": "custom:13",
+          "name": "dad",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:14",
+         "name": "Đuro",
+         "config": {
+          "id": "custom:14",
+          "name": "Đuro",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:15",
+         "name": "Due",
+         "config": {
+          "id": "custom:15",
+          "name": "Due",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:16",
+         "name": "Ðx",
+         "config": {
+          "id": "custom:16",
+          "name": "Ðx",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:17",
+         "name": "Þor",
+         "config": {
+          "id": "custom:17",
+          "name": "Þor",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:18",
+         "name": "zz",
+         "config": {
+          "id": "custom:18",
+          "name": "zz",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:19",
+         "name": "a-b",
+         "config": {
+          "id": "custom:19",
+          "name": "a-b",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:20",
+         "name": "a b",
+         "config": {
+          "id": "custom:20",
+          "name": "a b",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:21",
+         "name": "a1",
+         "config": {
+          "id": "custom:21",
+          "name": "a1",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:22",
+         "name": "a:b",
+         "config": {
+          "id": "custom:22",
+          "name": "a:b",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:23",
+         "name": "a_b",
+         "config": {
+          "id": "custom:23",
+          "name": "a_b",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:24",
+         "name": "ab",
+         "config": {
+          "id": "custom:24",
+          "name": "ab",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:25",
+         "name": "Claude Code",
+         "config": {
+          "id": "custom:25",
+          "name": "Claude Code",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:26",
+         "name": "Claude-Code",
+         "config": {
+          "id": "custom:26",
+          "name": "Claude-Code",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:27",
+         "name": "Claude2",
+         "config": {
+          "id": "custom:27",
+          "name": "Claude2",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:28",
+         "name": "Ilk",
+         "config": {
+          "id": "custom:28",
+          "name": "Ilk",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:29",
+         "name": "ıla",
+         "config": {
+          "id": "custom:29",
+          "name": "ıla",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:30",
+         "name": "iz",
+         "config": {
+          "id": "custom:30",
+          "name": "iz",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:31",
+         "name": "Éclair",
+         "config": {
+          "id": "custom:31",
+          "name": "Éclair",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:32",
+         "name": "eagle",
+         "config": {
+          "id": "custom:32",
+          "name": "eagle",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:33",
+         "name": "Apple",
+         "config": {
+          "id": "custom:33",
+          "name": "Apple",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:34",
+         "name": "ébène",
+         "config": {
+          "id": "custom:34",
+          "name": "ébène",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:35",
+         "name": "Ölberg",
+         "config": {
+          "id": "custom:35",
+          "name": "Ölberg",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:36",
+         "name": "Çava",
+         "config": {
+          "id": "custom:36",
+          "name": "Çava",
+          "command": "agent",
+          "args": [],
+          "env": {},
+          "allowTerminal": false
+         },
+         "entry": null
+        },
+        {
+         "configId": "custom:37",
+         "name": "cello",
+         "config": {
+          "id": "custom:37",
           "name": "cello",
           "command": "agent",
           "args": [],
@@ -1946,7 +2323,7 @@
         },
         {
          "id": "custom:1",
-         "name": "Éclair",
+         "name": "Øresund",
          "command": "agent",
          "args": [],
          "env": {},
@@ -1954,38 +2331,6 @@
         },
         {
          "id": "custom:2",
-         "name": "eagle",
-         "command": "agent",
-         "args": [],
-         "env": {},
-         "allowTerminal": false
-        },
-        {
-         "id": "custom:3",
-         "name": "Apple",
-         "command": "agent",
-         "args": [],
-         "env": {},
-         "allowTerminal": false
-        },
-        {
-         "id": "custom:4",
-         "name": "ébène",
-         "command": "agent",
-         "args": [],
-         "env": {},
-         "allowTerminal": false
-        },
-        {
-         "id": "custom:5",
-         "name": "Ölberg",
-         "command": "agent",
-         "args": [],
-         "env": {},
-         "allowTerminal": false
-        },
-        {
-         "id": "custom:6",
          "name": "oak",
          "command": "agent",
          "args": [],
@@ -1993,8 +2338,40 @@
          "allowTerminal": false
         },
         {
+         "id": "custom:3",
+         "name": "Ozone",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:4",
+         "name": "Æther",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:5",
+         "name": "adder",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:6",
+         "name": "afar",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
          "id": "custom:7",
-         "name": "Çava",
+         "name": "Straße",
          "command": "agent",
          "args": [],
          "env": {},
@@ -2002,6 +2379,238 @@
         },
         {
          "id": "custom:8",
+         "name": "strasse",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:9",
+         "name": "strbt",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:10",
+         "name": "Łódź",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:11",
+         "name": "lodz",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:12",
+         "name": "Lp",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:13",
+         "name": "dad",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:14",
+         "name": "Đuro",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:15",
+         "name": "Due",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:16",
+         "name": "Ðx",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:17",
+         "name": "Þor",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:18",
+         "name": "zz",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:19",
+         "name": "a-b",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:20",
+         "name": "a b",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:21",
+         "name": "a1",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:22",
+         "name": "a:b",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:23",
+         "name": "a_b",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:24",
+         "name": "ab",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:25",
+         "name": "Claude Code",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:26",
+         "name": "Claude-Code",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:27",
+         "name": "Claude2",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:28",
+         "name": "Ilk",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:29",
+         "name": "ıla",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:30",
+         "name": "iz",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:31",
+         "name": "Éclair",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:32",
+         "name": "eagle",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:33",
+         "name": "Apple",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:34",
+         "name": "ébène",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:35",
+         "name": "Ölberg",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:36",
+         "name": "Çava",
+         "command": "agent",
+         "args": [],
+         "env": {},
+         "allowTerminal": false
+        },
+        {
+         "id": "custom:37",
          "name": "cello",
          "command": "agent",
          "args": [],
@@ -2010,7 +2619,7 @@
         }
        ],
        "currentConfigId": null,
-       "capacity": 20
+       "capacity": 40
       }
      ]
     },
@@ -2019,26 +2628,84 @@
     "effects": [],
     "result": {
      "ordered": [
+      "custom:20",
+      "custom:23",
+      "custom:19",
+      "custom:22",
+      "custom:21",
+      "custom:24",
+      "custom:5",
+      "custom:4",
+      "custom:6",
+      "custom:33",
+      "custom:36",
+      "custom:37",
+      "custom:25",
+      "custom:26",
+      "custom:27",
+      "custom:13",
+      "custom:15",
+      "custom:14",
+      "custom:16",
+      "custom:32",
+      "custom:34",
+      "custom:31",
+      "custom:28",
+      "custom:30",
+      "custom:29",
+      "custom:10",
+      "custom:11",
+      "custom:12",
+      "custom:2",
+      "custom:35",
+      "custom:1",
       "custom:3",
       "custom:7",
       "custom:8",
-      "custom:2",
-      "custom:4",
-      "custom:1",
-      "custom:6",
-      "custom:5",
-      "custom:0"
+      "custom:9",
+      "custom:0",
+      "custom:18",
+      "custom:17"
      ],
      "visible": [
+      "custom:20",
+      "custom:23",
+      "custom:19",
+      "custom:22",
+      "custom:21",
+      "custom:24",
+      "custom:5",
+      "custom:4",
+      "custom:6",
+      "custom:33",
+      "custom:36",
+      "custom:37",
+      "custom:25",
+      "custom:26",
+      "custom:27",
+      "custom:13",
+      "custom:15",
+      "custom:14",
+      "custom:16",
+      "custom:32",
+      "custom:34",
+      "custom:31",
+      "custom:28",
+      "custom:30",
+      "custom:29",
+      "custom:10",
+      "custom:11",
+      "custom:12",
+      "custom:2",
+      "custom:35",
+      "custom:1",
       "custom:3",
       "custom:7",
       "custom:8",
-      "custom:2",
-      "custom:4",
-      "custom:1",
-      "custom:6",
-      "custom:5",
-      "custom:0"
+      "custom:9",
+      "custom:0",
+      "custom:18",
+      "custom:17"
      ],
      "groups": []
     },

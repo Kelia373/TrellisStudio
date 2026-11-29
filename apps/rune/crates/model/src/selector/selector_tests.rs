@@ -251,18 +251,28 @@ fn project_panel_search_and_more() {
 }
 
 #[test]
-fn base_sort_key_folds_accents_and_case_like_locale_compare() {
-    assert_eq!(tabs::base_sort_key("Éclair"), "eclair");
-    assert_eq!(tabs::base_sort_key("Ölberg Çava"), "olberg cava");
-    // Letters without a canonical decomposition keep their own code point.
-    assert_eq!(tabs::base_sort_key("Øresund"), "øresund");
-    let names = ["Zed", "Éclair", "eagle", "Apple", "ébène", "Ölberg", "oak", "Çava", "cello"];
+fn base_sort_key_matches_locale_compare_base() {
+    // Input order and expected order measured with bun:
+    // `[...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))`.
+    let names = [
+        "Zed", "Øresund", "oak", "Ozone", "Æther", "adder", "afar", "Straße", "strasse",
+        "strbt", "Łódź", "lodz", "Lp", "dad", "Đuro", "Due", "Ðx", "Þor", "zz", "a-b", "a b",
+        "a1", "a:b", "a_b", "ab", "Claude Code", "Claude-Code", "Claude2", "Ilk", "ıla", "iz",
+        "Éclair", "eagle", "Çava", "cello",
+    ];
     let mut sorted: Vec<&str> = names.to_vec();
     sorted.sort_by_key(|n| tabs::base_sort_key(n));
     assert_eq!(
         sorted,
-        ["Apple", "Çava", "cello", "eagle", "ébène", "Éclair", "oak", "Ölberg", "Zed"]
+        [
+            "a b", "a_b", "a-b", "a:b", "a1", "ab", "adder", "Æther", "afar", "Çava", "cello",
+            "Claude Code", "Claude-Code", "Claude2", "dad", "Due", "Đuro", "Ðx", "eagle",
+            "Éclair", "Ilk", "iz", "ıla", "Łódź", "lodz", "Lp", "oak", "Øresund", "Ozone",
+            "Straße", "strasse", "strbt", "Zed", "zz", "Þor",
+        ]
     );
+    assert_eq!(tabs::base_sort_key("Éclair"), tabs::base_sort_key("eclair"));
+    assert_eq!(tabs::base_sort_key("Straße"), tabs::base_sort_key("STRASSE"));
 }
 
 #[test]
