@@ -269,6 +269,8 @@ pub(super) fn sign_in_actions<S: 'static>(
             .radius(6.0)
             .fill(c.input)
             .border(0.5, c.border)
+            // Masked: bullets as the key is typed; no copy, undo or accessible text.
+            .secure()
             .on_edit(rune::edit_access(move |s: &mut S| edit_access(s)));
         let btn = Button::new(method.name.clone())
             .variant(if runnable.is_empty() && idx == 0 {
@@ -323,6 +325,7 @@ pub(super) fn sign_in_actions<S: 'static>(
             .radius(6.0)
             .fill(c.input)
             .border(0.5, c.border)
+            .secure()
             .on_edit(rune::edit_access(move |s: &mut S| key_access(s)));
         let can_submit = !disabled && !sign.gateway_url_edit.text.trim().is_empty();
         let btn = Button::new(gw.name.clone())

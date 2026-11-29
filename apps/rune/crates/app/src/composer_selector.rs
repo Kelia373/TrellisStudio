@@ -29,6 +29,11 @@ use crate::sync::{Pending, stored_value};
 pub struct SelectorUi {
     pub favorites: FavoritesStore,
     favorites_asked: bool,
+    /// The favorites read landed: only then may a write go out, or it would replace the
+    /// stored list with this session's toggles alone.
+    favorites_loaded: bool,
+    /// When a failed favorites read is asked again.
+    favorites_retry_at: Option<f64>,
     /// The toggles the write on the wire carries; settled together.
     fav_inflight: Vec<FavoriteWrite>,
     /// Toggles made while a write was out: the next write carries them.
@@ -46,6 +51,9 @@ pub struct SelectorUi {
     /// The sign-in running from the selector: (config, method).
     pub(crate) signing_in: Option<(String, String)>,
 }
+
+/// How long a failed favorites read waits before it is asked again.
+const FAVORITES_RETRY_S: f64 = 3.0;
 
 /// A selector read or write on the wire.
 #[derive(Clone, Debug, PartialEq)]
@@ -491,18 +499,50 @@ impl State {
     // ----- favorites -----
 
     fn read_favorites(&mut self) {
-        if self.composer.selector.favorites_asked {
+        let ui = &mut self.composer.selector;
+        if ui.favorites_asked || ui.favorites_loaded {
             return;
         }
-        self.composer.selector.favorites_asked = true;
+        ui.favorites_asked = true;
+        ui.favorites_retry_at = None;
         let key = self.device_key(FAVORITES_STORAGE_KEY);
         self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::Selector(SelectorCall::ReadFavorites));
+    }
+
+    /// A new link: reads sent before it (or lost with the old one) never answer, so they are
+    /// asked again, and toggles waiting on the favorites read get it.
+    pub(crate) fn selector_reconnected(&mut self) {
+        let ui = &mut self.composer.selector;
+        ui.favorites_asked = false;
+        ui.catalogs.reading.clear();
+        if ui.acp_catalog.is_none() {
+            ui.acp_catalog_asked = false;
+        }
+        if !ui.favorites_loaded && !ui.fav_queued.is_empty() {
+            self.read_favorites();
+        }
+    }
+
+    /// The timed retry of a failed favorites read; returns when to wake.
+    pub(crate) fn selector_tick(&mut self, now: f64) -> Option<f64> {
+        let due = self.composer.selector.favorites_retry_at?;
+        if due > now {
+            return Some(due);
+        }
+        self.composer.selector.favorites_retry_at = None;
+        self.read_favorites();
+        None
     }
 
     /// One favorites write at a time: the whole list, as the localStorage adapter writes it.
     fn flush_favorites(&mut self) {
         let ui = &mut self.composer.selector;
         if !ui.fav_inflight.is_empty() || ui.fav_queued.is_empty() {
+            return;
+        }
+        if !ui.favorites_loaded {
+            // Held until the stored list is read: the write carries the whole list.
+            self.read_favorites();
             return;
         }
         ui.fav_inflight = std::mem::take(&mut ui.fav_queued);
@@ -557,11 +597,17 @@ impl State {
                         other => other.to_string(),
                     });
                     let loaded = sel::parse_favorites(raw.as_deref());
+                    // Keeps the toggles made before the read (`reload` keeps keys in flight).
                     self.composer.selector.favorites.reload(loaded);
+                    self.composer.selector.favorites_asked = false;
+                    self.composer.selector.favorites_loaded = true;
+                    self.flush_favorites();
                 }
                 Err(e) => {
                     log::warn!("[composer] reading the favorite models failed: {}", e.code);
-                    self.composer.selector.favorites_asked = false;
+                    let ui = &mut self.composer.selector;
+                    ui.favorites_asked = false;
+                    ui.favorites_retry_at = Some(self.now + FAVORITES_RETRY_S);
                 }
             },
             SelectorCall::WriteFavorites => {
