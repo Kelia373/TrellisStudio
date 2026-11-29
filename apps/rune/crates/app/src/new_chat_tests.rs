@@ -200,3 +200,51 @@ fn the_palette_opens_new_chat_and_new_quick_chat() {
     assert_eq!(s.workspace.launcher_pane(), None, "the quick view drops the project launcher");
     assert!(started_nothing(&s));
 }
+
+/// The browser tab `open_browser_tab` focused, when it sits in `pane`.
+fn browser_tab_in(s: &State, pane: &str) -> Option<String> {
+    let tab = s.browser.focused.clone()?;
+    let leaf = model::workspace::find_leaf(s.workspace.root(), pane)?;
+    leaf.tabs.iter().any(|t| t.id() == tab).then_some(tab)
+}
+
+#[test]
+fn the_plus_menus_new_browser_tab_opens_a_browser_tab_in_that_pane() {
+    let mut rt = shown(alpha_with_a_tab());
+    let pane = pane(&rt.state);
+    tap(&mut rt, &format!("new-tab-{pane}"));
+    tap_label(&mut rt, "New browser tab");
+    let tab = browser_tab_in(&rt.state, &pane).expect("a browser tab in that pane");
+    assert!(tab.starts_with("browser-"));
+}
+
+#[test]
+fn ctrl_shift_n_opens_a_browser_tab_in_the_active_pane() {
+    let mut s = alpha_with_a_tab();
+    let pane = pane(&s);
+    let mac = crate::keys::platform().mac;
+    let ev = rune::KeyEvent {
+        key: rune::Key::Command('n'),
+        mods: rune::Mods { ctrl: !mac, cmd: true, shift: true, ..Default::default() },
+    };
+    assert!(crate::keys::on_key(&mut s, &ev, &mut rune::Tx::default()), "the shortcut is handled");
+    assert!(browser_tab_in(&s, &pane).is_some(), "a browser tab in the active pane");
+}
+
+#[test]
+fn the_plus_menu_is_disabled_while_a_project_switch_settles() {
+    let mut s = alpha_with_a_tab();
+    let pane = pane(&s);
+    assert!(!s.new_tab_spec().switching);
+    // Beta is selected, but its workspace has not come on screen yet.
+    s.select_project("p-b");
+    assert!(s.new_tab_spec().switching, "the tree on screen is still Alpha's");
+    let mut rt = shown(s);
+    tap(&mut rt, &format!("new-tab-{pane}"));
+    for label in ["New chat", "New terminal", "New browser tab"] {
+        tap_label(&mut rt, label);
+    }
+    assert!(rt.state.terms.sessions.spawning.is_empty(), "no terminal");
+    assert_eq!(rt.state.browser.focused, None, "no browser tab");
+    assert_eq!(rt.state.workspace.launcher_pane(), None, "no launcher");
+}

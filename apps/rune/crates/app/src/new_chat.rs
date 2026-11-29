@@ -153,11 +153,22 @@ impl State {
         let project = self.active_project();
         ui::workspace::NewTab {
             chat: project.is_some_and(|p| p.path.as_deref().is_some_and(|path| !path.is_empty())),
+            switching: !self.workspace_settled(),
             chat_shortcut: self.shortcut_label("newTerminal"),
             terminal_shortcut: self.shortcut_label("worktreeOpenTerminal"),
+            browser_shortcut: self.shortcut_label("newBrowserTab"),
             shells: self.shell_choices(),
             launcher_field: project.map(|p| launcher_field(&p.id)),
         }
+    }
+
+    /// `useWorkspaceSettled`: the tree on screen is the selected project's. False while a
+    /// project switch is still loading the next project's workspace.
+    pub(crate) fn workspace_settled(&self) -> bool {
+        let Some(active) = self.active_project().map(|p| p.id.as_str()).filter(|id| !id.is_empty()) else {
+            return true;
+        };
+        self.workspace.project() == Some(active) && self.workspace.record().is_some()
     }
 
     fn shell_choices(&self) -> ui::workspace::Shells {

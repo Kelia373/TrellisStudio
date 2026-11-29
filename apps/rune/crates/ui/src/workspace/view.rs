@@ -359,7 +359,7 @@ fn identity<S>(ctx: &Ctx<'_, S>, tab: &Tab) -> (&'static Icon, String) {
             (i::file(name, ctx.dark), name.to_owned())
         }
         Tab::Terminal { terminal_id, .. } => (&i::TERMINAL, (ctx.title)(tab).unwrap_or_else(|| terminal_id.clone())),
-        Tab::Browser { .. } => (&i::GLOBE, "New Tab".to_owned()),
+        Tab::Browser { .. } => (&i::GLOBE, (ctx.title)(tab).unwrap_or_else(|| "New Tab".to_owned())),
         Tab::Git { .. } => (&i::GIT_BRANCH, "Git Changes".to_owned()),
         Tab::GitHistory { .. } => (&i::HISTORY, "Git History".to_owned()),
         Tab::AgentChat { .. } => (&i::CIRCLE_DOT, (ctx.title)(tab).unwrap_or_else(|| "New chat".to_owned())),
@@ -705,7 +705,7 @@ fn new_tab_menu<S: 'static>(ctx: &Ctx<'_, S>, pane: &str, layer: &mut Vec<El>) -
     let field = new_tab.launcher_field.clone();
     let mut chat = MenuItem::new("New chat")
         .icon(&i::CHAT_EDIT)
-        .disabled(!new_tab.chat)
+        .disabled(!new_tab.chat || new_tab.switching)
         .on_select_tx(move |s: &mut S, tx: &mut Tx| {
             lens(s).new_tab(Request::NewChat {
                 pane: chat_pane.clone(),
@@ -719,6 +719,7 @@ fn new_tab_menu<S: 'static>(ctx: &Ctx<'_, S>, pane: &str, layer: &mut Vec<El>) -
     }
     let mut terminal = MenuItem::new("New terminal")
         .icon(&i::TERMINAL)
+        .disabled(new_tab.switching)
         .on_select(move |s: &mut S| {
             lens(s).new_tab(Request::NewTerminal {
                 pane: terminal_pane.clone(),
@@ -752,6 +753,18 @@ fn new_tab_menu<S: 'static>(ctx: &Ctx<'_, S>, pane: &str, layer: &mut Vec<El>) -
             menu.item(item)
         }),
     };
+    let browser_pane = pane.to_owned();
+    let mut browser = MenuItem::new("New browser tab")
+        .icon(&i::GLOBE)
+        .disabled(new_tab.switching)
+        .on_select(move |s: &mut S| {
+            lens(s).new_tab(Request::NewBrowser {
+                pane: browser_pane.clone(),
+            });
+        });
+    if let Some(label) = new_tab.browser_shortcut.clone().filter(|_| active) {
+        browser = browser.shortcut(label);
+    }
     Menu::new(format!("new-tab-menu-{pane}"))
         .width(224.0)
         .item(chat)
@@ -759,8 +772,10 @@ fn new_tab_menu<S: 'static>(ctx: &Ctx<'_, S>, pane: &str, layer: &mut Vec<El>) -
         .item(
             MenuItem::new("New terminal with")
                 .icon(&i::TERMINAL)
+                .disabled(new_tab.switching)
                 .submenu(shells),
         )
+        .item(browser)
         .open(open)
         .on_close(move |s: &mut S| {
             lens(s).menu = None;

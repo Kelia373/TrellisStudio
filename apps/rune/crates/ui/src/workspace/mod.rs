@@ -40,6 +40,8 @@ pub enum Request {
     NewTerminalWith { pane: String, shell: String },
     /// The `+` menu opened: detect the shells its submenu lists, once.
     DetectShells,
+    /// The `+` menu's "New browser tab" in this pane.
+    NewBrowser { pane: String },
     /// Write `content` to `path` (the unsaved-changes dialog's Save), then close its tab.
     SaveAndClose { path: String, content: String },
 }
@@ -67,9 +69,14 @@ pub enum Shells {
 pub struct NewTab {
     /// New chat needs a project with a folder.
     pub chat: bool,
-    /// The New chat and New terminal shortcut labels, shown in the active pane's menu only.
+    /// True while a project switch settles (the tree on screen is not the selected
+    /// project's): every item is disabled, as React's `useWorkspaceSettled`.
+    pub switching: bool,
+    /// The New chat, New terminal and New browser tab shortcut labels, shown in the active
+    /// pane's menu only.
     pub chat_shortcut: Option<String>,
     pub terminal_shortcut: Option<String>,
+    pub browser_shortcut: Option<String>,
     pub shells: Shells,
     /// The key of the launcher composer's field, focused when New chat opens the launcher.
     pub launcher_field: Option<String>,
