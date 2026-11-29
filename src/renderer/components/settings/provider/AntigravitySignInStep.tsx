@@ -41,8 +41,8 @@ export function AntigravitySignInStep({
       : starting
         ? 'Antigravity is starting. Your browser opens the Google sign-in page as soon as it is ready.'
         : method === ANTIGRAVITY_GOOGLE_METHOD
-        ? 'The sign-in window opened Google. Sign in with the account you want to add, then come back here.'
-        : 'The sign-in window opened Google. Sign in with your Gemini Enterprise account, then come back here.'
+          ? 'The sign-in window opened Google. Sign in with the account you want to add, then come back here.'
+          : 'The sign-in window opened Google. Sign in with your Gemini Enterprise account, then come back here.'
   return (
     <>
       <AccountStepHeader

@@ -209,8 +209,9 @@ describe('AntigravityProviderSettings', () => {
     )
     expect(await screen.findByText('Side is ready')).toBeInTheDocument()
     expect(screen.getByText('No — Personal stays default')).toBeInTheDocument()
-    // The new login has no usage read yet, so its plan and usage are read now.
-    await waitFor(() => expect(api.checkUsage).toHaveBeenCalledWith('cd34', LAUNCH_CONFIG))
+    // Only the row's Check usage button reads usage.
+    expect(screen.getByText('not checked yet')).toBeInTheDocument()
+    expect(api.checkUsage).not.toHaveBeenCalled()
   })
 
   it('stays open while a sign-in runs: Escape and Cancel do not close it', async () => {

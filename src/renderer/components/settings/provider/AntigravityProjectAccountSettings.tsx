@@ -27,7 +27,7 @@ export function AntigravityProjectAccountSettings({
   onChange,
   onManageAccounts
 }: AntigravityProjectAccountSettingsProps): React.JSX.Element {
-  const { snapshot, loading, error, reload, refreshUsage, checkUsage } = antigravity.accounts
+  const { snapshot, loading, error, reload, refreshUsage } = antigravity.accounts
   const canManage = useServerAdmitsRemoteWrites()
   const [signingIn, setSigningIn] = useState<AntigravityAccountView | null>(null)
   const accounts = snapshot?.accounts ?? []
@@ -115,13 +115,10 @@ export function AntigravityProjectAccountSettings({
       <AntigravitySignInDialog
         account={signingIn}
         onClose={() => setSigningIn(null)}
-        onSignedIn={async (account) => {
+        onSignedIn={async () => {
           setSigningIn(null)
           await reload()
           await refreshUsage(true)
-          // A new login has no usage read yet. A failed check keeps its own
-          // message on the usage read.
-          void checkUsage(account.id).catch(() => undefined)
         }}
       />
     </ProviderGroup>
