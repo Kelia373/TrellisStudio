@@ -108,8 +108,27 @@ fn cache_deduplicates_inflight_and_evicts_the_first_settled_entry() {
     );
     assert!(
         cache.begin("https://a.dev/"),
-        "eviction clears the attempt, so a still-visible chip can resolve again"
+        "eviction clears the attempt, so a newly reported chip can resolve again"
     );
+}
+
+#[test]
+fn requeue_inflight_frees_the_cap_without_losing_the_requests() {
+    let mut cache = LinkPreviews::default();
+    for n in 0..6 {
+        assert!(cache.enqueue(&format!("https://{n}.dev/")));
+    }
+    let first = cache.start_queued(4);
+    assert_eq!(cache.inflight_len(), 4);
+    assert_eq!(cache.queued_len(), 2);
+
+    cache.requeue_inflight();
+    assert_eq!(cache.inflight_len(), 0);
+    assert_eq!(cache.queued_len(), 6);
+    let restarted = cache.start_queued(4);
+    assert_eq!(restarted.len(), 4);
+    assert!(first.iter().all(|url| restarted.contains(url)));
+    assert_eq!(cache.queued_len(), 2);
 }
 
 #[test]

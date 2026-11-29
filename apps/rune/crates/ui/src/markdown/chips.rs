@@ -34,6 +34,10 @@ struct Replacement {
     text: String,
 }
 
+fn parser_options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
+}
+
 /// `src` with bare web URLs rewritten as `[chip label](url)`. Markdown's own
 /// parse decides what is prose: fences, indented code, inline code, explicit
 /// links, reference labels and HTML keep their text byte for byte.
@@ -59,38 +63,85 @@ pub fn bare_urls(src: &str) -> Vec<String> {
     urls
 }
 
-/// Reference definitions are not parser events, so hide their destinations in
-/// a separate line pass. Fence tracking keeps code samples byte for byte.
+/// Reference definitions carry no inline parser events, so hide their destinations
+/// through the parser's own recognized-definition spans. Multiline destinations
+/// and definitions in containers are included; indented code and fences are not
+/// definitions and therefore leave no spans here.
 fn reference_replacements(src: &str) -> Vec<Replacement> {
-    let mut out = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
-    let mut at = 0;
-    for line in src.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let marker = super::fences::fence_marker(trimmed);
-        let before = fence;
-        fence = match (fence, marker) {
-            (None, Some(open)) => Some(open),
-            (Some((ch, n)), Some((mch, m)))
-                if ch == mch && m >= n && trimmed[m..].trim().is_empty() =>
-            {
-                None
+    let parser = Parser::new_ext(src, parser_options());
+    parser
+        .reference_definitions()
+        .iter()
+        .filter_map(|(_, def)| {
+            if !link_previews::is_http_url(&def.dest) {
+                return None;
             }
-            (open, _) => open,
-        };
-        if before.is_none()
-            && marker.is_none()
-            && let Some(rewritten) = reference_definition(line)
-        {
-            out.push(Replacement {
-                start: at,
-                end: at + line.len(),
-                text: rewritten,
-            });
-        }
-        at += line.len();
+            let (start, end) = reference_destination_span(src, def.span.clone())?;
+            Some(Replacement {
+                start,
+                end,
+                text: hidden_destination(&def.dest),
+            })
+        })
+        .collect()
+}
+
+fn reference_destination_span(src: &str, span: std::ops::Range<usize>) -> Option<(usize, usize)> {
+    let mut i = span.start;
+    while i < span.end && src.as_bytes().get(i) == Some(&b' ') {
+        i += 1;
     }
-    out
+    if i >= span.end || !src[i..].starts_with('[') {
+        return None;
+    }
+    let close = close_reference_label(src, i, span.end)?;
+    if close + 1 >= span.end || !src[close + 1..].starts_with(':') {
+        return None;
+    }
+    i = close + 2;
+    while i < span.end {
+        let c = src[i..].chars().next()?;
+        if c.is_whitespace() {
+            i += c.len_utf8();
+        } else if c == '>' {
+            i += 1;
+            if src.as_bytes().get(i) == Some(&b' ') {
+                i += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    if i >= span.end {
+        return None;
+    }
+    if src[i..].starts_with('<') {
+        let mut at = i + 1;
+        while at < span.end {
+            let c = src[at..].chars().next()?;
+            if c == '\\' {
+                at += c.len_utf8();
+                if at < span.end {
+                    at += src[at..].chars().next()?.len_utf8();
+                }
+                continue;
+            }
+            if c == '>' {
+                return Some((i, at + 1));
+            }
+            at += c.len_utf8();
+        }
+        return None;
+    }
+    let mut end = i;
+    while end < span.end {
+        let c = src[end..].chars().next()?;
+        if c.is_whitespace() || c.is_control() {
+            break;
+        }
+        end += c.len_utf8();
+    }
+    (end > i).then_some((i, end))
 }
 
 /// Chip and explicit-link replacements, using pulldown's source offsets. Bare
@@ -102,7 +153,7 @@ fn parser_replacements(
     lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
     replacements: &mut Vec<Replacement>,
 ) {
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let opts = parser_options();
     let mut linked = 0usize;
     let mut blocked = 0usize;
     for (event, range) in Parser::new_ext(src, opts).into_offset_iter() {
@@ -136,7 +187,7 @@ fn parser_replacements(
                         }
                     } else {
                         let raw = &src[range.start..range.end];
-                        if let Some((end, rewritten, valid)) = explicit_link(raw, 0)
+                        if let Some((end, rewritten, valid)) = explicit_link(raw, 0, &dest_url)
                             && valid
                         {
                             replacements.push(Replacement {
@@ -338,15 +389,22 @@ fn chip_markdown(
     out.push('[');
     out.push_str(&label_escape(&chip.label));
     out.push_str("](<");
-    out.push_str(dest);
+    out.push_str(&destination_escape(dest));
     out.push_str(">)");
     Some(out)
 }
 
-fn label_escape(label: &str) -> String {
-    let mut out = String::with_capacity(label.len());
-    for c in label.chars() {
-        if matches!(c, '\\' | '[' | ']' | '*' | '_' | '`') {
+fn hidden_destination(dest: &str) -> String {
+    format!("<{EXPLICIT_SCHEME}{}>", destination_escape(dest))
+}
+
+/// Markdown treats backslash escapes and entity references inside an inline
+/// destination. Escape the characters that would otherwise change the URL when
+/// the generated chip link is parsed again.
+fn destination_escape(dest: &str) -> String {
+    let mut out = String::with_capacity(dest.len());
+    for c in dest.chars() {
+        if matches!(c, '\\' | '<' | '>' | '&') {
             out.push('\\');
         }
         out.push(c);
@@ -354,9 +412,21 @@ fn label_escape(label: &str) -> String {
     out
 }
 
-/// `(end, rewritten, valid)`. `valid` means the brackets formed an inline link;
-/// an unfinished one still protects the rest of the span from bare-link scans.
-fn explicit_link(line: &str, at: usize) -> Option<(usize, String, bool)> {
+fn label_escape(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    for c in label.chars() {
+        if matches!(c, '\\' | '[' | ']' | '*' | '_' | '`' | '&' | '<' | '>') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `(end, rewritten, valid)`. The parser hands this only complete inline
+/// links, so their event range supplies the closing delimiter; the scan here
+/// only has to find where the label ends and where the destination token sits.
+fn explicit_link(line: &str, at: usize, dest: &str) -> Option<(usize, String, bool)> {
     let open = at + usize::from(line[at..].starts_with('!'));
     if !line[open..].starts_with('[') {
         return None;
@@ -365,83 +435,79 @@ fn explicit_link(line: &str, at: usize) -> Option<(usize, String, bool)> {
     if !line[close + 1..].starts_with('(') {
         return None;
     }
-    let paren = close + 1;
-    let Some(endparen) = close_paren(line, paren) else {
+    if !line.ends_with(')') {
         return Some((line.len(), line[at..].to_owned(), false));
-    };
+    }
+    let paren = close + 1;
+    let endparen = line.len() - 1;
     let original = &line[at..endparen + 1];
     let inner_start = paren + 1;
     let inner_end = endparen;
     let inner = &line[inner_start..inner_end];
     let lead = inner.len() - inner.trim_start().len();
     let body = &inner[lead..];
-    let (dest_rel, dest_len, angle) = if body.starts_with('<') {
-        match body.find('>') {
-            Some(n) => (1, n - 1, true),
-            None => return Some((endparen + 1, original.to_owned(), true)),
-        }
+    let token_len = if body.starts_with('<') {
+        angle_close(body)? + 1
     } else {
-        let len = body.find(char::is_whitespace).unwrap_or(body.len());
-        (0, len, false)
+        body.find(char::is_whitespace).unwrap_or(body.len())
     };
-    let dest_start = inner_start + lead + dest_rel;
-    let dest = &line[dest_start..dest_start + dest_len];
     if !link_previews::is_http_url(dest) {
         return Some((endparen + 1, original.to_owned(), true));
     }
-    let hidden = format!("<{EXPLICIT_SCHEME}{dest}>");
     let token_start = inner_start + lead;
-    let token_end = if angle {
-        inner_start + lead + body.find('>').expect("angle destination") + 1
-    } else {
-        dest_start + dest_len
-    };
+    let token_end = token_start + token_len;
+    if token_end > endparen {
+        return Some((endparen + 1, original.to_owned(), true));
+    }
     let mut rewritten = String::with_capacity(original.len() + EXPLICIT_SCHEME.len() + 2);
     rewritten.push_str(&line[at..token_start]);
-    rewritten.push_str(&hidden);
+    rewritten.push_str(&hidden_destination(dest));
     rewritten.push_str(&line[token_end..endparen + 1]);
     Some((endparen + 1, rewritten, true))
 }
 
-/// A link reference definition (`[id]: https://…`), rewritten like an explicit
-/// inline link so its references keep their labels and get no chip icon.
-fn reference_definition(line: &str) -> Option<String> {
-    let indent = line.len() - line.trim_start().len();
-    if indent > 3 {
-        return None;
+fn angle_close(body: &str) -> Option<usize> {
+    let mut i = 1;
+    while i < body.len() {
+        let c = body[i..].chars().next()?;
+        if c == '\\' {
+            i += c.len_utf8();
+            if i < body.len() {
+                i += body[i..].chars().next()?.len_utf8();
+            }
+            continue;
+        }
+        if c == '>' {
+            return Some(i);
+        }
+        i += c.len_utf8();
     }
-    let start = indent;
-    if !line[start..].starts_with('[') {
-        return None;
-    }
-    let label_end = start + line[start..].find("]:")?;
-    let rest_start = label_end + 2;
-    let rest = &line[rest_start..];
-    let lead = rest.len() - rest.trim_start().len();
-    let body = &rest[lead..];
-    if body.starts_with(|c: char| !c.is_ascii_alphanumeric() && c != '<' && c != '#') {
-        return None;
-    }
-    let (dest_rel, dest_len, token_len) = if body.starts_with('<') {
-        let close = body.find('>')?;
-        (1, close - 1, close + 1)
-    } else {
-        let len = body.find(char::is_whitespace).unwrap_or(body.len());
-        (0, len, len)
-    };
-    let dest = &body[dest_rel..dest_rel + dest_len];
-    if !link_previews::is_http_url(dest) {
-        return None;
-    }
-    let token_start = rest_start + lead;
-    let token_end = rest_start + lead + token_len;
-    let mut out = String::with_capacity(line.len() + EXPLICIT_SCHEME.len() + 2);
-    out.push_str(&line[..token_start]);
-    out.push_str(&format!("<{EXPLICIT_SCHEME}{dest}>"));
-    out.push_str(&line[token_end..]);
-    Some(out)
+    None
 }
 
+/// Reference labels are literal labels, not inline content: backslashes escape
+/// brackets, while backticks have no code-span meaning here.
+fn close_reference_label(src: &str, open: usize, end: usize) -> Option<usize> {
+    let mut i = open + 1;
+    while i < end {
+        let c = src[i..].chars().next()?;
+        if c == '\\' {
+            i += c.len_utf8();
+            if i < end {
+                i += src[i..].chars().next()?.len_utf8();
+            }
+            continue;
+        }
+        if c == ']' {
+            return Some(i);
+        }
+        i += c.len_utf8();
+    }
+    None
+}
+
+/// The close bracket of an inline link label. Brackets inside a complete code
+/// span do not delimit the label; an unmatched backtick run is literal text.
 fn close_bracket(line: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = open;
@@ -452,6 +518,14 @@ fn close_bracket(line: &str, open: usize) -> Option<usize> {
             if i < line.len() {
                 i += line[i..].chars().next()?.len_utf8();
             }
+            continue;
+        }
+        if c == '`' {
+            let run = backtick_run(line, i);
+            i = match matching_backticks(line, i + run, run) {
+                Some(close) => close + run,
+                None => i + run,
+            };
             continue;
         }
         if c == '[' {
@@ -467,32 +541,21 @@ fn close_bracket(line: &str, open: usize) -> Option<usize> {
     None
 }
 
-fn close_paren(line: &str, open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut angle = false;
-    let mut i = open;
+fn backtick_run(line: &str, at: usize) -> usize {
+    line[at..].bytes().take_while(|&b| b == b'`').count()
+}
+
+fn matching_backticks(line: &str, mut i: usize, run: usize) -> Option<usize> {
     while i < line.len() {
-        let c = line[i..].chars().next()?;
-        if c == '\\' {
-            i += c.len_utf8();
-            if i < line.len() {
-                i += line[i..].chars().next()?.len_utf8();
+        if line.as_bytes()[i] == b'`' {
+            let n = backtick_run(line, i);
+            if n == run {
+                return Some(i);
             }
-            continue;
+            i += n;
+        } else {
+            i += line[i..].chars().next()?.len_utf8();
         }
-        match c {
-            '<' => angle = true,
-            '>' => angle = false,
-            '(' if !angle => depth += 1,
-            ')' if !angle => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-        i += c.len_utf8();
     }
     None
 }

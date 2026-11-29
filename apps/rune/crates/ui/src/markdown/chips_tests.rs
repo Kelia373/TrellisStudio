@@ -116,3 +116,62 @@ fn ordinary_prose_after_contexts_still_chips() {
     assert!(out.contains("    https://code.dev/"), "{out}");
     assert!(out.contains("[chip https://prose.dev/](<https://prose.dev/>)"), "{out}");
 }
+
+#[test]
+fn brackets_inside_code_spans_do_not_hide_an_explicit_link_destination() {
+    let out = rewrite_chips("[`x]`](https://example.com/)", true, &mut lookup);
+    assert_eq!(out, "[`x]`](<termul-explicit:https://example.com/>)");
+}
+
+#[test]
+fn multiline_and_blockquoted_reference_definitions_are_hidden() {
+    let multiline = "[mine][r]\n\n[r]:\n https://example.com/";
+    let out = rewrite_chips(multiline, true, &mut lookup);
+    assert!(out.contains("[r]:\n <termul-explicit:https://example.com/>"), "{out}");
+
+    let quoted = "> [mine][r]\n>\n> [r]: https://example.com/";
+    let out = rewrite_chips(quoted, true, &mut lookup);
+    assert!(out.contains("> [r]: <termul-explicit:https://example.com/>"), "{out}");
+
+    let quoted_multiline = "> [mine][r]\n>\n> [r]:\n> https://example.com/";
+    let out = rewrite_chips(quoted_multiline, true, &mut lookup);
+    assert!(out.contains("> [r]:\n> <termul-explicit:https://example.com/>"), "{out}");
+}
+
+#[test]
+fn an_invalid_reference_suffix_leaves_the_url_to_the_chip_pass() {
+    let out = rewrite_chips("[r]: https://example.com/ extra words", true, &mut lookup);
+    assert!(!out.contains(EXPLICIT_SCHEME), "{out}");
+    assert!(out.contains("[chip https://example.com/](<https://example.com/>) extra words"), "{out}");
+}
+
+fn first_link_dest(src: &str) -> Option<String> {
+    Parser::new_ext(src, parser_options()).into_offset_iter().find_map(|(event, _)| match event {
+        Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.into_string()),
+        _ => None,
+    })
+}
+
+#[test]
+fn destination_escapes_and_entities_survive_the_generated_markdown() {
+    let slashed = "https://example.com/a\\_b";
+    let out = rewrite_chips(&format!("<{slashed}>"), true, &mut lookup);
+    assert!(out.contains("](<https://example.com/a\\\\_b>)"), "{out}");
+    assert_eq!(first_link_dest(&out).as_deref(), Some(slashed));
+
+    let entity = "https://example.com/a&copy;b";
+    let out = rewrite_chips(&format!("<{entity}>"), true, &mut lookup);
+    assert!(out.contains("](<https://example.com/a\\&copy;b>)"), "{out}");
+    assert_eq!(first_link_dest(&out).as_deref(), Some(entity));
+}
+
+#[test]
+fn entities_and_html_delimiters_in_chip_labels_stay_literal() {
+    let out = rewrite_chips("https://example.com/", true, &mut |_, _| {
+        Some(LinkChipView {
+            label: "A &copy; <B>".into(),
+            icon: None,
+        })
+    });
+    assert_eq!(out, "[A \\&copy; \\<B\\>](<https://example.com/>)");
+}

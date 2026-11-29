@@ -79,6 +79,25 @@ fn scanning_the_same_message_version_twice_does_not_parse_it_again() {
 }
 
 #[test]
+fn staying_rendered_does_not_reenter_but_leaving_and_returning_does() {
+    let mut scan = LinkScan::default();
+    let user = message_with_id("links", Role::User, "see https://user.dev/a.", false);
+    scan.scan_message("chat-1", &user);
+    assert_eq!(scan.take_rendered().len(), 1);
+
+    scan.scan_message("chat-1", &user);
+    assert!(scan.take_rendered().is_empty(), "staying on screen does not requeue it");
+    assert!(scan.take_rendered().is_empty(), "a poll before the next render keeps the active set");
+    scan.scan_message("chat-1", &user);
+    assert!(scan.take_rendered().is_empty());
+
+    scan.scan_message("chat-1", &message_with_id("plain", Role::User, "plain", false));
+    assert!(scan.take_rendered().is_empty(), "the link row left the rendered report");
+    scan.scan_message("chat-1", &user);
+    assert!(scan.take_rendered().contains("https://user.dev/a"), "returning to the row reports it again");
+}
+
+#[test]
 fn five_hundred_links_never_have_more_than_four_fetches_inflight() {
     let text = (0..500).map(|n| format!("https://l{n}.dev/")).collect::<Vec<_>>().join(" ");
     let mut scan = LinkScan::default();

@@ -75,7 +75,13 @@ struct ScanEntry {
 #[derive(Default)]
 pub(crate) struct LinkScan {
     entries: BTreeMap<(String, String), ScanEntry>,
+    /// The union rendered since the last poll, and how many messages reported it.
     rendered: BTreeSet<String>,
+    reports: usize,
+    /// The latest completed row report. A link only starts a fetch when it
+    /// enters this set, not while it merely stays on screen; more rendered
+    /// links than the settled cache can hold therefore cannot churn it.
+    active: BTreeSet<String>,
     #[cfg(test)]
     parsed: usize,
 }
@@ -100,15 +106,28 @@ impl LinkScan {
             self.entries.insert(key, ScanEntry { version, urls: urls.clone() });
             urls
         };
+        self.reports += 1;
         self.rendered.extend(urls.iter().cloned());
         urls.into_iter().collect()
     }
 
-    /// Takes the URLs rows rendered since the last poll. URLs leave this set
-    /// when their rows stop rendering, so an evicted offscreen chip cannot
-    /// start a refetch loop.
+    /// Whether `url` was in the latest completed row report.
+    pub(crate) fn active_contains(&self, url: &str) -> bool {
+        self.active.contains(url)
+    }
+
+    /// Takes links that entered the rendered rows since the last report. When
+    /// no row reported, the active set is left alone: polls run before the
+    /// frame's rows render, so an empty poll is not evidence that they left.
     pub(crate) fn take_rendered(&mut self) -> BTreeSet<String> {
-        std::mem::take(&mut self.rendered)
+        if self.reports == 0 {
+            return BTreeSet::new();
+        }
+        self.reports = 0;
+        let now = std::mem::take(&mut self.rendered);
+        let entered = now.difference(&self.active).cloned().collect();
+        self.active = now;
+        entered
     }
 
     #[cfg(test)]
@@ -138,10 +157,10 @@ impl State {
     /// Starts the preview reads newly rendered bare links need. The rows report
     /// the links as they render, so a poll never walks every chat transcript.
     pub(crate) fn link_previews_tick(&mut self) {
-        let urls = self.chat.link_scan.borrow_mut().take_rendered();
-        if urls.is_empty() || self.host.is_none() {
+        if self.host.is_none() {
             return;
         }
+        let urls = self.chat.link_scan.borrow_mut().take_rendered();
         let sends = {
             let mut cache = self.chat.previews.borrow_mut();
             preview_sends(&mut cache, &urls)

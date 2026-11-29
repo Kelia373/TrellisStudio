@@ -47,7 +47,7 @@ pub struct LinkPreviews {
     queued_set: BTreeSet<String>,
     inflight: BTreeSet<String>,
     /// Every URL this session already asked for. Cache eviction clears the
-    /// entry's mark too, so a chip still on screen can resolve again.
+    /// entry's mark too, so a chip that newly reports again can resolve again.
     attempted: BTreeSet<String>,
 }
 
@@ -79,6 +79,18 @@ impl LinkPreviews {
             out.push(url);
         }
         out
+    }
+
+    /// Puts reads whose transport was replaced back at the front of the queue.
+    /// Their completions can no longer arrive, so they must not keep the cap.
+    pub fn requeue_inflight(&mut self) {
+        let lost: Vec<_> = std::mem::take(&mut self.inflight).into_iter().collect();
+        for url in lost.into_iter().rev() {
+            self.attempted.remove(&url);
+            if self.queued_set.insert(url.clone()) {
+                self.queued.push_front(url);
+            }
+        }
     }
 
     /// Marks `url` requested. True only when this call should send the request.
