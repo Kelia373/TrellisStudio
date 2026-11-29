@@ -571,11 +571,12 @@ impl BrowserHost for DesktopBrowserHost {
     fn answer_tab_dialog<'a>(
         &'a self,
         label: &'a str,
+        dialog_id: u64,
         accept: bool,
         text: Option<String>,
     ) -> HostFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.answer_held_dialog(label, accept, text.as_deref())
+            self.answer_held_dialog(label, Some(dialog_id), accept, text.as_deref())
                 .await
                 .map(drop)
                 .map_err(|e| e.message)

@@ -333,3 +333,15 @@ fn reattach_reply_shows_the_dialog_the_page_opened_while_the_pane_was_away() {
                               "loading": false, "agentControlled": true, "epoch": 2 }));
     assert!(s.browser.session.tabs[tab].dialog.is_none(), "a view without a dialog clears it");
 }
+
+/// The answer names the dialog the user saw (`dialog.id` of the host's
+/// view), so the host refuses it if the page has moved on to another.
+#[test]
+fn the_answer_carries_the_id_of_the_dialog_the_user_saw() {
+    let (mut s, tab) = live_tab();
+    push_view(&mut s, view_with_dialog("host-tab-1", json!({ "id": 4, "kind": "confirm", "message": "Sure?" })));
+    s.browser_answer_dialog(&tab, true);
+    let sent = raw(&s, "browser_tab_dialog");
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["dialogId"].clone(), sent[0]["action"].clone()), (json!(4), json!("accept")));
+}

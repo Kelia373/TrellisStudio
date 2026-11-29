@@ -678,7 +678,7 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
         ("browser_tab_zoom", json!({ "tabId": USER_TAB, "factor": 1.25, "projectId": "proj-1" })),
         ("browser_tab_find", json!({ "tabId": USER_TAB, "query": "hello", "projectId": "proj-1" })),
         ("browser_tab_clipboard", json!({ "tabId": USER_TAB, "action": "copy", "projectId": "proj-1" })),
-        ("browser_tab_dialog", json!({ "tabId": USER_TAB, "action": "accept", "projectId": "proj-1" })),
+        ("browser_tab_dialog", json!({ "tabId": USER_TAB, "dialogId": 1, "action": "accept", "projectId": "proj-1" })),
         ("browser_tab_screenshot", json!({ "tabId": USER_TAB, "projectId": "proj-1" })),
     ] {
         let reply = handle_with_host("ok".into(), req_type, &payload, &owner_env, &rig.host).await;
@@ -878,7 +878,7 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
             ("browser_tab_find", json!({ "tabId": AGENT_TAB, "query": "hello" })),
             ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "paste", "text": "x" })),
             ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "cut" })),
-            ("browser_tab_dialog", json!({ "tabId": AGENT_TAB, "action": "accept" })),
+            ("browser_tab_dialog", json!({ "tabId": AGENT_TAB, "dialogId": 1, "action": "accept" })),
             ("browser_tab_file_chooser", json!({ "tabId": AGENT_TAB, "x": 10.0, "y": 10.0, "files": [] })),
         ];
         let reading = [

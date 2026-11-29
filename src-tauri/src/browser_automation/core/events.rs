@@ -139,6 +139,22 @@ pub(super) fn apply(registry: &mut TabRegistry, label: &str, event: TabEvent) ->
                 disposition,
             }
         }
+        TabEvent::DialogClosed { id } => {
+            // The engine closed it on its own: the tab is no longer blocked,
+            // the next dialog is decided afresh, and the agent hears of it
+            // on its next reply.
+            if !record.dialogs.expired(id) {
+                return Applied::Ignored;
+            }
+            let session = record.session_id().map(str::to_string);
+            match registry.view(label) {
+                Some(view) => Applied::Projected {
+                    projection: TabProjection::Updated(view),
+                    session,
+                },
+                None => Applied::Ignored,
+            }
+        }
         TabEvent::NewWindowRequested { url } => {
             match record.session_id() {
                 Some(session) if record.is_live() => Applied::NewWindow {
@@ -168,6 +184,7 @@ fn apply_navigation(registry: &mut TabRegistry, label: &str, event: TabEvent) ->
         TabEvent::TitleChanged { title } => record.title = title,
         TabEvent::Closed
         | TabEvent::DialogOpened { .. }
+        | TabEvent::DialogClosed { .. }
         | TabEvent::NewWindowRequested { .. }
         | TabEvent::Console(_)
         | TabEvent::Network(_)
@@ -260,6 +277,7 @@ fn event_kind(event: &TabEvent) -> &'static str {
         TabEvent::TitleChanged { .. } => "title_changed",
         TabEvent::Closed => "closed",
         TabEvent::DialogOpened { .. } => "dialog_opened",
+        TabEvent::DialogClosed { .. } => "dialog_closed",
         TabEvent::NewWindowRequested { .. } => "new_window_requested",
         TabEvent::ExternalProtocolBlocked => "external_protocol_blocked",
         TabEvent::Console(_) => "console",

@@ -50,6 +50,9 @@ pub enum Answerer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageDialog {
+    /// Which dialog this is: the pane sends it back with its answer, so an
+    /// answer meant for a closed dialog never reaches the next one.
+    pub id: u64,
     pub kind: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +140,7 @@ impl TabDialogs {
     /// The blocking dialog, as the tab view carries it.
     pub fn page_dialog(&self) -> Option<PageDialog> {
         self.open.as_ref().map(|open| PageDialog {
+            id: open.id,
             kind: open.view.kind,
             message: open.view.message.clone(),
             default_text: open.view.default_text.clone(),

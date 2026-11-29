@@ -131,12 +131,13 @@ pub trait BrowserHost: Send + Sync {
     fn session_stopped(&self, _session_id: &str) -> bool {
         false
     }
-    /// The user answered the script dialog blocking tab `label` on the
-    /// browser pane: OK (with `text` for a prompt) or Cancel. Errors when
-    /// no dialog blocks the tab.
+    /// The user answered script dialog `dialog_id` blocking tab `label` on
+    /// the browser pane: OK (with `text` for a prompt) or Cancel. Errors
+    /// when that dialog no longer blocks the tab.
     fn answer_tab_dialog<'a>(
         &'a self,
         _label: &'a str,
+        _dialog_id: u64,
         _accept: bool,
         _text: Option<String>,
     ) -> HostFuture<'a, Result<(), String>> {
@@ -259,9 +260,14 @@ pub fn session_stopped(session_id: &str) -> bool {
 
 /// The browser pane's answer to the script dialog blocking `label`.
 #[cfg_attr(windows, allow(dead_code))]
-pub async fn answer_tab_dialog(label: &str, accept: bool, text: Option<String>) -> Result<(), String> {
+pub async fn answer_tab_dialog(
+    label: &str,
+    dialog_id: u64,
+    accept: bool,
+    text: Option<String>,
+) -> Result<(), String> {
     match browser_host() {
-        Some(host) => host.answer_tab_dialog(label, accept, text).await,
+        Some(host) => host.answer_tab_dialog(label, dialog_id, accept, text).await,
         None => Err("browser host is not available".to_string()),
     }
 }

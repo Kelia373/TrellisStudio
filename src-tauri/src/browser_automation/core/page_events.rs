@@ -221,7 +221,7 @@ impl DesktopBrowserHost {
         let label = self.resolve_tab(session_id, args)?;
         let accept = args.get("accept").and_then(Value::as_bool).unwrap_or(false);
         let text = args.get("text").and_then(Value::as_str);
-        let view = self.answer_held_dialog(&label, accept, text).await?;
+        let view = self.answer_held_dialog(&label, None, accept, text).await?;
         let mut page = self.page_meta(&label);
         if let Some(page) = page.as_mut() {
             page.dialog = Some(view);
@@ -237,25 +237,40 @@ impl DesktopBrowserHost {
     /// Answer the dialog blocking `label`: the agent's `handle_dialog`, or
     /// the user on the browser pane. The registry is claimed first, so the
     /// answer budget and a second answerer find it closed. `text` answers a
-    /// prompt (its default text when absent).
+    /// prompt (its default text when absent). With `dialog_id` (the pane's
+    /// answer), only that dialog is answered: a stale answer is refused.
     pub(super) async fn answer_held_dialog(
         &self,
         label: &str,
+        dialog_id: Option<u64>,
         accept: bool,
         text: Option<&str>,
     ) -> Result<DialogView, BrowserError> {
         let claimed = {
             let mut registry = self.registry.lock();
             let dialogs = registry.get_mut(label).map(|r| &mut r.dialogs);
-            dialogs.and_then(|d| {
-                let open = d.open()?.clone();
-                d.answered(open.id, accept).map(|view| (open, view))
+            dialogs.map(|d| {
+                let Some(open) = d.open().cloned() else {
+                    return Err("no_dialog");
+                };
+                if dialog_id.is_some_and(|id| id != open.id) {
+                    return Err("dialog_closed");
+                }
+                d.answered(open.id, accept)
+                    .map(|view| (open, view))
+                    .ok_or("no_dialog")
             })
         };
-        let Some((open, view)) = claimed else {
-            return Err(
-                BrowserError::invalid("no dialog is open on this tab").with_reason("no_dialog")
-            );
+        let (open, view) = match claimed {
+            Some(Ok(claimed)) => claimed,
+            Some(Err("dialog_closed")) => {
+                return Err(BrowserError::invalid("that dialog already closed")
+                    .with_reason("dialog_closed"))
+            }
+            _ => {
+                return Err(BrowserError::invalid("no dialog is open on this tab")
+                    .with_reason("no_dialog"))
+            }
         };
         // The tab view drops the dialog whatever the engine says next.
         self.project_tab(label);
