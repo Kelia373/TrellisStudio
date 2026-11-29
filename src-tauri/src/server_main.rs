@@ -200,6 +200,13 @@ fn main() -> ExitCode {
             "troupe-server: desktop launch mode on '{}'",
             data_paths.state_dir.display()
         );
+        // The Tauri app runs its data migrations before it serves anything
+        // and refuses to start when one fails; so does the desktop server.
+        if let Err(failure) = desktop_mode::run_startup_migrations(&data_paths.state_dir) {
+            error!("troupe-server: refusing to start: {failure}");
+            eprintln!("troupe-server: {failure}");
+            return ExitCode::from(1);
+        }
     }
 
     // QA remediation Story 1 (CAP-1 interim): resolve the web auth gate

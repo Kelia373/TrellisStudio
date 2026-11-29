@@ -153,3 +153,27 @@ fn a_browser_host_switch_without_the_browser_host_is_refused() {
         "--browser-host-no-sandbox and --browser-host-allow-internal need --browser-host"
     );
 }
+
+#[test]
+fn desktop_startup_migrations_pass_on_a_fresh_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        crate::web::desktop_mode::run_startup_migrations(dir.path()),
+        Ok(())
+    );
+}
+
+#[test]
+fn desktop_startup_migrations_refuse_a_corrupt_settings_history() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{"migration-history":"not a history"}"#,
+    )
+    .unwrap();
+    let failure = crate::web::desktop_mode::run_startup_migrations(dir.path()).unwrap_err();
+    assert!(
+        failure.starts_with("Data migration startup failed:\n"),
+        "{failure}"
+    );
+}
