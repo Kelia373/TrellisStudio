@@ -1,0 +1,119 @@
+use super::*;
+
+fn texts(parts: &[LinkSegment]) -> Vec<&str> {
+    parts
+        .iter()
+        .map(|p| match p {
+            LinkSegment::Text(t) | LinkSegment::Link(t) => t.as_str(),
+        })
+        .collect()
+}
+
+#[test]
+fn bare_urls_split_and_trailing_punctuation_stays_text() {
+    let parts = split_links("see https://example.com/a). and http://www.x.dev/b, now");
+    assert_eq!(
+        parts,
+        vec![
+            LinkSegment::Text("see ".into()),
+            LinkSegment::Link("https://example.com/a".into()),
+            LinkSegment::Text("). and ".into()),
+            LinkSegment::Link("http://www.x.dev/b".into()),
+            LinkSegment::Text(", now".into()),
+        ]
+    );
+    assert_eq!(
+        texts(&parts).concat(),
+        "see https://example.com/a). and http://www.x.dev/b, now"
+    );
+}
+
+#[test]
+fn balanced_closers_and_unicode_stay_in_the_url() {
+    assert_eq!(
+        trim_url_candidate("https://x.dev/a_(b))"),
+        "https://x.dev/a_(b)"
+    );
+    assert_eq!(trim_url_candidate("https://x.dev/é…"), "https://x.dev/é");
+    assert_eq!(trim_url_candidate("https://x.dev/a))"), "https://x.dev/a");
+}
+
+#[test]
+fn only_http_urls_with_hosts_count() {
+    assert!(is_http_url("HTTPS://Example.com/x"));
+    assert!(!is_http_url("ftp://example.com/x"));
+    assert!(!is_http_url("https:///x"));
+    assert_eq!(
+        split_links("go xhttps://example.com or https://"),
+        vec![LinkSegment::Text(
+            "go xhttps://example.com or https://".into()
+        )]
+    );
+}
+
+#[test]
+fn cache_deduplicates_inflight_and_evicts_the_first_settled_entry() {
+    let mut cache = LinkPreviews::default();
+    assert!(cache.begin("https://a.dev/"));
+    assert!(!cache.begin("https://a.dev/"));
+    assert_eq!(cache.peek("https://a.dev/"), Peek::Loading);
+    cache.settle("https://a.dev/", None);
+    assert_eq!(cache.peek("https://a.dev/"), Peek::Miss);
+    assert!(!cache.begin("https://a.dev/"));
+    for n in 0..LinkPreviews::MAX_ENTRIES {
+        let url = format!("https://{n}.dev/");
+        cache.begin(&url);
+        cache.settle(&url, None);
+    }
+    assert_eq!(cache.len(), LinkPreviews::MAX_ENTRIES);
+    cache.begin("https://new.dev/");
+    cache.settle("https://new.dev/", None);
+    assert_eq!(cache.len(), LinkPreviews::MAX_ENTRIES);
+    assert_eq!(
+        cache.peek("https://a.dev/"),
+        Peek::Unknown,
+        "the first settled entry left"
+    );
+}
+
+#[test]
+fn chip_labels_follow_the_react_fallback_order() {
+    let preview = LinkPreview {
+        url: "https://final.dev/".into(),
+        title: Some("A page".into()),
+        site_name: Some("A site".into()),
+        icon_data_uri: None,
+    };
+    assert_eq!(
+        chip_label("https://www.example.com/x", Peek::Ready(&preview), true),
+        "A page"
+    );
+    let site = LinkPreview {
+        title: None,
+        ..preview.clone()
+    };
+    assert_eq!(
+        chip_label("https://www.example.com/x", Peek::Ready(&site), true),
+        "A site"
+    );
+    let bare = LinkPreview {
+        site_name: None,
+        ..preview
+    };
+    assert_eq!(
+        chip_label("https://www.example.com/x", Peek::Ready(&bare), true),
+        "example.com"
+    );
+    assert_eq!(
+        chip_label("https://www.example.com/x", Peek::Loading, true),
+        "example.com"
+    );
+    assert_eq!(
+        chip_label("https://www.example.com/x", Peek::Miss, true),
+        "https://www.example.com/x"
+    );
+    assert_eq!(
+        chip_label("https://www.example.com/x", Peek::Loading, false),
+        "https://www.example.com/x"
+    );
+}

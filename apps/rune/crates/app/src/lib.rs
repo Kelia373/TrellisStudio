@@ -83,6 +83,7 @@ mod history_host;
 mod host;
 mod ids;
 mod keys;
+mod link_previews;
 mod launch;
 mod model_sheet;
 #[cfg(test)]
@@ -440,6 +441,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_terminals(now);
     changed |= state.blink_flipped();
     state.sync_chats();
+    state.link_previews_tick();
     state.read_agents();
     changed |= state.flush_chat();
     let (retried, next_retry) = state.fire_retries(now);

@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use super::timeline::{Activity, Item, Row, RowKind, message_text, tool_id};
 use super::{Ctx, placeholder, tool_call};
-use crate::markdown;
+use crate::markdown::{self, LinkChipView, classify};
 use crate::type_::sans;
-use crate::{BubbleAlign, BubbleVariant, IconActionButton, IconActionSize};
+use crate::{BubbleAlign, BubbleLink, BubbleVariant, IconActionButton, IconActionSize};
 
 pub(super) fn build<S: 'static>(ctx: &Ctx<S>, s: &S, r: &Row, n: usize) -> El {
     let messages = ctx.messages(s);
@@ -67,17 +67,54 @@ fn actions<S: 'static>(ctx: &Ctx<S>, text: String, user: bool, pinned: bool) -> 
 /// The user's turn: a tinted bubble at the end of the row, `max-w-[85%]`, with its actions.
 fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
     let (shown, spans) = pills_inline(ctx.t, words);
-    let bubble = crate::Bubble::new(shown)
-        .spans(spans)
-        .variant(BubbleVariant::Tinted)
-        .align(BubbleAlign::End)
-        .build(ctx.t);
+    let (shown, spans, links) = link_chips(shown, spans, &ctx.hooks);
+    let bubble = crate::Bubble::new(shown).spans(spans).links(links).variant(BubbleVariant::Tinted).align(BubbleAlign::End);
+    let on_link = ctx.hooks.on_link.clone();
+    let bubble = bubble.build_with_links(ctx.t, move |s: &mut S, url: &str, tx: &mut rune::Tx| on_link(s, classify(url), tx));
     col()
         .w_full()
         .py(8.0)
         .items_end()
         .hover_group()
         .child(col().w_frac(0.85).items_end().gap(4.0).child(bubble).child(actions(ctx, crate::composer::wire::copy_text(words), true, last)))
+}
+
+
+/// A sent message's bare URLs as link chips: the chip label replaces only the URL's
+/// text, so composer pill spans around it keep their ranges after the shift.
+fn link_chips<S>(shown: String, spans: Vec<rune::Span>, hooks: &crate::markdown::Hooks<S>) -> (String, Vec<rune::Span>, Vec<BubbleLink>) {
+    let Some(chips) = &hooks.link_chips else { return (shown, spans, Vec::new()) };
+    let mut out = String::with_capacity(shown.len());
+    let mut links = Vec::new();
+    let mut edits: Vec<(usize, usize, usize)> = Vec::new();
+    let mut at = 0;
+    for part in model::link_previews::split_links(&shown) {
+        match part {
+            model::link_previews::LinkSegment::Text(text) => { out.push_str(&text); at += text.len(); }
+            model::link_previews::LinkSegment::Link(url) => {
+                let end = at + url.len();
+                if let Some(LinkChipView { label, icon }) = chips(&url, true) {
+                    let start = out.len();
+                    out.push_str(&label);
+                    let label_end = out.len();
+                    edits.push((at, end, label_end - start));
+                    links.push(BubbleLink { range: start..label_end, url, icon });
+                } else { out.push_str(&url); }
+                at = end;
+            }
+        }
+    }
+    if edits.is_empty() { return (shown, spans, Vec::new()) }
+    let pos = |p: usize| -> usize {
+        let mut delta = 0isize;
+        for &(start, end, new_len) in &edits {
+            if p >= end { delta += new_len as isize - (end - start) as isize; }
+            else if p > start { return (start as isize + delta + new_len as isize) as usize }
+        }
+        (p as isize + delta) as usize
+    };
+    let spans = spans.into_iter().map(|span| rune::Span { start: pos(span.start as usize) as u32, end: pos(span.end as usize) as u32, ..span }).collect();
+    (out, spans, links)
 }
 
 /// A sent message's composer tokens as their labels on a chip (`ChatMessage`'s inline pills).

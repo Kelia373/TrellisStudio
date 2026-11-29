@@ -2,7 +2,8 @@
 //! a chat message's rounded box in seven variants. `ghost` spans the row with no box. Text is
 //! 14 px on a 1.625 line (`leading-relaxed`).
 
-use rune::{El, col, row, text};
+use rune::{El, InlineIcon, Link, LinkPaint, Pixels, col, row, text};
+use theme::icons as i;
 use theme::Tokens;
 
 use crate::paint::{PILL, pad, shadows};
@@ -43,9 +44,17 @@ pub enum BubbleAlign {
 
 pub const BUBBLE_TEXT: rune::TextStyle = sans(14.0, 400.0, 22.75);
 
+/// A link chip in a bubble: its label range, target and favicon (or the globe).
+pub struct BubbleLink {
+    pub range: std::ops::Range<usize>,
+    pub url: String,
+    pub icon: Option<Pixels>,
+}
+
 pub struct Bubble {
     body: String,
     spans: Vec<rune::Span>,
+    links: Vec<BubbleLink>,
     variant: BubbleVariant,
     align: BubbleAlign,
     max_w: f32,
@@ -57,6 +66,7 @@ impl Bubble {
         Bubble {
             body: body.into(),
             spans: Vec::new(),
+            links: Vec::new(),
             variant: BubbleVariant::Default,
             align: BubbleAlign::Start,
             max_w: f32::INFINITY,
@@ -81,6 +91,11 @@ impl Bubble {
         self.spans = spans;
         self
     }
+    /// Link-chip ranges and icons in the body.
+    pub fn links(mut self, links: Vec<BubbleLink>) -> Self {
+        self.links = links;
+        self
+    }
     /// A [`bubble_reactions`] pill hung over the bubble's bottom edge.
     pub fn reactions(mut self, r: El) -> Self {
         self.reactions = Some(r);
@@ -88,6 +103,15 @@ impl Bubble {
     }
 
     pub fn build(self, t: &Tokens) -> El {
+        self.build_inner(t, |words| words)
+    }
+
+    /// Build with the chips pressable. The handler receives the chip's full URL.
+    pub fn build_with_links<S: 'static>(self, t: &Tokens, on_link: impl Fn(&mut S, &str, &mut rune::Tx) + 'static) -> El {
+        self.build_inner(t, |words| words.on_link(on_link))
+    }
+
+    fn build_inner(self, t: &Tokens, wire: impl FnOnce(El) -> El) -> El {
         let c = &t.colors;
         let (fill, ink) = match self.variant {
             BubbleVariant::Default => (Some(c.primary_fill), c.primary_foreground),
@@ -99,7 +123,17 @@ impl Bubble {
             BubbleVariant::Destructive => (Some(c.destructive_fill), c.destructive_foreground),
         };
         let words = if self.spans.is_empty() { text(self.body) } else { rune::rich(self.body, self.spans) };
-        let words = words.font(BUBBLE_TEXT).color(ink).wrap();
+        let mut words = words.font(BUBBLE_TEXT).color(ink).wrap();
+        for chip in self.links {
+            let icon = match chip.icon {
+                Some(pixels) => InlineIcon::image(pixels).radius(2.0),
+                None => InlineIcon::glyph(&i::GLOBE).color(ink),
+            };
+            words = words
+                .inline_icon(chip.range.start, icon.size(16.0).gap(6.0))
+                .link(Link::new(chip.range.clone(), chip.url.clone()).hover(LinkPaint::new().underline(ink)).help(chip.url));
+        }
+        let words = wire(words);
         let mut content = col().child(words);
         if self.variant == BubbleVariant::Ghost {
             content = content.w_full();
