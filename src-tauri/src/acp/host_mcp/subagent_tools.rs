@@ -82,7 +82,7 @@ pub struct SubagentStartInput {
 pub struct SubagentWaitInput {
     /// The id `subagent_start` returned.
     pub subagent_id: String,
-    /// How long to wait, in milliseconds: 1000 to 240000, default 240000.
+    /// How long to wait, in milliseconds: 1000 to 45000, default 45000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
 }
@@ -182,7 +182,13 @@ pub struct SubagentAnswerInput {
 
 /// `subagent_wait`'s budget bounds and default.
 pub const WAIT_MIN_MS: u64 = 1_000;
-pub const WAIT_MAX_MS: u64 = 240_000;
+pub const WAIT_MAX_MS: u64 = 45_000;
+
+/// `next` on a timed-out `subagent_wait`: the run keeps going and its result
+/// wakes the chat, so the caller should end its turn rather than wait again.
+pub const WAIT_TIMED_OUT_NEXT: &str = "It is still running. When it finishes, Troupe sends its \
+result to this chat as a new message, even after your turn ends. Do other work or end your turn; \
+do not call subagent_wait again just to keep waiting.";
 
 pub const LIST_AGENTS_DESCRIPTION: &str = "List the sub-agent profiles you can start, and the \
 limits that apply. Returns JSON {agents: [{agentId, name, agent, allowed, defaultModel, \
@@ -227,12 +233,13 @@ queued}. Errors: not_found, invalid_input, disabled, unknown_agent, agent_not_al
 capacity, busy, not_resumable, session_unloadable, spawn_failed.";
 
 pub const WAIT_DESCRIPTION: &str = "Wait for a subagent to finish, up to `timeoutMs` (default \
-and maximum 240000). Waiting is optional: when a subagent finishes, Troupe sends its result to \
+and maximum 45000). Waiting is optional: when a subagent finishes, Troupe sends its result to \
 this chat as a new message, even after your turn ends, so only call this when you need the \
 result before you can go on (or to fetch a full result that was truncated). Returns JSON \
 {subagentId, state, result?, error?, usage?} once it is completed, cancelled or failed. If it \
-is still working when the time is up, returns {subagentId, state, timedOut: true}; that is not \
-an error, call subagent_wait again. State requires_action means it waits for the user to \
+is still working when the time is up, returns {subagentId, state, timedOut: true, next}; that is not \
+an error and the subagent keeps running. Follow `next`: end your turn and let its result arrive \
+as a new message instead of calling subagent_wait again. State requires_action means it waits for the user to \
 approve a tool in this chat: tell the user, then wait again. After it settles, use \
 subagent_send to resume it with a follow-up.";
 
