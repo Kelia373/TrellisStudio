@@ -23,6 +23,12 @@ use model::{Effect, Ids};
 pub use dnd::{DropTarget, Geometry, Side, zone_at, zone_rect};
 pub use view::{Slots, resized, view};
 
+/// The key of the agent launcher overlay over `pane` (`role="dialog"`, "Agent launcher").
+#[must_use]
+pub fn launcher_key(pane: &str) -> String {
+    format!("agent-launcher-overlay-{pane}")
+}
+
 /// What the workspace asks of the app, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -30,10 +36,50 @@ pub enum Request {
     NewChat { pane: String },
     /// The `+` menu's "New terminal" in this pane.
     NewTerminal { pane: String },
+    /// The `+` menu's "New terminal with" submenu: a terminal on the shell at `shell` (a path).
+    NewTerminalWith { pane: String, shell: String },
+    /// The `+` menu opened: detect the shells its submenu lists, once.
+    DetectShells,
     /// The `+` menu's "New browser tab" in this pane.
     NewBrowser { pane: String },
     /// Write `content` to `path` (the unsaved-changes dialog's Save), then close its tab.
     SaveAndClose { path: String, content: String },
+}
+
+/// A shell the "New terminal with" submenu offers (`ShellInfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellChoice {
+    pub path: String,
+    pub display_name: String,
+    /// The shell New terminal opens (marked "Default").
+    pub default: bool,
+}
+
+/// What the "New terminal with" submenu lists (`useAvailableShells`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Shells {
+    #[default]
+    Detecting,
+    Failed,
+    Found(Vec<ShellChoice>),
+}
+
+/// What the app tells the `+` menu (`NewTabMenu`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewTab {
+    /// New chat needs a project with a folder.
+    pub chat: bool,
+    /// True while a project switch settles (the tree on screen is not the selected
+    /// project's): every item is disabled, as React's `useWorkspaceSettled`.
+    pub switching: bool,
+    /// The New chat, New terminal and New browser tab shortcut labels, shown in the active
+    /// pane's menu only.
+    pub chat_shortcut: Option<String>,
+    pub terminal_shortcut: Option<String>,
+    pub browser_shortcut: Option<String>,
+    pub shells: Shells,
+    /// The key of the launcher composer's field, focused when New chat opens the launcher.
+    pub launcher_field: Option<String>,
 }
 
 /// A tab under the pointer, from press to release.
@@ -265,6 +311,31 @@ impl Workspace {
 
     pub fn cancel_close(&mut self) {
         self.confirm_close = None;
+    }
+
+    /// `showAgentLauncher`: the launcher over `pane` (a pane with no tab shows it already).
+    pub fn show_launcher(&mut self, pane: &str) {
+        self.menu = None;
+        self.step(Event::ShowAgentLauncher(pane.to_owned()));
+    }
+
+    /// `hideAgentLauncher`; true when one was open.
+    pub fn hide_launcher(&mut self) -> bool {
+        if self.store.tree.agent_launcher_pane_id.is_none() {
+            return false;
+        }
+        self.step(Event::HideAgentLauncher);
+        true
+    }
+
+    /// The pane the launcher overlay covers: one with tabs (an empty pane's launcher is its
+    /// content, not an overlay).
+    #[must_use]
+    pub fn launcher_pane(&self) -> Option<&str> {
+        let pane = self.store.tree.agent_launcher_pane_id.as_deref()?;
+        store::find_leaf(&self.store.tree.root, pane)
+            .filter(|leaf| !leaf.tabs.is_empty())
+            .map(|_| pane)
     }
 
     pub fn new_tab(&mut self, request: Request) {

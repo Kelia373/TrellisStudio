@@ -27,6 +27,7 @@ fn claude_chat() -> Runtime<State> {
     rt.update_if(|s, _| {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
+            pane: None,
             config_id: "claude".into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },
@@ -134,6 +135,7 @@ fn two_chats_each_keep_their_own_cancel_then_switch() {
     rt.update_if(|s, _| {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
+            pane: None,
             config_id: "claude".into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },

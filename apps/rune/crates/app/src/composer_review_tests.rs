@@ -62,6 +62,7 @@ fn a_launch_with_an_image_for_an_agent_without_images_keeps_the_draft() {
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
     s.composer.launching = Some(crate::launch::Launch {
         project_id: "p-a".into(),
+        pane: None,
         cwd: "/w/alpha".into(),
         config_id: "cfg".into(),
         send: ui::composer::Send::Blocks {
@@ -118,6 +119,7 @@ fn the_launcher_draft_takes_no_edits_while_its_chat_starts() {
     s.draft_mut(&host).edit.insert("go");
     s.composer.launching = Some(crate::launch::Launch {
         project_id: "p-a".into(),
+        pane: None,
         cwd: "/w/alpha".into(),
         config_id: "cfg".into(),
         send: ui::composer::Send::Text { text: "go".into() },

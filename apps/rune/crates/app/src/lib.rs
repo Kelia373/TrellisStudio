@@ -90,6 +90,9 @@ mod host;
 mod ids;
 mod keys;
 mod launch;
+mod new_chat;
+#[cfg(test)]
+mod new_chat_tests;
 mod model_sheet;
 #[cfg(test)]
 mod model_sheet_tests;
@@ -229,6 +232,8 @@ pub struct State {
     pub chat: chat::ChatUi,
     /// The composers' drafts and what their menus list.
     pub composer: composer::ComposerUi,
+    /// The quick chat view and a New chat waiting for its project to show.
+    pub new_chat: new_chat::NewChatUi,
     /// The terminals: their link, sessions and cells.
     pub terms: terminal::TerminalUi,
     /// The open text files and their editor tabs.
@@ -317,6 +322,7 @@ impl Default for State {
             workspace: Workspace::new(Box::new(Uuids::new(seed()))),
             chat: chat::ChatUi::default(),
             composer: composer::ComposerUi::default(),
+            new_chat: new_chat::NewChatUi::default(),
             terms: terminal::TerminalUi::default(),
             editors: ui::editor::Editors::default(),
             viewers: ui::viewers::Viewers::default(),
@@ -366,6 +372,8 @@ impl State {
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
         self.projects_step(projects::Event::SelectProject(id.to_owned()));
+        // A project leaves the quick chat view (`leaveQuickChatView`).
+        self.new_chat.quick = None;
         self.overlays.close(DRAWER);
         self.route = Route::Workspace;
     }
@@ -449,6 +457,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_terminals(now);
     changed |= state.blink_flipped();
     state.sync_chats();
+    // Before `sync_new_chat`, so the launcher New chat opened gets its focus this poll.
+    changed |= state.run_workspace_requests();
+    state.sync_new_chat(tx);
     state.read_agents();
     changed |= state.flush_chat();
     let (retried, next_retry) = state.fire_retries(now);

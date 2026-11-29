@@ -503,6 +503,7 @@ fn a_launched_chat_keeps_naming_its_own_agent() {
     s.last_agent_loaded(Some(json!({ "agentId": "cfg-b", "mode": "acp" })));
     s.composer.launching = Some(crate::launch::Launch {
         project_id: "p-a".into(),
+        pane: None,
         cwd: "/w".into(),
         config_id: "cfg-b".into(),
         send: ui::composer::Send::Text { text: "go".into() },
@@ -596,6 +597,7 @@ fn launching_in_alpha(s: &mut crate::State) {
     s.agents_loaded(Some(json!([{ "id": "cfg", "name": "A" }])));
     s.composer.launching = Some(crate::launch::Launch {
         project_id: "p-a".into(),
+        pane: None,
         cwd: "/w/alpha".into(),
         config_id: "cfg".into(),
         send: ui::composer::Send::Text { text: "go".into() },

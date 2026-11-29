@@ -786,17 +786,46 @@ impl State {
 
     /// Write the visible project's record when it changed (`persistState`), and carry out what
     /// the workspace asked for.
+    /// Carries out what the workspace asked for (the `+` menu's New chat, a terminal). True
+    /// when it asked anything, so the frame redraws: a request changes what is on screen (the
+    /// launcher overlay) after the press that made it.
+    pub(crate) fn run_workspace_requests(&mut self) -> bool {
+        let requests = std::mem::take(&mut self.workspace.requests);
+        let asked = !requests.is_empty();
+        for request in requests {
+            // A tab for a pane opens only in the selected project's tree (`committedPaneProject`):
+            // a request made before a project switch settled is dropped.
+            let pane = match &request {
+                ui::workspace::Request::NewChat { pane }
+                | ui::workspace::Request::NewTerminal { pane }
+                | ui::workspace::Request::NewBrowser { pane }
+                | ui::workspace::Request::NewTerminalWith { pane, .. } => Some(pane.as_str()),
+                _ => None,
+            };
+            if pane.is_some_and(|pane| !self.pane_committed(pane)) {
+                log::info!("[workspace] new tab request dropped: the project switch has not settled");
+                continue;
+            }
+            match request {
+                ui::workspace::Request::NewChat { pane } => self.open_new_chat(None, Some(pane), "new-tab-menu"),
+                ui::workspace::Request::NewTerminal { pane } => self.new_terminal(Some(pane)),
+                ui::workspace::Request::NewBrowser { pane } => self.open_browser_tab(Some(pane), None),
+                ui::workspace::Request::NewTerminalWith { pane, shell } => {
+                    log::info!("[term] new tab menu opens a terminal with a detected shell");
+                    self.spawn_terminal_with(Some(pane), None, Some(shell));
+                }
+                ui::workspace::Request::DetectShells => self.detect_shells(),
+                ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
+            }
+        }
+        asked
+    }
+
     pub(crate) fn persist_workspace(&mut self) {
         let logs = std::mem::take(&mut self.workspace.logs);
         self.run(logs);
-        for request in std::mem::take(&mut self.workspace.requests) {
-            match request {
-                ui::workspace::Request::NewTerminal { pane } => self.new_terminal(Some(pane)),
-                ui::workspace::Request::NewBrowser { pane } => self.open_browser_tab(Some(pane), None),
-                ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
-                other => log::info!("[app] workspace request not wired in the Rune shell yet: {other:?}"),
-            }
-        }
+        // A request a handler made after this frame's poll began.
+        self.run_workspace_requests();
         if self.workspace.revision == self.sync.persisted_revision {
             return;
         }

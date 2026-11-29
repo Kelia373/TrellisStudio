@@ -299,6 +299,9 @@ impl OrchestratorEngine {
                 )
             });
             ledger.evict_settled(&root);
+            // A full idle window starts at the settle, not at the parent's
+            // last own turn.
+            ledger.touch_parent(&parent_agent);
             (parent_agent, record, content, base_commit, wake_draft)
         };
         if let Some(workspace) = &mut record.workspace {
@@ -515,6 +518,7 @@ impl OrchestratorEngine {
         let (cards, children) = {
             let mut ledger = self.ledger.lock();
             ledger.cancel_starts(|start| &start.parent_agent == agent);
+            ledger.parent_touched.remove(agent);
             let runs = ledger.live_runs_of_agent(agent);
             let mut cards = Vec::new();
             let mut children = Vec::new();
@@ -559,6 +563,9 @@ impl OrchestratorEngine {
     pub(crate) fn note_permission(self: &Arc<Self>, run: &RunId, awaiting: bool) {
         let flipped = {
             let mut ledger = self.ledger.lock();
+            // Every child event (chunk, tool call, usage, approval) passes
+            // here: it is the parent's sign of life for the idle reaper.
+            ledger.touch_parent_of(run);
             match ledger.runs.get_mut(run) {
                 Some(entry) if entry.session().is_some() => entry.set_awaiting(awaiting),
                 _ => false,

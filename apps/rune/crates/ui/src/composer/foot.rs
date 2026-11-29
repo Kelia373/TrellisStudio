@@ -16,6 +16,8 @@ pub enum Foot {
     /// The launcher's context strip (`LauncherContextStrip`): the checkout pick, then the
     /// project's branch; on a phone it is the 40-point strip under the card (Paper "2.6g").
     Launcher { branch: Option<String> },
+    /// A quick chat's launcher: it runs in a folder the host owns, so it has no strip.
+    Quick,
 }
 
 /// The desktop foot row's working copy: a chat's read-only label, or the launcher's
@@ -38,6 +40,7 @@ pub(super) fn worktree(t: &Tokens, foot: &Foot) -> El {
                 .child(icon(&i::FOLDER, 14.0).color(c.muted_foreground))
                 .child(text(label).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).truncate())
         }
+        Foot::Quick => row().key("worktree").h(28.0),
         Foot::Launcher { branch } => {
             let pick = row()
                 .key("worktree-pick")

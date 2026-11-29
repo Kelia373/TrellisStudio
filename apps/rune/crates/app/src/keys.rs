@@ -111,6 +111,9 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(key.key, Key::Escape) && s.close_top() {
         return true;
     }
+    if matches!(key.key, Key::Escape) && s.close_launcher_overlay() {
+        return true;
+    }
     if matches!(key.key, Key::Escape) && s.close_focused_find(tx) {
         return true;
     }
@@ -220,6 +223,12 @@ impl State {
                 }
             }
             "newProject" => self.overlays.open(crate::rail::NEW_PROJECT),
+            // React's Ctrl+T is the agent launcher, not a terminal.
+            "newTerminal" => self.launcher_shortcut(),
+            "worktreeOpenTerminal" => self.new_terminal(None),
+            "nextTerminal" => self.cycle_tab(1),
+            "prevTerminal" => self.cycle_tab(-1),
+            "closeTab" => self.close_active_tab(),
             "newBrowserTab" => self.open_browser_tab(None, None),
             "zoomIn" => self.set_zoom(self.zoom.zoom_in()),
             "zoomOut" => self.set_zoom(self.zoom.zoom_out()),

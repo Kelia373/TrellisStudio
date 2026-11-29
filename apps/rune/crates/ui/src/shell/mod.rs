@@ -11,7 +11,7 @@ mod parts;
 mod rail;
 
 pub use parts::{
-    TROUPE_MARK, connection_lamp, launcher_heading, panel_header, panel_skeleton, resize_handle,
+    TROUPE_MARK, connection_lamp, launcher_heading, launcher_question, panel_header, panel_skeleton, resize_handle,
     tool_button, top_row,
 };
 pub use rail::{

@@ -210,10 +210,17 @@ fn main_area(
         .h_full()
         .min_w(0.0)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.colors.border);
+    if s.new_chat.quick.is_some() {
+        return main
+            .child(shell::top_row(t, start, Vec::new()))
+            .child(quick_main(s, t, false));
+    }
     let shown = s.active_project().filter(|p| s.workspace.project() == Some(p.id.as_str()));
     if let Some(project) = shown {
         let (id, name) = (project.id.clone(), project.name.clone());
+        let (launcher_id, launcher_name) = (id.clone(), name.clone());
         let empty = move || crate::composer_view::launcher(s, t, &id, &name);
+        let launcher = move || crate::composer_view::launcher(s, t, &launcher_id, &launcher_name);
         let leading = start
             .into_iter()
             .map(|toggle| row().pl(8.0).pr(4.0).h_full().items_center().child(toggle))
@@ -233,6 +240,8 @@ fn main_area(
         let slots = ui::workspace::Slots {
             leading,
             empty: &empty,
+            launcher: &launcher,
+            new_tab: s.new_tab_spec(),
             tab: &tab,
             title: &|tab: &model::workspace::Tab| {
                 crate::terminal_view::tab_title(s, tab)
@@ -255,7 +264,7 @@ fn main_area(
         .h_full()
         .min_w(0.0)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.colors.border)
-        .child(shell::top_row(t, start, vec![new_tab_button(t)]))
+        .child(shell::top_row(t, start, vec![new_tab_button(t).on_press(|s: &mut State| s.open_new_chat(None, None, "menu"))]))
         .child(
             col()
                 .key("workspace-main")
@@ -430,6 +439,41 @@ fn tool_strip(s: &State, t: &'static Tokens) -> El {
         .child(shell::connection_lamp(t, s.status == Status::Live))
 }
 
+/// The quick chat view (`QuickChatMain`): the launcher of a new quick chat, or the quick chat
+/// it started.
+fn quick_main(s: &State, t: &'static Tokens, phone: bool) -> El {
+    let main = col().key("quick-chat-main").grow(1.0).w_full().min_h(0.0);
+    if let Some(tab) = s.quick_chat_tab() {
+        let place = if phone { ui::composer::view::Place::Phone } else { ui::composer::view::Place::Chat };
+        return main.children(crate::chat_view::tab_body(s, t, &tab, place));
+    }
+    if phone {
+        main.child(crate::composer_view::launcher_phone(s, t, crate::new_chat::QUICK, ""))
+    } else {
+        main.child(crate::composer_view::launcher(s, t, crate::new_chat::QUICK, ""))
+    }
+}
+
+/// The phone launcher over the active pane's tab (New chat), with its close control.
+fn phone_launcher_overlay(s: &State, t: &'static Tokens, project: &model::projects::Project) -> El {
+    let pane = s.workspace.tree().active_pane_id.clone();
+    let close = ui::mobile::icon_button(t, &theme::icons::X, "Close agent launcher")
+        .key(format!("agent-launcher-close-{pane}"))
+        .pin(None, Some(8.0), Some(8.0), None)
+        .on_press(|s: &mut State| {
+            s.workspace.hide_launcher();
+        });
+    col()
+        .key(ui::workspace::launcher_key(&pane))
+        .role("dialog")
+        .label("Agent launcher")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .child(crate::composer_view::launcher_phone(s, t, &project.id, &project.name))
+        .child(close)
+}
+
 /// The main area under the phone header.
 /// The phone's main area shows the active pane's chat when its active tab is one (a chat the
 /// launcher just started, say); otherwise the launcher.
@@ -451,6 +495,20 @@ fn active_phone_tab(s: &State) -> Option<&model::workspace::Tab> {
 }
 
 fn workspace_main(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
+    if s.new_chat.quick.is_some() {
+        return col().key("workspace-main").grow(1.0).w_full().min_h(0.0).child(quick_main(s, t, true));
+    }
+    if let Some(project) = s.active_project()
+        && s.workspace.launcher_pane().is_some_and(|pane| *pane == s.workspace.tree().active_pane_id)
+        && active_phone_tab(s).is_some()
+    {
+        return col()
+            .key("workspace-main")
+            .grow(1.0)
+            .w_full()
+            .min_h(0.0)
+            .child(phone_launcher_overlay(s, t, project));
+    }
     // An issue or PR the GitHub sheet opened.
     if let Some(tab @ model::workspace::Tab::GithubItem { .. }) = active_phone_tab(s)
         && let Some(body) = crate::github_item_view::tab_body(s, t, tab, true, layer)

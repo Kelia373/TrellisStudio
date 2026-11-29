@@ -197,6 +197,7 @@ impl State {
         });
         match host {
             Host::Chat(_) => ui::composer::view::Foot::Chat { branch },
+            Host::Launcher(id) if id == crate::new_chat::QUICK => ui::composer::view::Foot::Quick,
             Host::Launcher(_) => ui::composer::view::Foot::Launcher { branch },
         }
     }
