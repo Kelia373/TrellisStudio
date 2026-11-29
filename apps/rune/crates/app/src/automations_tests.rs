@@ -543,3 +543,196 @@ fn a_late_reply_for_another_automations_editor_is_dropped() {
         "nothing was written on B's behalf"
     );
 }
+
+// The run inspector, its approval card and the Secrets dialog.
+
+/// On alpha with run-3 open: it is parked on the approval step `gate`, iteration 1.
+fn on_parked_run() -> State {
+    let mut s = on_alpha();
+    answer_all(&mut s, &host);
+    s.automation_open_run("run-3".into());
+    s.automations_tick(2.0);
+    s
+}
+
+fn calls(s: &State) -> Vec<String> {
+    s.automations
+        .unsent
+        .iter()
+        .map(|(_, r)| format!("{} {}", r.method.as_str(), r.path))
+        .collect()
+}
+
+#[test]
+fn a_parked_run_opens_on_its_approval_step_and_approve_waits_for_the_message() {
+    let mut s = on_parked_run();
+    assert_eq!(s.automations.inspected.as_deref(), Some("gate"));
+    // The steps are still loading: Approve is refused, Reject is not.
+    s.automations.unsent.retain(|(_, r)| !r.path.ends_with("/steps"));
+    s.automation_decide(true);
+    assert!(calls(&s).iter().all(|c| !c.ends_with("/approval")), "{:?}", calls(&s));
+    s.automations.unsent.clear();
+    s.automations.steps = Default::default();
+    s.automations_tick(3.0);
+    answer_all(&mut s, &host);
+    s.automation_decide(true);
+    let sent: Vec<_> = s.automations.unsent.iter().map(|(_, r)| r.clone()).collect();
+    assert_eq!(sent.len(), 1, "{:?}", calls(&s));
+    assert_eq!(sent[0].path, "/api/automation-runs/run-3/approval");
+    assert_eq!(sent[0].body, Some(json!({ "node_id": "gate", "approved": true })));
+    assert_eq!(s.automations.deciding, Some(true));
+    // A second press while the first is in flight sends nothing.
+    s.automation_decide(false);
+    assert_eq!(s.automations.unsent.len(), 1);
+}
+
+#[test]
+fn a_decision_the_run_had_moved_past_says_so_and_rereads_the_steps() {
+    let mut s = on_parked_run();
+    answer_all(&mut s, &host);
+    s.automation_decide(false);
+    let (tag, request) = s.automations.unsent.pop().expect("decide call");
+    assert_eq!(request.body, Some(json!({ "node_id": "gate", "approved": false })));
+    s.automation_replied(tag, Ok(json!(false)));
+    assert_eq!(s.automations.deciding, None);
+    assert!(
+        s.toasts
+            .visible()
+            .iter()
+            .any(|t| t.title == "This run is no longer waiting for approval."),
+        "info toast"
+    );
+    assert!(
+        calls(&s).contains(&"GET /api/automation-runs/run-3/steps".to_owned()),
+        "{:?}",
+        calls(&s)
+    );
+}
+
+#[test]
+fn a_failed_decision_toasts_and_keeps_the_card() {
+    let mut s = on_parked_run();
+    answer_all(&mut s, &host);
+    s.automation_decide(true);
+    let (tag, _) = s.automations.unsent.pop().expect("decide call");
+    s.automation_replied(
+        tag,
+        Err(client::http::HttpError::Network("offline".into())),
+    );
+    assert_eq!(s.automations.deciding, None);
+    assert!(
+        s.toasts
+            .visible()
+            .iter()
+            .any(|t| t.title == "Could not record the decision: offline")
+    );
+    assert!(s.automations.unsent.is_empty(), "no reload after a failure");
+}
+
+#[test]
+fn a_read_only_server_refuses_decisions_and_secret_writes() {
+    let mut s = on_parked_run();
+    answer_all(&mut s, &host);
+    s.first_run.gate = crate::first_run::Gate::Ok;
+    s.first_run.writes = model::setup::Writes::Refused;
+    s.automation_decide(false);
+    s.automation_decide(true);
+    s.automation_open_secrets();
+    s.automations.unsent.clear();
+    s.automation_edit_secret("API_KEY".into());
+    s.automation_delete_secret("API_KEY".into());
+    assert!(s.automations.secrets.editing.is_none());
+    assert!(s.automations.unsent.is_empty(), "{:?}", calls(&s));
+}
+
+#[test]
+fn the_inspector_draws_the_approval_card_and_the_steps_output() {
+    let mut s = on_parked_run();
+    answer_all(&mut s, &host);
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    for key in [
+        "automation-run-inspector",
+        "inspector-status",
+        "automation-approval",
+        "automation-approval-message",
+        "automation-approval-approve",
+        "automation-approval-reject",
+    ] {
+        assert!(crate::tests::present(&rt, key), "{key} draws");
+    }
+    // A step that ran shows its output, which folds away.
+    rt.state.automation_inspect_step(Some("body".into()));
+    rt.invalidate();
+    rt.frame(0.1);
+    rt.frame(0.116);
+    assert!(!crate::tests::present(&rt, "automation-approval"));
+    assert!(crate::tests::present(&rt, "automation-output-text"));
+    crate::tests::tap(&mut rt, "automation-output-toggle");
+    assert!(!crate::tests::present(&rt, "automation-output-text"));
+    crate::tests::tap(&mut rt, "automation-run-inspector-close");
+    assert_eq!(rt.state.automations.inspected, None);
+}
+
+#[test]
+fn secrets_list_set_and_delete_without_keeping_or_showing_a_value() {
+    let mut s = on_alpha();
+    answer_all(&mut s, &host);
+    s.automation_open_secrets();
+    assert_eq!(
+        calls(&s),
+        ["GET /api/automation-secrets?project_id=p-a".to_owned()]
+    );
+    let (tag, _) = s.automations.unsent.pop().expect("list");
+    s.automation_replied(tag, Ok(json!(["API_KEY", "OLD"])));
+    assert_eq!(
+        model::automations::inspect::secret_names(
+            &s.referenced_secrets(),
+            s.automations.secrets.stored.as_ref()
+        ),
+        ["API_KEY", "HOOK_KEY", "OLD"]
+    );
+    s.automation_edit_secret("HOOK_KEY".into());
+    s.automations.secrets.draft = rune::TextEdit::new("hunter2").secure();
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert!(crate::tests::present(&rt, "automation-secret-value"));
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("hunter2"))
+                || e.label.as_deref().is_some_and(|t| t.contains("hunter2"))),
+        "the typed value is masked"
+    );
+    let mut s = rt.state;
+    s.automation_save_secret();
+    assert!(s.automations.secrets.draft.text.is_empty(), "the value leaves the field");
+    let (tag, request) = s.automations.unsent.pop().expect("set");
+    assert_eq!(request.path, "/api/automation-secrets");
+    assert_eq!(request.method.as_str(), "PUT");
+    assert_eq!(
+        request.body,
+        Some(json!({ "project_id": "p-a", "name": "HOOK_KEY", "value": "hunter2" }))
+    );
+    s.automation_replied(tag, Ok(Value::Null));
+    assert_eq!(s.automations.secrets.editing, None);
+    assert_eq!(
+        calls(&s),
+        ["GET /api/automation-secrets?project_id=p-a".to_owned()]
+    );
+    s.automations.unsent.clear();
+    s.automation_delete_secret("OLD".into());
+    assert_eq!(
+        calls(&s),
+        ["DELETE /api/automation-secrets?project_id=p-a&name=OLD".to_owned()]
+    );
+    let (tag, _) = s.automations.unsent.pop().expect("delete");
+    s.automation_replied(
+        tag,
+        Err(client::http::HttpError::Network("keyring locked".into())),
+    );
+    assert_eq!(s.automations.secrets.error.as_deref(), Some("keyring locked"));
+    assert!(!s.automations.secrets.busy);
+}
