@@ -384,7 +384,7 @@ impl State {
     pub fn select_project(&mut self, id: &str) {
         self.projects_step(projects::Event::SelectProject(id.to_owned()));
         // A project leaves the quick chat view (`leaveQuickChatView`).
-        self.new_chat.quick = None;
+        self.leave_quick_view("select-project");
         self.overlays.close(DRAWER);
         self.route = Route::Workspace;
     }

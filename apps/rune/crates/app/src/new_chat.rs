@@ -49,7 +49,7 @@ impl State {
             return self.open_new_quick_chat(reason);
         };
         // The launcher goes in the project tree; a quick chat on top would hide it.
-        self.new_chat.quick = None;
+        self.leave_quick_view(reason);
         self.route = Route::Workspace;
         self.overlays.close(DRAWER);
         let shown = self.workspace.project() == Some(project.as_str())
@@ -107,9 +107,32 @@ impl State {
         self.open_new_chat(None, Some(pane), "shortcut");
     }
 
-    /// Escape over the launcher overlay closes it.
+    /// `leaveQuickChatView`: the quick chat view closes and the project view shows again. A
+    /// quick launch whose chat has not started yet is cancelled, and its draft stays (#2052:
+    /// picking a project, or closing the launcher, before the chat starts cancels it).
+    pub(crate) fn leave_quick_view(&mut self, reason: &str) {
+        if self.new_chat.quick.take().is_none() {
+            return;
+        }
+        if self.composer.launching.as_ref().is_some_and(crate::launch::Launch::quick) {
+            self.composer.launching = None;
+            log::info!("[new-chat] reason={reason} cancelled a quick launch that had not started");
+        }
+        log::info!("[new-chat] reason={reason} left the quick chat view");
+    }
+
+    /// Escape over the launcher overlay, or over the quick chat launcher, closes it (the
+    /// launcher's `dismiss`).
     pub(crate) fn close_launcher_overlay(&mut self) -> bool {
-        if self.new_chat.quick.is_some() || self.workspace.launcher_pane().is_none() {
+        match self.new_chat.quick {
+            Some(QuickView::Launcher) => {
+                self.leave_quick_view("agentLauncher.dismiss");
+                return true;
+            }
+            Some(QuickView::Chat(_)) => return false,
+            None => {}
+        }
+        if self.workspace.launcher_pane().is_none() {
             return false;
         }
         self.workspace.hide_launcher()

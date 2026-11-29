@@ -88,7 +88,8 @@ impl State {
         } else {
             json!({ "config": config, "projectId": project_id })
         };
-        self.command(WsRequestType::SpawnAgent, spawn, Pending::LaunchSpawn);
+        self.composer.launch_seq += 1;
+        self.command(WsRequestType::SpawnAgent, spawn, Pending::LaunchSpawn(self.composer.launch_seq));
     }
 
     /// A launch needs the saved agent read, and `project_id`'s own workspace tree showing, so
@@ -133,7 +134,7 @@ impl State {
         } else {
             json!({ "agentId": agent_id, "cwd": launch.cwd, "projectId": launch.project_id })
         };
-        self.command(WsRequestType::CreateSession, create, Pending::LaunchSession(agent_id));
+        self.command(WsRequestType::CreateSession, create, Pending::LaunchSession(agent_id, self.composer.launch_seq));
     }
 
     pub(crate) fn launch_created(&mut self, agent_id: String, result: Result<Option<Value>, WsError>) {

@@ -251,3 +251,105 @@ fn new_tab_requests_wait_for_a_project_switch_to_settle() {
     assert_eq!(s.browser.focused, None, "no browser tab");
     assert_eq!(s.workspace.launcher_pane(), None, "no launcher");
 }
+
+/// The call id of the newest `kind` request sent.
+fn last_call(s: &State, kind: WsRequestType) -> u64 {
+    s.sync
+        .sent
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            Command::Call { call, kind: k, .. } if *k == kind => Some(*call),
+            _ => None,
+        })
+        .expect("a call of that kind")
+}
+
+/// The quick chat launcher open with "hi" sent: its agent is spawning.
+fn quick_launch_spawning() -> State {
+    let mut s = alpha_with_a_tab();
+    s.open_new_quick_chat("test");
+    let host = Host::Launcher(QUICK.into());
+    s.draft_mut(&host).edit.insert("hi");
+    s.composer_send(&host);
+    assert!(s.composer.launching.is_some(), "Send starts the quick launch");
+    s
+}
+
+#[test]
+fn escape_closes_the_quick_chat_launcher_but_not_a_quick_chat() {
+    let mut s = alpha_with_a_tab();
+    s.open_new_quick_chat("test");
+    assert!(s.close_launcher_overlay(), "Escape dismisses the quick launcher");
+    assert_eq!(s.new_chat.quick, None);
+    s.new_chat.quick = Some(QuickView::Chat("chat-q".into()));
+    assert!(!s.close_launcher_overlay(), "a quick chat stays");
+    assert_eq!(s.new_chat.quick, Some(QuickView::Chat("chat-q".into())));
+}
+
+#[test]
+fn picking_a_project_cancels_a_quick_launch_that_has_not_started() {
+    let mut s = quick_launch_spawning();
+    let spawn = last_call(&s, WsRequestType::SpawnAgent);
+    s.select_project("p-b");
+    assert_eq!(s.new_chat.quick, None);
+    assert!(s.composer.launching.is_none(), "the quick launch is cancelled");
+    s.apply(client::ws::Output::Reply { call: spawn, result: Ok(Some(json!({ "agentId": "agent-q" }))) });
+    assert!(calls(&s, WsRequestType::CreateSession).is_empty(), "no chat is created");
+    assert_eq!(s.draft(&Host::Launcher(QUICK.into())).map(|d| d.edit.text.clone()), Some("hi".into()), "the draft stays");
+}
+
+#[test]
+fn a_cancelled_quick_launchs_late_reply_does_not_start_the_next_launch() {
+    let mut s = quick_launch_spawning();
+    let stale = last_call(&s, WsRequestType::SpawnAgent);
+    assert!(s.close_launcher_overlay(), "Escape closes the launcher and cancels the launch");
+    assert!(s.composer.launching.is_none());
+    s.open_new_quick_chat("again");
+    s.composer_send(&Host::Launcher(QUICK.into()));
+    let fresh = last_call(&s, WsRequestType::SpawnAgent);
+    assert_ne!(stale, fresh);
+    s.apply(client::ws::Output::Reply { call: stale, result: Ok(Some(json!({ "agentId": "agent-old" }))) });
+    assert!(calls(&s, WsRequestType::CreateSession).is_empty(), "the stale reply is dropped");
+    s.apply(client::ws::Output::Reply { call: fresh, result: Ok(Some(json!({ "agentId": "agent-new" }))) });
+    let created = calls(&s, WsRequestType::CreateSession);
+    assert_eq!(created, vec![json!({ "agentId": "agent-new", "kind": "quick" })]);
+}
+
+#[test]
+fn opening_a_chat_leaves_the_quick_chat_view() {
+    let mut s = alpha_with_a_tab();
+    s.open_new_quick_chat("test");
+    s.open_chat("chat-1");
+    assert_eq!(s.new_chat.quick, None, "the chat's tab is not hidden under the quick view");
+}
+
+fn label_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).and_then(|e| e.label.clone())
+}
+
+#[test]
+fn the_phone_header_and_more_sheet_read_as_a_quick_chat() {
+    let mut s = alpha_with_a_tab();
+    s.open_new_quick_chat("test");
+    let mut rt = Runtime::new(s, crate::view, (390.0, 844.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert_eq!(label_of(&rt, "phone-project-line").as_deref(), Some("Quick chat, no project, switch project"));
+    tap(&mut rt, "phone-more-button");
+    rt.frame(0.3);
+    for key in ["more-git", "more-files", "more-terminal", "more-project-settings"] {
+        assert!(!present(&rt, key), "a quick chat has no {key}");
+    }
+    rt.state.close(crate::phone::MORE);
+    rt.state.leave_quick_view("test");
+    rt.invalidate();
+    rt.frame(0.6);
+    rt.frame(0.9);
+    assert_eq!(label_of(&rt, "phone-project-line").as_deref(), Some("alpha · main, switch project"));
+    tap(&mut rt, "phone-more-button");
+    rt.frame(1.2);
+    for key in ["more-git", "more-files", "more-terminal", "more-project-settings"] {
+        assert!(present(&rt, key), "a project shows {key}");
+    }
+}

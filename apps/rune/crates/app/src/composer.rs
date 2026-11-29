@@ -132,6 +132,8 @@ pub struct ComposerUi {
     pub morphed: BTreeMap<String, String>,
     /// The launcher's chat being started.
     pub launching: Option<crate::launch::Launch>,
+    /// The number of the newest launch: a cancelled launch's late replies are dropped.
+    pub launch_seq: u64,
     /// The composer the phone's Add to chat sheet writes into.
     pub sheet_host: Option<Host>,
     /// The agent and model selector's favorites, saved model lists and agent catalog.
