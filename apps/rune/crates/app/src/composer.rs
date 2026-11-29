@@ -58,6 +58,10 @@ pub struct Draft {
     /// The agent and model selector's panel (`useSelectorPanelState`) and its search field.
     pub selector: model::selector::PanelUiState,
     pub selector_search: TextEdit,
+    /// The in-picker sign-in's API key, gateway URL and gateway key fields.
+    pub selector_api_key: TextEdit,
+    pub selector_gateway_url: TextEdit,
+    pub selector_gateway_key: TextEdit,
 }
 
 impl Default for Draft {
@@ -77,6 +81,9 @@ impl Default for Draft {
             switch_confirm: None,
             selector: model::selector::PanelUiState::default(),
             selector_search: crate::composer_selector::fresh_search(),
+            selector_api_key: crate::composer_selector::fresh_search(),
+            selector_gateway_url: crate::composer_selector::fresh_search(),
+            selector_gateway_key: crate::composer_selector::fresh_search(),
         }
     }
 }
@@ -590,9 +597,9 @@ impl State {
             ui::composer::selector::SelectorHooks {
                 act: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.selector_act(&act_host, act, tx)),
                 search_edit: field(|d| &mut d.selector_search, search_host),
-                api_key_edit: field(|d| &mut d.selector_search, host.clone()),
-                gateway_url_edit: field(|d| &mut d.selector_search, host.clone()),
-                gateway_key_edit: field(|d| &mut d.selector_search, host.clone()),
+                api_key_edit: field(|d| &mut d.selector_api_key, host.clone()),
+                gateway_url_edit: field(|d| &mut d.selector_gateway_url, host.clone()),
+                gateway_key_edit: field(|d| &mut d.selector_gateway_key, host.clone()),
             }
         };
         let (edit_host, key_host, paste_host, pick_host, hover_host, menu_host, add_host, rm_host) = (

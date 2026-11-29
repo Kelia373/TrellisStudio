@@ -333,7 +333,7 @@ impl State {
             pinned_name: model_name.unwrap_or_default(),
             starred_ids,
             open_flyout: draft.selector.open_flyout.clone(),
-            setup: None,
+            setup: self.selector_setup_view(host, draft),
             other_sign_in: None,
             badges,
             not_set_up,

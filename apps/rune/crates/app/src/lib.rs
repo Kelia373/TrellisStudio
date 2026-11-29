@@ -51,6 +51,7 @@ mod command_history;
 mod composer;
 mod composer_agents;
 mod composer_selector;
+mod composer_selector_setup;
 mod composer_selector_view;
 mod composer_sheet;
 mod composer_view;

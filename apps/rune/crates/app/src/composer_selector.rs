@@ -41,6 +41,10 @@ pub struct SelectorUi {
     pub launcher_picks: BTreeMap<Host, (String, Value)>,
     /// A model pick a cancel-then-switch arms with, by session.
     pub(crate) arm_picks: BTreeMap<String, SwitchModelPick>,
+    /// The setup screen's `acp/agents` write on the wire.
+    pub(crate) setup_save: Option<crate::composer_selector_setup::SetupSave>,
+    /// The sign-in running from the selector: (config, method).
+    pub(crate) signing_in: Option<(String, String)>,
 }
 
 /// A selector read or write on the wire.
@@ -114,7 +118,10 @@ impl State {
             SelectorAct::SearchKey(key) => self.selector_key(host, key, tx),
             SelectorAct::SelectTab(config_id) => self.selector_open_agent(host, &config_id, tx),
             SelectorAct::ShowMore => self.draft_mut(host).selector.show_more(),
-            SelectorAct::OpenSetup(config_id) => self.draft_mut(host).selector.open_setup(config_id),
+            SelectorAct::OpenSetup(config_id) => {
+                self.draft_mut(host).selector.open_setup(config_id);
+                self.selector_setup_opened(host);
+            }
             SelectorAct::SetupBack => {
                 let ui = &mut self.draft_mut(host).selector;
                 ui.setup_config_id = None;
@@ -171,14 +178,28 @@ impl State {
             }
             SelectorAct::CancelSwitch => self.composer_switch(host, ui::composer::agent_menu::SwitchAct::Cancel, tx),
             SelectorAct::OpenSheet => self.open_model_sheet(host),
-            act @ (SelectorAct::SetupStart
-            | SelectorAct::SetupRetry
-            | SelectorAct::Install(_)
-            | SelectorAct::StatusSignIn
-            | SelectorAct::SignInMethod { .. }
-            | SelectorAct::SignInApiKey { .. }
-            | SelectorAct::SignInGateway { .. }) => {
-                log::info!("[composer] selector action not wired in the Rune client yet: {}", act_name(&act));
+            SelectorAct::SetupStart => self.selector_setup_start(host),
+            SelectorAct::SetupRetry => self.selector_setup_retry(host),
+            SelectorAct::Install(config_id) => {
+                self.draft_mut(host).selector.open_setup(config_id);
+                self.selector_setup_start(host);
+            }
+            SelectorAct::StatusSignIn => {
+                if let Some(config_id) = self.selector_ctx(host).effective().map(str::to_owned) {
+                    self.draft_mut(host).selector.open_setup(config_id);
+                    self.selector_setup_opened(host);
+                }
+            }
+            SelectorAct::SignInMethod { config_id, method_id } => self.selector_sign_in(host, &config_id, &method_id, None),
+            SelectorAct::SignInApiKey { config_id, method_id } => {
+                if let Some(input) = self.selector_api_key_input(host) {
+                    self.selector_sign_in(host, &config_id, &method_id, Some(input));
+                }
+            }
+            SelectorAct::SignInGateway { config_id, method_id } => {
+                if let Some(input) = self.selector_gateway_input(host) {
+                    self.selector_sign_in(host, &config_id, &method_id, Some(input));
+                }
             }
         }
     }
@@ -570,17 +591,4 @@ impl State {
 enum SearchRow {
     Model { config_id: Option<String>, model_id: String },
     Agent(String),
-}
-
-fn act_name(act: &SelectorAct) -> &'static str {
-    match act {
-        SelectorAct::SetupStart => "setup start",
-        SelectorAct::SetupRetry => "setup retry",
-        SelectorAct::Install(_) => "install",
-        SelectorAct::StatusSignIn => "sign in",
-        SelectorAct::SignInMethod { .. } => "sign-in method",
-        SelectorAct::SignInApiKey { .. } => "API key sign-in",
-        SelectorAct::SignInGateway { .. } => "gateway sign-in",
-        _ => "other",
-    }
 }

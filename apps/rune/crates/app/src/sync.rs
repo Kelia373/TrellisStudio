@@ -35,6 +35,8 @@ pub enum Shared {
     Shortcuts,
     /// `settings/pinned-commands`: the palette's pinned rows.
     PinnedCommands,
+    /// `acp/agents`: the agent configs (the selector's setup saves one).
+    AcpAgents,
 }
 
 impl Shared {
@@ -43,6 +45,7 @@ impl Shared {
             Shared::AppSettings => "shared/lww/settings/app",
             Shared::Shortcuts => "shared/lww/settings/keyboard-shortcuts",
             Shared::PinnedCommands => "shared/lww/settings/pinned-commands",
+            Shared::AcpAgents => "shared/lww/acp/agents",
         }
     }
 }
@@ -268,7 +271,7 @@ impl State {
             return;
         }
         self.composer.agents_asked = true;
-        self.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), Pending::ReadAgents);
+        self.call(WsRequestType::StoreRead, json!({ "key": Shared::AcpAgents.host_key() }), Pending::ReadAgents);
         let key = self.device_key("agents/last-selected");
         self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::ReadLastAgent);
     }
@@ -507,7 +510,7 @@ impl State {
                     match shared {
                         Shared::AppSettings => self.settings_loaded(Err(e.code.clone())),
                         Shared::PinnedCommands => self.pinned_commands_unread(&e.code),
-                        Shared::Shortcuts => {}
+                        Shared::Shortcuts | Shared::AcpAgents => {}
                     }
                 }
             },
@@ -521,6 +524,9 @@ impl State {
                         self.sync.revisions.insert(shared, revision);
                     }
                     self.sync.writing.remove(&shared);
+                    if shared == Shared::AcpAgents {
+                        self.selector_agents_saved(Ok(()));
+                    }
                     if let Some(next) = self.sync.queued.remove(&shared) {
                         self.write_shared(shared, next);
                     } else if let Some(merged) = merged_value(reply.as_ref()) {
@@ -540,11 +546,20 @@ impl State {
                         e.code,
                         e.message
                     );
-                    self.toast_error("Failed to save the setting", &e.message);
+                    if shared == Shared::AcpAgents {
+                        // The selector's setup screen shows the failure itself.
+                        self.selector_agents_saved(Err(e.message.clone()));
+                    } else {
+                        self.toast_error("Failed to save the setting", &e.message);
+                    }
                 }
             },
             Pending::ReadAgents => match result {
-                Ok(reply) => self.agents_loaded(stored_value(reply)),
+                Ok(reply) => {
+                    let revision = reply.as_ref().and_then(|r| r.get("revision")).and_then(Value::as_u64).unwrap_or(0);
+                    self.sync.revisions.insert(Shared::AcpAgents, revision);
+                    self.agents_loaded(stored_value(reply));
+                }
                 Err(e) => {
                     log::warn!("[app] reading the agent configs failed: {}", e.code);
                     self.agents_read_lost(&e);
@@ -839,6 +854,11 @@ impl State {
             json!({ "key": key, "value": persistence::stored(value) }),
             pending,
         );
+    }
+
+    /// Whether this client has read (or written) a shared key, so it may write it.
+    pub(crate) fn shared_read(&self, shared: Shared) -> bool {
+        self.sync.revisions.contains_key(&shared)
     }
 
     /// Writes a shared key over the revision this client read; a key never read stays

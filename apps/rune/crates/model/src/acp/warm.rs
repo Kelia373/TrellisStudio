@@ -577,3 +577,40 @@ impl State {
         self.kill_agent(agent_id.to_owned(), Killer::Quiet, fx);
     }
 }
+
+/// Where one config's prepared chat in a folder stands, for the selector's setup screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrepareStatus {
+    pub prepared: bool,
+    pub preparing: bool,
+    /// The recorded `PrepareChatError`, when the last prepare failed.
+    pub error: Option<Value>,
+}
+
+impl State {
+    /// `prepareChatKey(config, cwd, undefined)`.
+    #[must_use]
+    pub fn prepare_key(config_id: &str, cwd: &str) -> String {
+        prepare_chat_key(config_id, cwd, None)
+    }
+
+    /// The prepared chat of `config_id` in `cwd` (`preparedSessions`, `preparingChatKeys`,
+    /// `prepareChatErrors`).
+    #[must_use]
+    pub fn prepare_status(&self, config_id: &str, cwd: &str) -> PrepareStatus {
+        let key = prepare_chat_key(config_id, cwd, None);
+        PrepareStatus {
+            prepared: self.prepared_sessions.contains_key(&key),
+            preparing: self.preparing_chat_keys.contains_key(&key),
+            error: self.prepare_chat_errors.get(&key).cloned(),
+        }
+    }
+
+    /// The live agent `prepareChat` registered for a config in a folder
+    /// (`configToLiveAgent[agentReuseKey(config, cwd, project)]`).
+    #[must_use]
+    pub fn live_agent_for(&self, config_id: &str, cwd: &str, project_id: Option<&str>) -> Option<String> {
+        let key = super::reuse_key::agent_reuse_key(config_id, cwd, project_id, None);
+        self.config_to_live_agent.get(&key).and_then(Value::as_str).map(str::to_owned)
+    }
+}

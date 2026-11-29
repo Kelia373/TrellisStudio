@@ -92,6 +92,14 @@ impl State {
 
     /// The host's answer to an agent, session or switch command.
     pub(crate) fn agent_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        let authenticate = matches!(effect, Effect::Authenticate { .. });
+        self.agent_command_answered(effect, result);
+        if authenticate {
+            self.selector_sign_in_settled();
+        }
+    }
+
+    fn agent_command_answered(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
         match result {
             Ok(reply) => {
                 let reply = reply.unwrap_or(Value::Null);

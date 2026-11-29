@@ -109,3 +109,53 @@ fn a_saved_model_list_whose_read_failed_is_read_again() {
     s.selector_act(&host, SelectorAct::Open(true), &mut tx);
     assert!(catalog_reads(&s, from).is_empty(), "a resolved read is not repeated");
 }
+
+/// Answers the `acp/agents` read with `list`, as the host does.
+fn read_agents(s: &mut crate::State, list: Value) {
+    let call = store_calls(s, WsRequestType::StoreRead, 0)
+        .into_iter()
+        .rev()
+        .find(|(_, k, _)| k == "shared/lww/acp/agents")
+        .map(|(c, _, _)| c);
+    match call {
+        Some(call) => s.apply(Output::Reply { call, result: Ok(Some(json!({ "revision": 3, "value": { "_version": 1, "data": list } }))) }),
+        None => panic!("the agent configs were never read"),
+    }
+}
+
+#[test]
+fn setup_saves_the_agent_list_over_its_revision_and_rolls_back_when_refused() {
+    let mut s = loaded();
+    s.read_agents();
+    read_agents(&mut s, json!([{ "id": "agent-1", "name": "Agent", "command": "agent", "args": [], "env": {} }]));
+    assert_eq!(s.composer.agents.len(), 1);
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.selector_act(&host, SelectorAct::OpenSetup("agent-1".into()), &mut tx);
+
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::SetupStart, &mut tx);
+    let writes: Vec<_> = s.sync.sent[from..]
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { call, kind: WsRequestType::StoreWrite, payload, .. } if payload["key"] == "shared/lww/acp/agents" => {
+                Some((*call, payload.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes.len(), 1, "one write of the whole list");
+    assert_eq!(writes[0].1["baseRevision"], 3, "over the revision read");
+    assert_eq!(s.draft(&host).map(|d| d.selector.setup_save.clone()), Some(model::selector::SaveState::Saving));
+
+    let error = WsError { code: "store_error".into(), message: "disk full".into(), details: None };
+    s.apply(Output::Reply { call: writes[0].0, result: Err(error) });
+    assert_eq!(
+        s.draft(&host).map(|d| d.selector.setup_save.clone()),
+        Some(model::selector::SaveState::Failed { message: "disk full".into() }),
+        "the setup screen shows the failure"
+    );
+    assert_eq!(s.composer.agents.len(), 1, "the list is rolled back");
+    assert!(s.toasts.is_empty(), "no generic settings toast");
+}
