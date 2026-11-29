@@ -179,6 +179,10 @@ vi.mock('@/hooks/use-server-admits-remote-writes', () => ({
   useServerAdmitsRemoteWrites: () => true
 }))
 
+// The chat transcript the composer reads (`useAcpMessages`): the prompt
+// history suite seeds user prompts here; every other suite keeps it empty.
+const { composerMessages } = vi.hoisted(() => ({ composerMessages: { current: [] as unknown[] } }))
+
 // Mobile dock tests flip this; every other suite runs the desktop shell.
 const { mobileRef } = vi.hoisted(() => ({ mobileRef: { current: false } }))
 vi.mock('@/hooks/use-mobile-web-shell', async (importActual) => ({
@@ -279,7 +283,7 @@ vi.mock('@/stores/acp-store', () => {
         ? (mockAgentConfigs.current.find((c) => c.id === agentConfigId)?.icon ?? null)
         : null,
     useSessionUsage: () => null,
-    useAcpMessages: () => [],
+    useAcpMessages: () => composerMessages.current,
     // Story 1.8: ChatInputBar reads the global MCP server count for the
     // read-only MCP badge; Story 4 added the switcher's seams above
     // (agentConfigs/switching/arm/cancel/cancelPrompt/saveAgentConfig).
@@ -3125,5 +3129,154 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
   it('keeps the start screen composer open', () => {
     renderInputBar({ startScreen: true })
     expect(body()).toBeNull()
+  })
+})
+
+describe('ChatInputBar prompt history (ArrowUp / ArrowDown)', () => {
+  function userPrompt(id: string, text: string) {
+    return { id, role: 'user', blocks: [{ type: 'text', text }], streaming: false, timestamp: 0 }
+  }
+
+  // jsdom has no layout: ProseMirror's own ArrowUp/ArrowDown caret move reads
+  // Range rects. Empty rects let the editor-owned paths run without throwing.
+  const rangeProto = Range.prototype as Partial<Range>
+  const hadClientRects = typeof rangeProto.getClientRects === 'function'
+  const hadBoundingRect = typeof rangeProto.getBoundingClientRect === 'function'
+
+  beforeEach(() => {
+    if (!hadClientRects) rangeProto.getClientRects = () => [] as unknown as DOMRectList
+    if (!hadBoundingRect) rangeProto.getBoundingClientRect = () => new DOMRect()
+    composerMessages.current = [
+      userPrompt('m1', 'first prompt'),
+      { id: 'a1', role: 'agent', blocks: [{ type: 'text', text: 'reply' }], streaming: false },
+      userPrompt('m2', 'second prompt')
+    ]
+  })
+  afterEach(() => {
+    composerMessages.current = []
+    mobileRef.current = false
+    if (!hadClientRects) delete rangeProto.getClientRects
+    if (!hadBoundingRect) delete rangeProto.getBoundingClientRect
+  })
+
+  async function renderReady() {
+    renderInputBar()
+    // The persisted draft read settles before the composer takes history keys.
+    await waitFor(() => expect(getComposerValue()).toBe(''))
+  }
+
+  it('loads the newest prompt, then older ones, and shows the position', async () => {
+    await renderReady()
+
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
+    expect(screen.getByText('History 1/2')).toBeInTheDocument()
+
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('first prompt'))
+    expect(screen.getByText('History 2/2')).toBeInTheDocument()
+
+    // The oldest entry stays put.
+    pressComposerKey('ArrowUp')
+    expect(getComposerValue()).toBe('first prompt')
+    expect(screen.getByText('History 2/2')).toBeInTheDocument()
+  })
+
+  it('walks back with ArrowDown and gives the unsent draft back past the newest prompt', async () => {
+    await renderReady()
+    setComposerValue('my draft')
+    setComposerCaret(0)
+
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('first prompt'))
+
+    pressComposerKey('ArrowDown')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
+    pressComposerKey('ArrowDown')
+    await waitFor(() => expect(getComposerValue()).toBe('my draft'))
+    expect(screen.queryByText(/^History \d+\/\d+$/)).not.toBeInTheDocument()
+  })
+
+  it('leaves ArrowDown to the editor while not browsing history', async () => {
+    await renderReady()
+    setComposerValue('my draft')
+
+    pressComposerKey('ArrowDown')
+    expect(getComposerValue()).toBe('my draft')
+    expect(screen.queryByText(/^History \d+\/\d+$/)).not.toBeInTheDocument()
+  })
+
+  it('keeps ArrowUp for caret movement when the caret is below the first line', async () => {
+    await renderReady()
+    setComposerValue('line one\nline two')
+    setComposerCaret('line one\nline'.length)
+
+    pressComposerKey('ArrowUp')
+    expect(getComposerValue()).toBe('line one\nline two')
+    expect(screen.queryByText(/^History \d+\/\d+$/)).not.toBeInTheDocument()
+  })
+
+  it('ignores ArrowUp with a modifier or during IME composition', async () => {
+    await renderReady()
+
+    pressComposerKey('ArrowUp', { shiftKey: true })
+    pressComposerKey('ArrowUp', { altKey: true })
+    pressComposerKey('ArrowUp', { isComposing: true })
+    expect(getComposerValue()).toBe('')
+  })
+
+  it('ends history browsing once the recalled prompt is edited', async () => {
+    await renderReady()
+
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
+    setComposerValue('second prompt, edited')
+
+    expect(screen.queryByText(/^History \d+\/\d+$/)).not.toBeInTheDocument()
+    // A new ArrowUp starts over from the newest prompt and keeps the edit as the draft.
+    setComposerCaret(0)
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
+    pressComposerKey('ArrowDown')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt, edited'))
+  })
+
+  it('keeps its prompt list while browsing and reads the new prompts on the next browse', async () => {
+    await renderReady()
+
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
+    // A queued prompt lands mid-browse: the position does not shift.
+    composerMessages.current = [...composerMessages.current, userPrompt('m3', 'third prompt')]
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('first prompt'))
+    expect(screen.getByText('History 2/2')).toBeInTheDocument()
+
+    pressComposerKey('ArrowDown')
+    await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
+    pressComposerKey('ArrowDown')
+    await waitFor(() => expect(getComposerValue()).toBe(''))
+
+    pressComposerKey('ArrowUp')
+    await waitFor(() => expect(getComposerValue()).toBe('third prompt'))
+    expect(screen.getByText('History 1/3')).toBeInTheDocument()
+  })
+
+  it('does nothing when the chat has no prompts yet', async () => {
+    composerMessages.current = []
+    await renderReady()
+
+    pressComposerKey('ArrowUp')
+    expect(getComposerValue()).toBe('')
+  })
+
+  it('is off on the mobile shell', async () => {
+    mobileRef.current = true
+    await renderReady()
+
+    pressComposerKey('ArrowUp')
+    expect(getComposerValue()).toBe('')
   })
 })

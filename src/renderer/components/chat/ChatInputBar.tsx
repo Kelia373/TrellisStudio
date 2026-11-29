@@ -63,6 +63,7 @@ import { ChatComposerEditor, focusComposerFromRowPress } from './composer/ChatCo
 import { ComposerAddMenu } from './composer/ComposerAddMenu'
 import { ComposerAddSheet } from './composer/ComposerAddSheet'
 import { ComposerConnectorsButton, ComposerFootRow, ComposerRaised } from './composer/ComposerFoot'
+import { ComposerHistoryHint } from './composer/ComposerHistoryHint'
 import { ComposerSendButton } from './composer/ComposerSendButton'
 import { blurComposerEditor, insertComposerTrigger } from './composer/insert-composer-trigger'
 import { insertComposerTool } from './composer/insert-pill'
@@ -87,6 +88,7 @@ import { useComposerCaretRestore, useComposerMentionSelect } from './use-compose
 import { useComposerDraft } from './use-composer-draft'
 import { useComposerDraftStart } from './use-composer-draft-start'
 import { useComposerMentions } from './use-composer-mentions'
+import { useComposerPromptHistory } from './use-composer-prompt-history'
 import { useComposerSendLock } from './use-composer-send-lock'
 import { useScrollEditorOnOsk } from './use-scroll-editor-on-osk'
 
@@ -421,6 +423,16 @@ export function ChatInputBar({
     handlePaste
   })
 
+  const { onHistoryKeyDown, position: historyPosition } = useComposerPromptHistory({
+    messages,
+    value,
+    setValue,
+    editorRef,
+    scheduleRestoreCaret,
+    onRecall: (text) => updateMentionsStable(text, text.length),
+    enabled: !disabled && !sending && draftHydrated && !isMobileShell
+  })
+
   const canSend = !disabled && !sending && (value.trim().length > 0 || attachments.length > 0)
   const showStop = busy && !canSend
 
@@ -493,6 +505,7 @@ export function ChatInputBar({
       // and morphs send/stop). Ctrl/Cmd+Enter is part of the frozen
       // accessibility baseline (parity with `AgentLauncher`).
       if (onSlashOrMentionKeyDown(event) === true) return true
+      if (onHistoryKeyDown(event) === true) return true
       if (event.key === 'Escape' && busy) {
         event.preventDefault()
         onCancel()
@@ -524,7 +537,7 @@ export function ChatInputBar({
       }
       return undefined
     },
-    [onSlashOrMentionKeyDown, busy, showStop, onCancel, submit, isMobileShell]
+    [onSlashOrMentionKeyDown, onHistoryKeyDown, busy, showStop, onCancel, submit, isMobileShell]
   )
 
   // Load externally-seeded text (edit a message, pick a starter prompt), then
@@ -733,6 +746,7 @@ export function ChatInputBar({
                   onRemove={removeAttachmentKeepFocus}
                   removeDisabled={disabled || sending}
                 />
+                {historyPosition && <ComposerHistoryHint {...historyPosition} />}
                 {/* Opens on focus: the body's height and the editor's place are
                   set by useComposerFold; the toolbar sits on the body's bottom. */}
                 <div
