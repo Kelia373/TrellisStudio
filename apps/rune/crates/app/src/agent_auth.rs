@@ -3,7 +3,7 @@
 //! pasted redirect addresses are credentials in transit: they cross only to the
 //! host route that needs them and are never logged.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use model::acp::Event;
 use rune::{El, TextEdit, Tx, col, row, text};
@@ -17,13 +17,23 @@ use ui::{Button, ButtonSize, ButtonVariant, Input};
 use crate::State;
 use crate::sync::Pending;
 
+/// One browser prompt's paste-back draft and delivery.
+#[derive(Clone, Default)]
+pub struct BrowserAuth {
+    pub redirect: TextEdit,
+    pub delivering: bool,
+}
+
 /// The mutable fields of the browser paste-back and device-code prompts.
 #[derive(Default)]
 pub struct AgentAuthUi {
-    pub redirect: TextEdit,
-    pub delivering: bool,
+    /// Each browser prompt keeps its own redirect draft and in-flight delivery.
+    pub browsers: BTreeMap<String, BrowserAuth>,
     /// `agent\0request` elicitations the user already opened and accepted.
     pub accepted: BTreeSet<String>,
+    /// True only while the model settles a failed sign-in response; its refusal
+    /// is already named by the prompt's own toast.
+    pub response_rejection: bool,
 }
 
 fn prompt_key(agent_id: &str, request_id: &str) -> String {
@@ -131,7 +141,7 @@ pub(crate) fn split_code(message: &str) -> Option<(String, String)> {
 }
 
 impl State {
-    fn agent_auth_name(&self, agent_id: &str) -> String {
+    pub(crate) fn agent_auth_name(&self, agent_id: &str) -> String {
         if self.accounts_ui.sign_in.as_ref().is_some_and(|sign| sign.agent_id.as_deref() == Some(agent_id)) {
             return self.accounts_ui.sign_in.as_ref().map(|sign| sign.target.provider.name()).unwrap_or_default().to_owned();
         }
@@ -166,6 +176,23 @@ impl State {
         }
     }
 
+    pub(crate) fn agent_auth_forget_accept(&mut self, agent_id: &str, request_id: &str) {
+        self.agent_auth.accepted.remove(&prompt_key(agent_id, request_id));
+    }
+
+    /// Drop prompt-local input once the model no longer shows that prompt.
+    pub(crate) fn agent_auth_prune(&mut self) {
+        self.agent_auth.browsers.retain(|agent_id, _| {
+            self.chat.acp.pending_sign_in.get(agent_id).and_then(|prompt| prompt.get("kind")).and_then(Value::as_str) == Some("browser")
+        });
+        self.agent_auth.accepted.retain(|key| {
+            let Some((agent_id, request_id)) = key.split_once('\0') else { return false };
+            self.chat.acp.pending_sign_in.get(agent_id).is_some_and(|prompt| {
+                prompt.get("kind").and_then(Value::as_str) == Some("elicitation") && prompt.get("requestId").and_then(Value::as_str) == Some(request_id)
+            })
+        });
+    }
+
     pub(crate) fn agent_auth_accept(&mut self, agent_id: String) {
         if let Some(request) = self
             .chat
@@ -182,22 +209,24 @@ impl State {
     /// `handleDeliver`: the loopback redirect goes to the host without ever
     /// entering a log line.
     pub(crate) fn agent_auth_complete(&mut self, agent_id: String) {
-        let url = self.agent_auth.redirect.text.trim().to_owned();
+        let url = self.agent_auth.browsers.entry(agent_id.clone()).or_default().redirect.text.trim().to_owned();
         if !loopback(&url) {
             self.toasts.push(self.now, ui::overlay::ToastKind::Error, "Paste the failed localhost address your browser landed on (http://localhost or 127.0.0.1).", None);
             return;
         }
-        self.agent_auth.delivering = true;
+        self.agent_auth.browsers.entry(agent_id.clone()).or_default().delivering = true;
         self.command(WsRequestType::AcpDeliverAuthRedirect, json!({ "agentId": agent_id, "url": url }), Pending::AgentAuthRedirect(agent_id));
     }
 
     pub(crate) fn agent_auth_redirect_settled(&mut self, agent_id: String, result: Result<Option<Value>, WsError>) {
-        self.agent_auth.delivering = false;
+        if let Some(browser) = self.agent_auth.browsers.get_mut(&agent_id) {
+            browser.delivering = false;
+        }
         match result {
             Ok(reply) => {
                 let status = reply.as_ref().and_then(|r| r.get("status")).and_then(Value::as_i64).unwrap_or_default();
                 if (200..400).contains(&status) {
-                    self.agent_auth.redirect = TextEdit::new("");
+                    self.agent_auth.browsers.remove(&agent_id);
                     self.toasts.push(self.now, ui::overlay::ToastKind::Success, "Redirect delivered — finishing sign-in.", None);
                     self.acp_step(Event::CompleteBrowserAuth(agent_id));
                 } else {
@@ -238,17 +267,19 @@ fn browser_dialog(s: &State, t: &'static Tokens, agent_id: &str, prompt: &Value,
     let c = &t.colors;
     let name = s.agent_auth_name(agent_id);
     let url = prompt.get("url").and_then(Value::as_str).unwrap_or_default();
-    let input = Input::new(&s.agent_auth.redirect)
+    let browser = s.agent_auth.browsers.get(agent_id).cloned().unwrap_or_default();
+    let input_agent = agent_id.to_owned();
+    let input = Input::new(&browser.redirect)
         .placeholder("http://127.0.0.1:PORT/callback?code=…")
         .label("Paste the redirect address")
-        .disabled(s.agent_auth.delivering)
+        .disabled(browser.delivering)
         .build(t)
         .key("redirect")
-        .on_edit(|s: &mut State| &mut s.agent_auth.redirect)
+        .on_edit(move |s: &mut State| &mut s.agent_auth.browsers.entry(input_agent.clone()).or_default().redirect)
         .on_submit({
             let agent_id = agent_id.to_owned();
             move |s: &mut State, _tx: &mut Tx| {
-                if !s.agent_auth.delivering {
+                if !s.agent_auth.browsers.get(&agent_id).is_some_and(|browser| browser.delivering) {
                     s.agent_auth_complete(agent_id.clone());
                 }
             }
@@ -263,13 +294,13 @@ fn browser_dialog(s: &State, t: &'static Tokens, agent_id: &str, prompt: &Value,
     let id = agent_id.to_owned();
     let id_complete = agent_id.to_owned();
     let id_close = agent_id.to_owned();
-    let can = !s.agent_auth.delivering && !s.agent_auth.redirect.text.trim().is_empty();
+    let can = !browser.delivering && !browser.redirect.text.trim().is_empty();
     Dialog::new(format!("agent-auth-browser-{agent_id}"), format!("Finish signing in to {name}"))
         .description(format!("{name} tried to open a sign-in page, but this machine cannot open a browser. Open the link on your own device and sign in, then paste the failed localhost address your browser lands on back here."))
         .width(520.0)
         .child(body)
-        .footer(Button::new("Dismiss").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(s.agent_auth.delivering).build(t).key("dismiss").on_press(move |s: &mut State| s.agent_auth_dismiss(id.clone())))
-        .footer(Button::new(if s.agent_auth.delivering { "Delivering…" } else { "Complete sign-in" }).size(ButtonSize::Sm).disabled(!can).build(t).key("complete").on_press(move |s: &mut State| s.agent_auth_complete(id_complete.clone())))
+        .footer(Button::new("Dismiss").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(browser.delivering).build(t).key("dismiss").on_press(move |s: &mut State| s.agent_auth_dismiss(id.clone())))
+        .footer(Button::new(if browser.delivering { "Delivering…" } else { "Complete sign-in" }).size(ButtonSize::Sm).disabled(!can).build(t).key("complete").on_press(move |s: &mut State| s.agent_auth_complete(id_complete.clone())))
         .open(true)
         .on_close(move |s: &mut State| s.agent_auth_dismiss(id_close.clone()))
         .build(t, layer);

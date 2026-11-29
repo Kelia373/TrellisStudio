@@ -1,5 +1,5 @@
 use client::link::Status;
-use client::ws::Output;
+use client::ws::{Command, Output};
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use troupe_protocol::ws::WsWatchName;
@@ -44,6 +44,15 @@ fn names(s: &State) -> Vec<&str> {
         .iter()
         .map(|p| p.name.as_str())
         .collect()
+}
+
+#[test]
+fn the_agents_watch_starts_with_the_connection() {
+    let s = connected();
+    assert!(
+        s.sync.sent.iter().any(|command| matches!(command, Command::Watch { watch, .. } if *watch == WsWatchName::Agents)),
+        "settings sign-in prompts do not wait for a workspace record"
+    );
 }
 
 #[test]

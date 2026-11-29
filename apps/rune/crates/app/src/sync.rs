@@ -187,7 +187,11 @@ impl State {
     pub(crate) fn begin(&mut self) {
         self.status = Status::Connecting;
         self.composer.agents_asked = false;
-        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory] {
+        // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
+        // arrive on this watch rather than on a session log. Settings can start
+        // an account sign-in before a workspace record exists, so it is part of
+        // the connection's first subscriptions.
+        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory, WsWatchName::Agents] {
             self.send(Command::Watch {
                 watch,
                 scope: String::new(),
@@ -262,17 +266,14 @@ impl State {
         );
     }
 
-    /// The composers' agent reads (`acp/agents`, `agents/last-selected`), once the first
-    /// workspace shows; asked again after a reconnect.
+    /// The composers' agent reads (`acp/agents`, `agents/last-selected`); asked
+    /// again after a reconnect. Settings can need them before a workspace shows.
     pub(crate) fn read_agents(&mut self) {
         let down = matches!(self.status, Status::Reconnecting { .. } | Status::Halted { .. } | Status::Stopped);
-        if self.host.is_none() || down || self.composer.agents_asked || self.workspace.record().is_none() {
+        if self.host.is_none() || down || self.composer.agents_asked {
             return;
         }
         self.composer.agents_asked = true;
-        // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
-        // arrive on this watch rather than on a session log.
-        self.send(Command::Watch { watch: WsWatchName::Agents, scope: String::new() });
         self.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), Pending::ReadAgents);
         self.call(WsRequestType::GetAcpAgentOverlay, json!({}), Pending::ReadAgentOverlay);
         let key = self.device_key("agents/last-selected");

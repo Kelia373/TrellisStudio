@@ -97,6 +97,10 @@ impl State {
     /// The host's answer to an agent, session or switch command.
     pub(crate) fn agent_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
         let authenticate = matches!(effect, Effect::Authenticate { .. });
+        let sign_in_response = match &effect {
+            Effect::RespondElicitation { agent_id, request_id, action } => Some((agent_id.clone(), request_id.clone(), action.clone())),
+            _ => None,
+        };
         let account_sign_in = if let Effect::Authenticate { agent_id, .. } = &effect {
             let outcome = result.as_ref().map(|_| ()).map_err(|e| e.message.clone());
             self.accounts_agent_auth_settled(agent_id, outcome)
@@ -115,9 +119,23 @@ impl State {
                 } else {
                     log::warn!("[chat] an agent command was refused: {}: {}", e.code, e.message);
                 }
+                if let Some((agent_id, request_id, action)) = sign_in_response {
+                    if action == "accept" {
+                        self.agent_auth_forget_accept(&agent_id, &request_id);
+                    }
+                    let name = self.agent_auth_name(&agent_id);
+                    let toast = if action == "accept" {
+                        format!("{name} did not get the sign-in confirmation. Try signing in again.")
+                    } else {
+                        format!("Could not cancel the {name} sign-in.")
+                    };
+                    self.toasts.push(self.now, ui::overlay::ToastKind::Error, toast, None);
+                    self.agent_auth.response_rejection = true;
+                }
                 self.accounts_ui.auth_rejection = account_sign_in;
                 self.acp_step(Event::AgentCommandFailed(effect, e.message, Some(e.code)));
                 self.accounts_ui.auth_rejection = false;
+                self.agent_auth.response_rejection = false;
             }
         }
     }

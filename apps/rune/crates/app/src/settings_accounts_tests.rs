@@ -417,7 +417,7 @@ fn a_browser_auth_prompt_pastes_back_only_a_loopback_redirect() {
     );
     assert!(present(&rt, "redirect"), "the browser-auth paste-back dialog shows");
 
-    edit(&mut rt, |s| s.agent_auth.redirect = TextEdit::new("https://example.com/callback"));
+    edit(&mut rt, |s| s.agent_auth.browsers.entry("login-agent-4".into()).or_default().redirect = TextEdit::new("https://example.com/callback"));
     tap(&mut rt, "complete");
     assert!(
         calls(&rt, WsRequestType::AcpDeliverAuthRedirect).is_empty(),
@@ -429,7 +429,7 @@ fn a_browser_auth_prompt_pastes_back_only_a_loopback_redirect() {
     );
 
     edit(&mut rt, |s| {
-        s.agent_auth.redirect = TextEdit::new("http://127.0.0.1:4321/callback?code=test");
+        s.agent_auth.browsers.entry("login-agent-4".into()).or_default().redirect = TextEdit::new("http://127.0.0.1:4321/callback?code=test");
     });
     tap(&mut rt, "complete");
     let (deliver, payload) = last(&rt, WsRequestType::AcpDeliverAuthRedirect);
@@ -441,6 +441,96 @@ fn a_browser_auth_prompt_pastes_back_only_a_loopback_redirect() {
     assert!(
         !rt.state.chat.acp.pending_sign_in.contains_key("login-agent-4"),
         "a delivered redirect completes the browser sign-in prompt"
+    );
+}
+
+#[test]
+fn browser_auth_drafts_and_deliveries_stay_per_agent() {
+    let mut rt = opened();
+    signing_in(&mut rt, "agent-a", "chat-gpt");
+    edit(&mut rt, |s| {
+        s.chat.acp.agents.insert("agent-b".into(), json!({}));
+    });
+    for (agent_id, url) in [("agent-a", "https://chatgpt.example/auth-a"), ("agent-b", "https://chatgpt.example/auth-b")] {
+        agents_delta(
+            &mut rt,
+            json!({ "event": "browser_open_request", "payload": { "agentId": agent_id, "url": url } }),
+        );
+    }
+    edit(&mut rt, |s| {
+        s.agent_auth.browsers.entry("agent-a".into()).or_default().redirect = TextEdit::new("http://127.0.0.1:1111/callback?code=a");
+        s.agent_auth.browsers.entry("agent-b".into()).or_default().redirect = TextEdit::new("http://127.0.0.1:2222/callback?code=b");
+        s.agent_auth_complete("agent-a".into());
+    });
+    let (deliver, payload) = last(&rt, WsRequestType::AcpDeliverAuthRedirect);
+    assert_eq!(
+        payload,
+        json!({ "agentId": "agent-a", "url": "http://127.0.0.1:1111/callback?code=a" }),
+        "each prompt delivers only its own draft"
+    );
+    assert!(rt.state.agent_auth.browsers["agent-a"].delivering);
+    assert!(!rt.state.agent_auth.browsers["agent-b"].delivering);
+
+    reply(&mut rt, deliver, Ok(json!({ "status": 200 })));
+    assert!(
+        !rt.state.agent_auth.browsers.contains_key("agent-a"),
+        "a resolved prompt drops its own draft"
+    );
+    assert_eq!(
+        rt.state.agent_auth.browsers["agent-b"].redirect.text,
+        "http://127.0.0.1:2222/callback?code=b",
+        "another prompt keeps its draft"
+    );
+
+    edit(&mut rt, |s| s.agent_auth_dismiss("agent-b".into()));
+    assert!(
+        !rt.state.agent_auth.browsers.contains_key("agent-b"),
+        "dismissing a prompt does not leave its draft for the next one"
+    );
+}
+
+#[test]
+fn a_failed_device_code_accept_can_be_retried_or_cancelled() {
+    let mut rt = opened();
+    signing_in(&mut rt, "login-agent-6", "chat-gpt-device-code");
+    agents_delta(
+        &mut rt,
+        json!({ "event": "agent_sign_in_request", "payload": {
+            "agentId": "login-agent-6",
+            "requestId": "request-2",
+            "url": "https://chatgpt.example/device",
+            "message": "Enter this code: WXYZ-9876"
+        } }),
+    );
+    tap(&mut rt, "open-sign-in");
+    let (respond, _) = last(&rt, WsRequestType::RespondElicitation);
+    reply(&mut rt, respond, Err(refused("the host refused the response")));
+
+    assert!(
+        rt.state.toasts.visible().iter().any(|toast| toast.title == "Codex did not get the sign-in confirmation. Try signing in again."),
+        "the failure is named as a sign-in response failure"
+    );
+    assert!(
+        !rt.state.toasts.visible().iter().any(|toast| toast.title == "Could not send your message"),
+        "it is not the composer's generic send failure"
+    );
+    assert!(rt.state.chat.acp.pending_sign_in.contains_key("login-agent-6"), "the prompt stays up for a retry");
+    assert!(rt.state.agent_auth.accepted.is_empty(), "the failed accept no longer counts as accepted");
+
+    tap(&mut rt, "open-sign-in");
+    assert_eq!(
+        last(&rt, WsRequestType::RespondElicitation).1,
+        json!({ "agentId": "login-agent-6", "requestId": "request-2", "action": "accept" }),
+        "the user can retry the accept"
+    );
+    let (retry, _) = last(&rt, WsRequestType::RespondElicitation);
+    reply(&mut rt, retry, Err(refused("the host refused the response again")));
+
+    tap(&mut rt, "dismiss");
+    assert_eq!(
+        last(&rt, WsRequestType::RespondElicitation).1,
+        json!({ "agentId": "login-agent-6", "requestId": "request-2", "action": "cancel" }),
+        "the user can still cancel the sign-in the accept never reached"
     );
 }
 
