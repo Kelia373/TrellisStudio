@@ -257,6 +257,8 @@ const { setupRecorder, setupScenarios } = await import('./stores/setup')
 const { bugReportRecorder, bugReportScenarios } = await import('./stores/bug-report')
 const { subagentsRecorder, subagentsScenarios } = await import('./stores/subagents')
 const { accountsRecorder, accountsScenarios } = await import('./stores/accounts')
+const { browserSessionRecorder, browserSessionScenarios } = await import('./stores/browser-session')
+const { browserControlRecorder, browserControlScenarios } = await import('./stores/browser-control')
 const { selectorRecorder, selectorScenarios } = await import('./stores/selector')
 const {
   automationDraftRecorder,
@@ -302,6 +304,8 @@ const STORES: Array<[StoreRecorder, Scenario[]]> = [
   ],
   [subagentsRecorder, subagentsScenarios],
   [accountsRecorder, accountsScenarios],
+  [browserSessionRecorder, browserSessionScenarios],
+  [browserControlRecorder, browserControlScenarios],
   [selectorRecorder, selectorScenarios]
 ]
 
