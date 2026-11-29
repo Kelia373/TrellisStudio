@@ -327,7 +327,6 @@ fn dot(t: &Tokens, tone: AccountTone) -> El {
     rune::el().key("dot").w(6.0).h(6.0).radius(3.0).fill(fill).a11y_hidden()
 }
 
-/// `AccountAvatar`.
 
 fn provider_data(p: Provider) -> ui::agent_icon::AgentIconData {
     let template = match p {
@@ -342,6 +341,24 @@ fn provider_data(p: Provider) -> ui::agent_icon::AgentIconData {
         icon: None,
         definition_icon: None,
     }
+}
+
+/// `AccountAvatar`.
+
+fn avatar(t: &Tokens, name: &str) -> El {
+    let c = &t.colors;
+    let letter: String = name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
+    row()
+        .key("avatar")
+        .w(28.0)
+        .h(28.0)
+        .radius(14.0)
+        .fill(c.muted)
+        .border(1.0, c.foreground.alpha(0.1))
+        .items_center()
+        .justify_center()
+        .child(text(letter).font(sans(11.0, 600.0, 14.0)).color(c.secondary_foreground))
+        .a11y_hidden()
 }
 
 fn percent_color(t: &Tokens, tone: UsageTone) -> rune::Color {
@@ -510,7 +527,7 @@ fn account_row(s: &State, t: &'static Tokens, p: Provider, account: &Value, laye
     let who = col().key("who").min_w(0.0).gap(4.0).child(title).child(meta_row);
     let target = Target { provider: p, id: id.clone(), name: name.clone() };
     let menu = actions(s, t, &target, account["builtin"].as_bool() == Some(true), is_default, readiness, layer);
-    let line = row().key("line").w_full().gap(10.0).items_center().child(crate::agent_icons::view(s, t, &provider_data(p), 28.0)).child(who.grow(1.0).min_w(0.0)).child(menu);
+    let line = row().key("line").w_full().gap(10.0).items_center().child(avatar(t, &name)).child(who.grow(1.0).min_w(0.0)).child(menu);
     let out = col().key(format!("{}-account-{id}", p.id())).w_full().py(14.0).gap(10.0).items_stretch().border_sides([0.0, 0.0, 1.0, 0.0], c.border.alpha(0.6)).child(line);
     if p == Provider::Claude {
         return claude_body(s, t, &target, usage, tone, &projects, out);
@@ -542,7 +559,14 @@ fn provider_group(s: &State, t: &'static Tokens, p: Provider, layer: &mut Vec<El
     let g = s.account_group(p);
     let failed = !g.loading && (g.error.is_some() || g.snapshot.is_none());
     let accounts: Vec<Value> = g.snapshot.as_ref().and_then(|snap| snap["accounts"].as_array().cloned()).unwrap_or_default();
-    let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().flex_wrap().child(text(p.heading()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).role("heading"));
+    let logo = row()
+        .size(20.0, 20.0)
+        .center()
+        .radius(6.0)
+        .fill(c.foreground.alpha(0.06))
+        .a11y_hidden()
+        .child(crate::agent_icons::view(s, t, &provider_data(p), 14.0));
+    let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().flex_wrap().child(logo).child(text(p.heading()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).role("heading"));
     if g.snapshot.is_some() && !failed {
         head = head.child(text(rules::count_text(accounts.len())).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).key("count"));
     }

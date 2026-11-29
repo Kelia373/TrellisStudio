@@ -126,3 +126,88 @@ fn parses_host_overlay_reply() {
     assert_eq!(overrides[0].name.as_deref(), Some("Claude"));
     assert_eq!(overrides[0].brand_color.as_ref().map(|b| b.dark.as_str()), Some("#eeeeee"));
 }
+
+#[test]
+fn host_overlay_replaces_bundled_logo_name_and_brand() {
+    let reply = json!({
+        "overrides": [{
+            "id": "claude-acp",
+            "name": "Hosted Claude",
+            "icon": svg("host"),
+            "brandColor": {"light": "#111111", "dark": "#eeeeee"}
+        }]
+    });
+    let catalog = AgentIconCatalog::new(&overlay_overrides(&reply));
+    let got = resolve(&catalog, AgentIconInput { template_id: Some("claude-acp"), ..AgentIconInput::default() });
+    assert_eq!(got.display_name, "Hosted Claude");
+    assert!(got.svg.as_deref().is_some_and(|icon| icon.contains("data-id=\"host\"")));
+    assert_eq!(got.brand_color.as_ref().map(|brand| brand.dark.as_str()), Some("#eeeeee"));
+}
+
+#[test]
+fn invalid_custom_icon_falls_through_to_the_catalog() {
+    let catalog = AgentIconCatalog::new(&bundled_overrides());
+    let bad = r#"<svg viewBox="0 0 1 1"><script>alert(1)</script></svg>"#;
+    let got = resolve(
+        &catalog,
+        AgentIconInput { template_id: Some("claude-acp"), icon: Some(bad), ..AgentIconInput::default() },
+    );
+    assert!(got.svg.as_deref().is_some_and(|icon| icon.contains("<svg") && !icon.contains("script")));
+}
+
+#[test]
+fn rejected_overlay_icon_drops_only_the_icon() {
+    let reply = json!({
+        "overrides": [{
+            "id": "claude-acp",
+            "name": "Hosted Claude",
+            "hidden": true,
+            "icon": "<svg viewBox='0 0 1 1'><script>alert(1)</script></svg>",
+            "brandColor": {"light": "#111111", "dark": "#eeeeee"}
+        }]
+    });
+    let overrides = overlay_overrides(&reply);
+    assert_eq!(overrides[0].icon, None);
+    let catalog = AgentIconCatalog::new(&overrides);
+    let got = resolve(&catalog, AgentIconInput { template_id: Some("claude-acp"), ..AgentIconInput::default() });
+    assert_eq!(got.display_name, "Hosted Claude");
+    assert!(got.svg.as_deref().is_some_and(|icon| icon.contains("<svg") && !icon.contains("script")));
+    assert_eq!(got.brand_color.as_ref().map(|brand| brand.dark.as_str()), Some("#eeeeee"));
+}
+
+#[test]
+fn empty_host_overlay_replaces_the_bundled_seed() {
+    let mut icons = AgentIcons::default();
+    let seeded = icons.resolve(AgentIconInput { template_id: Some("claude-acp"), ..AgentIconInput::default() });
+    assert!(seeded.brand_color.is_some());
+    icons.apply_overlay(&json!({"overrides": []}));
+    let replaced = icons.resolve(AgentIconInput { template_id: Some("claude-acp"), ..AgentIconInput::default() });
+    assert_eq!(replaced.brand_color, None);
+    assert_eq!(replaced.display_name, "Claude Agent");
+}
+
+#[test]
+fn repeated_overlay_ids_use_the_first_entry() {
+    let reply = json!({
+        "overrides": [
+            {"id": "made-up", "name": "First"},
+            {"id": "made-up", "name": "Second"}
+        ]
+    });
+    let overrides = overlay_overrides(&reply);
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0].name.as_deref(), Some("First"));
+}
+
+#[test]
+fn sanitizer_keeps_local_references_and_refuses_encoded_or_remote_ones() {
+    let local = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><defs><linearGradient id="g"/></defs><path fill="url(#g)" d="M0 0h1v1H0z"/></svg>"#;
+    assert!(sanitize_svg(local).is_some());
+    assert_eq!(sanitize_svg(r#"<svg viewBox="0 0 1 1"><path fill="URL(https://example.invalid/x)"/></svg>"#), None);
+    assert_eq!(sanitize_svg(r#"<svg viewBox="0 0 1 1"><path fill="\75 rl(#x)"/></svg>"#), None);
+    assert_eq!(
+        sanitize_svg(r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1 1"><use xlink:href="https://example.invalid/x.svg#y"/></svg>"#),
+        None
+    );
+    assert_eq!(sanitize_svg(r#"<svg viewBox="0 0 1 1"><style>path{fill:red}</style></svg>"#), None);
+}

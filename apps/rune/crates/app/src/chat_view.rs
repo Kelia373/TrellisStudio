@@ -105,7 +105,13 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
         && ui::chat::subagents::subagent_id(tool).is_some_and(|id| s.chat.reader.is_stopping(&id));
     let agent = s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned()));
     let rec = tool.get("subagent").cloned().unwrap_or_default();
-    let text = |path: &[&str]| path.iter().try_fold(Some(&rec), |v, k| v?.get(*k)).and_then(serde_json::Value::as_str);
+    let text = |path: &[&str]| {
+        let mut node = Some(&rec);
+        for key in path {
+            node = node.and_then(|value| value.get(*key));
+        }
+        node.and_then(serde_json::Value::as_str)
+    };
     let glyph_data = crate::agent_icons::agent_ref_data(s, text(&["agent", "configId"]).or(text(&["agent", "agentId"])).unwrap_or_default(), text(&["agent", "name"]));
     let glyph = crate::agent_icons::view(s, t, &glyph_data, 16.0);
     let spec = ui::chat::subagents::PanelSpec {

@@ -12,7 +12,7 @@ use ui::type_::sans;
 
 use crate::State;
 use crate::composer::Host;
-use crate::composer_sheet::{group, well};
+use crate::composer_sheet::group;
 
 /// The sheet's overlay key, and its two sub-views' above it.
 pub const MODEL_SHEET: &str = "composer-model-sheet";

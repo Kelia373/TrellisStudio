@@ -131,14 +131,10 @@ fn status_label(t: &Tokens, status: Status, waiting: bool) -> El {
         .child(text(word).font(sans(12.0, 400.0, 16.0)).color(tone(t, status, waiting)))
 }
 
-/// `SubagentAvatar`: the agent's glyph in a 32-point (28 small) circle with the status mark.
-fn avatar<S>(t: &Tokens, state: &S, tool: &model::acp::types::Object, lenses: Lenses<S>, status: Status, waiting: bool, small: bool) -> El {
+/// The agent's glyph in a 32-point (28 small) circle with the status mark.
+fn avatar_frame(t: &Tokens, glyph: El, status: Status, waiting: bool, small: bool) -> El {
     let c = &t.colors;
     let size = if small { 28.0 } else { 32.0 };
-    let agent_id = record_str(tool, &["agent", "agentId"]).unwrap_or_default();
-    let config_id = record_str(tool, &["agent", "configId"]);
-    let agent_name = record_str(tool, &["agent", "name"]);
-    let glyph = (lenses.agent_glyph)(state, t, agent_id, config_id, agent_name, 16.0);
     let mark = if status == Status::Running && !waiting {
         row().size(10.0, 10.0).center().radius(5.0).fill(c.card).child(icon(&i::LOADER_CIRCLE, 10.0).color(c.muted_foreground))
     } else {
@@ -153,6 +149,15 @@ fn avatar<S>(t: &Tokens, state: &S, tool: &model::acp::types::Object, lenses: Le
         .child(glyph)
         .child(mark.pin(None, Some(-2.0), Some(-2.0), None))
         .a11y_hidden()
+}
+
+/// `SubagentAvatar`: the dispatch's resolved agent glyph in its status frame.
+fn avatar<S>(t: &Tokens, state: &S, tool: &model::acp::types::Object, lenses: Lenses<S>, status: Status, waiting: bool, small: bool) -> El {
+    let agent_id = record_str(tool, &["agent", "agentId"]).unwrap_or_default();
+    let config_id = record_str(tool, &["agent", "configId"]);
+    let agent_name = record_str(tool, &["agent", "name"]);
+    let glyph = (lenses.agent_glyph)(state, t, agent_id, config_id, agent_name, 16.0);
+    avatar_frame(t, glyph, status, waiting, small)
 }
 
 /// `SubagentRow`: avatar, title, status, and the chevron that opens the panel.
@@ -289,7 +294,7 @@ pub fn panel<S: 'static>(t: &'static Tokens, p: PanelSpec, lenses: Lenses<S>) ->
         .pb(12.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
-        .child(p.glyph)
+        .child(avatar_frame(t, p.glyph, st, wait, false))
         .child(
             col()
                 .grow(1.0)

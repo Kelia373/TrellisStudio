@@ -69,16 +69,7 @@ pub struct AgentIconCatalog {
 impl AgentIconCatalog {
     pub fn new(overrides: &[AgentOverride]) -> Self {
         let mut catalog = AgentIconCatalog::default();
-        let mut hidden = HashSet::new();
-        for own in overrides {
-            if own.hidden {
-                hidden.insert(own.id.as_str());
-            }
-        }
         for (id, label, svg) in data::BUNDLED {
-            if hidden.contains(id) {
-                continue;
-            }
             let own = overrides.iter().find(|own| own.id == *id);
             let icon_svg = own.and_then(|own| own.icon.clone()).unwrap_or_else(|| (*svg).to_owned());
             let branded = is_single_colour(&icon_svg);
@@ -93,19 +84,20 @@ impl AgentIconCatalog {
         }
         let bundled: HashSet<&str> = data::BUNDLED.iter().map(|(id, _, _)| *id).collect();
         for own in overrides {
-            if bundled.contains(own.id.as_str()) || own.hidden {
+            if bundled.contains(own.id.as_str()) {
                 continue;
             }
             let Some(icon) = own.icon.clone() else {
                 continue;
             };
+            let branded = is_single_colour(&icon);
             catalog.insert(
                 CatalogEntry {
                     id: own.id.clone(),
                     key: format!("acp:{}", own.id),
                     label: own.name.clone().unwrap_or_else(|| own.id.clone()),
                     svg: icon,
-                    brand_color: own.brand_color.clone(),
+                    brand_color: own.brand_color.clone().filter(|_| branded),
                 },
                 None,
             );
@@ -116,7 +108,7 @@ impl AgentIconCatalog {
     fn insert(&mut self, entry: CatalogEntry, bundled_svg: Option<String>) {
         let at = self.entries.len();
         self.by_key.insert(entry.key.clone(), at);
-        self.by_svg.entry(entry.svg.clone()).or_insert(at);
+        self.by_svg.insert(entry.svg.clone(), at);
         if let Some(svg) = bundled_svg {
             self.by_svg.entry(svg).or_insert(at);
         }
@@ -150,25 +142,27 @@ impl AgentIconCatalog {
 
 /// Parses the `overrides` of Troupe's overlay document or host reply.
 pub fn overlay_overrides(value: &Value) -> Vec<AgentOverride> {
-    value
-        .get("overrides")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|own| {
-            let id = own.get("id")?.as_str()?.trim();
-            if id.is_empty() {
-                return None;
-            }
-            Some(AgentOverride {
-                id: id.to_owned(),
-                name: own.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
-                hidden: own.get("hidden").and_then(Value::as_bool).unwrap_or(false),
-                icon: own.get("icon").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
-                brand_color: own.get("brandColor").and_then(brand_color),
-            })
-        })
-        .collect()
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let Some(overrides) = value.get("overrides").and_then(Value::as_array) else {
+        return out;
+    };
+    for own in overrides {
+        let Some(id) = own.get("id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        out.push(AgentOverride {
+            id: id.to_owned(),
+            name: own.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+            hidden: own.get("hidden").and_then(Value::as_bool).unwrap_or(false),
+            icon: own.get("icon").and_then(Value::as_str).filter(|s| !s.is_empty()).and_then(sanitize_svg),
+            brand_color: own.get("brandColor").and_then(brand_color),
+        });
+    }
+    out
 }
 
 fn brand_color(value: &Value) -> Option<AgentBrandColor> {
@@ -243,7 +237,8 @@ pub struct AgentIconInput<'a> {
     pub definition_icon: Option<&'a str>,
 }
 
-/// The resolved name, SVG and brand, before sanitization.
+/// The resolved name, SVG and brand. The SVG is still in its stored form;
+/// `prepare_svg` normalizes and sanitizes it for rasterization.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedAgentIcon {
     pub display_name: String,
@@ -266,11 +261,9 @@ pub fn resolve(catalog: &AgentIconCatalog, input: AgentIconInput<'_>) -> Resolve
                 .map(str::to_owned)
         });
     let entry = template_id.as_deref().and_then(|id| catalog.by_key(&format!("acp:{id}")));
-    let svg = input
-        .icon
-        .filter(|icon| !icon.is_empty())
-        .map(str::to_owned)
-        .or_else(|| input.definition_icon.filter(|icon| !icon.is_empty()).map(str::to_owned))
+    let stored_icon = |icon: Option<&str>| icon.filter(|icon| !icon.is_empty() && sanitize_svg(icon).is_some()).map(str::to_owned);
+    let svg = stored_icon(input.icon)
+        .or_else(|| stored_icon(input.definition_icon))
         .or_else(|| entry.map(|entry| entry.svg.clone()));
     let display_name = input
         .name
@@ -304,7 +297,7 @@ pub fn sanitize_svg(svg: &str) -> Option<String> {
     if !root.tag_name().name().eq_ignore_ascii_case("svg") || !root.has_attribute("viewBox") {
         return None;
     }
-    const FORBIDDEN: &[&str] = &["script", "foreignobject", "image", "a", "iframe", "object", "embed", "audio", "video", "canvas"];
+    const FORBIDDEN: &[&str] = &["script", "foreignobject", "image", "a", "iframe", "object", "embed", "audio", "video", "canvas", "style"];
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         let tag = node.tag_name().name().to_ascii_lowercase();
         if FORBIDDEN.contains(&tag.as_str()) {
@@ -319,12 +312,13 @@ pub fn sanitize_svg(svg: &str) -> Option<String> {
             if (name == "href" || name == "xlink:href") && !value.starts_with('#') {
                 return None;
             }
-            if value.contains("url(") && !local_urls_only(value) {
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("url(") && !local_urls_only(&lower) {
                 return None;
             }
         }
     }
-    strip_root_dimensions(svg)
+    strip_root_dimensions(svg, root.range().start)
 }
 
 fn local_urls_only(value: &str) -> bool {
@@ -343,17 +337,11 @@ fn local_urls_only(value: &str) -> bool {
     true
 }
 
-fn strip_root_dimensions(svg: &str) -> Option<String> {
-    let start = svg.find(|c: char| c == '<').and_then(|mut at| {
-        let bytes = svg.as_bytes();
-        loop {
-            if bytes.get(at..at + 4)?.eq_ignore_ascii_case(b"<svg") {
-                return Some(at);
-            }
-            at = svg[at + 1..].find('<').map(|next| at + 1 + next)?;
-        }
-    })?;
+fn strip_root_dimensions(svg: &str, start: usize) -> Option<String> {
     let bytes = svg.as_bytes();
+    if !bytes.get(start..start + 4)?.eq_ignore_ascii_case(b"<svg") {
+        return None;
+    }
     let mut end = start + 4;
     let mut quote = None;
     while end < bytes.len() {
@@ -431,9 +419,23 @@ pub fn prepare_svg(svg: &str, brand: Option<&AgentBrandColor>, fallback: Color, 
                 "<defs><linearGradient id=\"rune-agent-brand\" x1=\"0\" y1=\"1\" x2=\"1\" y2=\"0\"><stop offset=\"0\" stop-color=\"{}\"/><stop offset=\"1\" stop-color=\"{}\"/></linearGradient></defs>",
                 stops[0], stops[1]
             );
-            let Some(open_end) = svg.find('>') else {
+            let document = roxmltree::Document::parse(&svg).ok()?;
+            let start = document.root_element().range().start;
+            let bytes = svg.as_bytes();
+            let mut open_end = start + 4;
+            let mut quote = None;
+            while open_end < bytes.len() {
+                match (quote, bytes[open_end]) {
+                    (None, b'"' | b'\'') => quote = Some(bytes[open_end]),
+                    (Some(q), c) if c == q => quote = None,
+                    (None, b'>') => break,
+                    _ => {}
+                }
+                open_end += 1;
+            }
+            if open_end >= bytes.len() {
                 return None;
-            };
+            }
             let mut out = String::with_capacity(svg.len() + defs.len());
             out.push_str(&svg[..=open_end]);
             out.push_str(&defs);
@@ -491,11 +493,7 @@ impl AgentIcons {
 
     /// Replace the catalog with the host's `get_acp_agent_overlay` reply.
     pub fn apply_overlay(&mut self, reply: &Value) {
-        let overrides = overlay_overrides(reply);
-        if overrides.is_empty() {
-            return;
-        }
-        self.overrides = overrides;
+        self.overrides = overlay_overrides(reply);
         self.catalog = AgentIconCatalog::new(&self.overrides);
     }
 
@@ -511,9 +509,8 @@ impl AgentIcons {
     /// fallback an invalid or absent SVG does; a successful decode replaces it.
     pub fn view(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
         let resolved = self.resolve(input);
-        let sanitized = resolved.svg.as_deref().and_then(sanitize_svg);
-        if let Some((svg, cache)) = sanitized.as_ref().zip(self.cache.as_ref()) {
-            if let Some(prepared) = prepare_svg(svg, resolved.brand_color.as_ref(), fallback_colour, dark) {
+        if let Some((raw, cache)) = resolved.svg.as_ref().zip(self.cache.as_ref()) {
+            if let Some(prepared) = prepare_svg(raw, resolved.brand_color.as_ref(), fallback_colour, dark) {
                 let image = cache.svg(Arc::<[u8]>::from(prepared.into_bytes()), size, scale);
                 if image.is_ready() && image.error().is_none() {
                     return el()
@@ -522,6 +519,12 @@ impl AgentIcons {
                         .a11y_hidden()
                         .pixels_fit(image.pixels(), SurfaceFit::Fit);
                 }
+                return el()
+                    .size(size, size)
+                    .shrink()
+                    .a11y_hidden()
+                    .child(initial(t, resolved.display_name.as_str(), size))
+                    .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(image.pixels(), SurfaceFit::Fit));
             }
         }
         initial(t, resolved.display_name.as_str(), size)
