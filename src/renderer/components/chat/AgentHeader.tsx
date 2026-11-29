@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils'
 import type { AcpSession } from '@/stores/acp-store'
 import { ComposerPill } from './ComposerPill'
 import { flattenConfigOptionValues } from './chat-input-bar-config'
-import { ModeIcon, ModeMenuList, modeChipLabel, modeChipShortLabel, modeKind } from './mode-menu'
+import { ModeIcon, ModeMenuList, modeChipLabel, modeKind } from './mode-menu'
 import { KNOWN_CATEGORY_HEADINGS } from './slash-menu-model'
 import { useOptimisticSelect } from './use-optimistic-select'
 import { keepFocusOnMousePress, useTapSelect } from './use-tap-select'
@@ -300,7 +300,10 @@ export function ModeChip({
   label?: string
   /** Names the "Let <agent> act" group. */
   agentName?: string
-  /** Composer at rest (opens on focus): a short label; the full one stays the accessible name. */
+  /**
+   * Composer at rest (opens on focus): a square, icon-only chip; the full mode
+   * name stays the accessible name and the tooltip.
+   */
   compact?: boolean
 }): React.JSX.Element | null {
   const modes = session.modes
@@ -320,7 +323,6 @@ export function ModeChip({
   }
 
   const modeLabel = modeChipLabel(current?.id, current?.name ?? label)
-  const shownLabel = compact ? modeChipShortLabel(current?.id, current?.name ?? label) : modeLabel
   const danger = modeKind(current?.id).risk === 'danger'
   // Composer V2 (Paper "2.1 Mode / Menu open", "2.3 Mode / Bypass on"): the
   // mode chip sits right of `+` with no chevron. A risky mode turns it into a
@@ -331,12 +333,16 @@ export function ModeChip({
       pending={pending}
       data-mode-risk={danger ? 'danger' : undefined}
       data-compact={compact ? 'true' : undefined}
-      aria-label={shownLabel === modeLabel ? undefined : modeLabel}
-      title={shownLabel === modeLabel ? undefined : modeLabel}
+      aria-label={compact ? modeLabel : undefined}
+      title={compact ? modeLabel : undefined}
       className={cn(
         'gap-1.5',
         danger &&
-          'h-7 min-h-7 rounded-lg bg-warning/[0.12] px-2.5 text-warning hover:text-warning disabled:text-warning/60'
+          'h-7 min-h-7 rounded-lg bg-warning/[0.12] px-2.5 text-warning hover:text-warning disabled:text-warning/60',
+        // Square, the icon centred; the hit area grows past the 28px warning
+        // pill so it stays at least 36×40.
+        compact && 'justify-center px-0',
+        compact && (danger ? 'w-7 after:-inset-x-1' : 'w-8')
       )}
     >
       {pending ? (
@@ -344,7 +350,12 @@ export function ModeChip({
       ) : (
         <ModeIcon modeId={current?.id} size={14} />
       )}
-      {shownLabel}
+      {compact ? null : (
+        // Opening the composer: the name fades in while the row glides.
+        <span className="animate-in fade-in-0 duration-150 ease-out motion-reduce:animate-none">
+          {modeLabel}
+        </span>
+      )}
     </ComposerPill>
   )
 

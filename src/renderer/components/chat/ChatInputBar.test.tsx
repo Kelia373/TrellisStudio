@@ -2889,16 +2889,16 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     fakePersistenceApi.readFails = false
   })
 
-  it('rests on one line with a compact mode chip that keeps its full name', async () => {
+  it('rests on one line with an icon-only mode chip that keeps its full name', async () => {
     const s = bypassSession()
     renderInputBar({ session: s, modes: s.modes })
     await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
     const chip = document.querySelector('[data-mode-risk="danger"]') as HTMLElement
-    // A risky mode keeps a word and its warning styling at rest, never only its icon.
-    expect(chip).toHaveTextContent('Bypass')
-    expect(chip).not.toHaveTextContent('Bypass permissions')
-    expect(chip).toHaveAttribute('aria-label', 'Bypass permissions')
-    expect(chip).toHaveClass('text-warning')
+    // At rest the chip is a square icon; a risky mode keeps its warning tint.
+    expect(chip.textContent).toBe('')
+    expect(chip).toHaveAccessibleName('Bypass permissions')
+    expect(chip).toHaveAttribute('title', 'Bypass permissions')
+    expect(chip).toHaveClass('text-warning', 'bg-warning/[0.12]', 'w-7', 'px-0', 'justify-center')
     // Send stays visible (disabled) at rest.
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   })
@@ -2912,6 +2912,18 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     const chip = document.querySelector('[data-mode-risk="danger"]') as HTMLElement
     expect(chip).toHaveTextContent('Bypass permissions')
     expect(chip).not.toHaveAttribute('aria-label')
+    expect(chip).not.toHaveAttribute('title')
+    expect(chip).not.toHaveClass('w-7')
+  })
+
+  it('shows a safe mode as a square icon at rest too', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    const chip = document.querySelector('[data-compact="true"]:not([data-testid])') as HTMLElement
+    expect(chip.textContent).toBe('')
+    expect(chip).toHaveClass('w-8', 'px-0', 'justify-center')
+    expect(chip.getAttribute('aria-label')).toBeTruthy()
+    expect(chip.getAttribute('title')).toBe(chip.getAttribute('aria-label'))
   })
 
   it('folds back when focus leaves an empty composer', async () => {
