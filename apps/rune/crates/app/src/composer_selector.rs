@@ -108,7 +108,7 @@ impl State {
             }
             SelectorAct::SearchChanged => {
                 let draft = self.draft_mut(host);
-                let query = draft.selector_search.text().to_owned();
+                let query = draft.selector_search.text.clone();
                 draft.selector.set_query(query);
             }
             SelectorAct::SearchKey(key) => self.selector_key(host, key, tx),

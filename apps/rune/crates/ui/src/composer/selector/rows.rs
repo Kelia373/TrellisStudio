@@ -52,6 +52,9 @@ pub(super) fn agent_glyph(t: &Tokens, size: f32, active: bool) -> El {
     icon(&i::BOT, size).color(color).a11y_hidden()
 }
 
+/// The agent, model and option values a star toggles.
+pub(super) type FavoriteTarget = (String, String, Option<BTreeMap<String, String>>);
+
 /// Parameters for one [`dense_model_row`].
 pub(super) struct DenseRowArgs<'a> {
     pub key: String,
@@ -62,7 +65,7 @@ pub(super) struct DenseRowArgs<'a> {
     pub disabled: bool,
     pub touch: bool,
     pub in_favorites: bool,
-    pub favorite_key: Option<(String, String, Option<BTreeMap<String, String>>)>,
+    pub favorite_key: Option<FavoriteTarget>,
     pub starred: bool,
     pub edit_sections: Option<&'a [ChoiceSection]>,
     pub flyout_open: bool,
@@ -556,6 +559,7 @@ pub(super) fn session_options<S: 'static>(
 }
 
 /// `AgentRow`: an agent in "More" or search results.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn agent_row<S: 'static>(
     t: &'static Tokens,
     key: String,

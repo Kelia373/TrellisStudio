@@ -584,7 +584,8 @@ impl State {
         let selector = {
             let (act_host, search_host) = (host.clone(), host.clone());
             let field = |f: fn(&mut crate::composer::Draft) -> &mut TextEdit, host: Host| {
-                Rc::new(move |s: &mut State| f(s.draft_mut(&host))) as Rc<dyn for<'a> Fn(&'a mut State) -> &'a mut TextEdit>
+                Rc::new(edit_access(move |s: &mut State| f(s.draft_mut(&host))))
+                    as Rc<dyn for<'a> Fn(&'a mut State) -> &'a mut TextEdit>
             };
             ui::composer::selector::SelectorHooks {
                 act: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.selector_act(&act_host, act, tx)),
@@ -754,3 +755,8 @@ mod tests;
 #[cfg(test)]
 #[path = "composer_review_tests.rs"]
 mod review_tests;
+
+/// Pins a closure to the higher-ranked signature a text field's edit access needs.
+fn edit_access<F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit>(f: F) -> F {
+    f
+}

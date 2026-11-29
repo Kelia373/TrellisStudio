@@ -99,7 +99,7 @@ impl State {
             Host::Launcher(project) => {
                 self.projects.store.projects.iter().find(|p| &p.id == project).and_then(|p| p.path.clone()).unwrap_or_default()
             }
-            Host::Chat(id) => self.chat.acp.sessions.get(id).map(|s| s.cwd.clone()).unwrap_or_default(),
+            Host::Chat(id) => self.chat.acp.sessions.get(id).and_then(|s| s.rest.get("cwd")).and_then(Value::as_str).unwrap_or_default().to_owned(),
         }
     }
 
