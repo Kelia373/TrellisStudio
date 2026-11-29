@@ -5,7 +5,7 @@ mod chrome;
 mod controls;
 mod view;
 
-pub use controls::{FilePick, FindBar, MORE_MENU_PREFIX, ZOOM_POPOVER_PREFIX};
+pub use controls::{FilePick, FindBar};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -796,3 +796,5 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod controls_tests;

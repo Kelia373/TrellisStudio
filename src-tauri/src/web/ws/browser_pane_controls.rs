@@ -21,8 +21,8 @@ use crate::browser_automation::engine::chromium::Tabs;
 use crate::browser_host::BrowserHost;
 
 use super::{
-    authorize_tab, drivable_tab, known_tab, parse, resolve_owner, HandlerEnv, PaneResult,
-    WsErrorCode,
+    authorize_tab, drivable_tab, known_tab, parse, refuse_agent_drive, resolve_owner, HandlerEnv,
+    PaneResult, WsErrorCode,
 };
 
 const MAX_FIND_QUERY: usize = 512;
@@ -525,6 +525,9 @@ async fn file_chooser(
         payload.project_id.as_deref(),
         env,
     )?;
+    // An agent's tab picks its own files (`upload`): refuse before any
+    // chosen path is resolved on disk.
+    refuse_agent_drive(host, &payload.tab_id)?;
     let owner = resolve_owner(host, &payload.tab_id).ok_or((
         WsErrorCode::Forbidden,
         "tab owner unavailable".to_string(),

@@ -858,6 +858,8 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
     rt.block_on(async {
         let rig = TestRig::new().await;
         rig.host.mark_test_tab_live(AGENT_TAB);
+        // The file chooser resolves the agent's project root once Stop lets it through.
+        let _project_dir = register_project(&rig, "proj-1");
         let (env, _tx, _rx) = rig.client_env(&["chat-a"], Some("device-a"));
 
         let driving = [
@@ -871,6 +873,7 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
             ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "paste", "text": "x" })),
             ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "cut" })),
             ("browser_tab_dialog", json!({ "tabId": AGENT_TAB, "action": "accept" })),
+            ("browser_tab_file_chooser", json!({ "tabId": AGENT_TAB, "x": 10.0, "y": 10.0, "files": [] })),
         ];
         let reading = [
             ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "query" })),

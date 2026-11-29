@@ -91,6 +91,7 @@ fn session_and_control_stores_handle_lifecycle() {
             loading: false,
             agent_controlled: true,
             epoch: Some(2),
+            dialog: None,
         }),
         2000,
     );
