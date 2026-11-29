@@ -25,8 +25,11 @@ fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
         .collect()
 }
 
+/// What the app's poll runs between frames: the chat effects and the chips' tick.
 fn settle(rt: &mut Runtime<State>) {
     rt.update_if(|s, _| {
+        s.flush_chat();
+        s.account_chips_tick(s.now);
         s.flush_chat();
         true
     });
@@ -76,6 +79,9 @@ fn claude_chat() -> Runtime<State> {
             send: ui::composer::Send::Text { text: String::new() },
         };
         s.install_launched_chat(CHAT, "agent-1", &launch);
+        // As `launch_created` records a launched chat.
+        s.composer.namespaces.insert(CHAT.into(), format!("config:{CLAUDE}"));
+        s.composer.launched.insert(CHAT.into(), crate::composer::Launched { project_id: "p-a".into(), cwd: "/work".into() });
         s.workspace.step(model::workspace::Event::AddAgentChatTab(CHAT.into(), None));
         s.sync_chats();
         true
@@ -146,7 +152,7 @@ fn picking_its_own_account_restarts_the_chat_on_an_agent_keyed_to_it() {
         answer(&mut rt, WsRequestType::GetSessionPayload, payload.clone());
     }
     let (_, spawn) = calls(&rt.state, WsRequestType::SpawnAgent).pop().expect("the reopen starts a fresh agent");
-    assert_eq!(spawn["config"]["id"], CLAUDE);
+    assert_eq!(spawn["config"]["configId"], CLAUDE);
     assert_eq!(spawn["sessionId"], CHAT, "the agent belongs to the chat, so the host starts it on the chat's Account");
     answer(&mut rt, WsRequestType::SpawnAgent, json!({ "agentId": "agent-2", "capabilities": { "loadSession": true }, "authMethods": [] }));
     let resumed = [WsRequestType::LoadSession, WsRequestType::ResumeSession]
@@ -154,7 +160,6 @@ fn picking_its_own_account_restarts_the_chat_on_an_agent_keyed_to_it() {
         .find(|k| !calls(&rt.state, *k).is_empty())
         .expect("the chat resumes its session");
     answer(&mut rt, resumed, json!({}));
-    rt.update_if(|s, _| s.account_chips_tick(s.now).is_some() || true);
     settle(&mut rt);
     assert!(rt.state.composer.account_chips.restarts.is_empty(), "the restart finished");
 }

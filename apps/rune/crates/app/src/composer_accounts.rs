@@ -467,7 +467,11 @@ impl State {
 
     /// Loads the account lists a chip needs and moves each restart on. Returns when to wake.
     pub(crate) fn account_chips_tick(&mut self, now: f64) -> Option<f64> {
-        let hosts: Vec<Host> = self.composer.drafts.keys().cloned().collect();
+        // The composers on screen: every open chat tab, the current project's launcher, and
+        // any composer with a draft.
+        let mut hosts: Vec<Host> = self.chat.acp.book.open_chat_tabs.iter().map(|id| Host::Chat(id.clone())).collect();
+        hosts.extend(self.workspace.project().map(|p| Host::Launcher(p.to_owned())));
+        hosts.extend(self.composer.drafts.keys().cloned());
         for host in hosts {
             if let Some((provider, _, _)) = self.chip_scope(&host, Place::Chat)
                 && self.composer.account_chips.asked.insert(provider.id())
