@@ -42,18 +42,48 @@ pub enum Peek<'a> {
 pub struct LinkPreviews {
     settled: BTreeMap<String, Option<LinkPreview>>,
     order: VecDeque<String>,
+    /// Requests waiting for an inflight slot, in first-seen order.
+    queued: VecDeque<String>,
+    queued_set: BTreeSet<String>,
     inflight: BTreeSet<String>,
-    /// Every URL this session already asked for. Unlike cache residency, this
-    /// survives eviction, so a full cache cannot start a refetch loop.
+    /// Every URL this session already asked for. Cache eviction clears the
+    /// entry's mark too, so a chip still on screen can resolve again.
     attempted: BTreeSet<String>,
 }
 
 impl LinkPreviews {
     pub const MAX_ENTRIES: usize = 300;
 
+    /// Adds `url` to the fetch queue unless this session already asked for it.
+    pub fn enqueue(&mut self, url: &str) -> bool {
+        if self.attempted.contains(url) {
+            return false;
+        }
+        if self.queued_set.insert(url.to_owned()) {
+            self.queued.push_back(url.to_owned());
+            return true;
+        }
+        false
+    }
+
+    /// Starts queued requests up to `cap` total inflight, in first-seen order.
+    pub fn start_queued(&mut self, cap: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        while self.inflight.len() < cap {
+            let Some(url) = self.queued.pop_front() else {
+                break;
+            };
+            self.queued_set.remove(&url);
+            self.attempted.insert(url.clone());
+            self.inflight.insert(url.clone());
+            out.push(url);
+        }
+        out
+    }
+
     /// Marks `url` requested. True only when this call should send the request.
     pub fn begin(&mut self, url: &str) -> bool {
-        if self.attempted.contains(url) {
+        if self.attempted.contains(url) || self.queued_set.contains(url) {
             return false;
         }
         self.attempted.insert(url.to_owned());
@@ -69,6 +99,7 @@ impl LinkPreviews {
                     break;
                 };
                 self.settled.remove(&oldest);
+                self.attempted.remove(&oldest);
             }
             self.order.push_back(url.to_owned());
         }
@@ -80,7 +111,7 @@ impl LinkPreviews {
         match self.settled.get(url) {
             Some(Some(preview)) => Peek::Ready(preview),
             Some(None) => Peek::Miss,
-            None if self.inflight.contains(url) => Peek::Loading,
+            None if self.inflight.contains(url) || self.queued_set.contains(url) => Peek::Loading,
             None => Peek::Unknown,
         }
     }
@@ -88,6 +119,16 @@ impl LinkPreviews {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.settled.len()
+    }
+
+    /// Reads actually on the wire, not the ones still waiting in the queue.
+    pub fn inflight_len(&self) -> usize {
+        self.inflight.len()
+    }
+
+    /// Requests waiting for an inflight slot.
+    pub fn queued_len(&self) -> usize {
+        self.queued.len()
     }
 }
 

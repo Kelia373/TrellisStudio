@@ -48,6 +48,8 @@ pub type OnTableZoom<S> = Rc<dyn Fn(&mut S, String)>;
 pub type Images = Rc<dyn Fn(&str) -> Option<Image>>;
 /// The chip view for one bare web URL, or None to leave it a plain link.
 pub type LinkChips = Rc<dyn Fn(&str, bool) -> Option<LinkChipView>>;
+/// Reports one rendered chat message for link scanning (session, message).
+pub type LinkScan = Rc<dyn Fn(&str, &model::acp::types::ChatMessage)>;
 
 /// What a reply's Markdown hands back to the app.
 pub struct Hooks<S> {
@@ -56,6 +58,8 @@ pub struct Hooks<S> {
     pub images: Images,
     /// Link-chip lookup. Chat replies set it; Markdown outside chat leaves it None.
     pub link_chips: Option<LinkChips>,
+    /// Rendered-message report for link scanning. Chat transcripts set it.
+    pub link_scan: Option<LinkScan>,
 }
 
 impl<S> Clone for Hooks<S> {
@@ -65,6 +69,7 @@ impl<S> Clone for Hooks<S> {
             on_table_zoom: self.on_table_zoom.clone(),
             images: self.images.clone(),
             link_chips: self.link_chips.clone(),
+            link_scan: self.link_scan.clone(),
         }
     }
 }
@@ -76,6 +81,7 @@ impl<S> Default for Hooks<S> {
             on_table_zoom: Rc::new(|_, _| {}),
             images: Rc::new(|_| None),
             link_chips: None,
+            link_scan: None,
         }
     }
 }

@@ -11,12 +11,22 @@ use crate::markdown::{self, LinkChipView, classify};
 use crate::type_::sans;
 use crate::{BubbleAlign, BubbleLink, BubbleVariant, IconActionButton, IconActionSize};
 
+fn scan_message<S>(ctx: &Ctx<S>, message: &model::acp::types::ChatMessage) {
+    if let Some(scan) = &ctx.hooks.link_scan {
+        scan(&ctx.session, message);
+    }
+}
+
 pub(super) fn build<S: 'static>(ctx: &Ctx<S>, s: &S, r: &Row, n: usize) -> El {
     let messages = ctx.messages(s);
     let last = n + 1 == ctx.rows.len();
     let body = match &r.kind {
-        RowKind::User(i) => messages.get(*i).map(|m| user(ctx, &message_text(m), last)),
+        RowKind::User(i) => messages.get(*i).map(|m| {
+            scan_message(ctx, m);
+            user(ctx, &message_text(m), last)
+        }),
         RowKind::Reply { index, tail } => messages.get(*index).map(|m| {
+            scan_message(ctx, m);
             let streaming = m.streaming && last;
             reply(ctx, &m.id, &message_text(m), streaming, *tail && !m.streaming, last)
         }),
@@ -83,6 +93,17 @@ fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
 }
 
 
+/// React caps the chip label at about 48 columns; keep the same compact bubble.
+fn chip_label(label: &str) -> String {
+    const MAX: usize = 48;
+    if label.chars().count() <= MAX {
+        return label.to_owned();
+    }
+    let mut short: String = label.chars().take(MAX - 1).collect();
+    short.push('…');
+    short
+}
+
 /// A sent message's composer tokens and bare URLs as their chips (`UserMessageText`).
 fn user_inline<S>(t: &theme::Tokens, display: &str, hooks: &crate::markdown::Hooks<S>) -> (String, Vec<rune::Span>, Vec<BubbleLink>) {
     let mut out = String::new();
@@ -103,6 +124,7 @@ fn user_inline<S>(t: &theme::Tokens, display: &str, hooks: &crate::markdown::Hoo
                         model::link_previews::LinkSegment::Link(url) => {
                             let chip = hooks.link_chips.as_ref().and_then(|chips| chips(&url, true));
                             if let Some(LinkChipView { label, icon }) = chip {
+                                let label = chip_label(&label);
                                 let start = out.len();
                                 out.push_str(&label);
                                 spans.push(rune::Span::new(start, out.len()).color(t.colors.primary).underline(t.colors.primary).weight(500.0));
@@ -272,6 +294,7 @@ fn step<S: 'static>(ctx: &Ctx<S>, s: &S, item: &Item, active: bool) -> El {
         }
         Item::Message(i) => {
             let Some(m) = messages.get(*i) else { return el() };
+            scan_message(ctx, m);
             markdown::prose(t, &format!("md-{}", m.id), &message_text(m), active && m.streaming, &ctx.hooks)
         }
         Item::Switch(_) => el(),

@@ -18,3 +18,17 @@ fn urls_inside_composer_pill_labels_are_not_link_chips() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].url, "https://outside.dev/ok");
 }
+
+#[test]
+fn user_bubble_chip_labels_truncate_near_reacts_48_columns() {
+    let long = "a".repeat(80);
+    let mut hooks = Hooks::<()>::default();
+    hooks.link_chips = Some(Rc::new(move |_, _| {
+        Some(LinkChipView { label: long.clone(), icon: None })
+    }));
+    let (shown, _, links) = user_inline(theme::tokens("termul", true), "https://outside.dev/ok", &hooks);
+    assert_eq!(shown, format!("{}…", "a".repeat(47)));
+    assert_eq!(shown.chars().count(), 48);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].range.end, shown.len());
+}

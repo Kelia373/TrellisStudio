@@ -30,6 +30,10 @@ fn hooks(s: &State) -> Hooks<State> {
     let images = s.chat.images.clone();
     let chip_images = s.chat.images.clone();
     let previews = s.chat.previews.clone();
+    let scan_previews = s.chat.previews.clone();
+    let scan = s.chat.link_scan.clone();
+    let wake = s.waker.clone();
+    let has_host = s.host.is_some();
     Hooks {
         on_link: Rc::new(|s: &mut State, target: LinkTarget, _tx: &mut rune::Tx| match target {
             LinkTarget::File(path) => s.open_file_link(&path),
@@ -41,6 +45,19 @@ fn hooks(s: &State) -> Hooks<State> {
             s.overlays.open(TABLE_ZOOM);
         }),
         images: Rc::new(move |src: &str| images.as_ref().and_then(|store| store.get(src))),
+        link_scan: Some(Rc::new(move |session: &str, message: &model::acp::types::ChatMessage| {
+            let urls = scan.borrow_mut().scan_message(session, message);
+            if !has_host || urls.is_empty() {
+                return;
+            }
+            let needs_fetch = {
+                let cache = scan_previews.borrow();
+                urls.iter().any(|url| matches!(cache.peek(url), Peek::Unknown))
+            };
+            if needs_fetch && let Some(wake) = &wake {
+                wake();
+            }
+        })),
         link_chips: Some(Rc::new(move |url: &str, resolve: bool| {
             let (label, icon) = {
                 let cache = previews.borrow();

@@ -107,9 +107,27 @@ fn cache_deduplicates_inflight_and_evicts_the_first_settled_entry() {
         "the first settled entry left"
     );
     assert!(
-        !cache.begin("https://a.dev/"),
-        "eviction alone does not schedule the URL again"
+        cache.begin("https://a.dev/"),
+        "eviction clears the attempt, so a still-visible chip can resolve again"
     );
+}
+
+#[test]
+fn queued_requests_start_only_up_to_the_cap() {
+    let mut cache = LinkPreviews::default();
+    for n in 0..10 {
+        assert!(cache.enqueue(&format!("https://{n}.dev/")));
+    }
+    assert!(!cache.enqueue("https://0.dev/"));
+    let first = cache.start_queued(4);
+    assert_eq!(first.len(), 4);
+    assert_eq!(cache.inflight_len(), 4);
+    assert_eq!(cache.queued_len(), 6);
+    assert!(cache.start_queued(4).is_empty());
+    cache.settle(&first[0], None);
+    let next = cache.start_queued(4);
+    assert_eq!(next, vec!["https://4.dev/".to_owned()]);
+    assert_eq!(cache.inflight_len(), 4);
 }
 
 #[test]

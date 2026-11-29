@@ -1,19 +1,23 @@
 //! Link-chip previews (`useResolvedLinkPreviews` and `link-preview-api.ts`):
-//! scan user messages and settled agent prose for bare web URLs, ask the host's
-//! `/link/preview` once per URL, and settle the renderer-session cache. The
-//! renderer never fetches the page itself, and logs name only the host.
+//! rendered user messages and settled agent prose report their bare web URLs,
+//! each message is scanned once per content version, and at most four host
+//! `/link/preview` reads run at once. The renderer never fetches the page
+//! itself, and logs name only the host.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use client::http::{HttpError, HttpRequest, Method};
 use model::acp::types::{ChatMessage, Role};
-use model::link_previews::{self, LinkPreview, LinkSegment};
+use model::link_previews::{self, LinkPreview, LinkPreviews, LinkSegment};
 use serde_json::{Value, json};
 use ui::chat::message_text;
 use ui::markdown::bare_urls;
 
 use crate::State;
 use crate::host::Fetch;
+
+/// The most preview reads one renderer runs at once.
+pub(crate) const MAX_INFLIGHT: usize = 4;
 
 fn request(url: &str) -> HttpRequest {
     HttpRequest {
@@ -37,50 +41,112 @@ fn user_urls(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn message_urls(message: &ChatMessage, out: &mut BTreeSet<String>) {
-    let text = message_text(message);
+fn message_urls(message: &ChatMessage, text: &str, out: &mut BTreeSet<String>) {
     match message.role {
-        Role::User => user_urls(&text, out),
+        Role::User => user_urls(text, out),
         Role::Agent if !message.streaming => {
-            out.extend(bare_urls(&ui::markdown::agent_prose(&text, false)));
+            out.extend(bare_urls(&ui::markdown::agent_prose(text, false)));
         }
         _ => {}
     }
 }
 
-/// The URLs this session state would resolve, deduplicated.
-pub fn scan_urls(state: &model::acp::State) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for messages in state.messages.values() {
-        for message in messages {
-            message_urls(message, &mut out);
-        }
+/// A small FNV-1a content version. Scanning the bytes is linear and cheap; the
+/// expensive Markdown parse runs only when this version changes.
+fn content_version(text: &str, streaming: bool) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64 ^ u64::from(streaming);
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
     }
-    out
+    hash ^ (text.len() as u64).rotate_left(32)
+}
+
+struct ScanEntry {
+    version: u64,
+    /// The URLs this content version found. Repeated row reports reuse these
+    /// without parsing the message again.
+    urls: BTreeSet<String>,
+}
+
+/// URLs of chips rows have rendered since the last poll, plus one scan per
+/// message content version. Entries key by session and message id so ids
+/// cannot collide across chats.
+#[derive(Default)]
+pub(crate) struct LinkScan {
+    entries: BTreeMap<(String, String), ScanEntry>,
+    rendered: BTreeSet<String>,
+    #[cfg(test)]
+    parsed: usize,
+}
+
+impl LinkScan {
+    /// Records the bare links of one rendered message. A repeated call with the
+    /// same id, text and streaming state is a cache hit and parses nothing, but
+    /// still reports the message's links as currently rendered.
+    pub(crate) fn scan_message(&mut self, session: &str, message: &ChatMessage) -> Vec<String> {
+        let text = message_text(message);
+        let version = content_version(&text, message.streaming);
+        let key = (session.to_owned(), message.id.clone());
+        let urls = if self.entries.get(&key).is_some_and(|entry| entry.version == version) {
+            self.entries[&key].urls.clone()
+        } else {
+            let mut urls = BTreeSet::new();
+            message_urls(message, &text, &mut urls);
+            #[cfg(test)]
+            if matches!(message.role, Role::User) || matches!(message.role, Role::Agent if !message.streaming) {
+                self.parsed += 1;
+            }
+            self.entries.insert(key, ScanEntry { version, urls: urls.clone() });
+            urls
+        };
+        self.rendered.extend(urls.iter().cloned());
+        urls.into_iter().collect()
+    }
+
+    /// Takes the URLs rows rendered since the last poll. URLs leave this set
+    /// when their rows stop rendering, so an evicted offscreen chip cannot
+    /// start a refetch loop.
+    pub(crate) fn take_rendered(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.rendered)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parsed(&self) -> usize {
+        self.parsed
+    }
+}
+
+/// Queues `urls` and starts as many as the inflight cap allows.
+fn preview_sends(cache: &mut LinkPreviews, urls: &BTreeSet<String>) -> Vec<String> {
+    for url in urls {
+        cache.enqueue(url);
+    }
+    cache.start_queued(MAX_INFLIGHT)
 }
 
 impl State {
-    /// Starts the preview reads newly visible bare links need.
-    pub(crate) fn link_previews_tick(&mut self) {
-        if self.host.is_none() {
-            return;
-        }
-        let urls = scan_urls(&self.chat.acp);
-        let mut sends = Vec::new();
-        {
-            let mut cache = self.chat.previews.borrow_mut();
-            for url in urls {
-                if cache.begin(&url) {
-                    sends.push(url);
-                }
-            }
-        }
+    fn send_link_previews(&mut self, sends: Vec<String>) {
         let Some(host) = &mut self.host else {
             return;
         };
         for url in sends {
             host.request(request(&url), Fetch::LinkPreview(url));
         }
+    }
+
+    /// Starts the preview reads newly rendered bare links need. The rows report
+    /// the links as they render, so a poll never walks every chat transcript.
+    pub(crate) fn link_previews_tick(&mut self) {
+        let urls = self.chat.link_scan.borrow_mut().take_rendered();
+        if urls.is_empty() || self.host.is_none() {
+            return;
+        }
+        let sends = {
+            let mut cache = self.chat.previews.borrow_mut();
+            preview_sends(&mut cache, &urls)
+        };
+        self.send_link_previews(sends);
     }
 
     /// Settles one preview read; every failure is the cache's null miss.
@@ -99,7 +165,13 @@ impl State {
                 None
             }
         };
-        self.chat.previews.borrow_mut().settle(&url, preview);
+        let connected = self.host.is_some();
+        let sends = {
+            let mut cache = self.chat.previews.borrow_mut();
+            cache.settle(&url, preview);
+            if connected { cache.start_queued(MAX_INFLIGHT) } else { Vec::new() }
+        };
+        self.send_link_previews(sends);
     }
 }
 
