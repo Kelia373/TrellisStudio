@@ -128,22 +128,33 @@ impl SettingsFile for PluginSettings {
 struct DirectSettings(PathBuf);
 
 impl DirectSettings {
-    fn read(&self) -> Result<serde_json::Map<String, Value>, String> {
+    /// The whole file. Like tauri-plugin-store, which ignores its load error
+    /// (`let _ = store_inner.load();`), a file that cannot be read or is not
+    /// a JSON object is an empty store; a later `set` replaces it, as the
+    /// plugin's save would.
+    fn read(&self) -> serde_json::Map<String, Value> {
         use crate::web::plugin_store_file::{read, ReadError};
-        read(&self.0).map_err(|e| match e {
-            ReadError::Io(e) => e.to_string(),
-            ReadError::Parse(e) => format!("invalid store file: {}", e),
+        read(&self.0).unwrap_or_else(|e| {
+            let reason = match e {
+                ReadError::Io(e) => e.kind().to_string(),
+                ReadError::Parse(_) => "not a JSON object".to_string(),
+            };
+            log::warn!(
+                "settings.json cannot be read ({}); using an empty store",
+                reason
+            );
+            serde_json::Map::new()
         })
     }
 }
 
 impl SettingsFile for DirectSettings {
     fn get(&self, key: &str) -> Result<Option<Value>, String> {
-        Ok(self.read()?.remove(key))
+        Ok(self.read().remove(key))
     }
 
     fn set(&self, key: &str, value: Value) -> Result<(), String> {
-        let mut file = self.read()?;
+        let mut file = self.read();
         file.insert(key.to_string(), value);
         crate::web::plugin_store_file::write(&self.0, &file).map_err(|e| e.to_string())
     }

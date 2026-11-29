@@ -134,17 +134,35 @@ fn a_corrupt_history_stops_startup() {
 }
 
 #[test]
-fn an_unreadable_settings_file_stops_startup() {
+fn a_settings_file_that_is_not_json_is_an_empty_store_and_startup_continues() {
+    // tauri-plugin-store ignores its load error and starts empty; so does the
+    // desktop server.
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(SETTINGS_FILE), "not json").unwrap();
     let manager = MigrationManager::in_dir(dir.path());
-    let failure = run_startup_migrations(&manager).unwrap_err();
-    assert!(failure.contains("Failed to get store"), "{failure}");
+    register_default_migrations(&manager);
+    assert_eq!(run_startup_migrations(&manager), Ok(()));
+    assert_eq!(
+        manager.get_current_schema_version().data.as_deref(),
+        Some("0.0.0")
+    );
     assert_eq!(
         std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap(),
         "not json",
-        "a failed start leaves the file untouched"
+        "with nothing to migrate the file is left as it is"
     );
+}
+
+#[test]
+fn a_migration_on_a_settings_file_that_is_not_json_runs_and_rewrites_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(SETTINGS_FILE), "{ truncated").unwrap();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let manager = MigrationManager::in_dir(dir.path());
+    counting(&manager, "1.0.0", &runs);
+    assert_eq!(run_startup_migrations(&manager), Ok(()));
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(settings(dir.path())["schema-version"], "1.0.0");
 }
 
 #[test]
