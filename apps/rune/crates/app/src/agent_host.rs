@@ -120,7 +120,11 @@ impl State {
         };
         let account_sign_in = if let Effect::Authenticate { agent_id, .. } = &effect {
             let outcome = result.as_ref().map(|_| ()).map_err(|e| e.message.clone());
-            self.accounts_agent_auth_settled(agent_id, outcome)
+            // An account dialog's sign-in, else the picker's; each settles only its own.
+            self.accounts_agent_auth_settled(agent_id, outcome.clone()) || {
+                self.selector_sign_in_settled(agent_id, outcome);
+                false
+            }
         } else {
             false
         };
@@ -154,10 +158,6 @@ impl State {
                 self.accounts_ui.auth_rejection = false;
                 self.agent_auth.response_rejection = false;
             }
-        }
-        // The selector's sign-in stops spinning and its agent starts again.
-        if authenticate {
-            self.selector_sign_in_settled();
         }
     }
 

@@ -48,8 +48,9 @@ pub struct SelectorUi {
     pub(crate) arm_picks: BTreeMap<String, SwitchModelPick>,
     /// The setup screen's `acp/agents` write on the wire.
     pub(crate) setup_save: Option<crate::composer_selector_setup::SetupSave>,
-    /// The sign-in running from the selector: (config, method).
-    pub(crate) signing_in: Option<(String, String)>,
+    /// The sign-in running from the selector, keyed by its live agent as the
+    /// account dialogs key theirs (`accounts_agent_auth_settled`).
+    pub(crate) signing_in: Option<crate::composer_selector_setup::SelectorSignIn>,
 }
 
 /// How long a failed favorites read waits before it is asked again.
