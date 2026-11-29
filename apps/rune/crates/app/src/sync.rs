@@ -187,8 +187,10 @@ impl Sync {
 impl State {
     /// Takes the link and asks for everything the shell shows.
     pub(crate) fn connect(&mut self, host: Host) {
+        self.chat.previews.borrow_mut().requeue_inflight();
         self.host = Some(host);
         self.begin();
+        self.link_previews_tick();
     }
 
     /// The requests a fresh link sends: the projects and chat watches, then the device and
@@ -370,6 +372,7 @@ impl State {
             match tag {
                 crate::host::Fetch::Skills(root) => self.skills_listed(root, result),
                 crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
+                crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),

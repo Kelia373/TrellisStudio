@@ -17,6 +17,8 @@ pub enum Fetch {
     Skills(String),
     /// `/acp/catalog`: the agents the host can run or install (the selector's tabs).
     AcpCatalog,
+    /// `POST /link/preview` for one bare chat URL.
+    LinkPreview(String),
     /// `/fs/ls` of a folder the mention menu's Explorer shows, under a project root.
     Listing { dir: String, root: String },
     /// `/fs/read` of a file an editor tab opened.
@@ -67,7 +69,9 @@ fn raw_path(path: &str) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
+    use std::collections::VecDeque;
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
     use std::time::Duration;
 
@@ -78,6 +82,46 @@ mod imp {
     /// How long the link thread waits for an output before it takes new commands.
     const SLICE: Duration = Duration::from_millis(15);
 
+    type PreviewJob = (HttpRequest, Fetch);
+    type PreviewShared = Arc<(Mutex<PreviewQueue>, Condvar)>;
+
+    #[derive(Default)]
+    struct PreviewQueue {
+        jobs: VecDeque<PreviewJob>,
+        closed: bool,
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// One of a small fixed pool. Jobs wait in the shared queue instead of each
+    /// becoming its own OS thread.
+    fn preview_worker(shared: PreviewShared, config: Config, wake: Waker, done: Sender<Fetched>) {
+        let (jobs, notify) = &*shared;
+        loop {
+            let job = {
+                let mut queue = lock(jobs);
+                loop {
+                    if let Some(job) = queue.jobs.pop_front() {
+                        break Some(job);
+                    }
+                    if queue.closed {
+                        break None;
+                    }
+                    queue = notify.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            };
+            let Some((request, tag)) = job else {
+                return;
+            };
+            let result = client::native::http_send(&config, &request);
+            if done.send((tag, result)).is_ok() {
+                wake();
+            }
+        }
+    }
+
     pub struct Host {
         commands: Sender<ws::Command>,
         outputs: Receiver<ws::Output>,
@@ -85,6 +129,7 @@ mod imp {
         wake: Waker,
         fetched: (Sender<Fetched>, Receiver<Fetched>),
         media: (Sender<MediaFetched>, Receiver<MediaFetched>),
+        previews: PreviewShared,
     }
 
     impl Host {
@@ -128,8 +173,25 @@ mod imp {
                     }
                 })
                 .expect("spawn the /ws thread");
+            let fetched = mpsc::channel();
+            let previews = PreviewShared::default();
+            let mut workers = 0;
+            for n in 0..crate::link_previews::MAX_INFLIGHT {
+                let (shared, worker_config, worker_wake, worker_done) =
+                    (previews.clone(), config.clone(), wake.clone(), fetched.0.clone());
+                match thread::Builder::new()
+                    .name(format!("troupe-link-preview-{n}"))
+                    .spawn(move || preview_worker(shared, worker_config, worker_wake, worker_done))
+                {
+                    Ok(_) => workers += 1,
+                    Err(e) => log::warn!("[app] could not start a link preview worker: {e}"),
+                }
+            }
+            if workers == 0 {
+                lock(&(previews.0)).closed = true;
+            }
             log::info!("[app] connecting to {url}");
-            Host { commands, outputs, config, wake, fetched: mpsc::channel(), media: mpsc::channel() }
+            Host { commands, outputs, config, wake, fetched, media: mpsc::channel(), previews }
         }
 
         /// GETs `path` off the window's thread; the answer comes back through [`Host::fetched`].
@@ -140,7 +202,20 @@ mod imp {
         /// Sends `request` off the window's thread; the answer comes back through
         /// [`Host::fetched`].
         pub fn request(&mut self, request: HttpRequest, tag: Fetch) {
+            if matches!(&tag, Fetch::LinkPreview(_)) {
+                let (jobs, notify) = &*self.previews;
+                let mut queue = lock(jobs);
+                if queue.closed {
+                    let _ = self.fetched.0.send((tag, Err(HttpError::Network("the preview workers stopped".to_owned()))));
+                    (self.wake)();
+                } else {
+                    queue.jobs.push_back((request, tag));
+                    notify.notify_all();
+                }
+                return;
+            }
             let (config, wake, done) = (self.config.clone(), self.wake.clone(), self.fetched.0.clone());
+            let failed = tag.clone();
             let spawned = thread::Builder::new().name("troupe-http".into()).spawn(move || {
                 let result = client::native::http_send(&config, &request);
                 if done.send((tag, result)).is_ok() {
@@ -149,6 +224,8 @@ mod imp {
             });
             if let Err(e) = spawned {
                 log::warn!("[app] could not start an HTTP read: {e}");
+                let _ = self.fetched.0.send((failed, Err(HttpError::Network(format!("could not start the read: {e}")))));
+                (self.wake)();
             }
         }
 
@@ -186,6 +263,14 @@ mod imp {
 
         pub fn drain(&mut self, _now: f64) -> Vec<ws::Output> {
             self.outputs.try_iter().collect()
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let (jobs, notify) = &*self.previews;
+            lock(jobs).closed = true;
+            notify.notify_all();
         }
     }
 }

@@ -56,6 +56,10 @@ pub struct ChatUi {
     pub(crate) pending_arm: std::collections::BTreeMap<String, (String, f64)>,
     /// Pictures for images in replies; set up with the app's waker.
     pub images: Option<std::rc::Rc<crate::chat_images::ChatImages>>,
+    /// Link-chip previews for this renderer session.
+    pub previews: std::rc::Rc<std::cell::RefCell<model::link_previews::LinkPreviews>>,
+    /// Bare links reported by rendered rows, scanned once per message version.
+    pub(crate) link_scan: std::rc::Rc<std::cell::RefCell<crate::link_previews::LinkScan>>,
 }
 
 /// `ACP_EVENTS` to store action, for the session events the model handles.
