@@ -17,7 +17,7 @@ fn store_calls(s: &crate::State, kind: WsRequestType, from: usize) -> Vec<(u64, 
             Command::Call { call, kind: k, payload, .. } if *k == kind => Some((
                 *call,
                 payload["key"].as_str().unwrap_or_default().to_owned(),
-                payload.get("value").cloned().unwrap_or(Value::Null),
+                payload.get("value").map(|v| v.get("data").cloned().unwrap_or_else(|| v.clone())).unwrap_or(Value::Null),
             )),
             _ => None,
         })
@@ -126,7 +126,7 @@ fn read_agents(s: &mut crate::State, list: Value) {
 #[test]
 fn setup_saves_the_agent_list_over_its_revision_and_rolls_back_when_refused() {
     let mut s = loaded();
-    s.read_agents();
+    s.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), crate::sync::Pending::ReadAgents);
     read_agents(&mut s, json!([{ "id": "agent-1", "name": "Agent", "command": "agent", "args": [], "env": {} }]));
     assert_eq!(s.composer.agents.len(), 1);
     let host = Host::Launcher("p-a".into());
@@ -157,5 +157,5 @@ fn setup_saves_the_agent_list_over_its_revision_and_rolls_back_when_refused() {
         "the setup screen shows the failure"
     );
     assert_eq!(s.composer.agents.len(), 1, "the list is rolled back");
-    assert!(s.toasts.is_empty(), "no generic settings toast");
+    assert!(s.toasts.visible().is_empty(), "no generic settings toast");
 }

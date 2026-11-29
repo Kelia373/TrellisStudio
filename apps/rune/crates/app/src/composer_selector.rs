@@ -491,7 +491,7 @@ impl State {
     // ----- favorites -----
 
     fn read_favorites(&mut self) {
-        if self.composer.selector.favorites_asked || self.host.is_none() {
+        if self.composer.selector.favorites_asked {
             return;
         }
         self.composer.selector.favorites_asked = true;
@@ -514,7 +514,7 @@ impl State {
     // ----- saved model lists and the host catalog -----
 
     fn read_catalog(&mut self, config_id: &str) {
-        if self.host.is_none() || !self.composer.selector.catalogs.request_read(config_id) {
+        if !self.composer.selector.catalogs.request_read(config_id) {
             return;
         }
         let key = self.device_key(&sel::model_catalog_key(config_id));
