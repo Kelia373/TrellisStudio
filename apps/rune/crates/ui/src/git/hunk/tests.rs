@@ -70,6 +70,24 @@ fn the_patch_preserves_the_raw_header_count_spelling_and_carriage_returns() {
 }
 
 #[test]
+fn a_path_with_a_space_matches_its_tab_terminated_header() {
+    let diff = "diff --git a/foo bar.txt b/foo bar.txt\nindex 1111111..2222222 100644\n--- a/foo bar.txt\t\n+++ b/foo bar.txt\t\n@@ -1 +1 @@\n-old\n+new\n";
+    let files = parse(diff);
+    let actions = actions(diff, &files, "foo bar.txt");
+    assert_eq!(actions.len(), 1);
+    assert!(actions[0].patch.contains("+++ b/foo bar.txt\n"));
+}
+
+#[test]
+fn a_quoted_unicode_path_matches_its_decoded_file() {
+    let diff = "diff --git \"a/\\303\\251 unicorn.txt\" \"b/\\303\\251 unicorn.txt\"\nindex 1111111..2222222 100644\n--- \"a/\\303\\251 unicorn.txt\"\t\n+++ \"b/\\303\\251 unicorn.txt\"\t\n@@ -1 +1 @@\n-old\n+new\n";
+    let files = parse(diff);
+    let actions = actions(diff, &files, "é unicorn.txt");
+    assert_eq!(actions.len(), 1);
+    assert!(actions[0].patch.contains("+++ b/é unicorn.txt\n"));
+}
+
+#[test]
 fn binary_files_have_no_hunk_action() {
     let diff = "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ\n";
     let files = parse(diff);
