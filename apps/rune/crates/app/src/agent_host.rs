@@ -43,6 +43,12 @@ impl State {
                 }
                 (WsRequestType::AuthenticateAgent, payload)
             }
+            Effect::CloseAgentSession { agent_id, session_id } => {
+                // `acpCloseSession`: the chat's session on its agent; the answer closes it here.
+                let payload = json!({ "agentId": agent_id, "sessionId": session_id });
+                self.command(WsRequestType::CloseSession, payload, Pending::SessionCommand(Box::new(effect)));
+                return None;
+            }
             Effect::PromoteSession { agent_id, session_id } => {
                 (WsRequestType::PromoteSession, json!({ "agentId": agent_id, "sessionId": session_id }))
             }
@@ -88,6 +94,17 @@ impl State {
         log::info!("[chat] {kind:?}");
         self.command(kind, payload, Pending::Agent(Box::new(effect)));
         None
+    }
+
+    /// The host's answer to a session close: the model finishes the close either way.
+    pub(crate) fn session_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        match result {
+            Ok(reply) => self.acp_step(Event::SessionCommandDone(effect, reply.unwrap_or(Value::Null))),
+            Err(e) => {
+                log::warn!("[chat] a session close was refused: {}", e.code);
+                self.acp_step(Event::SessionCommandFailed(effect, e.message));
+            }
+        }
     }
 
     /// The host's answer to an agent, session or switch command.

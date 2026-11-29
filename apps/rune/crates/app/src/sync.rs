@@ -121,6 +121,10 @@ pub(crate) enum Pending {
     Browser(crate::browser_host::BrowserWsPending),
     /// A favorites or saved model list read or write of the composer's selector.
     Selector(crate::composer_selector::SelectorCall),
+    /// A session command of the model (`close_session`).
+    SessionCommand(Box<model::acp::Effect>),
+    /// An account chip's pick (`set_chat_*_account`, `set_project_*_account`).
+    AccountChip(Box<crate::composer_accounts::ChipCall>),
 }
 
 /// A device read: not answered yet, or answered (`None` when the key is empty).
@@ -604,6 +608,8 @@ impl State {
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
             Pending::Selector(call) => self.selector_replied(call, result),
+            Pending::SessionCommand(effect) => self.session_command_settled(*effect, result),
+            Pending::AccountChip(call) => self.account_chip_answered(*call, result),
             Pending::ListChats => {
                 match result.map(|r| r.map(parse_chat_list)) {
                     Ok(Some(Ok((list, namespaces)))) => {
