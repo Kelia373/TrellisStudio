@@ -707,13 +707,11 @@ mod page {
         window().and_then(|w| w.location().hash().ok()).unwrap_or_default()
     }
 
-    /// Whether the current history entry is one the overlay history pushed.
+    /// Whether the current history entry is one the overlay history pushed. The count is the
+    /// session's own, not the entry's state: a reload keeps the entries of overlays that are
+    /// gone, and reading their state would never settle the hash router again.
     pub fn on_overlay_entry() -> bool {
-        window()
-            .and_then(|w| w.history().ok())
-            .and_then(|h| h.state().ok())
-            .and_then(|state| state.as_string())
-            .is_some_and(|state| state.starts_with("troupe-overlay:"))
+        ui::overlay::history::on_sentinel_entry()
     }
 
     /// A hash the user changes wakes the app, so the route follows it without other input.
