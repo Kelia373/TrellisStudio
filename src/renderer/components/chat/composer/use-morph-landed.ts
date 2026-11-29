@@ -1,13 +1,71 @@
 import { type RefObject, useEffect, useState } from 'react'
 
-/** Under half a pixel of travel and half a percent of scale left: on screen it has landed. */
-const LANDED_PX = 0.5
-const LANDED_SCALE = 0.005
+/** Within 2px of the final rect (position and size): on screen it has landed. */
+const LANDED_PX = 2
+
+interface Box {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+/**
+ * Undo one Motion layout transform (translate, then scale about the centre)
+ * on a box drawn on screen: where that box sits without it.
+ */
+function withoutTransform(box: Box, el: HTMLElement): Box {
+  const transform = getComputedStyle(el).transform
+  if (!transform || transform === 'none') return box
+  const m = new DOMMatrixReadOnly(transform)
+  const cx = box.left + box.width / 2 - m.m41
+  const cy = box.top + box.height / 2 - m.m42
+  const width = box.width / m.a
+  const height = box.height / m.d
+  return { left: cx - width / 2, top: cy - height / 2, width, height }
+}
+
+/** Largest gap between two boxes, in px: any edge, or the width or height. */
+function gapPx(a: Box, b: Box): number {
+  return Math.max(
+    Math.abs(a.left - b.left),
+    Math.abs(a.top - b.top),
+    Math.abs(a.left + a.width - b.left - b.width),
+    Math.abs(a.top + a.height - b.top - b.height),
+    Math.abs(a.width - b.width),
+    Math.abs(a.height - b.height)
+  )
+}
+
+/**
+ * How far the composer still is from its final rect. Motion draws the frame
+ * and its row at their final layout boxes plus a transform each, so undoing
+ * them gives the target: the frame's own, and the row's inside the frame.
+ */
+function remainingPx(frame: HTMLElement | null, row: HTMLElement): number {
+  const rowNow = row.getBoundingClientRect()
+  if (!frame) return gapPx(rowNow, withoutTransform(rowNow, row))
+  const frameNow = frame.getBoundingClientRect()
+  // Not laid out (hidden, or a test DOM): nothing on screen to wait for.
+  if (frameNow.width === 0 || frameNow.height === 0) return 0
+  const frameEnd = withoutTransform(frameNow, frame)
+  // The row as it would sit in the landed frame, then without its own transform.
+  const sx = frameEnd.width / frameNow.width
+  const sy = frameEnd.height / frameNow.height
+  const rowInFrame = {
+    left: frameEnd.left + (rowNow.left - frameNow.left) * sx,
+    top: frameEnd.top + (rowNow.top - frameNow.top) * sy,
+    width: rowNow.width * sx,
+    height: rowNow.height * sy
+  }
+  return Math.max(gapPx(frameNow, frameEnd), gapPx(rowNow, withoutTransform(rowInFrame, row)))
+}
 
 /**
  * True once the first-send morph has visually landed: the composer frame and
- * its row carry no visible transform any more. Motion's own completion comes
- * several hundred ms later, at the end of the spring's sub-pixel tail.
+ * its row are within 2px of their final rects. Motion's own completion
+ * comes later, after the spring's sub-pixel tail; the caller also ends the
+ * wait then (`morphing` turns false), whichever comes first.
  */
 export function useMorphLanded(morphing: boolean, rowRef: RefObject<HTMLElement>): boolean {
   const [landed, setLanded] = useState(false)
@@ -18,20 +76,8 @@ export function useMorphLanded(morphing: boolean, rowRef: RefObject<HTMLElement>
     const row = rowRef.current
     if (!row) return
     const frame = row.closest<HTMLElement>('[data-composer-morph="frame"]')
-    const atRest = (el: HTMLElement | null): boolean => {
-      if (!el) return true
-      const transform = getComputedStyle(el).transform
-      if (!transform || transform === 'none') return true
-      const m = new DOMMatrixReadOnly(transform)
-      return (
-        Math.abs(m.m41) < LANDED_PX &&
-        Math.abs(m.m42) < LANDED_PX &&
-        Math.abs(m.a - 1) < LANDED_SCALE &&
-        Math.abs(m.d - 1) < LANDED_SCALE
-      )
-    }
     let id = requestAnimationFrame(function check() {
-      if (atRest(frame) && atRest(row)) setLanded(true)
+      if (remainingPx(frame, row) < LANDED_PX) setLanded(true)
       else id = requestAnimationFrame(check)
     })
     return () => cancelAnimationFrame(id)
