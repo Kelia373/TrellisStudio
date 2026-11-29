@@ -226,6 +226,34 @@ describe('ChatMessage', () => {
     copyTextMock.mockClear()
   })
 
+  it('renders a sub-agent update as a timeline event instead of a user bubble', () => {
+    const message: ChatMessageType = {
+      id: 'turn:subagent-wake-1',
+      role: 'user',
+      blocks: [{ type: 'text', text: '[Troupe] Sub-agent update.\n\nPatch builder completed.' }],
+      streaming: false,
+      timestamp: 0,
+      subagentUpdate: {
+        version: 1,
+        items: [
+          {
+            kind: 'settled',
+            runId: 'run-1',
+            title: 'Patch builder',
+            agentName: 'Codex',
+            state: 'completed',
+            excerpt: 'all tests passed'
+          }
+        ]
+      }
+    }
+
+    render(<ChatMessage message={message} />)
+
+    expect(screen.getByText('1 sub-agent update')).toBeInTheDocument()
+    expect(screen.queryByText(/Patch builder completed/)).not.toBeInTheDocument()
+  })
+
   it('shows the Streamdown caret while the live agent message is streaming', () => {
     render(<ChatMessage message={agentMessage(true)} isLast />)
 

@@ -50,6 +50,7 @@ import {
 import { MessageSelectHint } from './MessageSelectHint'
 import { enterMessageSelectMode, useMessageSelectMode } from './message-select-mode'
 import { SelectionContextChip } from './SelectionContextChip'
+import { SubagentUpdateEvent } from './SubagentUpdateEvent'
 import { CommandChipLink, SkillChipLink } from './skill-file-links'
 import { ToolChip } from './ToolChip'
 
@@ -422,6 +423,13 @@ function ChatMessageComponent({
   }
 
   if (isUser) {
+    if (message.subagentUpdate) {
+      return (
+        <div className="w-full">
+          <SubagentUpdateEvent update={message.subagentUpdate} promptText={text} />
+        </div>
+      )
+    }
     // Copy a display-safe string: skill/file tokens become `(name)` and command
     // tokens become `/name` so the clipboard never carries private-use
     // sentinels. Edit keeps the raw token text so the composer re-seeds with

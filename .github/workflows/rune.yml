@@ -25,6 +25,9 @@ on:
       # tools/parity/vectors/out/). A change to one runs the model's
       # staleness test on its own PR; record.ts checks this list is complete.
       - 'src/renderer/components/chat/agent-model-selector/selector-model.ts'
+      - 'src/renderer/components/chat/agent-model-selector/favorite-models.ts'
+      - 'src/renderer/components/chat/agent-model-selector/provider-setup.ts'
+      - 'src/renderer/components/chat/agent-model-selector/SelectorFooter.tsx'
       - 'src/renderer/components/chat/background-commands.ts'
       - 'src/renderer/components/chat/chat-attachments.ts'
       - 'src/renderer/components/chat/composer-send-blocks.ts'
@@ -48,6 +51,9 @@ on:
       - 'src/renderer/lib/agent-chat-notify.ts'
       - 'src/renderer/lib/agents/acp-spawn-errors.ts'
       - 'src/renderer/lib/browser-consent-api.ts'
+      - 'src/renderer/lib/browser-url.ts'
+      - 'src/renderer/stores/browser-session-store.ts'
+      - 'src/renderer/stores/browser-control-store.ts'
       - 'src/renderer/lib/command-engine.ts'
       - 'src/renderer/lib/diff-tab-identity.ts'
       - 'src/renderer/lib/github-handoff/read-only-guard.ts'
@@ -438,7 +444,8 @@ jobs:
           name: hello-web
           path: apps/rune/target/web/
 
-  # The troupe-server of the PR head, for the live lanes that drive troupe-preview against a
+  # The troupe-server of the PR head, for the live lanes that drive the browser pane
+  # (troupe-preview) against a
   # server at the same head (local src-tauri builds are not used for evidence).
   live-server:
     name: troupe-server for live lanes

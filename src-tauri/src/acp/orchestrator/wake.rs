@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock, Weak};
 
-use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
+use agent_client_protocol::schema::v1::{ContentBlock, Meta, TextContent};
 use parking_lot::Mutex;
 
 use crate::acp::config::SessionId;
@@ -37,6 +37,14 @@ pub(crate) const MAX_WAKE_STREAK: u32 = 30;
 /// Maximum UTF-8 bytes of one run's result text inlined in a wake prompt.
 pub(crate) const MAX_INLINE_RESULT_BYTES: usize = 16_000;
 
+/// `_meta` key on the recorded wake prompt carrying the structured timeline event.
+pub(crate) const SUBAGENT_UPDATE_META_KEY: &str = "troupe.dev/subagentUpdate";
+
+/// Maximum UTF-8 bytes of one settled run's result excerpt in the structured event.
+const MAX_UPDATE_RESULT_BYTES: usize = 600;
+/// Maximum UTF-8 bytes of one message in the structured event.
+const MAX_UPDATE_MESSAGE_BYTES: usize = 2_000;
+
 /// First delay of the retry that re-attempts a wake the root chat could not
 /// take (no live agent owns it, or the prompt was refused for a reason other
 /// than a running turn); it doubles up to [`MAX_RETRY_DELAY`].
@@ -55,6 +63,8 @@ pub(crate) struct WakeRun {
     pub(crate) run_id: RunId,
     pub(crate) title: String,
     pub(crate) agent_name: String,
+    pub(crate) agent_id: String,
+    pub(crate) config_id: Option<String>,
 }
 
 /// One sub-agent update waiting to be reported to its root chat.
@@ -580,6 +590,8 @@ impl OrchestratorEngine {
                     run_id: entry.run.clone(),
                     title: entry.title.clone(),
                     agent_name: entry.identity.name.clone(),
+                    agent_id: entry.identity.agent_id.clone(),
+                    config_id: entry.identity.config_id.clone(),
                 },
             )
         };
@@ -616,6 +628,8 @@ impl OrchestratorEngine {
                     run_id: entry.run.clone(),
                     title: entry.title.clone(),
                     agent_name: entry.identity.name.clone(),
+                    agent_id: entry.identity.agent_id.clone(),
+                    config_id: entry.identity.config_id.clone(),
                 },
             )
         };
@@ -732,12 +746,15 @@ impl OrchestratorEngine {
                 return;
             };
             let prompt = format_wake_prompt(&taken.notices);
-            let blocks = vec![ContentBlock::Text(TextContent::new(prompt))];
+            let content = vec![ContentBlock::Text(TextContent::new(prompt.clone()))];
+            let record_content = vec![ContentBlock::Text(
+                TextContent::new(prompt).meta(wake_update_meta(&taken.notices)),
+            )];
             let request = PromptTurnRequest {
                 agent_id,
                 session_id,
-                content: blocks.clone(),
-                record_content: blocks,
+                content,
+                record_content,
                 turn_id: Some(turn_id.clone()),
             };
             let chat = crate::logging::redact_session_id(&root);
@@ -823,6 +840,106 @@ pub(crate) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> (&str, bool) 
         cut -= 1;
     }
     (&text[..cut], true)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRun<'a> {
+    run_id: &'a str,
+    title: &'a str,
+    agent_name: &'a str,
+    agent_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config_id: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum UpdateItem<'a> {
+    Settled {
+        #[serde(flatten)]
+        run: UpdateRun<'a>,
+        state: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        excerpt: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diff_stat: Option<&'a str>,
+    },
+    Message {
+        #[serde(flatten)]
+        run: UpdateRun<'a>,
+        text: &'a str,
+    },
+    Question {
+        #[serde(flatten)]
+        run: UpdateRun<'a>,
+        question_id: &'a str,
+        question: &'a str,
+        options: &'a [String],
+    },
+}
+
+fn update_run(run: &WakeRun) -> UpdateRun<'_> {
+    UpdateRun {
+        run_id: run.run_id.as_str(),
+        title: &run.title,
+        agent_name: &run.agent_name,
+        agent_id: &run.agent_id,
+        config_id: run.config_id.as_deref(),
+    }
+}
+
+fn non_empty(value: Option<&String>) -> Option<&str> {
+    value.map(String::as_str).filter(|value| !value.is_empty())
+}
+
+/// Structured renderer payload recorded beside, never instead of, the wake
+/// prompt text the agent receives. The durable record carries it under ACP
+/// `_meta`; live echoes and history payloads clone the raw JSON through.
+fn wake_update_meta(notices: &[WakeNotice]) -> Meta {
+    let items: Vec<UpdateItem<'_>> = notices
+        .iter()
+        .map(|notice| match notice {
+            WakeNotice::Settled {
+                run,
+                state,
+                result,
+                error,
+                workspace,
+            } => UpdateItem::Settled {
+                run: update_run(run),
+                state: state_label(*state),
+                excerpt: non_empty(result.as_ref())
+                    .map(|result| truncate_utf8_bytes(result, MAX_UPDATE_RESULT_BYTES).0),
+                error: non_empty(error.as_ref()),
+                branch: workspace.as_ref().and_then(|w| non_empty(w.branch.as_ref())),
+                diff_stat: workspace.as_ref().and_then(|w| non_empty(w.diff_stat.as_ref())),
+            },
+            WakeNotice::Message { run, message } => UpdateItem::Message {
+                run: update_run(run),
+                text: truncate_utf8_bytes(message, MAX_UPDATE_MESSAGE_BYTES).0,
+            },
+            WakeNotice::Question {
+                run,
+                question_id,
+                question,
+                options,
+            } => UpdateItem::Question {
+                run: update_run(run),
+                question_id,
+                question,
+                options,
+            },
+        })
+        .collect();
+    Meta::from_iter([(
+        SUBAGENT_UPDATE_META_KEY.to_string(),
+        serde_json::json!({ "version": 1, "items": items }),
+    )])
 }
 
 /// Format one or more sub-agent notices into a single plain-text wake prompt.

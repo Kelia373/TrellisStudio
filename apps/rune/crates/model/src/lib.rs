@@ -8,8 +8,9 @@
 //! stays on the client and which the server already owns.
 
 pub mod acp;
-pub mod bug_report;
 pub mod automations;
+pub mod browser;
+pub mod bug_report;
 pub mod chats;
 pub mod editor;
 pub mod explorer;
@@ -19,6 +20,7 @@ pub mod overlay;
 pub mod persistence;
 pub mod prefs;
 pub mod projects;
+pub mod selector;
 pub mod settings;
 pub mod setup;
 pub mod shell_layout;

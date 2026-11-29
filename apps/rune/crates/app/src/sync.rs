@@ -113,6 +113,7 @@ pub(crate) enum Pending {
     Snapshots(crate::snapshots::Call),
     Ssh(crate::ssh::Call),
     Canvas(crate::canvas_host::CanvasWsPending),
+    Browser(crate::browser_host::BrowserWsPending),
 }
 
 /// A device read: not answered yet, or answered (`None` when the key is empty).
@@ -293,6 +294,23 @@ impl State {
         self.request(kind, payload, pending, false);
     }
 
+    /// Sends a raw `/ws` request type outside `WsRequestType` (e.g. `browser_tab_*`).
+    pub(crate) fn raw_call(
+        &mut self,
+        kind: impl Into<String>,
+        payload: Value,
+        pending: Pending,
+    ) {
+        self.sync.next_call += 1;
+        let call = self.sync.next_call;
+        self.sync.pending.insert(call, pending);
+        self.send(Command::RawCall {
+            call,
+            kind: kind.into(),
+            payload,
+        });
+    }
+
     /// A mutating request the host ledgers: it carries a command id and survives a reconnect.
     pub(crate) fn command(&mut self, kind: WsRequestType, payload: Value, pending: Pending) {
         self.request(kind, payload, pending, true);
@@ -364,6 +382,7 @@ impl State {
                 self.status = status;
                 if became_live {
                     self.canvas_reconnected();
+                    self.browser_reconnected();
                 }
             }
             Output::WatchState {
@@ -393,6 +412,16 @@ impl State {
                 watch: WsWatchName::ChatHistory,
                 ..
             } => self.list_chats(),
+            Output::WatchState {
+                watch: WsWatchName::BrowserScreencast,
+                scope,
+                state,
+            }
+            | Output::WatchDelta {
+                watch: WsWatchName::BrowserScreencast,
+                scope,
+                delta: state,
+            } => self.browser_screencast_frame(&scope, &state),
             Output::WatchState { watch: WsWatchName::Ssh, state, .. } => self.ssh_watched(Some(state), None),
             Output::WatchDelta { watch: WsWatchName::Ssh, delta, .. } => self.ssh_watched(None, Some(delta)),
             Output::WatchRefused { watch, error, .. } => {
@@ -404,6 +433,9 @@ impl State {
             }
             Output::Reply { call, result } => self.reply(call, result),
             Output::Event(event) => self.chat_event(event),
+            Output::RawEvent {
+                sid, kind, payload, ..
+            } => self.browser_raw_event(sid, &kind, payload),
             Output::Unhandled(frame) => self.canvas_ws_frame(*frame),
             _ => {}
         }
@@ -540,12 +572,13 @@ impl State {
             Pending::Snapshots(call) => self.snapshots_replied(call, result),
             Pending::Ssh(call) => self.ssh_replied(call, result),
             Pending::Canvas(call) => self.canvas_ws_reply(call, result),
+            Pending::Browser(call) => self.browser_ws_reply(call, result),
             Pending::Mcp(effect) => self.mcp_loaded(*effect, result),
             Pending::McpSave(effect, action) => self.mcp_saved(*effect, action, result),
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
             Pending::ListChats => {
-                match result.map(|r| r.map(serde_json::from_value::<Vec<Chat>>)) {
+                match result.map(|r| r.map(parse_chat_list)) {
                     Ok(Some(Ok(list))) => self.chats.replace(list),
                     Ok(Some(Err(e))) => log::warn!("[app] unreadable chat list: {e}"),
                     Ok(None) => self.chats.replace(Vec::new()),
@@ -740,6 +773,7 @@ impl State {
         for request in std::mem::take(&mut self.workspace.requests) {
             match request {
                 ui::workspace::Request::NewTerminal { pane } => self.new_terminal(Some(pane)),
+                ui::workspace::Request::NewBrowser { pane } => self.open_browser_tab(Some(pane), None),
                 ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
                 other => log::info!("[app] workspace request not wired in the Rune shell yet: {other:?}"),
             }
@@ -911,3 +945,21 @@ pub(crate) fn stored_value(reply: Option<Value>) -> Option<Value> {
         .map(persistence::unwrap_stored)
         .filter(|v| !v.is_null())
 }
+
+fn parse_chat_list(value: Value) -> Result<Vec<Chat>, &'static str> {
+    let rows = value.as_array().ok_or("expected chat list array")?;
+    Ok(rows.iter().filter_map(|row| {
+        match serde_json::from_value::<Chat>(row.clone()) {
+            Ok(chat) => Some(chat),
+            Err(_) => {
+                let id = row.get("sessionId").and_then(Value::as_str).unwrap_or("unknown");
+                log::warn!("[app] skipping unreadable chat id={id}");
+                None
+            }
+        }
+    }).collect())
+}
+
+#[cfg(test)]
+#[path = "sync_chat_tests.rs"]
+mod sync_chat_tests;

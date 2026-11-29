@@ -19,6 +19,13 @@
      appears without a transform. Reduced motion renders it instantly via
      motion-reduce:animate-none. */
   --animate-alive-in: alive-in 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* Composer that opens on focus: a control's label (mode name, model effort)
+     fades in 60ms after the composer opens, once the placeholder has left the
+     toolbar row. Reduced motion: motion-reduce:animate-none. */
+  --animate-label-in: label-in 150ms cubic-bezier(0.23, 1, 0.32, 1) 60ms both;
+  /* The warning mode chip's tint widens from its 28px icon square with the
+     label, so the rising placeholder never passes over a wide yellow pill. */
+  --animate-chip-tint-in: chip-tint-in 150ms cubic-bezier(0.23, 1, 0.32, 1) 60ms both;
   /* Chat "agent is typing" dots: a gentle hop + scale, staggered per dot via
      animation-delay at the call site. */
   --animate-typing-bounce: typing-bounce 1s cubic-bezier(0.77, 0, 0.175, 1) infinite;
@@ -53,6 +60,19 @@
     }
     to {
       height: 0;
+    }
+  }
+  @keyframes label-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes chip-tint-in {
+    from {
+      clip-path: inset(0 calc(100% - 1.75rem) 0 0 round 0.5rem);
+    }
+    to {
+      clip-path: inset(0 0 0 0 round 0.5rem);
     }
   }
   @keyframes fade-in {
@@ -1201,6 +1221,23 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     pointer-events: none;
+  }
+  /* First-send morph (chat-start-morph.tsx): the placeholder slides into the
+     one-line bar and would be clipped at the editor's top edge on the way,
+     so it fades out at the morph's start (120ms) and back in once it lands
+     (150ms). Only the morph sets the attribute; open and fold never fade. */
+  [data-composer-morphing] [data-composer-editor="true"] p.is-empty:first-child::before {
+    opacity: 0;
+    transition: opacity 120ms var(--ease-out);
+  }
+  [data-composer-settled] [data-composer-editor="true"] p.is-empty:first-child::before {
+    transition: opacity 150ms var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-composer-morphing] [data-composer-editor="true"] p.is-empty:first-child::before,
+    [data-composer-settled] [data-composer-editor="true"] p.is-empty:first-child::before {
+      transition: none;
+    }
   }
 }
 
