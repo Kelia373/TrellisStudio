@@ -79,6 +79,7 @@ mod launch;
 pub use launch::{AgentLaunch, LaunchRecipe};
 mod import_steps;
 mod native_subagents;
+mod subagent_settle;
 mod project_binding;
 mod reopen;
 mod reopen_gate;
@@ -115,6 +116,8 @@ mod legacy_model_switch_tests;
 mod native_subagents_loop_tests;
 #[cfg(test)]
 mod native_subagents_tests;
+#[cfg(test)]
+mod subagent_settle_tests;
 #[cfg(test)]
 mod orchestrated_cards_tests;
 #[cfg(test)]
