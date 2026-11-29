@@ -6,6 +6,7 @@
 //! are sanitized before they reach `ImageCache`, whose decoder applies Rune's
 //! XML, nesting, reference and pixel budgets on desktop and wasm.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -23,6 +24,24 @@ mod tests;
 
 /// More SVG than a logo can need; the decoder's byte and pixel caps still apply.
 pub const MAX_ICON_BYTES: usize = 256 * 1024;
+
+/// The memo tables are content-keyed, so entries stay correct across overlay
+/// swaps and agent renames. The caps bound them; a full table starts over
+/// rather than growing without end, and reparsing a dropped entry is cheap.
+const VALID_MEMO_CAP: usize = 128;
+const PREPARED_MEMO_CAP: usize = 128;
+const PREPARED_VARIANTS_CAP: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    static SVG_PARSES: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
+
+fn counted_parse(xml: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
+    #[cfg(test)]
+    SVG_PARSES.with(|count| count.set(count.get() + 1));
+    roxmltree::Document::parse(xml)
+}
 
 /// One overlay override (`AcpAgentOverride`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -249,6 +268,12 @@ pub struct ResolvedAgentIcon {
 
 /// The web client's resolution precedence.
 pub fn resolve(catalog: &AgentIconCatalog, input: AgentIconInput<'_>) -> ResolvedAgentIcon {
+    resolve_validating(catalog, input, |icon| sanitize_svg(icon).is_some())
+}
+
+/// `resolve` with the icon validity check the caller chooses. `AgentIcons`
+/// passes its content-keyed memo so a repeat frame never reparses a custom icon.
+pub(crate) fn resolve_validating(catalog: &AgentIconCatalog, input: AgentIconInput<'_>, valid: impl Fn(&str) -> bool) -> ResolvedAgentIcon {
     let template_id = input
         .template_id
         .or_else(|| input.agent_id.filter(|id| id.starts_with(model::selector::aliases::REGISTRY_PREFIX) || model::selector::aliases::is_legacy_agent_id(id)))
@@ -261,7 +286,7 @@ pub fn resolve(catalog: &AgentIconCatalog, input: AgentIconInput<'_>) -> Resolve
                 .map(str::to_owned)
         });
     let entry = template_id.as_deref().and_then(|id| catalog.by_key(&format!("acp:{id}")));
-    let stored_icon = |icon: Option<&str>| icon.filter(|icon| !icon.is_empty() && sanitize_svg(icon).is_some()).map(str::to_owned);
+    let stored_icon = |icon: Option<&str>| icon.filter(|icon| !icon.is_empty() && valid(icon)).map(str::to_owned);
     let svg = stored_icon(input.icon)
         .or_else(|| stored_icon(input.definition_icon))
         .or_else(|| entry.map(|entry| entry.svg.clone()));
@@ -292,7 +317,7 @@ pub fn sanitize_svg(svg: &str) -> Option<String> {
     if svg.is_empty() || svg.len() > MAX_ICON_BYTES {
         return None;
     }
-    let document = roxmltree::Document::parse(svg).ok()?;
+    let document = counted_parse(svg).ok()?;
     let root = document.root_element();
     if !root.tag_name().name().eq_ignore_ascii_case("svg") || !root.has_attribute("viewBox") {
         return None;
@@ -419,7 +444,7 @@ pub fn prepare_svg(svg: &str, brand: Option<&AgentBrandColor>, fallback: Color, 
                 "<defs><linearGradient id=\"rune-agent-brand\" x1=\"0\" y1=\"1\" x2=\"1\" y2=\"0\"><stop offset=\"0\" stop-color=\"{}\"/><stop offset=\"1\" stop-color=\"{}\"/></linearGradient></defs>",
                 stops[0], stops[1]
             );
-            let document = roxmltree::Document::parse(&svg).ok()?;
+            let document = counted_parse(&svg).ok()?;
             let start = document.root_element().range().start;
             let bytes = svg.as_bytes();
             let mut open_end = start + 4;
@@ -468,17 +493,41 @@ fn replace_current_color(svg: &str, replacement: &str) -> String {
     out
 }
 
+/// The prepared bytes of one SVG content at one scale and colouring. The bytes
+/// are resolution-independent, so every drawn size shares one entry.
+struct PreparedEntry {
+    scale_bits: u32,
+    dark: bool,
+    brand: Option<AgentBrandColor>,
+    fallback: Color,
+    bytes: Option<Arc<[u8]>>,
+}
+
 /// The shared resolver, async raster cache and host overlay of the app.
+///
+/// `valid` and `prepared` memoize the XML work by content: without them every
+/// frame parsed each custom icon once in resolution and again in preparation,
+/// and re-hashed and re-copied the prepared bytes for `ImageCache`. Both are
+/// keyed by the SVG text, so an entry is built once no matter how many rows,
+/// chips and tabs draw the same agent.
 pub struct AgentIcons {
     cache: Option<ImageCache>,
     overrides: Vec<AgentOverride>,
     catalog: AgentIconCatalog,
+    valid: RefCell<HashMap<Box<str>, bool>>,
+    prepared: RefCell<HashMap<Box<str>, Vec<PreparedEntry>>>,
 }
 
 impl Default for AgentIcons {
     fn default() -> Self {
         let overrides = bundled_overrides();
-        AgentIcons { cache: None, catalog: AgentIconCatalog::new(&overrides), overrides }
+        AgentIcons {
+            cache: None,
+            catalog: AgentIconCatalog::new(&overrides),
+            overrides,
+            valid: RefCell::new(HashMap::new()),
+            prepared: RefCell::new(HashMap::new()),
+        }
     }
 }
 
@@ -502,13 +551,59 @@ impl AgentIcons {
         resolve(&self.catalog, input)
     }
 
+    /// Resolution whose custom-icon validity checks go through the content-keyed
+    /// memo: the first frame parses, later frames only hash the text for the lookup.
+    fn resolve_memoized<'a>(&self, input: AgentIconInput<'a>) -> ResolvedAgentIcon {
+        resolve_validating(&self.catalog, input, |icon| self.valid_svg(icon))
+    }
+
+    fn valid_svg(&self, raw: &str) -> bool {
+        if let Some(valid) = self.valid.borrow().get(raw) {
+            return *valid;
+        }
+        let valid = sanitize_svg(raw).is_some();
+        let mut memo = self.valid.borrow_mut();
+        if memo.len() >= VALID_MEMO_CAP {
+            memo.clear();
+        }
+        memo.insert(raw.into(), valid);
+        valid
+    }
+
+    /// The sanitized and coloured SVG bytes, prepared once per content, scale and
+    /// colouring and shared as one `Arc` afterwards, so a repeat frame neither
+    /// reparses nor copies the bytes it hands to `ImageCache`. Invalid SVGs cache
+    /// their `None` too, or a bad custom icon would reparse on every frame.
+    fn prepared_bytes(&self, raw: &str, brand: Option<&AgentBrandColor>, fallback: Color, dark: bool, scale: f32) -> Option<Arc<[u8]>> {
+        let scale_bits = scale.to_bits();
+        if let Some(entries) = self.prepared.borrow().get(raw) {
+            if let Some(entry) = entries
+                .iter()
+                .find(|entry| entry.scale_bits == scale_bits && entry.dark == dark && entry.brand.as_ref() == brand && entry.fallback == fallback)
+            {
+                return entry.bytes.clone();
+            }
+        }
+        let bytes = prepare_svg(raw, brand, fallback, dark).map(|prepared| Arc::<[u8]>::from(prepared.into_bytes()));
+        let mut memo = self.prepared.borrow_mut();
+        if memo.len() >= PREPARED_MEMO_CAP {
+            memo.clear();
+        }
+        let entries = memo.entry(raw.into()).or_default();
+        if entries.len() >= PREPARED_VARIANTS_CAP {
+            entries.clear();
+        }
+        entries.push(PreparedEntry { scale_bits, dark, brand: brand.cloned(), fallback, bytes: bytes.clone() });
+        bytes
+    }
+
     /// The glyph at `size` points. A pending decode paints the same letter
     /// fallback an invalid or absent SVG does; a successful decode replaces it.
     pub fn view(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
-        let resolved = self.resolve(input);
+        let resolved = self.resolve_memoized(input);
         if let Some((raw, cache)) = resolved.svg.as_ref().zip(self.cache.as_ref()) {
-            if let Some(prepared) = prepare_svg(raw, resolved.brand_color.as_ref(), fallback_colour, dark) {
-                let image = cache.svg(Arc::<[u8]>::from(prepared.into_bytes()), size, scale);
+            if let Some(prepared) = self.prepared_bytes(raw, resolved.brand_color.as_ref(), fallback_colour, dark, scale) {
+                let image = cache.svg(prepared, size, scale);
                 if image.is_ready() && image.error().is_none() {
                     return el()
                         .size(size, size)
