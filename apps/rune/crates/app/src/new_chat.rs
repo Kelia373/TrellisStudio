@@ -162,8 +162,15 @@ impl State {
         }
     }
 
+    /// True when `pane` is a leaf of the tree on screen and that tree is the selected
+    /// project's (`committedPaneProject`).
+    pub(crate) fn pane_committed(&self, pane: &str) -> bool {
+        self.workspace_settled() && model::workspace::find_leaf(self.workspace.root(), pane).is_some()
+    }
+
     /// `useWorkspaceSettled`: the tree on screen is the selected project's. False while a
     /// project switch is still loading the next project's workspace.
+
     pub(crate) fn workspace_settled(&self) -> bool {
         let Some(active) = self.active_project().map(|p| p.id.as_str()).filter(|id| !id.is_empty()) else {
             return true;

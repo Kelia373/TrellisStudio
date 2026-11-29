@@ -774,12 +774,25 @@ impl State {
         let requests = std::mem::take(&mut self.workspace.requests);
         let asked = !requests.is_empty();
         for request in requests {
+            // A tab for a pane opens only in the selected project's tree (`committedPaneProject`):
+            // a request made before a project switch settled is dropped.
+            let pane = match &request {
+                ui::workspace::Request::NewChat { pane }
+                | ui::workspace::Request::NewTerminal { pane }
+                | ui::workspace::Request::NewBrowser { pane }
+                | ui::workspace::Request::NewTerminalWith { pane, .. } => Some(pane.as_str()),
+                _ => None,
+            };
+            if pane.is_some_and(|pane| !self.pane_committed(pane)) {
+                log::info!("[workspace] new tab request dropped: the project switch has not settled");
+                continue;
+            }
             match request {
                 ui::workspace::Request::NewChat { pane } => self.open_new_chat(None, Some(pane), "new-tab-menu"),
                 ui::workspace::Request::NewTerminal { pane } => self.new_terminal(Some(pane)),
                 ui::workspace::Request::NewBrowser { pane } => self.open_browser_tab(Some(pane), None),
                 ui::workspace::Request::NewTerminalWith { pane, shell } => {
-                    log::info!("[term] new tab menu opens a terminal with {shell} in pane {pane}");
+                    log::info!("[term] new tab menu opens a terminal with a detected shell");
                     self.spawn_terminal_with(Some(pane), None, Some(shell));
                 }
                 ui::workspace::Request::DetectShells => self.detect_shells(),

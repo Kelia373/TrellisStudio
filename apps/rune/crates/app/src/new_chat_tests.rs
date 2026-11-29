@@ -205,7 +205,10 @@ fn the_palette_opens_new_chat_and_new_quick_chat() {
 fn browser_tab_in(s: &State, pane: &str) -> Option<String> {
     let tab = s.browser.focused.clone()?;
     let leaf = model::workspace::find_leaf(s.workspace.root(), pane)?;
-    leaf.tabs.iter().any(|t| t.id() == tab).then_some(tab)
+    leaf.tabs
+        .iter()
+        .any(|t| matches!(t, model::workspace::Tab::Browser { browser_tab_id, .. } if *browser_tab_id == tab))
+        .then_some(tab)
 }
 
 #[test]
@@ -232,19 +235,19 @@ fn ctrl_shift_n_opens_a_browser_tab_in_the_active_pane() {
 }
 
 #[test]
-fn the_plus_menu_is_disabled_while_a_project_switch_settles() {
+fn new_tab_requests_wait_for_a_project_switch_to_settle() {
+    use ui::workspace::Request;
     let mut s = alpha_with_a_tab();
     let pane = pane(&s);
     assert!(!s.new_tab_spec().switching);
     // Beta is selected, but its workspace has not come on screen yet.
     s.select_project("p-b");
     assert!(s.new_tab_spec().switching, "the tree on screen is still Alpha's");
-    let mut rt = shown(s);
-    tap(&mut rt, &format!("new-tab-{pane}"));
-    for label in ["New chat", "New terminal", "New browser tab"] {
-        tap_label(&mut rt, label);
-    }
-    assert!(rt.state.terms.sessions.spawning.is_empty(), "no terminal");
-    assert_eq!(rt.state.browser.focused, None, "no browser tab");
-    assert_eq!(rt.state.workspace.launcher_pane(), None, "no launcher");
+    s.workspace.new_tab(Request::NewChat { pane: pane.clone() });
+    s.workspace.new_tab(Request::NewTerminal { pane: pane.clone() });
+    s.workspace.new_tab(Request::NewBrowser { pane: pane.clone() });
+    s.run_workspace_requests();
+    assert!(s.terms.sessions.spawning.is_empty(), "no terminal");
+    assert_eq!(s.browser.focused, None, "no browser tab");
+    assert_eq!(s.workspace.launcher_pane(), None, "no launcher");
 }
