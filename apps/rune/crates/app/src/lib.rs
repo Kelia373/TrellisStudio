@@ -16,6 +16,8 @@ mod agent_host;
 mod agent_switch;
 #[cfg(test)]
 mod agent_switch_tests;
+#[cfg(test)]
+mod composer_selector_tests;
 mod answers;
 mod bug_report;
 #[cfg(test)]
