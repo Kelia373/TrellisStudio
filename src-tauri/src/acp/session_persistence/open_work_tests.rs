@@ -123,8 +123,6 @@ async fn host_start_ends_open_subagents_and_tool_calls() {
             ),
         ],
     );
-    let activity_before = persistence.metadata(SESSION).unwrap().last_activity_at;
-
     let reopened = restart(persistence, &root).await;
     let ends: Vec<(u64, Value)> = reopened
         .replay_after(SESSION, 5)
@@ -164,7 +162,10 @@ async fn host_start_ends_open_subagents_and_tool_calls() {
     );
     let metadata = reopened.metadata(SESSION).unwrap();
     assert_eq!(metadata.last_seq, 8);
-    assert_eq!(metadata.last_activity_at, activity_before);
+    assert_eq!(
+        metadata.last_activity_at, 1_005,
+        "the last real event's time, not the reconcile's"
+    );
     assert_eq!(
         metadata.open_work_checkpoint,
         Some(fs::metadata(tool_log(&reopened)).unwrap().len())
