@@ -312,6 +312,14 @@ impl TaskGraph {
                     depends_on.push(resolved);
                 }
             }
+            let dead_dependency = depends_on.iter().any(|dep| {
+                self.tasks.get(dep).is_some_and(|dep| {
+                    matches!(
+                        dep.state,
+                        TaskState::Failed | TaskState::Cancelled | TaskState::Blocked
+                    )
+                })
+            });
             self.keys.insert(spec.key.clone(), id.clone());
             self.order.push(id.clone());
             self.tasks.insert(
@@ -320,7 +328,11 @@ impl TaskGraph {
                     spec,
                     caller: owner,
                     depends_on,
-                    state: TaskState::Waiting,
+                    state: if dead_dependency {
+                        TaskState::Blocked
+                    } else {
+                        TaskState::Waiting
+                    },
                     run: None,
                     result: None,
                     ended_at: None,
@@ -419,12 +431,23 @@ impl TaskGraph {
     }
 
     /// Put a task back after a capacity refusal. No child consumed a slot in
-    /// that case, so the pre-minted run id is discarded.
+    /// that case, so the pre-minted run id is discarded. The task stays
+    /// claimed (parked) until a settle frees capacity: see
+    /// [`release_parked`](Self::release_parked).
     pub(crate) fn requeue(&mut self, task_id: &TaskId) {
         if let Some(task) = self.tasks.get_mut(task_id) {
             if task.state == TaskState::Running {
                 task.state = TaskState::Queued;
                 task.run = None;
+                task.start_claimed = true;
+            }
+        }
+    }
+
+    /// A run settled and freed capacity: make parked queued tasks claimable.
+    pub(crate) fn release_parked(&mut self) {
+        for task in self.tasks.values_mut() {
+            if task.state == TaskState::Queued {
                 task.start_claimed = false;
             }
         }
@@ -470,6 +493,7 @@ impl TaskGraph {
         if !succeeded {
             self.block_dependents(&task_id, at_ms, &mut blocked);
         }
+        self.release_parked();
         let ready = self.ready();
         self.effects(ready, blocked, true)
     }

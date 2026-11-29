@@ -90,13 +90,14 @@ fn a_diamond_starts_dependents_only_after_every_dependency_succeeds() {
 #[test]
 fn a_failed_dependency_blocks_dependents_but_not_independent_tasks() {
     let (mut graph, ids) = diamond();
+    assert_eq!(titles(&graph.ready()), vec!["Task a"]);
     let run_a = RunId("sub-a".to_string());
-    graph.mark_running(&ids[0], run_a.clone());
+    assert!(graph.mark_running(&ids[0], run_a.clone()));
     graph.on_run_settled(&run_a, completed("alpha"));
     let run_b = RunId("sub-b".to_string());
     let run_c = RunId("sub-c".to_string());
-    graph.mark_running(&ids[1], run_b.clone());
-    graph.mark_running(&ids[2], run_c.clone());
+    assert!(graph.mark_running(&ids[1], run_b.clone()));
+    assert!(graph.mark_running(&ids[2], run_c.clone()));
 
     let effects = graph.on_run_settled(&run_b, TaskRunOutcome::Failed { at_ms: 20 });
     assert_eq!(titles(&effects.blocked), vec!["Task d"]);
@@ -107,6 +108,12 @@ fn a_failed_dependency_blocks_dependents_but_not_independent_tasks() {
         effects.ready.is_empty(),
         "a blocked dependent is never started"
     );
+
+    let late = graph
+        .add_tasks(caller(), vec![spec("e", &["b"])])
+        .expect("a task on a failed dependency is accepted");
+    assert_eq!(graph.snapshot(&late[0]).unwrap().state, TaskState::Blocked);
+    assert!(graph.ready().is_empty());
 }
 
 #[test]

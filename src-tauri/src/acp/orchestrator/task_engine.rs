@@ -91,7 +91,10 @@ impl OrchestratorEngine {
             let mut graphs = self.task_graphs.lock();
             graphs
                 .get_mut(root)
-                .map(TaskGraph::ready)
+                .map(|graph| {
+                    graph.release_parked();
+                    graph.ready()
+                })
                 .unwrap_or_default()
         };
         self.launch_ready_tasks(root, ready).await
