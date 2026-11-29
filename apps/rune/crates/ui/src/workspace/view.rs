@@ -10,7 +10,7 @@ use theme::Tokens;
 use theme::icons as i;
 
 use super::dnd::{DropTarget, Geometry, Side, zone_rect};
-use super::{Request, Sizing, TabDrag, Workspace};
+use super::{NewTab, Request, Shells, Sizing, TabDrag, Workspace};
 use crate::overlay::{ConfirmDialog, Menu, MenuItem};
 use crate::paint::shadows;
 use crate::shell::TOP_ROW;
@@ -27,6 +27,10 @@ pub struct Slots<'a> {
     pub leading: Vec<El>,
     /// What a pane with no tab shows (the launcher greeting).
     pub empty: &'a dyn Fn() -> El,
+    /// The launcher the overlay shows over a pane with tabs (New chat, the shortcut).
+    pub launcher: &'a dyn Fn() -> El,
+    /// What the `+` menu offers.
+    pub new_tab: NewTab,
     /// The body of a tab the app draws itself (a chat), or None for the placeholder.
     pub tab: &'a dyn Fn(&Tab) -> Option<El>,
     /// The label of a tab the app names itself (a chat's title), or None for the default.
@@ -50,6 +54,8 @@ struct Ctx<'a, S> {
     title: &'a dyn Fn(&Tab) -> Option<String>,
     badge: &'a dyn Fn(&Tab) -> usize,
     glyph: &'a dyn Fn(&Tab) -> Option<El>,
+    launcher: &'a dyn Fn() -> El,
+    new_tab: NewTab,
 }
 
 fn content_key(pane: &str) -> String {
@@ -107,6 +113,8 @@ pub fn view<S: 'static>(
         title: slots.title,
         badge: slots.badge,
         glyph: slots.glyph,
+        launcher: slots.launcher,
+        new_tab: slots.new_tab,
     };
     let tree = &ws.store.tree;
     let fullscreen = tree
@@ -294,6 +302,9 @@ fn pane<S: 'static>(
     let dragging = ws.drag.as_ref().filter(|d| d.moving);
     if let Some(drag) = dragging.filter(|_| !fullscreen) {
         content = content.child(drop_zone(ctx, &leaf.id, drag, cx));
+    }
+    if ws.launcher_pane() == Some(leaf.id.as_str()) {
+        content = content.child(launcher_overlay(ctx, &leaf.id));
     }
     let mut frame = col()
         .key(format!("pane-{}", leaf.id))
@@ -645,65 +656,131 @@ fn drop_zone<S>(ctx: &Ctx<'_, S>, pane: &str, drag: &TabDrag, cx: &Cx<S>) -> El 
     )
 }
 
-/// `NewTabMenu`: a new chat or terminal in this pane. The menu's items hand the app a
-/// [`Request`]; until chats and terminals are ported the app logs them.
+/// The agent launcher over a pane with tabs (`PaneContent`'s overlay, `LauncherOverlayChrome`):
+/// a 95 % background wash under the launcher and a close control 12 points in from the top
+/// right. It covers the pane's content and leaves its tab bar uncovered, as a top-edge pane
+/// does in React.
+fn launcher_overlay<S: 'static>(ctx: &Ctx<'_, S>, pane: &str) -> El {
+    let t = ctx.t;
+    let lens = ctx.lens;
+    let close = crate::shell::rail_button(t, &i::X, "Close agent launcher", 32.0, 16.0, false)
+        .key(format!("agent-launcher-close-{pane}"))
+        .pin(None, Some(12.0), Some(12.0), None)
+        .on_press(move |s: &mut S| {
+            lens(s).hide_launcher();
+        });
+    col()
+        .key(super::launcher_key(pane))
+        .role("dialog")
+        .label("Agent launcher")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(t.colors.background.alpha(0.95))
+        // A press on the wash stays in the launcher instead of reaching the tab under it.
+        .on_press(|_: &mut S| {})
+        .child((ctx.launcher)())
+        .child(close)
+}
+
+/// `NewTabMenu`: a new chat, a terminal on the default shell or on a detected one, in this
+/// pane. The items hand the app a [`Request`]. New chat opens the agent launcher over the
+/// pane (composer-first: the agent starts on Send). The browser tab item is desktop-only in
+/// React and waits for Rune's browser pane.
 fn new_tab_menu<S: 'static>(ctx: &Ctx<'_, S>, pane: &str, layer: &mut Vec<El>) -> El {
     let t = ctx.t;
     let lens = ctx.lens;
     let open = ctx.ws.menu.as_deref() == Some(pane);
+    let active = ctx.ws.tree().active_pane_id == pane;
     let opener = pane.to_owned();
     let trigger = crate::shell::rail_button(t, &i::PLUS, "New tab", 28.0, 14.0, open)
         .key(format!("new-tab-{pane}"))
         .on_press(move |s: &mut S| {
             let ws = lens(s);
             ws.focus_pane(&opener);
-            ws.menu = if ws.menu.as_deref() == Some(opener.as_str()) {
-                None
+            if ws.menu.as_deref() == Some(opener.as_str()) {
+                ws.menu = None;
             } else {
-                Some(opener.clone())
-            };
+                ws.menu = Some(opener.clone());
+                // Shells are detected on first use.
+                ws.requests.push(Request::DetectShells);
+            }
         });
+    let new_tab = &ctx.new_tab;
     let chat_pane = pane.to_owned();
     let terminal_pane = pane.to_owned();
+    let field = new_tab.launcher_field.clone();
+    let mut chat = MenuItem::new("New chat")
+        .icon(&i::CHAT_EDIT)
+        .disabled(!new_tab.chat || new_tab.switching)
+        .on_select_tx(move |s: &mut S, tx: &mut Tx| {
+            lens(s).new_tab(Request::NewChat {
+                pane: chat_pane.clone(),
+            });
+            if let Some(field) = &field {
+                tx.focus(field.clone(), true);
+            }
+        });
+    if let Some(label) = new_tab.chat_shortcut.clone().filter(|_| active) {
+        chat = chat.shortcut(label);
+    }
+    let mut terminal = MenuItem::new("New terminal")
+        .icon(&i::TERMINAL)
+        .disabled(new_tab.switching)
+        .on_select(move |s: &mut S| {
+            lens(s).new_tab(Request::NewTerminal {
+                pane: terminal_pane.clone(),
+            });
+        });
+    if let Some(label) = new_tab.terminal_shortcut.clone().filter(|_| active) {
+        terminal = terminal.shortcut(label);
+    }
+    let mut shells = Menu::new(format!("new-tab-shells-{pane}")).label("Shells");
+    shells = match &new_tab.shells {
+        Shells::Detecting => shells.item(MenuItem::new("Detecting shells…").disabled(true)),
+        Shells::Failed => shells.item(
+            MenuItem::new("Could not detect shells. Try again")
+                .on_select(move |s: &mut S| lens(s).requests.push(Request::DetectShells)),
+        ),
+        Shells::Found(list) if list.is_empty() => {
+            shells.item(MenuItem::new("No shells detected").disabled(true))
+        }
+        Shells::Found(list) => list.iter().fold(shells, |menu, shell| {
+            let pane = pane.to_owned();
+            let path = shell.path.clone();
+            let mut item = MenuItem::new(shell.display_name.clone()).on_select(move |s: &mut S| {
+                lens(s).new_tab(Request::NewTerminalWith {
+                    pane: pane.clone(),
+                    shell: path.clone(),
+                });
+            });
+            if shell.default {
+                item = item.shortcut("Default");
+            }
+            menu.item(item)
+        }),
+    };
     let browser_pane = pane.to_owned();
+    let mut browser = MenuItem::new("New browser tab")
+        .icon(&i::GLOBE)
+        .disabled(new_tab.switching)
+        .on_select(move |s: &mut S| {
+            lens(s).new_tab(Request::NewBrowser {
+                pane: browser_pane.clone(),
+            });
+        });
+    if let Some(label) = new_tab.browser_shortcut.clone().filter(|_| active) {
+        browser = browser.shortcut(label);
+    }
     Menu::new(format!("new-tab-menu-{pane}"))
         .width(224.0)
-        .item(
-            MenuItem::new("New chat")
-                .icon(&i::CHAT_EDIT)
-                .on_select(move |s: &mut S| {
-                    lens(s).new_tab(Request::NewChat {
-                        pane: chat_pane.clone(),
-                    });
-                }),
-        )
-        .item(
-            MenuItem::new("New terminal")
-                .icon(&i::TERMINAL)
-                .on_select(move |s: &mut S| {
-                    lens(s).new_tab(Request::NewTerminal {
-                        pane: terminal_pane.clone(),
-                    });
-                }),
-        )
-        .item(
-            MenuItem::new("New browser tab")
-                .icon(&i::GLOBE)
-                .on_select(move |s: &mut S| {
-                    lens(s).new_tab(Request::NewBrowser {
-                        pane: browser_pane.clone(),
-                    });
-                }),
-        )
+        .item(chat)
+        .item(terminal)
         .item(
             MenuItem::new("New terminal with")
                 .icon(&i::TERMINAL)
-                .submenu(
-                    Menu::new(format!("new-tab-shells-{pane}"))
-                        .label("Shells")
-                        .item(MenuItem::new("Detecting shells…").disabled(true)),
-                ),
+                .disabled(new_tab.switching)
+                .submenu(shells),
         )
+        .item(browser)
         .open(open)
         .on_close(move |s: &mut S| {
             lens(s).menu = None;

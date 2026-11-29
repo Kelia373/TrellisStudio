@@ -31,6 +31,7 @@ import { splitReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
 import { logFrontendError } from '@/lib/log-api'
 import { markPlanTool, planEventHasList, plansAfterToolCall } from '@/lib/plan-session'
 import { wireBlocksToDisplay } from '@/lib/skills-wire-reverse'
+import { parseSubagentUpdate } from '@/lib/subagent-update'
 import { dismissSettledChildApprovals } from '../child-approvals'
 import { forgetComposerSession, persistComposerOptions } from '../composer-options'
 import {
@@ -1184,6 +1185,7 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
     // F-2 sibling: bound non-text block payloads (attachment/resource data)
     // at ingest — the echo path carries the same unbounded wire blocks.
     const guarded = splitReadOnlyGuard(e.content ?? [])
+    const subagentUpdate = parseSubagentUpdate(guarded.blocks)
     const content = [...wireBlocksToDisplay(guarded.blocks)].map(clampLiveContentBlock)
     // spec-agent-switch-separator-redesign: a framed `# Conversation
     // handoff` echo persisted by an OLD-format sender (queued flush on a
@@ -1213,7 +1215,10 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
       const trailingUser = [...list]
         .reverse()
         .find(
-          (message) => message.role === 'user' && !message.id.startsWith(SWITCH_SPLICE_ID_PREFIX)
+          (message) =>
+            message.role === 'user' &&
+            !message.subagentUpdate &&
+            !message.id.startsWith(SWITCH_SPLICE_ID_PREFIX)
         )
       const duplicate =
         (e.turnId && list.some((message) => message.id === `turn:${e.turnId}`)) ||
@@ -1239,7 +1244,8 @@ export const createTranscriptSlice: StateCreator<AcpState, [], [], TranscriptSli
         timestamp: Date.now(),
         seq: nextSeq(),
         hostSeq: eventSeq,
-        ...(guarded.guard ? { readOnlyGuard: guarded.guard } : {})
+        ...(guarded.guard ? { readOnlyGuard: guarded.guard } : {}),
+        ...(subagentUpdate ? { subagentUpdate } : {})
       }
       if (duplicate) return {}
       return {

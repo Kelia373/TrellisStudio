@@ -446,7 +446,11 @@ export async function runPromptTurn(
         // `switch-splice:` record is projected history, never this turn's
         // reusable optimistic draft bubble (rebranding one would hide the
         // draft and corrupt the copied transcript).
-        if (list[i].role === 'user' && !list[i].id.startsWith(SWITCH_SPLICE_ID_PREFIX)) {
+        if (
+          list[i].role === 'user' &&
+          !list[i].subagentUpdate &&
+          !list[i].id.startsWith(SWITCH_SPLICE_ID_PREFIX)
+        ) {
           userIndex = i
           break
         }

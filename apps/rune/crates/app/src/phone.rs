@@ -80,11 +80,7 @@ pub fn frame(s: &State, t: &'static Tokens, main: El) -> El {
             .key("phone-project-line")
             .on_press(|s: &mut State| s.overlays.open(PROJECTS)),
         ))
-        .child(
-            mobile::icon_button(t, glyph("MessageSquarePlus"), "New chat")
-                .key("phone-new-chat")
-                .on_press(|s: &mut State| s.toast_later("New chat")),
-        )
+        .child(new_button(s, t))
         .child(
             mobile::icon_button(t, glyph("MoreHorizontal"), "More")
                 .key("phone-more-button")
@@ -97,9 +93,33 @@ pub fn frame(s: &State, t: &'static Tokens, main: El) -> El {
     frame
 }
 
+/// The header's new button (`MobileShellHeader`): New terminal over a terminal, else New chat,
+/// which opens the launcher over the active pane.
+fn new_button(s: &State, t: &'static Tokens) -> El {
+    let on_terminal = matches!(
+        model::workspace::query(&s.workspace.store, model::workspace::Query::GetActiveTab),
+        model::workspace::Reply::Tab(Some(model::workspace::Tab::Terminal { .. }))
+    ) && s.new_chat.quick.is_none()
+        && s.workspace.tree().agent_launcher_pane_id.is_none();
+    if on_terminal {
+        return mobile::icon_button(t, glyph("MessageSquarePlus"), "New terminal")
+            .key("phone-new-chat")
+            .on_press(|s: &mut State| s.new_terminal(None));
+    }
+    mobile::icon_button(t, glyph("MessageSquarePlus"), "New chat")
+        .key("phone-new-chat")
+        .on_press(|s: &mut State| s.open_new_chat(None, None, "menu"))
+}
+
 /// `MobileChatShell`'s `headerTitle`: a chat shows its own title ("Agent Chat" before it has
 /// one), a file its name; everything else still reads "Troupe".
 fn header_title(s: &State) -> String {
+    if let Some(tab) = s.quick_chat_tab() {
+        return crate::chat_view::tab_title(s, &tab).unwrap_or_else(|| "Agent Chat".to_owned());
+    }
+    if s.new_chat.quick.is_some() {
+        return "New chat".to_owned();
+    }
     let active = model::workspace::query(&s.workspace.store, model::workspace::Query::GetActiveTab);
     match active {
         model::workspace::Reply::Tab(Some(tab @ model::workspace::Tab::AgentChat { .. })) => {
@@ -246,7 +266,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     }
     let new_quick = mobile::icon_button(t, glyph("Plus"), "New quick chat")
         .key("drawer-new-quick")
-        .on_press(|s: &mut State| s.toast_later("New quick chat"));
+        .on_press(|s: &mut State| s.open_new_quick_chat("mobile-drawer-quick"));
     list = list.child(
         mobile::section(t, "Quick chats", Some(new_quick)).mt(if spaced { 12.0 } else { 0.0 }),
     );
@@ -299,7 +319,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
                 .font(sans(16.0, 500.0, 24.0))
                 .color(c.primary_foreground),
         )
-        .on_press(|s: &mut State| s.toast_later("New chat"));
+        .on_press(|s: &mut State| s.open_new_chat(None, None, "menu"));
     let footer = row()
         .key("drawer-footer")
         .w_full()

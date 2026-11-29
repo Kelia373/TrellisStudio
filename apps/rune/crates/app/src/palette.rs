@@ -65,7 +65,7 @@ fn command(id: impl Into<String>, category: Category, label: impl Into<String>, 
 
 impl State {
     /// `getShortcutLabel`: the binding as the Settings page shows it, or None when unbound.
-    fn shortcut_label(&self, id: &str) -> Option<String> {
+    pub(crate) fn shortcut_label(&self, id: &str) -> Option<String> {
         let shortcut = self.shortcuts.shortcuts.get(id)?;
         let key = shortcut.custom_key.as_deref().unwrap_or(&shortcut.default_key);
         Some(format_key_for_display(key, self.shortcuts.platform)).filter(|l| !l.is_empty())
@@ -508,6 +508,8 @@ impl State {
         let later = |s: &mut State, what: &str| s.toast_later(what);
         match id {
             "new-terminal" => self.new_terminal(None),
+            "new-chat" => self.open_new_chat(None, None, "command-palette"),
+            "new-quick-chat" => self.open_new_quick_chat("command-palette-quick"),
             "new-project" => self.overlays.open(crate::rail::NEW_PROJECT),
             "open-app-preferences" => self.open_settings(None),
             "open-project-settings" => self.open_project_settings(None, None),

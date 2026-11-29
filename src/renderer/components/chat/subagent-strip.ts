@@ -26,12 +26,14 @@ export interface TurnBoundary {
 
 /** The latest user message as a turn boundary, or null when the chat has none. */
 export function lastUserBoundary(
-  messages: readonly (TurnBoundary & { role: string })[] | undefined
+  messages: readonly (TurnBoundary & { role: string; subagentUpdate?: unknown })[] | undefined
 ): TurnBoundary | null {
   if (!messages) return null
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
-    if (message?.role === 'user') return { seq: message.seq, timestamp: message.timestamp }
+    if (message?.role === 'user' && !message.subagentUpdate) {
+      return { seq: message.seq, timestamp: message.timestamp }
+    }
   }
   return null
 }

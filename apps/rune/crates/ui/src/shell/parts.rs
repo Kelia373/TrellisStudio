@@ -158,6 +158,11 @@ pub fn connection_lamp(t: &Tokens, live: bool) -> El {
 /// The launcher's greeting in the main area: the mark and "What should we do in <project>?".
 /// The composer goes under it.
 pub fn launcher_heading(t: &Tokens, project: &str) -> El {
+    launcher_question(t, format!("What should we do in {project}?"))
+}
+
+/// The launcher's greeting with its own question: a quick chat asks "What should we do?".
+pub fn launcher_question(t: &Tokens, question: String) -> El {
     col()
         .w_full()
         .items_center()
@@ -168,7 +173,7 @@ pub fn launcher_heading(t: &Tokens, project: &str) -> El {
                 .label("Troupe"),
         )
         .child(
-            text(format!("What should we do in {project}?"))
+            text(question)
                 .font(sans(22.0, 400.0, 28.0))
                 .color(t.colors.foreground)
                 .role("heading"),

@@ -703,7 +703,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
                 .w_full()
                 .child(card)
                 .child(phone_strip(t, &spec.key, branch.as_deref())),
-            Foot::Chat { .. } => card.key(format!("{}-tray", spec.key)),
+            Foot::Chat { .. } | Foot::Quick => card.key(format!("{}-tray", spec.key)),
         }
     } else {
         let card = shadows(card.radius(14.0).fill(c.popover), &t.shadows.shadow_control);

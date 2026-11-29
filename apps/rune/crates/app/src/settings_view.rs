@@ -40,6 +40,12 @@ pub struct SettingsUi {
     pub skills: crate::settings_profiles::SkillsUi,
     /// The shells `/shells` detected; empty while the read is out.
     pub shells: Option<Vec<crate::settings_profiles::ShellInfo>>,
+    /// The `/shells` read is out.
+    pub shells_loading: bool,
+    /// The last `/shells` read failed; the next ask reads again.
+    pub shells_failed: bool,
+    /// The shell `/shells` named the default, by path.
+    pub shells_default: Option<String>,
     /// The undo toast on screen and what its Undo puts back.
     pub undo: Option<(u64, crate::settings_profiles::Undo)>,
 }

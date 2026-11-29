@@ -35,6 +35,8 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
         Slots {
             leading: Vec::new(),
             empty: &empty,
+            launcher: &|| text("launcher"),
+            new_tab: super::NewTab::default(),
             tab: &|_| None,
             title: &|_| None,
             badge: &|_| 0,

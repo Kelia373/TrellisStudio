@@ -104,6 +104,15 @@ pub fn chat_dock(s: &State, t: &'static Tokens, session_id: &str, place: Place) 
         )
 }
 
+/// The launcher's greeting: a quick chat has no project to name (`ChatStartHero`'s `quick`).
+fn heading(t: &'static Tokens, project_id: &str, name: &str) -> El {
+    if project_id == crate::new_chat::QUICK {
+        ui::shell::launcher_question(t, "What should we do?".to_owned())
+    } else {
+        ui::shell::launcher_heading(t, name)
+    }
+}
+
 /// The launcher's start block (`chat-start.tsx`): the greeting 24 points over the composer,
 /// centred in the free height with a 44-point basis under it, so the block sits 22 points
 /// above the pane's middle (centred in the window, under the tab bar). Rune's `grow` has a
@@ -118,7 +127,7 @@ pub fn launcher(s: &State, t: &'static Tokens, project_id: &str, name: &str) -> 
         .items_center()
         .px(20.0)
         .child(el().key("launcher-top").grow(1.0).min_h(0.0))
-        .child(ui::shell::launcher_heading(t, name).mb(24.0))
+        .child(heading(t, project_id, name).mb(24.0))
         .child(col().w_full().max_w(680.0).child(composer(s, t, &host, Place::Start)))
         .child(el().key("launcher-bottom").grow(1.0).min_h(0.0))
         .child(el().key("launcher-tab-bar").h(44.0))
@@ -142,7 +151,7 @@ pub fn launcher_phone(s: &State, t: &'static Tokens, project_id: &str, name: &st
                 .center()
                 .px(20.0)
                 .pb(28.0)
-                .child(ui::shell::launcher_heading(t, name)),
+                .child(heading(t, project_id, name)),
         )
         .child(
             col()

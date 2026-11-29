@@ -27,6 +27,7 @@ fn phone_chat() -> Runtime<State> {
     rt.update_if(|s, _| {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
+            pane: None,
             config_id: "claude".into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },
