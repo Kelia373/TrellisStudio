@@ -113,6 +113,8 @@ pub(crate) enum Pending {
     Subagents(crate::settings_subagents::SubagentCall),
     /// An Accounts page read or change.
     Accounts(crate::settings_accounts::AccountsCall),
+    /// A loopback redirect pasted into an agent browser-auth prompt.
+    AgentAuthRedirect(String),
     /// The empty list the history's Clear wrote for a project.
     ClearHistory(String),
     Snapshots(crate::snapshots::Call),
@@ -191,7 +193,11 @@ impl State {
         self.status = Status::Connecting;
         self.composer.agents_asked = false;
         self.selector_reconnected();
-        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory] {
+        // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
+        // arrive on this watch rather than on a session log. Settings can start
+        // an account sign-in before a workspace record exists, so it is part of
+        // the connection's first subscriptions.
+        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory, WsWatchName::Agents] {
             self.send(Command::Watch {
                 watch,
                 scope: String::new(),
@@ -266,11 +272,11 @@ impl State {
         );
     }
 
-    /// The composers' agent reads (`acp/agents`, `agents/last-selected`), once the first
-    /// workspace shows; asked again after a reconnect.
+    /// The composers' agent reads (`acp/agents`, `agents/last-selected`); asked
+    /// again after a reconnect. Settings can need them before a workspace shows.
     pub(crate) fn read_agents(&mut self) {
         let down = matches!(self.status, Status::Reconnecting { .. } | Status::Halted { .. } | Status::Stopped);
-        if self.host.is_none() || down || self.composer.agents_asked || self.workspace.record().is_none() {
+        if self.host.is_none() || down || self.composer.agents_asked {
             return;
         }
         self.composer.agents_asked = true;
@@ -419,6 +425,16 @@ impl State {
                 scope,
                 delta: state,
             } => self.store_watched(&scope, &state),
+            Output::WatchState {
+                watch: WsWatchName::Agents,
+                state,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchState(state)),
+            Output::WatchDelta {
+                watch: WsWatchName::Agents,
+                delta,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchDelta(delta)),
             Output::WatchDelta {
                 watch: WsWatchName::ChatHistory,
                 ..
@@ -606,6 +622,7 @@ impl State {
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
             Pending::Selector(call) => self.selector_replied(call, result),
+            Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
             Pending::ListChats => {
                 match result.map(|r| r.map(parse_chat_list)) {
                     Ok(Some(Ok((list, namespaces)))) => {

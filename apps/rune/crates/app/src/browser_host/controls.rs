@@ -317,13 +317,13 @@ impl State {
         if self.browser_read_only(tab_id) {
             return;
         }
-        let Some(kind) = self
+        let Some((kind, dialog_id)) = self
             .browser
             .session
             .tabs
             .get(tab_id)
             .and_then(|t| t.dialog.as_ref())
-            .map(|d| d.kind)
+            .map(|d| (d.kind, d.id))
         else {
             return;
         };
@@ -345,6 +345,9 @@ impl State {
         let mut extra = json!({ "action": if accept { "accept" } else { "dismiss" } });
         if let Some(text) = text {
             extra["text"] = json!(text);
+        }
+        if let Some(id) = dialog_id {
+            extra["dialogId"] = json!(id);
         }
         let payload = self.browser_tab_payload(tab_id, &host_tab_id, extra);
         self.raw_call(

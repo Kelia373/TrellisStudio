@@ -325,7 +325,7 @@ impl State {
                     json!({ "agentId": agent_id, "sessionId": session_id }),
                     Pending::Host("Could not stop the turn"),
                 ),
-                Effect::ActionRejected { message } if self.mcp_rejected(&message) => {}
+                Effect::ActionRejected { message } if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) => {}
                 Effect::ActionRejected { message } => {
                     self.composer.rejected = true;
                     self.toast_error("Could not send your message", &message);
@@ -353,6 +353,7 @@ impl State {
                 }
             }
         }
+        self.agent_auth_prune();
         self.arm_when_turn_cleared();
     }
 

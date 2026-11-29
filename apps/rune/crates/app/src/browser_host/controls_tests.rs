@@ -300,3 +300,48 @@ fn phone_layout_shows_the_strip_dialog_and_find_bar() {
     assert!(present(&rt, &format!("browser-dialog-{tab}")), "dialog on the phone");
     assert!(present(&rt, &format!("browser-find-{tab}")), "find bar on the phone");
 }
+
+/// The host's `TabView` carries the dialog in camelCase (`defaultText`), and
+/// the `browser_tab_attach` reply carries the view: a pane that re-attaches
+/// while the page waits on a dialog shows it without waiting for a push.
+#[test]
+fn reattach_reply_shows_the_dialog_the_page_opened_while_the_pane_was_away() {
+    let mut s = state_with_project();
+    s.apply(Output::RawEvent {
+        sid: Some("sess-1".into()),
+        seq: 1,
+        kind: "browser_agent_tab".into(),
+        payload: json!({ "action": "opened", "tabId": "agent-tab-9", "sessionId": "sess-1",
+                          "projectId": "proj-1", "url": "http://127.0.0.1:8199/" }),
+    });
+    let call = last_raw_call(&s, "browser_tab_attach");
+    let tab = "agent-tab-9";
+    assert!(s.browser.session.tabs[tab].dialog.is_none());
+    s.apply(Output::Reply {
+        call,
+        result: Ok(Some(json!({
+            "tab": view_with_dialog(tab, json!({ "kind": "prompt", "message": "Name?", "defaultText": "Ada" }))
+        }))),
+    });
+    let dialog = s.browser.session.tabs[tab].dialog.clone().expect("the re-attach shows the dialog");
+    assert_eq!(dialog.kind, model::browser::BrowserDialogKind::Prompt);
+    assert_eq!((dialog.message.as_str(), dialog.default_text.as_str()), ("Name?", "Ada"));
+    assert_eq!(s.browser.panes[tab].prompt_edit.text, "Ada", "the prompt field starts at the page's default");
+
+    // The host answers or dismisses it: the next view has no dialog.
+    push_view(&mut s, json!({ "tabId": tab, "url": "http://127.0.0.1:8199/", "title": "Test",
+                              "loading": false, "agentControlled": true, "epoch": 2 }));
+    assert!(s.browser.session.tabs[tab].dialog.is_none(), "a view without a dialog clears it");
+}
+
+/// The answer names the dialog the user saw (`dialog.id` of the host's
+/// view), so the host refuses it if the page has moved on to another.
+#[test]
+fn the_answer_carries_the_id_of_the_dialog_the_user_saw() {
+    let (mut s, tab) = live_tab();
+    push_view(&mut s, view_with_dialog("host-tab-1", json!({ "id": 4, "kind": "confirm", "message": "Sure?" })));
+    s.browser_answer_dialog(&tab, true);
+    let sent = raw(&s, "browser_tab_dialog");
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["dialogId"].clone(), sent[0]["action"].clone()), (json!(4), json!("accept")));
+}

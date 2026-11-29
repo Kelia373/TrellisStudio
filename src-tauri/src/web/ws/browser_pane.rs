@@ -289,7 +289,7 @@ fn refuse_agent_drive(host: &BrowserHost, tab_id: &str) -> Result<(), (WsErrorCo
         return Ok(());
     }
     match crate::browser_automation::agent_tab_owner(tab_id) {
-        Some((session_id, _)) if !host.session_stopped(&session_id) => Err((
+        Some((session_id, _)) if !crate::browser_automation::session_stopped(&session_id) => Err((
             WsErrorCode::Forbidden,
             "an agent is driving this tab; stop it to take over".to_string(),
         )),
@@ -424,7 +424,14 @@ fn attach(
         return Err((WsErrorCode::NotFound, "tab not found".to_string()));
     }
     host.grant(&payload.tab_id, &env.out_tx);
-    Ok(json!({}))
+    // The tab as it stands, so a pane that re-attaches shows a dialog the
+    // page opened while it was away.
+    let tab = crate::browser_automation::tab_view(&payload.tab_id)
+        .and_then(|view| serde_json::to_value(view).ok());
+    Ok(match tab {
+        Some(tab) => json!({ "tab": tab }),
+        None => json!({}),
+    })
 }
 
 #[cfg(unix)]

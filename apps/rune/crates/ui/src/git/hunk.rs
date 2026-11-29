@@ -117,7 +117,7 @@ fn raw_patches(diff: &str, path: &str) -> Vec<String> {
             if let Some(h) = current.take() {
                 out.push(h.patch(path));
             }
-            pending_path = rest.strip_prefix("a/").or_else(|| rest.strip_prefix("b/")).unwrap_or(rest).to_owned();
+            pending_path = header_path(rest);
             continue;
         }
         if line.starts_with("--- ") && let Some(h) = current.take() {
@@ -128,6 +128,56 @@ fn raw_patches(diff: &str, path: &str) -> Vec<String> {
         out.push(h.patch(path));
     }
     out
+}
+
+/// The path a `---`/`+++` header names. Git terminates a bare path containing spaces with
+/// a tab, and C-quotes non-ASCII bytes inside double quotes.
+fn header_path(rest: &str) -> String {
+    let rest = rest.strip_suffix('\r').unwrap_or(rest);
+    let rest = rest.strip_suffix('\t').unwrap_or(rest);
+    strip_prefix(&unquote(rest))
+}
+
+/// A path as git writes it: bare, or in double quotes with C escapes (octal bytes for
+/// non-ASCII).
+fn unquote(p: &str) -> String {
+    let Some(inner) = p.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return p.to_owned() };
+    let mut bytes = Vec::new();
+    let mut it = inner.bytes().peekable();
+    while let Some(c) = it.next() {
+        if c != b'\\' {
+            bytes.push(c);
+            continue;
+        }
+        match it.next() {
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(b'r') => bytes.push(b'\r'),
+            Some(d @ b'0'..=b'7') => {
+                let mut v = u32::from(d - b'0');
+                for _ in 0..2 {
+                    match it.peek() {
+                        Some(&e @ b'0'..=b'7') => {
+                            v = v * 8 + u32::from(e - b'0');
+                            it.next();
+                        }
+                        _ => break,
+                    }
+                }
+                bytes.push(v as u8);
+            }
+            Some(other) => bytes.push(other),
+            None => bytes.push(b'\\'),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn strip_prefix(p: &str) -> String {
+    match p.get(..2) {
+        Some("a/" | "b/") => p[2..].to_owned(),
+        _ => p.to_owned(),
+    }
 }
 
 /// `@@ -oldStart,oldCount +newStart,newCount @@`; an omitted count means one.

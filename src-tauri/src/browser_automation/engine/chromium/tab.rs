@@ -444,7 +444,12 @@ fn on_event(tabs: &Arc<Tabs>, tab: &Arc<Tab>, event: CdpEvent) -> bool {
         "Browser.downloadWillBegin" => download_starting(tab, params),
         "Browser.downloadProgress" => download_progress(tab, params),
         "Page.javascriptDialogClosed" => {
-            tab.dialog.lock().take();
+            // Still held here: Chromium closed it on its own (navigation,
+            // reload, back), not through `answer_dialog`. Tell the core.
+            let closed = tab.dialog.lock().take();
+            if let Some(id) = closed {
+                tab.events.publish(TabEvent::DialogClosed { id });
+            }
         }
         "Target.targetInfoChanged" => {
             if let Some(title) = str_at("/targetInfo/title") {
