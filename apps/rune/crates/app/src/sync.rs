@@ -194,6 +194,7 @@ impl State {
     pub(crate) fn begin(&mut self) {
         self.status = Status::Connecting;
         self.composer.agents_asked = false;
+        self.selector_reconnected();
         for watch in [WsWatchName::Projects, WsWatchName::ChatHistory] {
             self.send(Command::Watch {
                 watch,
@@ -394,6 +395,7 @@ impl State {
                 let became_live = status == Status::Live && self.status != Status::Live;
                 self.status = status;
                 if became_live {
+                    self.selector_reconnected();
                     self.canvas_reconnected();
                     self.browser_reconnected();
                 }
