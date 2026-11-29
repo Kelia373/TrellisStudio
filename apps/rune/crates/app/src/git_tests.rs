@@ -269,6 +269,17 @@ fn a_stale_hunk_toasts_reacts_failure_without_the_patch() {
 }
 
 #[test]
+fn picking_another_file_in_the_sheet_drops_the_prior_files_hunks() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.overlays.open(GIT_SHEET);
+    s.git.diff_views.insert(GIT_SHEET.to_owned(), WorkingDiffView::new(TWO_HUNK_DIFF.to_owned(), "src/a.rs"));
+    s.git_open_diff("b.md".into(), false);
+    assert!(!s.git.diff_views.contains_key(GIT_SHEET), "the next file never acts on the prior file's patches");
+    assert!(s.git.unsent.iter().any(|(_, r)| r.path == "/git/diff"), "the next file's diff is read");
+}
+
+#[test]
 fn a_binary_diff_shows_no_hunk_control_and_sends_no_hunk_write() {
     let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1111111..2222222 100644\nBinary files a/src/a.rs and b/src/a.rs differ\n";
     let rt = runtime_with_diff(diff, false);

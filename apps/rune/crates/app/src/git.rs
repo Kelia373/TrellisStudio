@@ -672,6 +672,7 @@ impl State {
         self.git_step(Event::SetSelectedFile(Some(path.clone())));
         self.git.selected_staged = staged;
         if self.overlays.is_open(GIT_SHEET) {
+            self.git.diff_views.remove(GIT_SHEET);
             self.read_diff(cwd, path, staged);
             return;
         }
