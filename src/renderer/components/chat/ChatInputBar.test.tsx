@@ -9,6 +9,7 @@ import { getAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
 import type { SupportedAcpAgentEntry } from '@/lib/agents/supported-acp-agents'
 import { SKILL_PAD_DEFAULT } from '@/lib/composer/doc-to-prompt'
 import { selectionContextToken } from '@/lib/composer/selection-context'
+import { COMPOSER_OPENS_ON_FOCUS_KEY } from '@/lib/composer-fold-flag'
 import { parseConversationEnvelope } from '@/lib/conversation-envelope'
 import { commandToken, conversationToken, fileToken, skillToken } from '@/lib/skill-tokens'
 import { ChatInputBar } from './ChatInputBar'
@@ -498,12 +499,31 @@ describe('ChatInputBar config controls', () => {
   })
 
   it('working chat: the one-line text area and the dock padding', () => {
+    localStorage.setItem(COMPOSER_OPENS_ON_FOCUS_KEY, '0')
+    try {
+      const { container } = renderInputBar({})
+      const row = container.querySelector('[data-composer-row]') as HTMLElement
+      // Composer V2 raised card: 16 top, 10 bottom, 18 left, 10 right.
+      expect(row).toHaveClass('pl-[18px]', 'pr-2.5', 'pb-2.5', 'pt-4')
+      const scroll = row.querySelector('[data-composer-scroll]') as HTMLElement
+      expect(scroll.style.getPropertyValue('--composer-min-h')).toBe('26px')
+      expect(scroll.style.maxHeight).toBe('78px')
+      expect(container.firstElementChild).toHaveClass('pb-6', 'pt-3')
+      expect(container.querySelector('[data-composer-body]')).toBeNull()
+    } finally {
+      localStorage.removeItem(COMPOSER_OPENS_ON_FOCUS_KEY)
+    }
+  })
+
+  it('working chat that opens on focus: a one-line row that grows to six lines', () => {
     const { container } = renderInputBar({})
     const row = container.querySelector('[data-composer-row]') as HTMLElement
-    // Composer V2 raised card: 16 top, 10 bottom, 18 left, 10 right.
-    expect(row).toHaveClass('pl-[18px]', 'pr-2.5', 'pb-2.5', 'pt-4')
+    // useComposerFold places the editor; no padding classes on the row.
+    expect(row).toHaveClass('absolute')
+    expect(row).not.toHaveClass('pt-4')
     const scroll = row.querySelector('[data-composer-scroll]') as HTMLElement
     expect(scroll.style.getPropertyValue('--composer-min-h')).toBe('26px')
+    expect(scroll.style.maxHeight).toBe('136.5px')
     expect(container.firstElementChild).toHaveClass('pb-6', 'pt-3')
   })
 
@@ -2828,5 +2848,121 @@ describe('ChatInputBar conversation mentions', () => {
       [{ type: 'text', text: `see ${token} ` }]
     )
     expect(onSend).not.toHaveBeenCalled()
+  })
+})
+
+describe('ChatInputBar opens on focus (docked desktop)', () => {
+  function body(): HTMLElement {
+    return document.querySelector('[data-composer-body]') as HTMLElement
+  }
+  function editor(): HTMLElement {
+    const el = document.querySelector('[data-composer-editor="true"]')
+    if (!el) throw new Error('composer editor not mounted')
+    return el as HTMLElement
+  }
+  /** Focus leaves for a control outside the composer, then the fold timer runs. */
+  async function focusAway(): Promise<void> {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+    fireEvent.focusOut(editor(), { relatedTarget: outside })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    outside.remove()
+  }
+  function bypassSession(): AcpSession {
+    return {
+      ...session(),
+      modes: {
+        currentModeId: 'bypassPermissions',
+        availableModes: [
+          { id: 'default', name: 'Default' },
+          { id: 'bypassPermissions', name: 'Bypass permissions' }
+        ]
+      }
+    }
+  }
+
+  beforeEach(() => {
+    persistenceStore.clear()
+    fakePersistenceApi.readFails = false
+  })
+
+  it('rests on one line with a compact mode chip that keeps its full name', async () => {
+    const s = bypassSession()
+    renderInputBar({ session: s, modes: s.modes })
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    const chip = document.querySelector('[data-mode-risk="danger"]') as HTMLElement
+    // A risky mode keeps a word and its warning styling at rest, never only its icon.
+    expect(chip).toHaveTextContent('Bypass')
+    expect(chip).not.toHaveTextContent('Bypass permissions')
+    expect(chip).toHaveAttribute('aria-label', 'Bypass permissions')
+    expect(chip).toHaveClass('text-warning')
+    // Send stays visible (disabled) at rest.
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
+  })
+
+  it('opens when the editor takes focus and shows the full mode label', async () => {
+    const s = bypassSession()
+    renderInputBar({ session: s, modes: s.modes })
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    fireEvent.focusIn(editor())
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    const chip = document.querySelector('[data-mode-risk="danger"]') as HTMLElement
+    expect(chip).toHaveTextContent('Bypass permissions')
+    expect(chip).not.toHaveAttribute('aria-label')
+  })
+
+  it('folds back when focus leaves an empty composer', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    fireEvent.focusIn(editor())
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    await focusAway()
+    expect(body()).toHaveAttribute('data-composer-body', 'rest')
+  })
+
+  it('stays open with a draft after focus leaves', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    setComposerValue('half a thought')
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    await focusAway()
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+  })
+
+  it('stays open when the draft is cleared by hand while focused', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    fireEvent.focusIn(editor())
+    setComposerValue('typo')
+    setComposerValue('')
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+  })
+
+  it('folds to one line after a send', async () => {
+    const onSend = vi.fn()
+    renderInputBar({ onSend })
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    fireEvent.focusIn(editor())
+    setComposerValue('ship it')
+    const send = screen.getByRole('button', { name: 'Send message' })
+    await waitFor(() => expect(send).toBeEnabled())
+    fireEvent.click(send)
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith('ship it'))
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+  })
+
+  it('a press on the empty body area opens it', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    fireEvent.mouseDown(body())
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+  })
+
+  it('keeps the start screen composer open', () => {
+    renderInputBar({ startScreen: true })
+    expect(body()).toBeNull()
   })
 })

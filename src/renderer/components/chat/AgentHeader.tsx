@@ -23,7 +23,7 @@ import { cn } from '@/lib/utils'
 import type { AcpSession } from '@/stores/acp-store'
 import { ComposerPill } from './ComposerPill'
 import { flattenConfigOptionValues } from './chat-input-bar-config'
-import { ModeIcon, ModeMenuList, modeChipLabel, modeKind } from './mode-menu'
+import { ModeIcon, ModeMenuList, modeChipLabel, modeChipShortLabel, modeKind } from './mode-menu'
 import { KNOWN_CATEGORY_HEADINGS } from './slash-menu-model'
 import { useOptimisticSelect } from './use-optimistic-select'
 import { keepFocusOnMousePress, useTapSelect } from './use-tap-select'
@@ -291,7 +291,8 @@ export function ModeChip({
   disabled,
   onSelect,
   label = 'Mode',
-  agentName
+  agentName,
+  compact = false
 }: {
   session: AcpSession
   disabled: boolean
@@ -299,6 +300,8 @@ export function ModeChip({
   label?: string
   /** Names the "Let <agent> act" group. */
   agentName?: string
+  /** Composer at rest (opens on focus): a short label; the full one stays the accessible name. */
+  compact?: boolean
 }): React.JSX.Element | null {
   const modes = session.modes
   const [open, setOpen] = useState(false)
@@ -317,6 +320,7 @@ export function ModeChip({
   }
 
   const modeLabel = modeChipLabel(current?.id, current?.name ?? label)
+  const shownLabel = compact ? modeChipShortLabel(current?.id, current?.name ?? label) : modeLabel
   const danger = modeKind(current?.id).risk === 'danger'
   // Composer V2 (Paper "2.1 Mode / Menu open", "2.3 Mode / Bypass on"): the
   // mode chip sits right of `+` with no chevron. A risky mode turns it into a
@@ -326,6 +330,9 @@ export function ModeChip({
       disabled={disabled}
       pending={pending}
       data-mode-risk={danger ? 'danger' : undefined}
+      data-compact={compact ? 'true' : undefined}
+      aria-label={shownLabel === modeLabel ? undefined : modeLabel}
+      title={shownLabel === modeLabel ? undefined : modeLabel}
       className={cn(
         'gap-1.5',
         danger &&
@@ -337,7 +344,7 @@ export function ModeChip({
       ) : (
         <ModeIcon modeId={current?.id} size={14} />
       )}
-      {modeLabel}
+      {shownLabel}
     </ComposerPill>
   )
 

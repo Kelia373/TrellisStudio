@@ -95,6 +95,11 @@ interface AgentModelSelectorProps {
    * (agent rail, favorites). The app leaves it unset and follows the flag.
    */
   v2PanelProps?: Partial<Omit<SelectorPanelV2Props, keyof SelectorPanelProps>>
+  /**
+   * Desktop composer at rest (opens on focus): the model name only, without
+   * the effort and the chevron. The accessible name keeps both.
+   */
+  compact?: boolean
 }
 
 /**
@@ -150,7 +155,8 @@ export function AgentModelSelector({
   phone,
   marker,
   onOpenChange,
-  v2PanelProps
+  v2PanelProps,
+  compact = false
 }: AgentModelSelectorProps): React.JSX.Element | null {
   const isMobile = useMobileWebShell()
   const sessionAgent = useComposerAgentLabel(sessionId)
@@ -308,7 +314,8 @@ export function AgentModelSelector({
     <ComposerPill
       disabled={disabled}
       pending={pending || Boolean(modelStatus?.loading)}
-      chevron={!armed}
+      chevron={!armed && (!compact || pending || Boolean(modelStatus?.loading))}
+      data-compact={compact ? 'true' : undefined}
       aria-label={pillAria}
       data-testid="agent-model-selector-trigger"
       className="max-w-[240px]"
@@ -320,7 +327,9 @@ export function AgentModelSelector({
         className="shrink-0 text-muted-foreground"
       />
       <span className={cn('truncate', armed && 'text-foreground')}>{pillText}</span>
-      {!armed && modelName && effortName ? <span className="shrink-0">{effortName}</span> : null}
+      {!armed && !compact && modelName && effortName ? (
+        <span className="shrink-0">{effortName}</span>
+      ) : null}
       {marker}
     </ComposerPill>
   )

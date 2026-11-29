@@ -71,6 +71,28 @@ export function modeChipLabel(modeId: string | undefined, name: string): string 
   return modeId === 'default' ? 'Ask first' : name
 }
 
+/**
+ * Short chip labels for the composer at rest (opens on focus). A risky mode
+ * keeps a word ("Bypass"), never only its icon. Unknown modes keep their name.
+ */
+const MODE_SHORT_LABELS: Record<string, string> = {
+  default: 'Ask first',
+  plan: 'Plan',
+  ask: 'Ask',
+  'read-only': 'Read only',
+  acceptEdits: 'Edits',
+  auto: 'Auto',
+  agent: 'Agent',
+  'workspace-write': 'Workspace',
+  bypassPermissions: 'Bypass',
+  'agent-full-access': 'Full access'
+}
+
+/** The mode chip label at rest: {@link modeChipLabel}, shortened for known modes. */
+export function modeChipShortLabel(modeId: string | undefined, name: string): string {
+  return (modeId && MODE_SHORT_LABELS[modeId]) || modeChipLabel(modeId, name)
+}
+
 /** The chip icon for the current mode; yellow when the mode is risky. */
 export function ModeIcon({
   modeId,
