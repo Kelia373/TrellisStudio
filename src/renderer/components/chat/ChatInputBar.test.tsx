@@ -395,6 +395,10 @@ beforeEach(() => {
   // Start each test from a clean skill slate (web/no-skills default). Skill
   // tests override mockSkills.current.
   mockSkills.current = []
+  // No agent switch armed by an earlier test (an armed pill drops its effort
+  // and chevron, so a random test order could leak it into the fold tests).
+  mockSwitching.current = null
+  mockSessionAgentId.current = 'agent-1'
 })
 
 // Destroy lingering Tiptap/ProseMirror editors after each test. React's
