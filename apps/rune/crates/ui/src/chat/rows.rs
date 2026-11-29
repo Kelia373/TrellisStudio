@@ -221,7 +221,7 @@ fn steps<S: 'static>(ctx: &Ctx<S>, s: &S, a: &Activity) -> Vec<El> {
             continue;
         }
         if !group.is_empty() {
-            out.push(super::subagents::group(ctx.t, &ctx.session, &std::mem::take(&mut group), a.active, ctx.lenses));
+            out.push(super::subagents::group(ctx.t, s, &ctx.session, &std::mem::take(&mut group), a.active, ctx.lenses));
         }
         match item {
             Item::Tool(_) | Item::Thoughts(_) => run.push(item),
@@ -234,7 +234,7 @@ fn steps<S: 'static>(ctx: &Ctx<S>, s: &S, a: &Activity) -> Vec<El> {
     }
     flush_run(&mut run, &mut out);
     if !group.is_empty() {
-        out.push(super::subagents::group(ctx.t, &ctx.session, &group, a.active, ctx.lenses));
+        out.push(super::subagents::group(ctx.t, s, &ctx.session, &group, a.active, ctx.lenses));
     }
     out
 }

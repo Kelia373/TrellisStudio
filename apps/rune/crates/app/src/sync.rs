@@ -76,6 +76,8 @@ pub(crate) enum Pending {
     Payload(Box<model::acp::Effect>),
     /// The agent configs (`acp/agents`).
     ReadAgents,
+    /// Troupe's agent-logo/name/brand overlay (`get_acp_agent_overlay`).
+    ReadAgentOverlay,
     /// The launcher's last agent (`agents/last-selected`).
     ReadLastAgent,
     /// A prompt the model dispatched; its reply settles the turn.
@@ -267,6 +269,7 @@ impl State {
         }
         self.composer.agents_asked = true;
         self.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), Pending::ReadAgents);
+        self.call(WsRequestType::GetAcpAgentOverlay, json!({}), Pending::ReadAgentOverlay);
         let key = self.device_key("agents/last-selected");
         self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::ReadLastAgent);
     }
@@ -558,6 +561,11 @@ impl State {
                     }
                 }
             },
+            Pending::ReadAgentOverlay => match result {
+                Ok(Some(reply)) => self.agent_icons.apply_overlay(&reply),
+                Ok(None) => {}
+                Err(e) => log::warn!("[app] reading the agent overlay failed: {}", e.code),
+            },
             Pending::Prompt { session_id, turn_id } => self.prompt_settled(session_id, turn_id, result),
             Pending::Answer(answer) => self.answer_settled(*answer, result),
             Pending::StopSubagent(id) => self.subagent_stop_settled(id, result),
@@ -580,7 +588,12 @@ impl State {
             Pending::Accounts(call) => self.accounts_answered(call, result),
             Pending::ListChats => {
                 match result.map(|r| r.map(parse_chat_list)) {
-                    Ok(Some(Ok(list))) => self.chats.replace(list),
+                    Ok(Some(Ok((list, namespaces)))) => {
+                        for (session_id, namespace) in namespaces {
+                            self.composer.namespaces.insert(session_id, namespace);
+                        }
+                        self.chats.replace(list);
+                    }
                     Ok(Some(Err(e))) => log::warn!("[app] unreadable chat list: {e}"),
                     Ok(None) => self.chats.replace(Vec::new()),
                     Err(e) => log::warn!("[app] listing chats failed: {}: {}", e.code, e.message),
@@ -976,18 +989,37 @@ pub(crate) fn stored_value(reply: Option<Value>) -> Option<Value> {
         .filter(|v| !v.is_null())
 }
 
-fn parse_chat_list(value: Value) -> Result<Vec<Chat>, &'static str> {
+/// One chat-list row: the summary `Chat` owns, plus the durable agent namespace
+/// the row carries beside it (`stableAgentNamespace`). The summary type predates
+/// the namespace; keeping the newer field here avoids widening every persisted-row
+/// consumer for one lookup.
+#[derive(serde::Deserialize)]
+struct ListedChat {
+    #[serde(flatten)]
+    chat: Chat,
+    #[serde(default, rename = "stableAgentNamespace")]
+    stable_agent_namespace: Option<String>,
+}
+
+fn parse_chat_list(value: Value) -> Result<(Vec<Chat>, Vec<(String, String)>), &'static str> {
     let rows = value.as_array().ok_or("expected chat list array")?;
-    Ok(rows.iter().filter_map(|row| {
-        match serde_json::from_value::<Chat>(row.clone()) {
-            Ok(chat) => Some(chat),
+    let mut chats = Vec::new();
+    let mut namespaces = Vec::new();
+    for row in rows {
+        match serde_json::from_value::<ListedChat>(row.clone()) {
+            Ok(listed) => {
+                if let Some(namespace) = listed.stable_agent_namespace.filter(|ns| !ns.is_empty()) {
+                    namespaces.push((listed.chat.session_id.clone(), namespace));
+                }
+                chats.push(listed.chat);
+            }
             Err(_) => {
                 let id = row.get("sessionId").and_then(Value::as_str).unwrap_or("unknown");
                 log::warn!("[app] skipping unreadable chat id={id}");
-                None
             }
         }
-    }).collect())
+    }
+    Ok((chats, namespaces))
 }
 
 #[cfg(test)]

@@ -5922,6 +5922,7 @@ dependencies = [
  "log",
  "model",
  "pulldown-cmark",
+ "roxmltree 0.20.0",
  "rune",
  "rune-kit",
  "serde",

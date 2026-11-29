@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod agent_host;
+mod agent_icons;
 mod agent_switch;
 #[cfg(test)]
 mod agent_switch_tests;
@@ -228,6 +229,8 @@ pub struct State {
     pub chat: chat::ChatUi,
     /// The composers' drafts and what their menus list.
     pub composer: composer::ComposerUi,
+    /// Agent logos, their overlay catalog and async raster cache.
+    pub agent_icons: ui::agent_icon::AgentIcons,
     /// The quick chat view and a New chat waiting for its project to show.
     pub new_chat: new_chat::NewChatUi,
     /// The terminals: their link, sessions and cells.
@@ -318,6 +321,7 @@ impl Default for State {
             workspace: Workspace::new(Box::new(Uuids::new(seed()))),
             chat: chat::ChatUi::default(),
             composer: composer::ComposerUi::default(),
+            agent_icons: ui::agent_icon::AgentIcons::default(),
             new_chat: new_chat::NewChatUi::default(),
             terms: terminal::TerminalUi::default(),
             editors: ui::editor::Editors::default(),
@@ -428,6 +432,7 @@ fn setup(state: &mut State, wake: Waker) {
     state.waker = Some(wake.clone());
     ui::overlay::history::install(wake.clone());
     state.chat.images = Some(chat_images::ChatImages::new(wake.clone()));
+    state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
     state.viewers.images = Some(rune::ImageCache::new(wake.clone()));
     state.viewers.waker = Some(wake.clone());
     if let Some(config) = LAUNCH.get().and_then(|l| l.config.clone()) {

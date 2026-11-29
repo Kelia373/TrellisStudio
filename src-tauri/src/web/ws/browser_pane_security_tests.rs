@@ -35,6 +35,8 @@ impl Drop for ClearHost {
 struct SpyAutomationHost {
     destroyed: Mutex<Vec<String>>,
     agent_owners: Mutex<HashMap<String, (String, String)>>,
+    /// Sessions the user stopped, as the automation host's Stop gate holds them.
+    stopped: Mutex<std::collections::HashSet<String>>,
 }
 
 impl crate::browser_automation::BrowserHost for SpyAutomationHost {
@@ -67,6 +69,10 @@ impl crate::browser_automation::BrowserHost for SpyAutomationHost {
 
     fn agent_tab_owner(&self, label: &str) -> Option<(String, String)> {
         self.agent_owners.lock().get(label).cloned()
+    }
+
+    fn session_stopped(&self, session_id: &str) -> bool {
+        self.stopped.lock().contains(session_id)
     }
 
     fn engine_facts(&self) -> crate::browser_automation::engine::EngineFacts {
@@ -672,7 +678,7 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
         ("browser_tab_zoom", json!({ "tabId": USER_TAB, "factor": 1.25, "projectId": "proj-1" })),
         ("browser_tab_find", json!({ "tabId": USER_TAB, "query": "hello", "projectId": "proj-1" })),
         ("browser_tab_clipboard", json!({ "tabId": USER_TAB, "action": "copy", "projectId": "proj-1" })),
-        ("browser_tab_dialog", json!({ "tabId": USER_TAB, "action": "accept", "projectId": "proj-1" })),
+        ("browser_tab_dialog", json!({ "tabId": USER_TAB, "dialogId": 1, "action": "accept", "projectId": "proj-1" })),
         ("browser_tab_screenshot", json!({ "tabId": USER_TAB, "projectId": "proj-1" })),
     ] {
         let reply = handle_with_host("ok".into(), req_type, &payload, &owner_env, &rig.host).await;
@@ -717,6 +723,31 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
     )
     .await;
     assert_eq!(err_code(&escape_upload), "forbidden");
+
+    // The pane's context menu names the input by its viewport point instead:
+    // a project file passes the path checks (then meets the absent engine),
+    // while a request naming both, neither, or a point outside any viewport
+    // is refused before any path is touched.
+    let inside_file = project_dir.path().join("upload.txt");
+    std::fs::write(&inside_file, "ok").unwrap();
+    let inside = inside_file.to_string_lossy().into_owned();
+    let by_point = json!({
+        "tabId": USER_TAB, "projectId": "proj-1", "x": 120.5, "y": 48.0, "files": [inside]
+    });
+    let reply = handle_with_host("pt".into(), "browser_tab_file_chooser", &by_point, &owner_env, &rig.host).await;
+    assert_eq!(err_code(&reply), "not_found", "point-targeted chooser passes authz and paths");
+    let refused = handle_with_host("pt2".into(), "browser_tab_file_chooser", &by_point, &other_principal_env, &rig.host).await;
+    assert_eq!(err_code(&refused), "forbidden", "other principal refused on point chooser");
+    for bad in [
+        json!({ "tabId": USER_TAB, "projectId": "proj-1", "selector": "input", "x": 1.0, "y": 1.0, "files": [inside] }),
+        json!({ "tabId": USER_TAB, "projectId": "proj-1", "files": [inside] }),
+        json!({ "tabId": USER_TAB, "projectId": "proj-1", "x": 1.0, "files": [inside] }),
+        json!({ "tabId": USER_TAB, "projectId": "proj-1", "x": -1.0, "y": 4.0, "files": [inside] }),
+        json!({ "tabId": USER_TAB, "projectId": "proj-1", "x": 5000.0, "y": 4.0, "files": [inside] }),
+    ] {
+        let reply = handle_with_host("bad".into(), "browser_tab_file_chooser", &bad, &owner_env, &rig.host).await;
+        assert_eq!(err_code(&reply), "unsupported", "malformed chooser target: {bad}");
+    }
 }
 
 fn register_project(rig: &TestRig, id: &str) -> tempfile::TempDir {
@@ -814,7 +845,7 @@ async fn project_only_tab_requires_project_claim_and_auth_class() {
 
 /// React keeps an agent tab read-only (`agentControlled && !agentStopped`)
 /// until the user presses Stop. The server refuses every driving request
-/// from the owning chat until `browser_stop_changed` latches the session,
+/// from the owning chat until the automation host's Stop latches the session,
 /// while attach, history query, copy and screenshot stay allowed.
 #[test]
 fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
@@ -833,6 +864,8 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
     rt.block_on(async {
         let rig = TestRig::new().await;
         rig.host.mark_test_tab_live(AGENT_TAB);
+        // The file chooser resolves the agent's project root once Stop lets it through.
+        let _project_dir = register_project(&rig, "proj-1");
         let (env, _tx, _rx) = rig.client_env(&["chat-a"], Some("device-a"));
 
         let driving = [
@@ -845,7 +878,8 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
             ("browser_tab_find", json!({ "tabId": AGENT_TAB, "query": "hello" })),
             ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "paste", "text": "x" })),
             ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "cut" })),
-            ("browser_tab_dialog", json!({ "tabId": AGENT_TAB, "action": "accept" })),
+            ("browser_tab_dialog", json!({ "tabId": AGENT_TAB, "dialogId": 1, "action": "accept" })),
+            ("browser_tab_file_chooser", json!({ "tabId": AGENT_TAB, "x": 10.0, "y": 10.0, "files": [] })),
         ];
         let reading = [
             ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "query" })),
@@ -862,20 +896,15 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
             assert_eq!(err_code(&reply), "not_found", "read stays allowed: {req_type}");
         }
 
-        // Stop arrives through the host's event sink, as the automation host emits it.
-        let stop = |stopped: bool| crate::web::sink::AcpEvent {
-            sid: Some("chat-a".into()),
-            type_: "acp:browser_stop_changed",
-            payload: json!({ "sessionId": "chat-a", "stopped": stopped }),
-        };
-        crate::web::EventSink::emit(rig.host.as_ref(), &stop(true));
+        // The pane asks the automation host's Stop gate, which Stop latches.
+        spy.stopped.lock().insert("chat-a".to_string());
         for (req_type, payload) in &driving {
             let reply = handle_with_host("s".into(), req_type, payload, &env, &rig.host).await;
             assert_eq!(err_code(&reply), "not_found", "stopped: user may drive {req_type}");
         }
 
         // The user's next turn clears Stop: the agent drives again.
-        crate::web::EventSink::emit(rig.host.as_ref(), &stop(false));
+        spy.stopped.lock().remove("chat-a");
         let reply = handle_with_host("c".into(), driving[0].0, &driving[0].1, &env, &rig.host).await;
         assert_eq!(err_code(&reply), "forbidden");
     });

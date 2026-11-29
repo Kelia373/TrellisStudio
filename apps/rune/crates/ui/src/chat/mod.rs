@@ -202,6 +202,11 @@ pub struct Lenses<S> {
     pub stop_subagent: fn(&mut S, String, String),
     /// Opens a file a card names, as `path` or `path:line`.
     pub open_file: fn(&mut S, String),
+    /// The glyph of a subagent's agent (`SubagentGlyph`): agent id, optional persisted
+    /// config id and display name; the host owns stored-config resolution and the cache.
+    pub agent_glyph: fn(&S, &Tokens, &str, Option<&str>, Option<&str>, f32) -> El,
+    /// The glyph of the chat's own agent, for `ChatEmptyState`.
+    pub session_glyph: fn(&S, &Tokens, &str, f32) -> El,
 }
 
 impl<S> Clone for Lenses<S> {
@@ -254,7 +259,7 @@ pub fn transcript<S: 'static>(
     let active = turn_active(acp_state, session_id);
     let rows = rows(messages, tools, switches, active);
     if rows.is_empty() {
-        return empty(t, session_id);
+        return empty(t, state, session_id, lenses);
     }
     let count = rows.len();
     let away = (lenses.reader)(state).is_away(session_id);
@@ -333,7 +338,7 @@ fn scroll_to_latest<S: 'static>(t: &'static Tokens, session_id: &str) -> El {
 }
 
 /// `ChatEmptyState`, reduced: a chat with no messages yet.
-fn empty(t: &'static Tokens, session_id: &str) -> El {
+fn empty<S>(t: &'static Tokens, state: &S, session_id: &str, lenses: Lenses<S>) -> El {
     col()
         .key(format!("chat-empty-{session_id}"))
         .w_full()
@@ -341,7 +346,7 @@ fn empty(t: &'static Tokens, session_id: &str) -> El {
         .min_h(0.0)
         .center()
         .gap(10.0)
-        .child(icon(&i::BOT, 24.0).color(t.colors.muted_foreground))
+        .child((lenses.session_glyph)(state, t, session_id, 24.0))
         .child(text("No messages yet").font(sans(13.0, 400.0, 20.0)).color(t.colors.muted_foreground))
 }
 

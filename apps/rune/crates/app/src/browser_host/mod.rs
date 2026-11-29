@@ -1,7 +1,11 @@
 //! Connects the Rune browser pane (`ui::browser` + `model::browser`) to the server's
 //! browser host (`browser_tab_*` `/ws` requests and the `browser_screencast` watch).
 
+mod chrome;
+mod controls;
 mod view;
+
+pub use controls::{FilePick, FindBar};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +37,10 @@ pub enum BrowserWsPending {
     Close { host_tab_id: String },
     Resize { tab_id: String },
     Input,
+    Zoom { tab_id: String },
+    Find { tab_id: String, query: String },
+    Dialog { tab_id: String },
+    FileChooser { tab_id: String },
 }
 
 /// Live runtime state of one browser pane tab.
@@ -49,6 +57,17 @@ pub struct PaneRuntime {
     pub status_note: Option<String>,
     pub url_edit: TextEdit,
     pub url_dirty: bool,
+    /// The in-page find bar, while open.
+    pub find: Option<FindBar>,
+    /// The prompt dialog's answer field.
+    pub prompt_edit: TextEdit,
+    /// Whether `prompt_edit` was primed for the dialog now shown.
+    pub dialog_seen: bool,
+    /// The file chooser the context menu opened, while open.
+    pub file_pick: Option<FilePick>,
+    /// The zoom factor last sent to the page, re-sent after a load since
+    /// the host applies it to the document.
+    pub applied_zoom: f64,
 }
 
 impl PaneRuntime {
@@ -66,6 +85,11 @@ impl PaneRuntime {
             status_note: None,
             url_edit: TextEdit::new(url),
             url_dirty: false,
+            find: None,
+            prompt_edit: TextEdit::new(""),
+            dialog_seen: false,
+            file_pick: None,
+            applied_zoom: 1.0,
         }
     }
 }
@@ -79,6 +103,8 @@ pub struct BrowserUi {
     pub focused: Option<String>,
     /// Open right-click context menu `(tab_id, pointer_press)`.
     pub menu: Option<(String, PointerPress)>,
+    /// Where in the viewport (its own points) the latest context menu opened.
+    pub menu_point: Option<(f32, f32)>,
     /// Visible browser tab ids captured during the latest `view` pass.
     pub(crate) visible_now: RefCell<BTreeSet<String>>,
     /// Visible browser tab ids as of the last `pump_browsers` sync.
@@ -89,6 +115,9 @@ pub struct BrowserUi {
     pub(crate) pending_copy: Vec<String>,
     /// External URLs queued to open in the system browser on the next `pump_browsers(tx)`.
     pub(crate) pending_open_url: Vec<String>,
+    /// When (State::now, ms) each consent ticket first showed in a pane strip;
+    /// its answers arm [`controls::CONSENT_ARM_DELAY_MS`] later.
+    pub(crate) consent_shown: BTreeMap<String, f64>,
 }
 
 impl BrowserUi {
@@ -358,6 +387,30 @@ impl State {
         extra
     }
 
+    /// Applies the host's view of `tab_id` (a `tab_updated` push, or the
+    /// `browser_tab_attach` reply): title, loading, agent control and the
+    /// page dialog that blocks the page.
+    fn browser_apply_host_view(&mut self, tab_id: &str, tab_val: &Value) {
+        let Ok(mut view) = serde_json::from_value::<BrowserTabView>(tab_val.clone()) else {
+            return;
+        };
+        view.tab_id = tab_id.to_owned();
+        let updated_url = view.url.clone();
+        let was_loading = self.browser.session.tabs.get(tab_id).is_some_and(|t| t.loading);
+        let loaded = was_loading && !view.loading;
+        step_session(&mut self.browser.session, SessionEvent::ApplyView(view), now_u64());
+        self.browser_dialog_changed(tab_id);
+        if loaded {
+            self.browser_reapply_zoom(tab_id);
+        }
+        if let Some(rt) = self.browser.panes.get_mut(tab_id)
+            && !rt.url_dirty
+            && !updated_url.is_empty()
+        {
+            rt.url_edit = TextEdit::new(&updated_url);
+        }
+    }
+
     /// Handles a `WatchState` / `WatchDelta` frame on `WsWatchName::BrowserScreencast`.
     pub(crate) fn browser_screencast_frame(&mut self, scope: &str, payload: &Value) {
         let Some(tab_id) = self.browser.tab_for_host(scope) else {
@@ -366,18 +419,8 @@ impl State {
         if let Some(event) = payload.get("event").and_then(Value::as_str) {
             match event {
                 "tab_updated" => {
-                    if let Some(tab_val) = payload.get("tab")
-                        && let Ok(mut view) = serde_json::from_value::<BrowserTabView>(tab_val.clone())
-                    {
-                        view.tab_id = tab_id.clone();
-                        let updated_url = view.url.clone();
-                        step_session(&mut self.browser.session, SessionEvent::ApplyView(view), now_u64());
-                        if let Some(rt) = self.browser.panes.get_mut(&tab_id)
-                            && !rt.url_dirty
-                            && !updated_url.is_empty()
-                        {
-                            rt.url_edit = TextEdit::new(&updated_url);
-                        }
+                    if let Some(tab_val) = payload.get("tab") {
+                        self.browser_apply_host_view(&tab_id, tab_val);
                     }
                 }
                 "tab_closed" => {
@@ -485,11 +528,16 @@ impl State {
                 tab_id,
                 host_tab_id,
             } => match result {
-                Ok(_) => {
+                Ok(reply) => {
                     log::info!("[browser] re-attached host tab");
                     if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
                         rt.host_tab_id = Some(host_tab_id);
                         rt.watching = false;
+                    }
+                    // The tab as the host holds it now: a dialog the page
+                    // opened while the pane was away shows at once.
+                    if let Some(tab_val) = reply.as_ref().and_then(|r| r.get("tab")) {
+                        self.browser_apply_host_view(&tab_id, tab_val);
                     }
                     if self.browser.reported_visible.contains(&tab_id) {
                         self.sync_browser_watch(&tab_id, true);
@@ -556,6 +604,10 @@ impl State {
                 Ok(None) => {}
                 Err(e) => log::warn!("[browser] browser_tab_clipboard({action}) failed: {}", e.code),
             },
+            BrowserWsPending::Zoom { tab_id } => self.browser_zoom_reply(&tab_id, result),
+            BrowserWsPending::Find { tab_id, query } => self.browser_find_reply(&tab_id, &query, result),
+            BrowserWsPending::Dialog { tab_id } => self.browser_dialog_reply(&tab_id, result),
+            BrowserWsPending::FileChooser { tab_id } => self.browser_file_chooser_reply(&tab_id, result),
             BrowserWsPending::Close { .. }
             | BrowserWsPending::Resize { .. }
             | BrowserWsPending::Input => {
@@ -757,3 +809,5 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod controls_tests;

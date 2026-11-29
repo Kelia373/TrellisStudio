@@ -129,6 +129,8 @@ pub struct AgentChoice {
     pub id: String,
     pub name: String,
     pub picked: bool,
+    /// The agent identity behind the row; model rows carry none.
+    pub visual: Option<crate::agent_icon::AgentIconData>,
 }
 
 pub struct Spec<'a> {
@@ -141,8 +143,12 @@ pub struct Spec<'a> {
     pub placeholder: String,
     /// The agent chip's text, when the host shows one.
     pub agent: Option<String>,
+    /// The identity behind the chip's glyph.
+    pub agent_visual: Option<crate::agent_icon::AgentIconData>,
     /// The agents the chip's menu offers; none, and the chip only reports its press.
     pub agents: Vec<AgentChoice>,
+    /// The shared agent-logo resolver and raster cache.
+    pub agent_icons: Option<&'a crate::agent_icon::AgentIcons>,
     pub agent_open: bool,
     /// A chat's agent switch; the launcher has none.
     pub switch: Option<super::agent_menu::SwitchView>,

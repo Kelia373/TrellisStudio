@@ -1,3 +1,4 @@
+use rune::Runtime;
 use serde_json::{Value, json};
 
 use crate::State;
@@ -36,6 +37,48 @@ fn answer_all(s: &mut State, answer: impl Fn(&str) -> Value) -> Vec<String> {
         }
     }
     paths
+}
+
+const TWO_HUNK_DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n ctx1\n-old one\n+new one\n@@ -10,2 +11,2 @@\n ctx2\n-old two\n+new two\n";
+
+/// A rendered workspace with `src/a.rs`'s diff open and answered.
+fn runtime_with_diff(diff: &str, staged: bool) -> Runtime<State> {
+    let mut rt = crate::tests::runtime_at((1280.0, 800.0));
+    for call in 7..=10 {
+        rt.state.apply(read_reply(call, Value::Null));
+    }
+    rt.state.now = 1.0;
+    rt.state.git_tick();
+    answer_all(&mut rt.state, host);
+    rt.state.git_open_diff("src/a.rs".into(), staged);
+    rt.state.git_tick();
+    let at = rt.state.git.unsent.iter().position(|(_, route)| route.path == "/git/diff").expect("the open tab reads its diff");
+    let (task, _) = rt.state.git.unsent.remove(at);
+    rt.state.git_replied(task, Ok(json!(diff)));
+    rt.state.git_tick();
+    rt.invalidate();
+    rt.frame(0.05);
+    rt.frame(0.066);
+    rt
+}
+
+fn hunk_keys(rt: &Runtime<State>) -> Vec<String> {
+    let mut keys: Vec<String> = rt
+        .elements()
+        .iter()
+        .filter_map(|e| e.key.as_deref())
+        .filter(|key| key.starts_with("git-hunk-"))
+        .map(str::to_owned)
+        .collect();
+    keys.sort();
+    keys
+}
+
+fn take_hunk_write(rt: &mut Runtime<State>, path: &str) -> (u64, String, Option<String>) {
+    let at = rt.state.git.unsent.iter().position(|(_, route)| route.path == path).unwrap_or_else(|| panic!("a {path} write"));
+    let (task, route) = rt.state.git.unsent.remove(at);
+    let patch = route.body.clone().expect("a hunk patch body")["hunkPatch"].as_str().expect("a text patch").to_owned();
+    (task, patch, route.command_id)
 }
 
 fn context(branch: &str, staged: u32) -> Value {
@@ -145,7 +188,7 @@ fn an_open_diff_tab_reads_its_diff_quietly_once() {
     s.git.unsent.clear();
     s.git_replied(task, Ok(json!("diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n")));
     s.git_tick();
-    let (_, view) = s.git.diff_views.values().next().expect("a built view");
+    let view = &s.git.diff_views.values().next().expect("a built view").view;
     assert_eq!(view.files().len(), 1);
     assert_eq!(view.files()[0].additions(), 1);
 }
@@ -175,6 +218,74 @@ fn the_git_tab_shows_the_changed_file_count_and_the_panel_lists_the_files() {
         .flat_map(|l| l.tabs.iter())
         .any(|t| matches!(t, model::workspace::Tab::Diff { path, staged: false, .. } if path == "src/a.rs"));
     assert!(opened, "a row click opens its diff tab");
+}
+
+#[test]
+fn clicking_the_second_stage_hunk_posts_exactly_that_hunks_patch() {
+    let mut rt = runtime_with_diff(TWO_HUNK_DIFF, false);
+    let keys = hunk_keys(&rt);
+    assert_eq!(keys.len(), 2, "one control per hunk");
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Stage hunk")), "React's hunk label");
+    crate::tests::tap(&mut rt, &keys[1]);
+    let (_, patch, command_id) = take_hunk_write(&mut rt, "/git/stage-hunk");
+    assert!(patch.starts_with("--- a/src/a.rs\n+++ b/src/a.rs\n"), "{patch}");
+    assert!(patch.contains("@@ -10,2 +11,2 @@"), "the clicked hunk, not the first: {patch}");
+    assert!(patch.contains("-old two\n+new two"), "{patch}");
+    assert!(!patch.contains("-old one"), "only the clicked hunk is sent: {patch}");
+    assert!(command_id.is_some(), "hunk writes join the command ledger");
+    assert!(rt.state.git.mutating, "the write disables another hunk click");
+}
+
+#[test]
+fn the_staged_side_unstages_the_clicked_hunk() {
+    let mut rt = runtime_with_diff(TWO_HUNK_DIFF, true);
+    let keys = hunk_keys(&rt);
+    assert_eq!(keys.len(), 2);
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unstage hunk")), "React's staged-side label");
+    crate::tests::tap(&mut rt, &keys[0]);
+    let (_, patch, _) = take_hunk_write(&mut rt, "/git/unstage-hunk");
+    assert!(patch.contains("@@ -1,2 +1,2 @@"), "{patch}");
+    assert!(patch.contains("-old one\n+new one"), "{patch}");
+    assert!(!rt.state.git.unsent.iter().any(|(_, r)| r.path == "/git/stage-hunk"));
+}
+
+#[test]
+fn a_stale_hunk_toasts_reacts_failure_without_the_patch() {
+    let mut rt = runtime_with_diff(TWO_HUNK_DIFF, false);
+    let keys = hunk_keys(&rt);
+    crate::tests::tap(&mut rt, &keys[0]);
+    let (task, _, _) = take_hunk_write(&mut rt, "/git/stage-hunk");
+    rt.state.git_replied(
+        task,
+        Err(client::http::HttpError::Refused { status: 409, code: "GIT_ERROR".into(), message: "patch does not apply".into() }),
+    );
+    answer_all(&mut rt.state, host);
+    assert!(
+        rt.state.toasts.visible().iter().any(|t| t.title == "Failed to stage hunk: Error: patch does not apply"),
+        "{:?}",
+        rt.state.toasts.visible()
+    );
+    assert!(!rt.state.toasts.visible().iter().any(|t| t.title.contains("-old one")), "the toast never carries the patch");
+}
+
+#[test]
+fn picking_another_file_in_the_sheet_drops_the_prior_files_hunks() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.overlays.open(GIT_SHEET);
+    s.git.diff_views.insert(GIT_SHEET.to_owned(), WorkingDiffView::empty());
+    s.git_open_diff("b.md".into(), false);
+    assert!(!s.git.diff_views.contains_key(GIT_SHEET), "the next file never acts on the prior file's patches");
+    assert!(s.git.unsent.iter().any(|(_, r)| r.path == "/git/diff"), "the next file's diff is read");
+}
+
+#[test]
+fn a_binary_diff_shows_no_hunk_control_and_sends_no_hunk_write() {
+    let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1111111..2222222 100644\nBinary files a/src/a.rs and b/src/a.rs differ\n";
+    let rt = runtime_with_diff(diff, false);
+    assert!(hunk_keys(&rt).is_empty(), "binary files have no hunks to stage");
+    assert!(!rt.elements().iter().any(|e| e.label.as_deref() == Some("Stage hunk")));
+    assert!(!rt.state.git.unsent.iter().any(|(_, r)| r.path == "/git/stage-hunk"));
 }
 
 #[test]

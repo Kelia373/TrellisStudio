@@ -24,6 +24,7 @@ pub enum MenuEntry {
 pub struct MenuItem {
     label: String,
     icon: Option<&'static rune::Icon>,
+    leading: Option<El>,
     shortcut: Option<String>,
     checked: Option<bool>,
     destructive: bool,
@@ -37,6 +38,7 @@ impl MenuItem {
         MenuItem {
             label: label.into(),
             icon: None,
+            leading: None,
             shortcut: None,
             checked: None,
             destructive: false,
@@ -48,6 +50,11 @@ impl MenuItem {
     /// A 14 px glyph before the label (`size-3.5 mr-2`).
     pub fn icon(mut self, i: &'static rune::Icon) -> Self {
         self.icon = Some(i);
+        self
+    }
+    /// A dynamic leading element (an agent logo raster), replacing the static icon.
+    pub fn leading(mut self, leading: El) -> Self {
+        self.leading = Some(leading);
         self
     }
     pub fn shortcut(mut self, s: impl Into<String>) -> Self {
@@ -115,7 +122,9 @@ impl MenuItem {
                     .child(icon(tick, 14.0).color(ink).opacity(if on { 1.0 } else { 0.0 })),
             );
         }
-        if let Some(glyph) = self.icon {
+        if let Some(leading) = self.leading {
+            e = e.child(leading.key("icon").mr(8.0).a11y_hidden());
+        } else if let Some(glyph) = self.icon {
             e = e.child(icon(glyph, 14.0).key("icon").mr(8.0).color(ink).a11y_hidden());
         }
         e = e.child(text(self.label).key("label").font(sans(12.0, 400.0, 16.0)).color(ink).truncate().shrink().grow(1.0));

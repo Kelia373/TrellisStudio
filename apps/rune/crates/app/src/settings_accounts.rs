@@ -327,7 +327,24 @@ fn dot(t: &Tokens, tone: AccountTone) -> El {
     rune::el().key("dot").w(6.0).h(6.0).radius(3.0).fill(fill).a11y_hidden()
 }
 
+
+fn provider_data(p: Provider) -> ui::agent_icon::AgentIconData {
+    let template = match p {
+        Provider::Claude => "claude-acp",
+        Provider::Codex => "codex-acp",
+        Provider::Antigravity => "antigravity-acp",
+    };
+    ui::agent_icon::AgentIconData {
+        agent_id: None,
+        template_id: Some(template.to_owned()),
+        name: Some(p.name().to_owned()),
+        icon: None,
+        definition_icon: None,
+    }
+}
+
 /// `AccountAvatar`.
+
 fn avatar(t: &Tokens, name: &str) -> El {
     let c = &t.colors;
     let letter: String = name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
@@ -542,7 +559,14 @@ fn provider_group(s: &State, t: &'static Tokens, p: Provider, layer: &mut Vec<El
     let g = s.account_group(p);
     let failed = !g.loading && (g.error.is_some() || g.snapshot.is_none());
     let accounts: Vec<Value> = g.snapshot.as_ref().and_then(|snap| snap["accounts"].as_array().cloned()).unwrap_or_default();
-    let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().flex_wrap().child(text(p.heading()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).role("heading"));
+    let logo = row()
+        .size(20.0, 20.0)
+        .center()
+        .radius(6.0)
+        .fill(c.foreground.alpha(0.06))
+        .a11y_hidden()
+        .child(crate::agent_icons::view(s, t, &provider_data(p), 14.0));
+    let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().flex_wrap().child(logo).child(text(p.heading()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).role("heading"));
     if g.snapshot.is_some() && !failed {
         head = head.child(text(rules::count_text(accounts.len())).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).key("count"));
     }

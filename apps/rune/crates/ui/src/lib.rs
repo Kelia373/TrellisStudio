@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_icon;
 pub mod automations;
 pub mod base;
 pub mod browser;

@@ -235,7 +235,7 @@ fn main_area(
                 .or_else(|| editor_body(s, t, tab))
                 .or_else(|| crate::automations_view::tab_body(s, t, tab, false))
                 .or_else(|| s.canvas_tab_body(t, tab, false))
-                .or_else(|| s.browser_tab_body(t, tab, false))
+                .or_else(|| s.browser_tab_body(t, tab, false, &mut menus.borrow_mut()))
         };
         let slots = ui::workspace::Slots {
             leading,
@@ -251,6 +251,13 @@ fn main_area(
             badge: &|tab: &model::workspace::Tab| match tab {
                 model::workspace::Tab::Git { cwd, .. } => model::git::changed_file_count(&s.git.cache, cwd),
                 _ => 0,
+            },
+            glyph: &|tab: &model::workspace::Tab| match tab {
+                model::workspace::Tab::AgentChat { session_id, .. } => {
+                    let data = crate::agent_icons::chat_data(s, session_id);
+                    Some(crate::agent_icons::view(s, t, &data, 12.0))
+                }
+                _ => None,
             },
             dark: true,
         };
@@ -542,7 +549,7 @@ fn workspace_main(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
         return col().key("workspace-main").grow(1.0).w_full().min_h(0.0).child(body);
     }
     if let Some(tab @ model::workspace::Tab::Browser { .. }) = active_phone_tab(s)
-        && let Some(body) = s.browser_tab_body(t, tab, true)
+        && let Some(body) = s.browser_tab_body(t, tab, true, layer)
     {
         return col().key("workspace-main").grow(1.0).w_full().min_h(0.0).child(body);
     }
