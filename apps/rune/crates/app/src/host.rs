@@ -141,6 +141,7 @@ mod imp {
         /// [`Host::fetched`].
         pub fn request(&mut self, request: HttpRequest, tag: Fetch) {
             let (config, wake, done) = (self.config.clone(), self.wake.clone(), self.fetched.0.clone());
+            let failed = tag.clone();
             let spawned = thread::Builder::new().name("troupe-http".into()).spawn(move || {
                 let result = client::native::http_send(&config, &request);
                 if done.send((tag, result)).is_ok() {
@@ -149,6 +150,8 @@ mod imp {
             });
             if let Err(e) = spawned {
                 log::warn!("[app] could not start an HTTP read: {e}");
+                let _ = self.fetched.0.send((failed, Err(HttpError::Network(format!("could not start the read: {e}")))));
+                (self.wake)();
             }
         }
 

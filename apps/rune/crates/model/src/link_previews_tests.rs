@@ -70,6 +70,20 @@ fn several_links_split_and_composer_sentinels_stop_one() {
 }
 
 #[test]
+fn short_urls_follow_the_react_scheme_length_gate() {
+    assert_eq!(split_links("http://a"), vec![LinkSegment::Text("http://a".to_owned())]);
+    assert_eq!(split_links("https://a"), vec![LinkSegment::Link("https://a".to_owned())]);
+    assert_eq!(split_links("https://"), vec![LinkSegment::Text("https://".to_owned())]);
+}
+
+#[test]
+fn invalid_urls_have_no_loggable_host() {
+    assert_eq!(link_host("https://example.com:4443/x").as_deref(), Some("example.com"));
+    assert_eq!(link_host("not a url"), None);
+    assert_eq!(link_host_label("not a url"), "not a url");
+}
+
+#[test]
 fn cache_deduplicates_inflight_and_evicts_the_first_settled_entry() {
     let mut cache = LinkPreviews::default();
     assert!(cache.begin("https://a.dev/"));
@@ -91,6 +105,10 @@ fn cache_deduplicates_inflight_and_evicts_the_first_settled_entry() {
         cache.peek("https://a.dev/"),
         Peek::Unknown,
         "the first settled entry left"
+    );
+    assert!(
+        !cache.begin("https://a.dev/"),
+        "eviction alone does not schedule the URL again"
     );
 }
 

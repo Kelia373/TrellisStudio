@@ -8,6 +8,7 @@ description = "Troupe's base components (components/ui) for the Rune client."
 [dependencies]
 rune = { workspace = true }
 theme = { path = "../theme" }
+pulldown-cmark = { version = "0.13", default-features = false }
 model = { path = "../model" }
 troupe-term = { path = "../term" }
 troupe-editor = { path = "../editor" }

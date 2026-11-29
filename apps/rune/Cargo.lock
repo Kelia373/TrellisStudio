@@ -5921,6 +5921,7 @@ dependencies = [
  "js-sys",
  "log",
  "model",
+ "pulldown-cmark",
  "rune",
  "rune-kit",
  "serde",

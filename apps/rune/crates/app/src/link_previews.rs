@@ -85,7 +85,7 @@ impl State {
 
     /// Settles one preview read; every failure is the cache's null miss.
     pub(crate) fn link_preview_fetched(&mut self, url: String, result: Result<Value, HttpError>) {
-        let host = link_previews::link_host_label(&url);
+        let host = link_previews::link_host(&url).unwrap_or_else(|| "(invalid)".to_owned());
         let preview = match result {
             Ok(value) => match serde_json::from_value::<Option<LinkPreview>>(value) {
                 Ok(preview) => preview,

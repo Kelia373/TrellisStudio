@@ -43,6 +43,9 @@ pub struct LinkPreviews {
     settled: BTreeMap<String, Option<LinkPreview>>,
     order: VecDeque<String>,
     inflight: BTreeSet<String>,
+    /// Every URL this session already asked for. Unlike cache residency, this
+    /// survives eviction, so a full cache cannot start a refetch loop.
+    attempted: BTreeSet<String>,
 }
 
 impl LinkPreviews {
@@ -50,9 +53,10 @@ impl LinkPreviews {
 
     /// Marks `url` requested. True only when this call should send the request.
     pub fn begin(&mut self, url: &str) -> bool {
-        if self.settled.contains_key(url) || self.inflight.contains(url) {
+        if self.attempted.contains(url) {
             return false;
         }
+        self.attempted.insert(url.to_owned());
         self.inflight.insert(url.to_owned())
     }
 
@@ -207,18 +211,19 @@ pub fn split_links(text: &str) -> Vec<LinkSegment> {
     out
 }
 
+/// The parsed hostname, when `url` has one.
+pub fn link_host(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
 /// The hostname without a leading `www.`, the chip label before a title loads.
 pub fn link_host_label(url: &str) -> String {
-    let Ok(parsed) = url::Url::parse(url) else {
+    let Some(host) = link_host(url) else {
         return url.to_owned();
     };
-    let Some(host) = parsed.host_str() else {
-        return url.to_owned();
-    };
-    if host.is_empty() {
-        return url.to_owned();
-    }
-    host.strip_prefix("www.").unwrap_or(host).to_owned()
+    host.strip_prefix("www.").unwrap_or(&host).to_owned()
 }
 
 /// `LinkChip`'s label: page title, then site name; a settled miss (or a link

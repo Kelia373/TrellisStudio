@@ -8,6 +8,7 @@
 //! icon pass leaves the link alone.
 
 use model::link_previews;
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use rune::Pixels;
 
 /// The hidden destination scheme of an explicit Markdown web link.
@@ -27,35 +28,23 @@ pub(super) fn image_source(src: &str) -> &str {
     src.strip_prefix(EXPLICIT_SCHEME).unwrap_or(src)
 }
 
-/// `src` with bare web URLs rewritten as `[chip label](url)`. Fences, inline
-/// code, explicit links and HTML tags keep their text byte for byte.
+struct Replacement {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+/// `src` with bare web URLs rewritten as `[chip label](url)`. Markdown's own
+/// parse decides what is prose: fences, indented code, inline code, explicit
+/// links, reference labels and HTML keep their text byte for byte.
 pub fn rewrite_chips(
     src: &str,
     resolve: bool,
     lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
 ) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut fence: Option<(u8, usize)> = None;
-    for line in src.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let marker = super::fences::fence_marker(trimmed);
-        let before = fence;
-        fence = match (fence, marker) {
-            (None, Some(open)) => Some(open),
-            (Some((ch, n)), Some((mch, m)))
-                if ch == mch && m >= n && trimmed[m..].trim().is_empty() =>
-            {
-                None
-            }
-            (open, _) => open,
-        };
-        if before.is_none() && marker.is_none() {
-            out.push_str(&rewrite_line(line, resolve, lookup));
-        } else {
-            out.push_str(line);
-        }
-    }
-    out
+    let mut replacements = reference_replacements(src);
+    parser_replacements(src, resolve, lookup, &mut replacements);
+    apply_replacements(src, replacements)
 }
 
 /// Every bare web URL prose would chip. Streaming replies are complete lines
@@ -70,30 +59,168 @@ pub fn bare_urls(src: &str) -> Vec<String> {
     urls
 }
 
+/// Reference definitions are not parser events, so hide their destinations in
+/// a separate line pass. Fence tracking keeps code samples byte for byte.
+fn reference_replacements(src: &str) -> Vec<Replacement> {
+    let mut out = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut at = 0;
+    for line in src.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = super::fences::fence_marker(trimmed);
+        let before = fence;
+        fence = match (fence, marker) {
+            (None, Some(open)) => Some(open),
+            (Some((ch, n)), Some((mch, m)))
+                if ch == mch && m >= n && trimmed[m..].trim().is_empty() =>
+            {
+                None
+            }
+            (open, _) => open,
+        };
+        if before.is_none()
+            && marker.is_none()
+            && let Some(rewritten) = reference_definition(line)
+        {
+            out.push(Replacement {
+                start: at,
+                end: at + line.len(),
+                text: rewritten,
+            });
+        }
+        at += line.len();
+    }
+    out
+}
+
+/// Chip and explicit-link replacements, using pulldown's source offsets. Bare
+/// GFM autolinks are not a pulldown link event (rune-kit implements that GFM
+/// extension itself), so ordinary text events get the same small GFM scanner.
+fn parser_replacements(
+    src: &str,
+    resolve: bool,
+    lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
+    replacements: &mut Vec<Replacement>,
+) {
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let mut linked = 0usize;
+    let mut blocked = 0usize;
+    for (event, range) in Parser::new_ext(src, opts).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
+                blocked += 1;
+            }
+            Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock) => {
+                blocked = blocked.saturating_sub(1);
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            })
+            | Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            }) => {
+                if linked == 0 {
+                    if link_type == LinkType::Autolink {
+                        if link_previews::is_http_url(&dest_url)
+                            && let Some(text) = chip_markdown(&dest_url, resolve, lookup)
+                        {
+                            replacements.push(Replacement {
+                                start: range.start,
+                                end: range.end,
+                                text,
+                            });
+                        }
+                    } else {
+                        let raw = &src[range.start..range.end];
+                        if let Some((end, rewritten, valid)) = explicit_link(raw, 0)
+                            && valid
+                        {
+                            replacements.push(Replacement {
+                                start: range.start,
+                                end: range.start + end,
+                                text: rewritten,
+                            });
+                        }
+                    }
+                }
+                linked += 1;
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                linked = linked.saturating_sub(1);
+            }
+            Event::Text(_) if linked == 0 && blocked == 0 => {
+                for link in scan_gfm_links(src, range.start, range.end) {
+                    if let Some(text) = chip_markdown(&link.dest, resolve, lookup) {
+                        replacements.push(Replacement {
+                            start: link.start,
+                            end: link.end,
+                            text,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_replacements(src: &str, mut replacements: Vec<Replacement>) -> String {
+    replacements.sort_by_key(|r| (r.start, r.end));
+    let mut out = String::with_capacity(src.len());
+    let mut at = 0;
+    for replacement in replacements {
+        if replacement.start < at || replacement.end > src.len() {
+            continue;
+        }
+        out.push_str(&src[at..replacement.start]);
+        out.push_str(&replacement.text);
+        at = replacement.end;
+    }
+    out.push_str(&src[at..]);
+    out
+}
+
 struct BareLink {
     start: usize,
     end: usize,
     dest: String,
 }
 
-fn scan_gfm_links(line: &str, seg_start: usize, seg_end: usize) -> Vec<BareLink> {
-    let bytes = line.as_bytes();
+fn scan_gfm_links(text: &str, seg_start: usize, seg_end: usize) -> Vec<BareLink> {
+    let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = seg_start;
     while i < seg_end {
-        let rest = &line[i..seg_end];
-        let (prefix_len, www) = if rest.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+        let rest = &text[i..seg_end];
+        let (prefix_len, www) = if rest
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        {
             (8, false)
-        } else if rest.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
+        } else if rest
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        {
             (7, false)
-        } else if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www.")) {
+        } else if rest
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("www."))
+        {
             (4, true)
         } else {
             i += rest.chars().next().map_or(1, char::len_utf8);
             continue;
         };
         let valid_prev = if www {
-            i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b'\r' | b'(' | b'*' | b'_' | b'[' | b']' | b'~')
+            i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\n' | b'\r' | b'(' | b'*' | b'_' | b'[' | b']' | b'~'
+                )
         } else {
             i == 0 || !bytes[i - 1].is_ascii_alphabetic()
         };
@@ -105,11 +232,19 @@ fn scan_gfm_links(line: &str, seg_start: usize, seg_end: usize) -> Vec<BareLink>
             .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
             .unwrap_or(rest.len());
         let mut end = i + raw_len;
-        trim_gfm_autolink(line, i, prefix_len, &mut end);
-        let matched = &line[i..end];
+        trim_gfm_autolink(text, i, prefix_len, &mut end);
+        let matched = &text[i..end];
         if valid_autolink_domain(&matched[prefix_len..]) {
-            let dest = if www { format!("http://{matched}") } else { matched.to_owned() };
-            out.push(BareLink { start: i, end, dest });
+            let dest = if www {
+                format!("http://{matched}")
+            } else {
+                matched.to_owned()
+            };
+            out.push(BareLink {
+                start: i,
+                end,
+                dest,
+            });
             i = end;
         } else {
             i += prefix_len;
@@ -124,8 +259,13 @@ fn trim_gfm_autolink(text: &str, start: usize, prefix_len: usize, end: &mut usiz
         if slice.len() <= prefix_len {
             break;
         }
-        let Some(last) = slice.chars().next_back() else { break };
-        if matches!(last, '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"') {
+        let Some(last) = slice.chars().next_back() else {
+            break;
+        };
+        if matches!(
+            last,
+            '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"'
+        ) {
             *end -= last.len_utf8();
             continue;
         }
@@ -153,7 +293,10 @@ fn trim_gfm_autolink(text: &str, start: usize, prefix_len: usize, end: &mut usiz
             let before_semi = &slice[..slice.len() - 1];
             if let Some(amp) = before_semi.rfind('&') {
                 let entity = &before_semi[amp + 1..];
-                if !entity.is_empty() && entity.bytes().all(|b| b.is_ascii_alphanumeric()) && amp >= prefix_len {
+                if !entity.is_empty()
+                    && entity.bytes().all(|b| b.is_ascii_alphanumeric())
+                    && amp >= prefix_len
+                {
                     *end = start + amp;
                     continue;
                 }
@@ -169,7 +312,8 @@ fn valid_autolink_domain(after_prefix: &str) -> bool {
     let len = after_prefix
         .char_indices()
         .find(|(_, c)| {
-            !matches!(c, '-' | '.' | '_') && (c.is_whitespace() || c.is_control() || c.is_ascii_punctuation())
+            !matches!(c, '-' | '.' | '_')
+                && (c.is_whitespace() || c.is_control() || c.is_ascii_punctuation())
         })
         .map_or(after_prefix.len(), |(i, _)| i);
     let domain = &after_prefix[..len];
@@ -177,130 +321,26 @@ fn valid_autolink_domain(after_prefix: &str) -> bool {
         return false;
     }
     let segments: Vec<&str> = domain.split('.').collect();
-    !segments.iter().rev().take(2).any(|segment| segment.contains('_'))
+    !segments
+        .iter()
+        .rev()
+        .take(2)
+        .any(|segment| segment.contains('_'))
 }
 
-fn rewrite_line(
-    line: &str,
-    resolve: bool,
-    lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
-) -> String {
-    if let Some(definition) = reference_definition(line) {
-        return definition;
-    }
-    let mut out = String::with_capacity(line.len());
-    let mut plain = 0;
-    let mut i = 0;
-    while i < line.len() {
-        let c = line[i..].chars().next().expect("in bounds");
-        let width = c.len_utf8();
-        if c == '\\' {
-            i += width;
-            if i < line.len() {
-                i += line[i..].chars().next().expect("in bounds").len_utf8();
-            }
-            continue;
-        }
-        if c == '`' {
-            let run = line[i..].bytes().take_while(|&b| b == b'`').count();
-            let close = line[i + run..]
-                .find(&"`".repeat(run))
-                .map(|n| i + run + n + run);
-            push_plain(&mut out, line, plain, i, resolve, lookup);
-            match close {
-                Some(end) => {
-                    out.push_str(&line[i..end]);
-                    i = end;
-                    plain = i;
-                }
-                None => {
-                    out.push_str(&line[i..]);
-                    return out;
-                }
-            }
-            continue;
-        }
-        if c == '<' {
-            if let Some(end) = angle_link_end(line, i) {
-                let url = &line[i + 1..end];
-                push_plain(&mut out, line, plain, i, resolve, lookup);
-                if link_previews::is_http_url(url) {
-                    push_chip(&mut out, url, url, resolve, lookup);
-                } else {
-                    out.push_str(&line[i..end + 1]);
-                }
-                i = end + 1;
-                plain = i;
-                continue;
-            }
-            if let Some(end) = line[i..].find('>').map(|n| i + n) {
-                push_plain(&mut out, line, plain, i, resolve, lookup);
-                out.push_str(&line[i..end + 1]);
-                i = end + 1;
-                plain = i;
-            } else {
-                push_plain(&mut out, line, plain, i, resolve, lookup);
-                out.push_str(&line[i..]);
-                return out;
-            }
-            continue;
-        }
-        if c == '[' || (c == '!' && line[i + 1..].starts_with('[')) {
-            if let Some((end, rewritten, _valid)) = explicit_link(line, i) {
-                push_plain(&mut out, line, plain, i, resolve, lookup);
-                out.push_str(&rewritten);
-                i = end;
-                plain = i;
-                continue;
-            }
-            if looks_like_unfinished_link(line, i) {
-                push_plain(&mut out, line, plain, i, resolve, lookup);
-                out.push_str(&line[i..]);
-                return out;
-            }
-        }
-        i += width;
-    }
-    push_plain(&mut out, line, plain, line.len(), resolve, lookup);
-    out
-}
-
-fn push_plain(
-    out: &mut String,
-    line: &str,
-    start: usize,
-    end: usize,
-    resolve: bool,
-    lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
-) {
-    if start >= end {
-        return;
-    }
-    let mut cursor = start;
-    for link in scan_gfm_links(line, start, end) {
-        out.push_str(&line[cursor..link.start]);
-        push_chip(out, &line[link.start..link.end], &link.dest, resolve, lookup);
-        cursor = link.end;
-    }
-    out.push_str(&line[cursor..end]);
-}
-
-fn push_chip(
-    out: &mut String,
-    raw: &str,
+fn chip_markdown(
     dest: &str,
     resolve: bool,
     lookup: &mut dyn FnMut(&str, bool) -> Option<LinkChipView>,
-) {
-    if let Some(chip) = lookup(dest, resolve) {
-        out.push('[');
-        out.push_str(&label_escape(&chip.label));
-        out.push_str("](<");
-        out.push_str(dest);
-        out.push_str(">)");
-    } else {
-        out.push_str(raw);
-    }
+) -> Option<String> {
+    let chip = lookup(dest, resolve)?;
+    let mut out = String::new();
+    out.push('[');
+    out.push_str(&label_escape(&chip.label));
+    out.push_str("](<");
+    out.push_str(dest);
+    out.push_str(">)");
+    Some(out)
 }
 
 fn label_escape(label: &str) -> String {
@@ -314,15 +354,8 @@ fn label_escape(label: &str) -> String {
     out
 }
 
-fn angle_link_end(line: &str, at: usize) -> Option<usize> {
-    let rel = line[at..].find('>')?;
-    let end = at + rel;
-    let inner = &line[at + 1..end];
-    (!inner.chars().any(char::is_whitespace) && inner.len() > "https://".len()).then_some(end)
-}
-
 /// `(end, rewritten, valid)`. `valid` means the brackets formed an inline link;
-/// an unfinished one still protects the rest of the line from bare-link scans.
+/// an unfinished one still protects the rest of the span from bare-link scans.
 fn explicit_link(line: &str, at: usize) -> Option<(usize, String, bool)> {
     let open = at + usize::from(line[at..].starts_with('!'));
     if !line[open..].starts_with('[') {
@@ -462,10 +495,6 @@ fn close_paren(line: &str, open: usize) -> Option<usize> {
         i += c.len_utf8();
     }
     None
-}
-
-fn looks_like_unfinished_link(line: &str, at: usize) -> bool {
-    line[at..].contains("](")
 }
 
 #[cfg(test)]

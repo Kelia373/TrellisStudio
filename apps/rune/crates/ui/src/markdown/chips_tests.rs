@@ -88,3 +88,31 @@ fn image_sources_unwrap_the_explicit_link_hiding() {
     assert_eq!(image_source(hidden), "https://img.dev/x.png");
     assert_eq!(image_source("https://img.dev/x.png"), "https://img.dev/x.png");
 }
+
+#[test]
+fn markdown_block_and_span_contexts_keep_urls_literal() {
+    let multiline_code = "`sample\nhttps://inside.dev/\nend`";
+    assert_eq!(rewrite_chips(multiline_code, true, &mut lookup), multiline_code);
+
+    let indented = "    https://inside.dev/\n";
+    assert_eq!(rewrite_chips(indented, true, &mut lookup), indented);
+
+    let runs = "``a ``` b ` https://inside.dev/ ``";
+    assert_eq!(rewrite_chips(runs, true, &mut lookup), runs);
+}
+
+#[test]
+fn urls_inside_reference_link_labels_are_not_chips() {
+    let src = "[visit https://label.dev/ now][r]\n\n[r]: https://target.dev/";
+    let out = rewrite_chips(src, true, &mut lookup);
+    assert!(out.contains("[visit https://label.dev/ now][r]"), "{out}");
+    assert!(out.contains("[r]: <termul-explicit:https://target.dev/>"), "{out}");
+    assert_eq!(bare_urls(src), Vec::<String>::new());
+}
+
+#[test]
+fn ordinary_prose_after_contexts_still_chips() {
+    let out = rewrite_chips("    https://code.dev/\n\nhttps://prose.dev/", true, &mut lookup);
+    assert!(out.contains("    https://code.dev/"), "{out}");
+    assert!(out.contains("[chip https://prose.dev/](<https://prose.dev/>)"), "{out}");
+}
