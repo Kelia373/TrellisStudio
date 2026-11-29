@@ -60,7 +60,18 @@ fn last_raw_call(s: &State, kind: &str) -> u64 {
 
 fn view_with_dialog(host_tab: &str, dialog: Value) -> Value {
     json!({ "tabId": host_tab, "url": "http://127.0.0.1:8199/test", "title": "Test",
-            "loading": false, "agentControlled": false, "epoch": 2, "dialog": dialog })
+            "loading": false, "agentControlled": host_tab.starts_with("agent-"), "epoch": 2, "dialog": dialog })
+}
+
+/// Focuses the split pane the agent's tab opened in (it opens without focus).
+fn focus_agent_pane(s: &mut State) {
+    let root = s.workspace.root();
+    let pane = model::workspace::leaves(root)
+        .into_iter()
+        .find(|l| l.tabs.iter().any(|t| matches!(t, model::workspace::Tab::Browser { browser_tab_id, .. } if browser_tab_id == "agent-tab-9")))
+        .map(|l| l.id.clone())
+        .expect("agent tab pane");
+    s.workspace.step(model::workspace::Event::SetActivePane(pane));
 }
 
 /// A `tab_updated` view on the tab's screencast watch, as the host pushes it.
@@ -236,6 +247,7 @@ fn agent_tab_gets_no_find_zoom_or_file_chooser_from_the_user() {
 }
 
 fn with_consent(s: &mut State) {
+    focus_agent_pane(s);
     s.chat.acp.pending_browser_consents.insert(
         "host:ticket-1".into(),
         json!({
