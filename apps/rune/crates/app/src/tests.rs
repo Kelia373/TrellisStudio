@@ -101,11 +101,15 @@ pub(crate) fn loaded() -> State {
     s
 }
 
-pub(crate) fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = Runtime::new(loaded(), view, size, Env::new(true, 1.0));
+pub(crate) fn runtime_with(state: State, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.016);
     rt
+}
+
+pub(crate) fn runtime_at(size: (f32, f32)) -> Runtime<State> {
+    runtime_with(loaded(), size)
 }
 
 fn runtime() -> Runtime<State> {

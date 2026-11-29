@@ -5,7 +5,7 @@ use troupe_protocol::ws::{WsError, WsRequestType, WsWatchName};
 
 use super::PAGE;
 use crate::State;
-use crate::tests::{present, runtime_at, tap};
+use crate::tests::{connected, present, runtime_at, runtime_with, tap};
 
 fn edit(rt: &mut Runtime<State>, f: impl FnOnce(&mut State)) {
     rt.update_if(move |s, _| {
@@ -405,6 +405,31 @@ fn signing_in(rt: &mut Runtime<State>, agent_id: &str, method: &str) {
     tap(rt, &format!("method-{method}"));
     let (start, _) = last(rt, WsRequestType::StartCodexAccountLogin);
     reply(rt, start, Ok(spawn_reply(agent_id, method)));
+}
+
+#[test]
+fn a_settings_sign_in_receives_agent_prompts_without_a_workspace() {
+    let mut rt = runtime_with(connected(), (1280.0, 800.0));
+    assert!(rt.state.workspace.record().is_none(), "this is the no-workspace path");
+    assert!(
+        rt.state.sync.sent.iter().any(|command| matches!(command, Command::Watch { watch, .. } if *watch == WsWatchName::Agents)),
+        "the prompt watch is already subscribed"
+    );
+    edit(&mut rt, |s| s.open_settings(Some(PAGE)));
+    signing_in(&mut rt, "login-agent-no-workspace", "chat-gpt-device-code");
+    assert!(rt.state.workspace.record().is_none(), "no workspace arrived meanwhile");
+
+    agents_delta(
+        &mut rt,
+        json!({ "event": "agent_sign_in_request", "payload": {
+            "agentId": "login-agent-no-workspace",
+            "requestId": "request-no-workspace",
+            "url": "https://chatgpt.example/device",
+            "message": "Enter this code: MNOP-4567"
+        } }),
+    );
+
+    assert!(present(&rt, "open-sign-in"), "the sign-in prompt reaches the settings dialog path");
 }
 
 #[test]
