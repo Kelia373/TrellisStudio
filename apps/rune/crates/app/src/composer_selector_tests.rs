@@ -60,11 +60,11 @@ fn favorites_save_one_write_at_a_time_under_reacts_key() {
     let mut tx = rune::Tx::default();
     let from = s.sync.sent.len();
     s.selector_act(&host, star("opus"), &mut tx);
-    s.selector_act(&host, star("sonnet"), &mut tx);
+    assert!(store_calls(&s, WsRequestType::StoreWrite, from).is_empty(), "held until the stored list is read");
     answer_favorites_read(&mut s, None);
     let key = s.device_key("termul.favoriteModels.v1");
     let writes = store_calls(&s, WsRequestType::StoreWrite, from);
-    assert_eq!(writes.len(), 1, "the second toggle waits for the first write");
+    assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].1, key);
     let first = &writes[0].2;
     assert_eq!(first.as_array().map(Vec::len), Some(1));
@@ -72,6 +72,8 @@ fn favorites_save_one_write_at_a_time_under_reacts_key() {
     assert_eq!(first[0]["modelId"], "opus");
     assert!(first[0]["addedAt"].as_str().is_some_and(|t| t.ends_with('Z')), "an ISO time");
 
+    s.selector_act(&host, star("sonnet"), &mut tx);
+    assert_eq!(store_calls(&s, WsRequestType::StoreWrite, from).len(), 1, "the second toggle waits for the first write");
     ok(&mut s, writes[0].0);
     let writes = store_calls(&s, WsRequestType::StoreWrite, from);
     assert_eq!(writes.len(), 2, "the queued toggle goes out after the reply");
@@ -269,7 +271,7 @@ fn a_star_tapped_before_the_favorites_read_never_shrinks_the_stored_list() {
     s.selector_act(&host, SelectorAct::Open(true), &mut tx);
     s.selector_act(&host, star("opus"), &mut tx);
     assert!(store_calls(&s, WsRequestType::StoreWrite, from).is_empty(), "no write before the read lands");
-    assert!(s.composer.selector.favorites.contains(&model::selector::favorite_key("agent-1".into(), "opus".into(), None)), "the star shows");
+    assert!(s.composer.selector.favorites.contains(&model::selector::favorite_key("agent-1", "opus", None)), "the star shows");
 
     let stored = json!([
         { "configId": "agent-1", "modelId": "sonnet", "addedAt": "2026-11-01T00:00:00.000Z" },
@@ -329,8 +331,12 @@ fn reads_lost_before_the_link_are_asked_again_on_connect() {
 
 #[test]
 fn the_launchers_model_pick_is_applied_to_its_new_chat() {
-    let mut s = loaded();
+    // As `new_chat_tests`: alpha shown, its reads answered, one agent picked.
+    let mut s = crate::tests::showing_alpha();
+    s.apply(crate::tests::read_reply(7, Value::Null));
+    s.apply(crate::tests::read_reply(8, Value::Null));
     s.agents_loaded(Some(serde_json::from_str(SAVED).unwrap()));
+    s.last_agent_loaded(Some(json!({ "agentId": "agent-1", "mode": "acp" })));
     s.open_new_chat(None, None, "test");
     let host = Host::Launcher("p-a".into());
     let mut tx = rune::Tx::default();
