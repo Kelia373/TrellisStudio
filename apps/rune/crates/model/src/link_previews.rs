@@ -147,7 +147,7 @@ impl LinkPreviews {
         }
     }
 
-    /// Settled entries currently held in the bounded cache.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.settled.len()
     }
