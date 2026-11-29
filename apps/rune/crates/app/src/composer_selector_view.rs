@@ -313,7 +313,7 @@ impl State {
             Host::Chat(id) => !self.chat.acp.messages.get(id).is_some_and(|m| !m.is_empty()),
             Host::Launcher(_) => true,
         };
-        let disabled = self.host.is_none() || self.composer_locked(host);
+        let disabled = self.composer_locked(host);
         Some(SelectorSpec {
             key: host.key(),
             open: draft.agent_open,
