@@ -107,8 +107,13 @@ fn cache_deduplicates_inflight_and_evicts_the_first_settled_entry() {
         "the first settled entry left"
     );
     assert!(
+        !cache.begin("https://a.dev/"),
+        "eviction alone does not clear the attempt while its chip may still be rendered"
+    );
+    cache.release_attempt("https://a.dev/");
+    assert!(
         cache.begin("https://a.dev/"),
-        "eviction clears the attempt, so a newly reported chip can resolve again"
+        "unmounting releases the attempt, so a newly reported chip can resolve again"
     );
 }
 

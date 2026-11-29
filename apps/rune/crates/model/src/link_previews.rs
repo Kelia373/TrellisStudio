@@ -46,8 +46,9 @@ pub struct LinkPreviews {
     queued: VecDeque<String>,
     queued_set: BTreeSet<String>,
     inflight: BTreeSet<String>,
-    /// Every URL this session already asked for. Cache eviction clears the
-    /// entry's mark too, so a chip that newly reports again can resolve again.
+    /// Every URL this session already asked for. Eviction keeps the mark until
+    /// the app reports the chip unmounted; a still-rendered chip can therefore
+    /// not enter an evict/refetch loop.
     attempted: BTreeSet<String>,
 }
 
@@ -56,7 +57,11 @@ impl LinkPreviews {
 
     /// Adds `url` to the fetch queue unless this session already asked for it.
     pub fn enqueue(&mut self, url: &str) -> bool {
-        if self.attempted.contains(url) {
+        if self.settled.contains_key(url)
+            || self.inflight.contains(url)
+            || self.queued_set.contains(url)
+            || self.attempted.contains(url)
+        {
             return false;
         }
         if self.queued_set.insert(url.to_owned()) {
@@ -95,7 +100,11 @@ impl LinkPreviews {
 
     /// Marks `url` requested. True only when this call should send the request.
     pub fn begin(&mut self, url: &str) -> bool {
-        if self.attempted.contains(url) || self.queued_set.contains(url) {
+        if self.settled.contains_key(url)
+            || self.inflight.contains(url)
+            || self.attempted.contains(url)
+            || self.queued_set.contains(url)
+        {
             return false;
         }
         self.attempted.insert(url.to_owned());
@@ -103,19 +112,29 @@ impl LinkPreviews {
     }
 
     /// Settles one request; every failure is the `None` miss, as in React.
-    pub fn settle(&mut self, url: &str, preview: Option<LinkPreview>) {
+    /// Returns the entries eviction removed. Their attempt marks stay until
+    /// the caller knows whether those chips are still rendered.
+    pub fn settle(&mut self, url: &str, preview: Option<LinkPreview>) -> Vec<String> {
         self.inflight.remove(url);
+        let mut evicted = Vec::new();
         if !self.settled.contains_key(url) {
             while self.settled.len() >= Self::MAX_ENTRIES {
                 let Some(oldest) = self.order.pop_front() else {
                     break;
                 };
                 self.settled.remove(&oldest);
-                self.attempted.remove(&oldest);
+                evicted.push(oldest);
             }
             self.order.push_back(url.to_owned());
         }
         self.settled.insert(url.to_owned(), preview);
+        evicted
+    }
+
+    /// Lets an unmounted URL resolve again when it is newly reported. URLs
+    /// still in the settled cache, queue, or inflight set remain de-duplicated.
+    pub fn release_attempt(&mut self, url: &str) {
+        self.attempted.remove(url);
     }
 
     /// The cached state of `url`.
@@ -128,7 +147,7 @@ impl LinkPreviews {
         }
     }
 
-    #[cfg(test)]
+    /// Settled entries currently held in the bounded cache.
     pub fn len(&self) -> usize {
         self.settled.len()
     }

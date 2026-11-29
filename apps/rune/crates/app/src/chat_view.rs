@@ -53,10 +53,10 @@ fn hooks(s: &State) -> Hooks<State> {
             s.overlays.open(TABLE_ZOOM);
         }),
         images: Rc::new(move |src: &str| images.as_ref().and_then(|store| store.get(src))),
-        link_scan: Some(Rc::new(move |session: &str, message: &model::acp::types::ChatMessage| {
+        link_scan: Some(Rc::new(move |session: &str, message: &model::acp::types::ChatMessage, visible: bool| {
             let (urls, entered) = {
                 let mut scan = scan.borrow_mut();
-                let urls = scan.scan_message(session, message);
+                let urls = scan.scan_message(session, message, visible);
                 let entered = urls.iter().any(|url| !scan.active_contains(url));
                 (urls, entered)
             };

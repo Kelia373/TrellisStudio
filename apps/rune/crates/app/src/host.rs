@@ -173,13 +173,20 @@ mod imp {
                 .expect("spawn the /ws thread");
             let fetched = mpsc::channel();
             let previews = PreviewShared::default();
+            let mut workers = 0;
             for n in 0..crate::link_previews::MAX_INFLIGHT {
                 let (shared, worker_config, worker_wake, worker_done) =
                     (previews.clone(), config.clone(), wake.clone(), fetched.0.clone());
-                thread::Builder::new()
+                match thread::Builder::new()
                     .name(format!("troupe-link-preview-{n}"))
                     .spawn(move || preview_worker(shared, worker_config, worker_wake, worker_done))
-                    .expect("spawn a link preview worker");
+                {
+                    Ok(_) => workers += 1,
+                    Err(e) => log::warn!("[app] could not start a link preview worker: {e}"),
+                }
+            }
+            if workers == 0 {
+                lock(&(previews.0)).closed = true;
             }
             log::info!("[app] connecting to {url}");
             Host { commands, outputs, config, wake, fetched, media: mpsc::channel(), previews }

@@ -48,8 +48,9 @@ pub type OnTableZoom<S> = Rc<dyn Fn(&mut S, String)>;
 pub type Images = Rc<dyn Fn(&str) -> Option<Image>>;
 /// The chip view for one bare web URL, or None to leave it a plain link.
 pub type LinkChips = Rc<dyn Fn(&str, bool) -> Option<LinkChipView>>;
-/// Reports one rendered chat message for link scanning (session, message).
-pub type LinkScan = Rc<dyn Fn(&str, &model::acp::types::ChatMessage)>;
+/// Reports one rendered chat message for link scanning (session, message,
+/// whether the report is part of the visible-row snapshot).
+pub type LinkScan = Rc<dyn Fn(&str, &model::acp::types::ChatMessage, bool)>;
 
 /// What a reply's Markdown hands back to the app.
 pub struct Hooks<S> {

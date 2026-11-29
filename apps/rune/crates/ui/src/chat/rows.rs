@@ -13,7 +13,7 @@ use crate::{BubbleAlign, BubbleLink, BubbleVariant, IconActionButton, IconAction
 
 fn scan_message<S>(ctx: &Ctx<S>, message: &model::acp::types::ChatMessage) {
     if let Some(scan) = &ctx.hooks.link_scan {
-        scan(&ctx.session, message);
+        scan(&ctx.session, message, false);
     }
 }
 

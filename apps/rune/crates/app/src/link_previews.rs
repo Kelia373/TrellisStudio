@@ -69,18 +69,28 @@ struct ScanEntry {
     urls: BTreeSet<String>,
 }
 
+/// The links that entered or left the latest completed visible-row report.
+#[derive(Default)]
+pub(crate) struct RenderedLinks {
+    pub(crate) entered: BTreeSet<String>,
+    pub(crate) left: BTreeSet<String>,
+}
+
 /// URLs of chips rows have rendered since the last poll, plus one scan per
 /// message content version. Entries key by session and message id so ids
-/// cannot collide across chats.
+/// cannot collide across chats, and leave with their visible rows.
 #[derive(Default)]
 pub(crate) struct LinkScan {
     entries: BTreeMap<(String, String), ScanEntry>,
-    /// The union rendered since the last poll, and how many messages reported it.
+    /// The union rendered since the last poll.
     rendered: BTreeSet<String>,
+    /// Keys in the visible-row snapshot since the last poll, and how many
+    /// visible messages reported it.
+    rendered_keys: BTreeSet<(String, String)>,
     reports: usize,
-    /// The latest completed row report. A link only starts a fetch when it
-    /// enters this set, not while it merely stays on screen; more rendered
-    /// links than the settled cache can hold therefore cannot churn it.
+    /// The latest rendered set. A link only starts a fetch when it enters this
+    /// set, not while it merely stays on screen; an evicted link's attempt is
+    /// released only after a visible-row snapshot says it left.
     active: BTreeSet<String>,
     #[cfg(test)]
     parsed: usize,
@@ -90,7 +100,7 @@ impl LinkScan {
     /// Records the bare links of one rendered message. A repeated call with the
     /// same id, text and streaming state is a cache hit and parses nothing, but
     /// still reports the message's links as currently rendered.
-    pub(crate) fn scan_message(&mut self, session: &str, message: &ChatMessage) -> Vec<String> {
+    pub(crate) fn scan_message(&mut self, session: &str, message: &ChatMessage, visible: bool) -> Vec<String> {
         let text = message_text(message);
         let version = content_version(&text, message.streaming);
         let key = (session.to_owned(), message.id.clone());
@@ -103,10 +113,13 @@ impl LinkScan {
             if matches!(message.role, Role::User) || matches!(message.role, Role::Agent if !message.streaming) {
                 self.parsed += 1;
             }
-            self.entries.insert(key, ScanEntry { version, urls: urls.clone() });
+            self.entries.insert(key.clone(), ScanEntry { version, urls: urls.clone() });
             urls
         };
-        self.reports += 1;
+        if visible {
+            self.reports += 1;
+            self.rendered_keys.insert(key);
+        }
         self.rendered.extend(urls.iter().cloned());
         urls.into_iter().collect()
     }
@@ -116,18 +129,23 @@ impl LinkScan {
         self.active.contains(url)
     }
 
-    /// Takes links that entered the rendered rows since the last report. When
-    /// no row reported, the active set is left alone: polls run before the
-    /// frame's rows render, so an empty poll is not evidence that they left.
-    pub(crate) fn take_rendered(&mut self) -> BTreeSet<String> {
-        if self.reports == 0 {
-            return BTreeSet::new();
-        }
-        self.reports = 0;
+    /// Takes links that entered the rendered rows since the last report. A
+    /// visible-row snapshot replaces the active set and reports what left;
+    /// mounted-row scans alone only add to it, since they are not a complete
+    /// snapshot. Scan entries absent from a visible snapshot are dropped.
+    pub(crate) fn take_rendered(&mut self) -> RenderedLinks {
         let now = std::mem::take(&mut self.rendered);
         let entered = now.difference(&self.active).cloned().collect();
+        if self.reports == 0 {
+            self.active.extend(now.iter().cloned());
+            return RenderedLinks { entered, left: BTreeSet::new() };
+        }
+        self.reports = 0;
+        let keys = std::mem::take(&mut self.rendered_keys);
+        let left = self.active.difference(&now).cloned().collect();
         self.active = now;
-        entered
+        self.entries.retain(|key, _| keys.contains(key));
+        RenderedLinks { entered, left }
     }
 
     #[cfg(test)]
@@ -160,10 +178,13 @@ impl State {
         if self.host.is_none() {
             return;
         }
-        let urls = self.chat.link_scan.borrow_mut().take_rendered();
+        let scanned = self.chat.link_scan.borrow_mut().take_rendered();
         let sends = {
             let mut cache = self.chat.previews.borrow_mut();
-            preview_sends(&mut cache, &urls)
+            for url in &scanned.left {
+                cache.release_attempt(url);
+            }
+            preview_sends(&mut cache, &scanned.entered)
         };
         self.send_link_previews(sends);
     }
@@ -187,7 +208,12 @@ impl State {
         let connected = self.host.is_some();
         let sends = {
             let mut cache = self.chat.previews.borrow_mut();
-            cache.settle(&url, preview);
+            let evicted = cache.settle(&url, preview);
+            for old in evicted {
+                if !self.chat.link_scan.borrow().active_contains(&old) {
+                    cache.release_attempt(&old);
+                }
+            }
             if connected { cache.start_queued(MAX_INFLIGHT) } else { Vec::new() }
         };
         self.send_link_previews(sends);
