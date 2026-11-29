@@ -24,5 +24,5 @@ export const SECTION = {
   agents: 'agents',
 } as const;
 
-/** The download link that "Send to my Mac" and "Copy link" share. */
+/** The download link that "Send to my computer" and "Copy link" share. */
 export const DOWNLOAD_PAGE_URL = 'https://usetroupe.dev/#download';
