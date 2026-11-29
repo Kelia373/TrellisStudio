@@ -21,6 +21,8 @@ use troupe_flow::canvas::{Card, Look, OutPort, Selection, Wire};
 use ui::automations::{CARD_H, CARD_W, Face, card, glyph, kind_icon, port_look};
 use ui::type_::sans;
 
+use crate::State;
+
 /// What the canvas draws beside the graph.
 pub struct Marks<'a> {
     pub issues: &'a [Issue],
@@ -121,6 +123,7 @@ fn problem(code: &str) -> Option<&'static str> {
 }
 
 pub fn cards_and_wires(
+    s: &State,
     t: &Tokens,
     graph: &Graph,
     trigger: &Trigger,
@@ -191,6 +194,7 @@ pub fn cards_and_wires(
     };
     let face = Face {
         icon,
+        visual: None,
         title,
         subtitle,
         problem: false,
@@ -215,6 +219,13 @@ pub fn cards_and_wires(
         let run = status(&node.id);
         let face = Face {
             icon: kind_icon(kind),
+            visual: match &node.spec {
+                model::automations::NodeSpec::Agent { agent_id, .. } => {
+                    let data = crate::agent_icons::agent_ref_data(s, agent_id, None);
+                    Some(crate::agent_icons::view(s, t, &data, 16.0))
+                }
+                _ => None,
+            },
             title: node.label.clone(),
             subtitle: issue.map_or_else(
                 || format!("{} · {}", kinds::label(kind), card_detail(&node.spec)),

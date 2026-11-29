@@ -129,6 +129,7 @@ pub(crate) fn run_view(s: &State, t: &'static Tokens, run: &Run, phone: bool) ->
         .map(|d| d.automation.layout.clone())
         .unwrap_or_default();
     let (cards, wires) = cards_and_wires(
+        s,
         t,
         &run.graph,
         &model::automations::Trigger::Manual,

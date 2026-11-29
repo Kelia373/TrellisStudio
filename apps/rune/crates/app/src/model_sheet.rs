@@ -12,7 +12,7 @@ use ui::type_::sans;
 
 use crate::State;
 use crate::composer::Host;
-use crate::composer_sheet::{group, well};
+use crate::composer_sheet::group;
 
 /// The sheet's overlay key, and its two sub-views' above it.
 pub const MODEL_SHEET: &str = "composer-model-sheet";
@@ -82,7 +82,12 @@ fn root_view(s: &State, t: &'static Tokens, host: &Host) -> Vec<El> {
     let mut out = Vec::new();
     let switch = s.switch_view(host);
     if let Some(sw) = &switch {
-        let shown = sw.agents.iter().find(|a| a.picked).map_or("Agent", |a| a.name.as_str());
+        let current = sw.agents.iter().find(|a| a.picked);
+        let shown = current.map_or("Agent", |a| a.name.as_str());
+        let glyph = current
+            .and_then(|a| a.visual.as_ref())
+            .map(|data| crate::agent_icons::view(s, t, data, 18.0))
+            .unwrap_or_else(|| crate::agent_icons::view(s, t, &ui::agent_icon::AgentIconData::default(), 18.0));
         let provider = col()
             .child(text("Provider").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))
             .child(title(t, shown));
@@ -99,7 +104,7 @@ fn root_view(s: &State, t: &'static Tokens, host: &Host) -> Vec<El> {
             .pr(12.0)
             .gap(12.0)
             .items_center()
-            .child(well(t, &i::BOT))
+            .child(glyph)
             .child(provider.grow(1.0).min_w(0.0));
         if many {
             r = r
@@ -173,7 +178,17 @@ fn providers_view(s: &State, t: &'static Tokens, host: &Host) -> Vec<El> {
         .agents
         .into_iter()
         .map(|a| {
-            choice_row(t, format!("model-sheet-agent-{}", a.id), title(t, &a.name), &a.name, None, a.picked.then_some(&i::CHECK))
+            let label = row()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    a.visual
+                        .as_ref()
+                        .map(|data| crate::agent_icons::view(s, t, data, 16.0))
+                        .unwrap_or_else(|| crate::agent_icons::view(s, t, &ui::agent_icon::AgentIconData::default(), 16.0)),
+                )
+                .child(title(t, &a.name));
+            choice_row(t, format!("model-sheet-agent-{}", a.id), label, &a.name, None, a.picked.then_some(&i::CHECK))
                 .on_press_tx(switch_act(SwitchAct::Agent(a.id.clone())))
         })
         .collect();

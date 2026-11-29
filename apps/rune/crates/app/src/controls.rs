@@ -188,6 +188,7 @@ impl ChatModels {
                 id: id.clone(),
                 name: name.clone(),
                 picked: self.current.as_deref() == Some(id.as_str()),
+                visual: None,
             })
             .collect()
     }

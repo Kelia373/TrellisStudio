@@ -5,18 +5,19 @@ use model::workspace::Tab;
 use rune::{El, col, icon, row, text};
 use rune_kit::diff::{DiffState, DiffView};
 use theme::Tokens;
-use ui::git::{glyph, split_path};
+use ui::git::{glyph, hunk, split_path};
 use ui::type_::{MICRO, sans};
 use ui::{Button, ButtonSize, ButtonVariant};
 
 use crate::State;
+use crate::git::WorkingDiffView;
 
 thread_local! {
     static EMPTY: &'static DiffState = Box::leak(Box::new(DiffState::new(Vec::new())));
 }
 
 fn view_of<'a>(s: &'a State, id: &str) -> &'a DiffState {
-    s.git.diff_views.get(id).map_or_else(|| EMPTY.with(|e| *e), |(_, view)| view)
+    s.git.diff_views.get(id).map_or_else(|| EMPTY.with(|e| *e), |diff| &diff.view)
 }
 
 /// The body of a diff tab, or `None` for another kind.
@@ -46,22 +47,25 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab) -> Option<El> {
 /// The diff of one file side under view key `id`: the view, its read failure, or a note.
 pub fn diff_body(s: &State, t: &'static Tokens, id: &str, cwd: &str, path: &str, staged: bool) -> El {
     let c = &t.colors;
-    let staged = &staged;
-    match (s.git.diff_views.get(id), s.git.cache.diff_error(cwd, path, *staged)) {
-        (Some((text_read, _)), _) if text_read.trim().is_empty() => note(t, "No changes to show"),
+    match (s.git.diff_views.get(id), s.git.cache.diff_error(cwd, path, staged)) {
+        (Some(diff), _) if diff.text.trim().is_empty() => note(t, "No changes to show"),
         (Some(_), _) => {
             let (get, get_mut) = (id.to_owned(), id.to_owned());
+            let (ann_id, ann_cwd, ann_path) = (id.to_owned(), cwd.to_owned(), path.to_owned());
             DiffView::new(
                 move |s: &State| view_of(s, &get),
-                move |s: &mut State| &mut s.git.diff_views.entry(get_mut.clone()).or_insert_with(|| (String::new(), DiffState::new(Vec::new()))).1,
+                move |s: &mut State| {
+                    &mut s.git.diff_views.entry(get_mut.clone()).or_insert_with(WorkingDiffView::empty).view
+                },
             )
+            .annotation(move |s, annotation| hunk_annotation(s, t, &ann_id, &ann_cwd, &ann_path, staged, annotation))
             .key(format!("diff-view-{id}"))
             .build(s, theme::kit(s.theme, s.dark))
             .grow(1.0)
             .min_h(0.0)
         }
         (None, Some(error)) => {
-            let (cwd, path, staged) = (cwd.to_owned(), path.to_owned(), *staged);
+            let (cwd, path, staged) = (cwd.to_owned(), path.to_owned(), staged);
             col()
                 .grow(1.0)
                 .w_full()
@@ -79,6 +83,37 @@ pub fn diff_body(s: &State, t: &'static Tokens, id: &str, cwd: &str, path: &str,
         }
         (None, None) => note(t, "Loading diff..."),
     }
+}
+
+/// The control `rune-kit` draws under the first line of a hunk. React puts the same control
+/// on the hunk header; the diff widget's annotation row is the extension point it exposes.
+fn hunk_annotation(
+    s: &State,
+    t: &'static Tokens,
+    view_id: &str,
+    cwd: &str,
+    path: &str,
+    staged: bool,
+    annotation: &rune_kit::diff::Annotation,
+) -> El {
+    let Some(index) = annotation.id.strip_prefix("hunk-action-").and_then(|i| i.parse::<usize>().ok()) else {
+        return col();
+    };
+    let Some(action) = s.git.diff_views.get(view_id).and_then(|diff| diff.hunks.get(index)) else {
+        return col();
+    };
+    let verb = if staged { "Unstage" } else { "Stage" };
+    let (cwd, path, patch) = (cwd.to_owned(), path.to_owned(), action.patch.clone());
+    let button = hunk::button(t, verb, s.git.busy())
+        .key(format!("git-hunk-{view_id}-{index}"))
+        .on_press(move |s: &mut State| {
+            if staged {
+                s.git_unstage_hunk(cwd.clone(), path.clone(), patch.clone());
+            } else {
+                s.git_stage_hunk(cwd.clone(), path.clone(), patch.clone());
+            }
+        });
+    row().w_full().h(24.0).items_center().pl(64.0).child(button)
 }
 
 fn note(t: &Tokens, line: &str) -> El {

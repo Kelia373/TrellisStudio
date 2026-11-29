@@ -261,7 +261,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     if spaced {
         list = list.child(mobile::section(t, "Today", None));
         for chat in recents {
-            list = list.child(recents_row(t, chat));
+            list = list.child(recents_row(s, t, chat));
         }
     }
     let new_quick = mobile::icon_button(t, glyph("Plus"), "New quick chat")
@@ -271,7 +271,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         mobile::section(t, "Quick chats", Some(new_quick)).mt(if spaced { 12.0 } else { 0.0 }),
     );
     for chat in s.chats.quick().filter(hit) {
-        list = list.child(recents_row(t, chat));
+        list = list.child(recents_row(s, t, chat));
     }
     list = list.child(
         row()
@@ -368,7 +368,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
 }
 
 /// A recents row (`MobileRecentsList`): the bot glyph, the title, the time, and ⋯.
-fn recents_row(t: &'static Tokens, chat: &Chat) -> El {
+fn recents_row(s: &State, t: &'static Tokens, chat: &Chat) -> El {
     let c = &t.colors;
     let id = chat.session_id.clone();
     let open = chat.session_id.clone();
@@ -380,11 +380,7 @@ fn recents_row(t: &'static Tokens, chat: &Chat) -> El {
         .pr(8.0)
         .gap(12.0)
         .items_center()
-        .child(
-            icon(glyph("Bot"), 14.0)
-                .color(c.muted_foreground)
-                .a11y_hidden(),
-        )
+        .child(crate::agent_icons::view(s, t, &crate::agent_icons::chat_data(s, &chat.session_id), 14.0))
         .child(
             text(chat.label().to_owned())
                 .font(sans(16.0, 400.0, 24.0))

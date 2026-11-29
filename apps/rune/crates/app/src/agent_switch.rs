@@ -44,7 +44,7 @@ impl State {
             .composer
             .agents
             .iter()
-            .map(|a| AgentChoice { id: a.id.clone(), name: a.name.clone(), picked: shown.as_deref() == Some(a.id.as_str()) })
+            .map(|a| AgentChoice { id: a.id.clone(), name: a.name.clone(), picked: shown.as_deref() == Some(a.id.as_str()), visual: Some(crate::agent_icons::config_data(a)) })
             .collect();
         let busy = self.draft(host).and_then(|d| d.switch_confirm.as_ref()).map(|_| {
             let name = current.as_deref().map_or_else(|| "The agent".to_owned(), |c| self.config_name(c));

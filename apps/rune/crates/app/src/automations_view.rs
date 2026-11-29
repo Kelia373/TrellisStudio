@@ -539,7 +539,7 @@ fn diagram(s: &State, t: &'static Tokens, detail: &Detail, phone: bool) -> El {
         now_ms: now_ms(),
         offset_min: offset_min(),
     };
-    let (cards, wires) = cards_and_wires(t, &a.graph, &a.trigger, &a.layout, &marks);
+    let (cards, wires) = cards_and_wires(s, t, &a.graph, &a.trigger, &a.layout, &marks);
     let canvas = Canvas::new("automation-diagram", diagram_lens, ignore, look(t))
         .readable(if phone { 0.85 } else { 0.75 })
         .cards(cards)

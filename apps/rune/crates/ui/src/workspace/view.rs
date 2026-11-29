@@ -37,6 +37,8 @@ pub struct Slots<'a> {
     pub title: &'a dyn Fn(&Tab) -> Option<String>,
     /// The count pill after a tab's label (the Git tab's changed files), when above zero.
     pub badge: &'a dyn Fn(&Tab) -> usize,
+    /// A dynamic glyph for a tab (an agent logo), or None for its kind's bundled icon.
+    pub glyph: &'a dyn Fn(&Tab) -> Option<El>,
     pub dark: bool,
 }
 
@@ -51,6 +53,7 @@ struct Ctx<'a, S> {
     tab: &'a dyn Fn(&Tab) -> Option<El>,
     title: &'a dyn Fn(&Tab) -> Option<String>,
     badge: &'a dyn Fn(&Tab) -> usize,
+    glyph: &'a dyn Fn(&Tab) -> Option<El>,
     launcher: &'a dyn Fn() -> El,
     new_tab: NewTab,
 }
@@ -109,6 +112,7 @@ pub fn view<S: 'static>(
         tab: slots.tab,
         title: slots.title,
         badge: slots.badge,
+        glyph: slots.glyph,
         launcher: slots.launcher,
         new_tab: slots.new_tab,
     };
@@ -471,6 +475,7 @@ fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab) -> El {
     let ws = ctx.ws;
     let active = leaf.active_tab_id.as_deref() == Some(tab.id());
     let (glyph, label) = identity(ctx, tab);
+    let supplied_glyph = (ctx.glyph)(tab);
     let dirty = match tab {
         Tab::Editor { file_path, .. } => ws.files.get(file_path).is_some_and(|f| f.needs_attention()),
         _ => false,
@@ -551,7 +556,7 @@ fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab) -> El {
                 .min_w(0.0)
                 .items_center()
                 .gap(8.0)
-                .child(icon(glyph, 12.0).color(ink).group_color(if active { ink } else { c.foreground }).a11y_hidden())
+                .child(supplied_glyph.unwrap_or_else(|| icon(glyph, 12.0).color(ink).group_color(if active { ink } else { c.foreground }).a11y_hidden()))
                 .child(
                     text(label)
                         .font(sans(12.0, 500.0, 12.0))

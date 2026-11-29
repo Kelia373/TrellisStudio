@@ -22,6 +22,14 @@ pub(crate) fn lenses() -> Lenses<State> {
         step: |s: &mut State, e| s.acp_step(e),
         stop_subagent: |s: &mut State, session, id| s.stop_subagent(session, id),
         open_file: |s: &mut State, path| s.open_file_link(&path),
+        agent_glyph: |s: &State, t: &Tokens, agent_id, config_id, name, size| {
+            let data = crate::agent_icons::agent_ref_data(s, config_id.unwrap_or(agent_id), name);
+            crate::agent_icons::view(s, t, &data, size)
+        },
+        session_glyph: |s: &State, t: &Tokens, session_id, size| {
+            let data = crate::agent_icons::chat_data(s, session_id);
+            crate::agent_icons::view(s, t, &data, size)
+        },
     }
 }
 
@@ -96,6 +104,16 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
     let stopping = status == ui::chat::subagents::Status::Running
         && ui::chat::subagents::subagent_id(tool).is_some_and(|id| s.chat.reader.is_stopping(&id));
     let agent = s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned()));
+    let rec = tool.get("subagent").cloned().unwrap_or_default();
+    let text = |path: &[&str]| {
+        let mut node = Some(&rec);
+        for key in path {
+            node = node.and_then(|value| value.get(*key));
+        }
+        node.and_then(serde_json::Value::as_str)
+    };
+    let glyph_data = crate::agent_icons::agent_ref_data(s, text(&["agent", "configId"]).or(text(&["agent", "agentId"])).unwrap_or_default(), text(&["agent", "name"]));
+    let glyph = crate::agent_icons::view(s, t, &glyph_data, 16.0);
     let spec = ui::chat::subagents::PanelSpec {
         session: session_id,
         tool,
@@ -104,6 +122,7 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
         turn_active,
         stopping,
         agent_name: agent.as_deref().unwrap_or("The agent"),
+        glyph,
     };
     Some(ui::chat::subagents::panel(t, spec, lenses()))
 }
@@ -201,11 +220,20 @@ fn question_dock(s: &State, t: &'static Tokens, q: &model::acp::approvals::Pendi
         )
 }
 
-/// `BrowserConsentCard` over the composer while a host ticket for this chat waits (the web
-/// client has no browser pane, so the card always hosts it).
+/// `BrowserConsentCard` over the composer while a host ticket for this chat waits, unless the
+/// focused browser pane's consent strip already hosts it (`useConsentStripHost`).
 fn consent_card(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
     let closed = s.chat.acp.sessions.get(session_id).is_none_or(|x| x.status == model::acp::types::SessionStatus::Closed);
-    let ticket = s.chat.acp.pending_browser_consents.values().find(|v| v.get("sessionId").and_then(serde_json::Value::as_str) == Some(session_id)).filter(|_| !closed)?;
+    let request_of = |v: &serde_json::Value| v.get("requestId").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let hosted = s.browser_consent_host().and_then(|(_, v)| request_of(v));
+    let ticket = s
+        .chat
+        .acp
+        .pending_browser_consents
+        .values()
+        .filter(|v| hosted.is_none() || request_of(v) != hosted)
+        .find(|v| v.get("sessionId").and_then(serde_json::Value::as_str) == Some(session_id))
+        .filter(|_| !closed)?;
     let agent = s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned()));
     let card = ui::chat::consent::card(t, ticket, agent.as_deref().unwrap_or("The agent"), phone, |s: &mut State, request, option| s.respond_browser_consent(request, option));
     Some(

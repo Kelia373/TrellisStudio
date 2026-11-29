@@ -12,7 +12,8 @@ use model::prefs::ClientFields;
 use model::projects::{Event as ProjectEvent, ProjectUpdates};
 use model::workspace::Tab;
 use rune::TextEdit;
-use rune_kit::diff::DiffState;
+use rune_kit::diff::{Annotation, DiffState};
+use ui::git::hunk::{self, HunkAction};
 use ui::overlay::ToastKind;
 
 use crate::State;
@@ -47,6 +48,34 @@ enum Then {
     StashThenSwitch { cwd: String, name: String },
     SwitchThenPop { cwd: String, name: String },
     Pop { name: String },
+}
+
+/// A working-tree diff open in a tab or the phone sheet. `hunks` is captured with `text`:
+/// a press sends the patch of the hunk as it was shown then, never a rebuilt one.
+pub struct WorkingDiffView {
+    pub text: String,
+    pub view: DiffState,
+    pub hunks: Vec<HunkAction>,
+}
+
+impl WorkingDiffView {
+    fn new(text: String, path: &str) -> WorkingDiffView {
+        let files = rune_kit::diff::parse(&text);
+        let hunks = hunk::actions(&text, &files, path);
+        let mut view = DiffState::new(files);
+        view.set_annotations(
+            hunks
+                .iter()
+                .enumerate()
+                .map(|(i, action)| Annotation::new(action.file, action.at, format!("hunk-action-{i}")))
+                .collect(),
+        );
+        WorkingDiffView { text, view, hunks }
+    }
+
+    pub(crate) fn empty() -> WorkingDiffView {
+        WorkingDiffView::new(String::new(), "")
+    }
 }
 
 #[derive(Default)]
@@ -86,8 +115,8 @@ pub struct GitUi {
     pub selected_staged: bool,
     /// The working copy the poll last refreshed, and when (seconds).
     read: Option<(String, f64)>,
-    /// Per diff tab: the diff text its view was built from, and the view.
-    pub diff_views: HashMap<String, (String, DiffState)>,
+    /// Per diff tab: the diff text its view was built from, the view, and its hunk actions.
+    pub diff_views: HashMap<String, WorkingDiffView>,
 }
 
 impl GitUi {
@@ -418,11 +447,10 @@ impl State {
             match self.git.cache.diff(&cwd, &path, staged) {
                 // Compared only after the cache changed, or for a view not built yet.
                 Some(text) if rebuild || !self.git.diff_views.contains_key(&id) => {
-                    let current = self.git.diff_views.get(&id).is_some_and(|(built, _)| built == text);
+                    let current = self.git.diff_views.get(&id).is_some_and(|diff| diff.text.as_str() == text);
                     if !current {
                         let text = text.to_owned();
-                        let files = rune_kit::diff::parse(&text);
-                        self.git.diff_views.insert(id, (text, DiffState::new(files)));
+                        self.git.diff_views.insert(id, WorkingDiffView::new(text, &path));
                     }
                 }
                 Some(_) => {}
@@ -466,6 +494,26 @@ impl State {
         }
         self.git.mutating = true;
         self.git_action(Event::UnstageFiles(cwd, paths), Then::Toast { ok: None, fail: "Failed to unstage" });
+    }
+
+    /// `runStageHunk`: apply the single-hunk patch captured when the diff was drawn.
+    pub(crate) fn git_stage_hunk(&mut self, cwd: String, path: String, hunk_patch: String) {
+        if self.git.busy() {
+            return;
+        }
+        log::info!("[git] stage hunk write started");
+        self.git.mutating = true;
+        self.git_action(Event::StageHunk(cwd, path, hunk_patch), Then::Toast { ok: None, fail: "Failed to stage hunk" });
+    }
+
+    /// `runUnstageHunk`: reverse the staged hunk's captured patch in the index.
+    pub(crate) fn git_unstage_hunk(&mut self, cwd: String, path: String, hunk_patch: String) {
+        if self.git.busy() {
+            return;
+        }
+        log::info!("[git] unstage hunk write started");
+        self.git.mutating = true;
+        self.git_action(Event::UnstageHunk(cwd, path, hunk_patch), Then::Toast { ok: None, fail: "Failed to unstage hunk" });
     }
 
     /// `requestDiscard`: the confirm names the paths.
@@ -624,6 +672,7 @@ impl State {
         self.git_step(Event::SetSelectedFile(Some(path.clone())));
         self.git.selected_staged = staged;
         if self.overlays.is_open(GIT_SHEET) {
+            self.git.diff_views.remove(GIT_SHEET);
             self.read_diff(cwd, path, staged);
             return;
         }
