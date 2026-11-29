@@ -1,3 +1,4 @@
+import { useReducedMotion } from 'framer-motion'
 import { type ReactNode, useCallback, useId, useRef, useState } from 'react'
 import { AgentGlyph } from '@/components/chat/AgentGlyph'
 import { ComposerPill } from '@/components/chat/ComposerPill'
@@ -8,6 +9,8 @@ import {
   storedConfigValue,
   wireConfigValue
 } from '@/components/chat/chat-input-bar-config'
+import { useCompactSlide } from '@/components/chat/composer/use-compact-slide'
+import { useLabelReveal } from '@/components/chat/composer/use-label-reveal'
 import { useOptimisticSelect } from '@/components/chat/use-optimistic-select'
 import { X } from '@/components/icons'
 import { AnimatedMenuContent } from '@/components/ui/animated-menu-content'
@@ -159,6 +162,11 @@ export function AgentModelSelector({
   compact = false
 }: AgentModelSelectorProps): React.JSX.Element | null {
   const isMobile = useMobileWebShell()
+  const reducedMotion = useReducedMotion() ?? false
+  // Composer that opens on focus: the effort and chevron slide and fade in on
+  // open; at rest they go at once and the toolbar glide takes up the width.
+  const labelReveal = useLabelReveal(compact)
+  const slideRef = useCompactSlide<HTMLButtonElement>(compact, reducedMotion)
   const sessionAgent = useComposerAgentLabel(sessionId)
   const sessionSource = useSessionSelectorSource(sessionId)
   const capabilities = useAcpStore((s) =>
@@ -312,9 +320,11 @@ export function AgentModelSelector({
 
   const trigger = (
     <ComposerPill
+      ref={slideRef}
       disabled={disabled}
       pending={pending || Boolean(modelStatus?.loading)}
       chevron={!armed && (!compact || pending || Boolean(modelStatus?.loading))}
+      trailingClassName={labelReveal.className}
       data-compact={compact ? 'true' : undefined}
       aria-label={pillAria}
       data-testid="agent-model-selector-trigger"
@@ -328,7 +338,12 @@ export function AgentModelSelector({
       />
       <span className={cn('truncate', armed && 'text-foreground')}>{pillText}</span>
       {!armed && !compact && modelName && effortName ? (
-        <span className="shrink-0">{effortName}</span>
+        <span
+          className={cn('shrink-0', labelReveal.className)}
+          onAnimationEnd={labelReveal.onAnimationEnd}
+        >
+          {effortName}
+        </span>
       ) : null}
       {marker}
     </ComposerPill>

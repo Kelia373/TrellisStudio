@@ -2899,6 +2899,12 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     expect(chip).toHaveAccessibleName('Bypass permissions')
     expect(chip).toHaveAttribute('title', 'Bypass permissions')
     expect(chip).toHaveClass('text-warning', 'bg-warning/[0.12]', 'w-7', 'px-0', 'justify-center')
+    // 28px pill, 36×40 hit area: 4px either side, 6px above and below.
+    expect(chip).toHaveClass(
+      'after:-inset-x-1',
+      'after:-inset-y-1.5',
+      '@[400px]:pointer-fine:after:-inset-y-1.5'
+    )
     // Send stays visible (disabled) at rest.
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   })
@@ -2914,6 +2920,26 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     expect(chip).not.toHaveAttribute('aria-label')
     expect(chip).not.toHaveAttribute('title')
     expect(chip).not.toHaveClass('w-7')
+    // The name fades in after a 60ms delay, once the placeholder has risen.
+    expect(within(chip).getByText('Bypass permissions')).toHaveClass('animate-label-in')
+    await focusAway()
+    expect(body()).toHaveAttribute('data-composer-body', 'rest')
+    expect(chip.textContent).toBe('')
+  })
+
+  it('reveals the model effort and chevron only on open', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    const pill = screen.getByTestId('agent-model-selector-trigger')
+    const restText = pill.textContent
+    fireEvent.focusIn(editor())
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    const added = [...pill.querySelectorAll('span')].filter((el) =>
+      el.classList.contains('animate-label-in')
+    )
+    // The effort text (when the model has one) and the chevron slot fade in.
+    expect(added.length).toBeGreaterThan(0)
+    expect(pill.textContent?.startsWith(restText ?? '')).toBe(true)
   })
 
   it('shows a safe mode as a square icon at rest too', async () => {
