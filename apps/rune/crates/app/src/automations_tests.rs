@@ -778,7 +778,8 @@ fn a_large_output_is_bounded_scrolls_and_copies_whole() {
     let mut s = on_parked_run();
     answer_all(&mut s, &big_host);
     s.automation_inspect_step(Some("body".into()));
-    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    // Tall enough that the whole output box sits inside the inspector, above the step list.
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 1400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.016);
     let find = |rt: &rune::Runtime<State>, key: &str| {
@@ -797,7 +798,10 @@ fn a_large_output_is_bounded_scrolls_and_copies_whole() {
     let viewport = find(&rt, "automation-output-scroll");
     assert!(viewport.rect[3] <= 320.0 + 0.5, "box height {}", viewport.rect[3]);
     let before = shown.rect[1];
-    let (x, y) = rt.find("automation-output-scroll").expect("viewport");
+    let (x, y) = (
+        viewport.rect[0] + viewport.rect[2] / 2.0,
+        viewport.rect[1] + 40.0,
+    );
     // A negative delta scrolls the content up, as in Rune's own wheel tests.
     rt.wheel(x, y, -400.0);
     for _ in 0..30 {
