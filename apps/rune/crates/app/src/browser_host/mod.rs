@@ -132,7 +132,7 @@ impl State {
         self.browser.focused = Some(tab_id.clone());
         self.workspace
             .step(WorkspaceEvent::AddBrowserTab(tab_id.clone(), pane));
-        log::info!("[browser] opened pane tab {tab_id}");
+        log::info!("[browser] opened pane tab");
         if !initial_url.is_empty() {
             self.request_browser_open(&tab_id, &initial_url);
         }
@@ -344,7 +344,7 @@ impl State {
                     }
                 }
                 "tab_closed" => {
-                    log::warn!("[browser] host tab closed or renderer exited for {tab_id}");
+                    log::warn!("[browser] host tab closed or renderer exited");
                     if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
                         rt.host_tab_id = None;
                         rt.watching = false;
@@ -365,7 +365,7 @@ impl State {
             return;
         };
         let Some(frame) = decode_base64_jpeg(encoded) else {
-            log::warn!("[browser] failed to decode screencast frame for {tab_id}");
+            log::warn!("[browser] failed to decode screencast frame");
             return;
         };
         if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
@@ -403,13 +403,13 @@ impl State {
                             view.tab_id = tab_id.clone();
                             step_session(&mut self.browser.session, SessionEvent::ApplyView(view), now_u64());
                         }
-                        log::info!("[browser] opened host tab for {tab_id}");
+                        log::info!("[browser] opened host tab");
                         self.sync_browser_watch(&tab_id, true);
                         self.maybe_resize_browser(&tab_id);
                     }
                     Ok(None) => {}
                     Err(e) => {
-                        log::warn!("[browser] browser_tab_open failed for {tab_id}: {}", e.code);
+                        log::warn!("[browser] browser_tab_open failed: {}", e.code);
                         if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
                             rt.status_note = Some(e.message.clone());
                         }
@@ -441,7 +441,7 @@ impl State {
                 host_tab_id,
             } => match result {
                 Ok(_) => {
-                    log::info!("[browser] re-attached host tab for {tab_id}");
+                    log::info!("[browser] re-attached host tab");
                     if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
                         rt.host_tab_id = Some(host_tab_id);
                         rt.watching = false;
@@ -451,7 +451,7 @@ impl State {
                     }
                 }
                 Err(e) => {
-                    log::warn!("[browser] browser_tab_attach failed for {tab_id}: {}", e.code);
+                    log::warn!("[browser] browser_tab_attach failed: {}", e.code);
                     if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
                         rt.host_tab_id = None;
                         rt.watching = false;
@@ -466,7 +466,7 @@ impl State {
             },
             BrowserWsPending::Navigate { tab_id } => {
                 if let Err(e) = result {
-                    log::warn!("[browser] browser_tab_navigate failed for {tab_id}: {}", e.code);
+                    log::warn!("[browser] browser_tab_navigate failed: {}", e.code);
                     let host = self
                         .browser
                         .session

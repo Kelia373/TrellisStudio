@@ -173,8 +173,8 @@ impl State {
             changed = true;
         }
         for url in std::mem::take(&mut self.browser.pending_open_url) {
-            if let Err(e) = tx.open_url(&url) {
-                log::warn!("[browser] open_url failed: {e}");
+            if tx.open_url(&url).is_err() {
+                log::warn!("[browser] open_url failed");
             }
             changed = true;
         }
