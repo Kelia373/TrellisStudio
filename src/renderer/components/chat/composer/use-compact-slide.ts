@@ -1,0 +1,62 @@
+import { useLayoutEffect, useRef } from 'react'
+import { COMPOSER_GLIDE_EASE, COMPOSER_GLIDE_MS } from './use-composer-fold'
+
+/** Clips the pill at its right edge only, so content slides in from behind it. */
+const CLIP_RIGHT = 'inset(-16px 0px -16px -400px)'
+
+/**
+ * A right-aligned composer control whose width changes with `compact` (the
+ * model pill: "Opus 4.5" at rest, "Opus 4.5 Medium" open). The pill takes its
+ * new width at once, the toolbar glide's start; its content then slides from
+ * where it was on the glide's timing, so nothing jumps in one frame. Opening,
+ * the new text enters from behind the pill's right edge (clipped, and faded
+ * in by `useLabelReveal`). Reduced motion: no slide.
+ */
+export function useCompactSlide<T extends HTMLElement>(
+  compact: boolean,
+  reduced: boolean
+): React.RefObject<T> {
+  const ref = useRef<T>(null)
+  /** Content start, measured from the pill's right edge, at the last commit. */
+  const insetRef = useRef<number | null>(null)
+  const compactRef = useRef(compact)
+  const animsRef = useRef<Animation[]>([])
+
+  useLayoutEffect(() => {
+    const pill = ref.current
+    const first = pill?.firstElementChild
+    if (!pill || !first) return
+    const changed = compactRef.current !== compact
+    compactRef.current = compact
+    // Mid-slide, start from where the content is on screen, not where it was laid out.
+    let slid = 0
+    if (changed && animsRef.current.length > 0) {
+      const transform = getComputedStyle(first).transform
+      if (transform && transform !== 'none') slid = new DOMMatrixReadOnly(transform).m41
+      for (const a of animsRef.current) a.cancel()
+      animsRef.current = []
+    }
+    const inset = pill.getBoundingClientRect().right - first.getBoundingClientRect().left
+    const from = insetRef.current === null ? null : insetRef.current - slid
+    insetRef.current = inset
+    if (!changed || from === null || reduced || typeof pill.animate !== 'function') return
+    const dx = inset - from
+    if (Math.abs(dx) < 0.5) return
+    const timing = { duration: COMPOSER_GLIDE_MS, easing: COMPOSER_GLIDE_EASE }
+    animsRef.current = [
+      pill.animate([{ clipPath: CLIP_RIGHT }, { clipPath: CLIP_RIGHT }], timing),
+      ...Array.from(pill.children).map((child) =>
+        child.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], timing)
+      )
+    ]
+  })
+
+  useLayoutEffect(
+    () => () => {
+      for (const a of animsRef.current) a.cancel()
+    },
+    []
+  )
+
+  return ref
+}
