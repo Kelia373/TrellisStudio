@@ -1,5 +1,4 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { logFrontendError } from '@/lib/log-api'
 
 /*
  * Composer that opens on focus (docked desktop chat). At rest the composer is
@@ -190,16 +189,7 @@ export function useComposerFold({
       animsRef.current[key]?.cancel()
       animsRef.current[key] = undefined
       if (reducedRef.current || layoutDrivenRef.current || typeof el.animate !== 'function') return
-      try {
-        animsRef.current[key] = el.animate(frames, { duration, easing })
-      } catch (err) {
-        // The geometry is already applied; only the glide is lost.
-        void logFrontendError({
-          level: 'warn',
-          source: 'useComposerFold.play',
-          message: `composer ${key} animation failed: ${err instanceof Error ? err.message : String(err)}`
-        })
-      }
+      animsRef.current[key] = el.animate(frames, { duration, easing })
     },
     []
   )
@@ -330,6 +320,26 @@ export function useComposerFold({
     },
     []
   )
+
+  // Focus can leave without a focusout to catch it: the editor turns read-only
+  // or remounts, or the composer opened while the fold was off (a narrow pane).
+  // An empty composer that is open with no focus inside folds on the next
+  // press outside it.
+  useEffect(() => {
+    if (!enabled || !open || hasContent) return
+    const onPointerDown = (event: PointerEvent) => {
+      const composer = bodyRef.current?.closest('[data-chat-composer]')
+      const target = event.target
+      if (!composer || !(target instanceof Node) || composer.contains(target)) return
+      if (target instanceof Element && target.closest(POPUP_SELECTOR)) return
+      // Focus inside (the blur path folds it) or in one of its menus.
+      const active = document.activeElement
+      if (composer.contains(active) || active?.closest(POPUP_SELECTOR)) return
+      setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [enabled, open, hasContent])
 
   const focusQuietly = useCallback((focus: () => void) => {
     // Tiptap focuses on the next frame; the flag is spent by that focus event

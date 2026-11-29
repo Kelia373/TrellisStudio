@@ -2923,6 +2923,20 @@ describe('ChatInputBar opens on focus (docked desktop)', () => {
     expect(body()).toHaveAttribute('data-composer-body', 'rest')
   })
 
+  it('folds an open, empty composer that lost focus without a focusout on the next outside press', async () => {
+    renderInputBar()
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+    // fireEvent.focusIn opens it without moving real focus, the same state as
+    // an editor that went read-only or remounted while open.
+    fireEvent.focusIn(editor())
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.pointerDown(body() as HTMLElement)
+    expect(body()).toHaveAttribute('data-composer-body', 'open')
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
+  })
+
   it('stays open with a draft after focus leaves', async () => {
     renderInputBar()
     await waitFor(() => expect(body()).toHaveAttribute('data-composer-body', 'rest'))
