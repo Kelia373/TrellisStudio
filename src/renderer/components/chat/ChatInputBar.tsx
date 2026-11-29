@@ -389,7 +389,7 @@ export function ChatInputBar({
   const firstSendMorph = !startScreen && Boolean(morph.frame.layout)
   const fold = useComposerFold({
     enabled: foldEnabled,
-    layoutDriven: Boolean(morph.frame.layout),
+    layoutDriven: firstSendMorph,
     hasContent: value.length > 0 || attachments.length > 0,
     reduced,
     sending,
