@@ -225,7 +225,7 @@ fn clicking_the_second_stage_hunk_posts_exactly_that_hunks_patch() {
     let mut rt = runtime_with_diff(TWO_HUNK_DIFF, false);
     let keys = hunk_keys(&rt);
     assert_eq!(keys.len(), 2, "one control per hunk");
-    assert!(rt.elements().iter().any(|e| e.label == "Stage hunk"), "React's hunk label");
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Stage hunk")), "React's hunk label");
     crate::tests::tap(&mut rt, &keys[1]);
     let (_, patch, command_id) = take_hunk_write(&mut rt, "/git/stage-hunk");
     assert!(patch.starts_with("--- a/src/a.rs\n+++ b/src/a.rs\n"), "{patch}");
@@ -241,7 +241,7 @@ fn the_staged_side_unstages_the_clicked_hunk() {
     let mut rt = runtime_with_diff(TWO_HUNK_DIFF, true);
     let keys = hunk_keys(&rt);
     assert_eq!(keys.len(), 2);
-    assert!(rt.elements().iter().any(|e| e.label == "Unstage hunk"), "React's staged-side label");
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unstage hunk")), "React's staged-side label");
     crate::tests::tap(&mut rt, &keys[0]);
     let (_, patch, _) = take_hunk_write(&mut rt, "/git/unstage-hunk");
     assert!(patch.contains("@@ -1,2 +1,2 @@"), "{patch}");
@@ -273,7 +273,7 @@ fn a_binary_diff_shows_no_hunk_control_and_sends_no_hunk_write() {
     let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1111111..2222222 100644\nBinary files a/src/a.rs and b/src/a.rs differ\n";
     let mut rt = runtime_with_diff(diff, false);
     assert!(hunk_keys(&rt).is_empty(), "binary files have no hunks to stage");
-    assert!(!rt.elements().iter().any(|e| e.label == "Stage hunk"));
+    assert!(!rt.elements().iter().any(|e| e.label.as_deref() == Some("Stage hunk")));
     assert!(!rt.state.git.unsent.iter().any(|(_, r)| r.path == "/git/stage-hunk"));
 }
 
