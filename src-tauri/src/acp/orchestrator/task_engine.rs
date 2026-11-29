@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use futures::future::join_all;
+use futures::future::{join_all, BoxFuture};
 
 use crate::acp::orchestrator::engine::OrchestratorEngine;
 use crate::acp::orchestrator::lifecycle::now_millis;
@@ -196,17 +196,23 @@ impl OrchestratorEngine {
     }
 
     /// Launch the tasks a graph settle made ready, or pump queued tasks after
-    /// an unrelated run freed capacity.
-    pub(super) async fn after_run_settled(
+    /// an unrelated run freed capacity. Boxed because a launch can fail into
+    /// the abort path, which settles the graph again: the start and settle
+    /// futures would otherwise contain each other.
+    pub(super) fn after_run_settled(
         self: &Arc<Self>,
         root: &str,
         effects: TaskSettleEffects,
-    ) {
-        if effects.changed {
-            self.launch_ready_tasks(root, effects.ready).await;
-        } else {
-            self.pump_task_graph(root).await;
-        }
+    ) -> BoxFuture<'static, ()> {
+        let engine = self.clone();
+        let root = root.to_string();
+        Box::pin(async move {
+            if effects.changed {
+                engine.launch_ready_tasks(&root, effects.ready).await;
+            } else {
+                engine.pump_task_graph(&root).await;
+            }
+        })
     }
 
     /// Forget the graph with its chat. Live runs are stopped by the chat-close
