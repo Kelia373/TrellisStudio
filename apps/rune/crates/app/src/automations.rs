@@ -677,6 +677,30 @@ impl State {
         };
     }
 
+    /// Copy: the inspected step's whole output, built only now.
+    pub fn automation_copy_output(&mut self, tx: &mut rune::Tx) {
+        let ui = &self.automations;
+        let (Some(run), Some(id)) = (ui.open_run(), ui.inspected.as_deref()) else {
+            return;
+        };
+        let steps = ui.steps.of(&run.id).map_or(&[][..], Vec::as_slice);
+        let overlay = model::automations::run::overlay(run, steps, &ui.picks);
+        let Some(text) = overlay
+            .rows
+            .get(id)
+            .and_then(|row| model::automations::inspect::output_text(&row.output))
+        else {
+            return;
+        };
+        tx.copy(text);
+        self.toasts.push(
+            self.now,
+            ui::overlay::ToastKind::Success,
+            "Output copied",
+            None,
+        );
+    }
+
     /// The approval card's Approve or Reject, with React's gates: a read-only server, a
     /// decision in flight, and for Approve a message still loading, all refuse.
     pub fn automation_decide(&mut self, approved: bool) {

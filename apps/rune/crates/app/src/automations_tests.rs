@@ -759,3 +759,50 @@ fn a_late_reply_frees_only_its_own_decision_and_secret_write() {
     assert!(s.automations.secrets.busy);
     assert_eq!(s.automations.secrets.error, None);
 }
+
+#[test]
+fn a_large_output_is_bounded_scrolls_and_copies_whole() {
+    let big: Vec<Value> = (0..4000).map(|i| json!({ "title": format!("item {i}") })).collect();
+    let big_host = move |method: &str, path: &str| -> Value {
+        if method == "GET" && path.ends_with("/steps") {
+            let mut steps = fixture()["steps"].clone();
+            for step in steps.as_array_mut().expect("steps") {
+                if step["node_id"] == "body" {
+                    step["output"] = json!({ "items": big.clone() });
+                }
+            }
+            return steps;
+        }
+        host(method, path)
+    };
+    let mut s = on_parked_run();
+    answer_all(&mut s, &big_host);
+    s.automation_inspect_step(Some("body".into()));
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let find = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("{key} draws"))
+    };
+    let shown = find(&rt, "automation-output-text");
+    let len = shown.text.as_deref().map_or(0, str::len);
+    assert!(
+        len > 0 && len <= model::automations::inspect::OUTPUT_PREVIEW_BYTES,
+        "laid out {len} bytes"
+    );
+    assert!(crate::tests::present(&rt, "automation-output-cut"));
+    let viewport = find(&rt, "automation-output-scroll");
+    assert!(viewport.rect[3] <= 320.0 + 0.5, "box height {}", viewport.rect[3]);
+    let before = shown.rect[1];
+    let (x, y) = rt.find("automation-output-scroll").expect("viewport");
+    rt.wheel(x, y, 200.0);
+    rt.frame(0.1);
+    rt.frame(0.5);
+    let after = find(&rt, "automation-output-text").rect[1];
+    assert!(after < before, "the output scrolls: {before} -> {after}");
+    crate::tests::tap(&mut rt, "automation-output-copy");
+    assert!(rt.state.toasts.visible().iter().any(|t| t.title == "Output copied"));
+}

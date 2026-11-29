@@ -114,11 +114,26 @@ pub enum Method {
 }
 
 /// A request as the web client sends it: method, path with query, JSON body.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Route {
     pub method: Method,
     pub path: String,
     pub body: Option<Value>,
+}
+
+/// A secrets route's body carries a value: `Debug` shows only that there is one.
+impl std::fmt::Debug for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secret = self.path.starts_with(SECRETS) && self.body.is_some();
+        let mut out = f.debug_struct("Route");
+        out.field("method", &self.method).field("path", &self.path);
+        if secret {
+            out.field("body", &"<redacted>");
+        } else {
+            out.field("body", &self.body);
+        }
+        out.finish()
+    }
 }
 
 /// `encodeURIComponent`.

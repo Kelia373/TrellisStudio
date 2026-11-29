@@ -72,3 +72,23 @@ fn secrets_go_out_as_the_web_transport_sends_them_and_never_print() {
     );
     assert_eq!(delete.body, None);
 }
+
+#[test]
+fn a_secret_route_s_body_never_prints() {
+    let route = Call::SetSecret {
+        project_id: "p".into(),
+        name: "K".into(),
+        value: SecretValue::new("hunter2"),
+    }
+    .route();
+    let text = format!("{route:?}");
+    assert!(
+        !text.contains("hunter2") && text.contains("<redacted>"),
+        "{text}"
+    );
+    let plain = Call::ListSecrets {
+        project_id: "p".into(),
+    }
+    .route();
+    assert!(format!("{plain:?}").contains("body: None"));
+}

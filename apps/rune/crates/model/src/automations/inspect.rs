@@ -167,6 +167,68 @@ pub fn output_text(output: &Value) -> Option<String> {
     }
 }
 
+/// How much of an output the inspector lays out; Copy still takes all of it.
+pub const OUTPUT_PREVIEW_BYTES: usize = 16 * 1024;
+
+/// A writer that keeps the first `cap` bytes and then refuses, so pretty-printing a large
+/// value stops early instead of building the whole text every frame.
+struct Capped {
+    out: Vec<u8>,
+    cap: usize,
+    full: bool,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let room = self.cap - self.out.len();
+        if buf.len() > room {
+            self.out.extend_from_slice(&buf[..room]);
+            self.full = true;
+            return Err(std::io::Error::other("preview full"));
+        }
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The start of [`output_text`], at most `cap` bytes on a char boundary, and whether it was
+/// cut. None when the step has no output.
+pub fn output_preview(output: &Value, cap: usize) -> Option<(String, bool)> {
+    let cut = |text: &str| -> (String, bool) {
+        if text.len() <= cap {
+            return (text.to_owned(), false);
+        }
+        let mut end = cap;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        (text[..end].to_owned(), true)
+    };
+    match output {
+        Value::Null => None,
+        Value::String(s) => Some(cut(s)),
+        other => {
+            let mut w = Capped {
+                out: Vec::new(),
+                cap,
+                full: false,
+            };
+            let _ = serde_json::to_writer_pretty(&mut w, other);
+            let text = String::from_utf8_lossy(&w.out).into_owned();
+            if w.full {
+                // The cut may split a multi-byte char; drop the lossy tail.
+                let text = text.trim_end_matches('\u{FFFD}').to_owned();
+                Some((text, true))
+            } else {
+                Some((text, false))
+            }
+        }
+    }
+}
+
 /// The dialog's rows: the names the graph references and the names the host keeps, sorted.
 pub fn secret_names(referenced: &[String], stored: Option<&BTreeSet<String>>) -> Vec<String> {
     let mut names: BTreeSet<String> = referenced.iter().cloned().collect();

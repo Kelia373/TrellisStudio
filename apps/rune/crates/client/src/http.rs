@@ -29,14 +29,33 @@ impl Method {
     }
 }
 
-/// One HTTP request against the host.
-#[derive(Clone, Debug, PartialEq)]
+/// One HTTP request against the host. `Debug` redacts the body of a request that carries a
+/// secret value (the automation secrets route).
+#[derive(Clone, PartialEq)]
 pub struct HttpRequest {
     pub method: Method,
     /// Starts with `/`.
     pub path: String,
     pub body: Option<Value>,
     pub command_id: Option<String>,
+}
+
+/// Paths whose request bodies carry secret values.
+const SECRET_PATHS: &[&str] = &["/api/automation-secrets"];
+
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secret =
+            self.body.is_some() && SECRET_PATHS.iter().any(|p| self.path.starts_with(p));
+        let mut out = f.debug_struct("HttpRequest");
+        out.field("method", &self.method).field("path", &self.path);
+        if secret {
+            out.field("body", &"<redacted>");
+        } else {
+            out.field("body", &self.body);
+        }
+        out.field("command_id", &self.command_id).finish()
+    }
 }
 
 impl HttpRequest {
@@ -144,4 +163,26 @@ pub struct ProjectSummary {
 pub struct ProjectList {
     pub projects: Vec<ProjectSummary>,
     pub default_project_id: Option<String>,
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_body_never_prints() {
+        let secret = HttpRequest {
+            method: Method::Put,
+            path: "/api/automation-secrets".to_owned(),
+            body: Some(serde_json::json!({ "name": "K", "value": "hunter2" })),
+            command_id: None,
+        };
+        let text = format!("{secret:?}");
+        assert!(!text.contains("hunter2") && text.contains("<redacted>"), "{text}");
+        let plain = HttpRequest {
+            path: "/api/automations".to_owned(),
+            ..secret
+        };
+        assert!(format!("{plain:?}").contains("hunter2"));
+    }
 }

@@ -139,3 +139,18 @@ fn secret_rows_union_the_referenced_and_stored_names() {
     );
     assert_eq!(secret_names(&["B".into(), "A".into()], None), ["A", "B"]);
 }
+
+#[test]
+fn the_output_preview_stops_at_its_cap_and_says_so() {
+    let big = json!({ "items": (0..5000).map(|i| json!({ "title": format!("é item {i}") })).collect::<Vec<_>>() });
+    let (text, cut) = output_preview(&big, 1000).expect("preview");
+    assert!(cut && text.len() <= 1000, "{}", text.len());
+    assert!(output_text(&big).expect("text").starts_with(&text));
+    assert_eq!(
+        output_preview(&json!({ "a": 1 }), 1000),
+        Some(("{\n  \"a\": 1\n}".into(), false))
+    );
+    let (s, cut) = output_preview(&json!("ééé"), 3).expect("string");
+    assert_eq!((s.as_str(), cut), ("é", true));
+    assert_eq!(output_preview(&Value::Null, 10), None);
+}

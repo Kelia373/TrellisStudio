@@ -5,7 +5,7 @@
 
 use model::automations::format::{format_date_time, trigger_label};
 use model::automations::inspect::{
-    approval_message, output_text, parked_here, step_decision, step_facts,
+    OUTPUT_PREVIEW_BYTES, approval_message, output_preview, parked_here, step_decision, step_facts,
 };
 use model::automations::run::{LoopRun, Overlay, StepView};
 use model::automations::{NodeKind, Run, RunTrigger, Step, TRIGGER, kinds};
@@ -255,10 +255,11 @@ fn approval_card(s: &State, t: &'static Tokens, run: &Run, steps: Option<&[Step]
     )
 }
 
-/// The output as text, JSON pretty-printed; folds away and copies.
-fn output(t: &Tokens, value: String, open: bool, phone: bool) -> El {
+/// The output as text, JSON pretty-printed; folds away and copies. Only its first
+/// [`OUTPUT_PREVIEW_BYTES`] are laid out, in a box that scrolls past 320 px (React's
+/// `max-h-80 overflow-auto`); Copy builds the whole text when it is pressed.
+fn output(t: &'static Tokens, step: &Step, open: bool, phone: bool) -> El {
     let c = &t.colors;
-    let copy = value.clone();
     let mut section = col()
         .key("automation-output")
         .role("region")
@@ -300,27 +301,33 @@ fn output(t: &Tokens, value: String, open: bool, phone: bool) -> El {
                         .icon(glyph("Copy"))
                         .build(t)
                         .key("automation-output-copy")
-                        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                            tx.copy(copy.clone());
-                            s.toasts.push(
-                                s.now,
-                                ui::overlay::ToastKind::Success,
-                                "Output copied",
-                                None,
-                            );
-                        }),
+                        .on_press_tx(|s: &mut State, tx: &mut Tx| s.automation_copy_output(tx)),
                 ),
         );
-    if open {
-        section = section.child(
-            text(value)
+    if open && let Some((preview, cut)) = output_preview(&step.output, OUTPUT_PREVIEW_BYTES) {
+        let mut content = col().w_full().gap(6.0).padding(8.0).child(
+            text(preview)
                 .key("automation-output-text")
                 .font(MONO_XS)
                 .color(c.secondary_foreground)
                 .wrap_anywhere()
+                .w_full(),
+        );
+        if cut {
+            content = content.child(
+                text(format!(
+                    "Showing the first {} KB. Copy takes the whole output.",
+                    OUTPUT_PREVIEW_BYTES / 1024
+                ))
+                .key("automation-output-cut")
+                .font(TEXT_XS)
+                .color(c.muted_foreground),
+            );
+        }
+        section = section.child(
+            ui::base::scroll_area::scroll_area(t, "automation-output-scroll", content)
                 .w_full()
                 .max_h(320.0)
-                .padding(8.0)
                 .radius(8.0)
                 .border(1.0, c.border)
                 .fill(c.background),
@@ -330,7 +337,7 @@ fn output(t: &Tokens, value: String, open: bool, phone: bool) -> El {
 }
 
 /// Timing, an approval's decision, the error and the output of one step row.
-fn step_body(s: &State, t: &Tokens, step: &Step, kind: NodeKind, phone: bool) -> Vec<El> {
+fn step_body(s: &State, t: &'static Tokens, step: &Step, kind: NodeKind, phone: bool) -> Vec<El> {
     let c = &t.colors;
     let mut out = Vec::new();
     let rows = step_facts(step, kind, now_ms(), offset_min());
@@ -373,10 +380,10 @@ fn step_body(s: &State, t: &Tokens, step: &Step, kind: NodeKind, phone: bool) ->
                 .fill(c.destructive.alpha(0.1)),
         );
     }
-    if let Some(value) = output_text(&step.output) {
+    if !step.output.is_null() {
         let ui = &s.automations;
         let folded = ui.output_folded.is_some() && ui.output_folded == ui.inspected;
-        out.push(output(t, value, !folded, phone));
+        out.push(output(t, step, !folded, phone));
     }
     out
 }
