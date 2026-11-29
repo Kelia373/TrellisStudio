@@ -567,6 +567,11 @@ pub(super) async fn drive_connection(
         driver_state.lock().quota_hits().enable();
     }
     let debug_agent_id = agent_id.clone();
+    // Windows has no browser-open shim: Antigravity opens the browser itself
+    // and prints the sign-in URL to stderr, which is how the sign-in dialog
+    // gets its Open/Copy fallback (see `acp::stderr_sign_in`).
+    #[cfg(not(unix))]
+    let (stderr_sinks, stderr_agent_name) = (sinks.clone(), config.name.clone());
     let redact_output = profile.redact_output;
     let trace_raw = !redact_output
         && crate::brand_env::value("ACP_TRACE_RAW")
@@ -578,6 +583,15 @@ pub(super) async fn drive_connection(
         .with_debug(
             move |line: &str, direction: LineDirection| match direction {
                 LineDirection::Stderr => {
+                    #[cfg(not(unix))]
+                    if let Some(url) = crate::acp::stderr_sign_in::sign_in_url(line) {
+                        crate::acp::stderr_sign_in::emit_agent_opened(
+                            &stderr_sinks,
+                            &debug_agent_id,
+                            &stderr_agent_name,
+                            url,
+                        );
+                    }
                     stderr_ring.push(line);
                     if redact_output {
                         log::debug!("[acp] {debug_agent_id} stderr ({} bytes)", line.len());

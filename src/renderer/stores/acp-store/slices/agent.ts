@@ -1307,16 +1307,31 @@ export const createAgentSlice: StateCreator<AcpState, [], [], AgentSliceState> =
     // child looping `open https://evil/$RANDOM`) revokes it, and anything
     // outside a flight (including a buffered pre-registration capture, which
     // predates any authenticate dispatch) waits for a click.
+    // A URL the agent already opened itself is never auto-opened again.
+    const agentOpened = e.agentOpened === true
     const flight = currentAuthFlight(e.agentId)
-    const firstOfFlight = flight !== undefined && autoOpenGrantedFlight.get(e.agentId) !== flight
+    const firstOfFlight =
+      !agentOpened && flight !== undefined && autoOpenGrantedFlight.get(e.agentId) !== flight
     if (firstOfFlight) autoOpenGrantedFlight.set(e.agentId, flight)
     else if (flight === undefined) autoOpenGrantedFlight.delete(e.agentId)
+    const agentName =
+      typeof e.agentName === 'string' && e.agentName.length > 0 ? e.agentName : undefined
     set((s) => {
       const autoOpenBrowserUrl = { ...s.autoOpenBrowserUrl }
       if (firstOfFlight) autoOpenBrowserUrl[e.agentId] = e.url
-      else if (autoOpenBrowserUrl[e.agentId] !== e.url) delete autoOpenBrowserUrl[e.agentId]
+      else if (agentOpened || autoOpenBrowserUrl[e.agentId] !== e.url) {
+        delete autoOpenBrowserUrl[e.agentId]
+      }
       return {
-        pendingSignIn: { ...s.pendingSignIn, [e.agentId]: { kind: 'browser', url: e.url } },
+        pendingSignIn: {
+          ...s.pendingSignIn,
+          [e.agentId]: {
+            kind: 'browser',
+            url: e.url,
+            ...(agentOpened ? { agentOpened: true } : {}),
+            ...(agentName ? { agentName } : {})
+          }
+        },
         autoOpenBrowserUrl
       }
     })
