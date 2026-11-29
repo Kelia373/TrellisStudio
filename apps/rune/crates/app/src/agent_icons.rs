@@ -20,19 +20,12 @@ pub(crate) fn config_data(config: &AgentConfig) -> AgentIconData {
     }
 }
 
-/// The config behind a chat: the live session/index answer first, then the
-/// persisted row's `stableAgentNamespace` (`config:<id>`), so a rail row has a
-/// logo before its transcript loads.
+/// The config behind a chat: the live session/index answer, or the namespace
+/// its persisted row carried when the chat list landed (`config:<id>`), so a
+/// rail row has a logo before its transcript loads.
 pub(crate) fn chat_data(s: &State, session_id: &str) -> AgentIconData {
     let config = s
         .chat_config_id(session_id)
-        .or_else(|| {
-            s.chats
-                .get(session_id)
-                .and_then(|chat| chat.stable_agent_namespace.as_deref())
-                .and_then(|ns| ns.strip_prefix("config:"))
-                .map(str::to_owned)
-        })
         .and_then(|id| s.composer.agents.iter().find(|agent| agent.id == id));
     config.map(config_data).unwrap_or_default()
 }
