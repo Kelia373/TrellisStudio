@@ -60,6 +60,9 @@ pub struct AccountsUi {
     pub add: Option<crate::settings_accounts_dialogs::AddFlow>,
     /// A Codex or Antigravity row's own sign-in dialog.
     pub sign_in: Option<AgentSignIn>,
+    /// True only while the model settles a failed account sign-in: its refusal
+    /// belongs in the sign-in dialog, not the composer's send-failure toast.
+    pub auth_rejection: bool,
     next_usage: Option<f64>,
 }
 

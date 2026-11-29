@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use theme::Tokens;
 use troupe_protocol::ws::{WsError, WsRequestType};
 use ui::overlay::Dialog;
-use ui::settings::{Tone, toned_notice};
 use ui::type_::{mono, sans};
 use ui::{Button, ButtonSize, ButtonVariant, Input};
 
@@ -23,7 +22,6 @@ use crate::sync::Pending;
 pub struct AgentAuthUi {
     pub redirect: TextEdit,
     pub delivering: bool,
-    pub error: Option<String>,
     /// `agent\0request` elicitations the user already opened and accepted.
     pub accepted: BTreeSet<String>,
 }
@@ -32,37 +30,104 @@ fn prompt_key(agent_id: &str, request_id: &str) -> String {
     format!("{agent_id}\0{request_id}")
 }
 
+/// IPv4 as WHATWG normalizes it: decimal, hexadecimal and octal parts, and
+/// shorthand (`127.1` is `127.0.0.1`).
+fn ipv4_number(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    let hexadecimal = part.len() > 2 && part.as_bytes()[0] == b'0' && matches!(part.as_bytes()[1], b'x' | b'X');
+    let (digits, radix) = if hexadecimal {
+        (&part[2..], 16)
+    } else if part.len() > 1 && part.starts_with('0') {
+        (&part[1..], 8)
+    } else {
+        (part, 10)
+    };
+    if digits.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(digits, radix).ok()
+}
+
+fn ipv4_loopback(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    if !(1..=4).contains(&parts.len()) || parts.iter().any(|part| part.is_empty()) {
+        return false;
+    }
+    let mut numbers = Vec::with_capacity(parts.len());
+    for part in parts {
+        let Some(number) = ipv4_number(part) else { return false };
+        numbers.push(number);
+    }
+    let (last, leading) = numbers.split_last().expect("a nonempty split");
+    if leading.iter().any(|part| *part > 255) || *last >= 256u64.pow((5 - leading.len() - 1) as u32) {
+        return false;
+    }
+    let mut address = *last;
+    for (i, part) in leading.iter().enumerate() {
+        address += *part * 256u64.pow((3 - i) as u32);
+    }
+    address >> 24 == 127
+}
+
+fn port_ok(port: Option<&str>) -> bool {
+    port.map_or(true, |port| {
+        port.is_empty() || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|n| n <= 65535))
+    })
+}
+
 /// `isLoopbackAuthRedirectUrl`: an http(s) address on the host machine.
-fn loopback(raw: &str) -> bool {
-    let Some(rest) = raw.strip_prefix("http://").or_else(|| raw.strip_prefix("https://")) else { return false };
+pub(crate) fn loopback(raw: &str) -> bool {
+    let lower = raw.get(..8).unwrap_or(raw).to_ascii_lowercase();
+    let rest = if lower.starts_with("http://") {
+        &raw[7..]
+    } else if lower.starts_with("https://") {
+        &raw[8..]
+    } else {
+        return false;
+    };
     let authority = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = if host_port.starts_with('[') {
-        &host_port[..host_port.find(']').map_or(host_port.len(), |i| i + 1)]
+    let (host, port) = if host_port.starts_with('[') {
+        let Some(end) = host_port.find(']') else { return false };
+        let rest = &host_port[end + 1..];
+        if !rest.is_empty() && !rest.starts_with(':') {
+            return false;
+        }
+        (&host_port[1..end], rest.strip_prefix(':'))
+    } else if let Some((host, port)) = host_port.split_once(':') {
+        (host, Some(port))
     } else {
-        host_port.rsplit_once(':').map_or(host_port, |(h, _)| h)
+        (host_port, None)
     };
+    if !port_ok(port) {
+        return false;
+    }
     let host = host.to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") || host == "[::1]" {
+    if host == "localhost" || host.ends_with(".localhost") || host == "::1" {
         return true;
     }
-    let octets: Vec<&str> = host.split('.').collect();
-    octets.len() == 4 && octets[0] == "127" && octets.iter().all(|o| (1..=3).contains(&o.len()) && o.parse::<u16>().is_ok_and(|n| n <= 255))
+    !host.contains(':') && ipv4_loopback(&host)
 }
 
 /// `splitSignInCode`: a trailing code-shaped token, shown and copied on its own.
-fn split_code(message: &str) -> Option<(String, String)> {
+pub(crate) fn split_code(message: &str) -> Option<(String, String)> {
     let (text, code) = message.rsplit_once(':')?;
+    let text = text.trim_end();
     let code = code.trim();
     let bare: String = code.chars().filter(|c| *c != '-').collect();
     let shaped = !code.is_empty()
         && code
             .split('-')
             .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
-    if bare.len() < 4 || !bare.chars().any(|c| c.is_ascii_digit()) || !shaped {
+    if text.is_empty() || bare.len() < 4 || !bare.chars().any(|c| c.is_ascii_digit()) || !shaped {
         return None;
     }
-    Some((text.trim().to_owned(), code.to_owned()))
+    Some((text.to_owned(), code.to_owned()))
 }
 
 impl State {
@@ -119,11 +184,10 @@ impl State {
     pub(crate) fn agent_auth_complete(&mut self, agent_id: String) {
         let url = self.agent_auth.redirect.text.trim().to_owned();
         if !loopback(&url) {
-            self.agent_auth.error = Some("Paste the failed localhost address your browser landed on (http://localhost or 127.0.0.1).".into());
+            self.toasts.push(self.now, ui::overlay::ToastKind::Error, "Paste the failed localhost address your browser landed on (http://localhost or 127.0.0.1).", None);
             return;
         }
         self.agent_auth.delivering = true;
-        self.agent_auth.error = None;
         self.command(WsRequestType::AcpDeliverAuthRedirect, json!({ "agentId": agent_id, "url": url }), Pending::AgentAuthRedirect(agent_id));
     }
 
@@ -134,14 +198,16 @@ impl State {
                 let status = reply.as_ref().and_then(|r| r.get("status")).and_then(Value::as_i64).unwrap_or_default();
                 if (200..400).contains(&status) {
                     self.agent_auth.redirect = TextEdit::new("");
-                    self.agent_auth.error = None;
                     self.toasts.push(self.now, ui::overlay::ToastKind::Success, "Redirect delivered — finishing sign-in.", None);
                     self.acp_step(Event::CompleteBrowserAuth(agent_id));
                 } else {
-                    self.agent_auth.error = Some(format!("The agent's sign-in listener returned HTTP {status}. Check the pasted address and try again."));
+                    self.toasts.push(self.now, ui::overlay::ToastKind::Error, format!("The agent's sign-in listener returned HTTP {status}. Check the pasted address and try again."), None);
                 }
             }
-            Err(e) => self.agent_auth.error = Some(e.message),
+            Err(e) => {
+                log::warn!("[agent-auth] auth redirect delivery request failed");
+                self.toasts.push(self.now, ui::overlay::ToastKind::Error, e.message, None);
+            }
         }
     }
 }
@@ -154,11 +220,7 @@ fn link_row(t: &'static Tokens, url: &str, copy_label: &'static str, copy_succes
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(text(url.to_owned()).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate().min_w(0.0).grow(1.0).px(8.0).py(6.0).radius(6.0).fill(c.muted.alpha(0.4)).border(1.0, c.border.alpha(0.6)))
-        .child(Button::new(copy_label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).build(t).key("copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            tx.copy(copy_url.clone());
-            s.toasts.push(s.now, ui::overlay::ToastKind::Success, copy_success, None);
-        }));
+        .child(text(url.to_owned()).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate().min_w(0.0).grow(1.0).px(8.0).py(6.0).radius(6.0).fill(c.muted.alpha(0.4)).border(1.0, c.border.alpha(0.6)));
     if open {
         row = row.child(Button::new("Open").variant(ButtonVariant::Outline).size(ButtonSize::Sm).build(t).key("open").on_press_tx(move |_: &mut State, tx: &mut Tx| {
             if tx.open_url(&open_url).is_err() {
@@ -166,7 +228,10 @@ fn link_row(t: &'static Tokens, url: &str, copy_label: &'static str, copy_succes
             }
         }));
     }
-    row
+    row.child(Button::new(copy_label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).build(t).key("copy").on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        tx.copy(copy_url.clone());
+        s.toasts.push(s.now, ui::overlay::ToastKind::Success, copy_success, None);
+    }))
 }
 
 fn browser_dialog(s: &State, t: &'static Tokens, agent_id: &str, prompt: &Value, layer: &mut Vec<El>) {
@@ -188,16 +253,13 @@ fn browser_dialog(s: &State, t: &'static Tokens, agent_id: &str, prompt: &Value,
                 }
             }
         });
-    let mut body = col()
+    let body = col()
         .key("browser-body")
         .w_full()
         .gap(16.0)
         .items_stretch()
         .child(link_row(t, url, "Copy", "Sign-in URL copied", true))
         .child(col().key("redirect-field").gap(8.0).items_stretch().child(text("Paste the redirect address").font(sans(12.0, 500.0, 16.0)).color(c.foreground)).child(input).child(text("After signing in, your browser fails to load a localhost address — copy it from the address bar and paste it here. Only localhost/127.0.0.1 addresses are accepted.").font(sans(11.0, 400.0, 17.0)).color(c.muted_foreground).wrap()));
-    if let Some(error) = &s.agent_auth.error {
-        body = body.child(toned_notice(t, "redirect-error", Tone::Danger, error));
-    }
     let id = agent_id.to_owned();
     let id_complete = agent_id.to_owned();
     let id_close = agent_id.to_owned();

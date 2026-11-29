@@ -230,6 +230,9 @@ impl State {
         let Some(agent_id) = reply.get("agentId").and_then(Value::as_str).map(str::to_owned) else {
             return self.accounts_agent_sign_failed(&target, "The host sent no sign-in agent.".into());
         };
+        // The acp model rejects a method the agent does not advertise without a
+        // host round-trip; catch that here so the temporary agent still stops
+        // and the dialog returns to its pick.
         let advertised: Vec<&str> = reply.get("authMethods").and_then(Value::as_array).into_iter().flatten().filter_map(|m| m.get("id").and_then(Value::as_str)).collect();
         if !advertised.is_empty() && !advertised.contains(&method.as_str()) {
             self.kill_sign_in_agent(&agent_id);
@@ -261,8 +264,8 @@ impl State {
 
     /// The authenticate round-trip ended. Success closes a row sign-in and
     /// completes an Add flow; failure returns the row dialog to its method pick.
-    pub(crate) fn accounts_agent_auth_settled(&mut self, agent_id: &str, outcome: Result<(), String>) {
-        let Some(sign) = self.active_agent_sign().filter(|sign| sign.agent_id.as_deref() == Some(agent_id)) else { return };
+    pub(crate) fn accounts_agent_auth_settled(&mut self, agent_id: &str, outcome: Result<(), String>) -> bool {
+        let Some(sign) = self.active_agent_sign().filter(|sign| sign.agent_id.as_deref() == Some(agent_id)) else { return false };
         let target = sign.target.clone();
         self.kill_sign_in_agent(agent_id);
         match outcome {
@@ -283,6 +286,7 @@ impl State {
             }
             Err(message) => self.accounts_agent_sign_failed(&target, message),
         }
+        true
     }
 
     pub(crate) fn accounts_start_sign_in(&mut self) {

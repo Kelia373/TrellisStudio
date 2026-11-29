@@ -310,6 +310,10 @@ fn an_antigravity_sign_in_error_returns_to_the_method_pick_and_still_stops_the_a
         last(&rt, WsRequestType::KillAgent).1,
         json!({ "agentId": "login-agent-2" })
     );
+    assert!(
+        !rt.state.toasts.visible().iter().any(|toast| toast.title == "Could not send your message"),
+        "the sign-in failure stays in its dialog instead of becoming a composer toast"
+    );
     assert!(present(&rt, "method-oauth-personal") && present(&rt, "sign-in-error"));
     tap(&mut rt, "cancel");
     assert!(
@@ -419,11 +423,13 @@ fn a_browser_auth_prompt_pastes_back_only_a_loopback_redirect() {
         calls(&rt, WsRequestType::AcpDeliverAuthRedirect).is_empty(),
         "a non-loopback redirect never leaves the client"
     );
-    assert!(present(&rt, "redirect-error"));
+    assert!(
+        rt.state.toasts.visible().iter().any(|toast| toast.title == "Paste the failed localhost address your browser landed on (http://localhost or 127.0.0.1)."),
+        "the refusal is React's error toast"
+    );
 
     edit(&mut rt, |s| {
         s.agent_auth.redirect = TextEdit::new("http://127.0.0.1:4321/callback?code=test");
-        s.agent_auth.error = None;
     });
     tap(&mut rt, "complete");
     let (deliver, payload) = last(&rt, WsRequestType::AcpDeliverAuthRedirect);
