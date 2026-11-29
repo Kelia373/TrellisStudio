@@ -149,7 +149,7 @@ impl State {
 
     /// The busy gate without the running turn: what cancelling the turn
     /// would not clear.
-    pub(crate) fn switch_blocked_besides_turn(&self, session_id: &str) -> Option<&'static str> {
+    pub fn switch_blocked_besides_turn(&self, session_id: &str) -> Option<&'static str> {
         let Some(session) = self.sessions.get(session_id) else {
             return Some("session not found");
         };

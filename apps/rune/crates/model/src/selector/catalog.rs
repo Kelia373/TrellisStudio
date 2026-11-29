@@ -173,11 +173,17 @@ impl PersistedCatalogs {
         true
     }
 
-    /// Records the read outcome (or `None` when not found / failed).
+    /// Records a completed read: the saved record, or `None` when nothing is saved.
     pub fn on_read(&mut self, config_id: &str, saved: Option<Value>) {
         self.reading.remove(config_id);
         self.by_config
             .insert(config_id.to_owned(), saved.filter(|v| !v.is_null()));
+    }
+
+    /// A read that failed leaves the entry unset (`usePersistedCatalogs` only records a
+    /// resolved read), so the next [`Self::request_read`] asks again.
+    pub fn on_read_failed(&mut self, config_id: &str) {
+        self.reading.remove(config_id);
     }
 
     /// Updates the in-memory copy when a live session persists a new catalog.

@@ -335,10 +335,10 @@ fn the_launcher_chip_switches_the_agent_and_remembers_it() {
     rt.frame(0.05);
     crate::tests::tap(&mut rt, "composer-launcher-p-a-agent");
     assert!(
-        crate::tests::present(&rt, "composer-launcher-p-a-agent-menu-item1"),
-        "the chip opens the agent menu"
+        crate::tests::present(&rt, "composer-launcher-p-a-tab-cfg-b"),
+        "the chip opens the selector with a tab per agent"
     );
-    crate::tests::tap(&mut rt, "composer-launcher-p-a-agent-menu-item1");
+    crate::tests::tap(&mut rt, "composer-launcher-p-a-tab-cfg-b");
     let host = Host::Launcher("p-a".into());
     assert_eq!(rt.state.agent_label(&host).as_deref(), Some("Second Agent"));
     let saved: Vec<Value> = rt
@@ -358,7 +358,8 @@ fn the_launcher_chip_switches_the_agent_and_remembers_it() {
         })
         .collect();
     assert_eq!(saved, [json!({ "agentId": "cfg-b", "mode": "acp" })]);
-    assert!(!rt.state.draft(&host).is_some_and(|d| d.agent_open), "the menu closes");
+    // `openAgent` with `selectAgent`: the panel stays open on the picked agent's models.
+    assert!(rt.state.draft(&host).is_some_and(|d| d.agent_open && d.selector.view.is_none()));
 }
 
 #[test]

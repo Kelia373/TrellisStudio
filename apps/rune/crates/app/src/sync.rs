@@ -35,6 +35,8 @@ pub enum Shared {
     Shortcuts,
     /// `settings/pinned-commands`: the palette's pinned rows.
     PinnedCommands,
+    /// `acp/agents`: the agent configs (the selector's setup saves one).
+    AcpAgents,
 }
 
 impl Shared {
@@ -43,6 +45,7 @@ impl Shared {
             Shared::AppSettings => "shared/lww/settings/app",
             Shared::Shortcuts => "shared/lww/settings/keyboard-shortcuts",
             Shared::PinnedCommands => "shared/lww/settings/pinned-commands",
+            Shared::AcpAgents => "shared/lww/acp/agents",
         }
     }
 }
@@ -110,12 +113,16 @@ pub(crate) enum Pending {
     Subagents(crate::settings_subagents::SubagentCall),
     /// An Accounts page read or change.
     Accounts(crate::settings_accounts::AccountsCall),
+    /// A loopback redirect pasted into an agent browser-auth prompt.
+    AgentAuthRedirect(String),
     /// The empty list the history's Clear wrote for a project.
     ClearHistory(String),
     Snapshots(crate::snapshots::Call),
     Ssh(crate::ssh::Call),
     Canvas(crate::canvas_host::CanvasWsPending),
     Browser(crate::browser_host::BrowserWsPending),
+    /// A favorites or saved model list read or write of the composer's selector.
+    Selector(crate::composer_selector::SelectorCall),
 }
 
 /// A device read: not answered yet, or answered (`None` when the key is empty).
@@ -187,7 +194,12 @@ impl State {
     pub(crate) fn begin(&mut self) {
         self.status = Status::Connecting;
         self.composer.agents_asked = false;
-        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory] {
+        self.selector_reconnected();
+        // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
+        // arrive on this watch rather than on a session log. Settings can start
+        // an account sign-in before a workspace record exists, so it is part of
+        // the connection's first subscriptions.
+        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory, WsWatchName::Agents] {
             self.send(Command::Watch {
                 watch,
                 scope: String::new(),
@@ -262,15 +274,15 @@ impl State {
         );
     }
 
-    /// The composers' agent reads (`acp/agents`, `agents/last-selected`), once the first
-    /// workspace shows; asked again after a reconnect.
+    /// The composers' agent reads (`acp/agents`, `agents/last-selected`); asked
+    /// again after a reconnect. Settings can need them before a workspace shows.
     pub(crate) fn read_agents(&mut self) {
         let down = matches!(self.status, Status::Reconnecting { .. } | Status::Halted { .. } | Status::Stopped);
-        if self.host.is_none() || down || self.composer.agents_asked || self.workspace.record().is_none() {
+        if self.host.is_none() || down || self.composer.agents_asked {
             return;
         }
         self.composer.agents_asked = true;
-        self.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), Pending::ReadAgents);
+        self.call(WsRequestType::StoreRead, json!({ "key": Shared::AcpAgents.host_key() }), Pending::ReadAgents);
         self.call(WsRequestType::GetAcpAgentOverlay, json!({}), Pending::ReadAgentOverlay);
         let key = self.device_key("agents/last-selected");
         self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::ReadLastAgent);
@@ -355,6 +367,7 @@ impl State {
         for (tag, result) in fetched {
             match tag {
                 crate::host::Fetch::Skills(root) => self.skills_listed(root, result),
+                crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
                 crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_)) => self.explorer_fetched(tag, result),
@@ -387,6 +400,7 @@ impl State {
                 let became_live = status == Status::Live && self.status != Status::Live;
                 self.status = status;
                 if became_live {
+                    self.selector_reconnected();
                     self.canvas_reconnected();
                     self.browser_reconnected();
                 }
@@ -414,6 +428,16 @@ impl State {
                 scope,
                 delta: state,
             } => self.store_watched(&scope, &state),
+            Output::WatchState {
+                watch: WsWatchName::Agents,
+                state,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchState(state)),
+            Output::WatchDelta {
+                watch: WsWatchName::Agents,
+                delta,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchDelta(delta)),
             Output::WatchDelta {
                 watch: WsWatchName::ChatHistory,
                 ..
@@ -510,7 +534,7 @@ impl State {
                     match shared {
                         Shared::AppSettings => self.settings_loaded(Err(e.code.clone())),
                         Shared::PinnedCommands => self.pinned_commands_unread(&e.code),
-                        Shared::Shortcuts => {}
+                        Shared::Shortcuts | Shared::AcpAgents => {}
                     }
                 }
             },
@@ -524,6 +548,9 @@ impl State {
                         self.sync.revisions.insert(shared, revision);
                     }
                     self.sync.writing.remove(&shared);
+                    if shared == Shared::AcpAgents {
+                        self.selector_agents_saved(Ok(()));
+                    }
                     if let Some(next) = self.sync.queued.remove(&shared) {
                         self.write_shared(shared, next);
                     } else if let Some(merged) = merged_value(reply.as_ref()) {
@@ -543,11 +570,20 @@ impl State {
                         e.code,
                         e.message
                     );
-                    self.toast_error("Failed to save the setting", &e.message);
+                    if shared == Shared::AcpAgents {
+                        // The selector's setup screen shows the failure itself.
+                        self.selector_agents_saved(Err(e.message.clone()));
+                    } else {
+                        self.toast_error("Failed to save the setting", &e.message);
+                    }
                 }
             },
             Pending::ReadAgents => match result {
-                Ok(reply) => self.agents_loaded(stored_value(reply)),
+                Ok(reply) => {
+                    let revision = reply.as_ref().and_then(|r| r.get("revision")).and_then(Value::as_u64).unwrap_or(0);
+                    self.sync.revisions.insert(Shared::AcpAgents, revision);
+                    self.agents_loaded(stored_value(reply));
+                }
                 Err(e) => {
                     log::warn!("[app] reading the agent configs failed: {}", e.code);
                     self.agents_read_lost(&e);
@@ -588,6 +624,8 @@ impl State {
             Pending::McpSave(effect, action) => self.mcp_saved(*effect, action, result),
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
+            Pending::Selector(call) => self.selector_replied(call, result),
+            Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
             Pending::ListChats => {
                 match result.map(|r| r.map(parse_chat_list)) {
                     Ok(Some(Ok((list, namespaces)))) => {
@@ -880,6 +918,11 @@ impl State {
             json!({ "key": key, "value": persistence::stored(value) }),
             pending,
         );
+    }
+
+    /// Whether this client has read (or written) a shared key, so it may write it.
+    pub(crate) fn shared_read(&self, shared: Shared) -> bool {
+        self.sync.revisions.contains_key(&shared)
     }
 
     /// Writes a shared key over the revision this client read; a key never read stays

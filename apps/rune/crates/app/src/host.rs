@@ -15,6 +15,8 @@ use serde_json::Value;
 pub enum Fetch {
     /// `/skills` for a project folder.
     Skills(String),
+    /// `/acp/catalog`: the agents the host can run or install (the selector's tabs).
+    AcpCatalog,
     /// `POST /link/preview` for one bare chat URL.
     LinkPreview(String),
     /// `/fs/ls` of a folder the mention menu's Explorer shows, under a project root.

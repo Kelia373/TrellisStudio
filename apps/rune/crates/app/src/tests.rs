@@ -1,5 +1,5 @@
 use client::link::Status;
-use client::ws::Output;
+use client::ws::{Command, Output};
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use troupe_protocol::ws::WsWatchName;
@@ -44,6 +44,15 @@ fn names(s: &State) -> Vec<&str> {
         .iter()
         .map(|p| p.name.as_str())
         .collect()
+}
+
+#[test]
+fn the_agents_watch_starts_with_the_connection() {
+    let s = connected();
+    assert!(
+        s.sync.sent.iter().any(|command| matches!(command, Command::Watch { watch, .. } if *watch == WsWatchName::Agents)),
+        "settings sign-in prompts do not wait for a workspace record"
+    );
 }
 
 #[test]
@@ -92,11 +101,15 @@ pub(crate) fn loaded() -> State {
     s
 }
 
-pub(crate) fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = Runtime::new(loaded(), view, size, Env::new(true, 1.0));
+pub(crate) fn runtime_with(state: State, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.016);
     rt
+}
+
+pub(crate) fn runtime_at(size: (f32, f32)) -> Runtime<State> {
+    runtime_with(loaded(), size)
 }
 
 fn runtime() -> Runtime<State> {

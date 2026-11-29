@@ -249,3 +249,41 @@ fn project_panel_search_and_more() {
         other => panic!("expected More view, got {other:?}"),
     }
 }
+
+#[test]
+fn base_sort_key_matches_locale_compare_base() {
+    // Input order and expected order measured with bun:
+    // `[...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))`.
+    let names = [
+        "Zed", "Øresund", "oak", "Ozone", "Æther", "adder", "afar", "Straße", "strasse",
+        "strbt", "Łódź", "lodz", "Lp", "dad", "Đuro", "Due", "Ðx", "Þor", "zz", "a-b", "a b",
+        "a1", "a:b", "a_b", "ab", "Claude Code", "Claude-Code", "Claude2", "Ilk", "ıla", "iz",
+        "Éclair", "eagle", "Çava", "cello",
+    ];
+    let mut sorted: Vec<&str> = names.to_vec();
+    sorted.sort_by_key(|n| tabs::base_sort_key(n));
+    assert_eq!(
+        sorted,
+        [
+            "a b", "a_b", "a-b", "a:b", "a1", "ab", "adder", "Æther", "afar", "Çava", "cello",
+            "Claude Code", "Claude-Code", "Claude2", "dad", "Due", "Đuro", "Ðx", "eagle",
+            "Éclair", "Ilk", "iz", "ıla", "Łódź", "lodz", "Lp", "oak", "Øresund", "Ozone",
+            "Straße", "strasse", "strbt", "Zed", "zz", "Þor",
+        ]
+    );
+    assert_eq!(tabs::base_sort_key("Éclair"), tabs::base_sort_key("eclair"));
+    assert_eq!(tabs::base_sort_key("Straße"), tabs::base_sort_key("STRASSE"));
+}
+
+#[test]
+fn failed_catalog_read_leaves_entry_unset_for_retry() {
+    let mut store = PersistedCatalogs::default();
+    assert!(store.request_read("acp-registry:claude-acp"));
+    assert!(!store.request_read("acp-registry:claude-acp"), "one read in flight");
+    store.on_read_failed("acp-registry:claude-acp");
+    assert!(!store.is_read("acp-registry:claude-acp"));
+    assert!(store.request_read("acp-registry:claude-acp"), "next load retries");
+    store.on_read("acp-registry:claude-acp", None);
+    assert!(store.is_read("acp-registry:claude-acp"));
+    assert!(!store.request_read("acp-registry:claude-acp"), "a resolved empty read sticks");
+}
