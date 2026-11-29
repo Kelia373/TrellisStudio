@@ -6,7 +6,7 @@ use theme::Tokens;
 use theme::icons as i;
 
 use super::panel::selector_panel;
-use super::rows::agent_glyph;
+use super::rows::{agent_glyph, tab_icon_data};
 use super::{NavKey, SelectorAct, SelectorHooks, SelectorSpec};
 use crate::overlay::{Placement, Popover};
 use crate::type_::sans;
@@ -21,6 +21,11 @@ pub fn selector_chip<S: 'static>(
     layer: &mut Vec<El>,
 ) -> El {
     let c = &t.colors;
+    // `AgentGlyph` on the trigger: the shown agent's logo; React's `Bot` with no agent.
+    let chip_glyph = |size: f32| match &spec.chip_icon {
+        Some(data) => agent_glyph(t, spec.agent_icons, data, size, c.muted_foreground),
+        None => icon(&i::BOT, size).color(c.muted_foreground).a11y_hidden(),
+    };
     let ink = if spec.armed {
         c.foreground
     } else {
@@ -43,7 +48,7 @@ pub fn selector_chip<S: 'static>(
             .radius(10.0)
             .hover(c.foreground.alpha(0.06))
             .disabled(spec.disabled)
-            .child(agent_glyph(t, 14.0, false))
+            .child(chip_glyph(14.0))
             .child(
                 text(spec.pill_label.clone())
                     .font(sans(14.0, 400.0, 20.0))
@@ -84,7 +89,7 @@ pub fn selector_chip<S: 'static>(
             .radius(8.0)
             .hover(c.foreground.alpha(0.06))
             .disabled(spec.disabled)
-            .child(agent_glyph(t, 13.0, false))
+            .child(chip_glyph(13.0))
             .child(
                 text(spec.pill_label.clone())
                     .font(sans(12.0, 400.0, 16.0))
@@ -254,7 +259,13 @@ pub(super) fn tab_strip<S: 'static>(
             .hover(c.foreground.alpha(0.06))
             .focusable(!spec.disabled)
             .disabled(spec.disabled)
-            .child(agent_glyph(t, 15.0, selected));
+            .child(agent_glyph(
+                t,
+                spec.agent_icons,
+                &tab_icon_data(tab),
+                15.0,
+                if selected { c.foreground } else { c.muted_foreground },
+            ));
         if selected {
             btn = btn.child(
                 el().key("indicator")

@@ -9,6 +9,7 @@ use theme::Tokens;
 
 use super::chip::{search_bar, tab_strip};
 use super::rows::{
+    Glyphs,
     DenseRowArgs, agent_row, context_summary, dense_model_row, divider, hint_row, inset_divider,
     list_message, section_label, session_options,
 };
@@ -28,6 +29,7 @@ pub fn selector_panel<S: 'static>(
     let c = &t.colors;
     let p = &spec.projection;
     let key = &spec.key;
+    let glyphs = Glyphs { icons: spec.agent_icons, tabs: &p.all_tabs };
 
     let search_band = search_bar(t, spec, hooks);
     let tab_strip = tab_strip(t, spec, hooks);
@@ -76,6 +78,7 @@ pub fn selector_panel<S: 'static>(
             .child(section_label(t, "Current model"))
             .child(dense_model_row(
                 t,
+                glyphs,
                 DenseRowArgs {
                     key: format!("{key}-pinned-row"),
                     name: spec.pinned_name.clone(),
@@ -156,10 +159,11 @@ fn panel_body<S: 'static>(
 ) -> El {
     let key = &spec.key;
     if let Some(setup) = &spec.setup {
-        return setup_view(t, key, setup, spec.disabled, spec.touch, hooks);
+        return setup_view(t, spec.agent_icons, key, setup, spec.disabled, spec.touch, hooks);
     }
 
     let p = &spec.projection;
+    let glyphs = Glyphs { icons: spec.agent_icons, tabs: &p.all_tabs };
     let mut out = col().w_full().gap(1.0);
 
     let agent_row_el = |tab: &AgentTab,
@@ -173,6 +177,7 @@ fn panel_body<S: 'static>(
         let is_setup = spec.not_set_up.contains(&tab.config_id);
         agent_row(
             t,
+            spec.agent_icons,
             row_key,
             tab,
             badge,
@@ -218,6 +223,7 @@ fn panel_body<S: 'static>(
                 });
                 out = out.child(dense_model_row(
                     t,
+                    glyphs,
                     DenseRowArgs {
                         key: format!("{key}-search-own-{}", model.value),
                         name: model.name.clone(),
@@ -249,6 +255,7 @@ fn panel_body<S: 'static>(
                 )));
                 out = out.child(dense_model_row(
                     t,
+                    glyphs,
                     DenseRowArgs {
                         key: format!("{key}-search-other-{}-{}", hit.config_id, hit.model.value),
                         name: hit.model.name.clone(),
@@ -341,6 +348,7 @@ fn panel_body<S: 'static>(
                         let selected = fav.active;
                         out = out.child(dense_model_row(
                             t,
+                            glyphs,
                             DenseRowArgs {
                                 key: format!("{key}-fav-{}", favorite_id(&fav.favorite)),
                                 name: favorite_row_name(&fav.model.name, fav.label.as_deref()),
@@ -389,6 +397,7 @@ fn panel_body<S: 'static>(
                     });
                     out = out.child(dense_model_row(
                         t,
+                        glyphs,
                         DenseRowArgs {
                             key: format!("{key}-model-{}", model.value),
                             name: model.name.clone(),
@@ -447,6 +456,7 @@ fn panel_body<S: 'static>(
                     });
                     out = out.child(dense_model_row(
                         t,
+                        glyphs,
                         DenseRowArgs {
                             key: format!("{key}-cur-{}", model.value),
                             name: model.name.clone(),
@@ -502,6 +512,7 @@ fn panel_body<S: 'static>(
                 });
                 out = out.child(dense_model_row(
                     t,
+                    glyphs,
                     DenseRowArgs {
                         key: format!("{key}-other-{}", model.value),
                         name: model.name.clone(),

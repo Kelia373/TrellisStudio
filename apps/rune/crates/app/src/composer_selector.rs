@@ -101,6 +101,46 @@ impl State {
         for id in ids {
             self.read_catalog(&id);
         }
+        self.selector_load_models(host);
+    }
+
+    /// The agent whose model list the open panel waits on: the launcher's own agent, or the
+    /// other agent a chat's tab shows.
+    fn selector_list_target(&self, host: &Host) -> Option<String> {
+        match host {
+            Host::Launcher(_) => self.selector_ctx(host).current,
+            Host::Chat(_) => self.draft(host).and_then(|d| d.selector.view.clone()).filter(|v| v != sel::MORE_AGENTS_VIEW),
+        }
+    }
+
+    /// `AgentLauncher`'s warm and `useOtherAgentCatalog`'s auto-load: an open panel waiting on a
+    /// list nothing is fetching (no live session, cache or saved list, no start in flight and
+    /// no recorded failure) starts that agent silently in the composer's folder. A saved list
+    /// still being read is waited for, so an agent with one is never started for it.
+    pub(crate) fn selector_load_models(&mut self, host: &Host) {
+        if !self.draft(host).is_some_and(|d| d.agent_open) {
+            return;
+        }
+        let ctx = self.selector_ctx(host);
+        let projection = self.selector_projection(host, &ctx, false);
+        if !matches!(projection.view, sel::PanelView::Loading { .. }) {
+            return;
+        }
+        let Some(target) = self.selector_list_target(host) else { return };
+        if self.composer.selector.catalogs.reading.contains(&target) {
+            return;
+        }
+        let status = self.chat.acp.prepare_status(&target, &ctx.cwd);
+        if status.preparing || status.prepared || status.error.is_some() {
+            return;
+        }
+        log::info!("[composer] starting an agent silently to read its models");
+        self.selector_setup_prepare(host, &target, false);
+    }
+
+    /// The open panels, for a reply that may unblock their lists.
+    fn open_selector_hosts(&self) -> Vec<Host> {
+        self.composer.drafts.iter().filter(|(_, d)| d.agent_open).map(|(h, _)| h.clone()).collect()
     }
 
     /// One press, key or edit in a composer's selector.
@@ -169,6 +209,14 @@ impl State {
                 for id in ids {
                     self.read_catalog(&id);
                 }
+                // "Try again" is a new intent: drop the recorded failure and start again.
+                let cwd = self.selector_ctx(host).cwd;
+                if let Some(target) = self.selector_list_target(host)
+                    && self.chat.acp.prepare_status(&target, &cwd).error.is_some()
+                {
+                    self.selector_setup_prepare(host, &target, true);
+                }
+                self.selector_load_models(host);
             }
             SelectorAct::Wait => {
                 self.draft_mut(host).selector.confirm = None;
@@ -283,6 +331,8 @@ impl State {
             ui.query.clear();
             self.draft_mut(host).selector_search = fresh_search();
             self.select_launcher_agent(host, &tab.config_id, tx);
+            self.read_catalog(&tab.config_id);
+            self.selector_load_models(host);
             return;
         }
         let current = ctx.current.clone();
@@ -291,6 +341,7 @@ impl State {
         draft.selector.query.clear();
         draft.selector_search = fresh_search();
         self.read_catalog(&tab.config_id);
+        self.selector_load_models(host);
     }
 
     /// The launcher's agent for its next chat (`rememberLastSelectedAgent`).
@@ -622,13 +673,18 @@ impl State {
                 }
                 self.flush_favorites();
             }
-            SelectorCall::ReadCatalog(config_id) => match result {
-                Ok(reply) => self.composer.selector.catalogs.on_read(&config_id, stored_value(reply)),
-                Err(e) => {
-                    log::warn!("[composer] reading a saved model list failed: {}", e.code);
-                    self.composer.selector.catalogs.on_read_failed(&config_id);
+            SelectorCall::ReadCatalog(config_id) => {
+                match result {
+                    Ok(reply) => self.composer.selector.catalogs.on_read(&config_id, stored_value(reply)),
+                    Err(e) => {
+                        log::warn!("[composer] reading a saved model list failed: {}", e.code);
+                        self.composer.selector.catalogs.on_read_failed(&config_id);
+                    }
                 }
-            },
+                for host in self.open_selector_hosts() {
+                    self.selector_load_models(&host);
+                }
+            }
         }
     }
 }

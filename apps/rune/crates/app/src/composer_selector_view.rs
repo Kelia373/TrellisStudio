@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use model::selector::{
-    self as sel, AgentGroup, AgentRail, AgentTab, CatalogSource, ChoiceSection, ModelCatalog, PanelInputs,
+    self as sel, AgentGroup, AgentRail, AgentTab, CatalogSource, ChoiceSection, ModelCatalog, ModelStatus, PanelInputs, PrepareError,
     PanelProjection, StoredConfig, SupportedEntry,
 };
 use serde_json::{Value, json};
@@ -193,6 +193,41 @@ impl State {
         Some(values.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
     }
 
+    /// The launcher agent's model-list state (`useLauncherSelectorSource`'s `modelStatus`, from
+    /// `AgentLauncher`'s warm prepare): loading while the agent starts with no list known yet,
+    /// its start error with Try again (and Sign in for an auth error), stale over a known list.
+    /// A chat's own agent has a live list (`modelStatus: null`), and so does a quick chat's
+    /// launcher, which has no folder to prepare in.
+    pub(crate) fn launcher_model_status(&self, host: &Host, ctx: &SelectorCtx) -> Option<ModelStatus> {
+        let Host::Launcher(_) = host else { return None };
+        let config_id = ctx.current.as_deref()?;
+        if ctx.cwd.is_empty() {
+            return None;
+        }
+        let status = self.chat.acp.prepare_status(config_id, &ctx.cwd);
+        let error = status.error.as_ref().and_then(PrepareError::from_value);
+        let has_models = ctx.catalog().is_some() || ctx.controls().model_option.is_some();
+        let can_sign_in = error.as_ref().is_some_and(PrepareError::is_auth);
+        Some(ModelStatus {
+            // `showModelLoading`; before the warm starts (the saved list is still being read)
+            // the panel waits too rather than saying the agent has no models.
+            loading: error.is_none() && !status.prepared && !has_models,
+            stale: error.is_some() && has_models,
+            can_retry: error.is_some(),
+            can_sign_in,
+            sign_in_label: can_sign_in.then(|| "Sign in".to_owned()),
+            error,
+        })
+    }
+
+    /// The prepare error of another agent's tab (`useOtherAgentCatalog`'s `error`).
+    fn other_prepare_error(&self, ctx: &SelectorCtx, config_id: &str) -> Option<PrepareError> {
+        if ctx.cwd.is_empty() {
+            return None;
+        }
+        self.chat.acp.prepare_status(config_id, &ctx.cwd).error.as_ref().and_then(PrepareError::from_value)
+    }
+
     /// The open panel's projection for `host` (`useSelectorPanelState`).
     pub(crate) fn selector_projection(&self, host: &Host, ctx: &SelectorCtx, touch: bool) -> PanelProjection {
         let empty = sel::PanelUiState::default();
@@ -211,6 +246,9 @@ impl State {
         let cached = |id: &str| self.cached_options(id).0;
         let favorites = self.composer.selector.favorites.list().to_vec();
         let updates = BTreeSet::new();
+        let model_status = self.launcher_model_status(host, ctx);
+        let other_catalog = other.and_then(known);
+        let other_error = other.filter(|_| other_catalog.is_none()).and_then(|id| self.other_prepare_error(ctx, id));
         project(
             &PanelInputs {
                 ui,
@@ -226,9 +264,9 @@ impl State {
                 live_catalog: ctx.live.clone(),
                 live_values: &live_values,
                 effective_options: &ctx.options,
-                model_status: None,
-                other_catalog: other.and_then(known),
-                other_error: None,
+                model_status: model_status.as_ref(),
+                other_catalog,
+                other_error: other_error.as_ref(),
                 favorites: &favorites,
                 stable_tab_capacity: Some(sel::agent_track_capacity(AgentRail::Top, touch, None)),
                 reserve_more_tab: false,
@@ -343,6 +381,8 @@ impl State {
             turn_busy,
             current_agent_name: agent_name.unwrap_or_else(|| "The agent".to_owned()),
             phone_sheet: place == Place::Phone && matches!(host, Host::Chat(_)),
+            agent_icons: Some(&self.agent_icons),
+            chip_icon: crate::agent_icons::shown_data(self, host),
             projection,
         })
     }
