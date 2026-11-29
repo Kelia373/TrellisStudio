@@ -883,6 +883,16 @@ enum UpdateItem<'a> {
     },
 }
 
+fn update_run(run: &WakeRun) -> UpdateRun<'_> {
+    UpdateRun {
+        run_id: run.run_id.as_str(),
+        title: &run.title,
+        agent_name: &run.agent_name,
+        agent_id: &run.agent_id,
+        config_id: run.config_id.as_deref(),
+    }
+}
+
 fn non_empty(value: Option<&String>) -> Option<&str> {
     value.map(String::as_str).filter(|value| !value.is_empty())
 }
@@ -891,13 +901,6 @@ fn non_empty(value: Option<&String>) -> Option<&str> {
 /// prompt text the agent receives. The durable record carries it under ACP
 /// `_meta`; live echoes and history payloads clone the raw JSON through.
 fn wake_update_meta(notices: &[WakeNotice]) -> Meta {
-    let update_run = |run: &'_ WakeRun| UpdateRun {
-        run_id: run.run_id.as_str(),
-        title: &run.title,
-        agent_name: &run.agent_name,
-        agent_id: &run.agent_id,
-        config_id: run.config_id.as_deref(),
-    };
     let items: Vec<UpdateItem<'_>> = notices
         .iter()
         .map(|notice| match notice {
