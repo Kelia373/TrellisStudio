@@ -9,6 +9,12 @@
     })(window,document,'script','dataLayer','GTM-M7G7GR3C');</script>
     <!-- End Google Tag Manager -->
     <meta charset="UTF-8" />
+    <!-- Sets html[data-os] before first paint so the download label never
+         flashes from the macOS default to Windows or Linux. Same rules as
+         osFromUserAgent in src/lib/platform.ts. Without this script, or
+         when the OS is "other", CSS shows the macOS label. CSP: hashed
+         by scripts/write-headers.ts. Keep in sync with OS_BOOTSTRAP_SCRIPT. -->
+    <script>(function(d){var n=navigator,u=n.userAgent||"",t=n.maxTouchPoints||0,o="other";if(/iPhone|iPad|iPod|Android/i.test(u))o="other";else if(/Macintosh|Mac OS X/i.test(u))o=t>1?"other":"mac";else if(/Windows/i.test(u))o="windows";else if(/Linux|X11|CrOS/i.test(u))o="linux";d.documentElement.setAttribute("data-os",o)})(document);</script>
     <!-- Browsers request /favicon.ico. The SVG is the same mark for browsers that draw SVG icons. -->
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
