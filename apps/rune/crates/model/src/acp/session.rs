@@ -281,16 +281,12 @@ fn running_background(
 const AGENT_EXITED_ERROR: &str = "the agent process exited before finishing";
 
 impl State {
-    /// `isSessionAgentLive`: a chat held `closed` or `error`, or on an agent
-    /// in `error`, has no live owner; one not held cannot be judged.
+    /// `isSessionAgentLive`: a chat held `closed` or `error` has no live
+    /// owner; one not held cannot be judged.
     pub fn session_agent_live(&self, session_id: &str) -> bool {
-        let Some(session) = self.sessions.get(session_id) else {
-            return true;
-        };
-        if matches!(session.status, SessionStatus::Closed | SessionStatus::Error) {
-            return false;
-        }
-        self.agent_status.get(&session.agent_id) != Some(&json!("error"))
+        self.sessions
+            .get(session_id)
+            .is_none_or(|session| !matches!(session.status, SessionStatus::Closed | SessionStatus::Error))
     }
 
     /// `runningBackgroundSubagents(...).length > 0` for the session.

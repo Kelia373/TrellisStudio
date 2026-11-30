@@ -156,7 +156,7 @@ export function subagentStatus(
       return 'stopped'
     case 'running':
     case 'requires_action':
-      return record.background ? 'done' : 'stopped'
+      return record.background && agentLive ? 'done' : 'stopped'
   }
 }
 

@@ -1907,6 +1907,7 @@ impl SessionPersistence {
         // The rewrite removed lines from the prefix a sweep checkpoint vouches
         // for; the next host start rescans and restamps.
         current.sweep_checkpoint = None;
+        current.open_work_checkpoint = None;
         self.persist_metadata(current)?;
         log::warn!(
             "[acp-history] salvaged seq-intruder records session_id={} \

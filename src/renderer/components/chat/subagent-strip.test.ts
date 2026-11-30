@@ -204,7 +204,7 @@ describe('background subagents', () => {
     const live = sub({ status: 'in_progress' }, { source: 'acp-rfd', caps: { liveProgress: true } })
     expect(subagentStatus(live, 'active', false)).toBe('stopped')
     expect(subagentStatus(live, 'ended', false)).toBe('stopped')
-    expect(subagentStatus(background(), 'ended', false)).toBe('done')
+    expect(subagentStatus(background(), 'ended', false)).toBe('stopped')
   })
 
   it('times a background row from the host start stamp to its end, not by the launch duration', () => {

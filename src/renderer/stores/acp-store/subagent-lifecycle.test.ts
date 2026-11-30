@@ -245,12 +245,12 @@ describe('isSessionAgentLive', () => {
       agentStatus: agent ? { a1: agent } : {}
     }) as unknown as Parameters<typeof isSessionAgentLive>[0]
 
-  it('is not live once the chat is closed or errored, or its agent errored', () => {
+  it('is not live once the chat is closed or errored; an errored agent may still run children', () => {
     expect(isSessionAgentLive(state('active', 'connected'), 's1')).toBe(true)
     expect(isSessionAgentLive(state('initializing', 'spawning'), 's1')).toBe(true)
     expect(isSessionAgentLive(state('closed', 'connected'), 's1')).toBe(false)
     expect(isSessionAgentLive(state('error', 'connected'), 's1')).toBe(false)
-    expect(isSessionAgentLive(state('active', 'error'), 's1')).toBe(false)
+    expect(isSessionAgentLive(state('active', 'error'), 's1')).toBe(true)
     expect(isSessionAgentLive(state('active', undefined), 's1')).toBe(true)
     expect(isSessionAgentLive(state('active', 'connected'), 'missing')).toBe(true)
   })

@@ -66,7 +66,7 @@ pub fn status(tool: &model::acp::types::Object, turn_active: bool, agent_live: b
             Some("failed") => Status::Failed,
             _ => Status::Stopped,
         },
-        "running" | "requires_action" if background => Status::Done,
+        "running" | "requires_action" if background && agent_live => Status::Done,
         _ => Status::Stopped,
     }
 }

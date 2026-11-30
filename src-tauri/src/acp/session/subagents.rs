@@ -11,9 +11,6 @@ use std::collections::HashMap;
 /// Children kept per connection. A long chat can spawn many subagents; past
 /// this bound the oldest ended routes go first.
 const MAX_CHILD_ROUTES: usize = 1024;
-/// Open tool calls kept per child. Past it the oldest is no longer closed
-/// when the child settles.
-const MAX_OPEN_CALLS_PER_CHILD: usize = 512;
 
 /// Where one child session's traffic goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,12 +162,7 @@ impl SubagentRoutes {
         let calls = self.open_calls.entry(child.to_string()).or_default();
         let known = calls.iter().position(|id| id == call);
         match (open, known) {
-            (true, None) => {
-                if calls.len() >= MAX_OPEN_CALLS_PER_CHILD {
-                    calls.remove(0);
-                }
-                calls.push(call.to_string());
-            }
+            (true, None) => calls.push(call.to_string()),
             (false, Some(index)) => {
                 calls.remove(index);
             }

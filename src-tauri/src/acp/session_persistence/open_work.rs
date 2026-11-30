@@ -62,11 +62,10 @@ struct OpenCall {
 }
 
 impl OpenCall {
+    /// An active record ends `unexplained`; a call still open without one
+    /// (or after its record went idle) ends with a terminal status.
     fn needs_end(&self) -> bool {
-        match &self.record {
-            Some(record) => record_is_active(record),
-            None => self.open,
-        }
+        self.open || self.record.as_ref().is_some_and(record_is_active)
     }
 }
 
@@ -135,9 +134,10 @@ impl OpenWorkFold {
         open.sort_by_key(|(_, call)| call.first_seen);
         open.into_iter()
             .map(|(id, call)| {
-                let subagent = call.record.is_some();
+                let active = call.record.as_ref().is_some_and(record_is_active);
+                let subagent = active;
                 let update = match call.record {
-                    Some(mut record) => {
+                    Some(mut record) if active => {
                         record["activity"] = json!("idle");
                         record["end"] =
                             json!({ "reason": "unexplained", "error": HOST_RESTARTED_ERROR });
@@ -147,6 +147,12 @@ impl OpenWorkFold {
                             "status": "completed",
                             "_meta": { SUBAGENT_META_KEY: record },
                         })
+                    }
+                    Some(record) => {
+                        let completed = record.pointer("/end/reason").and_then(Value::as_str)
+                            == Some("completed");
+                        let status = if completed { "completed" } else { "failed" };
+                        json!({ "toolCallId": id, "status": status })
                     }
                     None => json!({ "toolCallId": id, "status": "failed" }),
                 };

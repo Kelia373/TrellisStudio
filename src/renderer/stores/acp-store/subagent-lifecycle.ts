@@ -289,18 +289,16 @@ export function isSubagentActive(subagent: Subagent): boolean {
 /**
  * Whether the agent process that runs `sessionId` may still be live. The
  * store marks a chat `closed` or `error` when its agent process goes (crash,
- * disconnect, stop) and opens history chats `closed`, so those, and a chat on
- * an agent in `error`, have no live owner: none of their subagents can report
- * an end. A chat the store does not hold cannot be judged and counts as live.
+ * disconnect, stop) and opens history chats `closed`, so those have no live
+ * owner: none of their subagents can report an end. An agent in `error` does
+ * not count: a timed-out turn or an auth error sets it while the process may
+ * still run background children. A chat the store does not hold cannot be
+ * judged and counts as live.
  */
-export function isSessionAgentLive(
-  state: Pick<AcpState, 'sessions' | 'agentStatus'>,
-  sessionId: string
-): boolean {
+export function isSessionAgentLive(state: Pick<AcpState, 'sessions'>, sessionId: string): boolean {
   const session = state.sessions?.[sessionId]
   if (!session) return true
-  if (session.status === 'closed' || session.status === 'error') return false
-  return state.agentStatus?.[session.agentId] !== 'error'
+  return session.status !== 'closed' && session.status !== 'error'
 }
 
 /** The error the host persists on a subagent whose agent process exited. */
