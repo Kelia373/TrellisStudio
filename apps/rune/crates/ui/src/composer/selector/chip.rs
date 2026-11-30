@@ -45,8 +45,9 @@ pub fn selector_chip<S: 'static>(
             .disabled(spec.disabled)
             .child(agent_glyph(t, 14.0, false))
             .child(
+                // The phone text floor: `text-sm` reads 15/24 on a touch phone.
                 text(spec.pill_label.clone())
-                    .font(sans(14.0, 400.0, 20.0))
+                    .font(sans(15.0, 400.0, 24.0))
                     .color(ink)
                     .single_line()
                     .truncate()
@@ -57,7 +58,7 @@ pub fn selector_chip<S: 'static>(
         {
             pill = pill.child(
                 text(effort.clone())
-                    .font(sans(12.0, 400.0, 16.0))
+                    .font(sans(15.0, 400.0, 24.0))
                     .color(c.muted_foreground)
                     .single_line(),
             );
@@ -98,7 +99,7 @@ pub fn selector_chip<S: 'static>(
         {
             pill = pill.child(
                 text(effort.clone())
-                    .font(sans(12.0, 400.0, 16.0))
+                    .font(sans(15.0, 400.0, 24.0))
                     .color(c.muted_foreground)
                     .single_line(),
             );

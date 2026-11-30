@@ -59,6 +59,9 @@ impl State {
         draft.agent_open = open;
         if !open {
             draft.switch_confirm = None;
+            // A key typed for an agent's sign-in never outlives the panel.
+            draft.selector_api_key = crate::composer_selector::fresh_search();
+            draft.selector_gateway_key = crate::composer_selector::fresh_search();
         }
     }
 

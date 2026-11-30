@@ -154,8 +154,10 @@ impl State {
             draft.selector_api_key = crate::composer_selector::fresh_search();
             draft.selector_gateway_key = crate::composer_selector::fresh_search();
         }
-        self.composer.selector.signing_in =
-            Some(SelectorSignIn { agent_id: agent_id.clone(), config_id: config_id.to_owned(), method_id: method_id.to_owned() });
+        self.composer.selector.signing_in.insert(
+            agent_id.clone(),
+            SelectorSignIn { agent_id: agent_id.clone(), config_id: config_id.to_owned(), method_id: method_id.to_owned() },
+        );
         // The agent's browser or device-code prompts show in the shared sign-in dialog
         // (`agent_auth`), which names the agent from `selector_sign_in_name`.
         self.acp_step(Event::AuthenticateAgent(agent_id, method_id.to_owned(), input));
@@ -214,7 +216,7 @@ impl State {
             .composer
             .selector
             .signing_in
-            .as_ref()
+            .get(&agent_id)
             .filter(|sign| sign.config_id == config_id)
             .map(|sign| sign.method_id.clone());
         Some(SignInView {
@@ -255,11 +257,7 @@ impl State {
     /// (`onSignedIn`); a failure leaves the setup on its sign-in step. Returns whether
     /// the authenticate was the picker's.
     pub(crate) fn selector_sign_in_settled(&mut self, agent_id: &str, outcome: Result<(), String>) -> bool {
-        let ours = self.composer.selector.signing_in.as_ref().is_some_and(|sign| sign.agent_id == agent_id);
-        if !ours {
-            return false;
-        }
-        let Some(sign) = self.composer.selector.signing_in.take() else { return false };
+        let Some(sign) = self.composer.selector.signing_in.remove(agent_id) else { return false };
         if outcome.is_err() {
             log::info!("[composer] a sign-in from the selector did not finish");
             return true;
@@ -280,7 +278,7 @@ impl State {
 
     /// The name the shared sign-in dialog gives an agent the picker is signing in to.
     pub(crate) fn selector_sign_in_name(&self, agent_id: &str) -> Option<String> {
-        let sign = self.composer.selector.signing_in.as_ref().filter(|sign| sign.agent_id == agent_id)?;
+        let sign = self.composer.selector.signing_in.get(agent_id)?;
         Some(self.composer.agents.iter().find(|a| a.id == sign.config_id).map_or_else(|| sign.config_id.clone(), |a| a.name.clone()))
     }
 }

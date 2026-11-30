@@ -48,9 +48,10 @@ pub struct SelectorUi {
     pub(crate) arm_picks: BTreeMap<String, SwitchModelPick>,
     /// The setup screen's `acp/agents` write on the wire.
     pub(crate) setup_save: Option<crate::composer_selector_setup::SetupSave>,
-    /// The sign-in running from the selector, keyed by its live agent as the
-    /// account dialogs key theirs (`accounts_agent_auth_settled`).
-    pub(crate) signing_in: Option<crate::composer_selector_setup::SelectorSignIn>,
+    /// The sign-ins running from the selector, by their live agent as the account
+    /// dialogs key theirs (`accounts_agent_auth_settled`); sign-ins to two agents run
+    /// side by side and each settles its own.
+    pub(crate) signing_in: std::collections::BTreeMap<String, crate::composer_selector_setup::SelectorSignIn>,
 }
 
 /// How long a failed favorites read waits before it is asked again.
@@ -128,10 +129,12 @@ impl State {
             SelectorAct::SelectTab(config_id) => self.selector_open_agent(host, &config_id, tx),
             SelectorAct::ShowMore => self.draft_mut(host).selector.show_more(),
             SelectorAct::OpenSetup(config_id) => {
+                self.clear_setup_keys(host);
                 self.draft_mut(host).selector.open_setup(config_id);
                 self.selector_setup_opened(host);
             }
             SelectorAct::SetupBack => {
+                self.clear_setup_keys(host);
                 let ui = &mut self.draft_mut(host).selector;
                 ui.setup_config_id = None;
                 ui.setup_save = sel::SaveState::Idle;
@@ -190,11 +193,13 @@ impl State {
             SelectorAct::SetupStart => self.selector_setup_start(host),
             SelectorAct::SetupRetry => self.selector_setup_retry(host),
             SelectorAct::Install(config_id) => {
+                self.clear_setup_keys(host);
                 self.draft_mut(host).selector.open_setup(config_id);
                 self.selector_setup_start(host);
             }
             SelectorAct::StatusSignIn => {
                 if let Some(config_id) = self.selector_ctx(host).effective().map(str::to_owned) {
+                    self.clear_setup_keys(host);
                     self.draft_mut(host).selector.open_setup(config_id);
                     self.selector_setup_opened(host);
                 }
@@ -210,6 +215,15 @@ impl State {
                     self.selector_sign_in(host, &config_id, &method_id, Some(input));
                 }
             }
+        }
+    }
+
+    /// Clears the typed API and gateway keys when a setup opens or closes, so a key typed
+    /// for one agent can never be sent to another agent's sign-in.
+    fn clear_setup_keys(&mut self, host: &Host) {
+        if let Some(draft) = self.composer.drafts.get_mut(host) {
+            draft.selector_api_key = fresh_search();
+            draft.selector_gateway_key = fresh_search();
         }
     }
 
@@ -274,6 +288,7 @@ impl State {
         let projection = self.selector_projection(host, &ctx, false);
         let Some(tab) = tab_in(&projection, config_id) else { return };
         if sel::agent_group(&tab, &ctx.configs, ctx.current.as_deref()) == sel::AgentGroup::Setup {
+            self.clear_setup_keys(host);
             self.draft_mut(host).selector.open_setup(tab.config_id);
             return;
         }
@@ -378,9 +393,11 @@ impl State {
     /// values saved for that model), with the model in its config option when the list came
     /// from one.
     pub(crate) fn arm_model_pick(&mut self, session: &str, config_id: &str, pick: SwitchModelPick) {
-        if self.armed_config(session).as_deref() != Some(config_id) {
+        // A favorite may hold the alias form of the armed agent's id (`sameConfig`).
+        let Some(armed) = self.armed_config(session).filter(|a| sel::same_config(Some(a), Some(config_id))) else {
             return;
-        }
+        };
+        let config_id = armed.as_str();
         let mut values: Map<String, Value> = match pick.values {
             Some(v) => v.into_iter().map(|(k, v)| (k, Value::String(v))).collect(),
             None => self.saved_values_json(config_id, &pick.model_id),
@@ -439,11 +456,18 @@ impl State {
         if entry.0 != config_id {
             *entry = (config_id.to_owned(), json!({}));
         }
+        // `pendingWithModel`: the last model's scoped values do not carry over; mode-category
+        // values stay.
+        let prev = entry.1.get("configValues").and_then(Value::as_object).cloned().unwrap_or_default();
+        let options = self.chat.acp.agent_options_cache.get(config_id).and_then(|c| c.get("configOptions")).and_then(Value::as_array);
+        let mut merged = model::acp::agent_wide_values(prev, options.map_or(&[][..], Vec::as_slice));
+        merged.extend(config_values);
         entry.1["modelId"] = json!(model_id);
-        if !config_values.is_empty() {
-            let merged = entry.1.get("configValues").and_then(Value::as_object).cloned().unwrap_or_default();
-            let mut merged = merged;
-            merged.extend(config_values);
+        if merged.is_empty() {
+            if let Some(obj) = entry.1.as_object_mut() {
+                obj.remove("configValues");
+            }
+        } else {
             entry.1["configValues"] = Value::Object(merged);
         }
         log::info!("[composer] the launcher picked a model");

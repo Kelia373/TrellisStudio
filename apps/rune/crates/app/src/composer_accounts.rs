@@ -56,6 +56,15 @@ pub(crate) struct Restart {
     /// Another restart was asked for after this one closed the session, so the chat may
     /// have reopened on an Account the host no longer records: restart it once more.
     pub again: bool,
+    /// The chat's own Account was checked once this restart ended (a restart for the
+    /// Project may land before its own Account shows in a list).
+    pub own_checked: bool,
+}
+
+impl Restart {
+    fn new(phase: Phase, announce: Option<Option<String>>) -> Self {
+        Self { phase, announce, holds: Vec::new(), again: false, own_checked: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +231,7 @@ impl State {
             open: ui.open.as_ref().is_some_and(|(h, p)| h == host && *p == provider.id()),
             heading: if session.is_some() { "Account for this chat" } else { "Account for this project" }.to_owned(),
             rows,
+            phone: place == Place::Phone,
         }]
     }
 
@@ -330,6 +340,7 @@ impl State {
                         self.account_toast(ChatSwitch::Lost, target.as_deref());
                     }
                     Ok(_) => {
+                        self.account_group_mut(provider).ack_chat(&session, account.clone());
                         self.note_own_account(&session, account.is_some());
                         if account.as_deref().unwrap_or(&project_account) == runs_on {
                             self.account_toast(ChatSwitch::Kept, target.as_deref());
@@ -429,7 +440,7 @@ impl State {
             let restarts = &mut self.composer.account_chips.restarts;
             if live && !restarts.contains_key(&id) {
                 let phase = Phase::OwnAfterOpen(configs[&id].to_owned());
-                restarts.insert(id, Restart { phase, announce: None, holds: Vec::new(), again: false });
+                restarts.insert(id, Restart::new(phase, None));
             }
         }
     }
@@ -454,6 +465,13 @@ impl State {
             .collect();
         let kept_agents: BTreeSet<String> =
             chats.iter().filter(|(id, _)| open_tabs.contains(id) || own.contains(id)).map(|(_, a)| a.clone()).collect();
+        // Agents an unopened chat still runs a turn on: every unopened chat on one stops it
+        // only once all of them are idle.
+        let busy_agents: BTreeSet<String> = chats
+            .iter()
+            .filter(|(id, _)| !own.contains(id) && !open_tabs.contains(id) && self.chat.acp.switch_gate(id).blocked)
+            .map(|(_, a)| a.clone())
+            .collect();
         let mut stopped = BTreeSet::new();
         let mut restarted = 0;
         let mut idle_now = Vec::new();
@@ -468,8 +486,8 @@ impl State {
                 self.restart_chat(id, None);
                 restarted += 1;
             } else if !kept_agents.contains(agent) {
-                if self.chat.acp.switch_gate(id).blocked {
-                    // Its agent stops after the running turn.
+                if busy_agents.contains(agent) {
+                    // Its agent stops after the running turns of every chat on it.
                     self.restart_chat(id, None);
                 } else if stopped.insert(agent.clone()) {
                     self.acp_step(Event::KillAgent(agent.clone()));
@@ -546,7 +564,7 @@ impl State {
             Some(_) => {}
             None => {
                 let phase = Phase::AfterReopen(vec![target]);
-                restarts.insert(session.to_owned(), Restart { phase, announce: None, holds: Vec::new(), again: false });
+                restarts.insert(session.to_owned(), Restart::new(phase, None));
             }
         }
     }
@@ -568,7 +586,7 @@ impl State {
                 }
             }
             None => {
-                restarts.insert(session.to_owned(), Restart { phase: Phase::WaitIdle, announce, holds: Vec::new(), again: false });
+                restarts.insert(session.to_owned(), Restart::new(Phase::WaitIdle, announce));
             }
         }
     }
@@ -606,6 +624,20 @@ impl State {
         {
             log::info!("[composer.accounts] a chat's account changed during its restart; restarting it again");
             r.again = false;
+            r.phase = Phase::WaitIdle;
+            return;
+        }
+        // A chat that runs its own Account but came back on the Project's agent (its
+        // override showed while this restart ran) restarts once more onto its own.
+        if ok
+            && self.chat.acp.book.own_account_chats.contains(session)
+            && let Some(config) = self.chat_config_id(session).filter(|c| chip::provider_for_config(c).is_some())
+            && !self.chat.acp.runs_own_account_launch(session, &config)
+            && let Some(r) = self.composer.account_chips.restarts.get_mut(session)
+            && !r.own_checked
+        {
+            log::info!("[composer.accounts] a chat with its own account reopened on the project's agent; restarting it");
+            r.own_checked = true;
             r.phase = Phase::WaitIdle;
             return;
         }
@@ -648,7 +680,10 @@ impl State {
                 if self.chat.acp.history_opening(session) {
                     return None;
                 }
-                let current = self.chat_config_id(session).as_deref() != Some(config.as_str())
+                // The override may have gone again while the chat opened: it then follows
+                // the Project and has nothing to move onto.
+                let current = !self.chat.acp.book.own_account_chats.contains(session)
+                    || self.chat_config_id(session).as_deref() != Some(config.as_str())
                     || self.chat.acp.runs_own_account_launch(session, &config);
                 if current || !status.is_some_and(is_open) {
                     self.composer.account_chips.restarts.remove(session);
@@ -667,9 +702,28 @@ impl State {
                     return None;
                 }
                 let acp = &self.chat.acp;
+                let restarts = &self.composer.account_chips.restarts;
                 let agent = acp.sessions.get(session).map(|s| s.agent_id.clone()).unwrap_or_default();
-                let shared = acp.sessions.values().any(|s| s.id != session && s.agent_id == agent && is_open(s.status));
-                if !acp.book.open_chat_tabs.contains(session) {
+                let others: Vec<&str> = acp
+                    .sessions
+                    .values()
+                    .filter(|s| s.id != session && s.agent_id == agent && is_open(s.status))
+                    .map(|s| s.id.as_str())
+                    .collect();
+                let unopened = !acp.book.open_chat_tabs.contains(session);
+                if unopened && others.iter().any(|o| restarts.contains_key(*o) && acp.switch_gate(o).blocked) {
+                    // Another chat leaving this agent still runs a turn: the agent stops once
+                    // every one of them is idle.
+                    return None;
+                }
+                // Another chat keeps the agent unless it is an idle unopened chat waiting to
+                // leave it too.
+                let shared = others.iter().any(|o| {
+                    acp.book.open_chat_tabs.contains(*o)
+                        || acp.switch_gate(o).blocked
+                        || !matches!(restarts.get(*o), Some(Restart { phase: Phase::WaitIdle, .. }))
+                });
+                if unopened {
                     // An unopened chat is not reopened; its agent stops unless another chat
                     // runs on it.
                     if !shared && !agent.is_empty() {
@@ -705,7 +759,7 @@ impl State {
                         self.finish_restart(session, false);
                         let restarts = &mut self.composer.account_chips.restarts;
                         if !restarts.contains_key(session) {
-                            let late = Restart { phase: Phase::LateClose, announce: None, holds: Vec::new(), again: false };
+                            let late = Restart::new(Phase::LateClose, None);
                             restarts.insert(session.to_owned(), late);
                         }
                         None
