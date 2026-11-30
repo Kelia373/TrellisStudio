@@ -258,3 +258,190 @@ fn the_antigravity_chip_lists_each_accounts_tier() {
     assert_eq!(views[0].rows[1].detail, "Google AI Pro · Gemini 3 Pro 40%", "the tier and the most used model");
     assert_eq!(views[0].readings.iter().map(|r| (r.short.as_str(), r.percent)).collect::<Vec<_>>(), [("Gemini 3 Pro", 40)]);
 }
+
+/// The reopen of a restarted chat, answered until it resumes on `agent`.
+fn reopen(rt: &mut Runtime<State>, agent: &str) {
+    let payload = json!({
+        "metadata": { "id": CHAT, "agentId": "agent-1", "agentConfigId": CLAUDE, "cwd": "/work", "projectId": "p-a",
+            "title": "Chat", "status": "closed", "createdAt": 5, "lastSeq": 2 },
+        "messages": [{ "id": "turn:1", "role": "user", "seq": 1, "timestamp": 1, "streaming": false, "blocks": [{ "type": "text", "text": "hi" }] }],
+        "toolCalls": [],
+        "switches": [],
+    });
+    let spawns = calls(&rt.state, WsRequestType::SpawnAgent).len();
+    for _ in 0..3 {
+        if calls(&rt.state, WsRequestType::SpawnAgent).len() > spawns {
+            break;
+        }
+        answer(rt, WsRequestType::GetSessionPayload, payload.clone());
+    }
+    assert!(calls(&rt.state, WsRequestType::SpawnAgent).len() > spawns, "the reopen starts a fresh agent");
+    answer(rt, WsRequestType::SpawnAgent, json!({ "agentId": agent, "capabilities": { "loadSession": true }, "authMethods": [] }));
+    let resumed = [WsRequestType::LoadSession, WsRequestType::ResumeSession]
+        .into_iter()
+        .rev()
+        .find(|k| !calls(&rt.state, *k).is_empty())
+        .expect("the chat resumes its session");
+    answer(rt, resumed, json!({}));
+    settle(rt);
+}
+
+fn choose(rt: &mut Runtime<State>, host: &Host, account: &str) {
+    rt.update_if(|s, _| {
+        s.account_chip_act(host, "claude", ui::composer::account_chip::AccountAct::Choose(Some(account.into())));
+        true
+    });
+    settle(rt);
+}
+
+fn switching(rt: &Runtime<State>, host: &Host) -> bool {
+    rt.state.composer.account_chips.switching.contains(&(host.clone(), "claude"))
+}
+
+fn toasts(rt: &Runtime<State>) -> Vec<String> {
+    rt.state.toasts.visible().iter().map(|t| t.title.clone()).collect()
+}
+
+#[test]
+fn the_chip_stays_disabled_until_the_restart_finished_and_refuses_a_second_pick() {
+    let mut rt = claude_chat();
+    let chat = Host::Chat(CHAT.into());
+    choose(&mut rt, &chat, "work");
+    answer(&mut rt, WsRequestType::SetChatClaudeAccount, json!({ "applied": true }));
+    assert_eq!(calls(&rt.state, WsRequestType::CloseSession).len(), 1, "the idle chat restarts");
+    assert!(switching(&rt, &chat), "the chip stays disabled through the restart");
+    let label = chip_label(&rt, "composer-chat-chat-1-account-claude").unwrap_or_default();
+    assert!(!label.is_empty());
+
+    // A second pick while the chat restarts is refused: the host never records it.
+    choose(&mut rt, &chat, "personal");
+    assert_eq!(calls(&rt.state, WsRequestType::SetChatClaudeAccount).len(), 1, "the second pick is refused");
+
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    reopen(&mut rt, "agent-2");
+    assert!(rt.state.composer.account_chips.restarts.is_empty(), "the restart finished");
+    assert!(!switching(&rt, &chat), "the chip is free again");
+    assert!(toasts(&rt).iter().any(|t| t.contains("Work")), "the toast names the account the host recorded: {:?}", toasts(&rt));
+    assert!(!toasts(&rt).iter().any(|t| t.contains("Personal")), "{:?}", toasts(&rt));
+}
+
+#[test]
+fn a_restart_asked_for_after_the_session_closed_runs_once_more() {
+    let mut rt = claude_chat();
+    let chat = Host::Chat(CHAT.into());
+    choose(&mut rt, &chat, "work");
+    answer(&mut rt, WsRequestType::SetChatClaudeAccount, json!({ "applied": true }));
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    // The Project's Account changes while the chat reopens (from the launcher, say).
+    rt.update_if(|s, _| {
+        s.restart_chat(CHAT, None);
+        true
+    });
+    reopen(&mut rt, "agent-2");
+    assert_eq!(calls(&rt.state, WsRequestType::CloseSession).len(), 2, "the chat restarts again on what the host records now");
+    assert!(switching(&rt, &chat), "the chip waits for the queued restart too");
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    reopen(&mut rt, "agent-3");
+    assert!(rt.state.composer.account_chips.restarts.is_empty());
+    assert!(!switching(&rt, &chat));
+}
+
+#[test]
+fn a_double_click_sends_one_pick() {
+    let mut rt = claude_chat();
+    let chat = Host::Chat(CHAT.into());
+    choose(&mut rt, &chat, "work");
+    choose(&mut rt, &chat, "work");
+    assert_eq!(calls(&rt.state, WsRequestType::SetChatClaudeAccount).len(), 1, "the chip is disabled while its pick is in flight");
+    assert!(switching(&rt, &chat));
+}
+
+#[test]
+fn a_failed_pick_frees_the_chip_and_restarts_nothing() {
+    let mut rt = claude_chat();
+    let chat = Host::Chat(CHAT.into());
+    choose(&mut rt, &chat, "work");
+    let (call, _) = calls(&rt.state, WsRequestType::SetChatClaudeAccount).pop().expect("the pick goes out");
+    rt.update_if(|s, _| {
+        let error = troupe_protocol::ws::WsError { code: "internal".into(), message: "disk full".into(), details: None };
+        s.apply(Output::Reply { call, result: Err(error) });
+        true
+    });
+    settle(&mut rt);
+    assert!(!switching(&rt, &chat), "the chip is free again");
+    assert!(calls(&rt.state, WsRequestType::CloseSession).is_empty(), "nothing restarts");
+    assert!(rt.state.composer.account_chips.restarts.is_empty());
+    assert!(toasts(&rt).contains(&"Could not switch the account".to_owned()), "{:?}", toasts(&rt));
+    assert!(!rt.state.chat.acp.book.own_account_chats.contains(CHAT));
+}
+
+#[test]
+fn a_project_pick_prepares_warm_sessions_again_but_leaves_ones_with_an_mcp_set() {
+    let mut rt = claude_chat();
+    let launcher = Host::Launcher("p-a".into());
+    let plain = format!("{CLAUDE}\0/work");
+    let with_mcp = format!("{CLAUDE}\0/work\0mcp-1");
+    rt.update_if(|s, _| {
+        s.chat.acp.prepared_sessions.insert(plain.clone(), CHAT.into());
+        s.chat.acp.prepared_sessions.insert(with_mcp.clone(), CHAT.into());
+        s.composer.picked = Some(CLAUDE.into());
+        s.draft_mut(&launcher);
+        true
+    });
+    settle(&mut rt);
+    choose(&mut rt, &launcher, "work");
+    answer(&mut rt, WsRequestType::SetProjectClaudeAccount, json!({ "applied": true }));
+    assert_eq!(rt.state.chat.acp.prepared_sessions.get(&with_mcp).map(String::as_str), Some(CHAT), "the MCP warm session stays");
+    assert_ne!(rt.state.chat.acp.prepared_sessions.get(&plain).map(String::as_str), Some(CHAT), "the plain one is prepared again");
+}
+
+#[test]
+fn a_chat_reopening_from_history_when_the_project_account_changes_restarts_once_open() {
+    let mut rt = claude_chat();
+    let launcher = Host::Launcher("p-a".into());
+    // The chat closed and opens again from its history on an agent of the old Account.
+    rt.update_if(|s, _| {
+        s.acp_step(model::acp::Event::CloseSession(CHAT.into()));
+        true
+    });
+    settle(&mut rt);
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    rt.update_if(|s, _| {
+        s.reopen_chat(CHAT);
+        s.composer.picked = Some(CLAUDE.into());
+        s.draft_mut(&launcher);
+        true
+    });
+    settle(&mut rt);
+    let payload = json!({
+        "metadata": { "id": CHAT, "agentId": "agent-1", "agentConfigId": CLAUDE, "cwd": "/work", "projectId": "p-a",
+            "title": "Chat", "status": "closed", "createdAt": 5, "lastSeq": 2 },
+        "messages": [], "toolCalls": [], "switches": [],
+    });
+    for _ in 0..3 {
+        if !calls(&rt.state, WsRequestType::SpawnAgent).is_empty() {
+            break;
+        }
+        answer(&mut rt, WsRequestType::GetSessionPayload, payload.clone());
+    }
+    answer(&mut rt, WsRequestType::SpawnAgent, json!({ "agentId": "agent-2", "capabilities": { "loadSession": true }, "authMethods": [] }));
+    assert!(rt.state.chat.acp.history_opening(CHAT), "the chat is still opening");
+    let closes = calls(&rt.state, WsRequestType::CloseSession).len();
+
+    choose(&mut rt, &launcher, "work");
+    answer(&mut rt, WsRequestType::SetProjectClaudeAccount, json!({ "applied": true }));
+    assert_eq!(calls(&rt.state, WsRequestType::CloseSession).len(), closes, "nothing restarts while the chat opens");
+    assert!(rt.state.composer.account_chips.restarts.contains_key(CHAT), "the chat waits to restart");
+
+    let resumed = [WsRequestType::LoadSession, WsRequestType::ResumeSession]
+        .into_iter()
+        .find(|k| !calls(&rt.state, *k).is_empty())
+        .expect("the chat resumes its session");
+    answer(&mut rt, resumed, json!({}));
+    settle(&mut rt);
+    assert_eq!(
+        calls(&rt.state, WsRequestType::CloseSession).len(),
+        closes + 1,
+        "once open on the old Account's agent, the chat restarts"
+    );
+}

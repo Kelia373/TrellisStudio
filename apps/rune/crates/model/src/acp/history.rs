@@ -123,6 +123,11 @@ impl State {
     pub fn history_opening(&self, session_id: &str) -> bool {
         self.book.history.opening(session_id)
     }
+
+    /// Every session an open from its history is in flight for (`openingHistoryIds`).
+    pub fn history_opening_ids(&self) -> impl Iterator<Item = &str> {
+        self.book.history.by_session.keys().map(String::as_str)
+    }
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
