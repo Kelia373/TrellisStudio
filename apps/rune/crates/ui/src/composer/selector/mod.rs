@@ -9,6 +9,7 @@ pub mod chip;
 pub mod panel;
 pub mod rows;
 pub mod setup;
+pub mod sheet;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
