@@ -50,8 +50,9 @@ pub(crate) struct Restart {
     /// The toast at the end: the Account picked (`None`: the project account). Unset when
     /// the toast was shown already (a busy chat's "moves when its reply ends").
     pub announce: Option<Option<String>>,
-    /// The chip held disabled until this restart finishes.
-    pub holds: Option<(Host, &'static str)>,
+    /// The chips held disabled until this restart finishes (a chat and its launcher can
+    /// both hold one restart when their replies land in one pump).
+    pub holds: Vec<(Host, &'static str)>,
     /// Another restart was asked for after this one closed the session, so the chat may
     /// have reopened on an Account the host no longer records: restart it once more.
     pub again: bool,
@@ -59,11 +60,19 @@ pub(crate) struct Restart {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
-    /// The chat was opening from its history when its Project's Account changed; it
-    /// restarts once open unless it runs the Project's current launch.
-    AfterReopen { project: String, config: String },
+    /// The chat was opening from its history when a Project's Account changed; it
+    /// restarts once open if it belongs to one of these (Project, config) pairs and does
+    /// not run that Project's current launch.
+    AfterReopen(Vec<(String, String)>),
+    /// The account list first showed the chat runs its own Account after its agent may
+    /// have started on the Project's (React awaits that read before an open): it restarts
+    /// once open unless its agent is keyed to it.
+    OwnAfterOpen(String),
     /// The chat's turn, queue or pending request still runs.
     WaitIdle,
+    /// The restart gave up waiting on the close, which still runs: the chat reopens when
+    /// it lands (React awaits the close without a limit), with no toast.
+    LateClose,
     /// The session close (and the agent stop) went out at this time.
     Closing(f64),
     /// The reopen went out at this time.
@@ -365,14 +374,16 @@ impl State {
     /// Keeps the chip disabled until the chat's restart finishes.
     fn hold_chip(&mut self, session: &str, key: (Host, &'static str)) {
         if let Some(r) = self.composer.account_chips.restarts.get_mut(session) {
-            r.holds = Some(key);
+            if !r.holds.contains(&key) {
+                r.holds.push(key);
+            }
         }
     }
 
     /// Clears the chip's spinner unless a restart still holds it.
     fn release_chip(&mut self, key: &(Host, &'static str)) {
         let ui = &mut self.composer.account_chips;
-        if !ui.restarts.values().any(|r| r.holds.as_ref() == Some(key)) {
+        if !ui.restarts.values().any(|r| r.holds.contains(key)) {
             ui.switching.remove(key);
         }
     }
@@ -397,16 +408,29 @@ impl State {
     /// Every provider's chats with their own Account, after a list read.
     pub(crate) fn sync_own_account_chats(&mut self) {
         let mut chats = BTreeSet::new();
+        let mut configs = BTreeMap::new();
         for p in Provider::ALL {
             let Some(snapshot) = self.account_group(p).snapshot.as_ref() else { continue };
             for id in snapshot.get("chatAccounts").and_then(Value::as_object).into_iter().flatten().map(|(k, _)| k) {
                 if chip::own_chat_account(snapshot, id).is_some() {
                     chats.insert(id.clone());
+                    configs.insert(id.clone(), chip::config_for(p));
                 }
             }
         }
-        if chats != self.chat.acp.book.own_account_chats {
-            self.acp_step(Event::SetOwnAccountChats(chats.into_iter().collect()));
+        if chats == self.chat.acp.book.own_account_chats {
+            return;
+        }
+        let added: Vec<String> = chats.difference(&self.chat.acp.book.own_account_chats).cloned().collect();
+        self.acp_step(Event::SetOwnAccountChats(chats.into_iter().collect()));
+        for id in added {
+            let acp = &self.chat.acp;
+            let live = acp.book.open_chat_tabs.contains(&id) || acp.history_opening(&id);
+            let restarts = &mut self.composer.account_chips.restarts;
+            if live && !restarts.contains_key(&id) {
+                let phase = Phase::OwnAfterOpen(configs[&id].to_owned());
+                restarts.insert(id, Restart { phase, announce: None, holds: Vec::new(), again: false });
+            }
         }
     }
 
@@ -511,12 +535,20 @@ impl State {
     /// `restartAfterReopen`: once the chat has opened from its history, it restarts unless it
     /// left the Project or already runs the Project's current launch.
     fn restart_chat_after_reopen(&mut self, session: &str, project: &str, config: &str) {
+        let target = (project.to_owned(), config.to_owned());
         let restarts = &mut self.composer.account_chips.restarts;
-        if restarts.contains_key(session) {
-            return;
+        match restarts.get_mut(session) {
+            Some(Restart { phase: Phase::AfterReopen(targets), .. }) => {
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+            Some(_) => {}
+            None => {
+                let phase = Phase::AfterReopen(vec![target]);
+                restarts.insert(session.to_owned(), Restart { phase, announce: None, holds: Vec::new(), again: false });
+            }
         }
-        let phase = Phase::AfterReopen { project: project.to_owned(), config: config.to_owned() };
-        restarts.insert(session.to_owned(), Restart { phase, announce: None, holds: None, again: false });
     }
 
     /// `restartClaudeSession` (and its twins), run by [`Self::account_chips_tick`]. A second
@@ -528,15 +560,15 @@ impl State {
             Some(r) => {
                 match r.phase {
                     Phase::WaitIdle => {}
-                    Phase::AfterReopen { .. } => r.phase = Phase::WaitIdle,
-                    Phase::Closing(_) | Phase::Reopening(_) => r.again = true,
+                    Phase::AfterReopen(_) | Phase::OwnAfterOpen(_) => r.phase = Phase::WaitIdle,
+                    Phase::Closing(_) | Phase::Reopening(_) | Phase::LateClose => r.again = true,
                 }
                 if announce.is_some() {
                     r.announce = announce;
                 }
             }
             None => {
-                restarts.insert(session.to_owned(), Restart { phase: Phase::WaitIdle, announce, holds: None, again: false });
+                restarts.insert(session.to_owned(), Restart { phase: Phase::WaitIdle, announce, holds: Vec::new(), again: false });
             }
         }
     }
@@ -578,7 +610,7 @@ impl State {
             return;
         }
         let Some(restart) = self.composer.account_chips.restarts.remove(session) else { return };
-        if let Some(key) = &restart.holds {
+        for key in &restart.holds {
             self.release_chip(key);
         }
         log::info!("[composer.accounts] a chat restart {}", if ok { "finished" } else { "did not finish" });
@@ -592,18 +624,37 @@ impl State {
         let phase = self.composer.account_chips.restarts.get(session)?.phase.clone();
         let status = self.chat.acp.sessions.get(session).map(|s| s.status);
         match phase {
-            Phase::AfterReopen { project, config } => {
+            Phase::AfterReopen(targets) => {
                 if self.chat.acp.history_opening(session) {
                     return None;
                 }
-                let same_config = self.chat_config_id(session).as_deref() == Some(config.as_str());
+                let chat_config = self.chat_config_id(session);
                 let acp = &self.chat.acp;
-                let still = acp.sessions.get(session).and_then(|s| s.rest.get("projectId")).and_then(Value::as_str) == Some(&project);
-                if !still || !same_config || !status.is_some_and(is_open) || acp.runs_project_account(session, &config) {
+                let chat_project = acp.sessions.get(session).and_then(|s| s.rest.get("projectId")).and_then(Value::as_str);
+                let stale = targets.iter().any(|(project, config)| {
+                    chat_project == Some(project.as_str())
+                        && chat_config.as_deref() == Some(config.as_str())
+                        && !acp.runs_project_account(session, config)
+                });
+                if !stale || !status.is_some_and(is_open) {
                     self.composer.account_chips.restarts.remove(session);
                     return None;
                 }
                 log::info!("[composer.accounts] a chat reopened on an agent of the previous account; restarting it");
+                self.set_phase(session, Phase::WaitIdle);
+                self.restart_step(session, now)
+            }
+            Phase::OwnAfterOpen(config) => {
+                if self.chat.acp.history_opening(session) {
+                    return None;
+                }
+                let current = self.chat_config_id(session).as_deref() != Some(config.as_str())
+                    || self.chat.acp.runs_own_account_launch(session, &config);
+                if current || !status.is_some_and(is_open) {
+                    self.composer.account_chips.restarts.remove(session);
+                    return None;
+                }
+                log::info!("[composer.accounts] a chat with its own account opened on the project's agent; restarting it");
                 self.set_phase(session, Phase::WaitIdle);
                 self.restart_step(session, now)
             }
@@ -650,13 +701,30 @@ impl State {
                         None
                     }
                     _ if now - since >= CLOSE_TIMEOUT_S => {
-                        log::warn!("[composer.accounts] a chat's session did not close; the restart stops");
+                        log::warn!("[composer.accounts] a chat's session did not close in time; it reopens when it does");
                         self.finish_restart(session, false);
+                        let restarts = &mut self.composer.account_chips.restarts;
+                        if !restarts.contains_key(session) {
+                            let late = Restart { phase: Phase::LateClose, announce: None, holds: Vec::new(), again: false };
+                            restarts.insert(session.to_owned(), late);
+                        }
                         None
                     }
                     _ => Some(since + CLOSE_TIMEOUT_S),
                 }
             }
+            Phase::LateClose => match status {
+                Some(SessionStatus::Closed) if self.chat.acp.book.open_chat_tabs.contains(session) => {
+                    self.reopen_chat(session);
+                    self.set_phase(session, Phase::Reopening(now));
+                    Some(now + REOPEN_TIMEOUT_S)
+                }
+                None | Some(SessionStatus::Closed) => {
+                    self.composer.account_chips.restarts.remove(session);
+                    None
+                }
+                _ => None,
+            },
             Phase::Reopening(since) => match status {
                 Some(SessionStatus::Active) => {
                     self.finish_restart(session, true);
