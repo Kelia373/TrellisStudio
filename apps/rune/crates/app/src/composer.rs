@@ -123,6 +123,10 @@ pub struct ComposerUi {
     pub namespaces: BTreeMap<String, String>,
     /// The project and folder of each chat the launcher started, until the chat list names it.
     pub launched: BTreeMap<String, Launched>,
+    /// A new chat's first prompt held until the launcher's picks are applied, by request.
+    pub(crate) launch_holds: BTreeMap<u64, crate::launch::LaunchHold>,
+    /// The last request id a launch hold took.
+    pub(crate) launch_hold_seq: u64,
     /// What a composer with no draft yet draws.
     pub empty: Draft,
     /// The agent reads went out on this link.

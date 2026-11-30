@@ -57,6 +57,8 @@ pub struct AccountChipView {
     /// "Account for this chat" / "Account for this project".
     pub heading: String,
     pub rows: Vec<AccountRow>,
+    /// Drawn in the phone composer: a 44px target and the 15px phone text floor.
+    pub phone: bool,
 }
 
 /// A press on the chip or in its menu.
@@ -100,11 +102,13 @@ pub fn account_chip<S: 'static>(t: &'static Tokens, key: &str, view: &AccountChi
     } else {
         dot(t, view.dot)
     };
+    let label_font = if view.phone { sans(15.0, 400.0, 24.0) } else { sans(12.0, 400.0, 16.0) };
     let mut chip = row()
         .key(base.clone())
         .role("button")
         .label(view.aria.clone())
-        .h(32.0)
+        .h(if view.phone { 44.0 } else { 32.0 })
+        .my(if view.phone { -6.0 } else { 0.0 })
         .px(6.0)
         .gap(6.0)
         .items_center()
@@ -113,21 +117,21 @@ pub fn account_chip<S: 'static>(t: &'static Tokens, key: &str, view: &AccountChi
         .hover(c.foreground.alpha(0.06))
         .disabled(view.switching)
         .child(lead)
-        .child(text(view.name.clone()).font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).single_line().truncate().max_w(96.0));
+        .child(text(view.name.clone()).font(label_font).color(c.muted_foreground).single_line().truncate().max_w(96.0));
     if view.chat_only {
         chip = chip.child(icon(&i::PIN, 11.0).color(c.muted_foreground).a11y_hidden());
     }
     for (n, r) in view.readings.iter().enumerate() {
         if n > 0 {
-            chip = chip.child(text("·").font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).a11y_hidden());
+            chip = chip.child(text("·").font(label_font).color(c.muted_foreground).a11y_hidden());
         }
         chip = chip.child(
             row()
                 .key(format!("reading-{n}"))
                 .gap(4.0)
                 .items_center()
-                .child(text(r.short.clone()).font(sans(11.0, 400.0, 15.0)).color(tone_ink(t, r.tone)).single_line().truncate().max_w(96.0))
-                .child(text(format!("{}%", r.percent)).font(sans(11.0, 400.0, 15.0)).color(tone_ink(t, r.tone)).single_line()),
+                .child(text(r.short.clone()).font(label_font).color(tone_ink(t, r.tone)).single_line().truncate().max_w(96.0))
+                .child(text(format!("{}%", r.percent)).font(label_font).color(tone_ink(t, r.tone)).single_line()),
         );
     }
     if !view.switching {
@@ -145,7 +149,7 @@ pub fn account_chip<S: 'static>(t: &'static Tokens, key: &str, view: &AccountChi
             .grow(1.0)
             .min_w(0.0)
             .child(text(r.title.clone()).font(sans(12.0, 400.0, 16.0)).color(c.foreground).single_line().truncate())
-            .child(text(r.detail.clone()).font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).single_line().truncate());
+            .child(text(r.detail.clone()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate());
         let mark = el().w(16.0).h(16.0).items_center().justify_center();
         let mark = if r.checked { mark.child(icon(&i::CHECK, 14.0).color(c.foreground).a11y_hidden()) } else { mark };
         let mut item = row()

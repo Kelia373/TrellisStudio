@@ -555,3 +555,29 @@ fn a_chat_found_to_own_an_account_after_it_opened_on_the_projects_agent_restarts
     answer(&mut rt, WsRequestType::ListClaudeAccounts, claude_snapshot(json!({ CHAT: "work" }), json!({})));
     assert_eq!(calls(&rt.state, WsRequestType::CloseSession).len(), closes + 1, "no second restart");
 }
+
+#[test]
+fn an_older_account_list_does_not_undo_a_chat_pick_the_host_applied() {
+    let mut rt = claude_chat();
+    // A list read goes out before the pick and answers after it.
+    rt.update_if(|s, _| {
+        s.accounts_reload(model::settings::accounts::Provider::Claude);
+        true
+    });
+    let (older, _) = calls(&rt.state, WsRequestType::ListClaudeAccounts).pop().expect("a list read");
+    crate::tests::tap(&mut rt, "composer-chat-chat-1-account-claude");
+    crate::tests::tap(&mut rt, "composer-chat-chat-1-account-claude-row-work");
+    answer(&mut rt, WsRequestType::SetChatClaudeAccount, json!({ "applied": true }));
+    assert!(rt.state.chat.acp.book.own_account_chats.contains(CHAT));
+    rt.update_if(|s, _| {
+        s.apply(Output::Reply { call: older, result: Ok(Some(claude_snapshot(json!({}), json!({})))) });
+        true
+    });
+    settle(&mut rt);
+    assert!(rt.state.chat.acp.book.own_account_chats.contains(CHAT), "the older list keeps the applied pick");
+    let snapshot = rt.state.account_group(model::settings::accounts::Provider::Claude).snapshot.clone().expect("a snapshot");
+    assert_eq!(snapshot["chatAccounts"][CHAT], json!("work"));
+    // A list asked for after the ack is the host's word.
+    answer(&mut rt, WsRequestType::ListClaudeAccounts, claude_snapshot(json!({}), json!({})));
+    assert!(!rt.state.chat.acp.book.own_account_chats.contains(CHAT), "a newer list wins");
+}

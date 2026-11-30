@@ -15,6 +15,21 @@ use crate::composer::Host;
 use crate::new_chat::{QUICK, QuickView};
 use crate::sync::Pending;
 
+/// Request ids the launch holds take, apart from any other caller's.
+const LAUNCH_HOLD_BASE: u64 = 0x4C41_0000_0000;
+/// How long a first prompt waits on the launcher's picks before it goes anyway.
+const LAUNCH_HOLD_TIMEOUT_S: f64 = 30.0;
+
+/// A new chat's first prompt, held until the launcher's model and option picks are applied
+/// (`AgentLauncher` awaits `applyPendingLauncherOptions` before it sends).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LaunchHold {
+    pub session_id: String,
+    /// The send, once the launch reached it.
+    pub send: Option<Send>,
+    pub since: f64,
+}
+
 /// A launch in flight: the draft's send, waiting for its session.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Launch {
@@ -164,7 +179,13 @@ impl State {
         // The model and options the launcher's selector picked (`applyPendingLauncherOptions`).
         if let Some(picks) = self.take_launcher_picks(&launch.project_id, &launch.config_id) {
             match serde_json::from_value(picks) {
-                Ok(picks) => self.acp_step(Event::ApplyPendingLauncherOptions(session_id.clone(), Some(picks), 0)),
+                Ok(picks) => {
+                    let ui = &mut self.composer;
+                    ui.launch_hold_seq += 1;
+                    let request = LAUNCH_HOLD_BASE + ui.launch_hold_seq;
+                    ui.launch_holds.insert(request, LaunchHold { session_id: session_id.clone(), send: None, since: self.now });
+                    self.acp_step(Event::ApplyPendingLauncherOptions(session_id.clone(), Some(picks), request));
+                }
                 Err(e) => log::warn!("[launch] unreadable launcher picks: {e}"),
             }
         }
@@ -215,7 +236,41 @@ impl State {
         self.send_launch(session_id, launch.send);
     }
 
+    /// Sends the first prompt, or holds it while the launcher's picks are still applied.
     fn send_launch(&mut self, session_id: String, send: Send) {
+        if let Some(hold) = self.composer.launch_holds.values_mut().find(|h| h.session_id == session_id && h.send.is_none()) {
+            log::info!("[launch] the first prompt waits for the launcher's picks");
+            hold.send = Some(send);
+            return;
+        }
+        self.dispatch_launch(session_id, send);
+    }
+
+    /// The launcher's picks for a new chat were applied (`actionResolved`): its held prompt goes.
+    pub(crate) fn launch_hold_released(&mut self, request: u64) {
+        let Some(hold) = self.composer.launch_holds.remove(&request) else { return };
+        if let Some(send) = hold.send {
+            self.dispatch_launch(hold.session_id, send);
+        }
+    }
+
+    /// A held prompt whose picks never settle goes anyway. Returns when to look again.
+    pub(crate) fn launch_holds_tick(&mut self, now: f64) -> Option<f64> {
+        let late: Vec<u64> =
+            self.composer.launch_holds.iter().filter(|(_, h)| now - h.since >= LAUNCH_HOLD_TIMEOUT_S).map(|(r, _)| *r).collect();
+        for request in late {
+            log::warn!("[launch] the launcher's picks did not settle in time; sending the first prompt");
+            self.launch_hold_released(request);
+        }
+        self.composer.launch_holds.values().map(|h| h.since + LAUNCH_HOLD_TIMEOUT_S).reduce(f64::min)
+    }
+
+    /// Whether `request` is a launch hold's.
+    pub(crate) fn is_launch_hold(&self, request: u64) -> bool {
+        self.composer.launch_holds.contains_key(&request)
+    }
+
+    fn dispatch_launch(&mut self, session_id: String, send: Send) {
         let event = match send {
             Send::Text { text } => Event::SendPrompt(session_id, text),
             Send::Blocks { wire, display } => Event::SendPromptBlocks(

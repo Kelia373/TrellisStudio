@@ -34,6 +34,38 @@ pub struct Group {
     pub error: Option<String>,
     pub refreshing: bool,
     pub saving_auto: bool,
+    /// How many list reads went out.
+    pub list_asked: u64,
+    /// Chat picks the host applied, as (list reads out at the ack, chat, Account or `None`
+    /// for the project): a list asked for before the ack is older than the pick and gets
+    /// the pick laid over it.
+    pub(crate) acked_chats: Vec<(u64, String, Option<String>)>,
+}
+
+impl Group {
+    /// Records a chat pick the host applied in the snapshot (`chatAccounts`), now and over
+    /// every list reply asked for before it.
+    pub(crate) fn ack_chat(&mut self, session: &str, account: Option<String>) {
+        self.acked_chats.retain(|(_, s, _)| s != session);
+        self.acked_chats.push((self.list_asked, session.to_owned(), account));
+        self.lay_acked_chats();
+    }
+
+    fn lay_acked_chats(&mut self) {
+        let Some(snapshot) = self.snapshot.as_mut().and_then(Value::as_object_mut) else { return };
+        let chats = snapshot.entry("chatAccounts").or_insert_with(|| json!({}));
+        let Some(chats) = chats.as_object_mut() else { return };
+        for (_, session, account) in &self.acked_chats {
+            match account {
+                Some(id) => {
+                    chats.insert(session.clone(), json!(id));
+                }
+                None => {
+                    chats.remove(session);
+                }
+            }
+        }
+    }
 }
 
 /// The account a row action is for.
@@ -92,7 +124,8 @@ impl AgentSignIn {
 /// What an accounts reply is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountsCall {
-    List(Provider),
+    /// The provider and the read's number (`Group::list_asked`).
+    List(Provider, u64),
     Usage(Provider),
     Default(Target),
     AutoSwitch(Provider),
@@ -183,7 +216,7 @@ impl State {
         &self.accounts_ui.groups[index(p)]
     }
 
-    fn account_group_mut(&mut self, p: Provider) -> &mut Group {
+    pub(crate) fn account_group_mut(&mut self, p: Provider) -> &mut Group {
         &mut self.accounts_ui.groups[index(p)]
     }
 
@@ -199,7 +232,10 @@ impl State {
     }
 
     pub(crate) fn accounts_reload(&mut self, p: Provider) {
-        self.call(kind(p, Act::List), json!({}), Pending::Accounts(AccountsCall::List(p)));
+        let g = self.account_group_mut(p);
+        g.list_asked += 1;
+        let seq = g.list_asked;
+        self.call(kind(p, Act::List), json!({}), Pending::Accounts(AccountsCall::List(p, seq)));
     }
 
     pub(crate) fn accounts_usage(&mut self, p: Provider, force: bool) {
@@ -289,12 +325,15 @@ impl State {
 
     pub(crate) fn accounts_answered(&mut self, call: AccountsCall, result: Result<Option<Value>, WsError>) {
         match call {
-            AccountsCall::List(p) => {
+            AccountsCall::List(p, seq) => {
                 let g = self.account_group_mut(p);
                 g.loading = false;
                 match result {
                     Ok(Some(snapshot)) => {
                         g.snapshot = Some(snapshot);
+                        // A read asked for after a pick's ack already holds it.
+                        g.acked_chats.retain(|(asked, _, _)| *asked >= seq);
+                        g.lay_acked_chats();
                         g.error = None;
                         // A chat's own Account keys its next agent to it.
                         self.sync_own_account_chats();
