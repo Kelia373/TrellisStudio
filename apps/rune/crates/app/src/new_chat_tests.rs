@@ -353,3 +353,26 @@ fn the_phone_header_and_more_sheet_read_as_a_quick_chat() {
         assert!(present(&rt, key), "a project shows {key}");
     }
 }
+
+#[test]
+fn onboarding_with_an_agent_and_no_project_lands_on_the_quick_chat_launcher() {
+    let mut s = alpha_with_a_tab();
+    let sent = s.sync.sent.len();
+    s.first_run.agent = Some("cfg-a".into());
+    s.finish_onboarding(None);
+    assert_eq!(s.new_chat.quick, Some(QuickView::Launcher), "the quick chat launcher shows");
+    assert!(calls(&s, WsRequestType::SpawnAgent).is_empty(), "no agent starts before Send");
+    assert!(calls(&s, WsRequestType::CreateSession).is_empty(), "no empty chat");
+    assert!(s.sync.sent.len() > sent, "completion is recorded");
+}
+
+#[test]
+fn onboarding_with_a_project_lands_on_its_new_chat_launcher() {
+    let mut s = alpha_with_a_tab();
+    let project = s.workspace.project().expect("alpha shows").to_owned();
+    s.first_run.agent = Some("cfg-a".into());
+    s.finish_onboarding(Some(project));
+    assert_eq!(s.new_chat.quick, None);
+    assert_eq!(s.workspace.launcher_pane(), Some(pane(&s).as_str()), "the launcher covers the active pane");
+    assert!(calls(&s, WsRequestType::SpawnAgent).is_empty(), "no agent starts before Send");
+}
