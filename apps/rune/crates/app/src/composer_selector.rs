@@ -92,7 +92,7 @@ impl State {
     }
 
     /// Opening the panel: a fresh panel per opening (`generation`), and the reads it lists from.
-    fn selector_opened(&mut self, host: &Host) {
+    pub(crate) fn selector_opened(&mut self, host: &Host) {
         let draft = self.draft_mut(host);
         draft.selector.reset();
         draft.selector_search = fresh_search();

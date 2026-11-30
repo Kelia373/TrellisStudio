@@ -132,8 +132,10 @@ pub struct ComposerUi {
     pub morphed: BTreeMap<String, String>,
     /// The launcher's chat being started.
     pub launching: Option<crate::launch::Launch>,
-    /// The composer the phone's Add to chat sheet writes into.
+    /// The composer the phone's Add to chat and model sheets write into.
     pub sheet_host: Option<Host>,
+    /// The phone model sheet's routes and provider search.
+    pub(crate) model_sheet: crate::model_sheet::ModelSheetUi,
     /// The agent and model selector's favorites, saved model lists and agent catalog.
     pub selector: crate::composer_selector::SelectorUi,
     /// The account chips: the open menu, the picks in flight, the chat restarts.
@@ -583,6 +585,22 @@ impl State {
         );
     }
 
+    /// The hooks a composer's agent and model selector runs (the desktop panel and the
+    /// phone sheet).
+    pub(crate) fn selector_hooks(host: &Host) -> ui::composer::selector::SelectorHooks<State> {
+        let (act_host, search_host) = (host.clone(), host.clone());
+        let field = |f: fn(&mut crate::composer::Draft) -> &mut TextEdit, host: Host| {
+            Rc::new(edit_access(move |s: &mut State| f(s.draft_mut(&host)))) as Rc<dyn for<'a> Fn(&'a mut State) -> &'a mut TextEdit>
+        };
+        ui::composer::selector::SelectorHooks {
+            act: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.selector_act(&act_host, act, tx)),
+            search_edit: field(|d| &mut d.selector_search, search_host),
+            api_key_edit: field(|d| &mut d.selector_api_key, host.clone()),
+            gateway_url_edit: field(|d| &mut d.selector_gateway_url, host.clone()),
+            gateway_key_edit: field(|d| &mut d.selector_gateway_key, host.clone()),
+        }
+    }
+
     /// The hooks one composer's view runs.
     pub fn composer_hooks(host: &Host) -> Hooks<State> {
         let h = |f: fn(&mut State, &Host, &mut Tx)| {
@@ -591,20 +609,7 @@ impl State {
         };
         let (agent_host, pick_agent_host, sheet_host, queue_host) = (host.clone(), host.clone(), host.clone(), host.clone());
         let (control_host, switch_host) = (host.clone(), host.clone());
-        let selector = {
-            let (act_host, search_host) = (host.clone(), host.clone());
-            let field = |f: fn(&mut crate::composer::Draft) -> &mut TextEdit, host: Host| {
-                Rc::new(edit_access(move |s: &mut State| f(s.draft_mut(&host))))
-                    as Rc<dyn for<'a> Fn(&'a mut State) -> &'a mut TextEdit>
-            };
-            ui::composer::selector::SelectorHooks {
-                act: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.selector_act(&act_host, act, tx)),
-                search_edit: field(|d| &mut d.selector_search, search_host),
-                api_key_edit: field(|d| &mut d.selector_api_key, host.clone()),
-                gateway_url_edit: field(|d| &mut d.selector_gateway_url, host.clone()),
-                gateway_key_edit: field(|d| &mut d.selector_gateway_key, host.clone()),
-            }
-        };
+        let selector = Self::selector_hooks(host);
         let (edit_host, key_host, paste_host, pick_host, hover_host, menu_host, add_host, rm_host) = (
             host.clone(),
             host.clone(),
@@ -771,6 +776,6 @@ mod tests;
 mod review_tests;
 
 /// Pins a closure to the higher-ranked signature a text field's edit access needs.
-fn edit_access<F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit>(f: F) -> F {
+pub(crate) fn edit_access<F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit>(f: F) -> F {
     f
 }
