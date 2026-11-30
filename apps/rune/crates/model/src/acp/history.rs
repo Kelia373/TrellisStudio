@@ -117,6 +117,19 @@ impl HistoryBook {
     }
 }
 
+impl State {
+    /// An open of the session from its history is in flight (`openingHistoryIds`).
+    #[must_use]
+    pub fn history_opening(&self, session_id: &str) -> bool {
+        self.book.history.opening(session_id)
+    }
+
+    /// Every session an open from its history is in flight for (`openingHistoryIds`).
+    pub fn history_opening_ids(&self) -> impl Iterator<Item = &str> {
+        self.book.history.by_session.keys().map(String::as_str)
+    }
+}
+
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.get(key).filter(|value| !value.is_null())
 }
@@ -396,10 +409,17 @@ impl State {
         let cwd = text(&meta, "cwd");
         match (owner_connected, config_id, cwd) {
             (false, Some(config_id), Some(cwd)) => {
+                // `readReuseScope`: a chat with its own Account gets an agent keyed to it.
+                let scope = self
+                    .book
+                    .own_account_chats
+                    .contains(&open.session_id)
+                    .then(|| open.session_id.clone());
                 let options = EnsureOptions {
                     silent: true,
                     surface_definite: true,
                     project_id: text(&meta, "projectId"),
+                    session_id: scope,
                     holder: Some(Holder::Chat),
                     ..EnsureOptions::default()
                 };

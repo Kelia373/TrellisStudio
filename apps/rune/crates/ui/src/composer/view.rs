@@ -77,6 +77,8 @@ pub struct Hooks<S> {
     pub switch: super::agent_menu::OnSwitch<S>,
     /// The agent and model selector (`SelectorPanelV2`), when the host draws it.
     pub selector: super::selector::SelectorHooks<S>,
+    /// The account chips' presses.
+    pub account: super::account_chip::OnAccount<S>,
     pub remove_attachment: OnIndex<S>,
     pub queue: OnQueue<S>,
     /// The mode chip and the context ring.
@@ -102,6 +104,7 @@ impl<S> Clone for Hooks<S> {
             pick_agent: self.pick_agent.clone(),
             switch: self.switch.clone(),
             selector: self.selector.clone(),
+            account: self.account.clone(),
             remove_attachment: self.remove_attachment.clone(),
             queue: self.queue.clone(),
             control: self.control.clone(),
@@ -157,6 +160,8 @@ pub struct Spec<'a> {
     pub switch: Option<super::agent_menu::SwitchView>,
     /// The agent and model selector; when set it replaces the plain agent menu.
     pub selector: Option<super::selector::SelectorSpec<'a>>,
+    /// The Claude, Codex or Antigravity account chip of the agent the composer runs.
+    pub accounts: Vec<super::account_chip::AccountChipView>,
     /// The working copy under the card.
     pub foot: Foot,
     pub attachments: &'a [Attachment],
@@ -682,6 +687,10 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
         } else {
             end = end.child(chip);
         }
+    }
+    // `ClaudeAccountChip` and its twins: right of the mode chip (on the phone, of the pill).
+    for account in &spec.accounts {
+        start = start.child(super::account_chip::account_chip(t, &spec.key, account, &hooks.account, layer));
     }
     if let Some(ring) = phone_ring {
         end = end.child(ring);

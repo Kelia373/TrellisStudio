@@ -419,3 +419,60 @@ fn a_typed_api_key_is_never_drawn() {
     }
     assert_eq!(rt.state.draft(&host).map(|d| d.selector_api_key.text.clone()).as_deref(), Some(SECRET), "the real value stays for submit");
 }
+
+/// Saves and starts Gemini from the picker, then presses its API-key sign-in.
+fn picker_signing_in() -> (crate::State, Host, u64) {
+    let (mut s, host) = with_catalog();
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.selector_act(&host, SelectorAct::OpenSetup(GEMINI.into()), &mut tx);
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::SetupStart, &mut tx);
+    let writes = agents_writes(&s, from);
+    s.apply(Output::Reply { call: writes[0].0, result: Ok(Some(json!({ "revision": 4 }))) });
+    s.flush_chat();
+    let spawn = store_calls_of(&s, WsRequestType::SpawnAgent).pop().expect("the saved agent starts");
+    let methods = json!([{ "id": "gemini-key", "name": "Use an API key", "type": "env_var" }]);
+    s.apply(Output::Reply { call: spawn.0, result: Ok(Some(json!({ "agentId": "agent-g", "capabilities": {}, "authMethods": methods }))) });
+    s.flush_chat();
+    s.draft_mut(&host).selector_api_key = rune::TextEdit::new("sk-typed-key");
+    s.selector_act(&host, SelectorAct::SignInApiKey { config_id: GEMINI.into(), method_id: "gemini-key".into() }, &mut tx);
+    s.flush_chat();
+    let (call, _) = store_calls_of(&s, WsRequestType::AuthenticateAgent).pop().expect("authenticate goes to the host");
+    (s, host, call)
+}
+
+#[test]
+fn the_shared_sign_in_dialog_names_the_pickers_agent() {
+    let (s, _, _) = picker_signing_in();
+    assert_eq!(s.agent_auth_name("agent-g"), "Gemini", "the agent's prompts name it, not \"Agent\"");
+    assert_eq!(s.agent_auth_name("agent-other"), "Agent");
+}
+
+#[test]
+fn a_failed_picker_sign_in_stays_on_its_step_and_starts_nothing() {
+    let (mut s, host, call) = picker_signing_in();
+    let before = s.sync.sent.len();
+    let error = WsError { code: "auth_failed".into(), message: "Invalid API key".into(), details: None };
+    s.apply(Output::Reply { call, result: Err(error) });
+    s.flush_chat();
+    assert!(s.composer.selector.signing_in.is_none(), "the method stops spinning");
+    let restarted = s.sync.sent[before..]
+        .iter()
+        .any(|c| matches!(c, Command::Call { kind: WsRequestType::CreateSession | WsRequestType::SpawnAgent, .. }));
+    assert!(!restarted, "a failed sign-in does not start the agent again");
+    assert_eq!(s.draft(&host).and_then(|d| d.selector.setup_config_id.clone()).as_deref(), Some(GEMINI), "the setup stays open");
+}
+
+#[test]
+fn another_agents_authenticate_does_not_settle_the_pickers() {
+    let (mut s, _, _) = picker_signing_in();
+    // An authenticate of another agent (an account dialog's, say) settles on its own.
+    s.acp_step(model::acp::Event::AuthenticateAgent("agent-other".into(), "oauth".into(), None));
+    s.flush_chat();
+    let (call, payload) = store_calls_of(&s, WsRequestType::AuthenticateAgent).pop().expect("the other authenticate");
+    assert_eq!(payload["agentId"], "agent-other");
+    s.apply(Output::Reply { call, result: Ok(Some(json!({}))) });
+    s.flush_chat();
+    assert_eq!(s.composer.selector.signing_in.as_ref().map(|sign| sign.agent_id.as_str()), Some("agent-g"), "still signing in");
+}

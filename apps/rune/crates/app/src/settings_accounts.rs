@@ -296,6 +296,8 @@ impl State {
                     Ok(Some(snapshot)) => {
                         g.snapshot = Some(snapshot);
                         g.error = None;
+                        // A chat's own Account keys its next agent to it.
+                        self.sync_own_account_chats();
                     }
                     Ok(None) => g.error = Some("The host sent no account list".into()),
                     Err(e) => {
