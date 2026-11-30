@@ -240,3 +240,27 @@ fn an_agent_with_no_known_modes_loads_them_when_its_row_opens() {
     let status = rt.state.chat.acp.prepare_status("codex-acp", &cwd);
     assert!(status.preparing || status.prepared || status.error.is_some(), "opening the row prepares the agent");
 }
+
+#[test]
+fn an_open_rows_agent_is_prepared_again_when_its_prepared_chat_goes_away() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    edit(&mut rt, |s| s.subagents_toggle("codex"));
+    let cwd = rt.state.active_project().and_then(|p| p.path.clone()).unwrap_or_default();
+    let key = model::acp::State::prepare_key("codex-acp", &cwd);
+    let busy = |rt: &Runtime<State>| {
+        let status = rt.state.chat.acp.prepare_status("codex-acp", &cwd);
+        status.preparing || status.prepared
+    };
+    assert!(busy(&rt), "opening the row prepares the agent");
+    edit(&mut rt, |s| s.acp_step(model::acp::Event::CancelPreparedChat(key.clone())));
+    rt.invalidate();
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert!(busy(&rt), "the open row prepares its agent again");
+    edit(&mut rt, |s| s.subagents_toggle("codex"));
+    edit(&mut rt, |s| s.acp_step(model::acp::Event::CancelPreparedChat(key.clone())));
+    rt.invalidate();
+    rt.frame(0.3);
+    assert!(!busy(&rt), "a closed row prepares nothing");
+}
