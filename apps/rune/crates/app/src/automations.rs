@@ -47,7 +47,7 @@ pub enum AutoFetch {
     /// A draft's dry run, save, head read or position write (`automation_editor`).
     Edit(String, crate::automation_editor::EditFetch),
     /// The Secrets dialog's list read and its writes (`automation_secrets`).
-    Secret(crate::automation_secrets::SecretFetch),
+    Vault(crate::automation_secrets::VaultFetch),
 }
 
 /// A button's call, as `AutomationDetail`'s `act` names it.
@@ -493,7 +493,7 @@ impl State {
             }
             AutoFetch::Act(act) => self.automation_acted(act, result),
             AutoFetch::Edit(id, edit) => self.automation_edit_replied(id, edit, result),
-            AutoFetch::Secret(fetch) => self.secret_replied(fetch, result),
+            AutoFetch::Vault(fetch) => self.secret_replied(fetch, result),
         }
     }
 
@@ -540,7 +540,7 @@ impl State {
             (Act::Seen, Ok(_)) => {}
             (_, Err(e)) => {
                 let text = message(e);
-                log::warn!("[automations] {act:?} failed: {text}");
+                log::warn!("[automations] {} failed", act.failure());
                 self.toast_error(&format!("{}: {text}", act.failure()), "");
             }
             (Act::RunNow, Ok(run)) => match serde_json::from_value::<Run>(run) {

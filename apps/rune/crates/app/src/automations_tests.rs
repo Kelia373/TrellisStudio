@@ -753,7 +753,7 @@ fn a_late_reply_frees_only_its_own_decision_and_secret_write() {
     s.automations.unsent.clear();
     s.automations.secrets.busy = true;
     s.automation_replied(
-        AutoFetch::Secret(crate::automation_secrets::SecretFetch::Delete("elsewhere".into())),
+        AutoFetch::Vault(crate::automation_secrets::VaultFetch::Delete("elsewhere".into())),
         Err(client::http::HttpError::Network("gone".into())),
     );
     assert!(s.automations.secrets.busy);

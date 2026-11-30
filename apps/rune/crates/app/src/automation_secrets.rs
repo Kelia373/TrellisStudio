@@ -21,7 +21,7 @@ pub const SECRETS_DIALOG: &str = "automation-secrets";
 
 /// A secrets call, and the list read it answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SecretFetch {
+pub enum VaultFetch {
     List {
         project: String,
         request: u64,
@@ -116,7 +116,7 @@ impl State {
             Call::ListSecrets {
                 project_id: project.clone(),
             },
-            AutoFetch::Secret(SecretFetch::List { project, request }),
+            AutoFetch::Vault(VaultFetch::List { project, request }),
         );
     }
 
@@ -157,7 +157,7 @@ impl State {
                 name,
                 value,
             },
-            AutoFetch::Secret(SecretFetch::Set(project)),
+            AutoFetch::Vault(VaultFetch::Set(project)),
         );
     }
 
@@ -174,18 +174,18 @@ impl State {
                 project_id: project.clone(),
                 name,
             },
-            AutoFetch::Secret(SecretFetch::Delete(project)),
+            AutoFetch::Vault(VaultFetch::Delete(project)),
         );
     }
 
     pub(crate) fn secret_replied(
         &mut self,
-        fetch: SecretFetch,
+        fetch: VaultFetch,
         result: Result<serde_json::Value, client::http::HttpError>,
     ) {
         let secrets = &mut self.automations.secrets;
         match fetch {
-            SecretFetch::List { project, request } => {
+            VaultFetch::List { project, request } => {
                 if secrets.project.as_deref() != Some(project.as_str())
                     || request != secrets.request
                 {
@@ -199,11 +199,11 @@ impl State {
                     Err(error) => secrets.error = Some(error),
                 }
             }
-            SecretFetch::Set(project) | SecretFetch::Delete(project)
+            VaultFetch::Set(project) | VaultFetch::Delete(project)
                 if secrets.project.as_deref() != Some(project.as_str()) => {}
-            SecretFetch::Set(_) | SecretFetch::Delete(_) => {
+            VaultFetch::Set(_) | VaultFetch::Delete(_) => {
                 secrets.busy = false;
-                let set = matches!(fetch, SecretFetch::Set(_));
+                let set = matches!(fetch, VaultFetch::Set(_));
                 let operation = if set { "set_secret" } else { "delete_secret" };
                 match crate::automations::decode::<serde_json::Value>(operation, result) {
                     Ok(_) => {

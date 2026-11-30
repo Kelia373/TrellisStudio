@@ -171,17 +171,18 @@ mod debug_tests {
 
     #[test]
     fn a_secret_body_never_prints() {
-        let secret = HttpRequest {
+        let write = HttpRequest {
             method: Method::Put,
             path: "/api/automation-secrets".to_owned(),
             body: Some(serde_json::json!({ "name": "K", "value": "hunter2" })),
             command_id: None,
         };
-        let text = format!("{secret:?}");
-        assert!(!text.contains("hunter2") && text.contains("<redacted>"), "{text}");
+        let text = format!("{write:?}");
+        assert!(!text.contains("hunter2"));
+        assert!(text.contains("<redacted>"));
         let plain = HttpRequest {
             path: "/api/automations".to_owned(),
-            ..secret
+            ..write
         };
         assert!(format!("{plain:?}").contains("hunter2"));
     }
