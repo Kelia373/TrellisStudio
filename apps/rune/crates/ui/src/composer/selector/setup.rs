@@ -6,7 +6,8 @@ use rune::{El, Tx, col, icon, row, text, text_input};
 use theme::Tokens;
 use theme::icons as i;
 
-use super::rows::{agent_glyph, list_message};
+use super::rows::{agent_glyph, list_message, tab_icon_data};
+use crate::agent_icon::AgentIcons;
 use super::{SelectorAct, SelectorHooks, SetupView, SignInView};
 use crate::type_::sans;
 use crate::{Button, ButtonSize, ButtonVariant, Spinner};
@@ -411,6 +412,7 @@ fn note(t: &Tokens, copy: String) -> El {
 /// `PanelAgentSetup`: in-picker agent setup flow.
 pub(super) fn setup_view<S: 'static>(
     t: &'static Tokens,
+    icons: Option<&AgentIcons>,
     key: &str,
     setup: &SetupView<'_>,
     disabled: bool,
@@ -453,7 +455,7 @@ pub(super) fn setup_view<S: 'static>(
                     .center()
                     .radius(12.0)
                     .fill(c.foreground.alpha(0.06))
-                    .child(agent_glyph(t, 18.0, true)),
+                    .child(agent_glyph(t, icons, &tab_icon_data(&setup.tab), 18.0, c.foreground.alpha(0.8))),
             )
             .child(
                 text(title)
