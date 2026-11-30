@@ -18,6 +18,9 @@ pub const QUICK: &str = "__quick_chat__";
 pub enum QuickView {
     /// The launcher of a new quick chat.
     Launcher,
+    /// The quick chat Send started, while its agent spawns and its session is created: the
+    /// placeholder chat `launchChat` opens on Send (`createLaunchPlaceholder`).
+    Starting,
     /// A quick chat the launcher started, by session.
     Chat(String),
 }
@@ -108,24 +111,29 @@ impl State {
     }
 
     /// `leaveQuickChatView`: the quick chat view closes and the project view shows again. A
-    /// quick launch whose chat has not started yet is cancelled, and its draft stays (#2052:
-    /// picking a project, or closing the launcher, before the chat starts cancels it).
+    /// quick launch already sent keeps going, as React's `launchChat` does: its chat opens
+    /// from the rail with the first prompt delivered, so no empty quick chat is left behind.
     pub(crate) fn leave_quick_view(&mut self, reason: &str) {
-        if self.new_chat.quick.take().is_none() {
+        let Some(view) = self.new_chat.quick.take() else {
             return;
-        }
-        if self.composer.launching.as_ref().is_some_and(crate::launch::Launch::quick) {
-            self.composer.launching = None;
-            log::info!("[new-chat] reason={reason} cancelled a quick launch that had not started");
+        };
+        if view == QuickView::Starting {
+            log::info!("[new-chat] reason={reason} left a starting quick chat; its launch goes on");
         }
         log::info!("[new-chat] reason={reason} left the quick chat view");
     }
 
     /// Escape over the launcher overlay, or over the quick chat launcher, closes it (the
-    /// launcher's `dismiss`).
+    /// launcher's `dismiss`). Over a quick chat that is still starting it calls the launch
+    /// off: the draft stays and the spawned agent is killed (`LaunchAbort`).
     pub(crate) fn close_launcher_overlay(&mut self) -> bool {
         match self.new_chat.quick {
             Some(QuickView::Launcher) => {
+                self.leave_quick_view("agentLauncher.dismiss");
+                return true;
+            }
+            Some(QuickView::Starting) => {
+                self.cancel_launch("agentLauncher.dismiss");
                 self.leave_quick_view("agentLauncher.dismiss");
                 return true;
             }
