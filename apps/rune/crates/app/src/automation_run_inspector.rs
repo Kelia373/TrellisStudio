@@ -325,12 +325,18 @@ fn output(t: &'static Tokens, step: &Step, open: bool, phone: bool) -> El {
             );
         }
         section = section.child(
-            ui::base::scroll_area::scroll_area(t, "automation-output-scroll", content)
+            // React's `max-h-80 overflow-auto`: the box hugs short output and
+            // scrolls past 320 pt. A grow-based scroll area would lay out 0 pt
+            // tall here, inside the inspector's own scroll.
+            col()
+                .key("automation-output-scroll")
                 .w_full()
                 .max_h(320.0)
                 .radius(8.0)
                 .border(1.0, c.border)
-                .fill(c.background),
+                .fill(c.background)
+                .child(content)
+                .scroll(rune::ScrollSpec { stick_bottom: false }),
         );
     }
     section
