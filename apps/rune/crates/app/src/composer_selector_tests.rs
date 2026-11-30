@@ -549,3 +549,31 @@ fn the_pickers_agent_tabs_and_chip_draw_each_agents_logo_not_a_generic_robot() {
     assert_eq!(letter_under(&format!("{key}-tab-agent-1")).as_deref(), Some("A"), "a custom agent falls back to its letter");
     assert_eq!(letter_under(&format!("{key}-agent")).as_deref(), Some("C"), "the chip shows the launcher's agent");
 }
+
+#[test]
+fn clearing_a_search_starts_the_model_load_the_search_held_back() {
+    let (mut s, host) = with_catalog();
+    s.open_new_chat(None, None, "test");
+    let mut tx = rune::Tx::default();
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.draft_mut(&host).selector_search = rune::TextEdit::new("zzz");
+    s.selector_act(&host, SelectorAct::SearchChanged, &mut tx);
+
+    // The saved-list read finds nothing while the search hides the loading view.
+    let key = s.device_key("agents/model-catalog/agent-1");
+    let call = store_calls(&s, WsRequestType::StoreRead, from)
+        .into_iter()
+        .find(|(_, k, _)| *k == key)
+        .map(|(c, _, _)| c)
+        .expect("the saved list is read");
+    s.apply(Output::Reply { call, result: Ok(Some(json!({ "revision": 0 }))) });
+    s.flush_chat();
+    assert!(store_calls_of(&s, WsRequestType::SpawnAgent).is_empty(), "no start behind a search");
+
+    s.draft_mut(&host).selector_search = rune::TextEdit::new("");
+    s.selector_act(&host, SelectorAct::SearchChanged, &mut tx);
+    s.flush_chat();
+    assert!(!store_calls_of(&s, WsRequestType::SpawnAgent).is_empty(), "clearing the search starts the agent");
+    assert!(matches!(launcher_view(&s, &host), model::selector::PanelView::Loading { .. }));
+}

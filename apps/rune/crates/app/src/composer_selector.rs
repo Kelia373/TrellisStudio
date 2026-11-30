@@ -162,6 +162,8 @@ impl State {
                 let draft = self.draft_mut(host);
                 let query = draft.selector_search.text.clone();
                 draft.selector.set_query(query);
+                // Clearing a search can bring back a loading view nothing started yet.
+                self.selector_load_models(host);
             }
             SelectorAct::SearchKey(key) => self.selector_key(host, key, tx),
             SelectorAct::SelectTab(config_id) => self.selector_open_agent(host, &config_id, tx),
