@@ -286,6 +286,7 @@ fn start_and_wait_descriptions_document_background_wake_and_keep_wait_cap() {
     assert!(WAIT_DESCRIPTION.contains("Waiting is optional"));
     assert_eq!(WAIT_MAX_MS, 45_000);
     assert!(WAIT_DESCRIPTION.contains("maximum 45000"));
+    assert!(WAIT_DESCRIPTION.contains("tell the user, then end your turn"));
 }
 
 #[test]

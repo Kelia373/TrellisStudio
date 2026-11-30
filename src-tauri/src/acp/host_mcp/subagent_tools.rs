@@ -190,6 +190,11 @@ pub const WAIT_TIMED_OUT_NEXT: &str = "It is still running. When it finishes, Tr
 result to this chat as a new message, even after your turn ends. Do other work or end your turn; \
 do not call subagent_wait again just to keep waiting.";
 
+/// `next` on a timed-out `subagent_wait` whose run waits for a tool approval.
+pub const WAIT_APPROVAL_NEXT: &str = "It is waiting for the user to approve a tool in this chat. \
+Tell the user, then end your turn: when it finishes, Troupe sends its result to this chat as a \
+new message.";
+
 pub const LIST_AGENTS_DESCRIPTION: &str = "List the sub-agent profiles you can start, and the \
 limits that apply. Returns JSON {agents: [{agentId, name, agent, allowed, defaultModel, \
 description}], enabled, maxRunning, maxDepth}. Each entry is a profile: agentId is the id to \
@@ -240,7 +245,7 @@ result before you can go on (or to fetch a full result that was truncated). Retu
 is still working when the time is up, returns {subagentId, state, timedOut: true, next}; that is not \
 an error and the subagent keeps running. Follow `next`: end your turn and let its result arrive \
 as a new message instead of calling subagent_wait again. State requires_action means it waits for the user to \
-approve a tool in this chat: tell the user, then wait again. After it settles, use \
+approve a tool in this chat: tell the user, then end your turn. After it settles, use \
 subagent_send to resume it with a follow-up.";
 
 pub const STATUS_DESCRIPTION: &str = "Report this chat's subagents without waiting: every run, \
