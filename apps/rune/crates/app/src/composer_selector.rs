@@ -553,7 +553,7 @@ impl State {
 
     // ----- saved model lists and the host catalog -----
 
-    fn read_catalog(&mut self, config_id: &str) {
+    pub(crate) fn read_catalog(&mut self, config_id: &str) {
         if !self.composer.selector.catalogs.request_read(config_id) {
             return;
         }

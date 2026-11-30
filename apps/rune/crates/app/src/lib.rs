@@ -124,6 +124,7 @@ mod settings_mcp_json;
 mod settings_pages;
 mod settings_profiles;
 mod settings_shortcuts;
+mod settings_subagent_picker;
 mod settings_subagents;
 #[cfg(test)]
 mod settings_tests;

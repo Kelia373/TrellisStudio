@@ -210,6 +210,55 @@ pub fn subtitle(profile: &Object, agent_name: &str) -> String {
     profile.get("description").and_then(Value::as_str).map_or_else(|| format!("{agent_name}. No note yet."), str::to_owned)
 }
 
+/// `withAgent`: the fields that move a profile to `agent`, with that agent's own model, mode
+/// and options (a model picked with the agent, and its option values, when given).
+#[must_use]
+pub fn with_agent(agent: &str, pick: Option<(&str, Object)>) -> Vec<(&'static str, Value)> {
+    let (model, values) = match pick {
+        Some((model, values)) => (json!(model), Value::Object(values)),
+        None => (Value::Null, json!({})),
+    };
+    vec![("agentId", json!(agent)), ("model", model), ("mode", Value::Null), ("configOptions", values)]
+}
+
+/// `pendingWithModel` saved on a profile: the model, and its option set to it when the agent
+/// lists models in a config option (`model_config_id`).
+#[must_use]
+pub fn with_model(profile: &Object, model: &str, model_config_id: Option<&str>) -> Vec<(&'static str, Value)> {
+    let mut values = profile.get("configOptions").and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(option) = model_config_id {
+        values.insert(option.to_owned(), json!(model));
+    }
+    vec![("model", json!(model)), ("configOptions", Value::Object(values))]
+}
+
+/// `withSavedValues` for models: the agent's `(id, name)` choices with the profile's saved
+/// model added when the agent does not list it (any more), so a saved value stays visible.
+#[must_use]
+pub fn with_saved_model(mut choices: Vec<(String, String)>, saved: Option<&str>) -> Vec<(String, String)> {
+    if let Some(model) = saved.filter(|m| !m.is_empty())
+        && !choices.iter().any(|(id, _)| id == model)
+    {
+        choices.push((model.to_owned(), model.to_owned()));
+    }
+    choices
+}
+
+/// `withSavedValues` for modes: the agent's `SessionModeState` with the profile's saved mode
+/// current, added when the agent does not list it. None when there are no modes at all.
+#[must_use]
+pub fn with_saved_mode(modes: Option<&Value>, saved: Option<&str>) -> Option<Value> {
+    let mut available: Vec<Value> = modes.and_then(|m| m.get("availableModes")).and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut current = modes.and_then(|m| m.get("currentModeId")).cloned().unwrap_or(Value::Null);
+    if let Some(mode) = saved.filter(|m| !m.is_empty()) {
+        if !available.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(mode)) {
+            available.push(json!({ "id": mode, "name": mode }));
+        }
+        current = json!(mode);
+    }
+    (!available.is_empty()).then(|| json!({ "currentModeId": current, "availableModes": available }))
+}
+
 #[cfg(test)]
 #[path = "subagents_tests.rs"]
 mod tests;
