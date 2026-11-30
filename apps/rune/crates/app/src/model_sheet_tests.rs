@@ -40,6 +40,9 @@ fn phone_chat_on(claude: &str) -> Runtime<State> {
             send: ui::composer::Send::Text { text: String::new() },
         };
         s.install_launched_chat("chat-1", "agent-1", &launch);
+        // As `launch_created` records a launched chat.
+        s.composer.namespaces.insert("chat-1".into(), format!("config:{claude}"));
+        s.composer.launched.insert("chat-1".into(), crate::composer::Launched { project_id: "p-a".into(), cwd: "/work".into() });
         let created = json!({
             "agentId": "agent-1",
             "sessionId": "chat-1",
@@ -230,6 +233,16 @@ fn the_usage_card_shows_the_claude_accounts_five_hour_use() {
             true
         });
     }
+    let card = rt.state.sheet_usage(&host()).expect("a usage card");
+    assert_eq!(
+        card.claude,
+        Some(ui::composer::selector::sheet::ClaudeUsage::Reading {
+            label: "5-hour".into(),
+            percent: 42,
+            tone: model::settings::accounts::UsageTone::Normal,
+            account: "Personal".into()
+        })
+    );
     tap(&mut rt, "composer-chat-chat-1-agent");
     let label = rt.elements().iter().find(|e| e.key.as_deref() == Some("model-sheet-usage-claude")).and_then(|e| e.label.clone());
     assert_eq!(label.as_deref(), Some("Usage, 42%, 5-hour limit · Personal"));

@@ -216,7 +216,7 @@ impl State {
 
     /// `UsageCard`: the Claude account the chat (or the launcher's project) runs, and the
     /// chat's context window.
-    fn sheet_usage(&self, host: &Host) -> Option<UsageCard> {
+    pub(crate) fn sheet_usage(&self, host: &Host) -> Option<UsageCard> {
         let claude = self.sheet_claude_usage(host);
         let context_percent = self.usage_view(host).map(|u| u.percent().round() as u32);
         (claude.is_some() || context_percent.is_some()).then_some(UsageCard { claude, context_percent })

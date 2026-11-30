@@ -187,7 +187,7 @@ impl Row {
         match self.accessory {
             Accessory::Check(on) => {
                 let check = icon(&i::CHECK, 16.0).color(c.foreground).a11y_hidden();
-                main = main.child(if on { check } else { check.opacity(0.0) }).selected(on);
+                main = main.child(if on { check } else { check.opacity(0.0) }).checked(on);
             }
             Accessory::Chevron => main = main.child(icon(&i::CHEVRON_RIGHT, 16.0).color(c.muted_foreground).a11y_hidden()),
             Accessory::None => {}
@@ -614,12 +614,12 @@ fn model_rows<S: 'static>(
                     .key(format!("{key}-star"))
                     .role("button")
                     .label(if on { "Remove from favorites" } else { "Add to favorites" })
-                    .selected(on)
+                    .checked(on)
                     .disabled(sel.disabled)
                     .w(44.0)
                     .self_stretch()
                     .center()
-                    .child(icon(if on { &i::STAR_FILLED } else { &i::STAR }, 16.0).color(if on { c.foreground } else { c.muted_foreground.alpha(0.6) }));
+                    .child(icon(&i::STAR, 16.0).color(if on { c.foreground } else { c.muted_foreground.alpha(0.6) }));
                 if !sel.disabled {
                     star = star.on_press_tx(send(hooks, toggle));
                 }
@@ -711,7 +711,7 @@ fn options_card<S: 'static>(t: &'static Tokens, spec: &SheetSpec<'_>, hooks: &Sh
                 let mut r = Row::new(t, format!("{KEY}-option-{id}"), label.clone());
                 r.value = Some(Switch::new(checked).size(SwitchSize::Ios).disabled(disabled).label(label).build(t));
                 r.disabled = disabled;
-                r.build(t, Some(send(hooks, toggle)), None).selected(checked)
+                r.build(t, Some(send(hooks, toggle)), None).checked(checked)
             }
             ChoiceSection::Radio { id, label, value, choices, .. } => {
                 let current = choices.iter().find(|ch| Some(&ch.value) == value.as_ref());
