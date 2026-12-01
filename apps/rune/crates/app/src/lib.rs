@@ -74,6 +74,8 @@ mod composer_sheet;
 mod composer_view;
 mod controls;
 mod editor_host;
+mod editor_images;
+mod html_preview_host;
 mod viewer_host;
 mod explorer_host;
 mod first_run;
@@ -335,6 +337,10 @@ pub struct State {
     pub(crate) canvas_host: canvas_host::CanvasHost,
     /// The server-hosted browser panes: sessions, screencast pixels and agent control state.
     pub browser: browser_host::BrowserUi,
+    /// Pictures for the Markdown editor preview's images.
+    pub(crate) editor_images: Option<std::rc::Rc<editor_images::EditorImages>>,
+    /// The HTML files' preview sessions.
+    pub(crate) html_previews: html_preview_host::HtmlPreviews,
     /// The New Worktree dialog and the worktree progress ops.
     pub worktrees: worktrees::WorktreesUi,
     /// System notifications: what was seen, the timers and the clicks.
@@ -418,6 +424,8 @@ impl Default for State {
             canvases: ui::canvas::Canvases::default(),
             canvas_host: canvas_host::CanvasHost::default(),
             browser: browser_host::BrowserUi::default(),
+            editor_images: None,
+            html_previews: html_preview_host::HtmlPreviews::default(),
             worktrees: worktrees::WorktreesUi::default(),
             notify: notify::NotifyUi::default(),
             waker: None,
@@ -507,6 +515,10 @@ fn setup(state: &mut State, wake: Waker) {
     state.chat.images = Some(chat_images::ChatImages::new(wake.clone()));
     state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
     state.viewers.images = Some(rune::ImageCache::new(wake.clone()));
+    let editor_images = editor_images::EditorImages::new(wake.clone());
+    let lookup = editor_images.clone();
+    state.editors.images = Some(std::rc::Rc::new(move |file: &str, src: &str| lookup.get(file, src)));
+    state.editor_images = Some(editor_images);
     state.viewers.waker = Some(wake.clone());
     #[cfg(target_arch = "wasm32")]
     composer_attach_web::install_drop(wake.clone());
@@ -585,7 +597,10 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let (canvas_changed, next_canvas) = state.pump_canvases(tx);
     changed |= canvas_changed;
     changed |= state.pump_browsers(tx);
+    state.pump_editor_images();
+    let next_html_preview = state.pump_html_previews(now);
     let waits = [
+        next_html_preview,
         state.toasts.next_expiry(),
         next_retry,
         next_wait,

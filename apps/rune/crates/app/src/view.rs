@@ -21,6 +21,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
     // The composers this frame draws record themselves: a page drop lands only in one of them.
     s.composer.attach.shown.borrow_mut().clear();
+    // The HTML preview panes this frame draws record themselves; one not drawn closes.
+    s.html_previews.shown_now.borrow_mut().clear();
+    s.browser.embedded_now.borrow_mut().clear();
     s.zoom.apply(cx);
     ui::overlay::history::sync(s.overlays.depth());
     let size = cx.layout_size(ROOT);
@@ -103,13 +106,15 @@ fn editors_mut(s: &mut State) -> &mut ui::editor::Editors {
     &mut s.editors
 }
 
-/// An editor tab's body: the code editor for its file.
-fn editor_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab) -> Option<El> {
+/// An editor tab's body: the code editor for its file, with an HTML file's preview.
+fn editor_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab, phone: bool) -> Option<El> {
     let model::workspace::Tab::Editor { file_path, .. } = tab else {
         return None;
     };
+    let html = move |s: &State, path: &str| s.html_preview_pane(t, path, phone);
+    let host = ui::editor::PreviewHost { phone, html: &html };
     ui::viewers::view(s, |s: &State| &s.viewers, |s: &mut State| &mut s.viewers, t, file_path)
-        .or_else(|| ui::editor::view(s, editors, editors_mut, t, file_path))
+        .or_else(|| ui::editor::view_with(s, editors, editors_mut, t, file_path, &host))
 }
 
 fn desktop_frame(
@@ -244,7 +249,7 @@ fn main_area(
                 .or_else(|| crate::chat_view::tab_body(s, t, tab, ui::composer::view::Place::Chat))
                 .or_else(|| crate::git_diff::tab_body(s, t, tab))
                 .or_else(|| crate::github_item_view::tab_body(s, t, tab, false, &mut menus.borrow_mut()))
-                .or_else(|| editor_body(s, t, tab))
+                .or_else(|| editor_body(s, t, tab, false))
                 .or_else(|| crate::automations_view::tab_body(s, t, tab, false))
                 .or_else(|| s.canvas_tab_body(t, tab, false))
                 .or_else(|| s.browser_tab_body(t, tab, false, &mut menus.borrow_mut()))
@@ -554,7 +559,7 @@ fn workspace_main(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
     }
     // A file the Files sheet opened.
     if let Some(tab @ model::workspace::Tab::Editor { .. }) = active_phone_tab(s)
-        && let Some(body) = editor_body(s, t, tab)
+        && let Some(body) = editor_body(s, t, tab, true)
     {
         return col().key("workspace-main").grow(1.0).w_full().min_h(0.0).child(body);
     }

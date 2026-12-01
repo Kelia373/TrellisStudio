@@ -69,6 +69,8 @@ pub enum Fetch {
     FolderEmpty(String),
     /// A step of a new project's creation run.
     NewProject(u64),
+    /// An `/html-preview/*` call of an HTML file's preview.
+    HtmlPreview(crate::html_preview_host::HtmlFetch),
 }
 
 pub type Fetched = (Fetch, Result<Value, HttpError>);
@@ -207,6 +209,11 @@ mod imp {
             }
             log::info!("[app] connecting to {url}");
             Host { commands, outputs, config, wake, fetched, media: mpsc::channel(), streamed: mpsc::channel(), previews }
+        }
+
+        /// The server's address, as this client reaches it.
+        pub fn base_url(&self) -> &str {
+            self.config.base_url.trim_end_matches('/')
         }
 
         /// GETs `path` off the window's thread; the answer comes back through [`Host::fetched`].
@@ -364,6 +371,11 @@ mod imp {
                 media: Rc::default(),
                 streamed: Rc::default(),
             }
+        }
+
+        /// The server's address, as this client reaches it.
+        pub fn base_url(&self) -> &str {
+            self.config.base_url.trim_end_matches('/')
         }
 
         /// GETs `path` with the page's `fetch`; the answer comes back through [`Host::fetched`].

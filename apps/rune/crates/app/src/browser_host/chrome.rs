@@ -451,7 +451,7 @@ impl State {
     /// The page's script dialog, modal over this tab's viewport only, the
     /// way a browser shows a tab-modal dialog. An agent's tab shows what the
     /// page asked; the agent answers it.
-    pub(super) fn browser_dialog_overlay(&self, t: &'static Tokens, tab_id: &str, phone: bool) -> Option<El> {
+    pub(crate) fn browser_dialog_overlay(&self, t: &'static Tokens, tab_id: &str, phone: bool) -> Option<El> {
         let tab = self.browser.session.tabs.get(tab_id)?;
         let dialog = tab.dialog.as_ref()?;
         let rt = self.browser.panes.get(tab_id)?;

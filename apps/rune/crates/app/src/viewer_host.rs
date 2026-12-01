@@ -34,6 +34,7 @@ impl State {
                 client::http::HttpError::Network(m) => ("NETWORK_ERROR".to_owned(), m),
                 client::http::HttpError::InProgress => ("COMMAND_IN_PROGRESS".to_owned(), String::new()),
             });
+            self.editor_image_read(&path, &result);
             self.viewers.loaded(&path, result);
         }
         changed |= self.viewers.pump();

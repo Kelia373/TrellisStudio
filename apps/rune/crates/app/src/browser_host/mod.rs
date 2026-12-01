@@ -68,6 +68,9 @@ pub struct PaneRuntime {
     /// The zoom factor last sent to the page, re-sent after a load since
     /// the host applies it to the document.
     pub applied_zoom: f64,
+    /// A pane another view draws (an HTML file's preview), not a workspace tab: the
+    /// workspace's tab reconciling leaves it alone and its owner closes it.
+    pub embedded: bool,
 }
 
 impl PaneRuntime {
@@ -90,6 +93,7 @@ impl PaneRuntime {
             dialog_seen: false,
             file_pick: None,
             applied_zoom: 1.0,
+            embedded: false,
         }
     }
 }
@@ -118,6 +122,9 @@ pub struct BrowserUi {
     /// When (State::now, ms) each consent ticket first showed in a pane strip;
     /// its answers arm [`controls::CONSENT_ARM_DELAY_MS`] later.
     pub(crate) consent_shown: BTreeMap<String, f64>,
+    /// Embedded panes drawn in the latest `view` pass; `sync_browser_panes` adds them to
+    /// the visible set.
+    pub(crate) embedded_now: RefCell<BTreeSet<String>>,
 }
 
 impl BrowserUi {
@@ -164,6 +171,41 @@ impl State {
         log::info!("[browser] opened pane tab");
         if !initial_url.is_empty() {
             self.request_browser_open(&tab_id, &initial_url);
+        }
+    }
+
+    /// A browser pane `tab_id` that another view draws (see [`PaneRuntime::embedded`]),
+    /// for the active project; false without one.
+    pub(crate) fn open_embedded_browser(&mut self, tab_id: &str) -> bool {
+        let Some(project_id) = self.active_project().map(|p| p.id.clone()) else {
+            return false;
+        };
+        step_session(&mut self.browser.session, SessionEvent::CreateTab(tab_id.to_owned(), String::new()), now_u64());
+        let mut rt = PaneRuntime::new(project_id, "");
+        rt.embedded = true;
+        self.browser.panes.insert(tab_id.to_owned(), rt);
+        true
+    }
+
+    /// Drops the pane `id`: stops its screencast and closes its host tab.
+    pub(crate) fn close_browser_runtime(&mut self, id: &str) {
+        self.sync_browser_watch(id, false);
+        if let Some(rt) = self.browser.panes.remove(id)
+            && let Some(host_tab_id) = rt.host_tab_id
+        {
+            let mut payload = json!({ "tabId": host_tab_id });
+            if !rt.project_id.is_empty() {
+                payload["projectId"] = json!(rt.project_id);
+            }
+            if let Some(sid) = rt.session_id {
+                payload["sessionId"] = json!(sid);
+            }
+            self.raw_call("browser_tab_close", payload, Pending::Browser(BrowserWsPending::Close { host_tab_id }));
+        }
+        step_session(&mut self.browser.session, SessionEvent::RemoveTab(id.to_owned()), now_u64());
+        self.browser.reported_visible.remove(id);
+        if self.browser.focused.as_deref() == Some(id) {
+            self.browser.focused = None;
         }
     }
 

@@ -1,0 +1,57 @@
+use super::EditorImages;
+
+const FILE: &str = "/root/game/docs/workflow.md";
+
+fn store() -> std::rc::Rc<EditorImages> {
+    let store = EditorImages::new(std::sync::Arc::new(|| {}));
+    store.set_root(Some("/root/game".into()));
+    store
+}
+
+#[test]
+fn a_local_image_is_read_once_per_path_and_then_shows() {
+    let store = store();
+    assert!(store.get(FILE, "assets/guide.png").is_none());
+    assert!(store.get(FILE, "./assets/guide.png").is_none());
+    assert_eq!(store.take_wanted(), vec!["/root/game/docs/assets/guide.png".to_owned()]);
+    // While it reads, asking again starts no second read.
+    assert!(store.get(FILE, "assets/guide.png").is_none());
+    assert!(store.take_wanted().is_empty());
+    assert!(store.loaded("/root/game/docs/assets/guide.png", Some(vec![0x89, b'P', b'N', b'G'])));
+    assert!(store.get(FILE, "assets/guide.png").is_some(), "the read bytes became a picture");
+}
+
+#[test]
+fn a_refused_read_stays_broken_without_asking_again() {
+    let store = store();
+    store.get(FILE, "missing.png");
+    store.take_wanted();
+    assert!(store.loaded("/root/game/docs/missing.png", None));
+    assert!(store.get(FILE, "missing.png").is_none());
+    assert!(store.take_wanted().is_empty());
+}
+
+#[test]
+fn reads_it_did_not_start_are_not_its_own() {
+    let store = store();
+    assert!(!store.loaded("/root/game/docs/shot.png", Some(Vec::new())));
+}
+
+#[test]
+fn images_outside_the_project_and_web_images_are_never_read() {
+    let store = store();
+    assert!(store.get(FILE, "../../etc/x.png").is_none());
+    assert!(store.get(FILE, "/etc/passwd").is_none());
+    assert!(store.get(FILE, "https://img.example/a.png").is_none());
+    assert!(store.take_wanted().is_empty());
+    store.set_root(None);
+    assert!(store.get(FILE, "assets/a.png").is_none());
+    assert!(store.take_wanted().is_empty());
+}
+
+#[test]
+fn a_data_image_decodes_in_process() {
+    let store = store();
+    assert!(store.get(FILE, "data:image/png;base64,iVBORw0KGgo=").is_some());
+    assert!(store.take_wanted().is_empty());
+}
