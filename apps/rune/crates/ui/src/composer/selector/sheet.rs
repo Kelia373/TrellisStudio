@@ -394,7 +394,7 @@ fn list<S: 'static>(t: &'static Tokens, spec: &SheetSpec<'_>, hooks: &SheetHooks
         }
         PanelView::Install { tab, entry, installing, install_blocked, can_install } => {
             let act = hooks.selector.clone();
-            let el = install_state(t, KEY, tab, entry.id.clone(), entry_disable_reason(entry), *installing, *install_blocked, *can_install, &act);
+            let el = install_state(t, KEY, tab, tab.config_id.clone(), entry_disable_reason(entry), *installing, *install_blocked, *can_install, &act);
             (el, 0)
         }
         PanelView::Effective { catalog, favorites, stale } => {
