@@ -136,7 +136,7 @@ fn platform_fallback_dirs() -> Vec<String> {
     {
         ["ProgramFiles", "ProgramFiles(x86)"]
             .into_iter()
-            .filter_map(|var| std::env::var_os(var))
+            .filter_map(std::env::var_os)
             .filter(|dir| !dir.is_empty())
             .map(|dir| {
                 PathBuf::from(dir)
