@@ -16,7 +16,7 @@ use crate::acp::host_mcp::subagent_tools::{
     MessageParentInput, SubagentAnswerInput, SubagentRefInput, SubagentSendInput,
     SubagentStartInput, SubagentStatusInput, SubagentTaskCancelInput, SubagentTaskCreateInput,
     SubagentTaskSpecInput, SubagentTool, SubagentWaitInput, SubagentWorkspaceInput,
-    BACKGROUND_WAKE_HINT, WAIT_MAX_MS, WAIT_MIN_MS,
+    BACKGROUND_WAKE_HINT, WAIT_APPROVAL_NEXT, WAIT_MAX_MS, WAIT_MIN_MS, WAIT_TIMED_OUT_NEXT,
 };
 use crate::acp::host_mcp::FrameReply;
 use crate::acp::orchestrator::{
@@ -340,6 +340,11 @@ async fn wait(
             "subagentId": run.0,
             "state": state_name(state),
             "timedOut": true,
+            "next": if state == RunState::RequiresAction {
+                WAIT_APPROVAL_NEXT
+            } else {
+                WAIT_TIMED_OUT_NEXT
+            },
         })),
         Err(_) => not_found(),
     }

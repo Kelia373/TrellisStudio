@@ -102,7 +102,8 @@ fn a_run_out_of_time_disposes_its_session_then_fails() {
     assert_eq!(
         answered,
         vec![Effect::ActionRejected {
-            message: "Error: Commit message generation timed out".into()
+            message: "Error: Commit message generation timed out".into(),
+            request: None,
         }]
     );
     assert!(state.sessions.is_empty());
@@ -172,7 +173,8 @@ fn a_dispose_out_of_time_is_logged_and_the_run_answers() {
                 "Failed to dispose temporary ACP session t1: Error: Temporary ACP session disposal timed out".into()
             ),
             Effect::ActionRejected {
-                message: "Error: The ACP agent attempted to use a tool".into()
+                message: "Error: The ACP agent attempted to use a tool".into(),
+                request: None,
             },
         ]
     );

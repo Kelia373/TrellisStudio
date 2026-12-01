@@ -59,8 +59,13 @@ pub enum Effect {
         agent_id: String,
         session_id: String,
     },
-    /// The action the user took failed; show this.
-    ActionRejected { message: String },
+    /// The action the user took failed; show this. `request` names the action when it
+    /// carried an id (an open from history), so its caller can tell its own refusal.
+    ActionRejected {
+        message: String,
+        #[serde(skip_serializing)]
+        request: Option<RequestId>,
+    },
     /// Send `Event::QueueRetryDue` with this generation after `delay_ms`.
     RetryQueueAfter {
         session_id: String,
@@ -546,6 +551,7 @@ impl Effect {
     pub(crate) fn rejected(message: impl std::fmt::Display) -> Self {
         Self::ActionRejected {
             message: format!("Error: {message}"),
+            request: None,
         }
     }
 
@@ -554,6 +560,7 @@ impl Effect {
     pub(crate) fn rejected_by(error: &HostError) -> Self {
         Self::ActionRejected {
             message: error_text(error),
+            request: None,
         }
     }
 

@@ -109,7 +109,7 @@ pub use event::Event;
 pub use switch::agent_wide_values;
 pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
 pub use history::{OpenHistoryOptions, OpenHistoryRequest};
-pub use restart::reload_confirm_text;
+pub use restart::{RetryWire, reload_confirm_text};
 pub use import::RequestId;
 use mcp::{McpBook, RegistryOp};
 pub use plan::is_plan_tool;
@@ -352,6 +352,11 @@ pub struct Book {
     /// Sessions whose `loadOlderMessages` is in flight.
     #[serde(skip)]
     pub(crate) loading_older: BTreeSet<String>,
+    /// Per session, the window head that paging found no older history before. A load at
+    /// the same head does nothing until the window trims, so each streamed row seen with the
+    /// top on screen does not read the payload again.
+    #[serde(skip)]
+    pub(crate) at_oldest: BTreeMap<String, String>,
     /// Sessions whose history is known durable, so their window may trim.
     #[serde(skip)]
     pub(crate) durable_history: BTreeSet<String>,
@@ -648,7 +653,7 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.mark_resume_failed(&session_id, &reason);
         }
         Event::ReloadChat(session_id) => state.reload_chat(session_id, env, &mut fx),
-        Event::RetryCrashedSession(session_id) => state.retry_crashed_session(session_id, env, &mut fx),
+        Event::RetryCrashedSession(session_id, wire) => state.retry_crashed_session(session_id, wire, env, &mut fx),
         Event::TurnEnd(end) => state.on_turn_end(end, env, &mut fx),
         Event::SendPrompt(session_id, text) => {
             let blocks = vec![serde_json::json!({ "type": "text", "text": text })];

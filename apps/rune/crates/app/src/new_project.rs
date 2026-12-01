@@ -77,7 +77,25 @@ fn refusal(e: HttpError) -> String {
 
 /// The fallback shell when detection found none (`navigator.platform`'s).
 fn fallback_shell() -> &'static str {
-    if cfg!(windows) { "powershell" } else { "bash" }
+    if client_windows() { "powershell" } else { "bash" }
+}
+
+/// `navigator.platform.startsWith('Win')`.
+pub(crate) fn is_windows_platform(platform: &str) -> bool {
+    platform.starts_with("Win")
+}
+
+/// Whether the client runs on Windows: the browser's own platform on the web build (the wasm
+/// target has no OS of its own), the build's OS on the desktop.
+pub(crate) fn client_windows() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window().and_then(|w| w.navigator().platform().ok()).is_some_and(|p| is_windows_platform(&p))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(windows)
+    }
 }
 
 impl State {
@@ -268,6 +286,23 @@ impl State {
         }
     }
 
+    /// The server link is being replaced: the old server's answers never come, so a run with
+    /// a call out to it fails, and a listing in flight shows its error, instead of either
+    /// waiting forever. Runs still holding a call (no server yet) send it to the new one.
+    pub(crate) fn new_project_link_replaced(&mut self) {
+        const SWITCHED: &str = "The server connection changed";
+        let stuck: Vec<u64> = self.new_project.runs.iter().filter(|r| r.held.is_none()).map(|r| r.id).collect();
+        for id in stuck {
+            log::info!("[new-project] run {id}: the server changed while it ran");
+            self.advance_run(id, Next::Failed(SWITCHED.to_owned()));
+        }
+        let picker = &mut self.new_project.picker;
+        if picker.loading {
+            let (session, path) = (picker.session, picker.current.clone());
+            picker.listed(session, &path, Err(SWITCHED.to_owned()));
+        }
+    }
+
     /// Sends the calls runs held while there was no server link (Create before the setup or
     /// token screen connected).
     pub(crate) fn new_project_flush(&mut self) {
@@ -334,7 +369,7 @@ impl State {
         ui.picker.session += 1;
         self.overlays.open(PICKER);
         if let Some(catalog) = &self.composer.selector.acp_catalog {
-            let start = np::picker::initial_path(np::picker::host_os(catalog), cfg!(windows));
+            let start = np::picker::initial_path(np::picker::host_os(catalog), client_windows());
             self.folder_picker_load(&start);
             return;
         }
@@ -352,7 +387,7 @@ impl State {
             return;
         }
         let os = self.composer.selector.acp_catalog.as_ref().and_then(np::picker::host_os).map(str::to_owned);
-        let start = np::picker::initial_path(os.as_deref(), cfg!(windows));
+        let start = np::picker::initial_path(os.as_deref(), client_windows());
         self.folder_picker_load(&start);
     }
 
@@ -367,7 +402,7 @@ impl State {
             return Some(deadline);
         }
         log::info!("[new-project] the agent catalog did not answer; the picker starts at the client's root");
-        self.folder_picker_load(&np::picker::initial_path(None, cfg!(windows)));
+        self.folder_picker_load(&np::picker::initial_path(None, client_windows()));
         None
     }
 

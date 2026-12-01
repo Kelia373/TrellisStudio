@@ -52,6 +52,17 @@ impl State {
                 }
             }
         }
+        // A line waiting for a file with no text tab (closed, or shown by a viewer) waits no more.
+        let orphaned: Vec<String> = self
+            .editors
+            .lines
+            .keys()
+            .filter(|p| ui::viewers::viewer_for_path(p).is_some() || (!shown.contains(*p) && !self.editors.docs.docs.contains_key(*p)))
+            .cloned()
+            .collect();
+        for path in orphaned {
+            self.editors.lines.remove(&path);
+        }
         if self.workspace.record().is_none() {
             return;
         }

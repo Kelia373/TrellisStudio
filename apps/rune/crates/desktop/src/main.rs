@@ -100,6 +100,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
         troupe_app::set_shell_bar(menu::bar);
     }
     troupe_app::set_notifier(services::notify_notice);
+    troupe_app::set_explorer_openers(troupe_app::ExplorerOpeners { open_external: services::open_external, reveal: services::reveal_path });
     let mut spec = troupe_app::spec(launch);
     spec.size = window::DEFAULT_SIZE;
     spec.min_size = Some(window::MIN_SIZE);

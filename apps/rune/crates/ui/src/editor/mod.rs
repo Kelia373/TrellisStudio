@@ -159,12 +159,43 @@ pub struct Editors {
     pub now: f64,
     /// A field for handlers whose file closed under them.
     pub spare: TextEdit,
+    /// Lines to put the caret on once their file has loaded (an explorer search match).
+    pub lines: BTreeMap<String, usize>,
 }
 
 impl Editors {
     pub fn step(&mut self, event: Event) {
         let fx = store::step(&mut self.docs, event, self.now);
         self.effects.extend(fx);
+        let waiting: Vec<String> = self.lines.keys().cloned().collect();
+        for path in waiting {
+            self.settle_line(&path);
+        }
+    }
+
+    /// Puts the caret at the start of `line` (1-based) and scrolls to it, now or once the file
+    /// has loaded (`updateCursorPosition` with the `termul:reveal-line` event).
+    pub fn reveal_line(&mut self, path: &str, line: usize) {
+        self.lines.insert(path.to_owned(), line.max(1));
+        self.settle_line(path);
+    }
+
+    fn settle_line(&mut self, path: &str) {
+        let Some(&line) = self.lines.get(path) else { return };
+        let Some(doc) = self.docs.docs.get(path) else { return };
+        match doc.load {
+            store::Load::Loading => return,
+            store::Load::Ready => {
+                if let Some(at) = find::go_to_line(&doc.editor, &line.to_string()) {
+                    self.apply(path, Command::Select(Selection::caret(at)));
+                }
+            }
+            store::Load::Unavailable(_) => {}
+        }
+        self.lines.remove(path);
+        if let Some(pane) = self.panes.get_mut(path) {
+            pane.reveal = true;
+        }
     }
 
     /// Opens `path` (an editor tab mounted), with the draft the record kept for it.
@@ -175,6 +206,7 @@ impl Editors {
 
     pub fn close(&mut self, path: &str) {
         self.panes.remove(path);
+        self.lines.remove(path);
         if self.focused.as_deref() == Some(path) {
             self.focused = None;
         }

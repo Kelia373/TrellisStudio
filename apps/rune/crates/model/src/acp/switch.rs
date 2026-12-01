@@ -230,7 +230,7 @@ impl State {
                 request,
                 value: json!(armed),
             }),
-            Err(message) => fx.push(Effect::ActionRejected { message }),
+            Err(message) => fx.push(Effect::ActionRejected { message, request: None }),
         }
     }
 

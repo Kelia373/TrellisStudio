@@ -33,6 +33,8 @@ pub enum Fetch {
     ExplorerList(String),
     /// An explorer change (`/fs/write`, `/fs/mkdir`, `/fs/rename`, `/fs/delete`).
     ExplorerOp(model::explorer::Op),
+    /// The explorer search's `/search/content` or `/search/file-names`.
+    ExplorerSearch(model::explorer::search::Request),
     /// A `gitApi` call of a `model::git` task.
     Git(model::git::TaskId),
     /// A history read (`/git/log`, `/git/commit-detail`, `/git/commit-file-diff`).
