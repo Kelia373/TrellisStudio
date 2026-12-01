@@ -1,7 +1,8 @@
 //! A chat the host moved at its Account's limit (`limit-actions.ts`' `followAgent` and
 //! `keyFollowedAgent`): the chat points at the agent the host started once that agent shows
-//! connected here, its stale limit clears, and the new agent takes the chat's (or the
-//! Project's) reuse key so a reopen finds it, not the replaced one.
+//! connected here, its stale limit clears, and (once the account list read after the move
+//! arrived) the new agent takes the chat's or the Project's reuse key so a reopen finds it, not
+//! the replaced one.
 
 use serde_json::{Value, json};
 
@@ -20,8 +21,9 @@ pub enum Follow {
 }
 
 impl State {
-    /// `followAgent`, then for a `switched` move `keyFollowedAgent`.
-    pub fn follow_limit_agent(&mut self, session_id: &str, from_agent: Option<&str>, new_agent: &str, config_id: &str, switched: bool) -> Follow {
+    /// `followAgent`: the chat points at the host's new agent once that agent shows connected
+    /// here, its stale limit clears, and a key of the chat's own moves to the new agent.
+    pub fn follow_limit_agent(&mut self, session_id: &str, from_agent: Option<&str>, new_agent: &str, config_id: &str) -> Follow {
         let Some(session) = self.sessions.get(session_id) else { return Follow::Stale };
         if session.status == SessionStatus::Closed || from_agent.is_none_or(|from| session.agent_id != from) {
             return Follow::Stale;
@@ -44,18 +46,26 @@ impl State {
             session.agent_id = new_agent.to_owned();
             session.status = SessionStatus::Active;
         }
-        if switched {
-            let own = self.book.own_account_chats.contains(session_id);
-            if !own && let Some(project) = &project {
-                // The Project's launch is renewed: the old process is never reused.
-                self.renew_agent_credentials(config_id, project);
-            }
-            // A later Project account change must retire this agent like any other.
-            self.record_current_launch(new_agent, config_id, &cwd, project.as_deref());
-            let key = agent_reuse_key(config_id, &cwd, project.as_deref(), own.then_some(session_id));
-            self.config_to_live_agent.insert(key, json!(new_agent));
-        }
         Follow::Followed
+    }
+
+    /// `keyFollowedAgent`, for a `switched` move once the account list read after it arrived
+    /// (`own`: the chat now runs an Account of its own): the new agent takes the chat's or the
+    /// Project's reuse key, so a reopen finds it. Returns `false` (and keys nothing) when the
+    /// chat no longer runs that agent.
+    pub fn key_limit_agent(&mut self, session_id: &str, new_agent: &str, config_id: &str, own: bool) -> bool {
+        let Some(session) = self.sessions.get(session_id).filter(|s| s.agent_id == new_agent) else { return false };
+        let cwd = session.rest.get("cwd").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let project = session.rest.get("projectId").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_owned);
+        if !own && let Some(project) = &project {
+            // The Project's launch is renewed: the old process is never reused.
+            self.renew_agent_credentials(config_id, project);
+        }
+        // A later Project account change must retire this agent like any other.
+        self.record_current_launch(new_agent, config_id, &cwd, project.as_deref());
+        let key = agent_reuse_key(config_id, &cwd, project.as_deref(), own.then_some(session_id));
+        self.config_to_live_agent.insert(key, json!(new_agent));
+        true
     }
 
     /// A turn or a pending request still holds the chat, past what a limit switch stops anyway:

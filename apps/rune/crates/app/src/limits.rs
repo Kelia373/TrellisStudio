@@ -44,7 +44,25 @@ pub(crate) struct PendingFollow {
     from_agent: Option<String>,
     new_agent: String,
     switched: Option<(String, String)>,
+    /// The account list read asked for with the move: keying waits for it (or a later one).
+    list_seq: u64,
     deadline: f64,
+}
+
+/// A followed `switched` move waiting for the account list read after it, to know whether the
+/// chat now runs an Account of its own (`keyFollowedAgent` awaits `readOwnChatAccount`).
+#[derive(Clone, Debug, PartialEq)]
+struct Keying {
+    provider: Provider,
+    new_agent: String,
+    list_seq: u64,
+}
+
+/// The switch notice being sent now: whether the model refused it, or the turn it went out as.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NoticeSend {
+    pub rejected: bool,
+    pub turn: Option<String>,
 }
 
 /// The limit docks' state.
@@ -70,6 +88,18 @@ pub struct LimitsUi {
     follows: BTreeMap<String, PendingFollow>,
     /// Host failures already shown, by chat and log position.
     reported: BTreeSet<(String, u64)>,
+    /// Followed host switches waiting on a fresh account list, by chat.
+    keying: BTreeMap<String, Keying>,
+    /// The newest account list read that arrived, by provider.
+    listed: BTreeMap<&'static str, u64>,
+    /// A Codex or Antigravity at-limit switch in progress, with the continue it set aside:
+    /// the host's continue is dropped once the restart ran, the saved one shows again when it
+    /// did not.
+    saved: BTreeMap<String, (Provider, Option<Resume>)>,
+    /// The switch notice being sent now.
+    pub(crate) notice_send: Option<NoticeSend>,
+    /// Switch notices on their way to the host, by chat and turn.
+    notice_turns: BTreeSet<(String, String)>,
 }
 
 /// A `set_*_resume` on the wire.
@@ -198,7 +228,7 @@ impl State {
                         open: menu_open,
                     }),
                 ),
-                _ => (ctx.alternatives.first().map(|c| c.name.clone()), None),
+                _ => (ctx.alternatives.first().map(|c| (c.id.clone(), c.name.clone())), None),
             };
             return Some(LimitDock {
                 key,
@@ -241,6 +271,7 @@ impl State {
                     }),
                     primary: "Switch and continue".into(),
                     primary_icon: false,
+                    target: best.id.clone(),
                 }
             } else {
                 let others: Vec<MenuRow> = ctx
@@ -254,6 +285,7 @@ impl State {
                     menu: (!others.is_empty()).then(|| Menu { trigger: MenuTrigger::Words("Other account"), rows: others, exhausted: None, open: menu_open }),
                     primary: format!("Switch to {} and continue", best.name),
                     primary_icon: true,
+                    target: best.id.clone(),
                 }
             }
         } else if scheduled.is_some() {
@@ -290,10 +322,9 @@ impl State {
                     self.limit_switch(session, &ctx, &choice);
                 }
             }
-            LimitAct::Switch => {
-                let chosen = self.composer.limits.chosen.get(session).cloned();
-                let choice = chosen.and_then(|id| ctx.alternatives.iter().find(|c| c.id == id).cloned()).filter(|_| ctx.provider == Provider::Claude);
-                if let Some(choice) = choice.or_else(|| ctx.alternatives.first().cloned()) {
+            LimitAct::Switch(id) => {
+                // The Account the button was drawn with; one that has gone since does nothing.
+                if let Some(choice) = ctx.alternatives.iter().find(|c| c.id == id).cloned() {
                     self.limit_switch(session, &ctx, &choice);
                 }
             }
@@ -321,6 +352,11 @@ impl State {
         self.composer.limits.switching.insert(session.to_owned(), choice.name.clone());
         if ctx.provider == Provider::Claude && self.composer.limits.resume.contains_key(session) {
             self.cancel_resume(ctx.provider, session);
+        } else if at && ctx.provider != Provider::Claude {
+            // Codex and Antigravity set the continue aside until the restart shows how it went.
+            let saved = self.composer.limits.resume.remove(session);
+            self.composer.limits.cancelling.remove(session);
+            self.composer.limits.saved.insert(session.to_owned(), (ctx.provider, saved));
         }
         let notice = at.then(|| lim::switch_notice(ctx.provider, &ctx.name, &choice.name, lim::window_name(ctx.provider, &ctx.limit)));
         let host = crate::composer::Host::Chat(session.to_owned());
@@ -340,12 +376,57 @@ impl State {
         );
     }
 
-    /// The host took a limit switch: a Codex or Antigravity continue scheduled before it is
-    /// dropped on the host too.
-    pub(crate) fn limit_switch_acked(&mut self, provider: Provider, session: &str) {
-        if provider != Provider::Claude && self.composer.limits.resume.contains_key(session) {
-            self.cancel_resume(provider, session);
+    /// An at-limit switch ended (`ran`: the chat restarted on the new Account). A Codex or
+    /// Antigravity continue is then dropped on the host; otherwise the one set aside shows again.
+    pub(crate) fn limit_switch_settled(&mut self, session: &str, ran: bool) {
+        let Some((provider, saved)) = self.composer.limits.saved.remove(session) else { return };
+        if !ran {
+            if let Some(saved) = saved {
+                self.composer.limits.resume.entry(session.to_owned()).or_insert(saved);
+            }
+            return;
         }
+        // Nothing waits on the reply (`.catch(() => undefined)`): a cancel number of 0 settles
+        // no schedule shown here.
+        self.call(
+            set_resume(provider),
+            json!({ "sessionId": session, "at": null }),
+            Pending::LimitResume(Box::new(ResumeCall { provider, session: session.to_owned(), at: None, turn: None, cancel: 0 })),
+        );
+    }
+
+    /// Sends the switch notice a restarted chat continues with; a refusal (now, or by the host)
+    /// warns that it was not sent.
+    pub(crate) fn limit_notice_send(&mut self, session: &str, notice: String) {
+        self.composer.limits.notice_send = Some(NoticeSend::default());
+        self.acp_step(model::acp::Event::SendPrompt(session.to_owned(), notice));
+        let sent = self.composer.limits.notice_send.take().unwrap_or_default();
+        if sent.rejected {
+            self.limit_notice_failed();
+        } else if let Some(turn) = sent.turn {
+            self.composer.limits.notice_turns.insert((session.to_owned(), turn));
+        }
+    }
+
+    /// A prompt settled: a switch notice's failure warns. Returns whether it was one.
+    pub(crate) fn limit_notice_settled(&mut self, session: &str, turn: &str, failed: bool, busy: bool) {
+        let key = (session.to_owned(), turn.to_owned());
+        if busy || !self.composer.limits.notice_turns.remove(&key) {
+            return;
+        }
+        if failed {
+            self.limit_notice_failed();
+        }
+    }
+
+    fn limit_notice_failed(&mut self) {
+        log::warn!("[composer.accounts] a chat restarted, but its continuation notice failed");
+        self.toasts.push(
+            self.now,
+            ToastKind::Warning,
+            "The chat moved to the new account".to_owned(),
+            Some("The message asking it to continue was not sent. Send a message to continue."),
+        );
     }
 
     /// Asks the host to drop a chat's continue, once while a cancel is out. The schedule stays
@@ -462,13 +543,16 @@ impl State {
             }
             LimitAction::Switched { from_agent, new_agent, from_name, to_name } => {
                 ui.resume.remove(&session);
-                // The host gave the chat its own Account; lists read before show the old one.
+                // The host gave the chat its own Account; lists read before show the old one,
+                // so the new agent is keyed only once this read arrives.
                 self.accounts_reload(provider);
-                self.limit_follow(provider, &session, PendingFollow { provider, from_agent, new_agent, switched: Some((from_name, to_name)), deadline: self.now + FOLLOW_WAIT_S });
+                let list_seq = self.account_group(provider).list_asked;
+                let follow = PendingFollow { provider, from_agent, new_agent, switched: Some((from_name, to_name)), list_seq, deadline: self.now + FOLLOW_WAIT_S };
+                self.limit_follow(provider, &session, follow);
             }
             LimitAction::Resumed { from_agent, new_agent } => {
                 ui.resume.remove(&session);
-                self.limit_follow(provider, &session, PendingFollow { provider, from_agent, new_agent, switched: None, deadline: self.now + FOLLOW_WAIT_S });
+                self.limit_follow(provider, &session, PendingFollow { provider, from_agent, new_agent, switched: None, list_seq: 0, deadline: self.now + FOLLOW_WAIT_S });
             }
         }
     }
@@ -476,8 +560,7 @@ impl State {
     fn limit_follow(&mut self, provider: Provider, session: &str, follow: PendingFollow) {
         self.composer.limits.follows.remove(session);
         let config = chip::config_for(provider);
-        let switched = follow.switched.is_some();
-        match self.chat.acp.follow_limit_agent(session, follow.from_agent.as_deref(), &follow.new_agent, config, switched) {
+        match self.chat.acp.follow_limit_agent(session, follow.from_agent.as_deref(), &follow.new_agent, config) {
             Follow::Followed => self.limit_followed(session, &follow),
             Follow::Waiting => {
                 self.composer.limits.follows.insert(session.to_owned(), follow);
@@ -489,9 +572,36 @@ impl State {
     fn limit_followed(&mut self, session: &str, follow: &PendingFollow) {
         log::info!("[limits] a chat follows the host's new {} agent", follow.provider.id());
         if let Some((from, to)) = &follow.switched {
+            let keying = Keying { provider: follow.provider, new_agent: follow.new_agent.clone(), list_seq: follow.list_seq };
+            self.composer.limits.keying.insert(session.to_owned(), keying);
+            if self.composer.limits.listed.get(follow.provider.id()).is_some_and(|&got| got >= follow.list_seq) {
+                self.limit_keys_listed(follow.provider);
+            }
             self.toasts.push(self.now, ToastKind::Success, format!("{from} reached its limit. Continued on {to}."), None);
         }
-        let _ = session;
+    }
+
+    /// An account list read arrived (`seq`): followed host switches that waited for it take their
+    /// reuse key, the chat's own when the list shows it runs an Account of its own, else the
+    /// Project's. Runs before the list's own-account sync, so that sync finds the chat's agent
+    /// keyed to it and does not restart it.
+    pub(crate) fn limit_listed(&mut self, provider: Provider, seq: u64) {
+        let got = self.composer.limits.listed.entry(provider.id()).or_default();
+        *got = (*got).max(seq);
+        self.limit_keys_listed(provider);
+    }
+
+    fn limit_keys_listed(&mut self, provider: Provider) {
+        let got = self.composer.limits.listed.get(provider.id()).copied().unwrap_or_default();
+        let ready: Vec<(String, Keying)> =
+            self.composer.limits.keying.iter().filter(|(_, k)| k.provider == provider && k.list_seq <= got).map(|(s, k)| (s.clone(), k.clone())).collect();
+        for (session, keying) in ready {
+            self.composer.limits.keying.remove(&session);
+            let own = self.account_group(provider).snapshot.as_ref().is_some_and(|snapshot| chip::own_chat_account(snapshot, &session).is_some());
+            if self.chat.acp.key_limit_agent(&session, &keying.new_agent, chip::config_for(provider), own) {
+                log::info!("[limits] a followed {} agent took its reuse key (own account={own})", provider.id());
+            }
+        }
     }
 
     /// Follows waiting on their agent, and Codex/Antigravity continues a newer turn replaced.
@@ -501,7 +611,7 @@ impl State {
         let mut wake: Option<f64> = None;
         for (session, follow) in waiting {
             let config = chip::config_for(follow.provider);
-            match self.chat.acp.follow_limit_agent(&session, follow.from_agent.as_deref(), &follow.new_agent, config, follow.switched.is_some()) {
+            match self.chat.acp.follow_limit_agent(&session, follow.from_agent.as_deref(), &follow.new_agent, config) {
                 Follow::Followed => {
                     self.composer.limits.follows.remove(&session);
                     self.limit_followed(&session, &follow);

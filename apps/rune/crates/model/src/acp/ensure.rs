@@ -145,6 +145,12 @@ impl State {
             .or_default() += 1;
     }
 
+    /// A config's credential epoch for a Project (0 until renewed).
+    #[cfg(test)]
+    pub(crate) fn credential_epoch(&self, config_id: &str, project_id: &str) -> u64 {
+        self.book.ensure.credential_epochs.get(&format!("{config_id}\0{project_id}")).copied().unwrap_or_default()
+    }
+
     /// `spawnSignature`: the config's launch, the env and the credential
     /// epoch, compared as one string.
     fn spawn_signature(

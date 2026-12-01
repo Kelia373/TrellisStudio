@@ -48,11 +48,13 @@ pub struct Menu {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Next {
     /// The warning: an Account switch (a button or a menu) and Dismiss.
-    Warning { switch_to: Option<String>, menu: Option<Menu> },
+    /// `switch_to`: the id and name of the Account the button switches to.
+    Warning { switch_to: Option<(String, String)>, menu: Option<Menu> },
     /// "Switching to Work and continuing…".
     Switching(String),
     /// Go on with an Account: the label of the primary button, and the menu of the others.
-    Switch { lead: Option<&'static str>, menu: Option<Menu>, primary: String, primary_icon: bool },
+    /// `target`: the id of the Account the primary button switches to.
+    Switch { lead: Option<&'static str>, menu: Option<Menu>, primary: String, primary_icon: bool, target: String },
     /// No Account has room: Add account (when the host takes writes) and Continue when it resets.
     NoRoom { add_account: bool, resume: bool },
     /// Nothing more than the scheduled continue.
@@ -75,8 +77,9 @@ pub struct LimitDock {
 /// A press in a dock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LimitAct {
-    /// The primary switch: the warning's `Switch to …`, or `Switch and continue`.
-    Switch,
+    /// The primary switch (`Switch to …`, or `Switch and continue`), with the id of the Account
+    /// it was drawn with.
+    Switch(String),
     /// A row in the Account menu.
     Pick(String),
     Menu(bool),
@@ -122,8 +125,8 @@ pub fn limit_dock<S: 'static>(t: &'static Tokens, dock: &LimitDock, on: &OnLimit
     match &dock.next {
         Next::Warning { switch_to, menu } => {
             let mut actions = row().gap(6.0).items_center();
-            if let Some(name) = switch_to {
-                actions = actions.child(text_action(t, dock, "switch", &format!("Switch to {name}"), on, LimitAct::Switch));
+            if let Some((id, name)) = switch_to {
+                actions = actions.child(text_action(t, dock, "switch", &format!("Switch to {name}"), on, LimitAct::Switch(id.clone())));
             }
             if let Some(menu) = menu {
                 actions = actions.child(account_menu(t, dock, menu, on, &mut layer));
@@ -157,7 +160,7 @@ pub fn limit_dock<S: 'static>(t: &'static Tokens, dock: &LimitDock, on: &OnLimit
                     .child(text(format!("Switching to {name} and continuing…")).font(sans(font, 400.0, line)).color(c.secondary_foreground)),
             );
         }
-        Next::Switch { lead, menu, primary, primary_icon } => {
+        Next::Switch { lead, menu, primary, primary_icon, target } => {
             has_second = true;
             if let Some(lead) = lead {
                 second = second.child(text(*lead).font(sans(font, 400.0, line)).color(c.muted_foreground));
@@ -170,12 +173,13 @@ pub fn limit_dock<S: 'static>(t: &'static Tokens, dock: &LimitDock, on: &OnLimit
                 b = b.icon(&i::SHUFFLE);
             }
             let press = on.clone();
+            let target = target.clone();
             second = second.child(el().grow(1.0)).child(
                 b.build(t)
                     .key(format!("{}-switch", dock.key))
                     .h(if dock.phone { 44.0 } else { 24.0 })
                     .px(12.0)
-                    .on_press(move |s: &mut S| press(s, LimitAct::Switch)),
+                    .on_press(move |s: &mut S| press(s, LimitAct::Switch(target.clone()))),
             );
         }
         Next::NoRoom { add_account, resume } => {

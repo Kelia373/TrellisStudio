@@ -344,6 +344,7 @@ impl State {
                         log::warn!("[composer.accounts] a chat account pick failed: {}", e.code);
                         if limit {
                             self.limit_switch_done(&session);
+                            self.limit_switch_settled(&session, false);
                             self.toast_error("Could not switch", &e.message);
                         } else {
                             self.toast_error("Could not switch the account", &e.message);
@@ -352,16 +353,19 @@ impl State {
                     Ok(reply) if !applied(&reply) => {
                         log::info!("[composer.accounts] a chat's account changed elsewhere first; not restarting it");
                         self.limit_switch_done(&session);
+                        if limit {
+                            self.limit_switch_settled(&session, false);
+                        }
                         self.account_toast(ChatSwitch::Lost, target.as_deref());
                     }
                     Ok(_) => {
                         self.account_group_mut(provider).ack_chat(&session, account.clone());
                         self.note_own_account(&session, account.is_some());
-                        if limit {
-                            self.limit_switch_acked(provider, &session);
-                        }
                         if account.as_deref().unwrap_or(&project_account) == runs_on {
                             self.limit_switch_done(&session);
+                            if limit {
+                                self.limit_switch_settled(&session, false);
+                            }
                             self.account_toast(ChatSwitch::Kept, target.as_deref());
                         } else if let Some(notice) = notice {
                             // A held turn is stopped and the chat continues with the notice now.
@@ -653,6 +657,8 @@ impl State {
             log::info!("[composer.accounts] a chat's account changed during its restart; restarting it again");
             r.again = false;
             r.phase = Phase::WaitIdle;
+            // The next wait stops whatever turn holds the chat then.
+            r.cancel_sent = false;
             return;
         }
         // A chat that runs its own Account but came back on the Project's agent (its
@@ -667,6 +673,7 @@ impl State {
             log::info!("[composer.accounts] a chat with its own account reopened on the project's agent; restarting it");
             r.own_checked = true;
             r.phase = Phase::WaitIdle;
+            r.cancel_sent = false;
             return;
         }
         let Some(restart) = self.composer.account_chips.restarts.remove(session) else { return };
@@ -680,11 +687,12 @@ impl State {
             }
             if let Some(notice) = &restart.notice {
                 log::info!("[composer.accounts] a chat moved off its limit continues with the switch notice");
-                self.acp_step(Event::SendPrompt(session.to_owned(), notice.clone()));
+                self.limit_notice_send(session, notice.clone());
             }
         }
         if restart.notice.is_some() {
             self.limit_switch_done(session);
+            self.limit_switch_settled(session, ok);
         }
         log::info!("[composer.accounts] a chat restart {}", if ok { "finished" } else { "did not finish" });
         if let Some(target) = restart.announce {
@@ -814,14 +822,12 @@ impl State {
                     }
                     _ if now - since >= CLOSE_TIMEOUT_S => {
                         log::warn!("[composer.accounts] a chat's session did not close in time; it reopens when it does");
-                        // A limit switch's notice still goes out once the late reopen lands.
-                        let notice = self.composer.account_chips.restarts.get(session).and_then(|r| r.notice.clone());
+                        // The switch counts as failed here (its notice is dropped and a set-aside
+                        // continue shows again): the late reopen sends no notice.
                         self.finish_restart(session, false);
                         let restarts = &mut self.composer.account_chips.restarts;
                         if !restarts.contains_key(session) {
-                            let mut late = Restart::new(Phase::LateClose, None);
-                            late.notice = notice;
-                            restarts.insert(session.to_owned(), late);
+                            restarts.insert(session.to_owned(), Restart::new(Phase::LateClose, None));
                         }
                         None
                     }

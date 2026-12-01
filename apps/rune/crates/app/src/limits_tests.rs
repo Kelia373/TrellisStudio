@@ -168,3 +168,164 @@ fn the_background_rail_lists_the_commands_the_agent_left_running() {
     tap(&mut rt, &format!("{key}-row-tc-2"));
     assert_eq!(rt.state.chat.background_open, None, "a row closes the panel");
 }
+
+/// The host's switch reaches this chat and its new agent connects, before the list read
+/// asked for with the switch has arrived.
+fn host_switch_followed(rt: &mut Runtime<State>) {
+    set_limit(rt, json!({ "status": "rejected", "kind": "five_hour", "resetsAt": null }));
+    let switched = json!({ "sessionId": CHAT, "projectId": "p-a", "action": "switched",
+        "from": { "id": "personal", "name": "Personal" }, "to": { "id": "work", "name": "Work" }, "fromAgentId": "agent-1", "newAgentId": "agent-9" });
+    deliver(rt, WsEventType::ClaudeLimitAction, 3, switched);
+    rt.update_if(|s, _| {
+        s.chat.acp.agent_status.insert("agent-9".into(), json!("connected"));
+        true
+    });
+    settle(rt);
+    assert_eq!(rt.state.chat.acp.sessions[CHAT].agent_id, "agent-9", "the chat points at the new agent at once");
+}
+
+/// Reuse keys held by `agent`: (the chat's own, the Project's).
+fn keys_of(s: &State, agent: &str) -> (usize, usize) {
+    let held: Vec<&String> = s.chat.acp.config_to_live_agent.iter().filter(|(_, v)| v.as_str() == Some(agent)).map(|(k, _)| k).collect();
+    let own = held.iter().filter(|k| k.contains("\0chat\0")).count();
+    (own, held.len() - own)
+}
+
+#[test]
+fn a_host_switch_onto_the_chats_own_account_keys_the_new_agent_to_the_chat_once_the_list_arrives() {
+    let mut rt = claude_chat();
+    host_switch_followed(&mut rt);
+    assert_eq!(keys_of(&rt.state, "agent-9"), (0, 0), "nothing is keyed on the stale list");
+    let closes = calls(&rt.state, WsRequestType::CloseSession).len();
+    answer(&mut rt, WsRequestType::ListClaudeAccounts, claude_snapshot(json!({ CHAT: "work" }), json!({})));
+    assert_eq!(keys_of(&rt.state, "agent-9"), (1, 0), "the chat's own key, never the Project's");
+    assert!(rt.state.chat.acp.book.own_account_chats.contains(CHAT));
+    settle(&mut rt);
+    assert!(rt.state.composer.account_chips.restarts.is_empty(), "the own-account sync finds the agent keyed to the chat");
+    assert_eq!(calls(&rt.state, WsRequestType::CloseSession).len(), closes, "the chat (and its background commands) keeps running");
+}
+
+#[test]
+fn a_host_switch_of_a_chat_following_its_project_keys_the_projects_agent() {
+    let mut rt = claude_chat();
+    host_switch_followed(&mut rt);
+    answer(&mut rt, WsRequestType::ListClaudeAccounts, claude_snapshot(json!({}), json!({ "p-a": "work" })));
+    assert_eq!(keys_of(&rt.state, "agent-9"), (0, 1), "the Project's key");
+}
+
+#[test]
+fn a_list_that_arrived_before_the_agent_connected_keys_it_on_the_follow() {
+    let mut rt = claude_chat();
+    set_limit(&mut rt, json!({ "status": "rejected", "kind": "five_hour", "resetsAt": null }));
+    let switched = json!({ "sessionId": CHAT, "projectId": "p-a", "action": "switched",
+        "from": { "id": "personal", "name": "Personal" }, "to": { "id": "work", "name": "Work" }, "fromAgentId": "agent-1", "newAgentId": "agent-9" });
+    deliver(&mut rt, WsEventType::ClaudeLimitAction, 3, switched);
+    answer(&mut rt, WsRequestType::ListClaudeAccounts, claude_snapshot(json!({ CHAT: "work" }), json!({})));
+    rt.update_if(|s, _| {
+        s.chat.acp.agent_status.insert("agent-9".into(), json!("connected"));
+        true
+    });
+    settle(&mut rt);
+    assert_eq!(keys_of(&rt.state, "agent-9"), (1, 0));
+}
+
+#[test]
+fn the_switch_button_uses_the_account_it_was_drawn_with() {
+    let mut rt = claude_chat();
+    set_limit(&mut rt, json!({ "status": "rejected", "kind": "five_hour", "resetsAt": null }));
+    rt.update_if(|s, _| {
+        s.limit_act(CHAT, ui::composer::limit_dock::LimitAct::Switch("gone".into()));
+        true
+    });
+    assert!(calls(&rt.state, WsRequestType::SetChatClaudeAccount).is_empty(), "an Account no longer offered is not switched to");
+    rt.update_if(|s, _| {
+        s.limit_act(CHAT, ui::composer::limit_dock::LimitAct::Switch("work".into()));
+        true
+    });
+    let (_, set) = calls(&rt.state, WsRequestType::SetChatClaudeAccount).pop().expect("the switch");
+    assert_eq!(set["accountId"], json!("work"));
+}
+
+#[test]
+fn a_switch_notice_the_host_refuses_warns_that_it_was_not_sent() {
+    let mut rt = claude_chat();
+    set_limit(&mut rt, json!({ "status": "rejected", "kind": "five_hour", "resetsAt": null }));
+    tap(&mut rt, &format!("{DOCK}-switch"));
+    answer(&mut rt, WsRequestType::SetChatClaudeAccount, json!({ "applied": true }));
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    reopen(&mut rt, "agent-2");
+    let (call, _) = calls(&rt.state, WsRequestType::SendPrompt).pop().expect("the notice");
+    rt.update_if(|s, _| {
+        let error = troupe_protocol::ws::WsError { code: "internal".into(), message: "nope".into(), details: None };
+        s.apply(Output::Reply { call, result: Err(error) });
+        true
+    });
+    settle(&mut rt);
+    let warned = rt.state.toasts.visible().iter().any(|t| {
+        t.title == "The chat moved to the new account"
+            && t.description.as_deref() == Some("The message asking it to continue was not sent. Send a message to continue.")
+    });
+    assert!(warned);
+}
+
+#[test]
+fn a_restart_that_gives_up_on_a_late_close_sends_no_notice_when_it_reopens() {
+    let mut rt = claude_chat();
+    set_limit(&mut rt, json!({ "status": "rejected", "kind": "five_hour", "resetsAt": null }));
+    tap(&mut rt, &format!("{DOCK}-switch"));
+    answer(&mut rt, WsRequestType::SetChatClaudeAccount, json!({ "applied": true }));
+    rt.update_if(|s, _| {
+        s.now += 25.0;
+        true
+    });
+    settle(&mut rt);
+    let late = rt.state.composer.account_chips.restarts.get(CHAT).expect("the late close");
+    assert_eq!(late.notice, None, "the switch counted as failed");
+    let prompts = calls(&rt.state, WsRequestType::SendPrompt).len();
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    reopen(&mut rt, "agent-2");
+    assert_eq!(calls(&rt.state, WsRequestType::SendPrompt).len(), prompts);
+}
+
+/// The Claude chat run as an Antigravity chat at its limit, with a continue scheduled.
+fn antigravity_at_limit_with_a_continue() -> Runtime<State> {
+    let mut rt = claude_chat();
+    rt.update_if(|s, _| {
+        s.composer.namespaces.insert(CHAT.into(), "config:acp-registry:antigravity-acp".into());
+        s.account_group_mut(model::settings::accounts::Provider::Antigravity).snapshot = Some(claude_snapshot(json!({}), json!({})));
+        s.composer.limits.resume.insert(CHAT.into(), crate::limits::Resume { at: 2_000_000_000_000.0, turn: None });
+        true
+    });
+    set_limit(&mut rt, json!({ "status": "rejected", "kind": "five_hour", "resetsAt": 2_000_000_000.0 }));
+    assert!(present(&rt, "limit-antigravity-chat-1"), "the Antigravity notice docks");
+    tap(&mut rt, "limit-antigravity-chat-1-switch");
+    assert!(calls(&rt.state, WsRequestType::SetChatAntigravityAccount).len() == 1, "the switch goes to the host");
+    assert!(rt.state.composer.limits.resume.is_empty(), "the continue is set aside while the switch runs");
+    rt
+}
+
+#[test]
+fn a_failed_antigravity_switch_keeps_the_hosts_continue() {
+    let mut rt = antigravity_at_limit_with_a_continue();
+    let (call, _) = calls(&rt.state, WsRequestType::SetChatAntigravityAccount).pop().expect("the switch");
+    rt.update_if(|s, _| {
+        let error = troupe_protocol::ws::WsError { code: "internal".into(), message: "nope".into(), details: None };
+        s.apply(Output::Reply { call, result: Err(error) });
+        true
+    });
+    settle(&mut rt);
+    assert!(calls(&rt.state, WsRequestType::SetAntigravityResume).is_empty(), "the host's continue is not cancelled");
+    assert_eq!(rt.state.composer.limits.resume.get(CHAT).map(|r| r.at), Some(2_000_000_000_000.0), "the saved time shows again");
+}
+
+#[test]
+fn an_antigravity_switch_that_restarted_the_chat_cancels_the_hosts_continue() {
+    let mut rt = antigravity_at_limit_with_a_continue();
+    answer(&mut rt, WsRequestType::SetChatAntigravityAccount, json!({ "applied": true }));
+    assert!(calls(&rt.state, WsRequestType::SetAntigravityResume).is_empty(), "not before the restart ran");
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    reopen(&mut rt, "agent-2");
+    let (_, cancel) = calls(&rt.state, WsRequestType::SetAntigravityResume).pop().expect("the cancel");
+    assert_eq!(cancel, json!({ "sessionId": CHAT, "at": null }));
+    assert!(rt.state.composer.limits.resume.is_empty());
+}
