@@ -555,6 +555,15 @@ impl Effect {
         }
     }
 
+    /// The same refusal, named for the action `request` that met it, so its caller
+    /// can tell its own failure from another action's.
+    pub(crate) fn for_request(self, request: RequestId) -> Self {
+        match self {
+            Self::ActionRejected { message, .. } => Self::ActionRejected { message, request: Some(request) },
+            other => other,
+        }
+    }
+
     /// The user's action failed with this host error, shown the way
     /// `String(error)` prints it.
     pub(crate) fn rejected_by(error: &HostError) -> Self {

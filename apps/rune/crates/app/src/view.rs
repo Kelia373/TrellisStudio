@@ -243,6 +243,7 @@ fn main_area(
                 .or_else(|| crate::git_history_view::tab_body(s, t, tab, &mut menus.borrow_mut()))
                 .or_else(|| crate::chat_view::tab_body(s, t, tab, ui::composer::view::Place::Chat))
                 .or_else(|| crate::git_diff::tab_body(s, t, tab))
+                .or_else(|| crate::git_view::tab_body(s, t, tab, &mut menus.borrow_mut()))
                 .or_else(|| crate::github_item_view::tab_body(s, t, tab, false, &mut menus.borrow_mut()))
                 .or_else(|| editor_body(s, t, tab))
                 .or_else(|| crate::automations_view::tab_body(s, t, tab, false))

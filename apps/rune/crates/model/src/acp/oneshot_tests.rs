@@ -103,7 +103,7 @@ fn a_run_out_of_time_disposes_its_session_then_fails() {
         answered,
         vec![Effect::ActionRejected {
             message: "Error: Commit message generation timed out".into(),
-            request: None,
+            request: Some(4),
         }]
     );
     assert!(state.sessions.is_empty());
@@ -174,7 +174,7 @@ fn a_dispose_out_of_time_is_logged_and_the_run_answers() {
             ),
             Effect::ActionRejected {
                 message: "Error: The ACP agent attempted to use a tool".into(),
-                request: None,
+                request: Some(4),
             },
         ]
     );
