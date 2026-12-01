@@ -285,8 +285,9 @@ impl State {
         error: &HostError,
         fx: &mut Vec<Effect>,
     ) {
-        if self.book.imports.listings.remove(&id).is_some() {
-            fx.push(Effect::rejected_by(error));
+        // Named for its listing, so the dialog that asked shows the error.
+        if let Some(listing) = self.book.imports.listings.remove(&id) {
+            fx.push(Effect::rejected_by(error).for_request(listing.request));
         }
     }
 

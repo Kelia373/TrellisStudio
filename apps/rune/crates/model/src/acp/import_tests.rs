@@ -221,7 +221,7 @@ fn a_listing_answered_with_no_page_fails() {
         failed,
         vec![Effect::ActionRejected {
             message: "Error: session/list answered with no page".into(),
-            request: None,
+            request: Some(0),
         }]
     );
 }
