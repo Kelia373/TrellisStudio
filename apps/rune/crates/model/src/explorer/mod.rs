@@ -14,8 +14,13 @@ use serde_json::Value;
 
 use crate::Level;
 
+pub mod git;
+pub mod search;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod search_tests;
 
 /// One `DirectoryEntry` of a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +122,10 @@ pub struct Explorer {
     /// Deletes not answered yet, and the ones that failed so far.
     pub deletes_left: usize,
     pub delete_failed: Vec<(Entry, String)>,
+    /// The search field and its results.
+    pub search: search::Search,
+    /// The project's git status on the rows.
+    pub decorations: git::Decorations,
 }
 
 /// One row the tree draws, in order.

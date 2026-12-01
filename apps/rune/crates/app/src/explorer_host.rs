@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use client::http::{HttpError, HttpRequest, Method};
 use model::Level;
+use model::explorer::search::{Content, Request, parse_file_names};
 use model::explorer::{Effect, Entry, Event, Kind, Op};
 use model::workspace::{Direction, Position, Tab};
 use rune::{Cx, Phase};
@@ -25,6 +26,8 @@ pub struct ExplorerHost {
     /// The panes' rects from the last frame, for a file drag to test (the workspace view keeps
     /// its own copy private).
     geometry: RefCell<Geometry>,
+    /// The git statuses the explorer's decorations were built from, and their root.
+    decorated: Option<(String, Vec<model::git::StatusDetail>)>,
 }
 
 /// The desktop shell's openers for the row menu: a file in its default app, and a row shown
@@ -49,7 +52,23 @@ pub(crate) fn hooks() -> Hooks<State> {
         open_terminal,
         open_external: desktop.then_some(open_external as fn(&mut State, &str)),
         reveal: desktop.then_some(reveal as fn(&mut State, &str)),
+        open_match,
     }
+}
+
+/// `openMatch`: the file opens with the caret on the match's line; a Markdown file opens as
+/// source so the line shows.
+fn open_match(s: &mut State, path: &str, line: usize) {
+    s.explorer.step(Event::Select(path.to_owned()));
+    s.open_file(path);
+    if ui::editor::is_markdown(path) {
+        s.editors.set_preview(path, false);
+        if let Some(file) = s.workspace.files.open.iter_mut().find(|f| f.file_path == path) {
+            file.view_mode = model::persistence::ViewMode::Code;
+        }
+    }
+    s.editors.reveal_line(path, line);
+    s.run_explorer_effects();
 }
 
 /// `openWithExternal`.
@@ -81,13 +100,66 @@ pub(crate) fn lens(s: &mut State) -> &mut ui::explorer::Explorer {
 }
 
 impl State {
-    /// Follows the visible project's folder, then runs what the explorer asked.
-    pub(crate) fn sync_explorer(&mut self) {
+    /// Follows the visible project's folder (reading its git status, as the decorations hook
+    /// does on a new root), rebuilds the git decorations when the status changed, runs a
+    /// typed search once its debounce is over, then runs what the explorer asked. Returns
+    /// when the search's debounce ends.
+    pub(crate) fn sync_explorer(&mut self) -> Option<f64> {
         let root = self.active_project().and_then(|p| p.path.clone());
         if self.explorer.tree.root != root {
-            self.explorer.step(Event::Root(root));
+            self.explorer.step(Event::Root(root.clone()));
+            self.explorer_host.decorated = None;
+            if let Some(root) = &root {
+                self.git_step(model::git::Event::RefreshStatus(root.clone()));
+            }
+        }
+        self.decorate();
+        let now = self.now * 1000.0;
+        let typed = self.explorer.query.text.clone();
+        self.explorer.tree.search.set_query(typed, now);
+        for request in self.explorer.tree.search.tick(root.as_deref(), now) {
+            self.search(request);
         }
         self.run_explorer_effects();
+        self.explorer.tree.search.due.map(|due| due / 1000.0)
+    }
+
+    fn decorate(&mut self) {
+        let Some(root) = self.explorer.tree.root.clone() else {
+            self.explorer_host.decorated = None;
+            return;
+        };
+        let statuses = self.git.cache.statuses(&root);
+        if matches!(&self.explorer_host.decorated, Some((r, st)) if *r == root && st.as_slice() == statuses) {
+            return;
+        }
+        self.explorer.tree.decorations = model::explorer::git::Decorations::build(&root, statuses);
+        self.explorer_host.decorated = Some((root, statuses.to_vec()));
+    }
+
+    fn search(&mut self, request: Request) {
+        log::info!("[explorer] search {}", match &request {
+            Request::Content { id, .. } => format!("content #{id}"),
+            Request::FileNames { id, .. } => format!("file names #{id}"),
+        });
+        let Some(host) = &mut self.host else {
+            match request {
+                Request::Content { id, .. } => self.explorer.tree.search.content_done(id, Err("No server".into())),
+                Request::FileNames { id, .. } => self.explorer.tree.search.files_done(id, Err("No server".into())),
+            }
+            return;
+        };
+        match &request {
+            Request::Content { root, query, .. } => {
+                let body = json!({ "scopeRoot": root, "rootPath": root, "query": query });
+                let request_body = HttpRequest { method: Method::Post, path: "/search/content".into(), body: Some(body), command_id: None };
+                host.request(request_body, Fetch::ExplorerSearch(request));
+            }
+            Request::FileNames { root, query, .. } => {
+                let url = format!("/search/file-names?root={}&query={}", ui::composer::encode_query(root), ui::composer::encode_query(query));
+                host.fetch(url, Fetch::ExplorerSearch(request));
+            }
+        }
     }
 
     pub(crate) fn run_explorer_effects(&mut self) {
@@ -187,6 +259,23 @@ impl State {
                     .map_err(|e| e.to_string())
                     .and_then(|v| Entry::parse_listing(&v).ok_or_else(|| "the listing was not a list".to_owned()));
                 self.explorer.step(Event::Listed { dir, result });
+            }
+            Fetch::ExplorerSearch(request) => {
+                let error = |e: HttpError| match e {
+                    HttpError::Refused { message, .. } => message,
+                    other => other.to_string(),
+                };
+                let search = &mut self.explorer.tree.search;
+                match request {
+                    Request::Content { id, .. } => {
+                        let result = result.map_err(error).and_then(|v| Content::parse(&v).ok_or_else(|| "the search answer was not readable".to_owned()));
+                        search.content_done(id, result);
+                    }
+                    Request::FileNames { id, root, .. } => {
+                        let result = result.map_err(error).and_then(|v| parse_file_names(&root, &v).ok_or_else(|| "the search answer was not readable".to_owned()));
+                        search.files_done(id, result);
+                    }
+                }
             }
             Fetch::ExplorerOp(op) => {
                 let result = result.map(|_| ()).map_err(|e| match e {

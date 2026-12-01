@@ -384,7 +384,7 @@ impl State {
                 crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
                 crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
-                tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_)) => self.explorer_fetched(tag, result),
+                tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
                 crate::host::Fetch::Github(task) => self.github_replied(task, result),
                 crate::host::Fetch::History(tag) => self.history_replied(tag, result),

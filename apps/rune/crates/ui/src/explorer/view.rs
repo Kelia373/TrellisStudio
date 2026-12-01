@@ -37,6 +37,8 @@ pub struct Hooks<S> {
     /// (absent on the web, as React gates them by `isTauriContext()`).
     pub open_external: Option<fn(&mut S, &str)>,
     pub reveal: Option<fn(&mut S, &str)>,
+    /// A search result: open the file with the caret on this line.
+    pub open_match: fn(&mut S, &str, usize),
 }
 
 impl<S> Clone for Hooks<S> {
@@ -75,8 +77,19 @@ fn act<S>(s: &mut S, lens: Lens<S>, event: Event, tx: &mut Tx) {
     }
 }
 
-/// The panel body under the header.
+/// The panel body under the header: the search field, then the tree, the search results, or
+/// the tree's loading, error or no-project state.
 pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, hooks: Hooks<S>) -> El {
+    col()
+        .key("explorer-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(super::search::field(s, get, lens, t))
+        .child(body(s, get, lens, t, hooks))
+}
+
+fn body<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, hooks: Hooks<S>) -> El {
     let x = get(s);
     let c = &t.colors;
     let Some(root) = x.tree.root.as_deref() else {
@@ -95,6 +108,27 @@ pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, h
         }
         _ => return loading(t),
     }
+    let search = &x.tree.search;
+    let mut viewport = col().key("explorer-viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
+    if search.shows_tree() {
+        viewport = viewport.child(tree_list(x, get, lens, t, hooks));
+    }
+    if search.is_active() {
+        viewport = viewport.child(super::search::results(x, lens, t, hooks));
+    }
+    col()
+        .key(TREE_KEY)
+        .role("tree")
+        .label("Files")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .focusable(true)
+        .on_key(move |s: &mut S, key, tx| on_key(s, lens, key, tx))
+        .child(viewport)
+}
+
+fn tree_list<S: 'static>(x: &Explorer, get: Get<S>, lens: Lens<S>, t: &'static Tokens, hooks: Hooks<S>) -> El {
     let rows = x.tree.rows();
     let mut version = std::collections::hash_map::DefaultHasher::new();
     for r in &rows {
@@ -103,7 +137,7 @@ pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, h
             Row::Create { .. } => "\0create".hash(&mut version),
         }
     }
-    let list = col()
+    col()
         .key("explorer-rows")
         .w_full()
         .px(8.0)
@@ -121,17 +155,7 @@ pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, h
                 Some(r) => tree_row(get(s), lens, t, r, hooks),
                 None => el(),
             },
-        );
-    col()
-        .key(TREE_KEY)
-        .role("tree")
-        .label("Files")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .focusable(true)
-        .on_key(move |s: &mut S, key, tx| on_key(s, lens, key, tx))
-        .child(col().key("explorer-viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list))
+        )
 }
 
 /// The tree's own keys: arrows, Home, End and Return walk and open rows; Ctrl/Cmd+A, C, X
@@ -264,19 +288,53 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
     let c = &t.colors;
     let k = theme::kit(&t.family, t.dark);
     let selection = x.tree.selection_of(&entry.path);
-    let glyph_icon = if entry.dir {
-        if open { glyph("FolderOpen") } else { glyph("Folder") }
-    } else {
-        rune_kit::file_icon(&entry.name)
-    };
-    let mut item = TreeItem::new(entry.name.clone()).icon(glyph_icon).icon_color(c.muted_foreground);
+    // React's Material icon set (`TreeEntryIcon`): the badge paints its own colours.
+    let glyph_icon = if entry.dir { theme::icons::folder(&entry.name, open, depth == 0, t.dark) } else { theme::icons::file(&entry.name, t.dark) };
+    let mut item = TreeItem::new(entry.name.clone()).icon(glyph_icon);
+    let mark = if entry.dir { None } else { x.tree.decorations.file(&entry.path) };
+    let renaming = matches!(&x.tree.inline, Some(Inline::Rename { entry: e }) if e.path == entry.path);
     if entry.ignored {
         item = item.label_color(c.muted_foreground.alpha(0.6));
+    } else if let Some(mark) = mark {
+        item = item.label_color(mark_color(t, mark));
     }
+    if !renaming {
+        if let Some(mark) = mark {
+            // `GIT_STATUS_LETTER` in the status tint, said as its label.
+            item = item.trailing(
+                text(mark.letter())
+                    .key("git")
+                    .font(crate::type_::mono(crate::type_::MICRO, 400.0, 16.0))
+                    .color(mark_color(t, mark))
+                    .w(14.0)
+                    .ml(4.0)
+                    .align(rune::Align::Center)
+                    .help(mark.label().to_owned())
+                    .a11y_hidden(),
+            );
+        } else if entry.dir && x.tree.decorations.dirty(&entry.path) {
+            item = item.trailing(
+                row()
+                    .key("git")
+                    .w(14.0)
+                    .ml(4.0)
+                    .center()
+                    .help("Contains changes".to_owned())
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(c.diff_modified))
+                    .a11y_hidden(),
+            );
+        }
+    }
+    let said = match mark {
+        Some(m) => format!("{}, {}", entry.name, m.label()),
+        None if entry.dir && x.tree.decorations.dirty(&entry.path) => format!("{}, contains changes", entry.name),
+        None => entry.name.clone(),
+    };
     let state = TreeRow::new(&entry.path, depth).expanded(entry.dir.then_some(open)).selected(selection == Selection::Primary);
     let (pressed, menu_path, dragged) = (entry.path.clone(), entry.path.clone(), entry.path.clone());
     let mut e = item
         .build(k, &state, &tree_style(t, k))
+        .label(said)
         .key(row_key(&entry.path))
         .on_press_tx(move |s: &mut S, tx| {
             // Ctrl/Cmd click toggles the row, Shift click selects a range (`handleNodeClick`).
@@ -322,6 +380,17 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
     e
 }
 
+/// `GIT_STATUS_TEXT_CLASS`: the tint of a status letter and its file's name.
+fn mark_color(t: &Tokens, mark: model::explorer::git::Mark) -> rune::Color {
+    use model::explorer::git::Mark;
+    let c = &t.colors;
+    match mark {
+        Mark::Modified | Mark::Renamed => c.diff_modified,
+        Mark::Added | Mark::Untracked => c.diff_added,
+        Mark::Deleted => c.destructive,
+    }
+}
+
 /// The create or rename row (`InlineCreateRow`, `InlineNameInput`).
 fn name_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, depth: u32, dir: bool, key: &str) -> El {
     let c = &t.colors;
@@ -363,7 +432,8 @@ fn name_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, depth: 
             }
             _ => false,
         });
-    let glyph_icon = if dir { glyph("Folder") } else { glyph("File") };
+    let name = x.name.text.as_str();
+    let glyph_icon = if dir { theme::icons::folder(name, false, depth == 0, t.dark) } else { theme::icons::file(name, t.dark) };
     row()
         .key(key.to_owned())
         .w_full()
@@ -372,7 +442,7 @@ fn name_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, depth: 
         .pl(indent(depth))
         .pr(6.0)
         .child(el().size(16.0, 16.0))
-        .child(icon(glyph_icon, 16.0).color(c.muted_foreground).mr(6.0).a11y_hidden())
+        .child(icon(glyph_icon, 16.0).mr(6.0).a11y_hidden())
         .child(field)
 }
 

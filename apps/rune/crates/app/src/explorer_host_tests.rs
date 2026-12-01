@@ -106,3 +106,37 @@ fn the_rename_and_delete_shortcuts_act_on_the_explorer_only_while_it_has_focus()
     shortcut(&mut rt, Key::Function(2));
     assert!(matches!(&rt.state.explorer.tree.inline, Some(model::explorer::Inline::Rename { entry }) if entry.path == a));
 }
+
+#[test]
+fn a_search_match_opens_its_file_with_the_caret_waiting_for_its_line() {
+    use model::explorer::search::{FileHits, Match};
+    let mut rt = listed_tree();
+    let root = rt.state.explorer.tree.root.clone().expect("a root");
+    let path = format!("{root}/a.rs");
+    let hits = FileHits { path: path.clone(), matches: vec![Match { line: 7, text: "fn main() {}".into() }] };
+    rt.update_if(|s, _tx| {
+        s.explorer.query = rune::TextEdit::new("main");
+        let search = &mut s.explorer.tree.search;
+        search.query = "main".into();
+        search.completed = "main".into();
+        search.results = vec![hits.clone()];
+        search.files = Some(vec![]);
+        true
+    });
+    rt.frame(0.3);
+    rt.frame(0.35);
+    assert!(crate::tests::present(&rt, "explorer-search-results"), "the results show for a query");
+    assert!(!crate::tests::present(&rt, "explorer-rows"), "the tree gives way to current results");
+    crate::tests::tap(&mut rt, &format!("explorer-search-match-{path}:7:0"));
+    let tabs: Vec<String> = model::workspace::leaves(rt.state.workspace.root())
+        .into_iter()
+        .flat_map(|leaf| leaf.tabs.iter())
+        .filter_map(|tab| match tab {
+            model::workspace::Tab::Editor { file_path, .. } => Some(file_path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(tabs.contains(&path), "the file opens in a tab: {tabs:?}");
+    assert_eq!(rt.state.editors.lines.get(&path), Some(&7), "the caret waits for the file to load");
+    assert_eq!(rt.state.explorer.tree.search.active.as_ref().map(|(p, l, _)| (p.as_str(), *l)), Some((path.as_str(), 7)));
+}

@@ -274,7 +274,8 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
     if matches!(&x.tree.inline, Some(Inline::Rename { entry: e }) if e.path == entry.path) {
         return col().w_full().padding(4.0).child(name_field(x, lens, t, &format!("Rename {}", entry.name), ""));
     }
-    let glyph_icon = if entry.dir { glyph("Folder") } else { rune_kit::file_icon(&entry.name) };
+    // `MaterialFileIcon` at depth 0, closed: the badge paints its own colours.
+    let glyph_icon = if entry.dir { theme::icons::folder(&entry.name, false, true, t.dark) } else { theme::icons::file(&entry.name, t.dark) };
     let mut open = row()
         .key(format!("phone-files-open-{}", entry.path))
         .role("button")
@@ -284,7 +285,7 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
         .h(TOUCH)
         .items_center()
         .gap(8.0)
-        .child(icon(glyph_icon, 18.0).color(c.muted_foreground).a11y_hidden())
+        .child(icon(glyph_icon, 18.0).a11y_hidden())
         .child(
             text(entry.name.clone())
                 .font(sans(14.0, 400.0, 20.0))
