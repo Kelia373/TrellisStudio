@@ -8,6 +8,7 @@ export const MODAL_MEMORY_GIB = 8
 export const MODAL_BOOT_MINUTES = 2
 export const MODAL_CORE_SECOND_USD = 0.0000131
 export const MODAL_GIB_SECOND_USD = 0.00000222
+export const MAX_CELL_MINUTES = 25
 
 export const DEFAULT_REPO = 'gnoviawan/troupe'
 export const DEFAULT_OUT_DIR = '/tmp/troupe-ui-audit'
@@ -87,8 +88,8 @@ export function buildCellMatrix(options: BuildCellMatrixOptions): AuditCell[] {
   if (!Number.isInteger(runs) || runs < 1) {
     throw new Error(`runs must be a positive integer, got ${runs}`)
   }
-  if (!Number.isFinite(minutes) || minutes <= 0) {
-    throw new Error(`minutes must be a positive number, got ${minutes}`)
+  if (!Number.isFinite(minutes) || minutes <= 0 || minutes > MAX_CELL_MINUTES) {
+    throw new Error(`minutes must be in (0, ${MAX_CELL_MINUTES}], got ${minutes}`)
   }
 
   const clients = options.clients ?? AUDIT_CLIENTS
@@ -270,8 +271,10 @@ export function parseAuditArgs(argv: readonly string[]): AuditCliOptions {
   if (!Number.isInteger(runs) || runs < 1) {
     throw new Error('--runs must be a positive integer')
   }
-  if (!Number.isFinite(minutes) || minutes <= 0) {
-    throw new Error('--minutes must be a positive number')
+  if (!Number.isFinite(minutes) || minutes <= 0 || minutes > MAX_CELL_MINUTES) {
+    throw new Error(
+      `--minutes must be in (0, ${MAX_CELL_MINUTES}] to fit within the 30-minute Function timeout`
+    )
   }
   if (!Number.isFinite(budgetUsd) || budgetUsd <= 0) {
     throw new Error('--budget-usd must be a positive number')
@@ -522,7 +525,8 @@ export async function runAudit(opts: AuditCliOptions): Promise<number> {
     {
       env: {
         ...process.env,
-        TROUPE_AUDIT_SHA: fullSha
+        TROUPE_AUDIT_SHA: fullSha,
+        TROUPE_AUDIT_REPO: opts.repo
       }
     }
   )

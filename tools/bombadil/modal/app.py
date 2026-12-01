@@ -29,12 +29,13 @@ INPUTS_VOLUME_NAME = "troupe-audit-inputs"
 RUNS_VOLUME_NAME = "troupe-audit-runs"
 INPUTS_MOUNT = "/mnt/inputs"
 RUNS_MOUNT = "/mnt/runs"
-REPO_URL = "https://github.com/gnoviawan/troupe.git"
+DEFAULT_REPO = "gnoviawan/troupe"
 REPO_DIR = "/opt/troupe"
 BOMBADIL_VERSION = "0.8.0"
 CELL_CPU_CORES = 8
 CELL_MEMORY_MIB = 8192
 CELL_TIMEOUT_SECONDS = 1800
+MAX_CELL_MINUTES = 25
 
 CLIENTS = ("react", "rune")
 PROFILES: tuple[dict[str, Any], ...] = (
@@ -44,7 +45,15 @@ PROFILES: tuple[dict[str, Any], ...] = (
 )
 
 SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{7,40}$")
+REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SAFE_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _resolve_image_repo() -> str:
+    repo = os.environ.get("TROUPE_AUDIT_REPO", "").strip() or DEFAULT_REPO
+    if not REPO_PATTERN.fullmatch(repo):
+        raise ValueError(f"Invalid repository (expected owner/name): {repo!r}")
+    return repo
 
 
 def _resolve_image_sha() -> str:
@@ -76,12 +85,15 @@ def _validate_segment(label: str, value: str) -> str:
     return value
 
 
-def _build_image(audit_sha: str) -> modal.Image:
+def _build_image(audit_sha: str, audit_repo: str) -> modal.Image:
     sha = _validate_sha(audit_sha, allow_dev=True)
+    if not REPO_PATTERN.fullmatch(audit_repo):
+        raise ValueError(f"Invalid repository (expected owner/name): {audit_repo!r}")
+    repo_url = f"https://github.com/{audit_repo}.git"
     clone_and_install = (
         f"rm -rf {REPO_DIR} && "
         f"git init {REPO_DIR} && "
-        f"git -C {REPO_DIR} remote add origin {REPO_URL} && "
+        f"git -C {REPO_DIR} remote add origin {repo_url} && "
         f"(git -C {REPO_DIR} fetch --depth 1 origin {sha} && "
         f"git -C {REPO_DIR} checkout FETCH_HEAD || "
         f"(git -C {REPO_DIR} fetch origin && git -C {REPO_DIR} checkout {sha})) && "
@@ -141,8 +153,10 @@ def build_cells(
     _validate_segment("run_id", run_id)
     if runs < 1:
         raise ValueError(f"runs must be >= 1, got {runs}")
-    if minutes <= 0:
-        raise ValueError(f"minutes must be > 0, got {minutes}")
+    if minutes <= 0 or minutes > MAX_CELL_MINUTES:
+        raise ValueError(
+            f"minutes must be in (0, {MAX_CELL_MINUTES}] to fit within the {CELL_TIMEOUT_SECONDS}s timeout, got {minutes}"
+        )
 
     selected_profiles = [
         p for p in PROFILES if profile_names is None or p["name"] in profile_names
@@ -203,13 +217,13 @@ def _link_default_inputs(repo_dir: Path, server_bin: Path, rune_web_dir: Path) -
 
 
 def _copy_cell_outputs(local_out: Path, volume_out: Path) -> list[str]:
+    if volume_out.exists():
+        shutil.rmtree(volume_out)
     volume_out.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
     for entry in sorted(local_out.iterdir()):
         dest = volume_out / entry.name
         if entry.is_dir():
-            if dest.exists():
-                shutil.rmtree(dest)
             shutil.copytree(entry, dest)
         elif entry.is_file():
             shutil.copy2(entry, dest)
@@ -218,7 +232,8 @@ def _copy_cell_outputs(local_out: Path, volume_out: Path) -> list[str]:
 
 
 AUDIT_SHA = _resolve_image_sha()
-image = _build_image(AUDIT_SHA)
+AUDIT_REPO = _resolve_image_repo()
+image = _build_image(AUDIT_SHA, AUDIT_REPO)
 
 inputs_volume = modal.Volume.from_name(
     INPUTS_VOLUME_NAME,
@@ -257,6 +272,10 @@ def explore_cell(cell: dict[str, Any]) -> dict[str, Any]:
     height = int(cell["height"])
     zoom = float(cell["zoom"])
     minutes = float(cell["minutes"])
+    if minutes <= 0 or minutes > MAX_CELL_MINUTES:
+        raise ValueError(
+            f"minutes must be in (0, {MAX_CELL_MINUTES}] to fit within the {CELL_TIMEOUT_SECONDS}s timeout, got {minutes}"
+        )
     minutes_arg = str(int(minutes)) if minutes.is_integer() else str(minutes)
     run_index = int(cell["run_index"])
     port = 8190 + (run_index % 10)
@@ -310,6 +329,11 @@ def explore_cell(cell: dict[str, Any]) -> dict[str, Any]:
             "--out",
             str(local_out),
         ]
+
+        volume_out = Path(RUNS_MOUNT) / run_id / cell_id
+        if volume_out.exists():
+            shutil.rmtree(volume_out)
+            runs_volume.commit()
 
         print(
             f"[modal] starting cell {cell_id}: client={client} "
@@ -373,6 +397,11 @@ def audit(
     """Fan the audit cell matrix out across Modal Functions."""
     _validate_sha(sha)
     _validate_segment("run_id", run_id)
+    if AUDIT_SHA.lower() != sha.lower():
+        raise ValueError(
+            f"Image SHA ({AUDIT_SHA}) does not match requested --sha ({sha}); "
+            "set TROUPE_AUDIT_SHA to the same commit or unset it"
+        )
 
     if cells_json:
         raw_cells = json.loads(cells_json)

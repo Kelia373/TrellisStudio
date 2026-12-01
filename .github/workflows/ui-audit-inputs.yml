@@ -66,7 +66,7 @@ jobs:
           short_sha="${full_sha:0:12}"
 
           rune_run_id=""
-          runs="$(gh api "repos/$REPO/actions/workflows/rune.yml/runs?head_sha=${full_sha}&status=success&per_page=10" --jq '.workflow_runs[].id')"
+          runs="$(gh api "repos/$REPO/actions/workflows/rune.yml/runs?head_sha=${full_sha}&status=success&per_page=10" --jq '.workflow_runs[] | select(.event != "pull_request") | .id')"
           for run_id in $runs; do
             has_artifact="$(gh api "repos/$REPO/actions/runs/${run_id}/artifacts?per_page=100" \
               --jq '[.artifacts[] | select(.name == "troupe-web" and (.expired | not))] | length')"

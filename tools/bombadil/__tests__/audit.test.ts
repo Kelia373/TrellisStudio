@@ -206,5 +206,7 @@ describe('Modal audit matrix and budget guard', () => {
     expect(subset).toHaveLength(4)
 
     expect(() => parseAuditArgs(['--sha', 'not-a-sha!'])).toThrow(/--sha/)
+    expect(() => parseAuditArgs(['--sha', '3114971b6e3c', '--minutes', '60'])).toThrow(/--minutes/)
+    expect(() => buildCellMatrix({ runs: 1, minutes: 60 })).toThrow(/minutes/)
   })
 })
