@@ -109,11 +109,8 @@ impl State {
             }
             PROJECT_MENU | MOVE_MENU | SHELL_MENU => r.at = r.at.filter(|_| self.overlays.is_open(COLOUR)),
             COLOUR => r.paint = None,
-            NEW_PROJECT => {
-                r.project_path = TextEdit::new("");
-                r.project_name = TextEdit::new("");
-                r.project_colour = None;
-            }
+            NEW_PROJECT => self.new_project_reset(),
+            crate::new_project::PICKER => self.folder_picker_closed(),
             NEW_GROUP => {
                 r.group_name = TextEdit::new("");
                 r.group_for = None;

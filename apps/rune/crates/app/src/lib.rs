@@ -117,6 +117,10 @@ mod model_sheet;
 mod model_sheet_tests;
 mod palette;
 mod phone;
+mod new_project;
+mod new_project_view;
+#[cfg(test)]
+mod new_project_tests;
 mod rail;
 mod rail_forms;
 mod rail_menus;
@@ -263,6 +267,7 @@ pub struct State {
     /// The frame clock (seconds) `poll` last saw: toasts expire on it.
     pub now: f64,
     pub rail: rail::RailUi,
+    pub new_project: new_project::NewProjectUi,
     pub picker: theme_picker::Picker,
     pub palette: palette::PaletteUi,
     pub keys: keys::KeysUi,
@@ -369,6 +374,7 @@ impl Default for State {
             toasts: Toasts::default(),
             now: 0.0,
             rail: rail::RailUi::default(),
+            new_project: new_project::NewProjectUi::default(),
             picker: theme_picker::Picker::default(),
             palette: palette::PaletteUi::default(),
             keys: keys::KeysUi::default(),
@@ -531,6 +537,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());
     changed |= state.drain_attachments();
+    changed |= state.new_project_tick();
+    state.new_project_flush();
+    let next_picker = state.folder_picker_tick(now);
     state.attach_tick();
     state.prune_thumbs();
     let (notified, next_notify) = state.notify_tick(now, tx.window_visible());
@@ -589,6 +598,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_automation,
         next_preview,
         next_canvas,
+        next_picker,
         next_notify,
         next_lifecycle,
     ];

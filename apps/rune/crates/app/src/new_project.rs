@@ -1,0 +1,445 @@
+//! The new project modal's effects (`NewProjectModal`) and the folder picker
+//! (`DirectoryPicker`) its Browse button and the project settings Browse open.
+//!
+//! The desktop app on its own server asks the system folder dialog, as React's Tauri build
+//! does; any other link (the web client, or a desktop window on a remote server) browses the
+//! server's folders in the picker over `GET /fs/browse`, since the folder must exist there.
+//!
+//! Create runs `model::new_project::Creation`: make the root, init git when the Advanced
+//! switch asked and the folder is still empty, scaffold the template, register the project
+//! with its shell and env vars, then mark it a git repo when `.git` is there.
+
+use client::http::{HttpError, HttpRequest, Method};
+use model::new_project::{self as np, Answer, Call, Creation, Next, Plan, picker::Picker};
+use model::prefs::ClientFields;
+use model::projects::{Event as ProjectEvent, ProjectUpdates};
+use rune::TextEdit;
+use serde_json::Value;
+use ui::overlay::ToastKind;
+
+use crate::State;
+use crate::host::Fetch;
+use crate::rail::NEW_PROJECT;
+
+/// The picker's overlay key.
+pub const PICKER: &str = "directory-picker";
+/// How long the picker waits for the agent catalog to name the host's OS (F13).
+const CATALOG_WAIT: f64 = 3.0;
+
+/// Whose field a picked folder fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickFor {
+    NewProject,
+    ProjectSettings,
+}
+
+/// One creation in flight.
+#[derive(Debug)]
+pub struct Run {
+    pub id: u64,
+    pub creation: Creation,
+    /// The call it waits on (`None` while it waits for `add_project`).
+    pub waiting: Option<Call>,
+    pub project_id: Option<String>,
+    toast: u64,
+    /// The request made while no server link existed; sent once one does.
+    pub(crate) held: Option<HttpRequest>,
+}
+
+#[derive(Debug, Default)]
+pub struct NewProjectUi {
+    pub advanced: bool,
+    /// The Project Template select's pick (`BUILT_IN_TEMPLATES` id).
+    pub template: String,
+    /// The Default Terminal select's shell name; `None` follows the detected default.
+    pub shell: Option<String>,
+    pub init_git: bool,
+    /// The path the emptiness read last answered for, and whether it was empty.
+    pub empty: Option<(String, bool)>,
+    /// The path text the form last reacted to.
+    pub seen_path: String,
+    pub picker: Picker,
+    pub pick_for: Option<PickFor>,
+    /// When the picker gives up waiting for the catalog.
+    pub catalog_deadline: Option<f64>,
+    pub runs: Vec<Run>,
+    next_run: u64,
+    /// The open effect ran (shells were asked for).
+    opened: bool,
+}
+
+fn refusal(e: HttpError) -> String {
+    match e {
+        HttpError::Refused { message, .. } => message,
+        other => other.to_string(),
+    }
+}
+
+/// The fallback shell when detection found none (`navigator.platform`'s).
+fn fallback_shell() -> &'static str {
+    if cfg!(windows) { "powershell" } else { "bash" }
+}
+
+impl State {
+    /// Resets the form for a fresh open (the modal's open effect).
+    pub(crate) fn new_project_reset(&mut self) {
+        let runs = std::mem::take(&mut self.new_project.runs);
+        let next_run = self.new_project.next_run;
+        let picker_session = self.new_project.picker.session;
+        self.new_project = NewProjectUi { runs, next_run, ..Default::default() };
+        self.new_project.picker.session = picker_session;
+        self.rail.project_path = TextEdit::new("");
+        self.rail.project_name = TextEdit::new("");
+        self.rail.project_colour = None;
+    }
+
+    /// The shell Create submits: the pick, else the detected default's name, else the fallback.
+    pub(crate) fn new_project_shell(&self) -> String {
+        if let Some(name) = &self.new_project.shell {
+            return name.clone();
+        }
+        let default = self.settings_ui.shells_default.as_deref();
+        self.shells()
+            .iter()
+            .find(|s| Some(s.path.as_str()) == default)
+            .map(|s| s.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| fallback_shell().to_owned())
+    }
+
+    /// `handleSelectTemplate`: a template's own shell, else back to the default.
+    pub(crate) fn pick_template(&mut self, index: usize) {
+        let Some(t) = np::templates().get(index) else { return };
+        self.new_project.template = t.id.clone();
+        self.new_project.shell = t.default_shell.clone();
+    }
+
+    /// `handlePathChange`, once per text change: the name follows the folder, the git switch
+    /// resets, and the folder is read for emptiness.
+    pub(crate) fn new_project_tick(&mut self) -> bool {
+        if !self.overlays.is_open(NEW_PROJECT) {
+            return false;
+        }
+        if !self.new_project.opened {
+            // The open effect: shells feed the Default Terminal select.
+            self.new_project.opened = true;
+            self.fetch_shells();
+        }
+        let path = self.rail.project_path.text.clone();
+        if path == self.new_project.seen_path {
+            return false;
+        }
+        self.new_project.seen_path = path.clone();
+        self.new_project.init_git = false;
+        let name = np::derive_name(&path);
+        let len = name.len();
+        self.rail.project_name = TextEdit::new(&name);
+        self.rail.project_name.anchor = len;
+        self.rail.project_name.focus = len;
+        let trimmed = path.trim().to_owned();
+        self.new_project.empty = None;
+        if !trimmed.is_empty()
+            && let Some(host) = &mut self.host
+        {
+            host.fetch(format!("/fs/ls?path={}", np::encode(&trimmed)), Fetch::FolderEmpty(trimmed));
+        }
+        true
+    }
+
+    /// The emptiness read: kept only while the field still holds that path. A missing folder
+    /// counts as empty (Create makes it); a read that failed otherwise does not.
+    pub(crate) fn folder_emptiness(&mut self, path: String, result: Result<Value, HttpError>) {
+        if self.rail.project_path.text.trim() != path {
+            return;
+        }
+        let empty = match result {
+            Ok(v) => v.as_array().is_none_or(Vec::is_empty),
+            Err(HttpError::Refused { .. }) => true,
+            Err(_) => false,
+        };
+        self.new_project.empty = Some((path, empty));
+    }
+
+    /// Whether the folder in the field read empty (the git switch shows).
+    pub(crate) fn new_project_folder_empty(&self) -> bool {
+        self.new_project.empty.as_ref().is_some_and(|(p, empty)| *empty && p == self.rail.project_path.text.trim())
+    }
+
+    /// Create: closes the modal and starts the run (`handleCreate`).
+    pub(crate) fn create_project(&mut self) {
+        // A path typed since the last poll still names the project.
+        self.new_project_tick();
+        let path = self.rail.project_path.text.trim().to_owned();
+        let name = self.rail.project_name.text.trim().to_owned();
+        if path.is_empty() || name.is_empty() {
+            return;
+        }
+        let ui = &self.new_project;
+        let plan = Plan {
+            name,
+            path,
+            color: self.rail.project_colour.unwrap_or_else(|| self.default_project_colour()).to_owned(),
+            shell: self.new_project_shell(),
+            template: if ui.template.is_empty() { "empty".into() } else { ui.template.clone() },
+            init_git: ui.init_git && self.new_project_folder_empty(),
+        };
+        let mut creation = Creation::new(plan);
+        let toast = self.toasts.push(self.now, ToastKind::Message, creation.loading_message(), None);
+        self.toasts.stick(toast);
+        self.new_project.next_run += 1;
+        let id = self.new_project.next_run;
+        log::info!("[new-project] run {id}: {}", creation.template().id);
+        let next = creation.start();
+        self.new_project.runs.push(Run { id, creation, waiting: None, project_id: None, toast, held: None });
+        self.close(NEW_PROJECT);
+        self.advance_run(id, next);
+    }
+
+    /// The app's default project colour (`defaultProjectColor`).
+    fn default_project_colour(&self) -> &'static str {
+        let chosen = self.settings.get("defaultProjectColor").as_str().unwrap_or("blue");
+        crate::settings_pages::COLOURS.iter().copied().find(|c| *c == chosen).unwrap_or("blue")
+    }
+
+    fn advance_run(&mut self, id: u64, next: Next) {
+        let Some(at) = self.new_project.runs.iter().position(|r| r.id == id) else { return };
+        match next {
+            Next::Http(call) => {
+                let request = match &call {
+                    Call::Get(path) => HttpRequest { method: Method::Get, path: path.clone(), body: None, command_id: None },
+                    Call::Post(path, body) => HttpRequest {
+                        method: Method::Post,
+                        path: (*path).to_owned(),
+                        body: Some(body.clone()),
+                        command_id: Some(self.workspace.ids().next_id()),
+                    },
+                };
+                self.new_project.runs[at].waiting = Some(call);
+                match &mut self.host {
+                    Some(host) => host.request(request, Fetch::NewProject(id)),
+                    None => {
+                        log::info!("[new-project] run {id}: held until the server link exists");
+                        self.new_project.runs[at].held = Some(request);
+                    }
+                }
+            }
+            Next::Register => {
+                let run = &mut self.new_project.runs[at];
+                run.waiting = None;
+                let plan = run.creation.plan.clone();
+                let fields = ClientFields {
+                    default_shell: Some(plan.shell.clone()),
+                    env_vars: run.creation.template().project_env(),
+                    ..Default::default()
+                };
+                let project = crate::ids::uuid();
+                run.project_id = Some(project.clone());
+                // Remembered first: the watch frame that lists it can land before the reply.
+                self.projects_step(ProjectEvent::RememberProjectPrefs(project.clone(), fields));
+                self.register_project(&project, &plan.name, &plan.path, &plan.color);
+            }
+            Next::Done { git_repo } => {
+                let run = self.new_project.runs.remove(at);
+                if let Some(project) = &run.project_id {
+                    if self.projects.store.projects.iter().any(|p| &p.id == project) {
+                        let updates = ProjectUpdates { client: ClientFields { is_git_repo: Some(git_repo), ..Default::default() }, ..Default::default() };
+                        self.projects_step(ProjectEvent::UpdateProject(project.clone(), updates));
+                        self.projects_step(ProjectEvent::PersistProjectPrefs);
+                    } else {
+                        // Not listed yet: the listing picks this up with the shell and env vars.
+                        let fields = ClientFields {
+                            default_shell: Some(run.creation.plan.shell.clone()),
+                            env_vars: run.creation.template().project_env(),
+                            is_git_repo: Some(git_repo),
+                            ..Default::default()
+                        };
+                        self.projects_step(ProjectEvent::RememberProjectPrefs(project.clone(), fields));
+                    }
+                }
+                self.toasts.dismiss(run.toast);
+                self.toasts.push(self.now, ToastKind::Success, run.creation.success_message(), None);
+            }
+            Next::Failed(message) => {
+                let run = self.new_project.runs.remove(at);
+                log::warn!("[new-project] run {id} failed");
+                self.toasts.dismiss(run.toast);
+                self.toast_error(&format!("Setup failed: {message}"), "");
+            }
+        }
+    }
+
+    /// Sends the calls runs held while there was no server link (Create before the setup or
+    /// token screen connected).
+    pub(crate) fn new_project_flush(&mut self) {
+        let Some(host) = &mut self.host else { return };
+        for run in &mut self.new_project.runs {
+            if let Some(request) = run.held.take() {
+                host.request(request, Fetch::NewProject(run.id));
+            }
+        }
+    }
+
+    /// An HTTP answer for run `id`.
+    pub(crate) fn new_project_answered(&mut self, id: u64, result: Result<Value, HttpError>) {
+        self.answer_run(id, result.map_err(refusal));
+    }
+
+    pub(crate) fn answer_run(&mut self, id: u64, answer: Answer) {
+        let Some(run) = self.new_project.runs.iter_mut().find(|r| r.id == id) else { return };
+        let next = run.creation.answer(answer);
+        self.advance_run(id, next);
+    }
+
+    /// `add_project`'s reply, when a run registered `project`. True when a run took it.
+    pub(crate) fn new_project_registered(&mut self, project: &str, result: Result<(), String>) -> bool {
+        let Some(id) = self.new_project.runs.iter().find(|r| r.project_id.as_deref() == Some(project)).map(|r| r.id) else {
+            return false;
+        };
+        if result.is_err() {
+            self.projects_step(ProjectEvent::ForgetProjectPrefs(project.to_owned()));
+        }
+        self.answer_run(id, result.map(|()| Value::Null));
+        true
+    }
+
+    // The picker.
+
+    /// Browse: the system dialog on the desktop app's own server, else the server picker.
+    pub(crate) fn browse_folder(&mut self, pick_for: PickFor, tx: &mut rune::Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.first_run.config.as_ref().is_some_and(|c| c.host_local.is_some()) {
+            let options = rune::FileDialogOptions { title: "Select Project Folder".into(), ..Default::default() };
+            tx.open_folder(options, move |s: &mut State, answer, _tx| match answer {
+                Ok(Some(path)) => s.folder_picked(pick_for, &path.to_string_lossy()),
+                Ok(None) => log::info!("[new-project] folder dialog cancelled"),
+                Err(e) => {
+                    log::warn!("[new-project] the folder dialog failed: {e}");
+                    s.toast_error("Could not open the folder dialog", "");
+                }
+            });
+            return;
+        }
+        let _ = tx;
+        self.open_picker(pick_for);
+    }
+
+    /// Opens the server picker; it starts where the host's OS roots its folders.
+    pub(crate) fn open_picker(&mut self, pick_for: PickFor) {
+        let ui = &mut self.new_project;
+        ui.pick_for = Some(pick_for);
+        ui.picker.entries.clear();
+        ui.picker.error = None;
+        ui.picker.current.clear();
+        ui.picker.loading = true;
+        ui.picker.session += 1;
+        self.overlays.open(PICKER);
+        if let Some(catalog) = &self.composer.selector.acp_catalog {
+            let start = np::picker::initial_path(np::picker::host_os(catalog), cfg!(windows));
+            self.folder_picker_load(&start);
+            return;
+        }
+        self.new_project.picker.awaiting_root = true;
+        self.new_project.catalog_deadline = Some(self.now + CATALOG_WAIT);
+        self.fetch_acp_catalog();
+        if self.host.is_none() {
+            self.folder_picker_catalog_settled();
+        }
+    }
+
+    /// The agent catalog answered (or failed): a picker waiting on it starts listing.
+    pub(crate) fn folder_picker_catalog_settled(&mut self) {
+        if !self.new_project.picker.awaiting_root || !self.overlays.is_open(PICKER) {
+            return;
+        }
+        let os = self.composer.selector.acp_catalog.as_ref().and_then(np::picker::host_os).map(str::to_owned);
+        let start = np::picker::initial_path(os.as_deref(), cfg!(windows));
+        self.folder_picker_load(&start);
+    }
+
+    /// The catalog wait's deadline; past it the picker starts at the client platform's root.
+    pub(crate) fn folder_picker_tick(&mut self, now: f64) -> Option<f64> {
+        let deadline = self.new_project.catalog_deadline?;
+        if !self.new_project.picker.awaiting_root || !self.overlays.is_open(PICKER) {
+            self.new_project.catalog_deadline = None;
+            return None;
+        }
+        if now < deadline {
+            return Some(deadline);
+        }
+        log::info!("[new-project] the agent catalog did not answer; the picker starts at the client's root");
+        self.folder_picker_load(&np::picker::initial_path(None, cfg!(windows)));
+        None
+    }
+
+    pub(crate) fn folder_picker_load(&mut self, path: &str) {
+        self.new_project.catalog_deadline = None;
+        let session = self.new_project.picker.load(path);
+        match &mut self.host {
+            Some(host) => host.fetch(format!("/fs/browse?path={}", np::encode(path)), Fetch::Browse { session, path: path.to_owned() }),
+            None => {
+                self.new_project.picker.listed(session, path, Err("No server connection".into()));
+            }
+        }
+    }
+
+    pub(crate) fn folder_picker_listed(&mut self, session: u64, path: &str, result: Result<Value, HttpError>) {
+        if !self.overlays.is_open(PICKER) {
+            return;
+        }
+        self.new_project.picker.listed(session, path, result.map_err(refusal));
+    }
+
+    pub(crate) fn folder_picker_up(&mut self) {
+        if self.new_project.picker.loading {
+            return;
+        }
+        if let Some(parent) = self.new_project.picker.up() {
+            self.folder_picker_load(&parent);
+        }
+    }
+
+    pub(crate) fn folder_picker_into(&mut self, index: usize) {
+        let Some(entry) = self.new_project.picker.entries.get(index) else { return };
+        let next = self.new_project.picker.into_entry(entry);
+        self.folder_picker_load(&next);
+    }
+
+    /// Select Current Folder.
+    pub(crate) fn folder_picker_select(&mut self) {
+        let current = self.new_project.picker.current.clone();
+        let pick_for = self.new_project.pick_for;
+        self.close(PICKER);
+        if let (false, Some(pick_for)) = (current.is_empty(), pick_for) {
+            self.folder_picked(pick_for, &current);
+        }
+    }
+
+    /// The picker closed: drop what it held, so a late listing never lands.
+    pub(crate) fn folder_picker_closed(&mut self) {
+        let p = &mut self.new_project.picker;
+        p.session += 1;
+        p.entries.clear();
+        p.error = None;
+        p.current.clear();
+        p.loading = false;
+        p.awaiting_root = false;
+        self.new_project.catalog_deadline = None;
+        self.new_project.pick_for = None;
+    }
+
+    /// A folder came back from the dialog or the picker.
+    fn folder_picked(&mut self, pick_for: PickFor, path: &str) {
+        match pick_for {
+            PickFor::NewProject if self.overlays.is_open(NEW_PROJECT) => {
+                let mut edit = TextEdit::new(path);
+                edit.anchor = path.len();
+                edit.focus = path.len();
+                self.rail.project_path = edit;
+            }
+            PickFor::ProjectSettings if self.overlays.is_open(crate::project_settings::PROJECT) => {
+                self.project_ui.path = TextEdit::new(path);
+            }
+            _ => log::info!("[new-project] a picked folder found its form closed"),
+        }
+    }
+}

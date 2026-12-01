@@ -63,6 +63,12 @@ pub enum Fetch {
     Canvas(crate::canvas_host::CanvasFetch),
     /// A `/worktree/*` route of a worktree create.
     Worktree(crate::worktrees::WorktreeFetch),
+    /// `/fs/browse` of the folder picker's listing, tagged with its session.
+    Browse { session: u64, path: String },
+    /// `/fs/ls` of the new project's folder: is it empty?
+    FolderEmpty(String),
+    /// A step of a new project's creation run.
+    NewProject(u64),
 }
 
 pub type Fetched = (Fetch, Result<Value, HttpError>);

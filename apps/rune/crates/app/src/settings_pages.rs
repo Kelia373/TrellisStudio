@@ -256,7 +256,7 @@ fn preferences(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) 
     vec![appearance, notifications, editor, new_projects]
 }
 
-const COLOURS: [&str; 9] = ["blue", "purple", "pink", "red", "orange", "yellow", "green", "cyan", "gray"];
+pub(crate) const COLOURS: [&str; 9] = ["blue", "purple", "pink", "red", "orange", "yellow", "green", "cyan", "gray"];
 
 /// `ColorSwatchGroup`: 24 px dots, the chosen one checked; `pick` stores a press. On touch each
 /// dot sits in a 44 px hit area (`TOUCH_HIT_AREA_CLASS`), so the dots stand 20 px apart.

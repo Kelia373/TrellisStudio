@@ -30,7 +30,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     if let Some(screen) = crate::first_run_view::screen(s, t, phone, &mut layer) {
         // Onboarding's project step opens the new project modal over its screen.
-        crate::rail_forms::build(s, t, &mut layer);
+        crate::rail_forms::build(s, t, phone, window.1, &mut layer);
+        crate::new_project_view::build_picker(s, t, phone, window.1, &mut layer);
         return ui::overlay::root(root.child(screen), layer);
     }
     if let Route::NotFound(path) = &s.route {
@@ -43,7 +44,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root.children(desktop_frame(s, t, cx, &mut layer))
     };
     crate::rail_menus::build(s, t, &mut layer);
-    crate::rail_forms::build(s, t, &mut layer);
+    crate::rail_forms::build(s, t, phone, window.1, &mut layer);
     crate::worktrees_view::build(s, t, phone, &mut layer);
     crate::phone::sheets(s, t, window, &mut layer);
     crate::theme_picker::build(s, t, phone, &mut layer);
@@ -57,6 +58,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::automations_view::dialogs(s, t, &mut layer);
     crate::automation_editor_view::dialogs(s, t, &mut layer);
     crate::settings_view::build(s, t, phone, window, &mut layer);
+    crate::new_project_view::build_picker(s, t, phone, window.1, &mut layer);
     crate::agent_auth::dialog(s, t, &mut layer);
     crate::snapshots_view::dialogs(s, t, phone, &mut layer);
     crate::ssh_view::dialogs(s, t, &mut layer);
