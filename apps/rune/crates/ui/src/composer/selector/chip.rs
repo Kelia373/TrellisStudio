@@ -104,7 +104,7 @@ pub fn selector_chip<S: 'static>(
         {
             pill = pill.child(
                 text(effort.clone())
-                    .font(sans(15.0, 400.0, 24.0))
+                    .font(sans(12.0, 400.0, 16.0))
                     .color(c.muted_foreground)
                     .single_line(),
             );
