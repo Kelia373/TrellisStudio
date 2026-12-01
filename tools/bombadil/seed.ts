@@ -1,3 +1,4 @@
+import { validatePort } from './ports'
 /**
  * Seed a running `troupe-server` for Bombadil exploration using the parity
  * world definitions (`tools/parity/world.ts`) from this checkout.
@@ -166,6 +167,7 @@ async function storeWrite(ws: WsClient, key: string, data: unknown): Promise<voi
 }
 
 export async function seedServer(opts: SeedOptions): Promise<SeedResult> {
+  validatePort(opts.port)
   const port = opts.port
   const token = opts.token ?? TOKEN
   const deviceId = opts.deviceId ?? DEFAULT_DEVICE_ID

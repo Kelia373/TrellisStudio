@@ -6,6 +6,7 @@
  *   bun tools/bombadil/run.ts --client <react|rune> --minutes 5 --port 8196 [--zoom 1.0] [--out <dir>]
  */
 
+import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   copyFileSync,
@@ -21,7 +22,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { seededServerArgs } from '../../tests/e2e/seeded-server-args'
 import { pickPort } from '../parity/server'
-import { TOKEN } from '../parity/world'
+import { validatePort } from './ports'
 import {
   DEFAULT_DEVICE_ID,
   parseViewportProfile,
@@ -32,8 +33,7 @@ import {
 import { convertTraceJsonlFile } from './states'
 import type { UiClient } from './ui-state'
 
-export const MIN_PORT = 8190
-export const MAX_PORT = 8199
+export { validatePort } from './ports'
 
 const REPO_DIR = path.resolve(import.meta.dir, '../..')
 
@@ -52,14 +52,6 @@ export interface RunOptions {
   firstAction?: string
   token: string
   keepState: boolean
-}
-
-export function validatePort(port: number): void {
-  if (!Number.isInteger(port) || port < MIN_PORT || port > MAX_PORT) {
-    throw new Error(
-      `refusing port ${port}: test servers may use ports ${MIN_PORT}-${MAX_PORT} only`
-    )
-  }
 }
 
 export function checkGhAuthIsolated(env: Record<string, string | undefined>): void {
@@ -187,7 +179,7 @@ function parseCliArgs(argv: string[]): RunOptions {
   let runeWebDir: string | undefined
   let specPath = path.join(import.meta.dir, 'troupe.bombadil.ts')
   let firstAction: string | undefined
-  let token = TOKEN
+  let token: string = randomUUID()
   let keepState = false
 
   for (let i = 0; i < argv.length; i++) {
