@@ -218,3 +218,32 @@ fn retry_resends_a_last_prompt_with_pills_on_its_rebuilt_wire() {
     assert!(text.contains("fix (a.rs)"), "the pill goes as its wire text: {text}");
     assert!(text.contains("file:///w/a.rs"), "the file goes as a resource link: {text}");
 }
+
+#[test]
+fn retry_frames_a_skill_pill_with_its_path_or_stops_when_the_skill_is_gone() {
+    let mut rt = chat();
+    let token = ui::composer::Pill::Skill { name: "tidy".into(), path: String::new() }.token();
+    set(&mut rt, |s| {
+        let message = serde_json::from_value(json!({
+            "id": "turn:t0", "role": "user", "blocks": [{ "type": "text", "text": format!("run {token}") }], "streaming": false, "timestamp": 1.0
+        }))
+        .expect("a message");
+        s.chat.acp.messages.entry("chat-1".into()).or_default().push(message);
+    });
+    let before = calls(&rt.state, WsRequestType::SendPrompt).len();
+    // The agent no longer lists the skill: Retry says so and sends nothing.
+    set(&mut rt, |s| s.retry_last_turn("chat-1"));
+    assert_eq!(calls(&rt.state, WsRequestType::SendPrompt).len(), before, "nothing goes without the skill's path");
+    let toasts: Vec<String> = rt.state.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert_eq!(toasts, ["Skill 'tidy' is missing a path"]);
+    // With the skill listed, the wire carries its path.
+    set(&mut rt, |s| {
+        let root = s.root_of(&crate::composer::Host::Chat("chat-1".into())).unwrap_or_default();
+        let skill = ui::composer::menu::Skill { name: "tidy".into(), description: String::new(), scope: String::new(), path: "/w/tidy/SKILL.md".into() };
+        s.composer.skills.insert(root, vec![skill]);
+    });
+    set(&mut rt, |s| s.retry_last_turn("chat-1"));
+    let sent = calls(&rt.state, WsRequestType::SendPrompt);
+    let text = serde_json::to_string(sent.last().expect("the retry was sent")).expect("json");
+    assert!(text.contains("/w/tidy/SKILL.md"), "the skill goes with its path: {text}");
+}
