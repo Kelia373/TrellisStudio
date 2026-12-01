@@ -271,7 +271,7 @@ export function PaneContent({
       <div className="flex-1 overflow-hidden bg-terminal-bg relative h-full">
         <div
           className={cn(
-            'w-full h-full relative transition-all duration-150 ease-out',
+            'w-full h-full relative transition-[padding] duration-150 ease-out motion-reduce:transition-none',
             previewSpaceClass
           )}
         >
