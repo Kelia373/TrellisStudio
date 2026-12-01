@@ -179,7 +179,10 @@ impl State {
             None
         };
         if let Some(message) = refused {
-            return fx.push(Effect::rejected(message));
+            return fx.push(Effect::ActionRejected {
+                message: format!("Error: {message}"),
+                request: Some(request),
+            });
         }
         let prompt = [
             "Return exactly one JSON object and no other text:",
@@ -193,7 +196,8 @@ impl State {
         self.start_oneshot(Kind::Commit, request, cwd, prompt, fx);
     }
 
-    /// `assistTerminal`.
+    /// `assistTerminal`. Its answer, or its refusal, names `request`, so
+    /// the caller can tell it from a chat's.
     pub(crate) fn assist_terminal(
         &mut self,
         kind: &str,
@@ -217,7 +221,10 @@ impl State {
             None
         };
         if let Some(message) = refused {
-            return fx.push(Effect::rejected(message));
+            return fx.push(Effect::ActionRejected {
+                message: format!("Error: {message}"),
+                request: Some(request),
+            });
         }
         let (kind, task) = if kind == "fix" {
             (Kind::Fix, [
@@ -733,7 +740,10 @@ impl State {
                 request,
                 value: Value::Null,
             },
-            (Some(Err(message)), _) => Effect::ActionRejected { message, request: None },
+            (Some(Err(message)), _) => Effect::ActionRejected {
+                message,
+                request: Some(request),
+            },
             (None, _) => return,
         });
     }
@@ -772,7 +782,7 @@ impl State {
             .collect()
     }
 
-    pub(crate) fn is_oneshot_session(&self, session_id: &str) -> bool {
+    pub fn is_oneshot_session(&self, session_id: &str) -> bool {
         self.book.oneshots.by_session(session_id).is_some()
     }
 }

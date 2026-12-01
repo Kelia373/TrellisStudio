@@ -57,6 +57,9 @@ pub struct ChatUi {
     pub(crate) deferred: Vec<Event>,
     /// Busy-queue retries the model asked for: (due on the frame clock, session, generation).
     retries: Vec<(f64, String, u64)>,
+    /// One-shot timers the model started (`StartOneShotTimer`): (due on the frame clock, the
+    /// effect `OneShotTimerDue` hands back).
+    oneshot_timers: Vec<(f64, Effect)>,
     /// Waits for re-advertised options a model pick asked for: (due on the frame clock, run).
     pub(crate) readvertise: Vec<(f64, model::acp::RunId)>,
     /// Per agent config, the saved composer picks as last written, or the patches waiting
@@ -349,6 +352,11 @@ impl State {
                 Effect::EndTurn(end) => self.chat.deferred.push(Event::TurnEnd(end)),
                 Effect::PersistSession { .. } => {}
                 Effect::DispatchPrompt { agent_id, session_id, turn_id, blocks, display_blocks } => {
+                    // A one-shot's temporary session is followed only for its run, as the web
+                    // transport subscribes an ephemeral session when its prompt goes.
+                    if self.chat.acp.is_oneshot_session(&session_id) {
+                        self.follow_session(&session_id);
+                    }
                     if let Some(notice) = self.composer.limits.notice_send.as_mut() {
                         notice.turn = Some(turn_id.clone());
                     }
@@ -359,6 +367,17 @@ impl State {
                     json!({ "agentId": agent_id, "sessionId": session_id }),
                     Pending::Host("Could not stop the turn"),
                 ),
+                Effect::StartOneShotTimer { delay_ms, oneshot, cleanup } => {
+                    let due = self.now + delay_ms / 1000.0;
+                    self.chat.oneshot_timers.push((due, Effect::StartOneShotTimer { delay_ms, oneshot, cleanup }));
+                }
+                // A terminal assist's answer goes to its card, never to the composer.
+                Effect::ActionResolved { request, value } if crate::term_menu::is_assist_request(request) => {
+                    self.terminal_assist_settled(request, Ok(value));
+                }
+                Effect::ActionRejected { message, request: Some(request) } if crate::term_menu::is_assist_request(request) => {
+                    self.terminal_assist_settled(request, Err(message));
+                }
                 // A limit switch's notice warns on its own ("The chat moved to the new account").
                 Effect::ActionRejected { .. } if self.composer.limits.notice_send.is_some() => {
                     if let Some(notice) = self.composer.limits.notice_send.as_mut() {
@@ -436,6 +455,18 @@ impl State {
             self.acp_step(Event::QueueRetryDue(session_id, generation));
         }
         (fired, self.chat.retries.iter().map(|r| r.0).reduce(f64::min))
+    }
+
+    /// Fires the one-shot timers that came due; returns when the next one is due.
+    pub(crate) fn fire_oneshot_timers(&mut self, now: f64) -> (bool, Option<f64>) {
+        let (due, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.chat.oneshot_timers).into_iter().partition(|t| t.0 <= now);
+        self.chat.oneshot_timers = waiting;
+        let fired = !due.is_empty();
+        for (_, timer) in due {
+            self.acp_step(Event::OneShotTimerDue(timer));
+        }
+        (fired, self.chat.oneshot_timers.iter().map(|t| t.0).reduce(f64::min))
     }
 
     /// Runs the turn ends the events of this pump asked for.

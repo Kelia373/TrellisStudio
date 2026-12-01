@@ -123,3 +123,22 @@ fn dropped_counts_lines_the_scrollback_lets_go() {
     assert_eq!(t.lines().len(), 5);
     assert_eq!(t.dropped(), 2);
 }
+
+#[test]
+fn a_million_marks_after_a_resize_to_two_columns_stay_bounded() {
+    // Both R7a findings at once: the mark run lands right after the 2-column resize.
+    let marks = "\u{301}".repeat(1_000_000);
+    let mut t = Term::new(4, 2);
+    t.advance("\u{fe0f}a".as_bytes());
+    t.resize(2, 2);
+    t.advance(marks.as_bytes());
+    t.resize(2, 2);
+    t.advance(marks.as_bytes());
+    assert!(t.cursor().col <= 2, "the cursor stays on the screen or its pending wrap");
+    for row in 0..2 {
+        for cell in &t.screen_line(row).expect("a row").cells {
+            let kept = cell.marks.as_deref().map_or(0, |m| m.chars().count());
+            assert!(kept <= crate::cell::MAX_MARKS, "a cell kept {kept} marks");
+        }
+    }
+}

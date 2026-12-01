@@ -237,6 +237,12 @@ impl Emu {
             self.buf_mut().x += usize::from(w - old_width);
             return;
         }
+        if w == 0 && x >= cols {
+            // A mark with nothing to join, at the pending wrap: xterm.js writes it nowhere and
+            // walks the cursor on past the edge, one column per mark. It draws and wraps the
+            // same with the cursor held at the wrap, so a long run cannot carry it off.
+            return;
+        }
         let insert = self.modes.insert;
         let line = self.row(y);
         if insert {

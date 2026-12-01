@@ -11,6 +11,7 @@ use ui::mobile::{self, TOUCH};
 use ui::overlay::{MobileSheet, SheetDrag};
 use ui::type_::sans;
 
+use crate::phone_terminals::Section;
 use crate::{DRAWER, State, ids, rail, rail_menus};
 
 /// The header's ⋯ sheet.
@@ -29,6 +30,10 @@ pub struct PhoneUi {
     pub chat: Option<String>,
     /// The file a Files row's ⋯ sheet acts on.
     pub file: Option<String>,
+    /// What the drawer's list shows.
+    pub section: crate::phone_terminals::Section,
+    /// The terminal the drawer renames, and its field.
+    pub rename: Option<(String, TextEdit)>,
 }
 
 fn glyph(name: &str) -> &'static rune::Icon {
@@ -67,7 +72,7 @@ pub fn frame(s: &State, t: &'static Tokens, main: El) -> El {
         .child(
             mobile::icon_button(t, glyph("Menu"), "Open menu")
                 .key("phone-menu")
-                .on_press(|s: &mut State| s.overlays.open(DRAWER)),
+                .on_press(|s: &mut State| s.open_drawer()),
         )
         .child(mobile::header_title(
             t,
@@ -210,6 +215,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
                 .key("drawer-close")
                 .on_press(|s: &mut State| s.close(DRAWER)),
         );
+    let terminals = s.phone.section == Section::Terminals;
     let tab = |name: &str, label: &str, on: bool| {
         let mut e = row()
             .role("tab")
@@ -233,11 +239,13 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         .padding(4.0)
         .radius(26.0)
         .fill(c.secondary)
-        .child(tab("MessageSquare", "Chats", true))
-        .child(
-            tab("TerminalSquare", "Terminals", false)
-                .on_press(|s: &mut State| s.toast_later("Terminals")),
-        )
+        .child(tab("MessageSquare", "Chats", !terminals).key("drawer-tab-chats").on_press(|s: &mut State| {
+            s.phone.section = Section::Chats;
+        }))
+        .child(tab("TerminalSquare", "Terminals", terminals).key("drawer-tab-terminals").on_press(|s: &mut State| {
+            s.phone.section = Section::Terminals;
+            s.phone.rename = None;
+        }))
         .child(tab("FileCode", "Files", false).on_press(|s: &mut State| {
             s.close(DRAWER);
             s.open_files();
@@ -322,10 +330,12 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         mobile::icon_button(t, glyph(name), label)
             .on_press(move |s: &mut State| s.toast_later(what))
     };
+    // The section's primary pill: New chat, or New terminal on the Terminals list.
+    let (pill_key, pill_label) = if terminals { ("drawer-new-terminal", "New terminal") } else { ("drawer-new-chat", "New chat") };
     let new_chat = row()
-        .key("drawer-new-chat")
+        .key(pill_key)
         .role("button")
-        .label("New chat")
+        .label(pill_label)
         .h(36.0)
         .px(14.0)
         .gap(8.0)
@@ -338,11 +348,18 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text("New chat")
+            text(pill_label)
                 .font(sans(16.0, 500.0, 24.0))
                 .color(c.primary_foreground),
-        )
-        .on_press(|s: &mut State| s.open_new_chat(None, None, "menu"));
+        );
+    let new_chat = if !terminals {
+        new_chat.on_press(|s: &mut State| s.open_new_chat(None, None, "menu"))
+    } else if project.is_some() {
+        new_chat.on_press(|s: &mut State| s.drawer_new_terminal())
+    } else {
+        new_chat.disabled(true).opacity(0.5)
+    };
+    let list = if terminals { crate::phone_terminals::list(s, t) } else { list };
     let footer = row()
         .key("drawer-footer")
         .w_full()
@@ -375,7 +392,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         .fill(c.background)
         .child(head)
         .child(tabs)
-        .child(search)
+        .child(if terminals { el() } else { search })
         .child(
             col()
                 .w_full()

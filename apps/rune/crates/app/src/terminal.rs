@@ -63,6 +63,8 @@ pub struct TerminalUi {
     pub menu: Option<(String, rune::PointerPress)>,
     /// The assist card, over the terminal it names.
     pub assist: Option<crate::term_menu::Assist>,
+    /// Assist runs asked for so far, which numbers the next one's request.
+    pub(crate) assist_seq: u64,
     /// Restarts waiting for their new PTY: the spawn call and the terminal it replaces.
     pub restarts: BTreeMap<CallId, String>,
     pub history: crate::command_history::HistoryUi,
@@ -221,6 +223,9 @@ impl State {
                     self.terms.sessions.exited(&terminal_id, exit_code);
                 }
                 WebTerminalEventPayload::CwdChanged { terminal_id, cwd } => self.terms.sessions.cwd_changed(&terminal_id, &cwd),
+                WebTerminalEventPayload::ExitCodeChanged { terminal_id, exit_code } => {
+                    self.terms.sessions.exit_code_changed(&terminal_id, exit_code);
+                }
                 _ => {}
             },
         }

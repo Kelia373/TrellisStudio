@@ -57,6 +57,12 @@ impl State {
                 (WsRequestType::PromoteSession, json!({ "agentId": agent_id, "sessionId": session_id }))
             }
             Effect::DisposeEphemeralSession { agent_id, session_id, .. } => {
+                // A one-shot's session was followed for its run only (`disposeEphemeralSession`
+                // drops the subscription).
+                if self.chat.loaded.remove(session_id) {
+                    self.chat.requested.remove(session_id);
+                    self.send(client::ws::Command::Unsubscribe { session_id: session_id.clone() });
+                }
                 (WsRequestType::DisposeEphemeralSession, json!({ "agentId": agent_id, "sessionId": session_id }))
             }
             Effect::RecordAgentSwitch { session_id, marker, .. } => {
