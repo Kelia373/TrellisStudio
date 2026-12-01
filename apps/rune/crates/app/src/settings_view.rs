@@ -122,6 +122,8 @@ impl State {
         self.settings_ui.shortcut_filter = TextEdit::new("");
         log::info!("[settings] open {}", self.settings_ui.page.unwrap_or("preferences"));
         self.settings_page_opened();
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
         self.overlays.close(crate::DRAWER);
         if !self.overlays.is_open(APP) {
             self.overlays.open(APP);

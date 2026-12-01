@@ -84,6 +84,8 @@ impl State {
         ui.target = project.map(str::to_owned);
         ui.page = page.and_then(|id| ui::settings::pages::PROJECT_PAGES.iter().find(|p| p.id == id)).map(|p| p.id);
         self.settings_ui.search = TextEdit::new("");
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
         self.overlays.close(crate::DRAWER);
         let Some(p) = self.settings_project().cloned() else {
             log::warn!("[project-settings] no project to open settings for");

@@ -310,3 +310,14 @@ fn back_cancels_close_terminal_and_a_row_leaves_another_panes_fullscreen() {
     rt.state.drawer_select_terminal(&other.pane, &other.tab);
     assert_eq!(active(&rt.state), (other.pane.clone(), Some(other.tab.clone())), "the picked terminal shows");
 }
+
+#[test]
+fn a_rename_is_kept_when_a_direct_drawer_close_happens() {
+    let mut s = crate::tests::showing_alpha();
+    s.overlays.open(crate::DRAWER);
+    s.terms.names.insert("pty-1".into(), "Terminal 1".into());
+    s.phone.rename = Some(("pty-1".into(), rune::TextEdit::new("logs")));
+    s.open_new_chat(None, None, "menu");
+    assert_eq!(s.terms.names.get("pty-1").map(String::as_str), Some("logs"));
+    assert!(s.phone.rename.is_none(), "no abandoned edit is left to save later");
+}

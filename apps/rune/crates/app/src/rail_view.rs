@@ -54,6 +54,7 @@ pub fn body(
                 .key("rail-canvas")
                 .label("Open canvas")
                 .on_press(|s: &mut State| {
+                    s.drawer_end_rename(true);
                     s.overlays.close(crate::DRAWER);
                     s.open_project_canvas();
                 }),

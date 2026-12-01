@@ -54,6 +54,8 @@ impl State {
         // The launcher goes in the project tree; a quick chat on top would hide it.
         self.leave_quick_view(reason);
         self.route = Route::Workspace;
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
         self.overlays.close(DRAWER);
         let shown = self.workspace.project() == Some(project.as_str())
             && self.active_project().map(|p| p.id.as_str()) == Some(project.as_str())
@@ -95,6 +97,8 @@ impl State {
         // A project launcher overlay stays hidden under the quick view; drop it.
         self.workspace.hide_launcher();
         self.route = Route::Workspace;
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
         self.overlays.close(DRAWER);
         self.new_chat.focus = Some(launcher_field(QUICK));
     }
