@@ -46,6 +46,10 @@ pub struct AgentsUi {
     pub removing: Option<(String, String)>,
     /// When the last background check succeeded.
     checked_at: Option<f64>,
+    /// When the last background check went out, and how many failed in a row since one
+    /// succeeded: failures back off, so a flaky link does not check on every reconnect.
+    attempted_at: Option<f64>,
+    failures: u32,
     /// When the next background check is due.
     next_check: Option<f64>,
     background_out: bool,
@@ -85,8 +89,9 @@ impl State {
 
     // ----- registry checks -----
 
-    /// The link is live: a background check soon after, unless one ran in the last 30
-    /// minutes (the tick throttles it). It waits a moment so the boot reads go first.
+    /// The link is live: a background check soon after, unless one succeeded in the last 30
+    /// minutes or failed recently (the tick throttles it). It waits a moment so the boot
+    /// reads go first.
     pub(crate) fn agents_link_live(&mut self) {
         let soon = self.now + FIRST_CHECK_DELAY_S;
         self.agents_ui.next_check = Some(self.agents_ui.next_check.map_or(soon, |due| due.min(soon)));
@@ -98,9 +103,14 @@ impl State {
         if due > now {
             return Some(due);
         }
-        self.agents_ui.next_check = Some(now + rules::CHECK_INTERVAL_S);
-        if self.agents_ui.checked_at.is_none_or(|at| now - at >= rules::MIN_CHECK_INTERVAL_S) {
+        let ui = &mut self.agents_ui;
+        ui.next_check = Some(now + rules::CHECK_INTERVAL_S);
+        let allowed = rules::background_check_allowed_at(ui.checked_at, ui.attempted_at, ui.failures);
+        if now >= allowed {
             self.agents_check(CheckReason::Background);
+        } else if ui.failures > 0 {
+            // Backing off after a failure: retry when the backoff ends.
+            ui.next_check = Some(allowed.min(now + rules::CHECK_INTERVAL_S));
         }
         self.agents_ui.next_check
     }
@@ -110,7 +120,10 @@ impl State {
             CheckReason::Manual if self.agents_ui.registry.checking => return,
             CheckReason::Manual => self.agents_ui.registry.checking = true,
             CheckReason::Background if self.agents_ui.background_out => return,
-            CheckReason::Background => self.agents_ui.background_out = true,
+            CheckReason::Background => {
+                self.agents_ui.background_out = true;
+                self.agents_ui.attempted_at = Some(self.now);
+            }
         }
         self.agents_ui.next_check.get_or_insert(self.now + rules::CHECK_INTERVAL_S);
         self.call(WsRequestType::FetchAcpRegistrySnapshot, json!({ "reason": reason.wire() }), Pending::Agents(AgentsCall::Snapshot(reason)));
@@ -130,7 +143,7 @@ impl State {
                 self.agents_run(step);
             }
             AgentsCall::Install(config_id) => {
-                let result = result.map(Option::unwrap_or_default).map_err(|e| e.message);
+                let result = result.map_err(|e| e.message);
                 let step = self.agents_ui.updates.installed(&config_id, result);
                 self.agents_run(step);
             }
@@ -149,6 +162,7 @@ impl State {
                 if reason == CheckReason::Manual {
                     self.toasts.push(self.now, ToastKind::Error, e.message, None);
                 } else {
+                    self.agents_ui.failures = self.agents_ui.failures.saturating_add(1);
                     log::warn!("[useAcpUpdateChecks] Background registry update check failed: {}", e.message);
                 }
                 return;
@@ -157,6 +171,7 @@ impl State {
         let summary = self.agents_ui.registry.on_snapshot(reason, &snapshot);
         if reason == CheckReason::Background {
             self.agents_ui.checked_at = Some(self.now);
+            self.agents_ui.failures = 0;
             return;
         }
         let (tone, title, description) = rules::check_toast(summary.as_ref(), crate::mcp_catalog::local_time);
@@ -174,7 +189,7 @@ impl State {
     /// config's drift.
     pub(crate) fn agents_update(&mut self, config_id: &str, origin: Origin) {
         let entries = self.agent_entries();
-        let drift = rules::drift(&self.agents_ui.registry, &entries);
+        let drift = self.agents_drift(&entries);
         let Some(update) = drift.updates.get(config_id) else { return };
         let Some(agent) = self.agents_ui.registry.target().iter().find(|a| a.id == update.agent_id).cloned() else { return };
         let existing = self.composer.agents.iter().find(|a| a.id == config_id).map(|a| a.raw.clone());
@@ -182,6 +197,13 @@ impl State {
         log::info!("[agents] updating {} to {}", agent.id, agent.version);
         let step = self.agents_ui.updates.start(config_id, agent, existing.as_ref(), opted_in, origin);
         self.agents_run(step);
+    }
+
+    /// The rows' drift, less updates applied and waiting on their restart: until the
+    /// catalog refresh lands, the row still reports the old version.
+    fn agents_drift(&self, entries: &[SupportedEntry]) -> rules::Drift {
+        let acp = &self.chat.acp;
+        rules::drift(&self.agents_ui.registry, entries).without_applied(|id| acp.pending_restart_version(id).map(str::to_owned))
     }
 
     fn agents_run(&mut self, step: Option<Step>) {
@@ -198,9 +220,17 @@ impl State {
             Step::Install { config_id, agent_id } => {
                 self.call(WsRequestType::InstallAcpAgent, json!({ "agentId": agent_id }), Pending::Agents(AgentsCall::Install(config_id)));
             }
-            Step::Save(config) => {
-                let Some(id) = config.get("id").and_then(Value::as_str).map(str::to_owned) else { return };
-                let next = rules::upsert(&self.raw_agents(), config);
+            Step::Save(patch) => {
+                // Onto the config as saved now: a change made while the run went stays, and a
+                // config removed meanwhile is not re-added.
+                let id = patch.config_id.clone();
+                let agents = self.raw_agents();
+                let current = agents.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id.as_str()));
+                let Some(config) = patch.apply(current) else {
+                    let step = self.agents_ui.updates.saved(&id, Err("The agent was removed before its update was saved.".to_owned()));
+                    return self.agents_run(step);
+                };
+                let next = rules::upsert(&agents, config);
                 self.agents_save(Save::Update(id), next);
             }
             Step::Applied { config_id, version, name, origin } => {
@@ -354,7 +384,7 @@ impl State {
         let entry = entries.iter().find(|e| e.config_id == picked || e.config.as_ref().is_some_and(|c| c.id == picked))?;
         let config_id = entry.config_id.clone();
         let running = self.agents_ui.updates.target(&config_id).map(|a| a.version.clone());
-        let drift = rules::drift(&self.agents_ui.registry, &entries);
+        let drift = self.agents_drift(&entries);
         let version = running.clone().or_else(|| drift.updates.get(&config_id).map(|u| u.to_version.clone()))?;
         let name = entry.config.as_ref().map_or(entry.agent_name.as_str(), |c| c.name.as_str());
         let status = CtaStatus::of(running.is_some(), false, false);
@@ -394,7 +424,7 @@ pub fn available(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>
         .on_press(|s: &mut State| s.agents_check(CheckReason::Manual));
     let meta = ui.registry.last_checked_at.as_deref().map(crate::mcp_catalog::local_time).and_then(|at| ui.registry.meta(&at));
     let entries = s.agent_entries();
-    let drift = rules::drift(&ui.registry, &entries);
+    let drift = s.agents_drift(&entries);
     let visible = rules::filter(&entries, &ui.filter.text);
     let field = filter(
         t,

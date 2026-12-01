@@ -100,6 +100,9 @@ pub(crate) struct EnsureBook {
     pending_chat_agents: BTreeSet<String>,
     /// Agents handed to a warm prepare, with a count per prepare.
     pending_warm_agents: BTreeMap<String, u64>,
+    /// Spawns a config update or removal detached while they ran: the
+    /// process they land is old, so it stops unless a chat already holds it.
+    detached: BTreeSet<EnsureId>,
 }
 
 /// `currentLaunch`: what a new agent of the config gets now.
@@ -481,11 +484,18 @@ impl State {
 
     /// A config's update or removal: its spawns in flight give up their reuse keys, so
     /// the next ensure starts a new process; each lands detached for its own callers.
+    /// Each detached spawn is remembered: when it lands, its process stops
+    /// unless a chat holds it (the teardown awaits it and kills an idle one).
     pub(crate) fn detach_spawns_in_flight(&mut self, config_id: &str) {
-        self.book
-            .ensure
-            .in_flight
-            .retain(|key, _| super::queries::config_id_from_reuse_key(key) != config_id);
+        let book = &mut self.book.ensure;
+        let detached = &mut book.detached;
+        book.in_flight.retain(|key, id| {
+            let keep = super::queries::config_id_from_reuse_key(key) != config_id;
+            if !keep {
+                detached.insert(*id);
+            }
+            keep
+        });
     }
 
     /// The ensure's spawn answered with this agent.
@@ -499,6 +509,7 @@ impl State {
             return;
         };
         let book = &mut self.book.ensure;
+        let detached = book.detached.remove(&id);
         book.definite_rejections.remove(&spawn.reuse_key);
         let still_configured = self.agent_configs.iter().any(|config| {
             config.get("id").and_then(Value::as_str) == Some(spawn.launch_id.as_str())
@@ -515,11 +526,19 @@ impl State {
         } else {
             detached_reuse_key(&spawn.reuse_key, &agent_id)
         };
-        self.config_to_live_agent.insert(key, json!(agent_id));
+        self.config_to_live_agent.insert(key.clone(), json!(agent_id));
         for holder in spawn.holders {
             self.hold_agent(&agent_id, holder);
         }
-        self.finish_spawn(id, Ok(Some(agent_id)), fx);
+        self.finish_spawn(id, Ok(Some(agent_id.clone())), fx);
+        // An update detached this spawn while it ran: it runs the old version, so it
+        // stops now unless a chat holds it (the chat keeps it, with the restart banner).
+        if detached && self.agent_holder(&agent_id) != Some(Holder::Chat) {
+            if self.config_to_live_agent.get(&key).and_then(Value::as_str) == Some(agent_id.as_str()) {
+                self.config_to_live_agent.shift_remove(&key);
+            }
+            self.kill_agent(agent_id, super::Killer::Quiet, fx);
+        }
     }
 
     /// The ensure's spawn is over: answered, failed, or its agent killed
@@ -534,6 +553,7 @@ impl State {
         let Some(spawn) = book.spawns.remove(&id) else {
             return;
         };
+        book.detached.remove(&id);
         if let Err(error) = &outcome
             && error.is(&DEFINITE_SPAWN_REJECTION)
         {

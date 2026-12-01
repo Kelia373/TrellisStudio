@@ -193,13 +193,18 @@ fn an_npx_update_opts_in_reads_the_platform_and_saves_the_new_pin() {
     assert!(updates.running("acp-registry:droid"));
     assert_eq!(updates.opted_in("acp-registry:droid", Ok(())), Some(Step::ReadCatalog));
     let steps = updates.catalog_read(&catalog());
-    let [Step::Save(config)] = steps.as_slice() else { panic!("a save: {steps:?}") };
+    let [Step::Save(patch)] = steps.as_slice() else { panic!("a save: {steps:?}") };
+    // A path edited while the run went stays: the patch goes onto the config as saved now.
+    let mut now = existing.clone();
+    now["extra"] = json!("edited meanwhile");
+    let config = patch.apply(Some(&now)).expect("a config");
+    assert_eq!(config["extra"], "edited meanwhile");
+    assert_eq!(patch.apply(None), None, "a config removed meanwhile is not re-added");
     assert_eq!(config["command"], "npx");
     assert_eq!(config["args"], json!(["-y", "droid@2.0.0"]));
     assert_eq!(config["name"], "droid name");
     assert_eq!(config["env"], json!({ "R": "registry", "S": "mine", "U": "user" }), "saved values win");
     assert_eq!(config["allowTerminal"], false);
-    assert_eq!(updates.saving(), ["acp-registry:droid"]);
     assert_eq!(
         updates.saved("acp-registry:droid", Ok(())),
         Some(Step::Applied { config_id: "acp-registry:droid".into(), version: "2.0.0".into(), name: "droid name".into(), origin: Origin::Settings })
@@ -215,8 +220,9 @@ fn a_binary_update_installs_then_saves_the_host_outcome() {
     let existing = saved("acp-registry:bin", "/old/bin", json!({}));
     updates.start("acp-registry:bin", a, Some(&existing), true, Origin::Launcher);
     assert_eq!(updates.catalog_read(&catalog()), [Step::Install { config_id: "acp-registry:bin".into(), agent_id: "bin".into() }]);
-    assert_eq!(updates.installed("other", Ok(json!({}))), None);
-    let Some(Step::Save(config)) = updates.installed("acp-registry:bin", Ok(json!({ "command": "/host/bin", "args": ["acp"] }))) else { panic!("a save") };
+    assert_eq!(updates.installed("other", Ok(Some(json!({})))), None);
+    let Some(Step::Save(patch)) = updates.installed("acp-registry:bin", Ok(Some(json!({ "command": "/host/bin", "args": ["acp"] })))) else { panic!("a save") };
+    let config = patch.apply(Some(&existing)).expect("a config");
     assert_eq!(config["command"], "/host/bin");
     assert_eq!(config["args"], json!(["acp"]));
     assert_eq!(config["env"], json!({ "R": "1" }));
@@ -232,7 +238,8 @@ fn claude_updates_through_the_managed_install_without_its_old_key() {
     let existing = saved("acp-registry:claude-acp", "npx", json!({ "ANTHROPIC_API_KEY": "inline", "KEEP": "1" }));
     updates.start("acp-registry:claude-acp", a, Some(&existing), true, Origin::Settings);
     assert_eq!(updates.catalog_read(&catalog()), [Step::Install { config_id: "acp-registry:claude-acp".into(), agent_id: "claude-acp".into() }]);
-    let Some(Step::Save(config)) = updates.installed("acp-registry:claude-acp", Ok(json!({ "command": "node", "args": ["cli.js"] }))) else { panic!("a save") };
+    let Some(Step::Save(patch)) = updates.installed("acp-registry:claude-acp", Ok(Some(json!({ "command": "node", "args": ["cli.js"] })))) else { panic!("a save") };
+    let config = patch.apply(Some(&existing)).expect("a config");
     assert_eq!(config["env"], json!({ "KEEP": "1" }));
 }
 
@@ -256,9 +263,31 @@ fn an_update_fails_with_the_reason_react_gives() {
     updates.start("c", agent("x", "1", json!({})), Some(&saved("c", "x", json!({}))), false, Origin::Launcher);
     assert!(matches!(updates.opted_in("c", Err("degraded".into())), Some(Step::Failed { ref message, .. }) if message == "degraded"));
     assert!(!updates.running("c"));
-    updates.start("c", agent("x", "1", json!({})), Some(&saved("c", "x", json!({}))), false, Origin::Launcher);
-    assert_eq!(updates.lost().len(), 1);
-    assert!(!updates.running("c"));
+}
+
+#[test]
+fn an_install_without_a_command_fails_the_run() {
+    let bin = || agent("bin", "3", json!({ "binary": { "linux-x86_64": { "cmd": "./bin", "archive": "https://x/bin.zip" } } }));
+    for reply in [None, Some(json!({})), Some(json!({ "command": null, "args": [] })), Some(json!({ "command": " " }))] {
+        let mut updates = Updates::default();
+        updates.start("c", bin(), Some(&saved("c", "x", json!({}))), true, Origin::Settings);
+        updates.catalog_read(&catalog());
+        let step = updates.installed("c", Ok(reply.clone()));
+        assert!(
+            matches!(step, Some(Step::Failed { ref message, .. }) if message == "The install of bin name did not return a command to run."),
+            "{reply:?}: {step:?}"
+        );
+        assert!(!updates.running("c"));
+    }
+}
+
+#[test]
+fn an_applied_update_awaiting_its_restart_is_not_drift() {
+    let update = |to: &str| AgentUpdate { agent_id: "x".into(), config_id: "c".into(), from_version: "1".into(), to_version: to.into() };
+    let drift = Drift { updates: [("c".to_owned(), update("2"))].into(), latest: vec![] };
+    assert!(drift.clone().without_applied(|_| Some("2".into())).updates.is_empty());
+    assert_eq!(drift.clone().without_applied(|_| Some("1.5".into())), drift, "a newer release is drift again");
+    assert_eq!(drift.clone().without_applied(|_| None), drift);
 }
 
 #[test]
@@ -323,4 +352,14 @@ fn a_path_save_clears_launcher_args_and_export_needs_a_config_id() {
     assert_eq!(upsert(&list, json!({ "id": "a", "v": 2 })), [json!({ "id": "a", "v": 2 }), json!({ "id": "b" })]);
     assert_eq!(upsert(&list, json!({ "id": "c" })).len(), 3);
     assert_eq!(without(&list, "a"), [json!({ "id": "b" })]);
+}
+
+#[test]
+fn failed_background_checks_back_off_and_a_success_throttles() {
+    assert_eq!(background_check_allowed_at(None, None, 0), f64::NEG_INFINITY, "the first check runs");
+    assert_eq!(background_check_allowed_at(Some(100.0), Some(100.0), 0), 100.0 + MIN_CHECK_INTERVAL_S);
+    assert_eq!(background_check_allowed_at(None, Some(10.0), 1), 70.0);
+    assert_eq!(background_check_allowed_at(None, Some(10.0), 3), 250.0);
+    assert_eq!(background_check_allowed_at(None, Some(10.0), 40), 10.0 + MIN_CHECK_INTERVAL_S, "capped");
+    assert_eq!(background_check_allowed_at(Some(0.0), Some(5000.0), 1), 5060.0, "a later failure backs off from itself");
 }

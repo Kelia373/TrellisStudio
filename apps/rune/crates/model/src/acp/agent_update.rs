@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::agent_commands::Killer;
 use super::queries::config_id_from_reuse_key;
+use super::reuse_key::parse_reuse_key;
 use super::types::{Session, SessionStatus};
 use super::{Effect, State};
 
@@ -91,6 +92,16 @@ impl State {
         if let Some(config_id) = config_id {
             self.pending_restart_versions.remove(config_id);
         }
+    }
+
+    /// The config whose current agent this is: the first reuse key that maps to it and
+    /// is not detached. A detached agent (an update or new sign-in left it to its own
+    /// chats) runs an older launch, so a chat on it does not run the applied version.
+    pub(crate) fn current_config_id_for_agent(&self, agent_id: &str) -> Option<String> {
+        self.config_to_live_agent
+            .iter()
+            .find(|(key, live)| live.as_str() == Some(agent_id) && parse_reuse_key(key).detached_agent_id.is_none())
+            .map(|(key, _)| config_id_from_reuse_key(key).to_owned())
     }
 
     /// The version an applied update waits to run on, for a config.

@@ -114,3 +114,59 @@ fn a_chat_the_user_opens_clears_the_restart_and_a_warm_prepare_does_not() {
     assert!(s.sessions.contains_key("new-false"));
     assert_eq!(s.pending_restart_version("gemini"), None);
 }
+
+/// A prewarm of `claude` at /e whose spawn is still on the wire: its effect.
+fn prewarm_in_flight(s: &mut State) -> Effect {
+    let fx = apply(s, Event::PrewarmAgent("claude".into(), "/e".into()));
+    fx.into_iter().find(|e| matches!(e, Effect::SpawnAgent { .. })).expect("a spawn")
+}
+
+fn land(s: &mut State, spawn: Effect, agent: &str) -> Vec<Effect> {
+    apply(s, Event::AgentCommandDone(spawn, json!({ "agentId": agent })))
+}
+
+#[test]
+fn a_warm_spawn_in_flight_during_an_update_stops_when_it_lands() {
+    let mut s = live();
+    let spawn = prewarm_in_flight(&mut s);
+    apply(&mut s, Event::AgentUpdateApplied("claude".into(), "2.0.0".into()));
+    let fx = land(&mut s, spawn, "agent-9");
+    assert_eq!(killed(&fx), ["agent-9"], "the old-version process does not linger");
+    assert!(
+        !s.config_to_live_agent.values().any(|a| a.as_str() == Some("agent-9")),
+        "nothing maps to the stopped agent"
+    );
+    let spawn = prewarm_in_flight(&mut s);
+    let fx = land(&mut s, spawn, "agent-10");
+    assert!(killed(&fx).is_empty(), "a spawn after the update is kept");
+    assert_eq!(s.config_to_live_agent.get("claude\u{0}/e").and_then(Value::as_str), Some("agent-10"));
+}
+
+#[test]
+fn a_spawn_in_flight_a_chat_holds_survives_the_update_and_keeps_the_banner() {
+    let mut s = live();
+    let spawn = prewarm_in_flight(&mut s);
+    apply(&mut s, Event::AgentUpdateApplied("claude".into(), "2.0.0".into()));
+    // A chat opened on the agent before its spawn answered.
+    s.sessions.insert("held".into(), serde_json::from_value(session("held", "agent-9", "active")).expect("a session"));
+    let fx = land(&mut s, spawn, "agent-9");
+    assert!(killed(&fx).is_empty(), "a chat's process keeps running");
+    let key = s.config_to_live_agent.iter().find(|(_, a)| a.as_str() == Some("agent-9")).map(|(k, _)| k.clone());
+    assert_eq!(key.as_deref(), Some("claude\u{0}/e\u{0}agent-9"), "it lands detached");
+    let options = CreateOptions::default();
+    let fx = apply(&mut s, Event::CreateSession(CreateRequest("agent-9".into(), "/e".into(), None, Some("p".into()), Some(options), 0)));
+    let new_session = fx.into_iter().find(|e| matches!(e, Effect::NewSession { .. })).expect("a session/new");
+    apply(&mut s, Event::AgentCommandDone(new_session, json!({ "sessionId": "on-old" })));
+    assert!(s.sessions.contains_key("on-old"));
+    assert_eq!(s.pending_restart_version("claude"), Some("2.0.0"), "a chat on the old process keeps Restart");
+}
+
+#[test]
+fn a_spawn_in_flight_for_a_deleted_config_stops_when_it_lands() {
+    let mut s = live();
+    let spawn = prewarm_in_flight(&mut s);
+    apply(&mut s, Event::AgentConfigDeleted("claude".into()));
+    s.agent_configs.retain(|c| c.get("id").and_then(Value::as_str) != Some("claude"));
+    let fx = land(&mut s, spawn, "agent-9");
+    assert!(fx.iter().any(|e| matches!(e, Effect::KillAgent { agent_id, .. } if agent_id == "agent-9")));
+}

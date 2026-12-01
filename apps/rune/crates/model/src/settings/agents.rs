@@ -23,6 +23,19 @@ pub const MIN_CHECK_INTERVAL_S: f64 = 30.0 * 60.0;
 /// And again this long after the last one while the app runs (`CHECK_INTERVAL_MS`).
 pub const CHECK_INTERVAL_S: f64 = 24.0 * 60.0 * 60.0;
 
+/// When the next background check may run. A check that succeeded throttles the next for
+/// `MIN_CHECK_INTERVAL_S`; failed ones back off from a minute, doubling up to the same cap,
+/// so a flaky link that reconnects often does not ask the host (and log a failure) each time.
+#[must_use]
+pub fn background_check_allowed_at(last_ok: Option<f64>, last_attempt: Option<f64>, failures: u32) -> f64 {
+    let after_ok = last_ok.map_or(f64::NEG_INFINITY, |at| at + MIN_CHECK_INTERVAL_S);
+    let after_failure = match last_attempt {
+        Some(at) if failures > 0 => at + (60.0 * f64::from(1_u32 << (failures - 1).min(5))).min(MIN_CHECK_INTERVAL_S),
+        _ => f64::NEG_INFINITY,
+    };
+    after_ok.max(after_failure)
+}
+
 /// `RegistryAgent`: one agent of a registry snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegistryAgent {
@@ -327,6 +340,17 @@ pub fn drift(registry: &Registry, entries: &[SupportedEntry]) -> Drift {
     Drift { updates, latest }
 }
 
+impl Drift {
+    /// An applied update the catalog has not caught up with yet: the config's pending
+    /// restart is the drift's target, so it is not drift (Update must not come back
+    /// before the catalog refresh lands).
+    #[must_use]
+    pub fn without_applied(mut self, pending_restart: impl Fn(&str) -> Option<String>) -> Self {
+        self.updates.retain(|config_id, update| pending_restart(config_id).as_deref() != Some(update.to_version.as_str()));
+        self
+    }
+}
+
 // ----- the page's rows -----
 
 /// `filterSupportedAcpAgents`: name, id or description holds the query.
@@ -601,11 +625,48 @@ pub enum Step {
     ReadCatalog,
     /// `install_acp_agent { agentId }` for this config's run.
     Install { config_id: String, agent_id: String },
-    /// Save this config to `acp/agents`.
-    Save(Value),
+    /// Save the update onto the config as `acp/agents` holds it now.
+    Save(Patch),
     /// Saved: tear the config's warm state down and record the restart.
     Applied { config_id: String, version: String, name: String, origin: Origin },
     Failed { config_id: String, name: String, message: String, origin: Origin },
+}
+
+/// What an update writes over the saved config. It applies to the config as saved when
+/// the write goes out, not as it was when the run started, so a change made meanwhile
+/// (a path, another field) stays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Patch {
+    pub config_id: String,
+    name: String,
+    command: String,
+    args: Value,
+    /// The registry's env; the saved values win over it (ADR-0002).
+    env: Object,
+    /// Claude's old templates carried an inline API key; auth is host-only now.
+    drop_inline_key: bool,
+    allow_terminal: Option<bool>,
+}
+
+impl Patch {
+    /// The saved config with the update on it; `None` when the config is gone.
+    #[must_use]
+    pub fn apply(&self, current: Option<&Value>) -> Option<Value> {
+        let mut config = current?.clone();
+        let obj = config.as_object_mut()?;
+        let mut env = merge_env(&self.env, obj.get("env"));
+        if self.drop_inline_key {
+            env.remove("ANTHROPIC_API_KEY");
+        }
+        obj.insert("name".into(), json!(self.name));
+        obj.insert("command".into(), json!(self.command));
+        obj.insert("args".into(), self.args.clone());
+        obj.insert("env".into(), Value::Object(env));
+        if let Some(allow) = self.allow_terminal {
+            obj.insert("allowTerminal".into(), json!(allow));
+        }
+        Some(config)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -619,7 +680,6 @@ enum Stage {
 #[derive(Clone, Debug, PartialEq)]
 struct Run {
     agent: RegistryAgent,
-    existing: Value,
     origin: Origin,
     stage: Stage,
 }
@@ -649,10 +709,10 @@ impl Updates {
         if self.runs.contains_key(config_id) {
             return None;
         }
-        let existing = existing?.clone();
+        existing?;
         let stage = if opted_in { Stage::Catalog } else { Stage::OptingIn };
         let step = if opted_in { Step::ReadCatalog } else { Step::OptIn(config_id.to_owned()) };
-        self.runs.insert(config_id.to_owned(), Run { agent, existing, origin, stage });
+        self.runs.insert(config_id.to_owned(), Run { agent, origin, stage });
         Some(step)
     }
 
@@ -703,40 +763,38 @@ impl Updates {
             }
             Derived::Unavailable => self.fail(config_id, format!("Agent {} has no runnable distribution on this platform", agent.id)),
             Derived::Runnable { name, command, args, env } => {
-                let mut config = run.existing.clone();
-                let obj = config.as_object_mut()?;
-                obj.insert("name".into(), json!(name));
-                obj.insert("command".into(), json!(command));
-                obj.insert("args".into(), json!(args));
-                obj.insert("env".into(), Value::Object(merge_env(&env, obj.get("env"))));
-                obj.insert("allowTerminal".into(), json!(false));
                 run.stage = Stage::Saving;
-                Some(Step::Save(config))
+                Some(Step::Save(Patch {
+                    config_id: config_id.to_owned(),
+                    name,
+                    command,
+                    args: json!(args),
+                    env,
+                    drop_inline_key: false,
+                    allow_terminal: Some(false),
+                }))
             }
         }
     }
 
-    /// The install's answer: `{ command, args }`.
-    pub fn installed(&mut self, config_id: &str, result: Result<Value, String>) -> Option<Step> {
+    /// The install's answer: `{ command, args }`. A reply without a command fails the run
+    /// rather than save a config nothing can start.
+    pub fn installed(&mut self, config_id: &str, result: Result<Option<Value>, String>) -> Option<Step> {
         let run = self.runs.get_mut(config_id)?;
         let Stage::Installing { managed, env } = run.stage.clone() else { return None };
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(message) => return self.fail(config_id, message),
         };
-        let mut config = run.existing.clone();
-        let obj = config.as_object_mut()?;
-        let mut merged = merge_env(&env, obj.get("env"));
-        if managed {
-            // Claude's old templates carried an inline API key; auth is host-only now.
-            merged.remove("ANTHROPIC_API_KEY");
-        }
-        obj.insert("name".into(), json!(run.agent.name));
-        obj.insert("command".into(), outcome.get("command").cloned().unwrap_or(Value::Null));
-        obj.insert("args".into(), outcome.get("args").cloned().unwrap_or_else(|| json!([])));
-        obj.insert("env".into(), Value::Object(merged));
+        let command = outcome.as_ref().and_then(|o| o.get("command")).and_then(Value::as_str).filter(|c| !c.trim().is_empty());
+        let Some(command) = command.map(str::to_owned) else {
+            let message = format!("The install of {} did not return a command to run.", run.agent.name);
+            return self.fail(config_id, message);
+        };
+        let args = outcome.as_ref().and_then(|o| o.get("args")).filter(|a| a.is_array()).cloned().unwrap_or_else(|| json!([]));
+        let name = run.agent.name.clone();
         run.stage = Stage::Saving;
-        Some(Step::Save(config))
+        Some(Step::Save(Patch { config_id: config_id.to_owned(), name, command, args, env, drop_inline_key: managed, allow_terminal: None }))
     }
 
     /// The `acp/agents` write's answer.
@@ -751,17 +809,6 @@ impl Updates {
         Some(Step::Applied { config_id: config_id.to_owned(), version: run.agent.version, name: run.agent.name, origin: run.origin })
     }
 
-    /// Runs whose config write is on the wire.
-    #[must_use]
-    pub fn saving(&self) -> Vec<String> {
-        self.runs.iter().filter(|(_, r)| r.stage == Stage::Saving).map(|(id, _)| id.clone()).collect()
-    }
-
-    /// The link dropped: whatever was on the wire never answers.
-    pub fn lost(&mut self) -> Vec<Step> {
-        let ids: Vec<String> = self.runs.keys().cloned().collect();
-        ids.into_iter().filter_map(|id| self.fail(&id, "The connection to the server was lost.".to_owned())).collect()
-    }
 }
 
 /// ADR-0002's env merge: the saved values win, registry keys fill the gaps.

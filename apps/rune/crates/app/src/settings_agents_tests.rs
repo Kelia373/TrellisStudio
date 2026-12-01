@@ -133,6 +133,71 @@ fn a_manual_check_shows_the_drift_and_the_update_saves_the_new_pin() {
     assert_eq!(rt.state.chat.acp.pending_restart_version(DROID), Some("1.1.0"), "chats on the old version get the banner");
     assert!(toasted(&rt, "Factory Droid updated to 1.1.0 — your next chat with this agent uses the new version."));
     assert!(!rt.state.agents_ui.updates.running(DROID));
+    assert!(!present(&rt, "update"), "Update does not come back before the catalog refresh lands");
+}
+
+/// An update of droid to 1.1.0 waiting on the catalog read.
+fn updating() -> Runtime<State> {
+    let mut rt = opened();
+    check(&mut rt, "1.1.0");
+    tap(&mut rt, "update");
+    let (call, _) = calls(&rt, WsRequestType::SetCatalogOptIn).pop().expect("an opt-in");
+    reply(&mut rt, call, Ok(Value::Null));
+    rt
+}
+
+#[test]
+fn the_update_saves_onto_the_config_as_saved_now() {
+    let mut rt = updating();
+    let mut now = saved();
+    now[0]["env"] = json!({ "MINE": "2" });
+    edit(&mut rt, move |s| s.agents_loaded(Some(now)));
+    edit(&mut rt, |s| s.acp_catalog_fetched(Ok(catalog())));
+    let (_, payload) = agent_writes(&rt).pop().expect("a save");
+    let droid = &payload["value"]["data"][0];
+    assert_eq!(droid["env"], json!({ "MINE": "2" }), "a change made while the run went stays");
+    assert_eq!(droid["args"], json!(["-y", "droid@1.1.0"]));
+}
+
+#[test]
+fn a_config_removed_during_its_update_is_not_re_added() {
+    let mut rt = updating();
+    edit(&mut rt, |s| s.agents_loaded(Some(json!([saved()[1].clone()]))));
+    edit(&mut rt, |s| s.acp_catalog_fetched(Ok(catalog())));
+    assert!(agent_writes(&rt).is_empty(), "nothing is written");
+    assert!(toasted(&rt, "The agent was removed before its update was saved."));
+    assert!(!rt.state.agents_ui.updates.running(DROID));
+    assert_eq!(rt.state.chat.acp.pending_restart_version(DROID), None);
+}
+
+#[test]
+fn failed_background_checks_back_off_across_reconnects() {
+    let mut rt = opened();
+    let checks = |rt: &Runtime<State>| calls(rt, WsRequestType::FetchAcpRegistrySnapshot);
+    let reconnect_and_tick = |rt: &mut Runtime<State>, at: f64| {
+        edit(rt, move |s| {
+            s.now = at;
+            s.agents_link_live();
+            s.now = at + 5.0;
+            s.agents_tick(at + 5.0);
+        });
+    };
+    reconnect_and_tick(&mut rt, 1_000.0);
+    let (call, payload) = checks(&rt).pop().expect("a background check");
+    assert_eq!(payload, json!({ "reason": "background" }));
+    reply(&mut rt, call, Err(WsError { code: "IO".into(), message: "offline".into(), details: None }));
+    reconnect_and_tick(&mut rt, 1_010.0);
+    assert_eq!(checks(&rt).len(), 1, "a reconnect right after a failure does not ask again");
+    assert_eq!(rt.state.agents_ui.next_check, Some(1_065.0), "it retries when the backoff ends");
+    edit(&mut rt, |s| {
+        s.now = 1_065.0;
+        s.agents_tick(1_065.0);
+    });
+    let (call, _) = checks(&rt).pop().expect("the retry");
+    assert_eq!(checks(&rt).len(), 2);
+    reply(&mut rt, call, Ok(snapshot("1.0.0")));
+    reconnect_and_tick(&mut rt, 1_100.0);
+    assert_eq!(checks(&rt).len(), 2, "a success throttles the next for 30 minutes");
 }
 
 #[test]
