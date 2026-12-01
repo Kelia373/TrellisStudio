@@ -157,6 +157,10 @@ mod terminal;
 mod terminal_view;
 mod theme_picker;
 mod view;
+mod worktrees;
+mod worktrees_view;
+#[cfg(test)]
+mod worktrees_tests;
 
 use client::Config;
 use client::link::Status;
@@ -301,6 +305,8 @@ pub struct State {
     pub(crate) canvas_host: canvas_host::CanvasHost,
     /// The server-hosted browser panes: sessions, screencast pixels and agent control state.
     pub browser: browser_host::BrowserUi,
+    /// The New Worktree dialog and the worktree progress ops.
+    pub worktrees: worktrees::WorktreesUi,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -378,6 +384,7 @@ impl Default for State {
             canvases: ui::canvas::Canvases::default(),
             canvas_host: canvas_host::CanvasHost::default(),
             browser: browser_host::BrowserUi::default(),
+            worktrees: worktrees::WorktreesUi::default(),
             waker: None,
         }
     }
@@ -485,6 +492,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= state.close_top();
     }
     changed |= state.pump(now);
+    changed |= state.worktree_autoname();
     changed |= state.pump_viewers();
     changed |= state.pump_terminals(now);
     changed |= state.blink_flipped();

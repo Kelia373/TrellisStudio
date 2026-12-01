@@ -336,6 +336,8 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
                 .key(format!("rail-new-chat-in-{}", project.id))
                 .on_press(move |s: &mut State| s.open_new_chat(Some(&chat_in), None, "project-row"))
             });
+            let pick = s.layout.record.worktree_pick_by_project.get(&project.id).map(String::as_str);
+            let worktree = model::worktrees::active_worktree(project, pick).map(model::worktrees::worktree_label);
             shell::project_row(
                 t,
                 &project.name,
@@ -343,6 +345,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
                 is_active,
                 collapsed,
                 trailing,
+                worktree,
             )
             .key(key)
             .on_press(move |s: &mut State| s.select_project(&id))

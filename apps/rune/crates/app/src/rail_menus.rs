@@ -86,6 +86,7 @@ fn project_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
     );
     let (rename_id, colour_id, archive_id, settings_id) =
         (id.clone(), id.clone(), id.clone(), id.clone());
+    let worktree_id = id.clone();
     let menu =
         Menu::new(PROJECT_MENU)
             .width(224.0)
@@ -145,9 +146,9 @@ fn project_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
                 })
                 .icon(glyph("GitBranch"))
                 .disabled(!git)
-                .on_select(|s: &mut State| {
+                .on_select(move |s: &mut State| {
                     s.close(PROJECT_MENU);
-                    s.toast_later("New worktree");
+                    s.open_new_worktree(&worktree_id);
                 }),
             )
             .item(MenuItem::new("Archive").icon(glyph("Archive")).on_select(

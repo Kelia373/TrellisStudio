@@ -22,6 +22,7 @@ pub mod thought;
 pub use switch::strip_handoff_header;
 pub mod timeline;
 pub mod tool_call;
+pub mod worktree_card;
 
 #[cfg(test)]
 mod diff_tests;

@@ -119,6 +119,12 @@ impl State {
                 r.group_for = None;
             }
             GROUP_MENU | DELETE_GROUP => r.group = None,
+            // A create in flight still settles (toast, terminal) after the dialog closes.
+            crate::worktrees::NEW_WORKTREE => {
+                if self.worktrees.dialog.as_ref().is_none_or(|d| d.creating.is_none()) {
+                    self.worktrees.dialog = None;
+                }
+            }
             CHAT_MENU | DELETE_CHAT => r.chat = None,
             // A closed sheet drops the pick a busy chat held, as the desktop menu does.
             crate::model_sheet::MODEL_SHEET => {

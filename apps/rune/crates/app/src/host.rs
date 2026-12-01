@@ -61,9 +61,13 @@ pub enum Fetch {
     Automation(crate::automations::AutoFetch),
     /// A `/canvas/*` route or `/fs/ls` for opening a project's canvas.
     Canvas(crate::canvas_host::CanvasFetch),
+    /// A `/worktree/*` route of a worktree create.
+    Worktree(crate::worktrees::WorktreeFetch),
 }
 
 pub type Fetched = (Fetch, Result<Value, HttpError>);
+/// One frame of a streamed reply, by what the stream is for.
+pub type Streamed = (Fetch, Value);
 /// A media file's path and its raw bytes (`GET /fs/raw`).
 pub type MediaFetched = (String, Result<Vec<u8>, HttpError>);
 
@@ -133,6 +137,7 @@ mod imp {
         wake: Waker,
         fetched: (Sender<Fetched>, Receiver<Fetched>),
         media: (Sender<MediaFetched>, Receiver<MediaFetched>),
+        streamed: (Sender<Streamed>, Receiver<Streamed>),
         previews: PreviewShared,
     }
 
@@ -195,7 +200,7 @@ mod imp {
                 lock(&(previews.0)).closed = true;
             }
             log::info!("[app] connecting to {url}");
-            Host { commands, outputs, config, wake, fetched, media: mpsc::channel(), previews }
+            Host { commands, outputs, config, wake, fetched, media: mpsc::channel(), streamed: mpsc::channel(), previews }
         }
 
         /// GETs `path` off the window's thread; the answer comes back through [`Host::fetched`].
@@ -235,6 +240,36 @@ mod imp {
 
         pub fn fetched(&mut self) -> Vec<Fetched> {
             self.fetched.1.try_iter().collect()
+        }
+
+        /// POSTs `request` to a streaming route off the window's thread: each frame comes back
+        /// through [`Host::streamed`] as it arrives, the outcome through [`Host::fetched`].
+        pub fn stream(&mut self, request: HttpRequest, tag: Fetch) {
+            let (config, wake, done) = (self.config.clone(), self.wake.clone(), self.fetched.0.clone());
+            let frames = self.streamed.0.clone();
+            let failed = tag.clone();
+            let spawned = thread::Builder::new().name("troupe-http-stream".into()).spawn(move || {
+                let frame_tag = tag.clone();
+                let frame_wake = wake.clone();
+                let mut on_frame = move |frame: Value| {
+                    if frames.send((frame_tag.clone(), frame)).is_ok() {
+                        frame_wake();
+                    }
+                };
+                let result = client::native::http_send_ndjson(&config, &request, &mut on_frame);
+                if done.send((tag, result)).is_ok() {
+                    wake();
+                }
+            });
+            if let Err(e) = spawned {
+                log::warn!("[app] could not start a streamed request: {e}");
+                let _ = self.fetched.0.send((failed, Err(HttpError::Network(format!("could not start the request: {e}")))));
+                (self.wake)();
+            }
+        }
+
+        pub fn streamed(&mut self) -> Vec<Streamed> {
+            self.streamed.1.try_iter().collect()
         }
 
         /// Reads `path`'s raw bytes off the window's thread; they come back through
@@ -301,6 +336,7 @@ mod imp {
         config: Config,
         fetched: Rc<RefCell<Vec<Fetched>>>,
         media: Rc<RefCell<Vec<MediaFetched>>>,
+        streamed: Rc<RefCell<Vec<Streamed>>>,
     }
 
     impl Host {
@@ -320,6 +356,7 @@ mod imp {
                 config,
                 fetched: Rc::default(),
                 media: Rc::default(),
+                streamed: Rc::default(),
             }
         }
 
@@ -341,6 +378,28 @@ mod imp {
 
         pub fn fetched(&mut self) -> Vec<Fetched> {
             std::mem::take(&mut *self.fetched.borrow_mut())
+        }
+
+        /// POSTs `request` to a streaming route with the page's `fetch`: each frame comes back
+        /// through [`Host::streamed`] as it arrives, the outcome through [`Host::fetched`].
+        pub fn stream(&mut self, request: HttpRequest, tag: Fetch) {
+            let (config, wake, done) = (self.config.clone(), self.wake.clone(), self.fetched.clone());
+            let frames = self.streamed.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let frame_tag = tag.clone();
+                let frame_wake = wake.clone();
+                let on_frame = move |frame: Value| {
+                    frames.borrow_mut().push((frame_tag.clone(), frame));
+                    frame_wake();
+                };
+                let result = client::web::http_send_ndjson(&config, &request, on_frame).await;
+                done.borrow_mut().push((tag, result));
+                wake();
+            });
+        }
+
+        pub fn streamed(&mut self) -> Vec<Streamed> {
+            std::mem::take(&mut *self.streamed.borrow_mut())
         }
 
         /// Reads `path`'s raw bytes with the page's `fetch`; they come back through
