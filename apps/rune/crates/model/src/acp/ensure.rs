@@ -145,6 +145,12 @@ impl State {
             .or_default() += 1;
     }
 
+    /// A config's credential epoch for a Project (0 until renewed).
+    #[cfg(test)]
+    pub(crate) fn credential_epoch(&self, config_id: &str, project_id: &str) -> u64 {
+        self.book.ensure.credential_epochs.get(&format!("{config_id}\0{project_id}")).copied().unwrap_or_default()
+    }
+
     /// `spawnSignature`: the config's launch, the env and the credential
     /// epoch, compared as one string.
     fn spawn_signature(
@@ -204,6 +210,14 @@ impl State {
             env,
             signature,
         })
+    }
+
+    /// `recordCurrentLaunch`: an agent the host started counts as the launch the config and
+    /// Project resolve to now.
+    pub(crate) fn record_current_launch(&mut self, agent_id: &str, config_id: &str, cwd: &str, project_id: Option<&str>) {
+        if let Some(launch) = self.current_launch(config_id, crate::js_trim(cwd), project_id, None) {
+            self.book.ensure.signatures.insert(agent_id.to_owned(), launch.signature);
+        }
     }
 
     /// `runsCurrentLaunch`: an agent the model did not spawn counts as

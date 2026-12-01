@@ -58,6 +58,8 @@ pub struct UsageView {
     pub size: f64,
     pub baseline: f64,
     pub open: bool,
+    /// The card's Compact button, when the agent lists `/compact`.
+    pub compact: Option<super::selector::sheet::CompactView>,
 }
 
 /// A press on a control: open or close a surface, or pick a mode.
@@ -66,6 +68,8 @@ pub enum ControlAct {
     ModeMenu(bool),
     Mode(String),
     Usage(bool),
+    /// The context card's Compact (`onCompact`).
+    Compact,
 }
 
 pub type OnControl<S> = Rc<dyn Fn(&mut S, ControlAct)>;
@@ -280,11 +284,53 @@ pub fn context_ring<S: 'static>(t: &'static Tokens, key: &str, usage: &UsageView
                 .child(line(c.foreground.alpha(0.35), "Setup", setup))
                 .child(line(if warning { c.warning } else { c.foreground }, "Conversation", conversation)),
         )
+        ;
+    let card = match usage.compact {
+        Some(compact) => {
+            let pending = compact.phase == model::compact::CompactPhase::Pending;
+            let off = pending || compact.blocked;
+            let label = if pending { "Compacting…" } else { "Compact" };
+            let mut b = row()
+                .key(format!("{key}-compact"))
+                .role("button")
+                .label(label)
+                .disabled(off)
+                .w_full()
+                .h(28.0)
+                .center()
+                .radius(6.0)
+                .border(1.0, c.border.alpha(0.6))
+                .focusable(!off)
+                .child(text(label).font(sans(12.0, 500.0, 16.0)).color(if off { c.disabled_foreground } else { c.foreground }));
+            if !off {
+                let press = on.clone();
+                b = b.hover(c.muted).on_press(move |s: &mut S| press(s, ControlAct::Compact));
+            }
+            card.child(b)
+        }
+        None => card,
+    };
+    let left = token_count(size - used);
+    let mut foot = col()
+        .w_full()
+        .pt(8.0)
+        .border_sides([0.5, 0.0, 0.0, 0.0], c.border.alpha(0.6))
         .child(
-            text(format!("{} left", token_count(size - used)))
+            text(if warning { format!("Nearing the limit · {left} left") } else { format!("{left} left") })
                 .font(sans(12.0, 400.0, 16.0))
-                .color(c.muted_foreground),
+                .color(if warning { c.warning } else { c.muted_foreground }),
         );
+    if usage.compact.is_some_and(|k| k.phase == model::compact::CompactPhase::Failed) {
+        foot = foot.child(
+            text("Compact didn't finish")
+                .key(format!("{key}-compact-failed"))
+                .role("status")
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.destructive)
+                .mt(2.0),
+        );
+    }
+    let card = card.child(foot);
     let close = on.clone();
     Popover::new(format!("{key}-context-popover"), button)
         .label("Context window")

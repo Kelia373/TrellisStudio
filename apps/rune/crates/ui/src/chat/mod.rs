@@ -10,6 +10,7 @@
 //! Back at the end, the window drops its backfill allowance (`clearSessionBackfill`).
 
 pub mod approvals;
+pub mod background;
 pub mod consent;
 pub mod diff;
 pub mod elicitation;

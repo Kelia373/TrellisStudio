@@ -258,7 +258,52 @@ impl State {
             size: usage.size,
             baseline: usage.baseline_used,
             open: self.draft(host).is_some_and(|d| d.usage_open),
+            compact: self.ring_compact_view(id),
         })
+    }
+
+    /// The context card's Compact button, when the chat's agent lists `/compact`.
+    fn ring_compact_view(&self, session: &str) -> Option<ui::composer::selector::sheet::CompactView> {
+        let listed = self.chat.acp.commands.get(session).is_some_and(|list| list.iter().any(|c| c.get("name").and_then(Value::as_str) == Some("compact")));
+        if !listed {
+            return None;
+        }
+        let signals = self.sheet_compact_signals(session);
+        let phase = self.composer.compacts.get(session).map_or(model::compact::CompactPhase::Idle, model::compact::CompactRequest::phase);
+        Some(ui::composer::selector::sheet::CompactView { phase, blocked: signals.active_turn || !signals.connected })
+    }
+
+    /// The context card's Compact (`onSend('/compact')`): sends the command as a prompt, once
+    /// while the request is pending.
+    fn ring_compact(&mut self, session: &str) {
+        if self.ring_compact_view(session).is_none_or(|k| k.blocked) {
+            return;
+        }
+        let signals = self.sheet_compact_signals(session);
+        let now = self.now;
+        if !self.composer.compacts.entry(session.to_owned()).or_default().request(now, signals) {
+            return;
+        }
+        log::info!("[composer] compact requested from the context card");
+        self.acp_step(Event::SendPrompt(session.to_owned(), "/compact".to_owned()));
+    }
+
+    /// Runs each chat's Compact request on its signals and clock; a settled one is dropped.
+    /// Returns when a clock wants a look again.
+    pub(crate) fn compact_tick(&mut self, now: f64) -> Option<f64> {
+        let sessions: Vec<String> = self.composer.compacts.keys().cloned().collect();
+        let mut wake: Option<f64> = None;
+        for session in sessions {
+            let signals = self.sheet_compact_signals(&session);
+            let Some(request) = self.composer.compacts.get_mut(&session) else { continue };
+            if let Some(due) = request.tick(now, signals) {
+                wake = Some(wake.map_or(due, |w: f64| w.min(due)));
+            }
+            if request.phase() == model::compact::CompactPhase::Idle {
+                self.composer.compacts.remove(&session);
+            }
+        }
+        wake
     }
 
     /// A press on the mode chip, a mode, or the ring.
@@ -266,6 +311,11 @@ impl State {
         match act {
             ControlAct::ModeMenu(open) => self.draft_mut(host).mode_open = open,
             ControlAct::Usage(open) => self.draft_mut(host).usage_open = open,
+            ControlAct::Compact => {
+                if let Host::Chat(session) = host {
+                    self.ring_compact(&session.clone());
+                }
+            }
             ControlAct::Mode(mode_id) => {
                 self.draft_mut(host).mode_open = false;
                 let Host::Chat(session) = host else { return };

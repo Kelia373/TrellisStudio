@@ -138,7 +138,8 @@ impl State {
     /// `/compact`, it sends the command as a prompt, once while the request is pending.
     fn sheet_compact(&mut self, host: &Host) {
         let Host::Chat(session) = host else { return };
-        if self.sheet_compact_view(host).is_none_or(|k| k.blocked) || !self.composer.model_sheet.compact.request(self.now) {
+        let signals = self.sheet_compact_signals(session);
+        if self.sheet_compact_view(host).is_none_or(|k| k.blocked) || !self.composer.model_sheet.compact.request(self.now, signals) {
             return;
         }
         log::info!("[composer] compact requested from the model sheet");
@@ -147,7 +148,7 @@ impl State {
 
     /// `CompactSignals` of a chat: connected, its turn, the agent's compaction marker and the
     /// last usage report.
-    fn sheet_compact_signals(&self, session: &str) -> CompactSignals {
+    pub(crate) fn sheet_compact_signals(&self, session: &str) -> CompactSignals {
         let acp = &self.chat.acp;
         let chat = acp.sessions.get(session);
         CompactSignals {

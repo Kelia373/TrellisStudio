@@ -44,6 +44,8 @@ pub struct ChatUi {
     pub zoomed_session: Option<String>,
     /// The link waiting for the user's "Open" (`ExternalLinkConfirm`); only one at a time.
     pub link_confirm: Option<String>,
+    /// The chat whose Background status panel is open.
+    pub background_open: Option<String>,
     /// Resumes, the reload confirm and the reconnect graces.
     pub lifecycle: crate::chat_lifecycle::Lifecycle,
     /// What the user typed into each agent MCP install card, by request.
@@ -310,6 +312,10 @@ impl State {
 
     /// One session event from the link.
     pub(crate) fn chat_event(&mut self, event: WsEvent) {
+        if let Some(provider) = crate::limits::action_provider(event.kind) {
+            self.limit_action_event(provider, &event);
+            return;
+        }
         let Some(session) = event.sid.as_deref() else { return };
         if !self.chat.loaded.contains(session) {
             return;
@@ -334,6 +340,9 @@ impl State {
                 Effect::EndTurn(end) => self.chat.deferred.push(Event::TurnEnd(end)),
                 Effect::PersistSession { .. } => {}
                 Effect::DispatchPrompt { agent_id, session_id, turn_id, blocks, display_blocks } => {
+                    if let Some(notice) = self.composer.limits.notice_send.as_mut() {
+                        notice.turn = Some(turn_id.clone());
+                    }
                     self.dispatch_prompt(agent_id, session_id, turn_id, blocks, display_blocks)
                 }
                 Effect::CancelPrompt { agent_id, session_id } => self.command(
@@ -341,6 +350,12 @@ impl State {
                     json!({ "agentId": agent_id, "sessionId": session_id }),
                     Pending::Host("Could not stop the turn"),
                 ),
+                // A limit switch's notice warns on its own ("The chat moved to the new account").
+                Effect::ActionRejected { .. } if self.composer.limits.notice_send.is_some() => {
+                    if let Some(notice) = self.composer.limits.notice_send.as_mut() {
+                        notice.rejected = true;
+                    }
+                }
                 Effect::ActionRejected { message } if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) || self.resume_rejected() => {}
                 Effect::ActionRejected { message } => {
                     self.composer.rejected = true;
@@ -395,6 +410,9 @@ impl State {
                 DispatchOutcome::Failed { message: e.message, agent_dead }
             }
         };
+        let failed = matches!(outcome, DispatchOutcome::Failed { .. });
+        let busy = matches!(outcome, DispatchOutcome::Busy);
+        self.limit_notice_settled(&session_id, &turn_id, failed, busy);
         self.acp_step(Event::PromptSettled(PromptSettled { session_id, turn_id, outcome }));
     }
 

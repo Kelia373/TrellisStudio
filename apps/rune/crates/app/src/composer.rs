@@ -154,6 +154,10 @@ pub struct ComposerUi {
     pub account_chips: crate::composer_accounts::AccountChipsUi,
     /// Staged pictures, the image viewer and the web's file arrivals.
     pub attach: crate::composer_attach::AttachUi,
+    /// The usage-limit docks: dismissed warnings, picks, switches and scheduled continues.
+    pub limits: crate::limits::LimitsUi,
+    /// The context card's Compact requests, by chat (`useCompactRequest` of the ring).
+    pub(crate) compacts: BTreeMap<String, model::compact::CompactRequest>,
 }
 
 pub const NO_DRAFT: &str = "";
