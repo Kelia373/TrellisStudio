@@ -17,14 +17,45 @@ type Input = Array<[string, string[]]>
 
 const named: Array<{ name: string; commits: Input }> = [
   { name: 'empty', commits: [] },
-  { name: 'linear', commits: [['B', ['A']], ['A', []]] },
+  {
+    name: 'linear',
+    commits: [
+      ['B', ['A']],
+      ['A', []]
+    ]
+  },
   {
     name: 'merge fan-out',
-    commits: [['M', ['P1', 'P2']], ['P1', ['Base']], ['P2', ['Base']], ['Base', []]]
+    commits: [
+      ['M', ['P1', 'P2']],
+      ['P1', ['Base']],
+      ['P2', ['Base']],
+      ['Base', []]
+    ]
   },
-  { name: 'diverging tips', commits: [['TipA', ['Base']], ['TipB', ['Base']], ['Base', []]] },
-  { name: 'reclaimed lane', commits: [['TipA', []], ['TipB', ['Base']], ['Base', []]] },
-  { name: 'parent outside the window', commits: [['Tip', ['Older']], ['Other', []]] },
+  {
+    name: 'diverging tips',
+    commits: [
+      ['TipA', ['Base']],
+      ['TipB', ['Base']],
+      ['Base', []]
+    ]
+  },
+  {
+    name: 'reclaimed lane',
+    commits: [
+      ['TipA', []],
+      ['TipB', ['Base']],
+      ['Base', []]
+    ]
+  },
+  {
+    name: 'parent outside the window',
+    commits: [
+      ['Tip', ['Older']],
+      ['Other', []]
+    ]
+  },
   {
     name: 'octopus merge',
     commits: [
@@ -37,7 +68,11 @@ const named: Array<{ name: string; commits: Input }> = [
   },
   {
     name: 'out-of-window first merge parent',
-    commits: [['M', ['Older', 'P2']], ['P2', ['Base']], ['Base', []]]
+    commits: [
+      ['M', ['Older', 'P2']],
+      ['P2', ['Base']],
+      ['Base', []]
+    ]
   }
 ]
 
@@ -73,7 +108,10 @@ function randomHistory(seed: number): Input {
 
 const cases = [
   ...named,
-  ...Array.from({ length: 40 }, (_, i) => ({ name: `random ${i + 1}`, commits: randomHistory(i + 1) }))
+  ...Array.from({ length: 40 }, (_, i) => ({
+    name: `random ${i + 1}`,
+    commits: randomHistory(i + 1)
+  }))
 ].map(({ name, commits }) => {
   const layout = computeGraphLayout(
     commits.map(([hash, parents]) => ({
