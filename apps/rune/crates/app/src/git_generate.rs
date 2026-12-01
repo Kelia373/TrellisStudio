@@ -134,7 +134,10 @@ impl State {
         let mut sections = Vec::with_capacity(run.paths.len());
         for path in &run.paths {
             match (self.git.cache.diff(&run.cwd, path, true), self.git.cache.diff_error(&run.cwd, path, true)) {
-                (_, Some(error)) => return self.git_generation_failed(&error),
+                (_, Some(error)) => {
+                    let error = error.to_owned();
+                    return self.git_generation_failed(&error);
+                }
                 (Some(diff), None) => sections.push((path.clone(), diff.to_owned())),
                 (None, None) => return self.git_generation_failed(CHANGED),
             }
