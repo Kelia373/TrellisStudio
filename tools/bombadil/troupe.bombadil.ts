@@ -19,6 +19,7 @@ import {
   escapeMustCloseDialog,
   excludedSubmitRects,
   findControlElement,
+  hasActiveKeyRecorder,
   hasVisibleComposer,
   isDefaultActionAllowed,
   isExcludedBugReportSubmit,
@@ -103,6 +104,8 @@ const composerControl = extract((state) => hasVisibleComposer(state.document, st
 const nonChatTabActive = extract((state) => nonChatSurfaceActive(state.document, state.window))
 
 const openDialogCount = extract((state) => countOpenDialogs(state.document, state.window))
+
+const keyRecorderActive = extract((state) => hasActiveKeyRecorder(state.document, state.window))
 
 const pressedEscape = extract((state) => {
   const action = state.lastAction
@@ -262,13 +265,18 @@ export const chatRouteHasComposer = always(
 /**
  * A dialog is gone in the first state after an Escape, or within 2 seconds of
  * it. The first-state rule absorbs state-sampling delay on a loaded host, where
- * the next state can land more than 2 s after the key. Skipped while an inner
- * overlay (expanded combobox, menu, second dialog) owns the Escape.
+ * the next state can land more than 2 s after the key. Skipped while something
+ * inside the dialog owns the Escape (expanded combobox, menu, second dialog,
+ * shortcut recorder capturing keys).
  */
 export const escapeClosesDialog = always(
   now(() => {
     const before = uiState.current.dialog
-    if (!escapeMustCloseDialog(uiState.current, openDialogCount.current)) return true
+    if (
+      !escapeMustCloseDialog(uiState.current, openDialogCount.current, keyRecorderActive.current)
+    ) {
+      return true
+    }
     const closed = () => uiState.current.dialog !== before
     return next(
       now(() => pressedEscape.current).implies(

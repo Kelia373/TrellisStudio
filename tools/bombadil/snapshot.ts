@@ -561,23 +561,44 @@ const MENU_ITEM_ROLES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * True when an overlay inside the open dialog owns Escape: an expanded
- * combobox (such as the command palette over Preferences), an open menu, or a
- * second dialog.
+ * True when a visible shortcut recorder is capturing keys (`data-recording`);
+ * it takes Escape to cancel the recording, not to close its dialog.
  */
-export function hasInnerOverlay(state: Pick<UiState, 'controls'>, openDialogs: number): boolean {
-  if (openDialogs > 1) return true
+export function hasActiveKeyRecorder(document: Document, window: Window): boolean {
+  const { client, roots } = collectRoots(document, window)
+  const isMirror = client === 'rune'
+  const hasLayout = documentHasLayout(document)
+  for (const root of roots) {
+    for (const el of root.querySelectorAll('[data-recording="true"]')) {
+      if (isElementVisible(el, window, hasLayout, isMirror)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * True when something inside the open dialog owns Escape: an expanded combobox
+ * (such as the command palette over Preferences), an open menu, a second
+ * dialog, or a shortcut recorder capturing keys.
+ */
+export function hasInnerOverlay(
+  state: Pick<UiState, 'controls'>,
+  openDialogs: number,
+  keyRecorderActive = false
+): boolean {
+  if (openDialogs > 1 || keyRecorderActive) return true
   return state.controls.some(
     (c) => (c.role === 'combobox' && c.state.expanded === true) || MENU_ITEM_ROLES.has(c.role)
   )
 }
 
-/** `escapeClosesDialog` applies only when a dialog is open and no inner overlay would take the Escape. */
+/** `escapeClosesDialog` applies only when a dialog is open and nothing inside it owns the Escape. */
 export function escapeMustCloseDialog(
   state: Pick<UiState, 'dialog' | 'controls'>,
-  openDialogs: number
+  openDialogs: number,
+  keyRecorderActive = false
 ): boolean {
-  return state.dialog !== null && !hasInnerOverlay(state, openDialogs)
+  return state.dialog !== null && !hasInnerOverlay(state, openDialogs, keyRecorderActive)
 }
 
 export type Coord = number | [number, number]

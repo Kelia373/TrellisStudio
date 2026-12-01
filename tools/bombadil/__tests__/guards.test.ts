@@ -25,6 +25,7 @@ import {
   countOpenDialogs,
   escapeMustCloseDialog,
   fingerprintControl,
+  hasActiveKeyRecorder,
   hasVisibleComposer,
   isDefaultActionAllowed,
   nonChatSurfaceActive,
@@ -395,6 +396,23 @@ describe('composer, non-chat surface, focus and dialog count', () => {
     const onButton = dom('<button>Close</button>')
     ;(onButton.document.querySelector('button') as HTMLElement).focus()
     expect(snapshotUi(onButton.document, onButton.window).focus).toBe('button')
+  })
+
+  test('a shortcut recorder capturing keys owns Escape inside the Shortcut Menu', () => {
+    const recording = dom(
+      '<div role="dialog" aria-label="Shortcut Menu"><button data-recording="true" aria-label="Record Zoom out shortcut">Press keys…</button></div>'
+    )
+    const recorderOn = hasActiveKeyRecorder(recording.document, recording.window)
+    expect(recorderOn).toBe(true)
+    const state = snapshotUi(recording.document, recording.window)
+    expect(state.dialog).toBe('Shortcut Menu')
+    expect(escapeMustCloseDialog(state, 1, recorderOn)).toBe(false)
+    const idle = dom(
+      '<div role="dialog" aria-label="Shortcut Menu"><button aria-label="Record Zoom out shortcut">Ctrl -</button></div>'
+    )
+    const recorderOff = hasActiveKeyRecorder(idle.document, idle.window)
+    expect(recorderOff).toBe(false)
+    expect(escapeMustCloseDialog(snapshotUi(idle.document, idle.window), 1, recorderOff)).toBe(true)
   })
 
   test('counts every visible dialog', () => {
