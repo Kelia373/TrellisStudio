@@ -41,7 +41,7 @@ pub struct SelectorUi {
     pub catalogs: PersistedCatalogs,
     /// The host's `/acp/catalog` reply.
     pub acp_catalog: Option<Value>,
-    acp_catalog_asked: bool,
+    pub(crate) acp_catalog_asked: bool,
     /// The launcher's picks before its chat exists, by host: (config, `LauncherPicks` JSON).
     pub launcher_picks: BTreeMap<Host, (String, Value)>,
     /// A model pick a cancel-then-switch arms with, by session.
@@ -646,7 +646,7 @@ impl State {
         self.write(&key, catalog, Pending::Write(key.clone()));
     }
 
-    fn fetch_acp_catalog(&mut self) {
+    pub(crate) fn fetch_acp_catalog(&mut self) {
         if self.composer.selector.acp_catalog_asked {
             return;
         }
@@ -658,10 +658,14 @@ impl State {
 
     pub(crate) fn acp_catalog_fetched(&mut self, result: Result<Value, client::http::HttpError>) {
         match result {
-            Ok(catalog) => self.composer.selector.acp_catalog = Some(catalog),
+            Ok(catalog) => {
+                self.agents_catalog_read(&Ok(catalog.clone()));
+                self.composer.selector.acp_catalog = Some(catalog);
+            }
             Err(e) => {
                 log::warn!("[composer] the agent catalog read failed: {e}");
                 self.composer.selector.acp_catalog_asked = false;
+                self.agents_catalog_read(&Err(e.to_string()));
             }
         }
     }

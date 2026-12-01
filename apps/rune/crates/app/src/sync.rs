@@ -113,6 +113,8 @@ pub(crate) enum Pending {
     McpSave(Box<model::acp::Effect>, Option<crate::settings_mcp::Action>),
     /// The Sub-agents page's read or change.
     Subagents(crate::settings_subagents::SubagentCall),
+    /// A Settings → Agents registry check, opt-in or agent install.
+    Agents(crate::settings_agents::AgentsCall),
     /// An Accounts page read or change.
     Accounts(crate::settings_accounts::AccountsCall),
     /// A loopback redirect pasted into an agent browser-auth prompt.
@@ -409,6 +411,7 @@ impl State {
                 self.status = status;
                 if became_live {
                     self.selector_reconnected();
+                    self.agents_link_live();
                     self.canvas_reconnected();
                     self.browser_reconnected();
                 }
@@ -568,6 +571,9 @@ impl State {
                         // what it holds now, as the web client's `notifyShared` does.
                         self.shared_changed(shared, merged);
                     }
+                    if shared == Shared::AcpAgents {
+                        self.agents_saved(Ok(()));
+                    }
                 }
                 Err(e) => {
                     self.sync.writing.remove(&shared);
@@ -583,6 +589,7 @@ impl State {
                     if shared == Shared::AcpAgents {
                         // The selector's setup screen shows the failure itself.
                         self.selector_agents_saved(Err(e.message.clone()));
+                        self.agents_saved(Err(e.message.clone()));
                     } else {
                         self.toast_error("Failed to save the setting", &e.message);
                     }
@@ -636,6 +643,7 @@ impl State {
             Pending::McpInstallAnswer(effect) => self.mcp_install_answered(*effect, result),
             Pending::McpSave(effect, action) => self.mcp_saved(*effect, action, result),
             Pending::Subagents(call) => self.subagents_answered(call, result),
+            Pending::Agents(call) => self.agents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),
             Pending::Selector(call) => self.selector_replied(call, result),
             Pending::SessionCommand(effect) => self.session_command_settled(*effect, result),
@@ -936,6 +944,11 @@ impl State {
     }
 
     /// Whether this client has read (or written) a shared key, so it may write it.
+    /// A write of the shared key is on the wire.
+    pub(crate) fn shared_writing(&self, shared: Shared) -> bool {
+        self.sync.writing.contains(&shared)
+    }
+
     pub(crate) fn shared_read(&self, shared: Shared) -> bool {
         self.sync.revisions.contains_key(&shared)
     }

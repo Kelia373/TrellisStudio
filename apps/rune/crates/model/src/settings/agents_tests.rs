@@ -188,7 +188,7 @@ fn an_npx_update_opts_in_reads_the_platform_and_saves_the_new_pin() {
     let mut updates = Updates::default();
     let a = agent("droid", "2.0.0", json!({ "npx": { "package": "droid@2.0.0", "env": { "R": "registry", "S": "registry" } } }));
     let existing = saved("acp-registry:droid", "npx", json!({ "S": "mine", "U": "user" }));
-    assert_eq!(updates.start("acp-registry:droid", a.clone(), Some(&existing), false, Origin::Settings), Some(Step::OptIn));
+    assert_eq!(updates.start("acp-registry:droid", a.clone(), Some(&existing), false, Origin::Settings), Some(Step::OptIn("acp-registry:droid".into())));
     assert_eq!(updates.start("acp-registry:droid", a.clone(), Some(&existing), false, Origin::Settings), None, "a second click joins");
     assert!(updates.running("acp-registry:droid"));
     assert_eq!(updates.opted_in("acp-registry:droid", Ok(())), Some(Step::ReadCatalog));
@@ -214,7 +214,7 @@ fn a_binary_update_installs_then_saves_the_host_outcome() {
     let a = agent("bin", "3", json!({ "binary": { "linux-x86_64": { "cmd": "./bin", "archive": "https://x/bin.zip", "env": { "R": "1" } } } }));
     let existing = saved("acp-registry:bin", "/old/bin", json!({}));
     updates.start("acp-registry:bin", a, Some(&existing), true, Origin::Launcher);
-    assert_eq!(updates.catalog_read(&catalog()), [Step::Install("bin".into())]);
+    assert_eq!(updates.catalog_read(&catalog()), [Step::Install { config_id: "acp-registry:bin".into(), agent_id: "bin".into() }]);
     assert_eq!(updates.installed("other", Ok(json!({}))), None);
     let Some(Step::Save(config)) = updates.installed("acp-registry:bin", Ok(json!({ "command": "/host/bin", "args": ["acp"] }))) else { panic!("a save") };
     assert_eq!(config["command"], "/host/bin");
@@ -231,7 +231,7 @@ fn claude_updates_through_the_managed_install_without_its_old_key() {
     let a = agent("claude-acp", "0.30.0", json!({ "npx": { "package": "@agentclientprotocol/claude-agent-acp@0.30.0" } }));
     let existing = saved("acp-registry:claude-acp", "npx", json!({ "ANTHROPIC_API_KEY": "inline", "KEEP": "1" }));
     updates.start("acp-registry:claude-acp", a, Some(&existing), true, Origin::Settings);
-    assert_eq!(updates.catalog_read(&catalog()), [Step::Install("claude-acp".into())]);
+    assert_eq!(updates.catalog_read(&catalog()), [Step::Install { config_id: "acp-registry:claude-acp".into(), agent_id: "claude-acp".into() }]);
     let Some(Step::Save(config)) = updates.installed("acp-registry:claude-acp", Ok(json!({ "command": "node", "args": ["cli.js"] }))) else { panic!("a save") };
     assert_eq!(config["env"], json!({ "KEEP": "1" }));
 }
@@ -272,7 +272,7 @@ fn the_cta_walks_update_updating_restart() {
     assert_eq!(ready.title("Codex", "2.0").as_deref(), Some("Open a new Codex chat on 2.0. Existing chats keep running their current version."));
     assert!(CtaStatus::Updating.busy() && !ready.busy());
     assert_eq!(applied_text(Origin::Settings, "Codex", "2.0"), "Codex updated to 2.0 — your next chat with this agent uses the new version.");
-    assert_eq!(applied_text(Origin::Launcher, "Codex", "2.0"), "Codex 2.0 is ready. Select Restart to open a new chat; existing chats keep running.");
+    assert_eq!(applied_text(Origin::Launcher, "Codex", "2.0"), "Codex 2.0 is ready. Your next chat with this agent uses it; existing chats keep running.");
 }
 
 #[test]

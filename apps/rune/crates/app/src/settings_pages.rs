@@ -26,7 +26,7 @@ pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Ve
         crate::settings_comu::PAGE => crate::settings_comu::app_page(s, t, phone),
         "preferences" => preferences(s, t, phone, layer),
         "terminal" => terminal(s, t, layer),
-        "ai-agents" => agents(s, t, layer),
+        "ai-agents" => agents(s, t, phone, layer),
         "shortcuts" => settings_shortcuts::shortcuts(s, t),
         "about" => settings_shortcuts::about(t),
         _ => Vec::new(),
@@ -578,7 +578,7 @@ fn limit_label(options: &[(Option<u64>, &str)], value: Option<u64>, none: &str) 
     }
 }
 
-fn agents(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
+fn agents(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
     let idle = secs(s, "agentIdleWindowSecs").filter(|v| *v != 1800);
     let idle_select = select(
         s,
@@ -593,19 +593,8 @@ fn agents(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
             s.settings_step(Event::SetAgentIdleWindow(secs));
         },
     );
-    // `AcpAgentsSettings` heads the page in React; the list itself is not ported yet.
-    let available = described(
-        t,
-        "available-agents",
-        "Available agents",
-        "Installed coding agents and registry updates.",
-        vec![],
-        vec![notice(
-            t,
-            "agents-later",
-            "The agent list, updates and custom agents are not in the Rune client yet; open this page in the web client for them.",
-        )],
-    );
+    // `AcpAgentsSettings` heads the page, as in React.
+    let available = crate::settings_agents::available(s, t, phone, layer);
     let chats = described(
         t,
         "chats",

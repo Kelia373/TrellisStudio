@@ -595,12 +595,12 @@ pub enum Origin {
 /// What an update run needs next.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    /// `set_catalog_opt_in { enabled: true }`: the click is the opt-in.
-    OptIn,
+    /// `set_catalog_opt_in { enabled: true }` for this config's run: the click is the opt-in.
+    OptIn(String),
     /// The host catalog, for its platform (`listCatalog`).
     ReadCatalog,
-    /// `install_acp_agent { agentId }`.
-    Install(String),
+    /// `install_acp_agent { agentId }` for this config's run.
+    Install { config_id: String, agent_id: String },
     /// Save this config to `acp/agents`.
     Save(Value),
     /// Saved: tear the config's warm state down and record the restart.
@@ -651,7 +651,7 @@ impl Updates {
         }
         let existing = existing?.clone();
         let stage = if opted_in { Stage::Catalog } else { Stage::OptingIn };
-        let step = if opted_in { Step::ReadCatalog } else { Step::OptIn };
+        let step = if opted_in { Step::ReadCatalog } else { Step::OptIn(config_id.to_owned()) };
         self.runs.insert(config_id.to_owned(), Run { agent, existing, origin, stage });
         Some(step)
     }
@@ -691,7 +691,7 @@ impl Updates {
         let agent = run.agent.clone();
         if managed_npm(&agent.id).is_some() {
             run.stage = Stage::Installing { managed: true, env: Object::new() };
-            return Some(Step::Install(agent.id));
+            return Some(Step::Install { config_id: config_id.to_owned(), agent_id: agent.id });
         }
         match derive_agent_config(&agent, &platform) {
             Derived::NeedsInstall { archive_url: None, .. } => {
@@ -699,7 +699,7 @@ impl Updates {
             }
             Derived::NeedsInstall { env, .. } => {
                 run.stage = Stage::Installing { managed: false, env };
-                Some(Step::Install(agent.id))
+                Some(Step::Install { config_id: config_id.to_owned(), agent_id: agent.id })
             }
             Derived::Unavailable => self.fail(config_id, format!("Agent {} has no runnable distribution on this platform", agent.id)),
             Derived::Runnable { name, command, args, env } => {
@@ -778,7 +778,7 @@ fn merge_env(registry: &Object, saved: Option<&Value>) -> Object {
 pub fn applied_text(origin: Origin, name: &str, version: &str) -> String {
     match origin {
         Origin::Settings => format!("{name} updated to {version} — your next chat with this agent uses the new version."),
-        Origin::Launcher => format!("{name} {version} is ready. Select Restart to open a new chat; existing chats keep running."),
+        Origin::Launcher => format!("{name} {version} is ready. Your next chat with this agent uses it; existing chats keep running."),
     }
 }
 
