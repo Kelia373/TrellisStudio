@@ -90,13 +90,18 @@ pub fn reduce(state: CompactState, event: CompactEvent) -> CompactState {
     }
 }
 
-/// `useCompactRequest`'s state with its clock: [`Self::tick`] feeds the signals each frame.
+/// `useCompactRequest`'s state with its clock. [`Self::tick`] runs each frame but hands the
+/// reducer only signals that changed since the last ones it saw (React's effect runs on a
+/// change of its dependencies), so a compaction marker already showing at the press is not
+/// read as this request's outcome.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CompactRequest {
     pub state: CompactState,
     /// When the pending clock started; it waits while the agent reports compaction running.
     clock: Option<f64>,
     usage_updated_at: Option<f64>,
+    /// The signals the reducer saw last.
+    seen: Option<CompactSignals>,
 }
 
 impl CompactRequest {
@@ -105,11 +110,14 @@ impl CompactRequest {
         self.state.phase
     }
 
-    /// The press: false when a request is already pending (the caller sends nothing).
-    pub fn request(&mut self, now: f64) -> bool {
+    /// The press, with the chat's signals at that moment: false when a request is already
+    /// pending (the caller sends nothing). The signals are the baseline the next ticks compare
+    /// with, so only what changes after the press settles the request.
+    pub fn request(&mut self, now: f64, signals: CompactSignals) -> bool {
         if self.state.phase == CompactPhase::Pending {
             return false;
         }
+        self.seen = Some(signals);
         self.state = reduce(self.state, CompactEvent::Request);
         self.clock = Some(now);
         true
@@ -118,7 +126,10 @@ impl CompactRequest {
     /// Feeds the signals and runs the clock. Returns when to look again.
     pub fn tick(&mut self, now: f64, signals: CompactSignals) -> Option<f64> {
         self.usage_updated_at = signals.usage_updated_at;
-        self.state = reduce(self.state, CompactEvent::Signals(signals));
+        if self.seen != Some(signals) {
+            self.seen = Some(signals);
+            self.state = reduce(self.state, CompactEvent::Signals(signals));
+        }
         let compacting = signals.compaction == Some(Compaction::Started);
         if self.state.phase != CompactPhase::Pending || compacting {
             self.clock = None;

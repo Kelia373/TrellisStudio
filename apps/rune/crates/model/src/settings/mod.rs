@@ -11,6 +11,7 @@
 mod normalize;
 pub mod account_chip;
 pub mod accounts;
+pub mod limits;
 pub mod browser;
 pub mod comu;
 pub mod mcp;

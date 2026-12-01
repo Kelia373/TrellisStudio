@@ -203,6 +203,14 @@ impl State {
         })
     }
 
+    /// `recordCurrentLaunch`: an agent the host started counts as the launch the config and
+    /// Project resolve to now.
+    pub(crate) fn record_current_launch(&mut self, agent_id: &str, config_id: &str, cwd: &str, project_id: Option<&str>) {
+        if let Some(launch) = self.current_launch(config_id, crate::js_trim(cwd), project_id, None) {
+            self.book.ensure.signatures.insert(agent_id.to_owned(), launch.signature);
+        }
+    }
+
     /// `runsCurrentLaunch`: an agent the model did not spawn counts as
     /// current.
     pub(crate) fn runs_current_launch(

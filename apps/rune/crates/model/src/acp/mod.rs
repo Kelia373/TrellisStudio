@@ -39,6 +39,7 @@ pub mod js;
 mod js_tests;
 mod launch;
 mod launcher_options;
+pub mod limit_follow;
 pub mod mcp;
 mod mcp_install;
 mod mcp_oauth;
