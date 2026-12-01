@@ -59,10 +59,6 @@ pub fn card<S: 'static>(
             .min_w(0.0)
     };
     let mut line = row()
-        .key(format!("{key}-toggle"))
-        .role("button")
-        .label(card.title.clone())
-        .focusable(true)
         .grow(1.0)
         .min_w(0.0)
         .min_h(28.0)
@@ -73,8 +69,20 @@ pub fn card<S: 'static>(
     if !card.trailing.is_empty() {
         line = line.child(text(card.trailing.clone()).font(sans(MICRO, 400.0, 18.0)).color(c.muted_foreground));
     }
-    let line = line.on_press(move |s: &mut S| toggle(s));
-    let mut head = row().w_full().min_h(28.0).gap(8.0).px(4.0).items_center().child(line);
+    // The whole row, chevron included, is the disclosure.
+    let mut head = row()
+        .key(format!("{key}-toggle"))
+        .role("button")
+        .label(card.title.clone())
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .min_h(28.0)
+        .gap(8.0)
+        .px(4.0)
+        .items_center()
+        .child(line)
+        .on_press(move |s: &mut S| toggle(s));
     if card.failed {
         head = head.child(icon(glyph("AlertCircle"), 12.0).color(c.destructive));
     }

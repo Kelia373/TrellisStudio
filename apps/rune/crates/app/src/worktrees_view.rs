@@ -90,6 +90,7 @@ fn checkbox_row(t: &Tokens, m: Metrics, key: String, label: &str, checked: bool)
         .key(key)
         .role("checkbox")
         .label(label.to_owned())
+        .checked(checked)
         .focusable(true)
         .gap(6.0)
         .min_h(m.target())
@@ -122,6 +123,7 @@ fn advanced(s: &State, t: &'static Tokens, m: Metrics, d: &Dialog) -> El {
             .key(key)
             .role("radio")
             .label(label)
+            .checked(on)
             .focusable(true)
             .grow(1.0)
             .min_h(if m.phone { 44.0 } else { 30.0 })
@@ -224,7 +226,27 @@ fn branch_picker(_s: &State, t: &'static Tokens, m: Metrics, d: &Dialog) -> El {
         .radius(4.0)
         .border(1.0, c.border)
         .fill(c.secondary.alpha(0.5));
-    if rows.is_empty() {
+    if d.branches_failed {
+        list = list.child(
+            row()
+                .key("branches-failed")
+                .w_full()
+                .padding(8.0)
+                .gap(6.0)
+                .center()
+                .child(text("Could not load branches.").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))
+                .child(
+                    text("Retry")
+                        .key("branches-retry")
+                        .role("button")
+                        .label("Retry")
+                        .focusable(true)
+                        .font(sans(12.0, 500.0, 16.0))
+                        .color(c.foreground)
+                        .on_press(|s: &mut State| s.fetch_dialog_branches()),
+                ),
+        );
+    } else if rows.is_empty() {
         list = list.child(row().w_full().padding(8.0).center().child(text("No branches found").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground)));
     }
     for (n, b) in rows.into_iter().enumerate() {
@@ -234,6 +256,7 @@ fn branch_picker(_s: &State, t: &'static Tokens, m: Metrics, d: &Dialog) -> El {
             .key(format!("worktree-branch-{n}"))
             .role("option")
             .label(b.name.clone())
+            .checked(picked)
             .focusable(true)
             .w_full()
             .h(row_h)
@@ -375,7 +398,9 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
     } else {
         icon(glyph("Terminal"), 16.0).color(c.primary_foreground)
     };
-    let create = Button::new(if creating { "Creating..." } else { "Create & open" })
+    // A terminal opens only in the project on screen; another project's create just creates.
+    let opens = s.active_project().is_some_and(|a| a.id == project.id);
+    let create = Button::new(if creating { "Creating..." } else if opens { "Create & open" } else { "Create" })
         .size(size)
         .leading(lead)
         .disabled(!can_proceed || creating || d.name.text.trim().is_empty())

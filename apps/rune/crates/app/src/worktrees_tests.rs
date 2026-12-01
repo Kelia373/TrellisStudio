@@ -163,9 +163,10 @@ fn validation_refuses_an_existing_worktree() {
 fn the_advanced_branch_list_filters_and_picks() {
     let mut rt = desktop();
     open(&mut rt);
+    let request = rt.state.worktrees.branch_reads;
     reply(
         &mut rt,
-        WorktreeFetch::Branches { project: "p-a".into() },
+        WorktreeFetch::Branches { project: "p-a".into(), request },
         Ok(json!([{"name": "dev", "isRemote": false, "isCurrent": true, "hasOtherWorktree": false}, {"name": "origin/feat/a", "isRemote": true, "isCurrent": false, "hasOtherWorktree": false}])),
     );
     tap(&mut rt, "advanced");
@@ -203,4 +204,31 @@ fn the_rail_shows_the_picked_worktree_after_the_project_name() {
     });
     frame(&mut rt);
     assert!(present(&rt, "worktree-branch"));
+}
+
+#[test]
+fn a_failed_branch_read_offers_retry_and_a_stale_read_is_ignored() {
+    let mut rt = desktop();
+    open(&mut rt);
+    let first = rt.state.worktrees.branch_reads;
+    reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request: first }, Err(HttpError::Network("down".into())));
+    assert!(rt.state.worktrees.dialog.as_ref().is_some_and(|d| d.branches_failed));
+    rt.update_if(|s, _| {
+        s.fetch_dialog_branches();
+        true
+    });
+    reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request: first }, Ok(json!([{ "name": "old" }])));
+    assert!(rt.state.worktrees.dialog.as_ref().is_some_and(|d| d.branches.is_empty() && d.branches_loading), "the stale reply is dropped");
+}
+
+#[test]
+fn reopening_during_a_create_keeps_its_pending_result() {
+    let mut rt = desktop();
+    open(&mut rt);
+    typed(&mut rt, "w");
+    tap(&mut rt, "create");
+    let id = progress(&rt);
+    rt.update_if(|s, _| s.close_top());
+    open(&mut rt);
+    assert_eq!(rt.state.worktrees.dialog.as_ref().and_then(|d| d.creating.clone()), Some(id));
 }

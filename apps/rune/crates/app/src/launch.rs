@@ -145,6 +145,9 @@ impl State {
         if self.composer.launching.take().is_none() {
             return;
         }
+        if let Some(c) = self.worktrees.launch.take() {
+            self.worktrees.ops.remove(&c.progress);
+        }
         self.composer.launch_seq += 1;
         log::info!("[launch] reason={reason} cancelled a launch that had not started");
     }

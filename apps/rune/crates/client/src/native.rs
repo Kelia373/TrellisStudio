@@ -421,6 +421,10 @@ pub fn http_send_ndjson(
                 on_frame(frame);
             }
         }
+        // The result is the last frame: a later read error must not discard it.
+        if let Some(result) = outcome.take() {
+            return result;
+        }
         if read == 0 {
             break;
         }

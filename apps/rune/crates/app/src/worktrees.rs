@@ -28,8 +28,8 @@ pub const NEW_WORKTREE: &str = "new-worktree";
 /// What a `/worktree/*` reply is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorktreeFetch {
-    /// `GET /worktree/branches` for the dialog of `project`.
-    Branches { project: String },
+    /// `GET /worktree/branches` for one opening of the dialog.
+    Branches { project: String, request: u64 },
     /// The streamed `POST /worktree/create` of a progress op.
     Create { progress: String },
     /// `POST /worktree/create-symlinks` after the dialog's create.
@@ -56,6 +56,12 @@ pub struct Dialog {
     pub search: TextEdit,
     pub branches: Vec<Branch>,
     pub branches_loading: bool,
+    /// The branch read failed (not an empty list).
+    pub branches_failed: bool,
+    /// The branch read this opening waits for.
+    pub branches_request: u64,
+    /// The symlink directories checked when Create was pressed.
+    pub submitted_symlinks: Vec<String>,
     pub show_remote: bool,
     pub show_advanced: bool,
     pub show_symlinks: bool,
@@ -84,6 +90,8 @@ pub struct WorktreesUi {
     pub ops: BTreeMap<String, Op>,
     /// The cards a reader collapsed, by progress id (absent is open).
     pub collapsed: BTreeSet<String>,
+    /// The last branch read's number.
+    pub branch_reads: u64,
     /// Each launcher's Workspace pick, by project.
     pub picks: crate::worktree_launch::Picks,
     /// A launch's worktree being made.
@@ -133,6 +141,11 @@ impl State {
         let Some(p) = self.project_by_id(project).cloned() else {
             return;
         };
+        // A create still running keeps its dialog: reopening shows it, so its result lands.
+        if self.worktrees.dialog.as_ref().is_some_and(|d| d.creating.is_some()) {
+            self.overlays.open(NEW_WORKTREE);
+            return;
+        }
         let dialog = Dialog {
             project: p.id.clone(),
             symlinks: p.client.symlink_dirs.iter().flatten().cloned().collect(),
@@ -141,11 +154,24 @@ impl State {
         };
         self.worktrees.dialog = Some(dialog);
         self.overlays.open(NEW_WORKTREE);
-        if let Some(path) = p.path.clone() {
-            let request = HttpRequest::get(&format!("/worktree/branches?projectPath={}", ui::composer::encode_query(&path)));
-            self.worktree_request(request, WorktreeFetch::Branches { project: p.id.clone() });
+        if p.path.is_some() {
+            self.fetch_dialog_branches();
             self.reconcile_worktrees(&p.id);
         }
+    }
+
+    /// Reads the dialog project's branches (again, after a failed read).
+    pub(crate) fn fetch_dialog_branches(&mut self) {
+        self.worktrees.branch_reads += 1;
+        let request = self.worktrees.branch_reads;
+        let Some(d) = &mut self.worktrees.dialog else { return };
+        let Some(path) = self.projects.store.projects.iter().find(|p| p.id == d.project).and_then(|p| p.path.clone()) else { return };
+        d.branches_request = request;
+        d.branches_loading = true;
+        d.branches_failed = false;
+        let project = d.project.clone();
+        let http = HttpRequest::get(&format!("/worktree/branches?projectPath={}", ui::composer::encode_query(&path)));
+        self.worktree_request(http, WorktreeFetch::Branches { project, request });
     }
 
     /// The `worktreeCreate` key: the dialog for the active project when it is a git repo.
@@ -233,6 +259,7 @@ impl State {
         self.worktree_dialog(|d| {
             d.creating = Some(progress.clone());
             d.error = None;
+            d.submitted_symlinks = d.symlinks.iter().cloned().collect();
         });
         self.projects_step(ProjectEvent::SetWorktreeOperationLock(true));
         let http = HttpRequest {
@@ -264,7 +291,7 @@ impl State {
 
     pub(crate) fn worktree_replied(&mut self, tag: WorktreeFetch, result: Result<Value, HttpError>) {
         match tag {
-            WorktreeFetch::Branches { project } => self.worktree_branches(&project, result),
+            WorktreeFetch::Branches { project, request } => self.worktree_branches(&project, request, result),
             WorktreeFetch::Create { progress } => self.worktree_created(&progress, result),
             WorktreeFetch::Symlinks { name, branch } => self.worktree_symlinked(&name, &branch, result),
             WorktreeFetch::List { project, root } => self.worktrees_listed(&project, &root, result),
@@ -274,15 +301,21 @@ impl State {
         }
     }
 
-    fn worktree_branches(&mut self, project: &str, result: Result<Value, HttpError>) {
-        let Some(d) = self.worktrees.dialog.as_mut().filter(|d| d.project == project) else {
+    fn worktree_branches(&mut self, project: &str, request: u64, result: Result<Value, HttpError>) {
+        let Some(d) = self.worktrees.dialog.as_mut().filter(|d| d.project == project && d.branches_request == request) else {
             return;
         };
         d.branches_loading = false;
-        d.branches = result
-            .ok()
-            .and_then(|v| serde_json::from_value::<Vec<Branch>>(v).ok())
-            .unwrap_or_default();
+        match result.and_then(|v| client::http::decode::<Vec<Branch>>(v)) {
+            Ok(branches) => {
+                d.branches = branches;
+                d.branches_failed = false;
+            }
+            Err(_) => {
+                d.branches = Vec::new();
+                d.branches_failed = true;
+            }
+        }
     }
 
     fn worktree_created(&mut self, progress: &str, result: Result<Value, HttpError>) {
@@ -295,10 +328,12 @@ impl State {
         }
         self.worktrees.ops.remove(progress);
         self.worktrees.collapsed.remove(progress);
-        self.projects_step(ProjectEvent::SetWorktreeOperationLock(false));
-        let Some(d) = self.worktrees.dialog.as_mut().filter(|d| d.creating.as_deref() == Some(progress)) else {
+        // Only the dialog's create holds the lock; any other reply leaves it.
+        if !self.worktrees.dialog.as_ref().is_some_and(|d| d.creating.as_deref() == Some(progress)) {
             return;
-        };
+        }
+        self.projects_step(ProjectEvent::SetWorktreeOperationLock(false));
+        let Some(d) = self.worktrees.dialog.as_mut() else { return };
         d.creating = None;
         let created = match created {
             Ok(created) => created,
@@ -311,7 +346,7 @@ impl State {
             }
         };
         let project = d.project.clone();
-        let symlinks: Vec<String> = d.symlinks.iter().cloned().collect();
+        let symlinks = std::mem::take(&mut d.submitted_symlinks);
         log::info!("[worktree] create ok");
         self.reconcile_worktrees(&project);
         let root = self.project_by_id(&project).and_then(|p| p.path.clone()).unwrap_or_default();

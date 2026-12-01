@@ -197,6 +197,10 @@ impl State {
             Ok(info) => info,
             Err(e) => {
                 log::warn!("[launcher] resolveBaseBranch failed code={}", crate::worktrees::error_code(&e));
+                // The next New worktree pick asks again.
+                if let Some(pick) = self.worktrees.picks.get_mut(project) {
+                    pick.fetched = false;
+                }
                 return;
             }
         };
@@ -348,7 +352,11 @@ impl State {
         if let Err(e) = result {
             log::warn!("[launch] copyIncludeFiles failed code={}", crate::worktrees::error_code(&e));
         }
-        let Some(c) = self.worktrees.launch.take().filter(|c| c.progress == progress) else { return };
+        // A reply of an earlier, called-off launch leaves the current one's slot alone.
+        if !self.is_launch_progress(progress) {
+            return;
+        }
+        let Some(c) = self.worktrees.launch.take() else { return };
         let Some(path) = c.path.clone() else { return };
         self.reconcile_worktrees(&c.project);
         if let Some(op) = self.worktrees.ops.get_mut(progress) {
