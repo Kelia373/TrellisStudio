@@ -36,7 +36,7 @@ fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -134,7 +134,7 @@ impl State {
         let mut sections = Vec::with_capacity(run.paths.len());
         for path in &run.paths {
             match (self.git.cache.diff(&run.cwd, path, true), self.git.cache.diff_error(&run.cwd, path, true)) {
-                (_, Some(error)) => return self.git_generation_failed(&error.to_owned()),
+                (_, Some(error)) => return self.git_generation_failed(&error),
                 (Some(diff), None) => sections.push((path.clone(), diff.to_owned())),
                 (None, None) => return self.git_generation_failed(CHANGED),
             }
@@ -180,8 +180,8 @@ impl State {
             return;
         }
         let field = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-        self.git.summary = TextEdit::new(&field("summary"));
-        self.git.description = TextEdit::new(&field("description"));
+        self.git.summary = TextEdit::new(field("summary"));
+        self.git.description = TextEdit::new(field("description"));
         log::info!("[git] commit message generated");
         self.toasts.push(self.now, ToastKind::Success, "Commit message generated", None);
     }
