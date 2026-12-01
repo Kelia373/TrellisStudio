@@ -221,6 +221,30 @@ fn the_git_tab_shows_the_changed_file_count_and_the_panel_lists_the_files() {
 }
 
 #[test]
+fn the_git_tab_lists_the_files_and_shows_the_picked_ones_diff_in_place() {
+    let mut rt = crate::tests::runtime_at((1280.0, 800.0));
+    for call in 7..=10 {
+        rt.state.apply(read_reply(call, Value::Null));
+    }
+    rt.state.now = 1.0;
+    rt.state.git_tick();
+    answer_all(&mut rt.state, host);
+    rt.state.workspace.step(model::workspace::Event::AddGitTab("/w/alpha".into(), None));
+    rt.invalidate();
+    rt.frame(0.05);
+    rt.frame(0.066);
+    assert!(crate::tests::present(&rt, "git-tab-changes"), "the Git tab has a body");
+    assert!(crate::tests::present(&rt, "git-tab-commit-box"), "with the commit composer");
+    crate::tests::tap(&mut rt, "git-tab-unstaged-src/a.rs");
+    assert_eq!(rt.state.git.cache.selected_file.as_deref(), Some("src/a.rs"));
+    let diff_tab = model::workspace::leaves(rt.state.workspace.root())
+        .iter()
+        .flat_map(|l| l.tabs.iter())
+        .any(|t| matches!(t, model::workspace::Tab::Diff { .. }));
+    assert!(!diff_tab, "the Git tab shows the diff beside its list instead of opening a tab");
+}
+
+#[test]
 fn clicking_the_second_stage_hunk_posts_exactly_that_hunks_patch() {
     let mut rt = runtime_with_diff(TWO_HUNK_DIFF, false);
     let keys = hunk_keys(&rt);

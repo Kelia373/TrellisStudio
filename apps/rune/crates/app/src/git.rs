@@ -114,6 +114,9 @@ pub struct GitUi {
     /// `generationToken`: bumped by each generation and by a repository change.
     pub(crate) generation_token: u64,
     pub mutating: bool,
+    /// Whether the branch and stash menus were opened from the Git tab rather than the side
+    /// panel, so only that surface shows them.
+    pub(crate) menus_in_tab: bool,
     /// The paths the discard confirm names.
     pub discard: Vec<String>,
     /// The branch the uncommitted-changes dialog switches to.
