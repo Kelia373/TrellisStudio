@@ -40,8 +40,13 @@ pub struct ChatUi {
     pub(crate) open_when_shown: Option<(String, String)>,
     /// The Markdown of the table the full-window view shows.
     pub zoomed_table: Option<String>,
+    /// The chat the zoomed table came from.
+    pub zoomed_session: Option<String>,
     /// The link waiting for the user's "Open" (`ExternalLinkConfirm`); only one at a time.
     pub link_confirm: Option<String>,
+    /// File links being checked on the host, by request: the link as written and its probe.
+    pub(crate) file_links: std::collections::BTreeMap<u64, (String, model::file_links::Probe)>,
+    pub(crate) next_file_link: u64,
     /// The chat whose Background status panel is open.
     pub background_open: Option<String>,
     /// Resumes, the reload confirm and the reconnect graces.
@@ -156,6 +161,7 @@ impl State {
         {
             self.add_chat_tab(&session);
         }
+        self.open_deferred_terminal();
         let tabs: Vec<String> = model::workspace::leaves(self.workspace.root())
             .into_iter()
             .flat_map(|leaf| leaf.tabs.iter())

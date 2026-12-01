@@ -266,8 +266,9 @@ pub struct Lenses<S> {
     pub step: fn(&mut S, acp::Event),
     /// Asks the host to stop a subagent (`stop_subagent`): the session and the record's id.
     pub stop_subagent: fn(&mut S, String, String),
-    /// Opens a file a card names, as `path` or `path:line`.
-    pub open_file: fn(&mut S, String),
+    /// Opens a file a card of the chat (the session id) names, as `path` or `path:line`; a
+    /// relative path is the chat's folder's.
+    pub open_file: fn(&mut S, &str, String),
     /// The glyph of a subagent's agent (`SubagentGlyph`): agent id, optional persisted
     /// config id and display name; the host owns stored-config resolution and the cache.
     pub agent_glyph: fn(&S, &Tokens, &str, Option<&str>, Option<&str>, f32) -> El,

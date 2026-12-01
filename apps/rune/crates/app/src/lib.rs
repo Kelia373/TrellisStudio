@@ -76,6 +76,9 @@ mod controls;
 mod editor_host;
 mod editor_images;
 mod html_preview_host;
+mod file_link;
+#[cfg(test)]
+mod file_link_tests;
 mod viewer_host;
 mod explorer_host;
 mod first_run;
@@ -127,6 +130,7 @@ mod new_project_view;
 #[cfg(test)]
 mod new_project_tests;
 mod rail;
+mod rail_actions;
 mod rail_forms;
 mod rail_menus;
 mod mcp_catalog;
@@ -136,6 +140,7 @@ mod mcp_card_tests;
 mod mcp_install;
 mod mcp_install_view;
 mod mcp_host;
+mod project_busy;
 mod project_settings;
 mod project_settings_view;
 mod project_accounts;
@@ -185,6 +190,7 @@ mod view;
 mod worktree_launch;
 #[cfg(test)]
 mod worktree_launch_tests;
+mod worktree_switcher;
 mod worktrees;
 mod worktrees_view;
 #[cfg(test)]
@@ -344,6 +350,8 @@ pub struct State {
     pub(crate) html_previews: html_preview_host::HtmlPreviews,
     /// The New Worktree dialog and the worktree progress ops.
     pub worktrees: worktrees::WorktreesUi,
+    /// Busy refusals waiting for the user (`ProjectBusyDialog`).
+    pub busy: project_busy::BusyUi,
     /// System notifications: what was seen, the timers and the clicks.
     pub notify: notify::NotifyUi,
     /// The window's waker, kept for `reload`.
@@ -428,6 +436,7 @@ impl Default for State {
             editor_images: None,
             html_previews: html_preview_host::HtmlPreviews::default(),
             worktrees: worktrees::WorktreesUi::default(),
+            busy: project_busy::BusyUi::default(),
             notify: notify::NotifyUi::default(),
             waker: None,
         }
@@ -453,6 +462,15 @@ impl State {
 
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
+        // A newer pick replaces the switch a deferred open waited on (`projectSwitch.request`
+        // keeps only the latest `afterCommit`): its terminal or chat never opens later.
+        if self.worktrees.switcher.terminal_when_shown.as_ref().is_some_and(|(project, _)| project != id) {
+            log::info!("[rail] deferred terminal dropped: another project was picked");
+            self.worktrees.switcher.terminal_when_shown = None;
+        }
+        if self.chat.open_when_shown.as_ref().is_some_and(|(project, _)| project != id) {
+            self.chat.open_when_shown = None;
+        }
         // Leaving the active project spends a notification's pending terminal click.
         if self.active_project().map(|p| p.id.as_str()) != Some(id) {
             self.notify.pending_terminal = None;

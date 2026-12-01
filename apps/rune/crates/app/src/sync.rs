@@ -65,6 +65,11 @@ pub(crate) enum Pending {
     WritePrefs(String),
     /// A host command; a refusal shows as a toast with this text.
     Host(&'static str),
+    /// A delete, archive or folder change that can find the project busy; true for the
+    /// busy dialog's cascade resend.
+    ProjectCommand(Box<crate::project_busy::ProjectCommand>, Option<u64>),
+    /// `set_default_project` for this project.
+    SetDefault(String),
     /// `add_project`: select the new project once the host has it.
     AddProject(String),
     /// A project's workspace record, read when the project becomes visible.
@@ -160,6 +165,8 @@ pub struct Sync {
     queued: HashMap<Shared, Value>,
     /// A project `add_project` created, selected when its registry row lands.
     select_when_listed: Option<String>,
+    /// The project a `set_default_project` is in flight for; one at a time.
+    pub(crate) defaulting: Option<String>,
     /// Every command sent, for the tests (a test state has no host).
     #[cfg(test)]
     pub(crate) sent: Vec<Command>,
@@ -407,6 +414,7 @@ impl State {
                 crate::host::Fetch::Canvas(tag) => self.canvas_fetched(tag, result),
                 crate::host::Fetch::Worktree(tag) => self.worktree_replied(tag, result),
                 crate::host::Fetch::Browse { session, path } => self.folder_picker_listed(session, &path, result),
+                crate::host::Fetch::FileLink(request) => self.file_link_answered(request, result),
                 crate::host::Fetch::FolderEmpty(path) => self.folder_emptiness(path, result),
                 crate::host::Fetch::NewProject(run) => self.new_project_answered(run, result),
                 crate::host::Fetch::HtmlPreview(tag) => self.html_preview_replied(tag, result),
@@ -725,6 +733,8 @@ impl State {
                     self.projects_step(ProjectEvent::PrefsWriteFailed(signature));
                 }
             }
+            Pending::ProjectCommand(command, resent) => self.project_command_replied(*command, resent, result),
+            Pending::SetDefault(project) => self.default_project_set(&project, result),
             Pending::Host(what) => {
                 if let Err(e) = result {
                     log::warn!("[app] {what} failed: {}: {}", e.code, e.message);
@@ -1041,19 +1051,23 @@ impl State {
                     self.write(PREFS_KEY, value, Pending::WritePrefs(signature));
                 }
                 Effect::UpdateProjectOnHost { project_id, patch } => {
+                    let moves = patch.path.is_some();
                     let mut payload = serde_json::to_value(patch).unwrap_or_else(|_| json!({}));
-                    payload["projectId"] = Value::from(project_id);
-                    self.host_command(
-                        WsRequestType::UpdateProject,
-                        payload,
-                        "Failed to update the project",
-                    );
+                    payload["projectId"] = Value::from(project_id.clone());
+                    if moves {
+                        // Moving the root of a busy project asks first (`requestBusyConfirmation('move')`).
+                        self.project_command(crate::project_busy::ProjectCommand {
+                            kind: model::working_copies::BusyKind::Move,
+                            project_id,
+                            request: WsRequestType::UpdateProject,
+                            payload,
+                            what: "Failed to update the project",
+                        });
+                    } else {
+                        self.host_command(WsRequestType::UpdateProject, payload, "Failed to update the project");
+                    }
                 }
-                Effect::DeleteProject { project_id } => self.host_command(
-                    WsRequestType::RemoveProject,
-                    json!({ "projectId": project_id }),
-                    "Failed to delete the project",
-                ),
+                Effect::DeleteProject { project_id } => self.delete_project(&project_id),
                 other => log::info!("[app] effect not wired in the shell yet: {other:?}"),
             }
         }

@@ -61,6 +61,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::automations_view::dialogs(s, t, &mut layer);
     crate::automation_editor_view::dialogs(s, t, &mut layer);
     crate::settings_view::build(s, t, phone, window, &mut layer);
+    // Above Project settings: a folder change saved there can come back busy.
+    crate::project_busy::layer(s, t, &mut layer);
     crate::new_project_view::build_picker(s, t, phone, window.1, &mut layer);
     crate::agent_auth::dialog(s, t, &mut layer);
     crate::snapshots_view::dialogs(s, t, phone, &mut layer);

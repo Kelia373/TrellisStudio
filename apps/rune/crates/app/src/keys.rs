@@ -252,9 +252,7 @@ impl State {
                     self.run_explorer_effects();
                 }
             }
-            "worktreeSwitchRoot" | "worktreeSwitchNext" | "worktreeSwitchPrev" => {
-                self.toast_later(&label);
-            }
+            "worktreeSwitchRoot" | "worktreeSwitchNext" | "worktreeSwitchPrev" => self.worktree_switch_shortcut(id),
             _ => {
                 let _ = tx;
                 self.toast_later(&label);
