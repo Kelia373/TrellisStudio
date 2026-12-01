@@ -22,7 +22,7 @@ pub(crate) fn lenses() -> Lenses<State> {
         reader_mut: |s: &mut State| -> &mut Reader { &mut s.chat.reader },
         step: |s: &mut State, e| s.acp_step(e),
         stop_subagent: |s: &mut State, session, id| s.stop_subagent(session, id),
-        open_file: |s: &mut State, path| s.open_file_link(&path),
+        open_file: |s: &mut State, session, path| s.open_file_link(Some(session), &path),
         agent_glyph: |s: &State, t: &Tokens, agent_id, config_id, name, size| {
             let data = crate::agent_icons::agent_ref_data(s, config_id.unwrap_or(agent_id), name);
             crate::agent_icons::view(s, t, &data, size)
@@ -40,7 +40,10 @@ pub(crate) fn lenses() -> Lenses<State> {
     }
 }
 
-fn hooks(s: &State) -> Hooks<State> {
+/// The transcript's Markdown hooks; `session` is the chat whose folder relative file links
+/// resolve against.
+fn hooks(s: &State, session: Option<&str>) -> Hooks<State> {
+    let (link_session, zoom_session) = (session.map(str::to_owned), session.map(str::to_owned));
     let images = s.chat.images.clone();
     let chip_images = s.chat.images.clone();
     let previews = s.chat.previews.clone();
@@ -49,13 +52,14 @@ fn hooks(s: &State) -> Hooks<State> {
     let wake = s.waker.clone();
     let has_host = s.host.is_some();
     Hooks {
-        on_link: Rc::new(|s: &mut State, target: LinkTarget, _tx: &mut rune::Tx| match target {
-            LinkTarget::File(path) => s.open_file_link(&path),
+        on_link: Rc::new(move |s: &mut State, target: LinkTarget, _tx: &mut rune::Tx| match target {
+            LinkTarget::File(path) => s.open_file_link(link_session.as_deref(), &path),
             LinkTarget::Url(url) => s.request_link_open(&url),
             LinkTarget::Fragment(_) => {}
         }),
-        on_table_zoom: Rc::new(|s: &mut State, table: String| {
+        on_table_zoom: Rc::new(move |s: &mut State, table: String| {
             s.chat.zoomed_table = Some(table);
+            s.chat.zoomed_session = zoom_session.clone();
             s.overlays.open(TABLE_ZOOM);
         }),
         images: Rc::new(move |src: &str| images.as_ref().and_then(|store| store.get(src))),
@@ -103,7 +107,7 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
     };
     let c = &t.colors;
     let body = if s.chat.loaded.contains(session_id) {
-        ui::chat::transcript(t, s, session_id, lenses(), hooks(s))
+        ui::chat::transcript(t, s, session_id, lenses(), hooks(s, Some(session_id)))
     } else {
         col().key(format!("chat-loading-{session_id}")).w_full().grow(1.0).min_h(0.0).center().child(
             text("Loading chat…").font(sans(13.0, 400.0, 20.0)).color(c.muted_foreground),
@@ -591,25 +595,28 @@ pub fn layer(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     let Some(table) = s.chat.zoomed_table.as_deref().filter(|_| open) else {
         return;
     };
-    ui::markdown::table_zoom(t, table, true, &hooks(s), |s: &mut State| {
+    ui::markdown::table_zoom(t, table, true, &hooks(s, s.chat.zoomed_session.as_deref()), |s: &mut State| {
         s.overlays.close(TABLE_ZOOM);
     }, layer);
 }
 
 impl State {
-    /// A file link in a reply: open it in an editor tab, relative to the chat's folder.
-    pub fn open_file_link(&mut self, path: &str) {
+    /// A file link in a reply of `session`: open it in an editor tab, relative to the chat's
+    /// folder (its worktree, for a chat launched in one).
+    pub fn open_file_link(&mut self, session: Option<&str>, path: &str) {
         let (file, _line) = split_line(path);
-        log::info!("[chat] open file {file}");
-        self.workspace.step(model::workspace::Event::AddEditorTab(self.resolve_path(file), None));
+        log::info!("[chat] open file link");
+        let resolved = self.resolve_path(session, file);
+        self.workspace.step(model::workspace::Event::AddEditorTab(resolved, None));
     }
 }
 
 impl State {
-    /// A relative path from a reply, against the active project's folder.
-    fn resolve_path(&self, file: &str) -> String {
+    /// A relative path from a reply, against the chat's folder, else the active project's.
+    pub(crate) fn resolve_path(&self, session: Option<&str>, file: &str) -> String {
         let absolute = file.starts_with('/') || file.starts_with('~') || file.get(1..2) == Some(":");
-        match self.active_project().and_then(|p| p.path.as_deref()) {
+        let chat_cwd = session.and_then(|id| self.chats.get(id)).and_then(|c| c.cwd.as_deref()).filter(|c| !c.is_empty());
+        match chat_cwd.or_else(|| self.active_project().and_then(|p| p.path.as_deref())) {
             Some(root) if !absolute => format!("{}/{}", root.trim_end_matches('/'), file.trim_start_matches("./")),
             _ => file.to_owned(),
         }

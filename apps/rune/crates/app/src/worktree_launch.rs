@@ -20,6 +20,7 @@ use ui::composer::view::{Mode, StripMenu, Workspace, WorkspaceAct, WorktreeChoic
 
 use crate::State;
 use crate::composer::Host;
+use crate::controls::SavedPicks;
 use crate::host::Fetch;
 use crate::worktrees::WorktreeFetch;
 
@@ -76,6 +77,10 @@ impl State {
         let picked = self.switcher_pick(project);
         let saved = self.worktrees.picks.get(project).cloned().unwrap_or_default();
         let (mode, existing) = if saved.touched {
+            // A read-only server can never be in New worktree (`canUseWorktree`).
+            if saved.mode == Mode::New && !self.writes_admitted() {
+                return (Mode::Current, None);
+            }
             (saved.mode, saved.existing)
         } else if picked.is_some() {
             (Mode::Existing, picked.clone())
@@ -116,7 +121,7 @@ impl State {
             mode,
             existing,
             existing_reason: wt::existing_reason(&worktrees).map(str::to_owned),
-            new_reason: None,
+            new_reason: (!self.writes_admitted()).then(|| ui::base::READ_ONLY_SERVER_REASON.to_owned()),
             worktrees: worktrees
                 .iter()
                 .map(|w| WorktreeChoice {
@@ -140,9 +145,11 @@ impl State {
             return;
         }
         let (mode, existing) = self.effective_pick(project);
+        let admitted = self.writes_admitted();
         let pick = self.worktrees.picks.entry(project.clone()).or_default();
         match act {
             WorkspaceAct::Open(menu) => pick.open = menu,
+            WorkspaceAct::Mode(Mode::New) if !admitted => return,
             WorkspaceAct::Mode(next) => {
                 pick.touched = true;
                 pick.open = None;
@@ -163,6 +170,103 @@ impl State {
                 pick.open = None;
                 pick.base = Some(base);
             }
+        }
+        self.persist_launch_isolation(project);
+    }
+
+    /// `canUseWorktree`: a git project on a server that admits this client's writes.
+    fn can_use_worktree(&self, project: &str) -> bool {
+        self.writes_admitted() && self.project_by_id(project).is_some_and(|p| p.client.is_git_repo == Some(true))
+    }
+
+    /// The launcher's agent config.
+    fn launcher_config(&self, project: &str) -> Option<String> {
+        self.shown_agent(&Host::Launcher(project.to_owned())).map(|a| a.id.clone())
+    }
+
+    /// `persistComposerOptions(configId, { isolationMode, baseBranch })`: the agent's next
+    /// launch starts with the same worktree choice. Only where worktrees can be used, so a
+    /// plain folder does not overwrite the saved choice.
+    fn persist_launch_isolation(&mut self, project: &str) {
+        if !self.can_use_worktree(project) {
+            return;
+        }
+        let Some(config) = self.launcher_config(project) else { return };
+        let (mode, _) = self.effective_pick(project);
+        let worktree = mode == Mode::New;
+        let base = self.worktrees.picks.get(project).and_then(|p| p.base.clone()).filter(|_| worktree);
+        let patch = json!({ "isolationMode": if worktree { "worktree" } else { "current" }, "baseBranch": base });
+        self.save_picks(config, patch);
+    }
+
+    /// The launcher of `project` takes its agent's saved worktree choice (`AgentLauncher`'s
+    /// restore effect, on mount and on an agent change), reading it first when needed.
+    pub(crate) fn restore_launch_isolation(&mut self, project: &str) {
+        if project == crate::new_chat::QUICK || self.composer.launching.is_some() {
+            return;
+        }
+        let Some(config) = self.launcher_config(project) else { return };
+        match self.chat.saved_picks.get(&config) {
+            Some(SavedPicks::Read(saved)) => {
+                let saved = saved.clone();
+                self.apply_launch_isolation(project, &saved);
+            }
+            Some(SavedPicks::Reading(_)) => {
+                self.worktrees.restore_waiting.insert(project.to_owned(), config);
+            }
+            Some(SavedPicks::Unread(_)) | None => {
+                self.worktrees.restore_waiting.insert(project.to_owned(), config.clone());
+                self.read_saved_picks(config);
+            }
+        }
+    }
+
+    /// A config's saved picks landed: the launchers waiting on them restore.
+    pub(crate) fn launch_isolation_read(&mut self, config: &str) {
+        let waiting: Vec<String> =
+            self.worktrees.restore_waiting.iter().filter(|(_, c)| c.as_str() == config).map(|(p, _)| p.clone()).collect();
+        for project in waiting {
+            self.worktrees.restore_waiting.remove(&project);
+            if self.launcher_config(&project).as_deref() == Some(config)
+                && let Some(SavedPicks::Read(saved)) = self.chat.saved_picks.get(config).cloned()
+            {
+                self.apply_launch_isolation(&project, &saved);
+            }
+        }
+    }
+
+    /// A restored `worktree` choice applies only where worktrees can be used and when the
+    /// switcher pick is the project folder; a base the branch list no longer has falls back
+    /// to the default.
+    fn apply_launch_isolation(&mut self, project: &str, saved: &Value) {
+        let base = saved.get("baseBranch").and_then(Value::as_str).filter(|b| !b.is_empty());
+        let worktree = saved.get("isolationMode").and_then(Value::as_str) == Some("worktree");
+        let Some(base) = base.filter(|_| worktree && self.can_use_worktree(project)) else { return };
+        if self.switcher_pick(project).is_some() {
+            return;
+        }
+        let pick = self.worktrees.picks.entry(project.to_owned()).or_default();
+        let gone = !pick.branches.is_empty() && !pick.branches.iter().any(|b| b == base);
+        let base = match (&pick.info, gone) {
+            (Some(info), true) => info.default_base.clone(),
+            _ => base.to_owned(),
+        };
+        log::info!("[launcher] restored the agent's New worktree choice");
+        pick.touched = true;
+        pick.mode = Mode::New;
+        pick.existing = None;
+        pick.base = Some(base);
+        self.fetch_base(project);
+    }
+
+    /// `resetWorkspace` on an agent change: the pick follows the switcher again.
+    pub(crate) fn reset_launch_workspace(&mut self, project: &str) {
+        if let Some(pick) = self.worktrees.picks.get_mut(project) {
+            pick.touched = false;
+            pick.mode = Mode::Current;
+            pick.existing = None;
+            pick.base = None;
+            pick.open = None;
         }
     }
 

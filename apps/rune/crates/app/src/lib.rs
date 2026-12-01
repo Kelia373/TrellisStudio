@@ -122,6 +122,7 @@ mod new_project_view;
 #[cfg(test)]
 mod new_project_tests;
 mod rail;
+mod rail_actions;
 mod rail_forms;
 mod rail_menus;
 mod mcp_catalog;
@@ -131,6 +132,7 @@ mod mcp_card_tests;
 mod mcp_install;
 mod mcp_install_view;
 mod mcp_host;
+mod project_busy;
 mod project_settings;
 mod project_settings_view;
 mod project_accounts;
@@ -179,6 +181,7 @@ mod view;
 mod worktree_launch;
 #[cfg(test)]
 mod worktree_launch_tests;
+mod worktree_switcher;
 mod worktrees;
 mod worktrees_view;
 #[cfg(test)]
@@ -332,6 +335,8 @@ pub struct State {
     pub browser: browser_host::BrowserUi,
     /// The New Worktree dialog and the worktree progress ops.
     pub worktrees: worktrees::WorktreesUi,
+    /// Busy refusals waiting for the user (`ProjectBusyDialog`).
+    pub busy: project_busy::BusyUi,
     /// System notifications: what was seen, the timers and the clicks.
     pub notify: notify::NotifyUi,
     /// The window's waker, kept for `reload`.
@@ -413,6 +418,7 @@ impl Default for State {
             canvas_host: canvas_host::CanvasHost::default(),
             browser: browser_host::BrowserUi::default(),
             worktrees: worktrees::WorktreesUi::default(),
+            busy: project_busy::BusyUi::default(),
             notify: notify::NotifyUi::default(),
             waker: None,
         }

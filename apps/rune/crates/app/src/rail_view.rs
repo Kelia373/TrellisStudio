@@ -114,6 +114,7 @@ pub fn body(
         .min_h(0.0)
         .child(nav)
         .child(el().h(22.0));
+    crate::worktree_switcher::layer(s, t, collapsed, layer);
     if collapsed {
         body = body.child(projects);
     } else {
@@ -338,6 +339,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
             });
             let pick = s.layout.record.worktree_pick_by_project.get(&project.id).map(String::as_str);
             let worktree = model::worktrees::active_worktree(project, pick).map(model::worktrees::worktree_label);
+            let switch = project.id.clone();
             shell::project_row(
                 t,
                 &project.name,
@@ -346,6 +348,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
                 collapsed,
                 trailing,
                 worktree,
+                move |s: &mut State| s.open_worktree_switcher(&switch),
             )
             .key(key)
             .on_press(move |s: &mut State| s.select_project(&id))

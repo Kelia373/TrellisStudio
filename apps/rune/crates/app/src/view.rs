@@ -50,6 +50,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::theme_picker::build(s, t, phone, &mut layer);
     crate::palette::build(s, t, phone, window, &mut layer);
     crate::chat_view::layer(s, t, &mut layer);
+    crate::project_busy::layer(s, t, &mut layer);
     crate::composer_attach::layer(s, t, window, &mut layer);
     crate::keys::build(s, t, window.1, &mut layer);
     crate::term_menu::build(s, t, &mut layer);

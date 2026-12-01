@@ -6,8 +6,7 @@
 //! Create streams `POST /worktree/create` (`streamProgress`, NDJSON): each git line feeds the
 //! op, the `result` frame settles it. Success re-lists the project's worktrees (the only
 //! writer of `project.worktrees`), links the project's symlink directories, opens a terminal in
-//! the new worktree and closes the dialog. Switching and removing worktrees port in R15e;
-//! [`State::open_new_worktree`] and [`State::reconcile_worktrees`] are their hooks.
+//! the new worktree and closes the dialog. Switching is `worktree_switcher`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +43,8 @@ pub enum WorktreeFetch {
     Include { progress: String },
     /// `/worktree/remove` of a called-off launch's new worktree.
     Remove { project: String, path: String },
+    /// `/worktree/create-symlinks` after the switcher's create (non-blocking).
+    SwitcherSymlinks,
 }
 
 /// The error a request with no host link settles with.
@@ -130,6 +131,11 @@ pub struct WorktreesUi {
     pub launch: Option<crate::worktree_launch::LaunchCreate>,
     /// The progress card a chat launched into a new worktree shows, by session.
     pub session_cards: BTreeMap<String, String>,
+    /// The Rail worktree switcher.
+    pub switcher: crate::worktree_switcher::Switcher,
+    /// Launchers waiting for their agent's saved picks to restore the worktree choice: project
+    /// to config.
+    pub restore_waiting: BTreeMap<String, String>,
 }
 
 fn epoch_ms() -> f64 {
@@ -372,6 +378,12 @@ impl State {
             WorktreeFetch::LaunchBranches { project } => self.launch_branches_replied(&project, result),
             WorktreeFetch::Include { progress } => self.launch_include_copied(&progress, result),
             WorktreeFetch::Remove { project, path } => self.launch_worktree_removed(&project, &path, result),
+            WorktreeFetch::SwitcherSymlinks => {
+                // Non-blocking, as in the dialog: the worktree itself exists.
+                if let Err(e) = result {
+                    log::warn!("[workspace-switcher] symlink setup failed code={}", error_code(&e));
+                }
+            }
         }
     }
 
@@ -393,6 +405,9 @@ impl State {
     }
 
     fn worktree_created(&mut self, progress: &str, result: Result<Value, HttpError>) {
+        if self.is_switcher_progress(progress) {
+            return self.switcher_created(result);
+        }
         if self.is_launch_progress(progress) {
             return self.launch_created_worktree(result);
         }
@@ -518,6 +533,7 @@ impl State {
                 if (c == "NOT_A_GIT_REPO" || c == "GIT_NOT_FOUND") && p.client.is_git_repo != Some(false) {
                     self.update_client(project, ClientFields { is_git_repo: Some(false), ..ClientFields::default() });
                 }
+                self.settle_pending_pick(project);
                 return;
             }
         };
@@ -526,6 +542,7 @@ impl State {
         if merged != stored {
             self.update_client(project, ClientFields { worktrees: Some(merged), ..ClientFields::default() });
         }
+        self.settle_pending_pick(project);
     }
 
     fn update_client(&mut self, project: &str, client: ClientFields) {

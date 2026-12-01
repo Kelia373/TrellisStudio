@@ -598,28 +598,34 @@ fn projects_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut
             s.close(PROJECTS);
             s.select_project(&id);
         });
-        let (glyph_name, label) = if current {
-            ("Settings", "Project settings")
-        } else {
-            ("Home", "Make default")
-        };
-        let target = project.id.clone();
-        let action = mobile::icon_button(t, glyph(glyph_name), label).on_press(move |s: &mut State| {
-            if current {
-                s.close(PROJECTS);
-                s.open_project_settings(Some(&target), None);
+        let mut actions = row().gap(4.0).items_center();
+        // Project settings act on the active project only, so the gear sits on its row.
+        if current {
+            let target = project.id.clone();
+            actions = actions.child(
+                mobile::icon_button(t, glyph("Settings"), &format!("\"{}\" project settings", project.name)).on_press(move |s: &mut State| {
+                    s.close(PROJECTS);
+                    s.open_project_settings(Some(&target), None);
+                }),
+            );
+        }
+        // Set as host default: hidden on the default and on a project with no folder (the
+        // host would refuse it).
+        if !default && project.path.as_deref().is_some_and(|p| !p.is_empty()) {
+            let target = project.id.clone();
+            let busy = s.sync.defaulting.is_some();
+            let setting = s.sync.defaulting.as_deref() == Some(project.id.as_str());
+            let mut button = mobile::icon_button(t, glyph("Home"), &format!("Set \"{}\" as host default", project.name));
+            if setting {
+                button = button.disabled(true).description("Setting as host default…");
+            } else if busy {
+                button = button.disabled(true).opacity(0.5);
             } else {
-                s.toast_later(label);
+                button = button.on_press(move |s: &mut State| s.set_default_project(&target));
             }
-        });
-        rows.push(
-            row()
-                .w_full()
-                .gap(4.0)
-                .items_center()
-                .child(line)
-                .child(action),
-        );
+            actions = actions.child(button);
+        }
+        rows.push(row().w_full().gap(4.0).items_center().child(line).child(actions));
     }
     sheet(PROJECTS, "Projects".to_owned(), s)
         .child(stack(rows, 2.0))
