@@ -534,7 +534,7 @@ fn confirms(s: &State, t: &Tokens, layer: &mut Vec<El>) {
 
 /// The `+` in the Projects header and its menu (`AddProjectMenu`), anchored under it.
 pub fn add_menu(s: &State, t: &Tokens, layer: &mut Vec<El>, trigger: El) -> El {
-    let import = s.active_project().is_some();
+    let import = s.import_target().is_some();
     let mut menu = Menu::new(ADD_MENU)
         .width(145.0)
         .placement(ui::overlay::Placement::BottomEnd)
@@ -555,7 +555,7 @@ pub fn add_menu(s: &State, t: &Tokens, layer: &mut Vec<El>, trigger: El) -> El {
                 .icon(glyph("Download"))
                 .on_select(|s: &mut State| {
                     s.close(ADD_MENU);
-                    s.toast_later("Import chats");
+                    s.open_import_chats();
                 }),
         );
     }

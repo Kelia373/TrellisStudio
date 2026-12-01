@@ -113,7 +113,7 @@ pub use switch::agent_wide_values;
 pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
 pub use history::{OpenHistoryOptions, OpenHistoryRequest};
 pub use restart::{RetryWire, reload_confirm_text};
-pub use import::RequestId;
+pub use import::{ImportRequest, RequestId};
 pub(crate) use import::date_parse;
 use mcp::{McpBook, RegistryOp};
 pub use plan::is_plan_tool;

@@ -61,6 +61,8 @@ pub(crate) enum Pending {
     ReadRecentCommands,
     WriteShared(Shared),
     ListChats,
+    /// An index reload the ACP store asked for (`RefreshSessionIndex`).
+    IndexReload(Box<model::acp::Effect>),
     Write(String),
     WritePrefs(String),
     /// A host command; a refusal shows as a toast with this text.
@@ -363,6 +365,21 @@ impl State {
             payload,
             ledgered,
         });
+    }
+
+    /// The chat list the host answered: the rail shows it.
+    pub(crate) fn chats_listed(&mut self, result: Result<Option<Value>, WsError>) {
+        match result.map(|r| r.map(parse_chat_list)) {
+            Ok(Some(Ok((list, namespaces)))) => {
+                for (session_id, namespace) in namespaces {
+                    self.composer.namespaces.insert(session_id, namespace);
+                }
+                self.chats.replace(list);
+            }
+            Ok(Some(Err(e))) => log::warn!("[app] unreadable chat list: {e}"),
+            Ok(None) => self.chats.replace(Vec::new()),
+            Err(e) => log::warn!("[app] listing chats failed: {}: {}", e.code, e.message),
+        }
     }
 
     fn list_chats(&mut self) {
@@ -674,19 +691,8 @@ impl State {
             Pending::AccountChip(call) => self.account_chip_answered(*call, result),
             Pending::LimitResume(call) => self.limit_resume_answered(*call, result),
             Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
-            Pending::ListChats => {
-                match result.map(|r| r.map(parse_chat_list)) {
-                    Ok(Some(Ok((list, namespaces)))) => {
-                        for (session_id, namespace) in namespaces {
-                            self.composer.namespaces.insert(session_id, namespace);
-                        }
-                        self.chats.replace(list);
-                    }
-                    Ok(Some(Err(e))) => log::warn!("[app] unreadable chat list: {e}"),
-                    Ok(None) => self.chats.replace(Vec::new()),
-                    Err(e) => log::warn!("[app] listing chats failed: {}: {}", e.code, e.message),
-                }
-            }
+            Pending::ListChats => self.chats_listed(result),
+            Pending::IndexReload(effect) => self.index_reloaded(*effect, result),
             Pending::ReadWorkspace(project_id) => match result {
                 Ok(reply) => {
                     let key = self.device_key(&format!("terminals/{project_id}"));

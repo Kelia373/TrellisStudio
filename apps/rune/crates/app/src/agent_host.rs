@@ -53,6 +53,23 @@ impl State {
                 self.command(WsRequestType::CloseSession, payload, Pending::SessionCommand(Box::new(effect)));
                 return None;
             }
+            // `acpListSessions`: a read, outside the ledger.
+            Effect::ListSessions { agent_id, cwd, cursor, project_id, .. } => {
+                let payload = json!({ "agentId": agent_id, "cwd": cwd, "cursor": cursor, "projectId": project_id });
+                self.call(WsRequestType::ListSessions, payload, Pending::Agent(Box::new(effect)));
+                return None;
+            }
+            // `acpImportAgentSession`: the host captures the replayed history; `duplicate`
+            // when the chat history has it.
+            Effect::ImportAgentSession { agent_id, session_id, cwd, title, updated_at, project_id, .. } => {
+                let mut payload = json!({ "agentId": agent_id, "sessionId": session_id, "cwd": cwd });
+                for (key, value) in [("title", title.clone()), ("updatedAt", updated_at.map(|at| json!(at))), ("projectId", project_id.as_ref().map(|p| json!(p)))] {
+                    if let Some(value) = value {
+                        payload[key] = value;
+                    }
+                }
+                (WsRequestType::ImportAgentSession, payload)
+            }
             Effect::PromoteSession { agent_id, session_id } => {
                 (WsRequestType::PromoteSession, json!({ "agentId": agent_id, "sessionId": session_id }))
             }

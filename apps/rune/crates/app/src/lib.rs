@@ -77,6 +77,8 @@ mod controls;
 mod editor_host;
 mod editor_images;
 mod html_preview_host;
+mod import_chats;
+mod import_chats_view;
 mod file_link;
 #[cfg(test)]
 mod file_link_tests;
@@ -358,6 +360,8 @@ pub struct State {
     pub busy: project_busy::BusyUi,
     /// System notifications: what was seen, the timers and the clicks.
     pub notify: notify::NotifyUi,
+    /// The Import chats dialog.
+    pub import_ui: import_chats::ImportChatsUi,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -442,6 +446,7 @@ impl Default for State {
             worktrees: worktrees::WorktreesUi::default(),
             busy: project_busy::BusyUi::default(),
             notify: notify::NotifyUi::default(),
+            import_ui: import_chats::ImportChatsUi::default(),
             waker: None,
         }
     }

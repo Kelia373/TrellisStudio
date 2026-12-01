@@ -370,6 +370,12 @@ impl State {
                     json!({ "agentId": agent_id, "sessionId": session_id }),
                     Pending::Host("Could not stop the turn"),
                 ),
+                // The Import chats dialog's listings and runs answer the dialog.
+                effect @ (Effect::ActionResolved { request, .. } | Effect::ActionRejected { request: Some(request), .. })
+                    if crate::import_chats::is_import_request(request) =>
+                {
+                    self.run_import_effect(effect);
+                }
                 Effect::ActionResolved { request, value } if self.is_generation(request) => self.git_generation_resolved(&value),
                 Effect::ActionRejected { message, request: Some(request) } if self.is_generation(request) => {
                     self.git_generation_rejected(&message);
@@ -424,6 +430,7 @@ impl State {
                         .and_then(|other| self.run_agent_command(other))
                         .and_then(|other| self.run_history_effect(other))
                         .and_then(|other| self.run_mcp_effect(other))
+                        .and_then(|other| self.run_import_effect(other))
                     {
                         log::info!("[chat] effect not wired in the Rune client yet: {other:?}");
                     }
