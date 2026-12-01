@@ -7,10 +7,12 @@
  */
 
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   rmSync,
   writeFileSync
@@ -374,7 +376,7 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
   const runeWebDir = opts.client === 'rune' ? resolveRuneWebDir(opts.runeWebDir) : undefined
   const bombadilBin = resolveBombadilBinary()
 
-  mkdirSync(opts.outDir, { recursive: true })
+  mkdirSync(opts.outDir, { recursive: true, mode: 0o700 })
   const stateDir = mkdtempSync(path.join(os.tmpdir(), `bombadil-state-${port}-`))
   const homeDir = path.join(stateDir, 'home')
   mkdirSync(homeDir, { recursive: true })
@@ -404,11 +406,13 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     RUST_LOG: 'termul_manager_lib=info'
   }
 
+  const logFd = openSync(stateLogPath, 'wx', 0o600)
   const serverProc = Bun.spawn([serverBin, ...serverArgs], {
     env: serverEnv,
-    stdout: Bun.file(stateLogPath),
-    stderr: Bun.file(stateLogPath)
+    stdout: logFd,
+    stderr: logFd
   })
+  closeSync(logFd)
   const serverPid = serverProc.pid
   console.error(
     `[bombadil] started troupe-server pid ${serverPid} on port ${port} (state ${stateDir})`

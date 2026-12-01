@@ -213,7 +213,7 @@ export function convertTraceJsonlFile(inputPath: string, outputPath: string | '-
     process.stdout.write(content)
   } else {
     mkdirSync(path.dirname(outputPath), { recursive: true })
-    writeFileSync(outputPath, content, 'utf8')
+    writeFileSync(outputPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   }
   return result
 }

@@ -56,7 +56,7 @@ const needsDeviceSeed = extract((state) => {
   return device !== BOMBADIL_DEVICE_ID || !token || hashHasToken
 })
 
-const RUNE_MIRROR_READY_SELECTOR = `${RUNE_MIRROR_SELECTOR} button, ${RUNE_MIRROR_SELECTOR} a`
+const RUNE_MIRROR_READY_SELECTOR = `${RUNE_MIRROR_SELECTOR} *`
 
 const loadingVisible = extract((state) => {
   const doc = state.document
@@ -181,7 +181,10 @@ export const pinBombadilDevice = actions(() => (needsDeviceSeed.current ? [seedD
 
 export const waitWhileBooting = actions(() => {
   if (needsDeviceSeed.current) return []
-  if (!readyToExplore.current || uiState.current.controls.length === 0) {
+  if (
+    !readyToExplore.current ||
+    (uiState.current.controls.length === 0 && uiState.current.dialog === null)
+  ) {
     return [waitForBoot()]
   }
   return []
