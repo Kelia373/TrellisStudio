@@ -59,7 +59,10 @@ pub struct ChatUi {
     retries: Vec<(f64, String, u64)>,
     /// One-shot timers the model started (`StartOneShotTimer`): (due on the frame clock, the
     /// effect `OneShotTimerDue` hands back).
-    oneshot_timers: Vec<(f64, Effect)>,
+    pub(crate) oneshot_timers: Vec<(f64, Effect)>,
+    /// Temporary one-shot sessions followed while their prompt runs (`sendPrompt` subscribes
+    /// before it sends); dropped once the model disposes them.
+    pub(crate) oneshot_sessions: BTreeSet<String>,
     /// Waits for re-advertised options a model pick asked for: (due on the frame clock, run).
     pub(crate) readvertise: Vec<(f64, model::acp::RunId)>,
     /// Per agent config, the saved composer picks as last written, or the patches waiting
@@ -329,7 +332,7 @@ impl State {
             return;
         }
         let Some(session) = event.sid.as_deref() else { return };
-        if !self.chat.loaded.contains(session) {
+        if !self.chat.loaded.contains(session) && !self.chat.oneshot_sessions.contains(session) {
             return;
         }
         match to_event(&event) {
@@ -352,11 +355,7 @@ impl State {
                 Effect::EndTurn(end) => self.chat.deferred.push(Event::TurnEnd(end)),
                 Effect::PersistSession { .. } => {}
                 Effect::DispatchPrompt { agent_id, session_id, turn_id, blocks, display_blocks } => {
-                    // A one-shot's temporary session is followed only for its run, as the web
-                    // transport subscribes an ephemeral session when its prompt goes.
-                    if self.chat.acp.is_oneshot_session(&session_id) {
-                        self.follow_session(&session_id);
-                    }
+                    self.follow_oneshot_session(&session_id);
                     if let Some(notice) = self.composer.limits.notice_send.as_mut() {
                         notice.turn = Some(turn_id.clone());
                     }
@@ -367,9 +366,13 @@ impl State {
                     json!({ "agentId": agent_id, "sessionId": session_id }),
                     Pending::Host("Could not stop the turn"),
                 ),
+                Effect::ActionResolved { request, value } if self.is_generation(request) => self.git_generation_resolved(&value),
+                Effect::ActionRejected { message, request: Some(request) } if self.is_generation(request) => {
+                    self.git_generation_rejected(&message);
+                }
                 Effect::StartOneShotTimer { delay_ms, oneshot, cleanup } => {
-                    let due = self.now + delay_ms / 1000.0;
-                    self.chat.oneshot_timers.push((due, Effect::StartOneShotTimer { delay_ms, oneshot, cleanup }));
+                    let timer = Effect::StartOneShotTimer { delay_ms, oneshot, cleanup };
+                    self.chat.oneshot_timers.push((self.now + delay_ms / 1000.0, timer));
                 }
                 // A terminal assist's answer goes to its card, never to the composer.
                 Effect::ActionResolved { request, value } if crate::term_menu::is_assist_request(request) => {
@@ -445,28 +448,54 @@ impl State {
         self.acp_step(Event::PromptSettled(PromptSettled { session_id, turn_id, outcome }));
     }
 
-    /// Fires the busy-queue retries that came due; returns when the next one is due.
+    /// Fires the busy-queue retries and one-shot timers that came due; returns when the next
+    /// one is due.
     pub(crate) fn fire_retries(&mut self, now: f64) -> (bool, Option<f64>) {
         let (due, waiting): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.chat.retries).into_iter().partition(|r| r.0 <= now);
         self.chat.retries = waiting;
-        let fired = !due.is_empty();
+        let (timers, later): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.chat.oneshot_timers).into_iter().partition(|t| t.0 <= now);
+        self.chat.oneshot_timers = later;
+        let fired = !due.is_empty() || !timers.is_empty();
         for (_, session_id, generation) in due {
             self.acp_step(Event::QueueRetryDue(session_id, generation));
         }
-        (fired, self.chat.retries.iter().map(|r| r.0).reduce(f64::min))
-    }
-
-    /// Fires the one-shot timers that came due; returns when the next one is due.
-    pub(crate) fn fire_oneshot_timers(&mut self, now: f64) -> (bool, Option<f64>) {
-        let (due, waiting): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.chat.oneshot_timers).into_iter().partition(|t| t.0 <= now);
-        self.chat.oneshot_timers = waiting;
-        let fired = !due.is_empty();
-        for (_, timer) in due {
+        for (_, timer) in timers {
             self.acp_step(Event::OneShotTimerDue(timer));
         }
-        (fired, self.chat.oneshot_timers.iter().map(|t| t.0).reduce(f64::min))
+        self.sweep_oneshot_sessions();
+        let next_retry = self.chat.retries.iter().map(|r| r.0);
+        (fired, next_retry.chain(self.chat.oneshot_timers.iter().map(|t| t.0)).reduce(f64::min))
+    }
+
+    /// A temporary one-shot session about to get its prompt: follow its events, as the web
+    /// transport's `sendPrompt` subscribes first.
+    fn follow_oneshot_session(&mut self, session_id: &str) {
+        if self.chat.loaded.contains(session_id) || !self.chat.acp.is_ephemeral_session(session_id) {
+            return;
+        }
+        if self.chat.oneshot_sessions.insert(session_id.to_owned()) {
+            self.send(Command::Subscribe { session_id: session_id.to_owned(), cursor: Cursor::default() });
+        }
+    }
+
+    /// A one-shot session the model disposed (or gave up disposing): stop following it.
+    pub(crate) fn forget_oneshot_session(&mut self, session_id: &str) {
+        if self.chat.oneshot_sessions.remove(session_id) {
+            self.send(Command::Unsubscribe { session_id: session_id.to_owned() });
+        }
+    }
+
+    /// Stops following every one-shot session the model let go of without a dispose reply
+    /// (the cleanup timer ran out), so a lost `DisposeEphemeralSession` answer never leaves
+    /// a subscription behind.
+    fn sweep_oneshot_sessions(&mut self) {
+        let gone: Vec<String> =
+            self.chat.oneshot_sessions.iter().filter(|id| !self.chat.acp.is_ephemeral_session(id)).cloned().collect();
+        for session_id in gone {
+            self.forget_oneshot_session(&session_id);
+        }
     }
 
     /// Runs the turn ends the events of this pump asked for.

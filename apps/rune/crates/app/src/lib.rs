@@ -91,6 +91,7 @@ mod explorer_host_tests;
 mod editor_host_tests;
 mod git;
 mod git_diff;
+mod git_generate;
 mod git_history;
 mod git_history_view;
 #[cfg(test)]
@@ -579,8 +580,6 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let (lifecycle, next_lifecycle) = state.lifecycle_tick(now);
     changed |= lifecycle;
     let (retried, next_retry) = state.fire_retries(now);
-    let (timed_out, next_oneshot) = state.fire_oneshot_timers(now);
-    changed |= timed_out;
     let (waited, next_wait) = state.fire_readvertise_waits(now);
     let (gave_up, next_arm) = state.expire_pending_arms(now);
     changed |= retried | waited | gave_up;
@@ -616,7 +615,6 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let waits = [
         state.toasts.next_expiry(),
         next_retry,
-        next_oneshot,
         next_wait,
         next_arm,
         state.next_blink(),

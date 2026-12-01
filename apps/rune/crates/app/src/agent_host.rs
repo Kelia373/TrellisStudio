@@ -57,12 +57,6 @@ impl State {
                 (WsRequestType::PromoteSession, json!({ "agentId": agent_id, "sessionId": session_id }))
             }
             Effect::DisposeEphemeralSession { agent_id, session_id, .. } => {
-                // A one-shot's session was followed for its run only (`disposeEphemeralSession`
-                // drops the subscription).
-                if self.chat.loaded.remove(session_id) {
-                    self.chat.requested.remove(session_id);
-                    self.send(client::ws::Command::Unsubscribe { session_id: session_id.clone() });
-                }
                 (WsRequestType::DisposeEphemeralSession, json!({ "agentId": agent_id, "sessionId": session_id }))
             }
             Effect::RecordAgentSwitch { session_id, marker, .. } => {
@@ -127,6 +121,9 @@ impl State {
 
     /// The host's answer to an agent, session or switch command.
     pub(crate) fn agent_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        if let Effect::DisposeEphemeralSession { session_id, .. } = &effect {
+            self.forget_oneshot_session(session_id);
+        }
         let authenticate = matches!(effect, Effect::Authenticate { .. });
         let sign_in_response = match &effect {
             Effect::RespondElicitation { agent_id, request_id, action } => Some((agent_id.clone(), request_id.clone(), action.clone())),

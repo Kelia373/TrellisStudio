@@ -274,12 +274,12 @@ fn an_assist_runs_once_on_the_selected_agent_and_its_card_shows_the_reply() {
         rt.state.flush_chat();
     }
     let (dispose, _) = ws_calls(&rt.state, WsRequestType::DisposeEphemeralSession).pop().expect("the session is disposed");
+    reply(&mut rt.state, dispose, serde_json::Value::Null);
     assert!(
         rt.state.sync.sent.iter().any(|c| matches!(c, WsCommand::Unsubscribe { session_id } if session_id == "tmp-1")),
         "and no longer followed"
     );
     assert!(!rt.state.chat.loaded.contains("tmp-1"));
-    reply(&mut rt.state, dispose, serde_json::Value::Null);
     assert_eq!(rt.state.terms.assist.as_ref().map(|a| a.status.clone()), Some(AssistStatus::Done(answer.into())));
     assert!(rt.state.toasts.visible().is_empty(), "{:?}", rt.state.toasts.visible());
     assert!(rt.state.chat.acp.sessions.get("tmp-1").is_none(), "no chat is left behind");
@@ -291,10 +291,10 @@ fn an_assist_runs_once_on_the_selected_agent_and_its_card_shows_the_reply() {
 fn an_assist_that_outlasts_its_time_says_so() {
     let mut rt = asked();
     let now = rt.state.now;
-    let (fired, due) = rt.state.fire_oneshot_timers(now + 89.0);
+    let (fired, due) = rt.state.fire_retries(now + 89.0);
     assert!(!fired);
     assert_eq!(due, Some(now + 90.0), "React's 90 s");
-    let (fired, _) = rt.state.fire_oneshot_timers(now + 90.0);
+    let (fired, _) = rt.state.fire_retries(now + 90.0);
     assert!(fired);
     let status = rt.state.terms.assist.as_ref().map(|a| a.status.clone());
     assert_eq!(status, Some(AssistStatus::Error("Error: Terminal assist timed out".into())));

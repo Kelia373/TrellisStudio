@@ -179,10 +179,7 @@ impl State {
             None
         };
         if let Some(message) = refused {
-            return fx.push(Effect::ActionRejected {
-                message: format!("Error: {message}"),
-                request: Some(request),
-            });
+            return fx.push(Effect::rejected(message).for_request(request));
         }
         let prompt = [
             "Return exactly one JSON object and no other text:",
@@ -221,10 +218,7 @@ impl State {
             None
         };
         if let Some(message) = refused {
-            return fx.push(Effect::ActionRejected {
-                message: format!("Error: {message}"),
-                request: Some(request),
-            });
+            return fx.push(Effect::rejected(message).for_request(request));
         }
         let (kind, task) = if kind == "fix" {
             (Kind::Fix, [
@@ -764,10 +758,7 @@ impl State {
                 request,
                 value: Value::Null,
             },
-            (Some(Err(message)), _) => Effect::ActionRejected {
-                message,
-                request: Some(request),
-            },
+            (Some(Err(message)), _) => Effect::ActionRejected { message, request: Some(request) },
             (None, _) => return,
         });
     }
