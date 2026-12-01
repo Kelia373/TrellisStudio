@@ -44,6 +44,8 @@ pub enum PayloadRead {
     /// A source session a switched chat's reopen walks, after the host's
     /// re-read missed (`loadFreshSourcePayload`).
     Walk(super::history::OpenId),
+    /// A band source a switched chat's scroll-back reads.
+    OlderBand(Box<super::older_band::OlderBand>),
 }
 
 /// Why the model asked the host to read a session's payload again.
@@ -54,6 +56,8 @@ pub enum Reload {
     /// A source session a switched chat's reopen walks
     /// (`loadFreshSourcePayload`).
     Walk(super::history::OpenId),
+    /// A band source a switched chat's scroll-back reads.
+    OlderBand(Box<super::older_band::OlderBand>),
 }
 
 /// How a [`Effect::ReadSessionPayload`] ended: the payload, `None` when the
@@ -171,6 +175,10 @@ impl State {
                 session_id,
                 read: Reload::Walk(open),
             } => return self.on_walk_reload(open, &session_id, outcome, fx),
+            Effect::ReloadSessionPayload {
+                read: Reload::OlderBand(band),
+                ..
+            } => return self.on_band_reload(*band, outcome, fx),
             _ => return,
         };
         match read {
@@ -178,6 +186,7 @@ impl State {
             PayloadRead::History(open) => self.on_history_payload(open, outcome, fx),
             PayloadRead::Older { count } => self.on_older_payload(session_id, count, outcome, fx),
             PayloadRead::Walk(open) => self.on_walk_payload(open, outcome.ok().flatten(), fx),
+            PayloadRead::OlderBand(band) => self.on_band_payload(*band, outcome.ok().flatten(), fx),
         }
     }
 
