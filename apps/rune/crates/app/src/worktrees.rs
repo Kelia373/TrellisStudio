@@ -42,6 +42,23 @@ pub enum WorktreeFetch {
     LaunchBranches { project: String },
     /// `/worktree/copy-include-files` into a launch's new worktree.
     Include { progress: String },
+    /// `/worktree/remove` of a called-off launch's new worktree.
+    Remove { project: String, path: String },
+}
+
+/// The error a request with no host link settles with.
+pub const NOT_CONNECTED: &str = "Not connected to the host";
+
+/// The dialog's create in flight: what its result needs, kept apart from the dialog so it
+/// still lands after the dialog closed or moved to another project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogCreate {
+    pub progress: String,
+    pub project: String,
+    /// The symlink directories checked when Create was pressed.
+    pub symlinks: Vec<String>,
+    /// The repository the create was sent for: the symlinks come from it.
+    pub root: String,
 }
 
 /// The New Worktree dialog.
@@ -60,15 +77,11 @@ pub struct Dialog {
     pub branches_failed: bool,
     /// The branch read this opening waits for.
     pub branches_request: u64,
-    /// The symlink directories checked when Create was pressed.
-    pub submitted_symlinks: Vec<String>,
-    /// The repository the create was sent for: the symlinks come from it.
-    pub submitted_root: String,
     pub show_remote: bool,
     pub show_advanced: bool,
     pub show_symlinks: bool,
     pub symlinks: BTreeSet<String>,
-    /// The create in flight, by progress id.
+    /// The create in flight this dialog shows, by progress id.
     pub creating: Option<String>,
     pub error: Option<String>,
 }
@@ -98,8 +111,19 @@ pub struct WorktreesUi {
     pub list_seq: u64,
     /// The latest worktree listing per project.
     pub list_reads: BTreeMap<String, u64>,
-    /// Launch creates called off before their reply, with their project.
-    pub abandoned: BTreeMap<String, String>,
+    /// The dialog's create in flight.
+    pub dialog_create: Option<DialogCreate>,
+    /// Launch creates called off before their reply, with their project and repository.
+    pub abandoned: BTreeMap<String, (String, String)>,
+    /// A launcher's failed worktree create, by project: its card shows the error until the
+    /// next launch.
+    pub failed_launch: BTreeMap<String, String>,
+    /// Every `/worktree/*` request sent, for the tests.
+    #[cfg(test)]
+    pub sent: Vec<HttpRequest>,
+    /// Tests stand in for a host link unless this says it is down.
+    #[cfg(test)]
+    pub offline: bool,
     /// Each launcher's Workspace pick, by project.
     pub picks: crate::worktree_launch::Picks,
     /// A launch's worktree being made.
@@ -122,7 +146,7 @@ fn epoch_ms() -> f64 {
 }
 
 /// The host's message for a failed route.
-fn reason(error: &HttpError) -> String {
+pub(crate) fn reason(error: &HttpError) -> String {
     match error {
         HttpError::Refused { message, .. } => message.clone(),
         HttpError::Network(detail) => detail.clone(),
@@ -149,11 +173,13 @@ impl State {
         let Some(p) = self.project_by_id(project).cloned() else {
             return;
         };
-        // A create still running keeps its dialog: reopening shows it, so its result lands.
-        if self.worktrees.dialog.as_ref().is_some_and(|d| d.creating.is_some()) {
+        // The project's create still running keeps its dialog: reopening shows it.
+        if self.worktrees.dialog.as_ref().is_some_and(|d| d.creating.is_some() && d.project == project) {
             self.overlays.open(NEW_WORKTREE);
             return;
         }
+        // Another project's dialog opens reset (`NewWorktreeModal` resets on open); a create
+        // still running settles in the background, holding the operation lock until it does.
         let dialog = Dialog {
             project: p.id.clone(),
             symlinks: p.client.symlink_dirs.iter().flatten().cloned().collect(),
@@ -198,10 +224,34 @@ impl State {
         self.worktrees.dialog = None;
     }
 
-    fn worktree_request(&mut self, request: HttpRequest, tag: WorktreeFetch) {
+    pub(crate) fn worktree_request(&mut self, request: HttpRequest, tag: WorktreeFetch) {
+        self.worktree_send(request, tag, false);
+    }
+
+    /// A streamed `/worktree/create`.
+    pub(crate) fn worktree_stream(&mut self, request: HttpRequest, tag: WorktreeFetch) {
+        self.worktree_send(request, tag, true);
+    }
+
+    /// Sends a `/worktree/*` request; with no host link it fails at once, so nothing waits on a
+    /// reply that never comes.
+    fn worktree_send(&mut self, request: HttpRequest, tag: WorktreeFetch, stream: bool) {
+        #[cfg(test)]
+        self.worktrees.sent.push(request.clone());
         if let Some(host) = &mut self.host {
-            host.request(request, Fetch::Worktree(tag));
+            if stream {
+                host.stream(request, Fetch::Worktree(tag));
+            } else {
+                host.request(request, Fetch::Worktree(tag));
+            }
+            return;
         }
+        #[cfg(test)]
+        if !self.worktrees.offline {
+            return;
+        }
+        log::warn!("[worktree] no host link; {} fails", request.path);
+        self.worktree_replied(tag, Err(HttpError::Network(NOT_CONNECTED.into())));
     }
 
     /// `reconcileProjectWorktrees`: re-list `project`'s worktrees from git.
@@ -260,6 +310,7 @@ impl State {
             return;
         };
         let form = d.form();
+        let symlinks: Vec<String> = d.symlinks.iter().cloned().collect();
         if let Some(error) = form.validate(&project, locked) {
             self.worktree_dialog(|d| d.error = Some(error));
             return;
@@ -267,11 +318,11 @@ impl State {
         let request = form.request(project.path.as_deref().unwrap_or_default());
         let progress = crate::ids::uuid();
         self.worktrees.ops.insert(progress.clone(), Op::begin(Some(request.branch.clone())));
+        self.worktrees.dialog_create =
+            Some(DialogCreate { progress: progress.clone(), project: project.id.clone(), symlinks, root: request.project_path.clone() });
         self.worktree_dialog(|d| {
             d.creating = Some(progress.clone());
             d.error = None;
-            d.submitted_symlinks = d.symlinks.iter().cloned().collect();
-            d.submitted_root = request.project_path.clone();
         });
         self.projects_step(ProjectEvent::SetWorktreeOperationLock(true));
         let http = HttpRequest {
@@ -281,9 +332,7 @@ impl State {
             command_id: Some(crate::ids::uuid()),
         };
         log::info!("[worktree] create start (new branch: {})", request.is_new_branch);
-        if let Some(host) = &mut self.host {
-            host.stream(http, Fetch::Worktree(WorktreeFetch::Create { progress }));
-        }
+        self.worktree_stream(http, WorktreeFetch::Create { progress });
     }
 
     /// One streamed frame of a create.
@@ -322,6 +371,7 @@ impl State {
             WorktreeFetch::BaseInfo { project } => self.base_info_replied(&project, result),
             WorktreeFetch::LaunchBranches { project } => self.launch_branches_replied(&project, result),
             WorktreeFetch::Include { progress } => self.launch_include_copied(&progress, result),
+            WorktreeFetch::Remove { project, path } => self.launch_worktree_removed(&project, &path, result),
         }
     }
 
@@ -346,40 +396,49 @@ impl State {
         if self.is_launch_progress(progress) {
             return self.launch_created_worktree(result);
         }
-        if let Some(project) = self.worktrees.abandoned.remove(progress) {
-            return self.reconcile_worktrees(&project);
+        if let Some((project, root)) = self.worktrees.abandoned.remove(progress) {
+            // A called-off launch's worktree landed after all: it goes (`removeLaunchWorktree`).
+            return match result.and_then(|v| client::http::decode::<Listed>(v)) {
+                Ok(created) => self.remove_launch_worktree(&project, &root, &created.path),
+                Err(_) => self.reconcile_worktrees(&project),
+            };
         }
         let created = result.and_then(|v| client::http::decode::<Listed>(v));
-        if let Some(op) = self.worktrees.ops.get_mut(progress) {
-            op.finish(created.as_ref().err().map(reason));
-        }
         self.worktrees.ops.remove(progress);
         self.worktrees.collapsed.remove(progress);
         // Only the dialog's create holds the lock; any other reply leaves it.
-        if !self.worktrees.dialog.as_ref().is_some_and(|d| d.creating.as_deref() == Some(progress)) {
+        let Some(job) = self.worktrees.dialog_create.take_if(|c| c.progress == progress) else {
             return;
-        }
+        };
         self.projects_step(ProjectEvent::SetWorktreeOperationLock(false));
-        let Some(d) = self.worktrees.dialog.as_mut() else { return };
-        d.creating = None;
+        // The dialog may have closed, or opened for another project, while git ran.
+        let shown = match self.worktrees.dialog.as_mut().filter(|d| d.creating.as_deref() == Some(progress)) {
+            Some(d) => {
+                d.creating = None;
+                true
+            }
+            None => false,
+        };
         let created = match created {
             Ok(created) => created,
             Err(e) => {
                 log::warn!("[worktree] create failed code={}", error_code(&e));
                 let why = reason(&e);
-                d.error = Some(why.clone());
-                let project = d.project.clone();
+                if shown {
+                    self.worktree_dialog(|d| d.error = Some(why.clone()));
+                }
                 self.toast_error("Failed to create worktree", &why);
                 // git may have made the checkout before the reply was lost: list what exists.
-                self.reconcile_worktrees(&project);
+                self.reconcile_worktrees(&job.project);
                 return;
             }
         };
-        let project = d.project.clone();
-        let symlinks = std::mem::take(&mut d.submitted_symlinks);
-        let root = std::mem::take(&mut d.submitted_root);
+        let DialogCreate { project, symlinks, root, .. } = job;
         log::info!("[worktree] create ok");
         self.reconcile_worktrees(&project);
+        if shown {
+            self.close_new_worktree();
+        }
         if symlinks.is_empty() {
             self.toasts.push(
                 self.now,
@@ -387,23 +446,17 @@ impl State {
                 "Worktree created",
                 Some(&format!("\"{}\" created successfully on branch \"{}\".", created.name, created.branch)),
             );
-        } else {
-            let request = HttpRequest {
-                method: Method::Post,
-                path: "/worktree/create-symlinks".into(),
-                body: Some(json!({ "projectPath": root, "worktreePath": created.path, "symlinkDirs": symlinks })),
-                command_id: None,
-            };
-            let tag = WorktreeFetch::Symlinks { name: created.name.clone(), branch: created.branch.clone(), project: project.clone(), path: created.path.clone() };
-            // The terminal waits for the links, so its shell starts with them in place.
-            match &mut self.host {
-                Some(host) => host.request(request, Fetch::Worktree(tag)),
-                None => self.worktree_replied(tag, Err(HttpError::Network("not connected".into()))),
-            }
-            return self.close_new_worktree();
+            return self.open_worktree_terminal(&project, created.path);
         }
-        self.open_worktree_terminal(&project, created.path.clone());
-        self.close_new_worktree();
+        let request = HttpRequest {
+            method: Method::Post,
+            path: "/worktree/create-symlinks".into(),
+            body: Some(json!({ "projectPath": root, "worktreePath": created.path, "symlinkDirs": symlinks })),
+            command_id: None,
+        };
+        // The terminal waits for the links, so its shell starts with them in place.
+        let tag = WorktreeFetch::Symlinks { name: created.name, branch: created.branch, project, path: created.path };
+        self.worktree_request(request, tag);
     }
 
     /// Opens a terminal in a new worktree when its project is on screen.

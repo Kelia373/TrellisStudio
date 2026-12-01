@@ -27,8 +27,8 @@ use crate::worktrees::WorktreeFetch;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Checkout {
     Current,
-    /// A listed worktree's folder.
-    Existing(String),
+    /// A listed worktree's folder and branch.
+    Existing { path: String, branch: String },
     /// A new worktree from this base.
     New(String),
 }
@@ -248,7 +248,7 @@ impl State {
                 .project_by_id(project)
                 .and_then(|p| p.client.worktrees.as_ref())
                 .and_then(|ws| ws.iter().find(|w| Some(&w.id) == id.as_ref() && w.outside_project_root != Some(true)))
-                .map(|w| Checkout::Existing(w.path.clone()))
+                .map(|w| Checkout::Existing { path: w.path.clone(), branch: w.branch.clone() })
                 .ok_or_else(|| "That worktree is no longer available.".to_owned()),
             (Mode::New, _) => self
                 .worktrees
@@ -268,6 +268,7 @@ impl State {
         if let Some(launch) = &mut self.composer.launching {
             launch.worktree_progress = Some(progress.clone());
         }
+        self.clear_failed_launch_card(&project);
         self.worktrees.launch = Some(LaunchCreate {
             progress,
             project,
@@ -300,9 +301,7 @@ impl State {
             command_id: Some(crate::ids::uuid()),
         };
         log::info!("[launch] making the chat's worktree (retry: {})", c.retry);
-        if let Some(host) = &mut self.host {
-            host.stream(http, Fetch::Worktree(WorktreeFetch::Create { progress: c.progress }));
-        }
+        self.worktree_stream(http, WorktreeFetch::Create { progress: c.progress });
     }
 
     /// Whether `progress` is the launch's worktree.
@@ -323,17 +322,20 @@ impl State {
                 return self.send_launch_create();
             }
             Err(e) => {
-                let why = format!("Worktree creation failed: {}", match &e {
-                    HttpError::Refused { message, .. } => message.clone(),
-                    other => other.to_string(),
-                });
+                let why = format!("Worktree creation failed: {}", crate::worktrees::reason(&e));
                 log::warn!("[launch] worktree create failed");
-                self.worktrees.ops.remove(&c.progress);
                 self.worktrees.launch = None;
-                if self.composer.launch_seq == c.seq && self.composer.launching.is_some() {
-                    self.composer.launching = None;
-                    self.toast_error(&why, "");
+                if self.composer.launch_seq != c.seq || self.composer.launching.is_none() {
+                    self.worktrees.ops.remove(&c.progress);
+                    return;
                 }
+                // The launcher's card shows the failure (`progressStore.finish(id, error)`).
+                if let Some(op) = self.worktrees.ops.get_mut(&c.progress) {
+                    op.finish(Some(why.clone()));
+                }
+                self.worktrees.failed_launch.insert(c.project.clone(), c.progress.clone());
+                self.launch_ended();
+                self.toast_error(&why, "");
                 return;
             }
         };
@@ -357,7 +359,7 @@ impl State {
     }
 
     pub(crate) fn launch_include_copied(&mut self, progress: &str, result: Result<Value, HttpError>) {
-        if let Some(project) = self.worktrees.abandoned.remove(progress) {
+        if let Some((project, _)) = self.worktrees.abandoned.remove(progress) {
             return self.reconcile_worktrees(&project);
         }
         if let Err(e) = result {
@@ -374,15 +376,65 @@ impl State {
             op.finish(None);
         }
         if self.composer.launch_seq != c.seq || self.composer.launching.is_none() {
-            log::info!("[launch] the launch was called off; its worktree stays listed");
+            log::info!("[launch] the launch was called off; its worktree goes");
             self.worktrees.ops.remove(progress);
-            return;
+            return self.remove_launch_worktree(&c.project, &c.root, &path);
         }
         log::info!("[launch] the chat's worktree is ready");
+        let (_, branch) = wt::launch_names(&c.id, c.retry);
         if let Some(launch) = &mut self.composer.launching {
-            launch.cwd = path;
+            launch.cwd = path.clone();
+            launch.worktree = Some(crate::launch::LaunchWorktree { path, branch });
         }
         self.launch_spawn();
+    }
+
+    /// Drops the failed worktree card `project`'s launcher showed.
+    pub(crate) fn clear_failed_launch_card(&mut self, project: &str) {
+        if let Some(progress) = self.worktrees.failed_launch.remove(project) {
+            self.worktrees.ops.remove(&progress);
+            self.worktrees.collapsed.remove(&progress);
+        }
+    }
+
+    /// `removeLaunchWorktree`: a called-off launch's new worktree (and its `chat/` branch) goes,
+    /// forced, as the desktop's `worktreeApi.remove(root, path, true)`.
+    pub(crate) fn remove_launch_worktree(&mut self, project: &str, root: &str, path: &str) {
+        log::info!("[launch] removing the worktree of a called-off launch");
+        let request = HttpRequest {
+            method: Method::Post,
+            path: "/worktree/remove".into(),
+            body: Some(json!({ "projectPath": root, "worktreePath": path, "force": true })),
+            command_id: Some(crate::ids::uuid()),
+        };
+        self.worktree_request(request, WorktreeFetch::Remove { project: project.to_owned(), path: path.to_owned() });
+    }
+
+    pub(crate) fn launch_worktree_removed(&mut self, project: &str, path: &str, result: Result<Value, HttpError>) {
+        if let Err(e) = result {
+            log::warn!("[launch] could not remove the worktree of a called-off launch code={}", crate::worktrees::error_code(&e));
+            self.toast_error(&format!("Couldn't remove the unused worktree {path}. Remove it from the worktree list."), "");
+            return;
+        }
+        self.reconcile_worktrees(project);
+    }
+
+    /// A closed chat's worktree card goes with it.
+    pub(crate) fn forget_session_card(&mut self, session: &str) {
+        let Some(progress) = self.worktrees.session_cards.remove(session) else { return };
+        if !self.worktrees.session_cards.values().any(|p| *p == progress) && !self.is_launch_progress(&progress) {
+            self.worktrees.ops.remove(&progress);
+            self.worktrees.collapsed.remove(&progress);
+        }
+    }
+
+    /// A chat's tab moved to another session: its card follows.
+    pub(crate) fn move_session_card(&mut self, from: &str, to: &str) {
+        if from != to
+            && let Some(progress) = self.worktrees.session_cards.remove(from)
+        {
+            self.worktrees.session_cards.insert(to.to_owned(), progress);
+        }
     }
 
     /// The card of a chat launched into a new worktree.
@@ -403,12 +455,15 @@ impl State {
         )
     }
 
-    /// The card in the launcher while its worktree is made.
+    /// The card in the launcher while its worktree is made, or after making it failed.
     pub(crate) fn launcher_worktree_card(&self, t: &'static Tokens, project: &str) -> Option<El> {
-        let c = self.worktrees.launch.as_ref().filter(|c| c.project == project)?;
-        let op = self.worktrees.ops.get(&c.progress)?;
-        let id = c.progress.clone();
-        let open = !self.worktrees.collapsed.contains(&c.progress);
+        let progress = match self.worktrees.launch.as_ref().filter(|c| c.project == project) {
+            Some(c) => &c.progress,
+            None => self.worktrees.failed_launch.get(project)?,
+        };
+        let op = self.worktrees.ops.get(progress)?;
+        let id = progress.clone();
+        let open = !self.worktrees.collapsed.contains(progress);
         Some(
             rune::col().w_full().px(8.0).pt(6.0).child(ui::chat::worktree_card::card(
                 t,

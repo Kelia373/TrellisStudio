@@ -44,6 +44,15 @@ pub struct Launch {
     pub spawn: Value,
     /// The progress id of the worktree this launch made: its chat shows the card.
     pub worktree_progress: Option<String>,
+    /// The worktree the chat runs in (New or Existing worktree): `session/new` links it.
+    pub worktree: Option<LaunchWorktree>,
+}
+
+/// A launch's worktree, sent as `worktreePath` and `worktreeBranch` (`PrepareLaunchWorktreeResult`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchWorktree {
+    pub path: String,
+    pub branch: String,
 }
 
 impl Launch {
@@ -95,10 +104,14 @@ impl State {
                 return;
             }
         };
-        let cwd = match &checkout {
-            crate::worktree_launch::Checkout::Existing(path) => path.clone(),
-            _ => root.clone(),
+        let (cwd, worktree) = match &checkout {
+            crate::worktree_launch::Checkout::Existing { path, branch } => {
+                (path.clone(), Some(LaunchWorktree { path: path.clone(), branch: branch.clone() }))
+            }
+            _ => (root.clone(), None),
         };
+        // A new launch replaces the failed worktree card the launcher showed.
+        self.clear_failed_launch_card(project_id);
         log::info!("[launch] starting {config_id} in {project_id}");
         let quick = project_id == QUICK;
         let pane = (!quick).then(|| {
@@ -120,6 +133,7 @@ impl State {
             pane,
             spawn,
             worktree_progress: None,
+            worktree,
         });
         if quick && self.new_chat.quick == Some(QuickView::Launcher) {
             // The quick view moves to the starting chat, as `launchChat` opens its placeholder.
@@ -142,13 +156,23 @@ impl State {
     /// and its late replies are dropped, the agent they name killed
     /// ([`Self::cancelled_launch_replied`]).
     pub(crate) fn cancel_launch(&mut self, reason: &str) {
-        if self.composer.launching.take().is_none() {
+        let Some(launch) = self.composer.launching.take() else {
             return;
-        }
+        };
         if let Some(c) = self.worktrees.launch.take() {
-            // Its worktree may still appear: its late replies re-list the project.
             self.worktrees.ops.remove(&c.progress);
-            self.worktrees.abandoned.insert(c.progress, c.project);
+            match c.path {
+                // Made, its `.worktree-include` copy in flight: it goes (`removeLaunchWorktree`).
+                Some(path) => self.remove_launch_worktree(&c.project, &c.root, &path),
+                // Still being made: its late reply removes it.
+                None => {
+                    self.worktrees.abandoned.insert(c.progress, (c.project, c.root));
+                }
+            }
+        } else if let (Some(_), Some(w)) = (&launch.worktree_progress, &launch.worktree) {
+            // The launch made this worktree and its agent had not started a chat in it.
+            let root = self.project_by_id(&launch.project_id).and_then(|p| p.path.clone()).unwrap_or_default();
+            self.remove_launch_worktree(&launch.project_id, &root, &w.path);
         }
         self.composer.launch_seq += 1;
         log::info!("[launch] reason={reason} cancelled a launch that had not started");
@@ -186,7 +210,7 @@ impl State {
 
     /// A launch that did not start a chat: a quick chat's placeholder goes back to its
     /// launcher, where the draft still is (`rollbackLaunchPlaceholder`).
-    fn launch_ended(&mut self) {
+    pub(crate) fn launch_ended(&mut self) {
         self.composer.launching = None;
         if self.new_chat.quick == Some(QuickView::Starting) {
             self.new_chat.quick = Some(QuickView::Launcher);
@@ -246,11 +270,7 @@ impl State {
             return;
         }
         // `kind: "quick"` asks the host for the chat's folder; the client sends none.
-        let create = if launch.quick() {
-            json!({ "agentId": agent_id, "kind": "quick" })
-        } else {
-            json!({ "agentId": agent_id, "cwd": launch.cwd, "projectId": launch.project_id })
-        };
+        let create = create_payload(&agent_id, &launch);
         self.command(WsRequestType::CreateSession, create, Pending::LaunchSession(agent_id, self.composer.launch_seq));
     }
 
@@ -409,6 +429,25 @@ impl State {
         };
         self.acp_step(event);
     }
+}
+
+/// The `session/new` payload of a launch: a quick chat asks the host for its folder (`kind:
+/// "quick"`); a worktree launch links the chat to its worktree (`worktreePath`,
+/// `worktreeBranch`), as `newSession` sends them.
+pub(crate) fn create_payload(agent_id: &str, launch: &Launch) -> Value {
+    if launch.quick() {
+        return json!({ "agentId": agent_id, "kind": "quick" });
+    }
+    let mut create = json!({ "agentId": agent_id, "cwd": launch.cwd, "projectId": launch.project_id });
+    if let Some(w) = &launch.worktree {
+        if !w.path.is_empty() {
+            create["worktreePath"] = json!(w.path);
+        }
+        if !w.branch.is_empty() {
+            create["worktreeBranch"] = json!(w.branch);
+        }
+    }
+    create
 }
 
 /// Whether the send carries a block of `kind` (`image`, or an embedded `resource`).

@@ -51,6 +51,36 @@ fn spawns(s: &State) -> Vec<Value> {
         .collect()
 }
 
+/// The `session/new` payloads sent.
+fn creates(s: &State) -> Vec<Value> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { kind: WsRequestType::CreateSession, payload, .. } => Some(payload.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `/worktree/remove` bodies sent.
+fn removes(s: &State) -> Vec<Value> {
+    s.worktrees.sent.iter().filter(|r| r.path == "/worktree/remove").filter_map(|r| r.body.clone()).collect()
+}
+
+/// A launch's worktree made and its `.worktree-include` copy settled: the agent spawns next.
+fn made(s: &mut State) -> (crate::worktree_launch::LaunchCreate, String) {
+    base_known(s);
+    send(s, "go");
+    let c = s.worktrees.launch.clone().expect("the worktree is being made");
+    let path = format!("/w/alpha/.termul/worktrees/{}", c.id);
+    s.worktree_replied(
+        WorktreeFetch::Create { progress: c.progress.clone() },
+        Ok(json!({ "name": c.id, "branch": format!("chat/{}", c.id), "path": path, "headCommit": "a" })),
+    );
+    (c, path)
+}
+
 fn send(s: &mut State, text: &str) {
     s.draft_mut(&launcher()).edit = TextEdit::new(text);
     s.launch_from(&launcher());
@@ -74,7 +104,7 @@ fn the_strip_follows_the_switcher_pick_until_chosen() {
     assert_eq!(foot(&s).mode, Mode::Current);
     s.layout.record.worktree_pick_by_project.insert("p-a".into(), "/w/alpha/.termul/worktrees/feat".into());
     assert_eq!((foot(&s).mode, foot(&s).existing.as_deref()), (Mode::Existing, Some("wt-1")));
-    assert_eq!(s.launch_checkout("p-a"), Ok(Checkout::Existing("/w/alpha/.termul/worktrees/feat".into())));
+    assert_eq!(s.launch_checkout("p-a"), Ok(Checkout::Existing { path: "/w/alpha/.termul/worktrees/feat".into(), branch: "feat".into() }));
     s.launch_workspace_act(&launcher(), WorkspaceAct::Open(Some(StripMenu::Workspace)));
     assert_eq!(foot(&s).open, Some(StripMenu::Workspace));
     s.launch_workspace_act(&launcher(), WorkspaceAct::Mode(Mode::Current));
@@ -122,6 +152,13 @@ fn a_new_worktree_launch_makes_the_worktree_then_starts_the_agent_in_it() {
     assert_eq!(s.composer.launching.as_ref().map(|l| l.cwd.as_str()), Some(path.as_str()));
     assert!(s.worktrees.launch.is_none());
 
+    // `session/new` links the chat to its worktree, as `newSession` does.
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-1" }))));
+    assert_eq!(
+        creates(&s),
+        [json!({ "agentId": "agent-1", "cwd": path, "projectId": "p-a", "worktreePath": path, "worktreeBranch": format!("chat/{}", c.id) })]
+    );
+
     // The chat keeps the done card after its first message.
     s.launch_created("agent-1".into(), Ok(Some(json!({ "sessionId": "chat-9" }))));
     assert_eq!(s.worktrees.session_cards.get("chat-9"), Some(&c.progress));
@@ -142,6 +179,99 @@ fn a_collision_retries_once_under_dash_two_then_fails() {
     assert!(s.worktrees.launch.is_none());
     assert!(s.composer.launching.is_none(), "the launch ends; its draft stays");
     assert!(spawns(&s).is_empty());
+    // The card stays in the launcher with the failure, until the next launch.
+    let op = &s.worktrees.ops[&c.progress];
+    assert_eq!((op.status, op.error.as_deref()), (model::worktrees::Status::Error, Some("Worktree creation failed: exists")));
+    let t = s.tokens();
+    assert!(s.launcher_worktree_card(t, "p-a").is_some());
+    send(&mut s, "again");
+    assert!(!s.worktrees.ops.contains_key(&c.progress), "the next launch drops the failed card");
+}
+
+#[test]
+fn a_retried_worktree_links_its_dash_two_branch() {
+    let mut s = ready(None);
+    base_known(&mut s);
+    send(&mut s, "go");
+    let c = s.worktrees.launch.clone().expect("making");
+    s.worktree_replied(
+        WorktreeFetch::Create { progress: c.progress.clone() },
+        Err(HttpError::Refused { status: 200, code: "WORKTREE_EXISTS".into(), message: "exists".into() }),
+    );
+    let path = format!("/w/alpha/.termul/worktrees/{}-2", c.id);
+    s.worktree_replied(WorktreeFetch::Create { progress: c.progress.clone() }, Ok(json!({ "name": "n", "branch": "b", "path": path, "headCommit": "a" })));
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-1" }))));
+    let create = &creates(&s)[0];
+    assert_eq!(create["worktreePath"], json!(path));
+    assert_eq!(create["worktreeBranch"], json!(format!("chat/{}-2", c.id)));
+}
+
+#[test]
+fn with_no_host_link_a_launch_create_fails_instead_of_waiting() {
+    let mut s = ready(None);
+    s.worktrees.offline = true;
+    base_known(&mut s);
+    send(&mut s, "go");
+    assert!(s.worktrees.launch.is_none());
+    assert!(s.composer.launching.is_none(), "the launch ends; its draft stays");
+    let failed = s.worktrees.failed_launch.get("p-a").cloned().expect("a failed card");
+    assert_eq!(
+        s.worktrees.ops[&failed].error.as_deref(),
+        Some(format!("Worktree creation failed: {}", crate::worktrees::NOT_CONNECTED).as_str())
+    );
+}
+
+#[test]
+fn a_launch_called_off_after_its_worktree_was_made_removes_it() {
+    // Called off while `.worktree-include` files copy.
+    let mut s = ready(None);
+    base_known(&mut s);
+    send(&mut s, "go");
+    let c = s.worktrees.launch.clone().expect("making");
+    let path = format!("/w/alpha/.termul/worktrees/{}", c.id);
+    // A host link keeps the copy in flight.
+    s.worktrees.launch.as_mut().expect("making").path = Some(path.clone());
+    s.cancel_launch("test");
+    assert_eq!(removes(&s), [json!({ "projectPath": "/w/alpha", "worktreePath": path, "force": true })]);
+    assert!(s.worktrees.abandoned.is_empty());
+    s.worktree_replied(WorktreeFetch::Include { progress: c.progress.clone() }, Ok(Value::Null));
+    assert!(spawns(&s).is_empty(), "the late copy reply starts nothing");
+
+    // Called off while its agent spawns.
+    let mut s = ready(None);
+    let (_, path) = made(&mut s);
+    assert_eq!(spawns(&s).len(), 1);
+    s.cancel_launch("test");
+    assert_eq!(removes(&s), [json!({ "projectPath": "/w/alpha", "worktreePath": path, "force": true })]);
+    let before = s.worktrees.list_reads.get("p-a").copied();
+    s.worktree_replied(WorktreeFetch::Remove { project: "p-a".into(), path: path.clone() }, Ok(Value::Null));
+    assert_ne!(s.worktrees.list_reads.get("p-a").copied(), before, "the project is listed again");
+
+    // A failed remove says so.
+    s.worktree_replied(WorktreeFetch::Remove { project: "p-a".into(), path: path.clone() }, Err(HttpError::Network("down".into())));
+    let removed = format!("Couldn't remove the unused worktree {path}. Remove it from the worktree list.");
+    assert!(s.toasts.visible().iter().any(|t| t.title == removed));
+}
+
+#[test]
+fn an_existing_worktree_launch_is_never_removed_when_called_off() {
+    let mut s = ready(Some(vec![worktree("wt-1", "feat")]));
+    s.launch_workspace_act(&launcher(), WorkspaceAct::Mode(Mode::Existing));
+    send(&mut s, "go");
+    s.cancel_launch("test");
+    assert!(removes(&s).is_empty());
+}
+
+#[test]
+fn closing_the_chat_drops_its_worktree_card() {
+    let mut s = ready(None);
+    let (c, _) = made(&mut s);
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-1" }))));
+    s.launch_created("agent-1".into(), Ok(Some(json!({ "sessionId": "chat-9" }))));
+    s.run_agent_command(model::acp::Effect::RemapChatTab { from: "chat-9".into(), to: "chat-10".into() });
+    assert_eq!(s.worktrees.session_cards.get("chat-10"), Some(&c.progress), "the card follows its tab");
+    s.run_agent_command(model::acp::Effect::DeleteSessionTempFiles { session_id: "chat-10".into() });
+    assert!(s.worktrees.session_cards.is_empty());
     assert!(!s.worktrees.ops.contains_key(&c.progress));
 }
 
@@ -152,21 +282,53 @@ fn an_existing_worktree_launch_runs_in_its_folder() {
     send(&mut s, "go");
     assert_eq!(s.composer.launching.as_ref().map(|l| l.cwd.as_str()), Some("/w/alpha/.termul/worktrees/feat"));
     assert_eq!(spawns(&s).len(), 1);
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-1" }))));
+    assert_eq!(
+        creates(&s),
+        [json!({
+            "agentId": "agent-1",
+            "cwd": "/w/alpha/.termul/worktrees/feat",
+            "projectId": "p-a",
+            "worktreePath": "/w/alpha/.termul/worktrees/feat",
+            "worktreeBranch": "feat",
+        })]
+    );
 }
 
 #[test]
-fn a_called_off_launch_relists_when_its_worktree_lands() {
+fn a_current_checkout_launch_links_no_worktree() {
+    let mut s = ready(None);
+    send(&mut s, "go");
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-1" }))));
+    assert_eq!(creates(&s), [json!({ "agentId": "agent-1", "cwd": "/w/alpha", "projectId": "p-a" })]);
+}
+
+#[test]
+fn a_called_off_launch_removes_its_worktree_when_it_lands() {
     let mut s = ready(None);
     base_known(&mut s);
     send(&mut s, "go");
     let c = s.worktrees.launch.clone().expect("making");
     s.cancel_launch("test");
     assert!(s.worktrees.launch.is_none());
-    let before = s.worktrees.list_reads.get("p-a").copied();
+    assert!(removes(&s).is_empty(), "nothing to remove yet");
     s.worktree_replied(WorktreeFetch::Create { progress: c.progress.clone() }, Ok(json!({ "name": c.id, "branch": "b", "path": "/w/alpha/x", "headCommit": "a" })));
-    assert_ne!(s.worktrees.list_reads.get("p-a").copied(), before, "the project is listed again");
+    assert_eq!(removes(&s), [json!({ "projectPath": "/w/alpha", "worktreePath": "/w/alpha/x", "force": true })], "the late worktree goes");
     assert!(s.worktrees.abandoned.is_empty());
     assert!(spawns(&s).is_empty());
+}
+
+#[test]
+fn a_called_off_launch_whose_create_failed_relists() {
+    let mut s = ready(None);
+    base_known(&mut s);
+    send(&mut s, "go");
+    let c = s.worktrees.launch.clone().expect("making");
+    s.cancel_launch("test");
+    let before = s.worktrees.list_reads.get("p-a").copied();
+    s.worktree_replied(WorktreeFetch::Create { progress: c.progress }, Err(HttpError::Network("down".into())));
+    assert_ne!(s.worktrees.list_reads.get("p-a").copied(), before, "the project is listed again");
+    assert!(removes(&s).is_empty());
 }
 
 #[test]

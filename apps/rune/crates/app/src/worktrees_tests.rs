@@ -245,3 +245,59 @@ fn a_branch_list_from_an_old_folder_is_dropped() {
     reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request, root: "/old".into() }, Ok(json!([{ "name": "x" }])));
     assert!(rt.state.worktrees.dialog.as_ref().is_some_and(|d| d.branches.is_empty()));
 }
+
+#[test]
+fn with_no_host_link_the_create_fails_instead_of_hanging() {
+    let mut rt = desktop();
+    rt.state.worktrees.offline = true;
+    open(&mut rt);
+    typed(&mut rt, "w");
+    tap(&mut rt, "create");
+    let d = rt.state.worktrees.dialog.as_ref().expect("the dialog stays");
+    assert!(d.creating.is_none());
+    assert_eq!(d.error.as_deref(), Some(crate::worktrees::NOT_CONNECTED));
+    assert!(!rt.state.projects.store.is_worktree_operation_locked);
+    assert!(rt.state.worktrees.dialog_create.is_none());
+}
+
+#[test]
+fn another_projects_dialog_opens_reset_while_a_create_runs() {
+    let mut s = loaded();
+    git_project(&mut s, "p-a", None);
+    git_project(&mut s, "p-b", None);
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    open(&mut rt);
+    typed(&mut rt, "w");
+    tap(&mut rt, "create");
+    let id = progress(&rt);
+    rt.update_if(|s, _| {
+        s.open_new_worktree("p-b");
+        true
+    });
+    frame(&mut rt);
+    let d = rt.state.worktrees.dialog.as_ref().expect("beta's dialog");
+    assert_eq!((d.project.as_str(), d.creating.as_deref(), d.name.text.as_str()), ("p-b", None, ""));
+    assert!(rt.state.projects.store.is_worktree_operation_locked, "alpha's create still holds the lock");
+
+    // Alpha's create settles behind beta's dialog: the lock goes, beta's dialog stays.
+    let path = "/w/alpha/.termul/worktrees/w";
+    reply(&mut rt, WorktreeFetch::Create { progress: id }, Ok(json!({"name": "w", "branch": "w", "path": path, "headCommit": "a"})));
+    assert!(!rt.state.projects.store.is_worktree_operation_locked);
+    assert!(rt.state.overlays.is_open(NEW_WORKTREE));
+    assert_eq!(rt.state.worktrees.dialog.as_ref().map(|d| d.project.as_str()), Some("p-b"));
+    assert!(rt.state.worktrees.list_reads.contains_key("p-a"), "alpha is listed again");
+}
+
+#[test]
+fn a_create_settles_after_its_dialog_closed() {
+    let mut rt = desktop();
+    open(&mut rt);
+    typed(&mut rt, "w");
+    tap(&mut rt, "create");
+    let id = progress(&rt);
+    rt.update_if(|s, _| s.close_top());
+    frame(&mut rt);
+    reply(&mut rt, WorktreeFetch::Create { progress: id }, Err(HttpError::Network("down".into())));
+    assert!(!rt.state.projects.store.is_worktree_operation_locked);
+    assert!(rt.state.worktrees.dialog.as_ref().is_none_or(|d| d.creating.is_none()));
+}
