@@ -286,7 +286,14 @@ impl Workspace {
         if let Tab::Editor { file_path, .. } = tab {
             self.files.close(file_path);
         }
+        // A pane emptied by the close collapses and hands focus to its sibling; a close in a
+        // pane that was not the active one keeps the active pane where it is.
+        let active = self.store.tree.active_pane_id.clone();
         self.step(Event::RemoveTab(tab.id().to_owned()));
+        let still_there = store::leaves(&self.store.tree.root).iter().any(|leaf| leaf.id == active);
+        if still_there && self.store.tree.active_pane_id != active {
+            self.step(Event::SetActivePane(active));
+        }
     }
 
     fn close_editor(&mut self, path: &str) {

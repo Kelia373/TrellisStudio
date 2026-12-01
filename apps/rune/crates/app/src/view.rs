@@ -53,7 +53,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::composer_attach::layer(s, t, window, &mut layer);
     crate::keys::build(s, t, window.1, &mut layer);
     crate::term_menu::build(s, t, &mut layer);
-    crate::term_close::build(s, t, &mut layer);
+    crate::term_close::build(s, t, phone, &mut layer);
     crate::command_history::build(s, t, phone, window.1, &mut layer);
     crate::git_view::dialogs(s, t, &mut layer);
     crate::automations_view::dialogs(s, t, &mut layer);

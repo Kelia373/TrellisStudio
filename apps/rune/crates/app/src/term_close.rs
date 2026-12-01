@@ -16,7 +16,9 @@ use crate::State;
 pub const KEY: &str = "close-terminal";
 
 /// The "Don't ask again" box.
-fn remember(t: &Tokens, checked: bool) -> El {
+fn remember(t: &Tokens, checked: bool, phone: bool) -> El {
+    // A phone's 44 px touch floor and 15 px text; the desktop's compact row.
+    let (min_h, size, line) = if phone { (44.0, 15.0, 22.0) } else { (24.0, 12.0, 16.0) };
     row()
         .key("close-terminal-remember")
         .role("checkbox")
@@ -24,15 +26,15 @@ fn remember(t: &Tokens, checked: bool) -> El {
         .checked(checked)
         .focusable(true)
         .gap(8.0)
-        .min_h(24.0)
+        .min_h(min_h)
         .items_center()
         .child(ui::git::checkbox(t, checked, false))
-        .child(text("Don't ask again when closing terminals").font(sans(12.0, 400.0, 16.0)).color(t.colors.muted_foreground))
+        .child(text("Don't ask again when closing terminals").font(sans(size, 400.0, line)).color(t.colors.muted_foreground))
         .on_press(|s: &mut State| s.terms.close_remember = !s.terms.close_remember)
 }
 
 /// The open confirm, pushed onto `layer`.
-pub fn build(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+pub fn build(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
     let Some(tab) = s.workspace.confirm_terminal.as_deref() else { return };
     let terminal = model::workspace::leaves(s.workspace.root())
         .into_iter()
@@ -50,7 +52,7 @@ pub fn build(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     .variant(ConfirmVariant::Danger)
     .confirm_label("Close")
     .cancel_label("Cancel")
-    .extra(remember(t, s.terms.close_remember))
+    .extra(remember(t, s.terms.close_remember, phone))
     .open(true)
     .on_cancel(|s: &mut State| s.cancel_terminal_close())
     .on_confirm(|s: &mut State| s.confirm_terminal_close())
@@ -62,6 +64,10 @@ impl State {
     /// the record says `false`, as its default is `true`).
     pub(crate) fn sync_terminal_close_setting(&mut self) {
         self.workspace.confirm_terminal_close = self.settings.get("confirmTerminalClose") != &Value::Bool(false);
+        // A confirm that went away unanswered (a project switch) takes its box with it.
+        if self.workspace.confirm_terminal.is_none() {
+            self.terms.close_remember = false;
+        }
     }
 
     /// Close: "Don't ask again" turns the setting off, then the tab closes.

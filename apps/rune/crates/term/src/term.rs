@@ -164,6 +164,8 @@ impl Emu {
     }
 
     pub fn restrict_cursor(&mut self, max_col: usize) {
+        // xterm.js clamps its `cols + 1` mark-wrap position too (to `cols` at most).
+        self.mark_wrap = false;
         let (rows, origin) = (self.rows, self.modes.origin);
         let b = self.buf_mut();
         b.x = b.x.min(max_col);

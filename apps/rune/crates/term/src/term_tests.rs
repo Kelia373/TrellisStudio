@@ -176,3 +176,12 @@ fn a_line_feed_after_a_mark_at_the_wrap_point_keeps_the_wrap_point() {
     assert_eq!((t.cursor().row, t.cursor().col), (2, 1));
     assert_eq!(text(&t, 2), "Y");
 }
+
+#[test]
+fn an_erase_after_a_mark_at_the_wrap_point_clamps_like_xterm() {
+    // CSI K restricts the cursor to `cols`, so the line feed then steps back to `cols - 1`.
+    let mut t = Term::new(2, 3);
+    t.advance("ab\r\x1b[2C\u{301}\u{301}\x1b[K\nY".as_bytes());
+    assert_eq!(text(&t, 1), " Y");
+    assert_eq!((t.cursor().row, t.cursor().col), (1, 2));
+}

@@ -166,6 +166,8 @@ impl State {
         self.drawer_end_rename(true);
         // A quick chat over the workspace would keep hiding the tab.
         self.leave_quick_view("drawer-terminal");
+        // Snapshots over the workspace would keep hiding it too.
+        self.route = crate::Route::Workspace;
         self.workspace.select(pane, tab);
         self.close(DRAWER);
     }
@@ -215,6 +217,7 @@ impl State {
         self.drawer_end_rename(true);
         self.close(DRAWER);
         self.leave_quick_view("drawer-new-terminal");
+        self.route = crate::Route::Workspace;
         self.new_terminal(None);
     }
 }

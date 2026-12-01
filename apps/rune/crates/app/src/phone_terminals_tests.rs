@@ -249,3 +249,39 @@ fn dont_ask_again_turns_the_setting_off_and_cancel_keeps_the_terminal() {
     assert!(rows(&rt.state).iter().all(|r| r.tab != tab), "Close closes it");
     assert_eq!(rt.state.settings.get("confirmTerminalClose"), &json!(false), "and asks no more");
 }
+
+#[test]
+fn closing_the_last_terminal_of_a_pane_beside_the_active_one_keeps_the_active_pane() {
+    use model::workspace::{Event, Position};
+    let mut rt = drawer(&["pty-1", "pty-2", "pty-3"]);
+    let (main, _) = active(&rt.state);
+    let tabs: Vec<super::TerminalRow> = rows(&rt.state);
+    rt.update_if(|s, _| {
+        s.set_setting("confirmTerminalClose", json!(false));
+        // [main | [A / C]]: pty-1 alone in A, pty-3 alone in C, below it.
+        s.workspace.step(Event::MoveTabToNewSplit(tabs[0].tab.clone(), main.clone(), main.clone(), Position::Right));
+        let a = rows(s).into_iter().find(|r| r.terminal == "pty-1").expect("pty-1").pane;
+        s.workspace.step(Event::MoveTabToNewSplit(tabs[2].tab.clone(), main.clone(), a, Position::Bottom));
+        s.workspace.focus_pane(&main);
+        true
+    });
+    rt.frame(0.2);
+    let before = active(&rt.state);
+    assert_eq!(before.0, main);
+    let a_tab = rows(&rt.state).into_iter().find(|r| r.terminal == "pty-1").expect("pty-1").tab;
+    tap(&mut rt, &format!("drawer-terminal-close-{a_tab}"));
+    assert!(rows(&rt.state).iter().all(|r| r.terminal != "pty-1"));
+    assert_eq!(active(&rt.state), before, "the active pane did not move to the collapsed pane's sibling");
+}
+
+#[test]
+fn a_row_leaves_snapshots_to_show_its_terminal() {
+    let mut rt = drawer(&["pty-1"]);
+    rt.update_if(|s, _| {
+        s.route = crate::Route::Snapshots;
+        true
+    });
+    let first = rows(&rt.state).remove(0);
+    rt.state.drawer_select_terminal(&first.pane, &first.tab);
+    assert_eq!(rt.state.route, crate::Route::Workspace);
+}
