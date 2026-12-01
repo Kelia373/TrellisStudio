@@ -103,6 +103,9 @@ mod launch;
 mod new_chat;
 #[cfg(test)]
 mod new_chat_tests;
+mod notify;
+#[cfg(test)]
+mod notify_tests;
 mod model_sheet;
 #[cfg(test)]
 mod model_sheet_tests;
@@ -166,6 +169,8 @@ use ui::overlay::{Overlays, ToastKind, Toasts};
 use ui::workspace::{Uuids, Workspace};
 
 pub use host::Host;
+pub use model::notify as notifications;
+pub use notify::{Notifier, set_notifier};
 pub use view::view;
 
 /// What the window shows.
@@ -296,6 +301,8 @@ pub struct State {
     pub(crate) canvas_host: canvas_host::CanvasHost,
     /// The server-hosted browser panes: sessions, screencast pixels and agent control state.
     pub browser: browser_host::BrowserUi,
+    /// System notifications: what was seen, the timers and the clicks.
+    pub notify: notify::NotifyUi,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -372,6 +379,7 @@ impl Default for State {
             canvases: ui::canvas::Canvases::default(),
             canvas_host: canvas_host::CanvasHost::default(),
             browser: browser_host::BrowserUi::default(),
+            notify: notify::NotifyUi::default(),
             waker: None,
         }
     }
@@ -490,6 +498,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.read_agents();
     state.subagents_tick();
     changed |= state.flush_chat();
+    let next_notify = state.notify_tick(now, tx.window_visible());
     let (retried, next_retry) = state.fire_retries(now);
     let (waited, next_wait) = state.fire_readvertise_waits(now);
     let (gave_up, next_arm) = state.expire_pending_arms(now);
@@ -541,6 +550,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_automation,
         next_preview,
         next_canvas,
+        next_notify,
     ];
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);
@@ -578,7 +588,10 @@ pub fn spec(launch: Launch) -> AppSpec<State> {
 
 pub fn app_with(spec: AppSpec<State>) -> rune::App<State> {
     // Chromium's text on Linux: the autohinted outline on whole-pixel pens.
-    rune::App::new(spec).font_smoothing(FontSmoothing::HintedGpu).on_ime(editor_host::on_ime)
+    rune::App::new(spec)
+        .font_smoothing(FontSmoothing::HintedGpu)
+        .on_ime(editor_host::on_ime)
+        .on_focus(notify::on_focus)
 }
 
 #[cfg(test)]

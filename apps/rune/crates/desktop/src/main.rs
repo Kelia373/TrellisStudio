@@ -99,6 +99,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
     if paths::Os::CURRENT != paths::Os::Mac {
         troupe_app::set_shell_bar(menu::bar);
     }
+    troupe_app::set_notifier(services::notify_notice);
     let mut spec = troupe_app::spec(launch);
     spec.size = window::DEFAULT_SIZE;
     spec.min_size = Some(window::MIN_SIZE);
@@ -136,6 +137,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
             app = app.menu_item(item);
         }
     }
+    services::route_clicks(app.handle());
     if let Some(control) = control {
         let handle = app.handle();
         control.on_notice(move |notice| {

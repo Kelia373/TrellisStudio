@@ -239,7 +239,7 @@ fn chat_notices_name_the_project_and_the_chat() {
 #[test]
 fn idle_rules_match_the_terminal_idle_notify_tests() {
     let opts = (QUIET, MIN_BUSY);
-    assert_eq!(evaluate(IdleState::default(), 100.0, opts.0, opts.1).0, false);
+    assert!(!evaluate(IdleState::default(), 100.0, opts.0, opts.1).0);
     // Output still arriving.
     let busy = record_output(record_output(IdleState::default(), 0.0), 30.0);
     assert!(!evaluate(busy, 33.0, opts.0, opts.1).0);
