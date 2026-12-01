@@ -13,6 +13,7 @@
 //! `updateStoresWithBranch` (the project and terminal stores read the branch from the
 //! commit context here).
 
+pub mod graph;
 mod selectors;
 mod tasks;
 
