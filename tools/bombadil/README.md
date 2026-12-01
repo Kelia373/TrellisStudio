@@ -20,7 +20,7 @@ bun tools/bombadil/run.ts --client rune --minutes 5 --port 8196 --zoom 1.1 \
 bun tools/bombadil/states.ts /tmp/bombadil-rune/trace.jsonl /tmp/bombadil-rune/states.jsonl
 
 # Run the Bombadil harness unit tests
-bun run test tools/bombadil/__tests__
+bun run test tools/bombadil
 ```
 
 Package scripts:
@@ -74,3 +74,6 @@ During exploration of the seeded React web client, `noConsoleErrors` may report 
 
 1. `Failed to load terminal layout: Key not found: terminals/<project>` — `loadPersistedTerminals` (`src/renderer/hooks/useTerminalAutoSave.ts`) checks for `FILE_NOT_FOUND`, whereas the web persistence API returns `KEY_NOT_FOUND` on the first open of a project with no saved terminal layout.
 2. `Failed to fetch branches: Error: fatal: not a git repository (or any of the parent directories): .git` and `Failed to fetch stashes: Error: fatal: not a git repository (or any of the parent directories): .git` — `git-status-store.ts` logs console errors when switching to the seeded non-git projects (`beta`, `gamma`, `delta`).
+
+
+Run summaries include the subset of violations whose captured console messages all match the known patterns above: `react: N states, K violations (J known console errors)`. Lane 2 passes only when `K - J = 0`. Empty or mixed known/unknown console snapshots remain unclassified. The browser specification uses a `.bombadil.ts` suffix so the repository Bun runner does not discover it as a unit test.

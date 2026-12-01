@@ -4,7 +4,7 @@ import path from 'node:path'
 import { JSDOM } from 'jsdom'
 import { validatePort } from '../run'
 import { isExcludedBugReportSubmit, normalizeRoute, snapshotUi } from '../snapshot'
-import { convertTraceJsonl, formatAction } from '../states'
+import { convertTraceJsonl, formatAction, isKnownConsoleViolation } from '../states'
 import { fingerprint, isUiState, type UiControl, type UiState } from '../ui-state'
 
 const FIXTURES_DIR = path.join(import.meta.dir, 'fixtures')
@@ -231,4 +231,18 @@ describe('guards and helpers', () => {
     expect(isUiState(res.records[0])).toBe(true)
     expect(formatAction({ PressKey: { code: 27 } })).toBe('PressKey(Escape)')
   })
+})
+
+test('known console classification requires every captured message to match README', () => {
+  const violation = (messages: string[]) => ({
+    name: 'noConsoleErrors',
+    violation: {
+      snapshots: [{ name: 'consoleErrors', value: messages.map((message) => ({ message })) }]
+    }
+  })
+  const known = 'Failed to load terminal layout: Key not found: terminals/example'
+  expect(isKnownConsoleViolation(violation([known]))).toBe(true)
+  expect(isKnownConsoleViolation(violation([known, 'Unexpected failure']))).toBe(false)
+  expect(isKnownConsoleViolation(violation([]))).toBe(false)
+  expect(isKnownConsoleViolation({ name: 'escapeClosesDialog' })).toBe(false)
 })
