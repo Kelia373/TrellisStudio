@@ -504,6 +504,8 @@ fn a_launched_chat_keeps_naming_its_own_agent() {
     s.composer.launching = Some(crate::launch::Launch {
         project_id: "p-a".into(),
         pane: None,
+        spawn: serde_json::Value::Null,
+        worktree_progress: None,
         cwd: "/w".into(),
         config_id: "cfg-b".into(),
         send: ui::composer::Send::Text { text: "go".into() },
@@ -569,7 +571,12 @@ fn a_composer_foot_names_its_project_branch_only_when_read() {
     let project = s.projects.store.projects.iter_mut().find(|p| p.id == "p-a").expect("alpha");
     project.client.git_branch = Some("feature/login".into());
     assert_eq!(s.foot(&host), Foot::Chat { branch: Some("feature/login".into()) });
-    assert_eq!(s.foot(&launcher), Foot::Launcher { branch: Some("feature/login".into()) });
+    assert_eq!(s.foot(&launcher), Foot::Launcher { branch: Some("feature/login".into()), workspace: None }, "not a git repo: no strip");
+    let project = s.projects.store.projects.iter_mut().find(|p| p.id == "p-a").expect("alpha");
+    project.client.is_git_repo = Some(true);
+    let Foot::Launcher { workspace: Some(w), .. } = s.foot(&launcher) else { panic!("a git project's strip") };
+    assert_eq!(w.mode, ui::composer::view::Mode::Current);
+    assert_eq!(w.existing_reason.as_deref(), Some("No worktrees yet"));
 }
 
 #[test]
@@ -579,9 +586,10 @@ fn the_phone_launcher_shows_the_worktree_strip_and_a_phone_chat_does_not() {
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
     let project = s.projects.store.projects.iter_mut().find(|p| p.id == "p-a").expect("alpha");
     project.client.git_branch = Some("main".into());
+    project.client.is_git_repo = Some(true);
     let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
-    assert!(crate::tests::present(&rt, "composer-launcher-p-a-strip-checkout"));
+    assert!(crate::tests::present(&rt, "composer-launcher-p-a-strip-workspace"));
     assert!(crate::tests::present(&rt, "composer-launcher-p-a-strip-branch"));
     rt.update_if(|s, _| {
         s.install_new_chat("chat-1", "agent-1");
@@ -598,6 +606,8 @@ fn launching_in_alpha(s: &mut crate::State) {
     s.composer.launching = Some(crate::launch::Launch {
         project_id: "p-a".into(),
         pane: None,
+        spawn: serde_json::Value::Null,
+        worktree_progress: None,
         cwd: "/w/alpha".into(),
         config_id: "cfg".into(),
         send: ui::composer::Send::Text { text: "go".into() },

@@ -40,6 +40,10 @@ pub struct Launch {
     pub send: Send,
     /// The pane the launcher covered: the new chat's tab lands there.
     pub pane: Option<String>,
+    /// The `spawn_agent` payload, sent once the checkout is ready.
+    pub spawn: Value,
+    /// The progress id of the worktree this launch made: its chat shows the card.
+    pub worktree_progress: Option<String>,
 }
 
 impl Launch {
@@ -75,7 +79,7 @@ impl State {
             self.toast_error("No agent to start", "Add an agent in Settings first.");
             return;
         };
-        let cwd = self
+        let root = self
             .projects
             .store
             .projects
@@ -83,6 +87,18 @@ impl State {
             .find(|p| &p.id == project_id)
             .and_then(|p| p.path.clone())
             .unwrap_or_default();
+        // The Workspace pick: the project folder, a listed worktree, or a new one made first.
+        let checkout = match self.launch_checkout(project_id) {
+            Ok(checkout) => checkout,
+            Err(why) => {
+                self.toast_error(&why, "");
+                return;
+            }
+        };
+        let cwd = match &checkout {
+            crate::worktree_launch::Checkout::Existing(path) => path.clone(),
+            _ => root.clone(),
+        };
         log::info!("[launch] starting {config_id} in {project_id}");
         let quick = project_id == QUICK;
         let pane = (!quick).then(|| {
@@ -90,24 +106,35 @@ impl State {
                 .launcher_pane()
                 .map_or_else(|| self.workspace.tree().active_pane_id.clone(), str::to_owned)
         });
-        self.composer.launching = Some(Launch {
-            project_id: project_id.clone(),
-            config_id,
-            cwd,
-            send,
-            pane,
-        });
         // A quick chat's agent is keyed by no project (`QUICK_CHAT_AGENT_CWD`).
         let spawn = if quick {
             json!({ "config": config })
         } else {
             json!({ "config": config, "projectId": project_id })
         };
+        self.composer.launching = Some(Launch {
+            project_id: project_id.clone(),
+            config_id,
+            cwd,
+            send,
+            pane,
+            spawn,
+            worktree_progress: None,
+        });
         if quick && self.new_chat.quick == Some(QuickView::Launcher) {
             // The quick view moves to the starting chat, as `launchChat` opens its placeholder.
             self.new_chat.quick = Some(QuickView::Starting);
         }
         self.composer.launch_seq += 1;
+        if let crate::worktree_launch::Checkout::New(base) = checkout {
+            return self.begin_launch_worktree(&root, &base);
+        }
+        self.launch_spawn();
+    }
+
+    /// Starts the launch's agent once its checkout is ready.
+    pub(crate) fn launch_spawn(&mut self) {
+        let Some(spawn) = self.composer.launching.as_ref().map(|l| l.spawn.clone()) else { return };
         self.command(WsRequestType::SpawnAgent, spawn, Pending::LaunchSpawn(self.composer.launch_seq));
     }
 
@@ -214,6 +241,9 @@ impl State {
             return;
         };
         log::info!("[launch] chat {session_id} on agent {agent_id}");
+        if let Some(progress) = launch.worktree_progress.clone() {
+            self.worktrees.session_cards.insert(session_id.clone(), progress);
+        }
         self.install_launched_chat(&session_id, &agent_id, &launch);
         // The modes, models and options the agent advertised with the session.
         let created = json!({

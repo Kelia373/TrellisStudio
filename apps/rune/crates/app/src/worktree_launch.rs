@@ -1,0 +1,404 @@
+//! The launcher's Workspace pick and launching into a worktree (`LauncherContextStrip`,
+//! `useLaunchWorkspace`, `useBaseBranchChoices`, `prepareLaunchWorktree`).
+//!
+//! The pick starts from the Workspace-switcher pick (a picked worktree is Existing worktree
+//! on it, else Current checkout) and follows it until the user chooses. Existing worktree
+//! launches in the listed worktree's folder. New worktree makes `chat/{id}` from the picked
+//! base first, streaming git's progress into a `WorktreeCreationCard` (in the launcher while
+//! git runs, then in the new chat after its first message), retries once under `-2` on a
+//! collision, copies `.worktree-include` files, re-lists the project's worktrees, then starts
+//! the agent there. Launching never changes the switcher pick.
+
+use std::collections::BTreeMap;
+
+use client::http::{HttpError, HttpRequest, Method};
+use model::worktrees::{self as wt, BaseInfo, Op};
+use rune::El;
+use serde_json::{Value, json};
+use theme::Tokens;
+use ui::composer::view::{Mode, StripMenu, Workspace, WorkspaceAct, WorktreeChoice};
+
+use crate::State;
+use crate::composer::Host;
+use crate::host::Fetch;
+use crate::worktrees::WorktreeFetch;
+
+/// Where a launch runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checkout {
+    Current,
+    /// A listed worktree's folder.
+    Existing(String),
+    /// A new worktree from this base.
+    New(String),
+}
+
+/// One launcher's Workspace pick (per project).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaunchPick {
+    /// A user choice stops the pick following the switcher.
+    pub touched: bool,
+    pub mode: Mode,
+    pub existing: Option<String>,
+    pub base: Option<String>,
+    pub open: Option<StripMenu>,
+    pub info: Option<BaseInfo>,
+    /// The local branches, for the base picker.
+    pub branches: Vec<String>,
+    pub fetched: bool,
+}
+
+/// A launch's worktree being made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchCreate {
+    pub progress: String,
+    pub project: String,
+    pub root: String,
+    pub base: String,
+    pub id: String,
+    pub retry: bool,
+    pub path: Option<String>,
+    /// `composer.launch_seq` when it began: a cancelled launch's create starts nothing.
+    pub seq: u64,
+}
+
+pub type Picks = BTreeMap<String, LaunchPick>;
+
+impl State {
+    fn switcher_pick(&self, project: &str) -> Option<String> {
+        let p = self.project_by_id(project)?;
+        let pick = self.layout.record.worktree_pick_by_project.get(project).map(String::as_str);
+        wt::active_worktree(p, pick).map(|w| w.id.clone())
+    }
+
+    /// The mode and Existing pick a launcher of `project` shows (`useLaunchWorkspace`).
+    pub(crate) fn effective_pick(&self, project: &str) -> (Mode, Option<String>) {
+        let picked = self.switcher_pick(project);
+        let saved = self.worktrees.picks.get(project).cloned().unwrap_or_default();
+        let (mode, existing) = if saved.touched {
+            (saved.mode, saved.existing)
+        } else if picked.is_some() {
+            (Mode::Existing, picked.clone())
+        } else {
+            (if saved.mode == Mode::Existing { Mode::Current } else { saved.mode }, None)
+        };
+        if mode != Mode::Existing {
+            return (mode, existing);
+        }
+        let selectable: Vec<String> = self
+            .project_by_id(project)
+            .and_then(|p| p.client.worktrees.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| w.outside_project_root != Some(true))
+            .map(|w| w.id)
+            .collect();
+        match existing {
+            Some(id) if selectable.contains(&id) => (Mode::Existing, Some(id)),
+            None => match picked.or_else(|| selectable.first().cloned()) {
+                Some(id) => (Mode::Existing, Some(id)),
+                None => (Mode::Current, None),
+            },
+            Some(_) => (Mode::Current, None),
+        }
+    }
+
+    /// The strip a git project's launcher shows; None for a folder that is not a git repo.
+    pub(crate) fn launch_workspace(&self, project: &str, branch: Option<&str>) -> Option<Workspace> {
+        let p = self.project_by_id(project)?;
+        if p.client.is_git_repo != Some(true) {
+            return None;
+        }
+        let saved = self.worktrees.picks.get(project).cloned().unwrap_or_default();
+        let (mode, existing) = self.effective_pick(project);
+        let worktrees = p.client.worktrees.clone().unwrap_or_default();
+        Some(Workspace {
+            mode,
+            existing,
+            existing_reason: wt::existing_reason(&worktrees).map(str::to_owned),
+            new_reason: None,
+            worktrees: worktrees
+                .iter()
+                .map(|w| WorktreeChoice {
+                    id: w.id.clone(),
+                    label: wt::worktree_label(w).to_owned(),
+                    disabled: w.outside_project_root == Some(true),
+                })
+                .collect(),
+            base: saved.base.clone(),
+            bases: wt::base_options(saved.info.as_ref(), branch, &saved.branches),
+            detached: saved.info.as_ref().is_some_and(|i| i.is_detached),
+            open: saved.open,
+        })
+    }
+
+    /// A press in a launcher's strip.
+    pub(crate) fn launch_workspace_act(&mut self, host: &Host, act: WorkspaceAct) {
+        let Host::Launcher(project) = host else { return };
+        let (mode, existing) = self.effective_pick(project);
+        let pick = self.worktrees.picks.entry(project.clone()).or_default();
+        match act {
+            WorkspaceAct::Open(menu) => pick.open = menu,
+            WorkspaceAct::Mode(next) => {
+                pick.touched = true;
+                pick.open = None;
+                pick.mode = next;
+                pick.existing = if next == Mode::Existing { existing } else { None };
+                if next == Mode::New {
+                    self.fill_base(project);
+                    self.fetch_base(project);
+                }
+            }
+            WorkspaceAct::Worktree(id) => {
+                pick.touched = true;
+                pick.open = None;
+                pick.mode = mode;
+                pick.existing = Some(id);
+            }
+            WorkspaceAct::Base(base) => {
+                pick.open = None;
+                pick.base = Some(base);
+            }
+        }
+    }
+
+    /// Entering New worktree fills the resolved default, except on a detached HEAD.
+    fn fill_base(&mut self, project: &str) {
+        let Some(pick) = self.worktrees.picks.get_mut(project) else { return };
+        if pick.mode != Mode::New || pick.base.is_some() {
+            return;
+        }
+        if let Some(info) = pick.info.as_ref().filter(|i| !i.is_detached) {
+            pick.base = Some(info.default_base.clone());
+        }
+    }
+
+    /// `resolveBaseBranch` then the local branches, once per project.
+    fn fetch_base(&mut self, project: &str) {
+        let Some(root) = self.project_by_id(project).and_then(|p| p.path.clone()) else { return };
+        let pick = self.worktrees.picks.entry(project.to_owned()).or_default();
+        if pick.fetched {
+            return;
+        }
+        pick.fetched = true;
+        let request = HttpRequest {
+            method: Method::Post,
+            path: "/worktree/resolve-base-branch".into(),
+            body: Some(json!({ "projectPath": root })),
+            command_id: None,
+        };
+        if let Some(host) = &mut self.host {
+            host.request(request, Fetch::Worktree(WorktreeFetch::BaseInfo { project: project.to_owned() }));
+        }
+    }
+
+    pub(crate) fn base_info_replied(&mut self, project: &str, result: Result<Value, HttpError>) {
+        let info = match result.and_then(|v| client::http::decode::<BaseInfo>(v)) {
+            Ok(info) => info,
+            Err(e) => {
+                log::warn!("[launcher] resolveBaseBranch failed: {e}");
+                return;
+            }
+        };
+        let root = self.project_by_id(project).and_then(|p| p.path.clone());
+        if let Some(pick) = self.worktrees.picks.get_mut(project) {
+            pick.info = Some(info);
+        }
+        self.fill_base(project);
+        if let (Some(root), Some(host)) = (root, &mut self.host) {
+            let request = HttpRequest::get(&format!("/worktree/branches?projectPath={}", ui::composer::encode_query(&root)));
+            host.request(request, Fetch::Worktree(WorktreeFetch::LaunchBranches { project: project.to_owned() }));
+        }
+    }
+
+    pub(crate) fn launch_branches_replied(&mut self, project: &str, result: Result<Value, HttpError>) {
+        let Ok(branches) = result.and_then(|v| client::http::decode::<Vec<wt::Branch>>(v)) else { return };
+        let Some(pick) = self.worktrees.picks.get_mut(project) else { return };
+        pick.branches = branches.into_iter().filter(|b| !b.is_remote).map(|b| b.name).collect();
+        // A restored branch may be gone once the list loads: use the default then.
+        if let Some(base) = &pick.base
+            && !pick.branches.is_empty()
+            && !pick.branches.contains(base)
+            && let Some(info) = &pick.info
+        {
+            pick.base = Some(info.default_base.clone());
+        }
+    }
+
+    /// Where a launch of `project` runs, or why it cannot start.
+    pub(crate) fn launch_checkout(&self, project: &str) -> Result<Checkout, String> {
+        if project == crate::new_chat::QUICK || self.project_by_id(project).is_none_or(|p| p.client.is_git_repo != Some(true)) {
+            return Ok(Checkout::Current);
+        }
+        match self.effective_pick(project) {
+            (Mode::Current, _) => Ok(Checkout::Current),
+            (Mode::Existing, id) => self
+                .project_by_id(project)
+                .and_then(|p| p.client.worktrees.as_ref())
+                .and_then(|ws| ws.iter().find(|w| Some(&w.id) == id.as_ref() && w.outside_project_root != Some(true)))
+                .map(|w| Checkout::Existing(w.path.clone()))
+                .ok_or_else(|| "That worktree is no longer available.".to_owned()),
+            (Mode::New, _) => self
+                .worktrees
+                .picks
+                .get(project)
+                .and_then(|p| p.base.clone())
+                .map(Checkout::New)
+                .ok_or_else(|| "Pick a base branch for the worktree".to_owned()),
+        }
+    }
+
+    /// Makes the launch's worktree before its agent starts.
+    pub(crate) fn begin_launch_worktree(&mut self, root: &str, base: &str) {
+        let Some(project) = self.composer.launching.as_ref().map(|l| l.project_id.clone()) else { return };
+        let progress = crate::ids::uuid();
+        let id: String = crate::ids::uuid().chars().filter(char::is_ascii_hexdigit).take(8).collect();
+        if let Some(launch) = &mut self.composer.launching {
+            launch.worktree_progress = Some(progress.clone());
+        }
+        self.worktrees.launch = Some(LaunchCreate {
+            progress,
+            project,
+            root: root.to_owned(),
+            base: base.to_owned(),
+            id,
+            retry: false,
+            path: None,
+            seq: self.composer.launch_seq,
+        });
+        self.send_launch_create();
+    }
+
+    fn send_launch_create(&mut self) {
+        let Some(c) = self.worktrees.launch.clone() else { return };
+        let (name, branch) = wt::launch_names(&c.id, c.retry);
+        // A fresh begin resets the card for the retry; the failed attempt's lines go.
+        self.worktrees.ops.insert(c.progress.clone(), Op::begin(Some(branch.clone())));
+        let request = wt::CreateRequest {
+            project_path: c.root.clone(),
+            name,
+            branch,
+            is_new_branch: true,
+            start_ref: Some(c.base.clone()),
+        };
+        let http = HttpRequest {
+            method: Method::Post,
+            path: "/worktree/create".into(),
+            body: Some(request.body(&c.progress)),
+            command_id: Some(crate::ids::uuid()),
+        };
+        log::info!("[launch] making the chat's worktree (retry: {})", c.retry);
+        if let Some(host) = &mut self.host {
+            host.stream(http, Fetch::Worktree(WorktreeFetch::Create { progress: c.progress }));
+        }
+    }
+
+    /// Whether `progress` is the launch's worktree.
+    pub(crate) fn is_launch_progress(&self, progress: &str) -> bool {
+        self.worktrees.launch.as_ref().is_some_and(|c| c.progress == progress)
+    }
+
+    pub(crate) fn launch_created_worktree(&mut self, result: Result<Value, HttpError>) {
+        let Some(c) = self.worktrees.launch.clone() else { return };
+        let created = result.and_then(|v| client::http::decode::<wt::Listed>(v));
+        let created = match created {
+            Ok(created) => created,
+            Err(HttpError::Refused { code, .. }) if !c.retry && wt::is_collision(&code) => {
+                log::warn!("[launch] worktree name collision ({code}); retrying with -2");
+                if let Some(launch) = &mut self.worktrees.launch {
+                    launch.retry = true;
+                }
+                return self.send_launch_create();
+            }
+            Err(e) => {
+                let why = format!("Worktree creation failed: {}", match &e {
+                    HttpError::Refused { message, .. } => message.clone(),
+                    other => other.to_string(),
+                });
+                log::warn!("[launch] worktree create failed");
+                self.worktrees.ops.remove(&c.progress);
+                self.worktrees.launch = None;
+                if self.composer.launch_seq == c.seq && self.composer.launching.is_some() {
+                    self.composer.launching = None;
+                    self.toast_error(&why, "");
+                }
+                return;
+            }
+        };
+        if let Some(launch) = &mut self.worktrees.launch {
+            launch.path = Some(created.path.clone());
+        }
+        // CAP-5: `.worktree-include` files; best effort, the launch goes on either way.
+        if let Some(op) = self.worktrees.ops.get_mut(&c.progress) {
+            op.append_line("Copying .worktree-include files\u{2026}");
+        }
+        let request = HttpRequest {
+            method: Method::Post,
+            path: "/worktree/copy-include-files".into(),
+            body: Some(json!({ "projectPath": c.root, "worktreePath": created.path })),
+            command_id: None,
+        };
+        match &mut self.host {
+            Some(host) => host.request(request, Fetch::Worktree(WorktreeFetch::Include { progress: c.progress })),
+            None => self.launch_include_copied(&c.progress, Ok(Value::Null)),
+        }
+    }
+
+    pub(crate) fn launch_include_copied(&mut self, progress: &str, result: Result<Value, HttpError>) {
+        if let Err(e) = result {
+            log::warn!("[launch] copyIncludeFiles failed: {e}");
+        }
+        let Some(c) = self.worktrees.launch.take().filter(|c| c.progress == progress) else { return };
+        let Some(path) = c.path.clone() else { return };
+        self.reconcile_worktrees(&c.project);
+        if let Some(op) = self.worktrees.ops.get_mut(progress) {
+            op.finish(None);
+        }
+        if self.composer.launch_seq != c.seq || self.composer.launching.is_none() {
+            log::info!("[launch] the launch was called off; its worktree stays listed");
+            self.worktrees.ops.remove(progress);
+            return;
+        }
+        log::info!("[launch] the chat's worktree is ready");
+        if let Some(launch) = &mut self.composer.launching {
+            launch.cwd = path;
+        }
+        self.launch_spawn();
+    }
+
+    /// The card of a chat launched into a new worktree.
+    pub(crate) fn session_worktree_card(&self, t: &'static Tokens, session: &str) -> Option<El> {
+        let progress = self.worktrees.session_cards.get(session)?;
+        let op = self.worktrees.ops.get(progress)?;
+        let id = progress.clone();
+        let open = !self.worktrees.collapsed.contains(progress);
+        Some(
+            rune::col().w_full().px(4.0).py(4.0).child(ui::chat::worktree_card::card(
+                t,
+                &format!("worktree-card-{session}"),
+                &op.card(),
+                &op.lines,
+                open,
+                move |s: &mut State| s.toggle_worktree_card(&id),
+            )),
+        )
+    }
+
+    /// The card in the launcher while its worktree is made.
+    pub(crate) fn launcher_worktree_card(&self, t: &'static Tokens, project: &str) -> Option<El> {
+        let c = self.worktrees.launch.as_ref().filter(|c| c.project == project)?;
+        let op = self.worktrees.ops.get(&c.progress)?;
+        let id = c.progress.clone();
+        let open = !self.worktrees.collapsed.contains(&c.progress);
+        Some(
+            rune::col().w_full().px(8.0).pt(6.0).child(ui::chat::worktree_card::card(
+                t,
+                "launcher-worktree-card",
+                &op.card(),
+                &op.lines,
+                open,
+                move |s: &mut State| s.toggle_worktree_card(&id),
+            )),
+        )
+    }
+}

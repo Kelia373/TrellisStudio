@@ -11,7 +11,7 @@ use theme::Tokens;
 use theme::icons as i;
 
 use super::field::pill_of;
-pub use super::foot::Foot;
+pub use super::foot::{Foot, Mode, OnWorkspace, StripMenu, Workspace, WorkspaceAct, WorktreeChoice};
 use super::foot::{phone_strip, worktree};
 use super::menu::{Item, Row, Section};
 use super::{Attachment, Pill};
@@ -83,6 +83,8 @@ pub struct Hooks<S> {
     pub queue: OnQueue<S>,
     /// The mode chip and the context ring.
     pub control: super::controls::OnControl<S>,
+    /// The launcher's Workspace strip (Current checkout, Existing or New worktree).
+    pub workspace: OnWorkspace<S>,
 }
 
 impl<S> Clone for Hooks<S> {
@@ -108,6 +110,7 @@ impl<S> Clone for Hooks<S> {
             remove_attachment: self.remove_attachment.clone(),
             queue: self.queue.clone(),
             control: self.control.clone(),
+            workspace: self.workspace.clone(),
         }
     }
 }
@@ -720,11 +723,10 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     let tray = if spec.place == Place::Phone {
         let card = shadows(card.radius(20.0).fill(c.popover), &t.shadows.shadow_control);
         match &spec.foot {
-            Foot::Launcher { branch } => col()
-                .key(format!("{}-tray", spec.key))
-                .w_full()
-                .child(card)
-                .child(phone_strip(t, &spec.key, branch.as_deref())),
+            Foot::Launcher { branch, workspace } => {
+                let strip = phone_strip(t, &spec.key, branch.as_deref(), workspace.as_ref(), &hooks.workspace, layer);
+                col().key(format!("{}-tray", spec.key)).w_full().child(card).children(strip)
+            }
             Foot::Chat { .. } | Foot::Quick => card.key(format!("{}-tray", spec.key)),
         }
     } else {
@@ -737,7 +739,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             .gap(16.0)
             .items_center()
             .justify_between()
-            .child(worktree(t, &spec.foot))
+            .child(worktree(t, &spec.key, &spec.foot, &hooks.workspace, layer))
             .child(
                 row()
                     .key("connectors")

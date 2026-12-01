@@ -36,6 +36,12 @@ pub enum WorktreeFetch {
     Symlinks { name: String, branch: String },
     /// `POST /worktree/list` re-listing a project's worktrees.
     List { project: String, root: String },
+    /// `/worktree/resolve-base-branch` for a launcher's New worktree.
+    BaseInfo { project: String },
+    /// `/worktree/branches` for a launcher's base picker.
+    LaunchBranches { project: String },
+    /// `/worktree/copy-include-files` into a launch's new worktree.
+    Include { progress: String },
 }
 
 /// The New Worktree dialog.
@@ -78,6 +84,12 @@ pub struct WorktreesUi {
     pub ops: BTreeMap<String, Op>,
     /// The cards a reader collapsed, by progress id (absent is open).
     pub collapsed: BTreeSet<String>,
+    /// Each launcher's Workspace pick, by project.
+    pub picks: crate::worktree_launch::Picks,
+    /// A launch's worktree being made.
+    pub launch: Option<crate::worktree_launch::LaunchCreate>,
+    /// The progress card a chat launched into a new worktree shows, by session.
+    pub session_cards: BTreeMap<String, String>,
 }
 
 fn epoch_ms() -> f64 {
@@ -256,6 +268,9 @@ impl State {
             WorktreeFetch::Create { progress } => self.worktree_created(&progress, result),
             WorktreeFetch::Symlinks { name, branch } => self.worktree_symlinked(&name, &branch, result),
             WorktreeFetch::List { project, root } => self.worktrees_listed(&project, &root, result),
+            WorktreeFetch::BaseInfo { project } => self.base_info_replied(&project, result),
+            WorktreeFetch::LaunchBranches { project } => self.launch_branches_replied(&project, result),
+            WorktreeFetch::Include { progress } => self.launch_include_copied(&progress, result),
         }
     }
 
@@ -271,6 +286,9 @@ impl State {
     }
 
     fn worktree_created(&mut self, progress: &str, result: Result<Value, HttpError>) {
+        if self.is_launch_progress(progress) {
+            return self.launch_created_worktree(result);
+        }
         let created = result.and_then(|v| client::http::decode::<Listed>(v));
         if let Some(op) = self.worktrees.ops.get_mut(progress) {
             op.finish(created.as_ref().err().map(reason));

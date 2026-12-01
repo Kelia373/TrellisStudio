@@ -567,6 +567,66 @@ pub fn worktree_label(worktree: &Worktree) -> &str {
     if worktree.branch.is_empty() { &worktree.name } else { &worktree.branch }
 }
 
+/// `OUTSIDE_PROJECT_ROOT_REASON`.
+pub const OUTSIDE_PROJECT_ROOT_REASON: &str = "Outside the project folder; open it on the desktop app.";
+
+/// Why the launcher's Existing worktree item is unavailable (`existingDisabledReason`).
+#[must_use]
+pub fn existing_reason(worktrees: &[Worktree]) -> Option<&'static str> {
+    if worktrees.is_empty() {
+        Some("No worktrees yet")
+    } else if worktrees.iter().all(|w| w.outside_project_root == Some(true)) {
+        Some(OUTSIDE_PROJECT_ROOT_REASON)
+    } else {
+        None
+    }
+}
+
+/// `/worktree/resolve-base-branch` (`BaseBranchInfo`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseInfo {
+    pub default_base: String,
+    #[serde(default)]
+    pub current_branch: Option<String>,
+    #[serde(default)]
+    pub is_detached: bool,
+}
+
+/// `useBaseBranchChoices`' options: the current branch first (marked), the default, the
+/// project's branch, then the local branches, each once.
+#[must_use]
+pub fn base_options(info: Option<&BaseInfo>, project_branch: Option<&str>, branches: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut add = |value: Option<&str>, current: bool| {
+        let Some(value) = value.filter(|v| !v.is_empty()) else { return };
+        if out.iter().any(|(v, _)| v == value) {
+            return;
+        }
+        let label = if current { format!("{value} (current)") } else { value.to_owned() };
+        out.push((value.to_owned(), label));
+    };
+    add(info.and_then(|i| i.current_branch.as_deref()), true);
+    add(info.map(|i| i.default_base.as_str()), false);
+    add(project_branch, true);
+    for b in branches {
+        add(Some(b), false);
+    }
+    out
+}
+
+/// A launch worktree's name and branch: `chat/{id}`, then `-2` on the one collision retry.
+#[must_use]
+pub fn launch_names(id: &str, retry: bool) -> (String, String) {
+    if retry { (format!("{id}-2"), format!("chat/{id}-2")) } else { (id.to_owned(), format!("chat/{id}")) }
+}
+
+/// The create refusals a launch retries once under a `-2` name (stale state of a crashed run).
+#[must_use]
+pub fn is_collision(code: &str) -> bool {
+    matches!(code, "WORKTREE_EXISTS" | "BRANCH_EXISTS" | "BRANCH_ALREADY_HAS_WORKTREE")
+}
+
 #[cfg(test)]
 #[path = "worktrees_tests.rs"]
 mod tests;

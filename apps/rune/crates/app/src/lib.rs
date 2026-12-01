@@ -157,6 +157,9 @@ mod terminal;
 mod terminal_view;
 mod theme_picker;
 mod view;
+mod worktree_launch;
+#[cfg(test)]
+mod worktree_launch_tests;
 mod worktrees;
 mod worktrees_view;
 #[cfg(test)]

@@ -34,6 +34,7 @@ pub(crate) fn lenses() -> Lenses<State> {
         edit_message: |s: &mut State, session_id, typed, tx| s.seed_composer(session_id, &typed, tx),
         can_retry: |s: &State, session_id| s.can_offer_retry(session_id),
         retry: |s: &mut State, session_id| s.retry_last_turn(session_id),
+        worktree_card: |s: &State, t, session_id| s.session_worktree_card(t, session_id),
     }
 }
 

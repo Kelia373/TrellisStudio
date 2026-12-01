@@ -186,3 +186,18 @@ fn the_pick_resolves_a_listed_worktree() {
     assert_eq!(active_worktree(&p, None), None);
     assert_eq!(worktree_label(&wt("a", "name", "", "/p")), "name");
 }
+
+#[test]
+fn launcher_choices() {
+    assert_eq!(existing_reason(&[]), Some("No worktrees yet"));
+    let mut o = wt("o", "o", "o", "/x");
+    o.outside_project_root = Some(true);
+    assert_eq!(existing_reason(&[o.clone()]), Some(OUTSIDE_PROJECT_ROOT_REASON));
+    assert_eq!(existing_reason(&[o, wt("a", "a", "a", "/repo/a")]), None);
+    let info = BaseInfo { default_base: "main".into(), current_branch: Some("dev".into()), is_detached: false };
+    let got = base_options(Some(&info), Some("dev"), &["dev".into(), "main".into(), "feat".into()]);
+    assert_eq!(got, [("dev".into(), "dev (current)".into()), ("main".into(), "main".into()), ("feat".into(), "feat".into())]);
+    assert_eq!(launch_names("ab12cd34", false), ("ab12cd34".into(), "chat/ab12cd34".into()));
+    assert_eq!(launch_names("ab12cd34", true), ("ab12cd34-2".into(), "chat/ab12cd34-2".into()));
+    assert!(is_collision("BRANCH_EXISTS") && !is_collision("NOT_A_GIT_REPO"));
+}
