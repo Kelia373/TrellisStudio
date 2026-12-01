@@ -205,6 +205,9 @@ pub struct Spec<'a> {
     pub mode: Option<super::controls::ModeView>,
     /// A chat's context window, for the ring.
     pub usage: Option<super::controls::UsageView>,
+    /// The launcher's agent update action (`AgentUpdateCta`): left of the agent chip, and on
+    /// the phone just before Send.
+    pub cta: Option<El>,
 }
 
 pub const PLACEHOLDER: &str = "Ask anything… (/ for commands, @ for files and chats)";
@@ -775,6 +778,11 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
         .gap(4.0)
         .items_center()
         .min_w(0.0);
+    let cta = spec.cta.take();
+    let (cta, phone_cta) = if spec.place == Place::Phone { (None, cta) } else { (cta, None) };
+    if let Some(cta) = cta {
+        end = end.child(cta);
+    }
     if let Some(selector) = &spec.selector {
         let close = hooks.agent.clone();
         let chip = super::selector::selector_chip(t, selector, &hooks.selector, move |s: &mut S| close(s, false), layer);
@@ -797,6 +805,9 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     }
     if let Some(ring) = phone_ring {
         end = end.child(ring);
+    }
+    if let Some(cta) = phone_cta {
+        end = end.child(cta);
     }
     end = end.child(send_button(t, &spec, can_send, hooks));
     let toolbar = pad(

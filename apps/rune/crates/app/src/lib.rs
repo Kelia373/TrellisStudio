@@ -140,6 +140,7 @@ mod project_accounts;
 mod project_accounts_tests;
 mod rail_view;
 mod settings;
+mod settings_agents;
 mod settings_accounts;
 mod settings_browser;
 #[cfg(test)]
@@ -310,6 +311,7 @@ pub struct State {
     /// The MCP servers page, its dialogs and the host side of the registry.
     pub mcp_ui: settings_mcp::McpUi,
     pub subagents_ui: settings_subagents::SubagentsUi,
+    pub agents_ui: settings_agents::AgentsUi,
     pub accounts_ui: settings_accounts::AccountsUi,
     /// The Browser and Computer Use pages' policy scopes, drafts and picks.
     pub policies: settings_policy::PoliciesUi,
@@ -404,6 +406,7 @@ impl Default for State {
             project_ui: project_settings::ProjectSettingsUi::default(),
             mcp_ui: settings_mcp::McpUi::default(),
             subagents_ui: settings_subagents::SubagentsUi::default(),
+            agents_ui: settings_agents::AgentsUi::default(),
             accounts_ui: settings_accounts::AccountsUi::default(),
             policies: settings_policy::PoliciesUi::default(),
             comu_perms: settings_comu::PermissionsUi::default(),
@@ -569,6 +572,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_chips = state.account_chips_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
+    let next_agents = state.agents_tick(now);
     let next_sheet = state.model_sheet_tick(now);
     let next_completion = state.pump_command_editors(tx);
     state.history_tick();
@@ -599,6 +603,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_chips,
         next_launch_hold,
         next_selector,
+        next_agents,
         next_sheet,
         next_completion,
         next_automation,

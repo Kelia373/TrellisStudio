@@ -10,6 +10,7 @@
 
 mod normalize;
 pub mod account_chip;
+pub mod agents;
 pub mod accounts;
 pub mod browser;
 pub mod comu;
