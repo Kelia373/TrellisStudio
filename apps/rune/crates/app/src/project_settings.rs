@@ -99,10 +99,12 @@ impl State {
         }
     }
 
-    /// The Browser page of the project window showed: read its rules.
+    /// The Browser or Computer Use page of the project window showed: read its rules.
     pub(crate) fn project_policy_page_opened(&mut self) {
-        if self.project_ui.page == Some(crate::settings_browser::PAGE) {
-            self.browser_project_opened();
+        match self.project_ui.page {
+            Some(crate::settings_browser::PAGE) => self.browser_project_opened(),
+            Some(crate::settings_comu::PAGE) => self.comu_project_opened(),
+            _ => {}
         }
     }
 

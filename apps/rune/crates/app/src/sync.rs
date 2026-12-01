@@ -380,6 +380,7 @@ impl State {
                 crate::host::Fetch::History(tag) => self.history_replied(tag, result),
                 crate::host::Fetch::Settings(tag) => self.idle_replied(tag, result),
                 crate::host::Fetch::Policy(tag) => self.policy_fetched(tag, result),
+                crate::host::Fetch::ComuPermissions(tag) => self.comu_permissions_fetched(tag, result),
                 crate::host::Fetch::Shells => self.shells_listed(result),
                 crate::host::Fetch::ProjectEnv { request, project, root } => self.env_read((request, project, root), result),
                 crate::host::Fetch::Gitignore { project, why } => self.gitignore_parsed(&project, why, result),
