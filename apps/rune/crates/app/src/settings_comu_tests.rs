@@ -28,11 +28,11 @@ fn app_policy(revision: u64, enabled: bool) -> Value {
 }
 
 fn read(which: Which, project: Option<&str>, generation: u64) -> PolicyFetch {
-    PolicyFetch { kind: Kind::Comu, which, project: project.map(str::to_owned), read: Some((generation, false)) }
+    PolicyFetch { kind: Kind::Comu, which, project: project.map(str::to_owned), read: Some((generation, false)), epoch: u64::from(which == Which::Project) }
 }
 
 fn apply(which: Which) -> PolicyFetch {
-    PolicyFetch { kind: Kind::Comu, which, project: None, read: None }
+    PolicyFetch { kind: Kind::Comu, which, project: None, read: None, epoch: 0 }
 }
 
 fn words(rt: &rune::Runtime<crate::State>) -> Vec<String> {
@@ -159,3 +159,14 @@ fn a_comu_hint_never_rereads_the_browser_rules() {
 
 
 
+
+#[test]
+fn a_successful_add_clears_only_the_draft_it_sent() {
+    let mut rt = app_page(true);
+    *rt.state.policies.draft_mut("comu-app-allowed-app") = rune::TextEdit::new("Notes2");
+    redraw(&mut rt);
+    tap(&mut rt, "add");
+    *rt.state.policies.draft_mut("comu-app-allowed-app") = rune::TextEdit::new("Mail");
+    rt.state.policy_fetched(apply(Which::App), Ok(app_policy(4, true)));
+    assert_eq!(rt.state.policies.draft("comu-app-allowed-app"), "Mail");
+}

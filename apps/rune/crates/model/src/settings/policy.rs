@@ -118,6 +118,15 @@ impl Scope {
         self.reload()
     }
 
+    /// Whether `policy` is at least as new as the one shown (revisions only grow), so a slow
+    /// reply never replaces a newer policy.
+    fn not_older(&self, policy: &Value) -> bool {
+        match (self.policy().and_then(revision), revision(policy)) {
+            (Some(shown), Some(reply)) => reply >= shown,
+            _ => true,
+        }
+    }
+
     #[must_use]
     pub fn opened(&self) -> bool {
         self.opened
@@ -185,10 +194,11 @@ impl Scope {
     ) -> (Option<Request>, Option<Settled>) {
         if !for_edit {
             if generation == self.generation {
-                self.resource = match result {
-                    Ok(policy) => Resource::Ready(policy),
-                    Err(failure) => Resource::Error(failure),
-                };
+                match result {
+                    Ok(policy) if self.not_older(&policy) => self.resource = Resource::Ready(policy),
+                    Ok(_) => {}
+                    Err(failure) => self.resource = Resource::Error(failure),
+                }
             }
             return (None, None);
         }
@@ -223,9 +233,11 @@ impl Scope {
         let Some(edit) = self.active.take() else { return (None, None) };
         let failure = match result {
             Ok(policy) => {
-                // A read still out predates this answer.
-                self.generation += 1;
-                self.resource = Resource::Ready(policy);
+                // A newer policy a hint already loaded stays; a read still out is checked by
+                // its revision when it lands.
+                if self.not_older(&policy) {
+                    self.resource = Resource::Ready(policy);
+                }
                 self.set_error(edit.slot, None);
                 None
             }

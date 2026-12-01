@@ -151,3 +151,24 @@ fn failures_split_only_known_reasons() {
     assert_eq!(g.reason(&known), None);
     assert_eq!(g.message(&known), "boom: bad");
 }
+
+#[test]
+fn a_slow_apply_reply_never_replaces_a_newer_policy() {
+    let mut s = ready(3);
+    s.edit("switch", json!({ "op": "x" }));
+    let Request::Read { generation, .. } = s.reload() else { panic!() };
+    s.read_replied(generation, false, Ok(policy(6)), words);
+    let (_, settled) = s.apply_replied(Ok(policy(4)), words);
+    assert!(settled.is_some_and(|s| s.failure.is_none()), "the edit itself succeeded");
+    assert_eq!(s.policy(), Some(&policy(6)));
+}
+
+#[test]
+fn a_newer_read_out_when_an_edit_lands_still_shows() {
+    let mut s = ready(3);
+    let Request::Read { generation, .. } = s.reload() else { panic!() };
+    s.edit("switch", json!({ "op": "x" }));
+    s.apply_replied(Ok(policy(4)), words);
+    s.read_replied(generation, false, Ok(policy(5)), words);
+    assert_eq!(s.policy(), Some(&policy(5)));
+}

@@ -55,8 +55,11 @@ impl State {
 
     pub(crate) fn comu_settled(&mut self, which: Which, settled: &Settled) {
         let added = settled.op.get("op").and_then(Value::as_str) == Some("add_app");
-        if settled.failure.is_none() && added {
-            self.policies.clear_draft(if which == Which::App { APP_DRAFT } else { PROJECT_DRAFT });
+        let key = if which == Which::App { APP_DRAFT } else { PROJECT_DRAFT };
+        // A draft typed while the add was out stays.
+        let sent = settled.op.get("app").and_then(Value::as_str);
+        if settled.failure.is_none() && added && sent == Some(self.policies.draft(key).trim()) {
+            self.policies.clear_draft(key);
         }
     }
 
