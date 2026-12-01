@@ -166,3 +166,27 @@ fn the_fingerprint_ignores_order_and_tracks_counts() {
     assert_eq!(plural(1, "file"), "1 file");
     assert_eq!(plural(0, "file"), "0 files");
 }
+
+#[test]
+fn the_store_path_builds_only_the_touched_rows_and_matches_the_hook() {
+    let calls = vec![edit("src/a.rs", "completed", "", "x\n"), edit("gone.rs", "completed", "", "x\n")];
+    let statuses = vec![
+        detail("src/a.rs", "modified", false),
+        detail("mine.rs", "modified", false),
+        detail("src/a.rs", "added", true),
+    ];
+    let stat = DiffStat {
+        added: 5,
+        removed: 1,
+        files: Some(vec![FileDiffStat { path: "src/a.rs".into(), added: 4, removed: 1 }, FileDiffStat { path: "mine.rs".into(), added: 1, removed: 0 }]),
+        root: Some("/repo".into()),
+    };
+    let state = git_state("/repo/sub", Some(&statuses), false, Some(&stat), false);
+    let fast = chat_changed_files_in("/repo", &calls, state);
+    let slow = chat_changed_files("/repo", &calls, git_files("/repo/sub", Some(&statuses), false, Some(&stat), false));
+    assert_eq!(fast, slow);
+    assert_eq!(fast.files, [ChangedFile { path: "/repo/src/a.rs".into(), status: Some(FileStatus::Added), added: 4, removed: 1 }]);
+    assert_eq!(git_state("/w", None, false, None, false), GitState::Loading);
+    assert_eq!(git_state("/w", None, true, None, false), GitState::Unavailable);
+    assert!(chat_changed_files_in("/w", &[], git_state("/w", Some(&statuses), false, None, true)).files.is_empty(), "nothing touched, nothing built");
+}

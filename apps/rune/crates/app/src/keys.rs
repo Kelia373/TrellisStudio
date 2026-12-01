@@ -133,7 +133,7 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // Cmd+L (Ctrl+L) adds a transcript selection to the chat's composer, when no app
     // shortcut has the key (`SelectionContextLayer`).
-    if ui::chat::selection::is_add_shortcut(key, s.shortcuts.platform.mac) && s.can_add_selection() {
+    if ui::chat::selection::is_add_shortcut(key, s.shortcuts.platform.mac) && s.can_add_selection(tx.focused()) {
         return s.add_selection_context(tx);
     }
     false

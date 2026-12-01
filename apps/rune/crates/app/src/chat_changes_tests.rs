@@ -41,6 +41,7 @@ fn changed_chat() -> Runtime<State> {
         let file = |path: &str, added| FileDiffStat { path: path.into(), added, removed: 1 };
         let files = Some(vec![file("src/a.rs", 3), file("b.rs", 1), file("mine.rs", 9)]);
         s.git.cache.diff_stats.insert(key, DiffStat { added: 13, removed: 3, files, root: Some("/work".into()) });
+        s.git.cache.bump_status_revision();
         true
     });
     settle(&mut rt);
@@ -72,7 +73,7 @@ fn discard_all_runs_on_the_git_driver_with_repository_paths() {
     rt.state.git.unsent.clear();
     tap(&mut rt, &format!("{KEY}-discard-all"));
     tap(&mut rt, &format!("{KEY}-discard-confirm"));
-    assert_eq!(rt.state.chat.changes.phase, ui::chat::changes::Phase::Running);
+    assert_eq!(rt.state.chat.changes.phase(CHAT), ui::chat::changes::Phase::Running);
     let bodies: Vec<serde_json::Value> =
         rt.state.git.unsent.iter().filter(|(_, r)| r.path == "/git/discard").filter_map(|(_, r)| r.body.clone()).collect();
     let paths: Vec<&str> = bodies.iter().filter_map(|b| b["filePath"].as_str().or(b["path"].as_str())).collect();
@@ -82,7 +83,7 @@ fn discard_all_runs_on_the_git_driver_with_repository_paths() {
         rt.state.git.unsent.remove(0);
         rt.state.git_replied(task, Ok(serde_json::Value::Null));
     }
-    assert_eq!(rt.state.chat.changes.phase, ui::chat::changes::Phase::Idle);
+    assert_eq!(rt.state.chat.changes.phase(CHAT), ui::chat::changes::Phase::Idle);
 }
 
 #[test]
@@ -113,7 +114,7 @@ fn select(rt: &mut Runtime<State>, text: &str) {
 }
 
 fn contexts(s: &State) -> Vec<Pill> {
-    let draft = s.draft(&Host::Chat(CHAT.into())).expect("the chat's draft");
+    let Some(draft) = s.draft(&Host::Chat(CHAT.into())) else { return Vec::new() };
     ui::composer::field::doc_of(&draft.edit).pills().filter(|p| matches!(p, Pill::Context { .. })).cloned().collect()
 }
 
@@ -121,7 +122,7 @@ fn contexts(s: &State) -> Vec<Pill> {
 fn ctrl_l_adds_the_selection_to_the_chats_composer() {
     let mut rt = changed_chat();
     select(&mut rt, "fn main() {}");
-    assert!(rt.state.can_add_selection());
+    assert!(rt.state.can_add_selection(None));
     let mac = rt.state.shortcuts.platform.mac;
     let mods = if mac { rune::Mods { cmd: true, ..rune::Mods::default() } } else { rune::Mods { ctrl: true, cmd: true, ..rune::Mods::default() } };
     rt.update_if(|s, tx| crate::keys::on_key(s, &rune::KeyEvent { key: rune::Key::Command('l'), mods }, tx));
@@ -139,7 +140,108 @@ fn a_cleared_selection_is_dropped_unless_the_pointer_is_on_the_button() {
     rt.state.selection_button_hover(true);
     rt.state.transcript_selected(CHAT, None);
     assert!(rt.state.chat.selection.held.as_ref().is_some_and(|h| h.cleared), "the press on the button keeps it");
-    assert!(!rt.state.can_add_selection(), "the shortcut needs a live selection");
+    assert!(!rt.state.can_add_selection(None), "the shortcut needs a live selection");
     rt.state.selection_button_hover(false);
     assert!(rt.state.chat.selection.held.is_none(), "leaving the button lets it go");
+}
+
+fn ctrl_l(rt: &mut Runtime<State>) -> bool {
+    let mac = rt.state.shortcuts.platform.mac;
+    let mods = if mac { rune::Mods { cmd: true, ..rune::Mods::default() } } else { rune::Mods { ctrl: true, cmd: true, ..rune::Mods::default() } };
+    let mut handled = false;
+    rt.update_if(|s, tx| {
+        handled = crate::keys::on_key(s, &rune::KeyEvent { key: rune::Key::Command('l'), mods }, tx);
+        handled
+    });
+    handled
+}
+
+#[test]
+fn switching_to_another_chat_lets_the_selection_go() {
+    let mut rt = changed_chat();
+    select(&mut rt, "from chat one");
+    assert!(rt.state.chat.selection.held.is_some());
+    rt.update_if(|s, _| {
+        s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-2".into(), None));
+        true
+    });
+    settle(&mut rt);
+    assert_ne!(crate::view::active_chat_session(&rt.state).as_deref(), Some(CHAT), "chat-2 shows now");
+    rt.state.chat_changes_tick();
+    assert!(rt.state.chat.selection.held.is_none(), "the hidden chat's selection is let go");
+    assert!(!ctrl_l(&mut rt), "Ctrl+L passes on: nothing is swallowed");
+    assert!(contexts(&rt.state).is_empty(), "nothing lands in the hidden chat's draft");
+}
+
+#[test]
+fn the_shortcut_only_reads_the_transcript_or_its_composer_focus() {
+    let mut rt = changed_chat();
+    select(&mut rt, "quoted");
+    let field = format!("{}-field", Host::Chat(CHAT.into()).key());
+    assert!(rt.state.can_add_selection(None));
+    assert!(rt.state.can_add_selection(Some(&field)), "the chat's own composer");
+    assert!(rt.state.can_add_selection(Some("chat-scroll-chat-1")), "its transcript");
+    assert!(!rt.state.can_add_selection(Some("editor-pane-1")), "an editor keeps its Ctrl+L");
+    assert!(!rt.state.can_add_selection(Some("composer-chat-other-field")), "another chat's composer");
+    assert!(!rt.state.can_add_selection(Some("tool-strip-changes")), "the tool strip is not the transcript");
+}
+
+#[test]
+fn open_in_git_opens_the_git_tab_of_the_chats_own_folder() {
+    let mut rt = changed_chat();
+    rt.state.open_git_changes(CHAT, false);
+    assert_eq!(rt.state.git_tab_cwds(), ["/work"]);
+    // The Git tab on the chat's folder is its pane's active tab now: that counts as looking.
+    assert!(rt.state.git_view_shows("/work"));
+    assert!(!rt.state.git_view_shows("/elsewhere"));
+    rt.state.open_git_changes(CHAT, false);
+    assert_eq!(rt.state.git_tab_cwds(), ["/work"], "a second press reuses the tab");
+}
+
+#[test]
+fn the_view_is_rebuilt_only_when_its_inputs_change() {
+    let mut rt = changed_chat();
+    let first = rt.state.chat_changes(CHAT).expect("a view");
+    let again = rt.state.chat_changes(CHAT).expect("a view");
+    assert!(std::rc::Rc::ptr_eq(&first, &again), "a frame with nothing new reuses it");
+    rt.state.git.cache.bump_status_revision();
+    let after = rt.state.chat_changes(CHAT).expect("a view");
+    assert!(!std::rc::Rc::ptr_eq(&first, &after), "a git store change rebuilds it");
+    assert_eq!(*first, *after);
+}
+
+#[test]
+fn a_closed_chat_gives_back_its_diff_stat_watch() {
+    let mut rt = changed_chat();
+    rt.state.status = client::link::Status::Live;
+    rt.state.chat_changes_tick();
+    assert_eq!(rt.state.chat.changes.watched.get(CHAT).map(String::as_str), Some("/work"));
+    rt.state.chat.acp.sessions.get_mut(CHAT).unwrap().status = model::acp::types::SessionStatus::Closed;
+    rt.state.chat_changes_tick();
+    assert!(rt.state.chat.changes.watched.is_empty());
+}
+
+#[test]
+fn discard_is_for_git_folders_only_and_ends_its_own_chats_phase() {
+    let mut rt = changed_chat();
+    // Outside git (status failed before any read) the rows are session edits: no discard.
+    rt.update_if(|s, _| {
+        s.git.cache.statuses.clear();
+        s.git.cache.diff_stats.clear();
+        let errors = model::git::Errors { status: Some("not a git repository".into()), ..model::git::Errors::default() };
+        s.git.cache.errors.insert(model::workspace::normalize_path("/work"), errors);
+        s.git.cache.bump_status_revision();
+        true
+    });
+    let view = rt.state.chat_changes(CHAT).expect("a view");
+    assert_eq!(view.changes.source, model::acp::changed_files::Source::Session);
+    assert!(!view.changes.files.is_empty());
+    rt.state.git.unsent.clear();
+    rt.state.discard_chat_changes(CHAT);
+    assert!(rt.state.git.unsent.is_empty(), "session rows are not discarded");
+    // A late result for another chat leaves this chat's panel alone.
+    rt.state.chat.changes.phases.insert(CHAT.into(), ui::chat::changes::Phase::Confirm);
+    rt.state.chat_discard_settled("chat-2".into(), "/w2".into(), "/w2".into(), Some("boom".into()));
+    assert_eq!(rt.state.chat.changes.phase(CHAT), ui::chat::changes::Phase::Confirm);
+    assert!(!rt.state.chat.changes.errors.contains_key(CHAT));
 }

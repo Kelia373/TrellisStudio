@@ -85,7 +85,7 @@ pub fn label(count: usize, mark: Option<Mark>) -> String {
 #[must_use]
 pub fn confirm_text(count: usize) -> String {
     format!(
-        "Discard changes in {}? New files are deleted, and your own edits in these files go too. You can't undo this.",
+        "Discard changes in {}? New files are deleted, and your own edits in these files go too. Whole files are reverted, including edits made outside this chat. You can't undo this.",
         changed_files::plural(count, "file")
     )
 }

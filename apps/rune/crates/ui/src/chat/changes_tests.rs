@@ -101,7 +101,7 @@ fn the_segment_names_its_count_and_mark() {
     assert_eq!(label(2, Some(Mark::Failed)), "Changes: 2 changed files, Git status failed");
     assert_eq!(
         confirm_text(2),
-        "Discard changes in 2 files? New files are deleted, and your own edits in these files go too. You can't undo this."
+        "Discard changes in 2 files? New files are deleted, and your own edits in these files go too. Whole files are reverted, including edits made outside this chat. You can't undo this."
     );
 }
 

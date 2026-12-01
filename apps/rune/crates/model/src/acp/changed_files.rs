@@ -3,7 +3,7 @@
 //! move). In a git repository only those still uncommitted in the checkout list, with git's
 //! status and line counts; outside one every touched file lists with its summed `+N −N`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -279,42 +279,71 @@ fn display_status(entries: &[&StatusDetail]) -> FileStatus {
 /// stat's counts; a path the stat does not list yet counts 0.
 #[must_use]
 pub fn git_changed_files(statuses: &[StatusDetail], stat: Option<&DiffStat>) -> Vec<ChangedFile> {
+    git_rows(statuses, stat, |_| true)
+}
+
+/// [`git_changed_files`] for the paths `keep` admits: the rest are skipped before any row is
+/// built, and each count is a map lookup.
+fn git_rows(statuses: &[StatusDetail], stat: Option<&DiffStat>, keep: impl Fn(&str) -> bool) -> Vec<ChangedFile> {
     let mut order: Vec<&str> = Vec::new();
-    let mut by_path: BTreeMap<&str, Vec<&StatusDetail>> = BTreeMap::new();
+    let mut by_path: HashMap<&str, Vec<&StatusDetail>> = HashMap::new();
     for entry in statuses {
-        by_path.entry(entry.path.as_str()).or_insert_with(|| {
-            order.push(entry.path.as_str());
-            Vec::new()
-        }).push(entry);
+        let path = entry.path.as_str();
+        if let Some(entries) = by_path.get_mut(path) {
+            entries.push(entry);
+        } else if keep(path) {
+            order.push(path);
+            by_path.insert(path, vec![entry]);
+        }
     }
-    let counts = |path: &str| {
-        stat.and_then(|s| s.files.as_ref())
-            .and_then(|files| files.iter().find(|f| f.path == path))
-            .map_or((0, 0), |f| (u64::from(f.added), u64::from(f.removed)))
-    };
+    let counts: HashMap<&str, (u64, u64)> = stat
+        .and_then(|s| s.files.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|f| by_path.contains_key(f.path.as_str()))
+        .map(|f| (f.path.as_str(), (u64::from(f.added), u64::from(f.removed))))
+        .collect();
     order
         .into_iter()
         .map(|path| {
-            let (added, removed) = counts(path);
+            let (added, removed) = counts.get(path).copied().unwrap_or((0, 0));
             ChangedFile { path: path.to_owned(), status: Some(display_status(&by_path[path])), added, removed }
         })
         .collect()
 }
 
-/// `useGitChangedFiles`' result from the git store's entries for the folder.
+/// `useGitChangedFiles`' state for the folder: loading, unavailable, or ready with its root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitState<'a> {
+    Loading,
+    Unavailable,
+    Ready { root: &'a str, statuses: &'a [StatusDetail], stat: Option<&'a DiffStat> },
+}
+
+/// `useGitChangedFiles`' state from the git store's entries for the folder.
 #[must_use]
-pub fn git_files(cwd: &str, statuses: Option<&[StatusDetail]>, status_error: bool, stat: Option<&DiffStat>, stat_error: bool) -> GitFiles {
+pub fn git_state<'a>(cwd: &'a str, statuses: Option<&'a [StatusDetail]>, status_error: bool, stat: Option<&'a DiffStat>, stat_error: bool) -> GitState<'a> {
     if cwd.is_empty() {
-        return GitFiles::Unavailable;
+        return GitState::Unavailable;
     }
     let Some(statuses) = statuses else {
-        return if status_error { GitFiles::Unavailable } else { GitFiles::Loading };
+        return if status_error { GitState::Unavailable } else { GitState::Loading };
     };
     if stat.is_none() && !stat_error {
-        return GitFiles::Loading;
+        return GitState::Loading;
     }
-    let root = stat.and_then(|s| s.root.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| cwd.to_owned());
-    GitFiles::Ready { root, files: git_changed_files(statuses, stat) }
+    let root = stat.and_then(|s| s.root.as_deref()).filter(|r| !r.is_empty()).unwrap_or(cwd);
+    GitState::Ready { root, statuses, stat }
+}
+
+/// `useGitChangedFiles`' result, every row built (the Git panel's view of the folder).
+#[must_use]
+pub fn git_files(cwd: &str, statuses: Option<&[StatusDetail]>, status_error: bool, stat: Option<&DiffStat>, stat_error: bool) -> GitFiles {
+    match git_state(cwd, statuses, status_error, stat, stat_error) {
+        GitState::Loading => GitFiles::Loading,
+        GitState::Unavailable => GitFiles::Unavailable,
+        GitState::Ready { root, statuses, stat } => GitFiles::Ready { root: root.to_owned(), files: git_changed_files(statuses, stat) },
+    }
 }
 
 /// `useChatChangedFiles`.
@@ -333,6 +362,32 @@ pub fn chat_changed_files(cwd: &str, tool_calls: &[Object], git: GitFiles) -> Ch
             (files, root, Source::Git)
         }
     };
+    with_totals(files, row_base, source)
+}
+
+/// [`chat_changed_files`] straight from the git store's entries: only the status rows the
+/// session touched are built.
+#[must_use]
+pub fn chat_changed_files_in(cwd: &str, tool_calls: &[Object], git: GitState<'_>) -> ChatChangedFiles {
+    match git {
+        GitState::Unavailable => with_totals(extract_changed_files(tool_calls, cwd), cwd.to_owned(), Source::Session),
+        GitState::Loading => with_totals(Vec::new(), cwd.to_owned(), Source::Git),
+        GitState::Ready { root, statuses, stat } => {
+            let touched = session_touched_paths(tool_calls, cwd);
+            let files = if touched.is_empty() {
+                Vec::new()
+            } else {
+                git_rows(statuses, stat, |path| touched.contains(&resolve_file_path(path, root)))
+                    .into_iter()
+                    .map(|f| ChangedFile { path: resolve_file_path(&f.path, root), ..f })
+                    .collect()
+            };
+            with_totals(files, root.to_owned(), Source::Git)
+        }
+    }
+}
+
+fn with_totals(files: Vec<ChangedFile>, row_base: String, source: Source) -> ChatChangedFiles {
     let total_added = files.iter().map(|f| f.added).sum();
     let total_removed = files.iter().map(|f| f.removed).sum();
     ChatChangedFiles { files, row_base, source, total_added, total_removed }

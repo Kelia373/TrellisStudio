@@ -234,25 +234,21 @@ fn changes_segment(s: &State, t: &'static Tokens, session_id: &str, phone: bool,
         mark,
         first_read: view.first_read,
         error: error.as_deref(),
-        phase: if open { s.chat.changes.phase } else { ui::chat::changes::Phase::Idle },
+        phase: if open { s.chat.changes.phase(session_id) } else { ui::chat::changes::Phase::Idle },
         turn_active: ui::chat::turn_active(&s.chat.acp, session_id),
         // `useServerAdmitsRemoteWrites`: a read-only server hides Discard all.
         writable: s.writes_admitted(),
     };
     let id = |s: &str| s.to_owned();
-    let (a, b, c, d) = (id(session_id), id(session_id), id(session_id), id(session_id));
+    let (a, b, c, d, e) = (id(session_id), id(session_id), id(session_id), id(session_id), id(session_id));
     let actions = Actions {
         open: Rc::new(move |s: &mut State, open| s.set_changes_open(&a, open)),
         file: Rc::new(|s: &mut State, path: String| {
             s.chat.changes.open = None;
             s.open_file(&path);
         }),
-        open_git: Some(Rc::new(move |s: &mut State| s.open_git_changes(phone))),
-        phase: Rc::new(move |s: &mut State, phase| {
-            if s.chat.changes.open.as_deref() == Some(b.as_str()) {
-                s.chat.changes.phase = phase;
-            }
-        }),
+        open_git: Some(Rc::new(move |s: &mut State| s.open_git_changes(&e, phone))),
+        phase: Rc::new(move |s: &mut State, phase| s.set_changes_phase(&b, phase)),
         discard: Rc::new(move |s: &mut State| s.discard_chat_changes(&c)),
         retry: Rc::new(move |s: &mut State| s.retry_chat_changes(&d)),
     };
@@ -271,11 +267,15 @@ pub(crate) fn composer_shown(s: &State, session_id: &str) -> bool {
 
 /// "Add to context" over the chat's text selection, once the press making it lets go.
 pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State>, phone: bool, layer: &mut Vec<El>) {
-    let Some(held) = s.chat.selection.held.as_ref().filter(|h| !h.dragging) else { return };
-    if !composer_shown(s, &held.session) {
+    let Some(held) = s.chat.selection.held.as_ref() else { return };
+    let transcript = cx.layout(&format!("chat-transcript-{}", held.session));
+    s.chat.selection.laid_out.replace(transcript.map(|_| held.session.clone()));
+    // Shown once the press making the selection lets go; after a clear only for the press
+    // on the button that cleared it.
+    if held.dragging || (held.cleared && !s.chat.selection.hover) || !composer_shown(s, &held.session) {
         return;
     }
-    let Some(transcript) = cx.layout(&format!("chat-transcript-{}", held.session)) else { return };
+    let Some(transcript) = transcript else { return };
     let height = if phone { 44.0 } else { ui::chat::selection::BUTTON_HEIGHT };
     let at = if held.cleared {
         s.chat.selection.anchor.get()
