@@ -13,6 +13,7 @@ pub mod approvals;
 pub mod consent;
 pub mod diff;
 pub mod elicitation;
+pub mod lifecycle;
 pub mod notice;
 pub mod plan;
 mod rows;

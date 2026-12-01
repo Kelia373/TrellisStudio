@@ -1,0 +1,157 @@
+use client::ws::{Command, Output};
+use model::acp::types::SessionStatus;
+use rune::Runtime;
+use serde_json::{Value, json};
+use troupe_protocol::ws::WsRequestType;
+
+use crate::State;
+use crate::tests::{present, tap};
+
+fn chat() -> Runtime<State> {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update_if(|s, _| {
+        s.install_new_chat("chat-1", "agent-1");
+        s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+        true
+    });
+    rt.frame(0.05);
+    rt
+}
+
+fn calls(s: &State, kind: WsRequestType) -> Vec<Value> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { kind: k, payload, .. } if *k == kind => Some(payload.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn with_user_turn(s: &mut State) {
+    let message = serde_json::from_value(json!({
+        "id": "turn:t0", "role": "user", "blocks": [{ "type": "text", "text": "hello" }], "streaming": false, "timestamp": 1.0
+    }))
+    .expect("a message");
+    s.chat.acp.messages.entry("chat-1".into()).or_default().push(message);
+}
+
+fn set(rt: &mut Runtime<State>, f: impl Fn(&mut State)) {
+    rt.update_if(|s, _| {
+        f(s);
+        true
+    });
+    rt.frame(0.1);
+    rt.frame(0.15);
+}
+
+#[test]
+fn a_stopped_chat_docks_resume_and_new_chat_over_a_disabled_composer() {
+    let mut rt = chat();
+    set(&mut rt, |s| s.chat.acp.sessions.get_mut("chat-1").expect("the chat").status = SessionStatus::Closed);
+    assert!(present(&rt, "chat-stopped-chat-1"), "the stopped dock shows");
+    assert!(present(&rt, "chat-stopped-chat-1-new-chat"));
+    let before = calls(&rt.state, WsRequestType::GetSessionPayload).len();
+    tap(&mut rt, "chat-stopped-chat-1-action");
+    assert_eq!(calls(&rt.state, WsRequestType::GetSessionPayload).len(), before + 1, "Resume chat reopens the chat from its history");
+    assert!(!present(&rt, "chat-stopped-chat-1"), "the dock waits while the chat reopens");
+    assert!(present(&rt, "chat-resuming-chat-1"), "Resuming chat… shows");
+}
+
+#[test]
+fn a_resume_that_leaves_the_chat_stopped_records_why() {
+    let mut rt = chat();
+    set(&mut rt, |s| s.chat.acp.sessions.get_mut("chat-1").expect("the chat").status = SessionStatus::Closed);
+    set(&mut rt, |s| s.resume_stopped_chat("chat-1"));
+    let request = rt.state.chat.lifecycle_resume_for_test("chat-1").expect("a resume in flight");
+    set(&mut rt, |s| s.resume_settled(request));
+    let error = rt.state.chat.acp.sessions["chat-1"].last_error.clone().flatten().unwrap_or_default();
+    assert!(error.contains(crate::chat_lifecycle::RESUME_FAILED_REASON), "{error}");
+}
+
+#[test]
+fn a_crashed_chat_offers_resume_chat_which_restarts_it() {
+    let mut rt = chat();
+    set(&mut rt, |s| {
+        with_user_turn(s);
+        let session = s.chat.acp.sessions.get_mut("chat-1").expect("the chat");
+        session.status = SessionStatus::Error;
+        session.last_error = Some(Some("Error: agent crashed".into()));
+    });
+    assert!(rt.state.can_retry_stopped("chat-1"));
+    assert!(present(&rt, "chat-error-chat-1-retry"), "the error notice offers Resume chat");
+    let before = calls(&rt.state, WsRequestType::GetSessionPayload).len();
+    tap(&mut rt, "chat-error-chat-1-retry");
+    assert!(rt.state.chat.acp.is_retrying_crashed("chat-1"));
+    assert_eq!(calls(&rt.state, WsRequestType::GetSessionPayload).len(), before + 1);
+}
+
+#[test]
+fn reload_stops_the_lone_process_or_asks_first_while_background_work_runs() {
+    let mut rt = chat();
+    set(&mut rt, |s| {
+        s.chat.acp.sessions.get_mut("chat-1").expect("the chat").background_commands =
+            Some(json!({ "agentId": "agent-1", "commands": [{ "state": "running" }] }));
+        s.reload_chat("chat-1");
+    });
+    assert!(present(&rt, "reload-confirm-reload"), "a running command asks first");
+    assert!(calls(&rt.state, WsRequestType::KillAgent).is_empty());
+    tap(&mut rt, "reload-confirm-reload");
+    assert_eq!(calls(&rt.state, WsRequestType::KillAgent), [json!({ "agentId": "agent-1" })]);
+    assert!(rt.state.chat.acp.is_reloading("chat-1"));
+    assert!(!present(&rt, "reload-confirm-reload"));
+}
+
+/// What the frame pump does each poll (the test runtime runs no poll).
+fn tick(rt: &mut Runtime<State>, now: f64) -> (bool, Option<f64>) {
+    let mut out = (false, None);
+    rt.update_if(|s, _| {
+        s.now = now;
+        out = s.lifecycle_tick(now);
+        true
+    });
+    rt.frame(now);
+    out
+}
+
+#[test]
+fn the_reconnect_pill_and_the_prompt_recheck_wait_out_the_grace() {
+    let mut rt = chat();
+    set(&mut rt, |s| {
+        s.status = client::link::Status::Reconnecting { tries: 1, delay_s: 1.0 };
+        let session = s.chat.acp.sessions.get_mut("chat-1").expect("the chat");
+        session.active_turn = true;
+        s.chat.acp.prompt_command_states.insert("chat-1".into(), json!({ "turnId": "t1", "outcomeUnknown": false }));
+    });
+    let (changed, next) = tick(&mut rt, 10.0);
+    assert!(!changed);
+    assert_eq!(next, Some(10.0 + crate::chat_lifecycle::RECONNECT_GRACE_S), "the poll wakes when the grace runs out");
+    assert!(!present(&rt, "chat-transport-chat-1"), "a short drop shows nothing");
+    assert!(!present(&rt, "prompt-reconcile-chat-1"));
+    let (changed, _) = tick(&mut rt, 12.0);
+    assert!(changed);
+    assert!(present(&rt, "chat-transport-chat-1"), "a longer drop shows Reconnecting…");
+    assert!(present(&rt, "prompt-reconcile-chat-1"), "the unconfirmed prompt shows its re-check");
+    set(&mut rt, |s| s.status = client::link::Status::Live);
+    tick(&mut rt, 12.5);
+    assert!(!present(&rt, "chat-transport-chat-1"));
+}
+
+#[test]
+fn a_chat_on_a_replaced_agent_version_offers_a_new_chat() {
+    let mut rt = chat();
+    set(&mut rt, |s| {
+        let acp = &mut s.chat.acp;
+        acp.sessions.get_mut("chat-1").expect("the chat").rest.insert("cwd".into(), json!("/work"));
+        let entry = acp.session_index.iter_mut().find(|e| e.get("id").and_then(Value::as_str) == Some("chat-1")).expect("the chat's index row");
+        entry.insert("agentConfigId".into(), json!("claude"));
+        acp.pending_restart_versions.insert("claude".into(), json!("1.2.3"));
+    });
+    assert!(present(&rt, "pending-restart-chat-1"));
+    assert!(present(&rt, "pending-restart-chat-1-new-chat"));
+}

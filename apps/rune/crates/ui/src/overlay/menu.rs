@@ -31,6 +31,7 @@ pub struct MenuItem {
     disabled: bool,
     submenu: Option<Box<Menu>>,
     select: Option<Box<dyn FnOnce(El) -> El>>,
+    help: Option<String>,
 }
 
 impl MenuItem {
@@ -45,7 +46,13 @@ impl MenuItem {
             disabled: false,
             submenu: None,
             select: None,
+            help: None,
         }
+    }
+    /// The hover help, such as why a disabled row is off (a `title`).
+    pub fn help(mut self, h: impl Into<String>) -> Self {
+        self.help = Some(h.into());
+        self
     }
     /// A 14 px glyph before the label (`size-3.5 mr-2`).
     pub fn icon(mut self, i: &'static rune::Icon) -> Self {
@@ -141,6 +148,9 @@ impl MenuItem {
                 layer.push(anchor(surface, &key, Placement::RightStart, 4.0));
                 layer.extend(deeper);
             }
+        }
+        if let Some(h) = self.help {
+            e = e.help(h);
         }
         if self.disabled {
             return e.opacity(0.5);

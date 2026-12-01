@@ -32,8 +32,8 @@ pub enum WorktreeFetch {
     Branches { project: String, request: u64 },
     /// The streamed `POST /worktree/create` of a progress op.
     Create { progress: String },
-    /// `POST /worktree/create-symlinks` after the dialog's create.
-    Symlinks { name: String, branch: String },
+    /// `POST /worktree/create-symlinks` after the dialog's create; the terminal opens after it.
+    Symlinks { name: String, branch: String, project: String, path: String },
     /// `POST /worktree/list` re-listing a project's worktrees; only the latest read applies.
     List { project: String, root: String, request: u64 },
     /// `/worktree/resolve-base-branch` for a launcher's New worktree.
@@ -305,7 +305,10 @@ impl State {
         match tag {
             WorktreeFetch::Branches { project, request } => self.worktree_branches(&project, request, result),
             WorktreeFetch::Create { progress } => self.worktree_created(&progress, result),
-            WorktreeFetch::Symlinks { name, branch } => self.worktree_symlinked(&name, &branch, result),
+            WorktreeFetch::Symlinks { name, branch, project, path } => {
+                self.worktree_symlinked(&name, &branch, result);
+                self.open_worktree_terminal(&project, path);
+            }
             WorktreeFetch::List { project, root, request } => {
                 if self.worktrees.list_reads.get(&project) == Some(&request) {
                     self.worktrees_listed(&project, &root, result);
@@ -360,7 +363,10 @@ impl State {
                 log::warn!("[worktree] create failed code={}", error_code(&e));
                 let why = reason(&e);
                 d.error = Some(why.clone());
+                let project = d.project.clone();
                 self.toast_error("Failed to create worktree", &why);
+                // git may have made the checkout before the reply was lost: list what exists.
+                self.reconcile_worktrees(&project);
                 return;
             }
         };
@@ -383,10 +389,22 @@ impl State {
                 body: Some(json!({ "projectPath": root, "worktreePath": created.path, "symlinkDirs": symlinks })),
                 command_id: None,
             };
-            self.worktree_request(request, WorktreeFetch::Symlinks { name: created.name.clone(), branch: created.branch.clone() });
+            let tag = WorktreeFetch::Symlinks { name: created.name.clone(), branch: created.branch.clone(), project: project.clone(), path: created.path.clone() };
+            // The terminal waits for the links, so its shell starts with them in place.
+            match &mut self.host {
+                Some(host) => host.request(request, Fetch::Worktree(tag)),
+                None => self.worktree_replied(tag, Err(HttpError::Network("not connected".into()))),
+            }
+            return self.close_new_worktree();
         }
-        if self.active_project().map(|p| p.id.as_str()) == Some(project.as_str()) {
-            self.spawn_terminal_in(None, Some(created.path.clone()));
+        self.open_worktree_terminal(&project, created.path.clone());
+        self.close_new_worktree();
+    }
+
+    /// Opens a terminal in a new worktree when its project is on screen.
+    fn open_worktree_terminal(&mut self, project: &str, path: String) {
+        if self.active_project().map(|p| p.id.as_str()) == Some(project) {
+            self.spawn_terminal_in(None, Some(path));
         } else {
             self.toasts.push(
                 self.now,
@@ -395,10 +413,12 @@ impl State {
                 Some("No active pane to open a terminal in. Switch to a workspace pane first."),
             );
         }
-        self.close_new_worktree();
     }
 
     fn worktree_symlinked(&mut self, name: &str, branch: &str, result: Result<Value, HttpError>) {
+        if let Err(e) = &result {
+            log::warn!("[worktree] symlink setup failed code={}", error_code(e));
+        }
         let statuses: Option<Vec<String>> = result.ok().and_then(|v| {
             v.as_array().map(|rows| {
                 rows.iter()
@@ -411,6 +431,7 @@ impl State {
                 let count = |s: &str| statuses.iter().filter(|x| *x == s).count();
                 let (created, skipped, failed) = (count("created"), count("skipped"), count("failed"));
                 if failed > 0 {
+                    log::warn!("[worktree] symlink setup partial: failed={failed} skipped={skipped}");
                     (
                         "Worktree created with symlink warnings",
                         format!("{created} symlink(s) created, {skipped} skipped, {failed} failed."),

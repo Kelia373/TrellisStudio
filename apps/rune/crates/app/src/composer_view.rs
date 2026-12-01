@@ -22,7 +22,22 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
             .is_some_and(|session| session.active_turn || session.open_turn_id.is_some()),
         Host::Launcher(_) => false,
     };
-    let placeholder = if place == Place::Phone {
+    // A stopped chat's field waits for Resume chat (`disabledPlaceholder`).
+    let stopped = match host {
+        Host::Chat(id) => crate::chat_view::stopped_dock(s, t, id, place == Place::Phone),
+        Host::Launcher(_) => None,
+    };
+    let closed = match host {
+        Host::Chat(id) => s.chat.acp.sessions.get(id).is_some_and(|x| x.status == model::acp::types::SessionStatus::Closed),
+        Host::Launcher(_) => false,
+    };
+    let codex = match host {
+        Host::Chat(id) => s.chat.acp.sessions.get(id).and_then(|x| x.last_error.clone().flatten()).as_deref() == Some(crate::chat_lifecycle::CODEX_SIGNED_OUT),
+        Host::Launcher(_) => false,
+    };
+    let placeholder = if stopped.is_some() && !codex {
+        "Resume the chat to send a message"
+    } else if place == Place::Phone {
         view::PHONE_PLACEHOLDER
     } else {
         view::PLACEHOLDER
@@ -37,7 +52,7 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         disabled: s.host.is_none()
             || match host {
                 Host::Launcher(id) => s.composer.launching.is_some() || !s.launcher_ready(id),
-                Host::Chat(id) => !s.chat.loaded.contains(id),
+                Host::Chat(id) => !s.chat.loaded.contains(id) || closed,
             },
         placeholder: placeholder.to_owned(),
         agent: s.agent_label(host),
@@ -65,7 +80,7 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         queue_open: (place != Place::Phone) != draft.queue_toggled,
         prompt: match host {
             Host::Chat(id) => {
-                let notice = crate::chat_view::error_notice(s, t, id);
+                let notice = stopped.or_else(|| crate::chat_view::error_notice(s, t, id));
                 let permission = s
                     .chat
                     .acp

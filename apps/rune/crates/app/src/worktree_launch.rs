@@ -135,6 +135,10 @@ impl State {
     /// A press in a launcher's strip.
     pub(crate) fn launch_workspace_act(&mut self, host: &Host, act: WorkspaceAct) {
         let Host::Launcher(project) = host else { return };
+        // A pending launch keeps the checkout it began with; only closing a menu goes through.
+        if self.composer.launching.is_some() && act != WorkspaceAct::Open(None) {
+            return;
+        }
         let (mode, existing) = self.effective_pick(project);
         let pick = self.worktrees.picks.entry(project.clone()).or_default();
         match act {

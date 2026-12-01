@@ -168,3 +168,13 @@ fn a_called_off_launch_relists_when_its_worktree_lands() {
     assert!(s.worktrees.abandoned.is_empty());
     assert!(spawns(&s).is_empty());
 }
+
+#[test]
+fn the_strip_holds_its_pick_while_a_launch_is_pending() {
+    let mut s = ready(None);
+    base_known(&mut s);
+    send(&mut s, "go");
+    s.launch_workspace_act(&launcher(), WorkspaceAct::Mode(Mode::Current));
+    s.launch_workspace_act(&launcher(), WorkspaceAct::Base("dev".into()));
+    assert_eq!(s.launch_checkout("p-a"), Ok(Checkout::New("main".into())));
+}

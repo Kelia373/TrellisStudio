@@ -42,6 +42,10 @@ pub struct ChatUi {
     pub zoomed_table: Option<String>,
     /// The link waiting for the user's "Open" (`ExternalLinkConfirm`); only one at a time.
     pub link_confirm: Option<String>,
+    /// Resumes, the reload confirm and the reconnect graces.
+    pub lifecycle: crate::chat_lifecycle::Lifecycle,
+    /// What the user typed into each agent MCP install card, by request.
+    pub mcp_cards: std::collections::BTreeMap<String, crate::mcp_card::CardForm>,
     /// Turn ends the model asked for, run after the events already delivered.
     pub(crate) deferred: Vec<Event>,
     /// Busy-queue retries the model asked for: (due on the frame clock, session, generation).
@@ -84,6 +88,8 @@ fn action(kind: WsEventType) -> Option<&'static str> {
         WsEventType::PromptComplete => "_onPromptComplete",
         WsEventType::AgentWorking => "_onAgentWorking",
         WsEventType::BackgroundCommands => "_onBackgroundCommands",
+        WsEventType::McpInstallRequest => "_onMcpInstallRequest",
+        WsEventType::McpInstallResolved => "_onMcpInstallResolved",
         _ => return None,
     })
 }
@@ -332,7 +338,7 @@ impl State {
                     json!({ "agentId": agent_id, "sessionId": session_id }),
                     Pending::Host("Could not stop the turn"),
                 ),
-                Effect::ActionRejected { message } if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) => {}
+                Effect::ActionRejected { message } if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) || self.resume_rejected() => {}
                 Effect::ActionRejected { message } => {
                     self.composer.rejected = true;
                     self.toast_error("Could not send your message", &message);
@@ -357,6 +363,7 @@ impl State {
                 Effect::RequestAutomationResync => self.automation_changed(None),
                 Effect::PersistModelCatalog { config_id, catalog } => self.persist_model_catalog(config_id, catalog),
                 Effect::ActionResolved { request, .. } if self.is_launch_hold(request) => self.launch_hold_released(request),
+                Effect::ActionResolved { request, .. } if self.is_resume(request) => self.resume_settled(request),
                 other => {
                     if let Some(other) = self
                         .run_control(other)
@@ -371,6 +378,7 @@ impl State {
         }
         self.agent_auth_prune();
         self.arm_when_turn_cleared();
+        self.mcp_cards_sync();
     }
 
     /// The prompt command's reply: the receipt, a busy host, or a refusal.

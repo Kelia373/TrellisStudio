@@ -139,6 +139,11 @@ impl State {
             crate::snapshots::CREATE | crate::snapshots::RESTORE | crate::snapshots::DELETE => self.snapshot_dialog_closed(key),
             crate::settings_mcp_dialog::DIALOG => self.mcp_ui.dialog = None,
             crate::mcp_install::INSTALL => self.install_closed(),
+            crate::chat_lifecycle::RELOAD_CONFIRM => {
+                if let Some(request) = self.chat.lifecycle.reload_confirm.take() {
+                    log::info!("[acp.reloadChat] Reload cancelled: {} background agents and {} background commands running", request.agents, request.commands);
+                }
+            }
             crate::settings_mcp_dialog::PASTE => {
                 if let Some(id) = self.mcp_ui.paste.flow.as_ref().map(|(id, _)| id.clone()) {
                     self.acp_step(model::acp::Event::CancelMcpOAuth(id));

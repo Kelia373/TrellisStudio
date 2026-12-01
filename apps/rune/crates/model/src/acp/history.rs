@@ -66,6 +66,8 @@ pub(crate) enum OpenWaiter {
     Create(super::create::CreateId),
     /// A switched chat's reopen, redirected to the session it continues in.
     Redirect(OpenId),
+    /// A reload or crashed-chat Retry of the session.
+    Restart(u64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -296,6 +298,7 @@ impl State {
                     self.on_create_failed(create, error.clone(), fx);
                 }
                 (OpenWaiter::Redirect(open), error) => self.on_redirect_opened(open, error, fx),
+                (OpenWaiter::Restart(restart), error) => self.book.restarts.done.push((restart, error.clone())),
             }
         }
     }

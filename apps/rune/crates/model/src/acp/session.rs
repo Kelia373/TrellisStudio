@@ -272,6 +272,24 @@ fn running_background(calls: &[Object], boundary: Option<&Boundary>) -> Vec<Stri
 
 impl State {
     /// `runningBackgroundSubagents(...).length > 0` for the session.
+    /// `runningBackgroundSubagents(...).length`.
+    pub(crate) fn running_background_subagent_count(&self, session_id: &str) -> usize {
+        let Some(calls) = self.tool_calls.get(session_id) else {
+            return 0;
+        };
+        let boundary = self.messages.get(session_id).and_then(|messages| {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message.role == super::types::Role::User)
+                .map(|message| Boundary {
+                    seq: message.seq,
+                    timestamp: Some(message.timestamp),
+                })
+        });
+        running_background(calls, boundary.as_ref()).len()
+    }
+
     pub(crate) fn runs_background_subagents(&self, session_id: &str) -> bool {
         let Some(calls) = self.tool_calls.get(session_id) else {
             return false;
@@ -372,6 +390,9 @@ impl State {
             return;
         }
         self.cancel_running_subagents(std::slice::from_ref(&id), env.now, fx);
+        if self.on_restarting_session_closed(&id, event.agent_id.as_deref()) {
+            return;
+        }
         let closed = Err("Error: The temporary ACP session closed unexpectedly".to_owned());
         if self.settle_collector(&id, closed) {
             return;

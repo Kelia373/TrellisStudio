@@ -62,6 +62,9 @@ mod reconcile;
 #[cfg(test)]
 mod reconcile_tests;
 mod reopen_switch;
+mod restart;
+#[cfg(test)]
+mod restart_tests;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
@@ -104,6 +107,7 @@ pub use event::Event;
 pub use switch::agent_wide_values;
 pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
 pub use history::{OpenHistoryOptions, OpenHistoryRequest};
+pub use restart::reload_confirm_text;
 pub use import::RequestId;
 use mcp::{McpBook, RegistryOp};
 pub use plan::is_plan_tool;
@@ -174,6 +178,10 @@ pub struct State {
     /// Per session, the prompt command waiting to be confirmed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompt_command_states: BTreeMap<String, Value>,
+    /// Per agent config, the version an applied update installed that its running chats do
+    /// not run yet (`pendingRestartVersions`). Agent updates fill it.
+    #[serde(default, rename = "pendingRestartVersions", skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_restart_versions: BTreeMap<String, Value>,
     /// Warm-pool keys whose prepare is running.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preparing_chat_keys: BTreeMap<String, Value>,
@@ -386,6 +394,9 @@ pub struct Book {
     /// The import listings and imports in flight.
     #[serde(skip)]
     pub(crate) imports: import::ImportBook,
+    /// The reloads and crashed-chat retries in flight.
+    #[serde(skip)]
+    pub(crate) restarts: restart::RestartBook,
     /// Session calls waiting on an authenticate on demand.
     #[serde(skip)]
     pub(crate) auth_retry: auth_retry::AuthRetryBook,
@@ -632,6 +643,8 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::MarkResumeFailed(session_id, reason) => {
             state.mark_resume_failed(&session_id, &reason);
         }
+        Event::ReloadChat(session_id) => state.reload_chat(session_id, env, &mut fx),
+        Event::RetryCrashedSession(session_id) => state.retry_crashed_session(session_id, env, &mut fx),
         Event::TurnEnd(end) => state.on_turn_end(end, env, &mut fx),
         Event::SendPrompt(session_id, text) => {
             let blocks = vec![serde_json::json!({ "type": "text", "text": text })];

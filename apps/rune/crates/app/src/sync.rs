@@ -107,6 +107,8 @@ pub(crate) enum Pending {
     ReadHistory(String),
     /// The acp model's MCP registry read.
     Mcp(Box<model::acp::Effect>),
+    /// The answer to an agent's MCP install request (`answer_mcp_install`).
+    McpInstallAnswer(Box<model::acp::Effect>),
     /// Its registry write, with what the Settings page does once it lands.
     McpSave(Box<model::acp::Effect>, Option<crate::settings_mcp::Action>),
     /// The Sub-agents page's read or change.
@@ -476,6 +478,8 @@ impl State {
             }
             Output::Reply { call, result } => self.reply(call, result),
             Output::Event(event) => self.chat_event(event),
+            Output::Subscribed(reply) => self.replay_mcp_installs(&reply.session_id, reply.pending_mcp_installs),
+            Output::Snapshot(snapshot) => self.replay_mcp_installs(&snapshot.session_id, snapshot.pending_mcp_installs),
             Output::RawEvent {
                 sid, kind, payload, ..
             } => self.browser_raw_event(sid, &kind, payload),
@@ -636,6 +640,7 @@ impl State {
             Pending::Canvas(call) => self.canvas_ws_reply(call, result),
             Pending::Browser(call) => self.browser_ws_reply(call, result),
             Pending::Mcp(effect) => self.mcp_loaded(*effect, result),
+            Pending::McpInstallAnswer(effect) => self.mcp_install_answered(*effect, result),
             Pending::McpSave(effect, action) => self.mcp_saved(*effect, action, result),
             Pending::Subagents(call) => self.subagents_answered(call, result),
             Pending::Accounts(call) => self.accounts_answered(call, result),

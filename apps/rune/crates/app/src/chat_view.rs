@@ -32,9 +32,16 @@ pub(crate) fn lenses() -> Lenses<State> {
             crate::agent_icons::view(s, t, &data, size)
         },
         edit_message: |s: &mut State, session_id, typed, tx| s.seed_composer(session_id, &typed, tx),
+<<<<<<< HEAD
         can_retry: |s: &State, session_id| s.can_offer_retry(session_id),
         retry: |s: &mut State, session_id| s.retry_last_turn(session_id),
         worktree_card: |s: &State, t, session_id| s.session_worktree_card(t, session_id),
+=======
+        can_retry: |s: &State, session_id| s.can_offer_retry(session_id) || s.can_retry_stopped(session_id),
+        retry: |s: &mut State, session_id| {
+            if s.can_offer_retry(session_id) { s.retry_last_turn(session_id) } else { s.retry_stopped(session_id) }
+        },
+>>>>>>> origin/dev
     }
 }
 
@@ -107,18 +114,40 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
             text("Loading chat…").font(sans(13.0, 400.0, 20.0)).color(c.muted_foreground),
         )
     };
+    let closed = s.chat.acp.sessions.get(session_id).is_some_and(|x| x.status == model::acp::types::SessionStatus::Closed);
     let elicitation = s.chat.acp.pending_elicitations.values().find(|e| e.session_id == *session_id);
-    let composer = match (elicitation, pending_question(s, session_id)) {
-        (Some(e), _) => elicitation_dock(s, t, e, place),
-        (None, Some(q)) => question_dock(s, t, q, place),
-        (None, None) => crate::composer_view::chat_dock(s, t, session_id, place),
+    let install = s.pending_mcp_install(session_id).filter(|_| !closed);
+    let composer = match (elicitation, install, pending_question(s, session_id)) {
+        (Some(e), _, _) => elicitation_dock(s, t, e, place),
+        (None, Some(install), _) => mcp_install_dock(s, t, session_id, install, place),
+        (None, None, Some(q)) => question_dock(s, t, q, place),
+        (None, None, None) => crate::composer_view::chat_dock(s, t, session_id, place),
     };
     let phone = place == ui::composer::view::Place::Phone;
     let mut chat = col().w_full().grow(1.0).min_h(0.0);
+    if let Some(banner) = pending_restart_banner(s, t, session_id, phone) {
+        chat = chat.child(banner);
+    }
+    if let Some(resuming) = resuming_row(s, t, session_id, phone) {
+        chat = chat.child(resuming);
+    }
     if let Some(plan) = plan_panel(s, t, session_id, phone) {
         chat = chat.child(plan);
     }
+    let body = match s.transport_pill_shown() {
+        Some(host_offline) => col()
+            .key(format!("chat-body-{session_id}"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(body)
+            .child(ui::chat::lifecycle::transport_pill(t, format!("chat-transport-{session_id}"), host_offline, phone).pin(None, Some(8.0), Some(8.0), None)),
+        None => body,
+    };
     chat = chat.child(body);
+    if let Some(notice) = reconcile_notice(s, t, session_id, phone) {
+        chat = chat.child(notice);
+    }
     if let Some(consent) = consent_card(s, t, session_id, phone) {
         chat = chat.child(consent);
     }
@@ -177,16 +206,56 @@ fn plan_panel(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> O
     Some(ui::chat::plan::panel(t, session_id, entries, collapsed, &opened, phone, lenses()))
 }
 
-/// `ChatErrorNotice` for the chat's last error, unless the reader dismissed it.
-pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> Option<El> {
+/// The error the chat shows (`activeError`): its last error, unless dismissed or the
+/// signed-out Codex note the stopped dock words itself.
+fn active_error(s: &State, session_id: &str) -> Option<String> {
     let session = s.chat.acp.sessions.get(session_id)?;
     let raw = session.last_error.clone().flatten().filter(|e| !e.is_empty())?;
-    if s.chat.reader.dismissed_error.get(session_id) == Some(&raw) {
+    (raw != crate::chat_lifecycle::CODEX_SIGNED_OUT && s.chat.reader.dismissed_error.get(session_id) != Some(&raw)).then_some(raw)
+}
+
+/// `StoppedChatDock`: a stopped chat that is not reopening says why and offers Resume chat
+/// (Sign in for a signed-out Codex chat) and New chat.
+pub(crate) fn stopped_dock(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
+    let acp = &s.chat.acp;
+    let session = acp.sessions.get(session_id)?;
+    let busy = acp.history_opening(session_id) || acp.is_reloading(session_id) || acp.is_retrying_crashed(session_id);
+    if session.status != model::acp::types::SessionStatus::Closed || busy || !s.chat.loaded.contains(session_id) {
         return None;
     }
-    let closed = session.status == model::acp::types::SessionStatus::Closed;
+    let codex = session.last_error.as_ref().and_then(Option::as_deref) == Some(crate::chat_lifecycle::CODEX_SIGNED_OUT);
+    let reason = if codex {
+        Some(crate::chat_lifecycle::CODEX_SIGNED_OUT.to_owned())
+    } else {
+        active_error(s, session_id).map(|raw| ui::chat::notice::format_agent_error(&raw))
+    };
+    let spec = ui::chat::lifecycle::Stopped {
+        key: format!("chat-stopped-{session_id}"),
+        reason,
+        action: if codex { "Sign in" } else { "Resume chat" },
+        new_chat: !codex,
+        phone,
+    };
+    let (act, new) = (session_id.to_owned(), session_id.to_owned());
+    Some(ui::chat::lifecycle::stopped_notice(
+        t,
+        spec,
+        move |s: &mut State| s.stopped_action(&act),
+        move |s: &mut State| s.stopped_new_chat(&new),
+    ))
+}
+
+/// `ChatErrorNotice` for the chat's last error, unless the reader dismissed it. A crashed or
+/// stopped chat offers Resume chat, which starts it again on a new process.
+pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> Option<El> {
+    let session = s.chat.acp.sessions.get(session_id)?;
+    let raw = active_error(s, session_id)?;
+    use model::acp::types::SessionStatus;
+    let closed = session.status == SessionStatus::Closed;
+    let stopped = matches!(session.status, SessionStatus::Closed | SessionStatus::Error);
     let busy = session.turn_busy();
-    let retry = (!busy && !closed && s.can_offer_retry(session_id)).then_some("Retry");
+    let can = if stopped { s.can_retry_stopped(session_id) } else { s.can_offer_retry(session_id) };
+    let retry = (!busy && can).then_some(if stopped { "Resume chat" } else { "Retry" });
     let (details, retried, dismissed) = (session_id.to_owned(), session_id.to_owned(), session_id.to_owned());
     let error = raw.clone();
     let spec = ui::chat::notice::Spec {
@@ -205,7 +274,9 @@ pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> O
                 open.insert(details.clone());
             }
         }),
-        retry: Box::new(move |s: &mut State| s.retry_last_turn(&retried)),
+        retry: Box::new(move |s: &mut State| {
+            if s.can_offer_retry(&retried) { s.retry_last_turn(&retried) } else { s.retry_stopped(&retried) }
+        }),
         dismiss: Box::new(move |s: &mut State| {
             s.chat.reader.dismissed_error.insert(dismissed.clone(), error.clone());
         }),
@@ -213,10 +284,96 @@ pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> O
     Some(ui::chat::notice::error_notice(t, spec, actions))
 }
 
+/// `PendingRestartBanner` over the transcript.
+fn pending_restart_banner(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
+    let (config, version) = s.pending_restart(session_id)?;
+    let opening = s.chat.lifecycle.opening.contains(&config);
+    let id = session_id.to_owned();
+    let banner = ui::chat::lifecycle::pending_restart_banner(t, format!("pending-restart-{session_id}"), &version, opening, phone, move |s: &mut State| {
+        s.open_pending_restart_chat(&id)
+    });
+    Some(col().key(format!("pending-restart-row-{session_id}")).w_full().px(if phone { 16.0 } else { 20.0 }).pt(8.0).child(banner))
+}
+
+/// "Resuming chat…" while a stopped chat reopens.
+fn resuming_row(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
+    let acp = &s.chat.acp;
+    let closed = acp.sessions.get(session_id)?.status == model::acp::types::SessionStatus::Closed;
+    if !closed || !(acp.history_opening(session_id) || acp.is_reloading(session_id) || acp.is_retrying_crashed(session_id)) {
+        return None;
+    }
+    let c = &t.colors;
+    let (font, line) = if phone { (15.0, 20.0) } else { (12.0, 16.0) };
+    Some(
+        row()
+            .key(format!("chat-resuming-{session_id}"))
+            .role("status")
+            .w_full()
+            .gap(8.0)
+            .px(if phone { 16.0 } else { 20.0 })
+            .py(6.0)
+            .items_center()
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border.alpha(0.6))
+            .fill(c.muted.alpha(0.3))
+            .child(ui::base::Spinner::new().size(12.0).decorative().build(c.muted_foreground, false))
+            .child(text("Resuming chat…").font(sans(font, 400.0, line)).color(c.muted_foreground)),
+    )
+}
+
+/// `PromptReconcileNotice` above the composer, once the prompt has waited past the grace.
+fn reconcile_notice(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
+    let (checking, unknown) = s.reconcile_shown(session_id)?;
+    let id = session_id.to_owned();
+    let notice = ui::chat::lifecycle::reconcile_notice(t, format!("prompt-reconcile-{session_id}"), checking, unknown, phone, move |s: &mut State| s.recheck_prompt(&id));
+    Some(
+        col()
+            .key(format!("prompt-reconcile-row-{session_id}"))
+            .w_full()
+            .items_center()
+            .px(if phone { 16.0 } else { 20.0 })
+            .pt(8.0)
+            .pb(4.0)
+            .child(row().w_full().max_w(ui::chat::COLUMN_MAX_W).child(notice)),
+    )
+}
+
+/// The chat's dock while an agent's MCP install request waits: the composer turned into the
+/// install card.
+fn mcp_install_dock(s: &State, t: &'static Tokens, session_id: &str, install: &serde_json::Value, place: ui::composer::view::Place) -> El {
+    let phone = place == ui::composer::view::Place::Phone;
+    let mut menus = Vec::new();
+    let card = crate::mcp_card::card(s, t, install, phone, &mut menus);
+    let mut dock = col()
+        .key(format!("mcp-install-dock-{session_id}"))
+        .w_full()
+        .items_center()
+        .px(if phone { 16.0 } else { 20.0 })
+        .pt(12.0)
+        .pb(24.0);
+    if let Some(error) = error_notice(s, t, session_id) {
+        dock = dock.child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).mb(12.0).child(error));
+    }
+    // An open choice's menu goes in the window layer (`layer`).
+    drop(menus);
+    dock.child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).child(card))
+}
+
+/// The open choice menu of an MCP install card, which floats over the window.
+fn mcp_install_menus(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+    for (request, form) in &s.chat.mcp_cards {
+        if form.choice_open.is_none() {
+            continue;
+        }
+        if let Some(install) = s.chat.acp.pending_mcp_installs.get(request) {
+            let _ = crate::mcp_card::card(s, t, install, false, layer);
+        }
+    }
+}
+
 impl State {
     /// The last user message's blocks, when one has something to send again
     /// (`canRetryLastUserTurn`) and no composer token (whose wire form the composer rebuilds).
-    fn last_user_blocks(&self, session_id: &str) -> Option<Vec<serde_json::Value>> {
+    pub(crate) fn last_user_blocks(&self, session_id: &str) -> Option<Vec<serde_json::Value>> {
         let messages = self.chat.acp.messages.get(session_id)?;
         let last = messages.iter().rev().find(|m| m.role == model::acp::types::Role::User)?;
         let text = |b: &serde_json::Value| b.get("text").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
@@ -225,8 +382,8 @@ impl State {
         (sendable && !tokens).then(|| last.blocks.clone())
     }
 
-    /// Whether the chat offers Retry (`canOfferRetry`): a live, idle chat whose last user
-    /// turn has something to send again. A crashed or stopped chat has no relaunch here yet.
+    /// Whether a live chat offers Retry (`canOfferRetry`): idle, with a last user turn that has
+    /// something to send again. A crashed or stopped chat's Retry is `can_retry_stopped`.
     pub(crate) fn can_offer_retry(&self, session_id: &str) -> bool {
         use model::acp::types::SessionStatus;
         let Some(session) = self.chat.acp.sessions.get(session_id) else { return false };
@@ -374,6 +531,37 @@ fn link_confirm(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .build(t, layer);
 }
 
+/// `ReloadChatConfirmDialog`: "Reload this chat?" while background agents or commands run.
+fn reload_confirm(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+    let Some(request) = s.chat.lifecycle.reload_confirm.as_ref() else { return };
+    if !s.overlays.is_open(crate::chat_lifecycle::RELOAD_CONFIRM) {
+        return;
+    }
+    let c = &t.colors;
+    let cancel = Button::new("Cancel")
+        .variant(ButtonVariant::Outline)
+        .size(ButtonSize::Sm)
+        .build(t)
+        .key("reload-confirm-cancel")
+        .autofocus()
+        .on_press(|s: &mut State| s.settle_reload_confirm(false));
+    let reload = Button::new("Reload anyway")
+        .variant(ButtonVariant::Destructive)
+        .size(ButtonSize::Sm)
+        .build(t)
+        .key("reload-confirm-reload")
+        .on_press(|s: &mut State| s.settle_reload_confirm(true));
+    let words = model::acp::reload_confirm_text(request.agents, request.commands);
+    Dialog::new(crate::chat_lifecycle::RELOAD_CONFIRM, "Reload this chat?")
+        .kind(DialogKind::Alert)
+        .child(text(words).font(sans(14.0, 400.0, 20.0)).color(c.muted_foreground).wrap())
+        .footer(cancel)
+        .footer(reload)
+        .open(true)
+        .on_close(|s: &mut State| s.settle_reload_confirm(false))
+        .build(t, layer);
+}
+
 impl State {
     /// `requestExternalLinkOpen`: ask before opening `url`; a second request while one waits,
     /// or an empty link, asks nothing.
@@ -402,6 +590,8 @@ impl State {
 /// The full-window table, when one is open, and the external link confirm.
 pub fn layer(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     link_confirm(s, t, layer);
+    reload_confirm(s, t, layer);
+    mcp_install_menus(s, t, layer);
     let open = s.overlays.is_open(TABLE_ZOOM);
     let Some(table) = s.chat.zoomed_table.as_deref().filter(|_| open) else {
         return;

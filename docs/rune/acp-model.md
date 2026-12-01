@@ -92,6 +92,7 @@ TypeScript lines are whole files, comments included. Every path below is under
 | `slices/prompt.ts` permission, question and elicitation handlers | 1,671 | `acp/approvals.rs` | state; `respond_*` are socket effects | 2 |
 | `slices/prompt.ts` (`_onPromptComplete`, `scheduleTurnEnd`, `_onAgentWorking`, `_onBackgroundCommands`) and `lib/agent-chat-notify.ts` `bumpTurnEndNotice` | (same) | `acp/turn.rs` | state; the deferred close and the queued send are effects | 3 |
 | `lib/agent-chat-notify.ts` `decideAgentChatNotifications` and the deferred finish in `hooks/use-agent-chat-notification.ts` | 328 | `notify/chat.rs` (the snapshot reads this store; the app delivers) | state; posting a notification is the app's | R15c |
+| `stores/reload-chat.ts` (`reloadAgentChat`, `reloadChatBlockedReason`), `retryCrashedSession` in `slices/session.ts`, the `stoppedWorkText` of `ReloadChatConfirmDialog` | 280 | `acp/restart.rs` | state; the kill or close, the reopen and the resend are effects | R15g |
 | `slices/prompt.ts` (send, cancel, queue, send-now, busy retry) and `../prompt-queue-orchestration.ts` | (same) + 277 | `acp/prompt.rs` | state; the dispatch, the cancel and the retry timer are effects | 5 |
 | `slices/prompt-reconcile.ts` | 173 | the client crate's command ledger, plus a `waiting to confirm` state | the resend is the ledger's | 11 |
 | `pending-permission-sync.ts` | 146 | `acp/approvals.rs` | state | 6 |

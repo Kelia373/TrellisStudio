@@ -52,6 +52,9 @@ mod canvas_web;
 mod cards_tests;
 mod chat;
 mod chat_images;
+mod chat_lifecycle;
+#[cfg(test)]
+mod chat_lifecycle_tests;
 mod chat_view;
 mod command_editor;
 mod command_editor_view;
@@ -118,6 +121,9 @@ mod rail;
 mod rail_forms;
 mod rail_menus;
 mod mcp_catalog;
+mod mcp_card;
+#[cfg(test)]
+mod mcp_card_tests;
 mod mcp_install;
 mod mcp_install_view;
 mod mcp_host;
@@ -529,6 +535,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.prune_thumbs();
     let (notified, next_notify) = state.notify_tick(now, tx.window_visible());
     changed |= notified;
+    let (lifecycle, next_lifecycle) = state.lifecycle_tick(now);
+    changed |= lifecycle;
     let (retried, next_retry) = state.fire_retries(now);
     let (waited, next_wait) = state.fire_readvertise_waits(now);
     let (gave_up, next_arm) = state.expire_pending_arms(now);
@@ -582,6 +590,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_preview,
         next_canvas,
         next_notify,
+        next_lifecycle,
     ];
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);

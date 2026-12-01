@@ -146,6 +146,21 @@ fn header_title(s: &State) -> String {
     }
 }
 
+/// The agent chat the phone header shows, if it shows one.
+fn header_chat(s: &State) -> Option<String> {
+    let tab = match s.quick_chat_tab() {
+        Some(tab) => tab,
+        None => match model::workspace::query(&s.workspace.store, model::workspace::Query::GetActiveTab) {
+            model::workspace::Reply::Tab(Some(tab)) => tab,
+            _ => return None,
+        },
+    };
+    match tab {
+        model::workspace::Tab::AgentChat { session_id, .. } => Some(session_id),
+        _ => None,
+    }
+}
+
 /// The full-screen drawer.
 fn drawer(s: &State, t: &'static Tokens) -> El {
     let c = &t.colors;
@@ -499,6 +514,25 @@ fn more_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec
             s.close(MORE);
             s.open_project_settings(None, None);
         }));
+    }
+    if let Some(session) = header_chat(s) {
+        // `MobileHeaderMoreSheet`'s Reload: a touch has no hover, so a disabled row says why
+        // under its label.
+        let blocked = s.chat.acp.reload_blocked_reason(&session);
+        let mut reload = mobile::sheet_row(t, glyph("RefreshCw"), "Reload this chat", false).key("more-reload-chat");
+        reload = match blocked {
+            Some(reason) => rune::col()
+                .key("more-reload-chat-row")
+                .w_full()
+                .opacity(0.7)
+                .child(reload.disabled(true))
+                .child(rune::text(reason).font(ui::type_::sans(13.0, 400.0, 18.0)).color(t.colors.muted_foreground).wrap().px(36.0).pb(8.0)),
+            None => reload.on_press(move |s: &mut State| {
+                s.close(MORE);
+                s.reload_chat(&session);
+            }),
+        };
+        rows.push(reload);
     }
     rows.push(mobile::sheet_row(t, glyph("Bug"), "Report a bug", false).on_press(|s: &mut State| {
         s.close(MORE);
