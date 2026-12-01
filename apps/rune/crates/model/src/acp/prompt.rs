@@ -137,17 +137,18 @@ impl State {
     }
 
     /// A reopened chat's last user prompt, sent again under its existing bubble
-    /// (`retryCrashedSession`); the host gets the blocks as the display too.
+    /// (`retryCrashedSession`): `blocks` on the wire, the bubble's `display` to the host.
     pub(crate) fn resend_last_prompt(
         &mut self,
         session_id: &str,
         blocks: Vec<Value>,
+        display: Vec<Value>,
         env: &mut Env<'_>,
         fx: &mut Vec<Effect>,
     ) {
         let turn = Turn {
             caller: Caller::Resend,
-            display: Some(blocks.clone()),
+            display: Some(display),
             blocks,
             queued_origin: None,
         };
@@ -229,7 +230,9 @@ impl State {
         let hold = turn.queued_origin.is_none()
             && turn.caller != Caller::Resend
             && (queued_before || retry_armed);
-        if (busy || awaiting_agent || hold) && switch.is_none() {
+        // A Retry's resend never queues: its bubble is already on screen, and a
+        // queued copy would paint a second one when it flushes (`!skipUserAppend`).
+        if (busy || awaiting_agent || hold) && switch.is_none() && turn.caller != Caller::Resend {
             let drain = !busy && !awaiting_agent && !retry_armed;
             let item = match turn.queued_origin {
                 Some(origin) => Some((origin, true)),
@@ -250,7 +253,8 @@ impl State {
         }
         let open_turn_id = env.new_id("turn");
         let guard = self.read_only_guard(session_id);
-        let previous_open_turn_id = if switch.is_some() {
+        // A resend takes over the turn its Retry painted, which never ran.
+        let previous_open_turn_id = if switch.is_some() || turn.caller == Caller::Resend {
             None
         } else {
             session.open_turn_id.clone()
@@ -262,16 +266,19 @@ impl State {
         let own_user = list.iter().rposition(|message| {
             message.role == Role::User && !message.id.starts_with(super::splice::SPLICE_PREFIX)
         });
-        let user_message_id = match (switch, own_user) {
-            _ if turn.caller == Caller::Resend => String::new(),
-            (Some(_), Some(at)) => {
+        // A Retry's resend takes over its own last bubble too, re-stamped to the
+        // turn so the host's echo is matched and a busy host takes it off again.
+        let takes_over = switch.is_some() || turn.caller == Caller::Resend;
+        let user_message_id = match (takes_over, own_user) {
+            (true, Some(at)) => {
                 list[at].id = format!("turn:{turn_id}");
                 if guard.is_some() {
                     list[at].read_only_guard.clone_from(&guard);
                 }
                 list[at].id.clone()
             }
-            (Some(_), None) if turn.display.as_ref().is_some_and(Vec::is_empty) => String::new(),
+            (true, None) if turn.caller == Caller::Resend => String::new(),
+            (true, None) if turn.display.as_ref().is_some_and(Vec::is_empty) => String::new(),
             _ => {
                 let message = ChatMessage {
                     id: format!("turn:{turn_id}"),
@@ -414,7 +421,7 @@ impl State {
                 self.fail_prompt_turn(&session_id, message.clone(), agent_dead);
                 match dispatch.caller {
                     Caller::Switch(_) => failure = Some(raw),
-                    Caller::User | Caller::Resend => fx.push(Effect::ActionRejected { message }),
+                    Caller::User | Caller::Resend => fx.push(Effect::ActionRejected { message, request: None }),
                     Caller::SendNow => {
                         if let Some(origin) = dispatch.queued_origin.clone() {
                             self.prompt_queues
@@ -422,7 +429,7 @@ impl State {
                                 .or_default()
                                 .insert(0, origin);
                         }
-                        fx.push(Effect::ActionRejected { message });
+                        fx.push(Effect::ActionRejected { message, request: None });
                     }
                     Caller::QueueFlush if !agent_dead => {
                         fx.push(Effect::warn(

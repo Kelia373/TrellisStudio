@@ -40,6 +40,16 @@ struct Restart {
     kind: Kind,
     /// When the restart began: the old process's subagents end then.
     started: f64,
+    /// A Retry's wire for the last prompt, built by the client.
+    wire: Option<RetryWire>,
+}
+
+/// The wire a client built for a chat's last prompt (`retryWireBlocks`), beside the display
+/// blocks it built it from: a resend uses it only while that is still the last prompt.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct RetryWire {
+    pub display: Vec<Value>,
+    pub wire: Vec<Value>,
 }
 
 /// The restarts in flight, by session.
@@ -135,7 +145,8 @@ impl State {
                 "Wait until this reply finishes."
             });
         }
-        if self.is_reloading(session_id) {
+        // A Retry's release or reopen is a restart too; a reload now would start a second one.
+        if self.book.restarts.runs.contains_key(session_id) {
             return Some("This chat is reloading.");
         }
         let capabilities = self.agents.get(&session.agent_id).and_then(|agent| agent.get("capabilities")).filter(|caps| !caps.is_null());
@@ -159,7 +170,7 @@ impl State {
 
     /// `retryCrashedSession`: a crashed, stopped or retired chat starts again on a new process
     /// and gets its last user prompt again. A second Retry while one runs does nothing.
-    pub(crate) fn retry_crashed_session(&mut self, session_id: String, env: &Env<'_>, fx: &mut Vec<Effect>) {
+    pub(crate) fn retry_crashed_session(&mut self, session_id: String, wire: Option<RetryWire>, env: &Env<'_>, fx: &mut Vec<Effect>) {
         if self.book.restarts.runs.contains_key(&session_id) {
             return;
         }
@@ -173,17 +184,25 @@ impl State {
         fx.push(Effect::info(RETRY_SOURCE, "Retrying a stopped chat on a new agent process".into()));
         if retired {
             let siblings = self.live_sibling_count(&session_id, &agent_id);
-            return self.release(session_id, agent_id, siblings, Kind::Retry, env, fx);
+            self.release(session_id.clone(), agent_id, siblings, Kind::Retry, env, fx);
+            return self.set_retry_wire(&session_id, wire);
         }
         self.begin_restart(&session_id, Kind::Retry, env);
+        self.set_retry_wire(&session_id, wire);
         self.reopen_restarted(session_id, fx);
     }
 
     fn begin_restart(&mut self, session_id: &str, kind: Kind, env: &Env<'_>) -> u64 {
         let book = &mut self.book.restarts;
         book.seq += 1;
-        book.runs.insert(session_id.to_owned(), Restart { id: book.seq, kind, started: env.now });
+        book.runs.insert(session_id.to_owned(), Restart { id: book.seq, kind, started: env.now, wire: None });
         book.seq
+    }
+
+    fn set_retry_wire(&mut self, session_id: &str, wire: Option<RetryWire>) {
+        if let Some(run) = self.book.restarts.runs.get_mut(session_id) {
+            run.wire = wire;
+        }
     }
 
     fn release(&mut self, session_id: String, agent_id: String, siblings: usize, kind: Kind, env: &Env<'_>, fx: &mut Vec<Effect>) {
@@ -295,8 +314,9 @@ impl State {
                         .and_then(|messages| last_own_user_prompt_blocks(messages))
                         .filter(|blocks| !blocks.is_empty())
                         .map(<[Value]>::to_vec);
-                    if let (true, Some(blocks)) = (reopened, blocks) {
-                        self.resend_last_prompt(&session_id, blocks, env, fx);
+                    if let (true, Some(display)) = (reopened, blocks) {
+                        let wire = run.wire.filter(|wire| wire.display == display).map_or_else(|| display.clone(), |wire| wire.wire);
+                        self.resend_last_prompt(&session_id, wire, display, env, fx);
                     }
                     self.suppress_queue_flush.remove(&session_id);
                     self.flush_next_queued_prompt(&session_id, env, fx);

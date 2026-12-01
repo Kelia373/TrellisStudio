@@ -227,3 +227,30 @@ fn vectors_are_not_older_than_lib_composer() {
         stale.join("\n")
     );
 }
+
+#[test]
+fn a_retry_rebuilds_the_wire_from_a_sent_message_with_pills() {
+    let doc = Doc {
+        parts: vec![
+            Part::Text("Read ".into()),
+            Part::Pill(Pill::File {
+                display: "README.md".into(),
+                abs_path: "/w/README.md".into(),
+            }),
+            Part::Text(" then ".into()),
+            Part::Pill(Pill::Skill { name: "tidy".into(), path: "/w/SKILL.md".into() }),
+        ],
+    };
+    let image = json!({ "type": "image", "mimeType": "image/png", "data": "AA==" });
+    let display = vec![json!({ "type": "text", "text": doc.display_text() }), image.clone()];
+    let wire = super::retry_wire_blocks(&display);
+    assert_eq!(
+        wire,
+        vec![
+            json!({ "type": "text", "text": "Read (README.md) then (tidy)" }),
+            image,
+            json!({ "type": "resource_link", "uri": "file:///w/README.md", "name": "README.md", "mimeType": "text/markdown" }),
+        ]
+    );
+    assert!(super::retry_wire_blocks(&[json!({ "type": "text", "text": "  " })]).is_empty());
+}

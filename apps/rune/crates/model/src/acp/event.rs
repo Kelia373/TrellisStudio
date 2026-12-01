@@ -267,9 +267,10 @@ pub enum Event {
     #[serde(rename = "reloadChat")]
     ReloadChat(String),
     /// Retry of a crashed, stopped or retired chat: reopen it on a new process and send its
-    /// last prompt again.
+    /// last prompt again. The client may pass the wire it built for that prompt
+    /// (`retryWireBlocks`); without one, or when the last prompt changed, its blocks go as they are.
     #[serde(rename = "retryCrashedSession")]
-    RetryCrashedSession(String),
+    RetryCrashedSession(String, #[serde(default)] Option<super::RetryWire>),
     #[serde(rename = "sendPrompt")]
     SendPrompt(String, String),
     #[serde(rename = "sendPromptBlocks")]

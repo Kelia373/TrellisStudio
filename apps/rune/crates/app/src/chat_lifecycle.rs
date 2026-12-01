@@ -41,7 +41,8 @@ pub struct Lifecycle {
     pub down_since: Option<f64>,
     /// Per chat, since when a prompt has waited to be confirmed.
     pub unconfirmed_since: BTreeMap<String, f64>,
-    /// Configs whose pending-restart "Open new chat" is starting a chat.
+    /// Configs whose pending-restart "Open new chat" waits for the chat's project to show its
+    /// launcher ("Opening…"); cleared once no launcher waits.
     pub opening: std::collections::BTreeSet<String>,
     /// What the last tick showed: the reconnect pill, and the chats with a prompt re-check.
     pill_shown: bool,
@@ -73,19 +74,13 @@ impl State {
         }
     }
 
-    /// A refusal while resumes wait: one whose open is over failed, and says so instead of
-    /// the composer's "Could not send your message". True when it was a resume's.
-    pub(crate) fn resume_rejected(&mut self) -> bool {
-        let done: Vec<u64> = self
-            .chat
-            .lifecycle
-            .resumes
-            .iter()
-            .filter(|(_, session)| !self.chat.acp.history_opening(session))
-            .map(|(request, _)| *request)
-            .collect();
-        let Some(request) = done.first().copied() else { return false };
-        self.chat.lifecycle.resumes.remove(&request);
+    /// A refusal of a resume's own open says so instead of the composer's "Could not send
+    /// your message". True when `request` was a resume's.
+    pub(crate) fn resume_rejected(&mut self, request: Option<u64>) -> bool {
+        let Some(request) = request else { return false };
+        if self.chat.lifecycle.resumes.remove(&request).is_none() {
+            return false;
+        }
         self.toasts.push(self.now, ui::overlay::ToastKind::Error, "Could not resume this chat. Try again.", None);
         true
     }
@@ -117,7 +112,16 @@ impl State {
         if let Some(error) = session.last_error.clone().flatten() {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }
-        self.acp_step(Event::RetryCrashedSession(session_id.to_owned()));
+        // The wire is built now from the last prompt; the model uses it if that prompt is still
+        // the last one once the chat reopens.
+        let wire = self
+            .chat
+            .acp
+            .messages
+            .get(session_id)
+            .and_then(|messages| model::acp::queries::last_own_user_prompt_blocks(messages))
+            .map(|display| model::acp::RetryWire { display: display.to_vec(), wire: ui::composer::retry_wire_blocks(display) });
+        self.acp_step(Event::RetryCrashedSession(session_id.to_owned(), wire));
     }
 
     /// The stopped dock's action: Sign in for a signed-out Codex chat opens the launcher;
@@ -191,12 +195,21 @@ impl State {
     /// The banner's Open new chat: a new chat with the same agent in the chat's folder.
     pub(crate) fn open_pending_restart_chat(&mut self, session_id: &str) {
         let Some((config, _)) = self.pending_restart(session_id) else { return };
-        if !self.chat.lifecycle.opening.insert(config.clone()) {
+        if self.pending_restart_opening(&config) {
             return;
         }
         let project = self.chat.acp.session_project_id(session_id).map(str::to_owned);
         self.open_new_chat(project.as_deref(), None, "pending-restart");
-        self.chat.lifecycle.opening.remove(&config);
+        // The launcher shows at once for the project on screen; another project shows it once
+        // that project is on screen, and the banner says "Opening…" until then.
+        if self.new_chat.when_shown.is_some() {
+            self.chat.lifecycle.opening.insert(config);
+        }
+    }
+
+    /// Whether the banner's Open new chat for `config` is still waiting on its launcher.
+    pub(crate) fn pending_restart_opening(&self, config: &str) -> bool {
+        self.new_chat.when_shown.is_some() && self.chat.lifecycle.opening.contains(config)
     }
 
     /// Notes when the link went down and when each chat's prompt started waiting, for the
@@ -226,8 +239,13 @@ impl State {
         let pill = self.transport_pill_shown().is_some();
         let reconcile: std::collections::BTreeSet<String> =
             self.chat.lifecycle.unconfirmed_since.keys().filter(|id| self.reconcile_shown(id).is_some()).cloned().collect();
+        let launcher_waits = self.new_chat.when_shown.is_some();
         let ui = &mut self.chat.lifecycle;
-        let changed = pill != ui.pill_shown || reconcile != ui.reconcile_shown;
+        let opened = !launcher_waits && !ui.opening.is_empty();
+        if opened {
+            ui.opening.clear();
+        }
+        let changed = opened || pill != ui.pill_shown || reconcile != ui.reconcile_shown;
         ui.pill_shown = pill;
         ui.reconcile_shown = reconcile;
         let next = ui

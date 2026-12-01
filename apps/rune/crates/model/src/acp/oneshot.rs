@@ -733,7 +733,7 @@ impl State {
                 request,
                 value: Value::Null,
             },
-            (Some(Err(message)), _) => Effect::ActionRejected { message },
+            (Some(Err(message)), _) => Effect::ActionRejected { message, request: None },
             (None, _) => return,
         });
     }

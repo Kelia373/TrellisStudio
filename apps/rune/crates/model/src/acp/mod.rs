@@ -107,7 +107,7 @@ pub use event::Event;
 pub use switch::agent_wide_values;
 pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
 pub use history::{OpenHistoryOptions, OpenHistoryRequest};
-pub use restart::reload_confirm_text;
+pub use restart::{RetryWire, reload_confirm_text};
 pub use import::RequestId;
 use mcp::{McpBook, RegistryOp};
 pub use plan::is_plan_tool;
@@ -644,7 +644,7 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.mark_resume_failed(&session_id, &reason);
         }
         Event::ReloadChat(session_id) => state.reload_chat(session_id, env, &mut fx),
-        Event::RetryCrashedSession(session_id) => state.retry_crashed_session(session_id, env, &mut fx),
+        Event::RetryCrashedSession(session_id, wire) => state.retry_crashed_session(session_id, wire, env, &mut fx),
         Event::TurnEnd(end) => state.on_turn_end(end, env, &mut fx),
         Event::SendPrompt(session_id, text) => {
             let blocks = vec![serde_json::json!({ "type": "text", "text": text })];

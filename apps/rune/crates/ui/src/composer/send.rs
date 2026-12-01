@@ -178,6 +178,26 @@ pub fn compose(
     }))
 }
 
+/// `retryWireBlocks`: the wire for sending a user message again from its display (token)
+/// blocks, built like a fresh send: the wire text, the original non-text blocks, and a
+/// `resource_link` per mentioned file. No skill paths are at hand, so a skill pill reads
+/// `(name)`; mentioned chats get no transcript (as the composer's send).
+pub fn retry_wire_blocks(display: &[Value]) -> Vec<Value> {
+    let token_text: String = display
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .map(|b| b["text"].as_str().unwrap_or_default())
+        .collect();
+    let wire_text = wire::wire_text(&token_text, &[], None);
+    let mut blocks = Vec::new();
+    if !js_trim(&wire_text).is_empty() {
+        blocks.push(json!({ "type": "text", "text": wire_text }));
+    }
+    blocks.extend(display.iter().filter(|b| b["type"] != "text").cloned());
+    blocks.extend(file_mention_blocks(&token_text));
+    dedupe(blocks)
+}
+
 /// `fileMentionBlocks`: a `resource_link` per mentioned file (not folder), once per path.
 pub fn file_mention_blocks(value: &str) -> Vec<Value> {
     let mut seen = Vec::new();
