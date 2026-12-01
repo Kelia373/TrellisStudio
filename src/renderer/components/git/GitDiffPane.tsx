@@ -49,7 +49,7 @@ const CHROME = {
     showText: true
   },
   mobile: {
-    header: 'min-h-14 py-1 pl-1 pr-14',
+    header: 'min-h-14 py-1 pl-1 pr-2',
     track: 'h-12',
     segment: 'h-11 min-w-11 justify-center',
     segmentIcon: 16,

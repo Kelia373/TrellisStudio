@@ -161,7 +161,7 @@ export function MobileWorkspaceShell({
         <MobileSheetContent
           title="Git changes"
           className="h-[calc(90dvh-env(safe-area-inset-top))] max-h-[calc(90dvh-env(safe-area-inset-top))] [&>div:last-child]:flex-1"
-          bodyClassName="gap-0 p-0 pb-[env(safe-area-inset-bottom)]"
+          bodyClassName="gap-0 p-0 pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom)]"
           aria-label="Git changes"
           aria-describedby={undefined}
           onCloseAutoFocus={sheetCloseAutoFocus('git-sheet')}
