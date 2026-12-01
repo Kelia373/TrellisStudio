@@ -468,3 +468,16 @@ fn git_tab(s: &State) -> (String, String) {
         })
         .expect("a Git tab")
 }
+
+#[test]
+fn the_phone_sheet_on_a_worktree_ignores_another_working_copys_selected_file() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.git_step(model::git::Event::SetSelectedFile(Some("src/a.rs".into())));
+    s.git.selected_cwd = Some("/w/alpha".into());
+    s.open_git_sheet(Some("/w/alpha".into()));
+    assert!(s.sheet_diff().is_some(), "the project's own selection shows in its sheet");
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    assert_eq!(s.git_sheet_cwd().as_deref(), Some("/w/alpha-wt"));
+    assert!(s.sheet_diff().is_none(), "alpha's selected file is not the worktree sheet's");
+}

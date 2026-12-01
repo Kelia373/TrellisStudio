@@ -745,7 +745,8 @@ pub fn phone_panel(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mu
     let Some(cwd) = s.git_sheet_cwd() else {
         return parts::empty_changes(t, Some("not a git repository"));
     };
-    if let Some(file) = s.git.cache.selected_file.clone() {
+    // Only a file selected in this folder: another working copy's selection is not the sheet's.
+    if let Some(file) = s.git.cache.selected_file.clone().filter(|_| s.git.selected_cwd.as_deref() == Some(cwd.as_str())) {
         let c = &t.colors;
         let back = row()
             .key("git-sheet-back")

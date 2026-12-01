@@ -649,12 +649,16 @@ impl State {
     }
 
     /// The phone sheet's open diff, under the sheet's own view key.
-    fn sheet_diff(&self) -> Option<(String, String, String, bool)> {
+    pub(crate) fn sheet_diff(&self) -> Option<(String, String, String, bool)> {
         if !self.overlays.is_open(GIT_SHEET) {
             return None;
         }
         let file = self.git.cache.selected_file.clone()?;
-        Some((GIT_SHEET.to_owned(), self.git_sheet_cwd()?, file, self.git.selected_staged))
+        let cwd = self.git_sheet_cwd()?;
+        if self.git.selected_cwd.as_deref() != Some(cwd.as_str()) {
+            return None;
+        }
+        Some((GIT_SHEET.to_owned(), cwd, file, self.git.selected_staged))
     }
 
     /// `DiffTab`'s `load`: one quiet read per key at a time.

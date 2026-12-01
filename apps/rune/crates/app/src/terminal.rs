@@ -48,8 +48,11 @@ pub struct TerminalUi {
     pub names: BTreeMap<String, String>,
     /// Per project, the terminal layout's list as last read or written (`terminals/<id>`).
     pub(crate) layouts: BTreeMap<String, Vec<Value>>,
-    /// Per project, the list last written, or taken as written right after the read.
-    pub(crate) layout_written: BTreeMap<String, Vec<Value>>,
+    /// Per project, the list and active terminal last written, or taken as written right
+    /// after the read.
+    pub(crate) layout_written: BTreeMap<String, (Vec<Value>, Option<String>)>,
+    /// Per project, when its last layout write failed: it is written again after a pause.
+    pub(crate) layout_failed: BTreeMap<String, f64>,
     /// Terminals opened so far, which numbers the next tab's name.
     opened: usize,
     next_call: CallId,
@@ -309,10 +312,12 @@ impl State {
             return;
         };
         let (id, claim, cols, rows, pid) = (session.id.clone(), session.claim.clone(), session.cols, session.rows, session.pid);
+        let project = session.project_id.clone();
         log::info!("[term] re-attaching restored terminal {id} (pid {pid})");
         self.terminal_attach(&id, &claim, cols, rows);
-        // The name it had before the restart (`PersistedTerminal.name`).
-        let saved = self.workspace.project().and_then(|p| self.terms.layouts.get(p)).and_then(|l| model::persistence::terminal_layout::saved_name(l, &id));
+        // The name it had before the restart (`PersistedTerminal.name`), from its own
+        // project's layout: the reply can land after a project switch.
+        let saved = self.terms.layouts.get(&project).and_then(|l| model::persistence::terminal_layout::saved_name(l, &id));
         if let Some(name) = saved {
             self.terms.names.insert(id, name);
         }

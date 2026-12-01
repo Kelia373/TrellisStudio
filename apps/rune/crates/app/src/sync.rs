@@ -62,6 +62,8 @@ pub(crate) enum Pending {
     WriteShared(Shared),
     ListChats,
     Write(String),
+    /// A project's terminal layout (`terminals/<id>`): a failed write is tried again.
+    WriteTerminalLayout(String),
     WritePrefs(String),
     /// A host command; a refusal shows as a toast with this text.
     Host(&'static str),
@@ -720,6 +722,7 @@ impl State {
                 };
                 self.workspace_read(&project_id, record, terminals);
             }
+            Pending::WriteTerminalLayout(project_id) => self.terminal_layout_written(&project_id, result.map(|_| ())),
             Pending::Write(key) => {
                 if let Err(e) = result {
                     log::warn!("[app] writing {key} failed: {}: {}", e.code, e.message);

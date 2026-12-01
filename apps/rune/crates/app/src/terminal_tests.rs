@@ -110,3 +110,54 @@ fn a_restored_terminal_takes_its_saved_name() {
     s.terminal_restored(90, Ok(reply));
     assert_eq!(s.terms.names.get("pty-1").map(String::as_str), Some("server"), "the name it had before the restart");
 }
+
+/// The call of the last terminal layout write.
+fn last_layout_call(s: &crate::State) -> u64 {
+    s.sync
+        .sent
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            client::ws::Command::Call { call, payload, .. } if payload["key"].as_str().is_some_and(|k| k.ends_with("/terminals/p-a")) && payload.get("value").is_some() => Some(*call),
+            _ => None,
+        })
+        .expect("a layout write")
+}
+
+#[test]
+fn a_new_active_terminal_and_a_failed_write_are_saved_again() {
+    let mut s = alpha_with_layout(serde_json::Value::Null);
+    spawned(&mut s, 41, "pty-1");
+    spawned(&mut s, 42, "pty-2");
+    s.persist_workspace();
+    assert_eq!(layout_writes(&s).last().expect("saved")["activeTerminalId"], "pty-2");
+    let pane = s.workspace.tree().active_pane_id.clone();
+    let tab = model::workspace::leaves(s.workspace.root())
+        .into_iter()
+        .flat_map(|leaf| leaf.tabs.iter())
+        .find(|t| matches!(t, model::workspace::Tab::Terminal { terminal_id, .. } if terminal_id == "pty-1"))
+        .map(|t| t.id().to_owned())
+        .expect("pty-1's tab");
+    s.workspace.step(model::workspace::Event::SetActiveTab(pane, tab));
+    s.persist_workspace();
+    assert_eq!(layout_writes(&s).last().expect("saved")["activeTerminalId"], "pty-1", "picking another terminal is saved");
+    let writes = layout_writes(&s).len();
+    let call = last_layout_call(&s);
+    s.apply(client::ws::Output::Reply { call, result: Err(troupe_protocol::ws::WsError { code: "STORE".into(), message: "disk".into(), details: None }) });
+    s.now += 1.0;
+    s.persist_workspace();
+    assert_eq!(layout_writes(&s).len(), writes, "a failed write waits before it is tried again");
+    s.now += 5.0;
+    s.persist_workspace();
+    assert_eq!(layout_writes(&s).len(), writes + 1, "then the layout is written again");
+}
+
+#[test]
+fn a_restore_reply_after_a_project_switch_names_from_its_own_project() {
+    let mut s = alpha_with_layout(serde_json::Value::Null);
+    s.terms.layouts.insert("p-b".into(), vec![json!({ "id": "pty-7", "name": "beta logs", "shell": "bash" })]);
+    s.terms.sessions.restore(91, "p-b", "pty-7");
+    let reply = json!({ "projectId": "p-b", "terminals": [{ "id": "pty-7", "shell": "bash", "cwd": "/b", "pid": 8, "cols": 80, "rows": 24, "claim": "c2" }] });
+    s.terminal_restored(91, Ok(reply));
+    assert_eq!(s.terms.names.get("pty-7").map(String::as_str), Some("beta logs"));
+}
