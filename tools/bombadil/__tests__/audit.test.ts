@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   buildCellMatrix,
   checkBudget,
+  DEFAULT_BUDGET_USD,
   estimateCostUsd,
   parseAuditArgs,
   requireModalEnv
@@ -178,6 +179,26 @@ describe('Modal audit matrix and budget guard', () => {
     expect(exitCode).not.toBe(0)
     expect(stdout.trim()).toBe('cells 96, estimate $8.47')
     expect(stderr.trim()).toBe('estimate $8.47 exceeds budget $5')
+  })
+
+  test('audit.ts defaults --budget-usd to 15 and refuses runs exceeding $15', async () => {
+    const defaults = parseAuditArgs(['--sha', 'deadbeef'])
+    expect(defaults.budgetUsd).toBe(DEFAULT_BUDGET_USD)
+    expect(defaults.budgetUsd).toBe(15)
+
+    const proc = Bun.spawn(
+      ['bun', AUDIT_CLI, '--sha', 'deadbeef', '--runs', '30', '--minutes', '10'],
+      { stdout: 'pipe', stderr: 'pipe' }
+    )
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited
+    ])
+
+    expect(exitCode).not.toBe(0)
+    expect(stdout.trim()).toBe('cells 180, estimate $15.88')
+    expect(stderr.trim()).toBe('estimate $15.88 exceeds budget $15')
   })
 
   test('parseAuditArgs validates flags and filters clients and profiles', () => {

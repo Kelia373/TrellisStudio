@@ -12,6 +12,7 @@ export const MAX_CELL_MINUTES = 25
 
 export const DEFAULT_REPO = 'gnoviawan/troupe'
 export const DEFAULT_OUT_DIR = '/tmp/troupe-ui-audit'
+export const DEFAULT_BUDGET_USD = 15
 export const INPUTS_VOLUME_NAME = 'troupe-audit-inputs'
 export const RUNS_VOLUME_NAME = 'troupe-audit-runs'
 
@@ -201,7 +202,7 @@ export function parseAuditArgs(argv: readonly string[]): AuditCliOptions {
   let sha = ''
   let runs = 16
   let minutes = 10
-  let budgetUsd = 15
+  let budgetUsd = DEFAULT_BUDGET_USD
   let runId: string | undefined
   let outDir = DEFAULT_OUT_DIR
   let repo = DEFAULT_REPO
