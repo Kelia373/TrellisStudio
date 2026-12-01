@@ -14,6 +14,8 @@ use troupe_editor::{Editor, Rope};
 
 use crate::Level;
 
+pub mod html_preview;
+pub mod images;
 pub mod markdown;
 pub mod media;
 
