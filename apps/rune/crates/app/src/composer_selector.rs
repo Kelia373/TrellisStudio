@@ -646,7 +646,7 @@ impl State {
         self.write(&key, catalog, Pending::Write(key.clone()));
     }
 
-    fn fetch_acp_catalog(&mut self) {
+    pub(crate) fn fetch_acp_catalog(&mut self) {
         if self.composer.selector.acp_catalog_asked {
             return;
         }
@@ -664,6 +664,7 @@ impl State {
                 self.composer.selector.acp_catalog_asked = false;
             }
         }
+        self.folder_picker_catalog_settled();
     }
 
     pub(crate) fn selector_replied(&mut self, call: SelectorCall, result: Result<Option<Value>, WsError>) {

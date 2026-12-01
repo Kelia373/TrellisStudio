@@ -392,6 +392,9 @@ impl State {
                 crate::host::Fetch::Catalog(tag) => self.catalog_fetched(tag, result),
                 crate::host::Fetch::Automation(tag) => self.automation_replied(tag, result),
                 crate::host::Fetch::Canvas(tag) => self.canvas_fetched(tag, result),
+                crate::host::Fetch::Browse { session, path } => self.folder_picker_listed(session, &path, result),
+                crate::host::Fetch::FolderEmpty(path) => self.folder_emptiness(path, result),
+                crate::host::Fetch::NewProject(run) => self.new_project_answered(run, result),
                 tag => self.editor_fetched(tag, result),
             }
         }
@@ -706,18 +709,24 @@ impl State {
                     self.toast_error(what, &e.message);
                 }
             }
-            Pending::AddProject(id) => match result {
-                Ok(_) => {
-                    self.sync.select_when_listed = Some(id.clone());
-                    if self.projects.store.projects.iter().any(|p| p.id == id) {
-                        self.select_project(&id);
+            Pending::AddProject(id) => {
+                // A new project's creation run reports its own failure.
+                let ran = self.new_project_registered(&id, result.as_ref().map(|_| ()).map_err(|e| e.message.clone()));
+                match result {
+                    Ok(_) => {
+                        self.sync.select_when_listed = Some(id.clone());
+                        if self.projects.store.projects.iter().any(|p| p.id == id) {
+                            self.select_project(&id);
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("[app] add_project failed: {}: {}", e.code, e.message);
+                        if !ran {
+                            self.toast_error("Failed to create the project", &e.message);
+                        }
                     }
                 }
-                Err(e) => {
-                    log::warn!("[app] add_project failed: {}: {}", e.code, e.message);
-                    self.toast_error("Failed to create the project", &e.message);
-                }
-            },
+            }
             Pending::Payload(effect) => self.history_payload_read(*effect, result),
             Pending::WriteWorkspace(project_id) => {
                 if let Err(e) = result {
@@ -965,9 +974,10 @@ impl State {
         self.call(kind, payload, Pending::Host(what));
     }
 
-    /// `add_project`, then a switch to it once the registry lists it.
-    pub(crate) fn add_project(&mut self, name: &str, path: &str, color: &str) {
-        let id = crate::ids::uuid();
+    /// `add_project` under the id the caller minted, then a switch to it once the registry
+    /// lists it.
+    pub(crate) fn register_project(&mut self, id: &str, name: &str, path: &str, color: &str) {
+        let id = id.to_owned();
         self.call(
             WsRequestType::AddProject,
             json!({ "id": id, "name": name, "path": path, "color": color }),

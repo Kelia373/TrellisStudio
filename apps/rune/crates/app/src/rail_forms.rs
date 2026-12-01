@@ -1,8 +1,8 @@
-//! The rail's forms: the new project and new group modals (`NewProjectModal`,
-//! `NewGroupModal`) and the inline rename field a project or group row turns into.
+//! The rail's forms: the new group modal (`NewGroupModal`; the new project modal is
+//! `new_project_view`) and the inline rename field a project or group row turns into.
 
 use model::projects::{Event as ProjectEvent, ProjectUpdates};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, icon, row, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, text, text_input};
 use theme::Tokens;
 use ui::overlay::Modal;
 use ui::type_::sans;
@@ -39,116 +39,9 @@ fn caption(t: &Tokens, label: &str) -> El {
         .mb(4.0)
 }
 
-pub fn build(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
-    new_project(s, t, layer);
+pub fn build(s: &State, t: &'static Tokens, phone: bool, window_h: f32, layer: &mut Vec<El>) {
+    crate::new_project_view::build(s, t, phone, window_h, layer);
     new_group(s, t, layer);
-}
-
-/// The folder name at the end of a path: the default project name.
-fn basename(path: &str) -> &str {
-    path.trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-}
-
-fn new_project(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
-    if !s.overlays.is_open(NEW_PROJECT) {
-        return;
-    }
-    let c = &t.colors;
-    let r = &s.rail;
-    let can_create = !r.project_path.text.trim().is_empty();
-    let browse = row()
-        .key("browse")
-        .role("button")
-        .label("Browse")
-        .h(34.0)
-        .px(12.0)
-        .items_center()
-        .radius(4.0)
-        .fill(c.secondary)
-        .border(1.0, c.border)
-        .child(
-            text("Browse")
-                .font(sans(12.0, 400.0, 16.0))
-                .color(c.foreground),
-        )
-        .on_press(|s: &mut State| s.toast_later("Browsing the server's folders"));
-    let path = row()
-        .key("root-row")
-        .w_full()
-        .gap(8.0)
-        .child(
-            field(
-                t,
-                &r.project_path,
-                "No directory selected",
-                "Root Directory",
-            )
-            .key("project-path")
-            .grow(1.0)
-            .autofocus()
-            .on_edit(|s: &mut State| &mut s.rail.project_path)
-            .on_submit(|s: &mut State, _tx: &mut Tx| s.create_project()),
-        )
-        .child(browse);
-    let name = field(t, &r.project_name, "My Project", "Project Name")
-        .key("project-name")
-        .on_edit(|s: &mut State| &mut s.rail.project_name)
-        .on_submit(|s: &mut State, _tx: &mut Tx| s.create_project());
-    let chevron = theme::icons::named("ChevronRight").expect("bundled icon");
-    let advanced = row()
-        .key("advanced")
-        .role("button")
-        .label("Advanced options")
-        .gap(4.0)
-        .items_center()
-        .child(icon(chevron, 12.0).color(c.muted_foreground))
-        .child(
-            text("Advanced options")
-                .font(sans(12.0, 500.0, 16.0))
-                .color(c.muted_foreground),
-        )
-        .on_press(|s: &mut State| s.toast_later("Advanced project options"));
-    let note = text(
-        "On the web client, this project is saved on the server. It persists across server restarts when the server is configured with a projects registry file; on a memory-only server it is lost when the server restarts.",
-    )
-    .font(sans(12.0, 400.0, 19.5))
-    .color(c.muted_foreground)
-    .wrap()
-    .w_full()
-    .padding(12.0)
-    .radius(6.0)
-    .fill(c.secondary.alpha(0.5));
-    let cancel = Button::new("Cancel")
-        .variant(ButtonVariant::Ghost)
-        .size(ButtonSize::Sm)
-        .build(t)
-        .key("cancel")
-        .on_press(|s: &mut State| s.close(NEW_PROJECT));
-    let create = Button::new("Create")
-        .size(ButtonSize::Sm)
-        .disabled(!can_create)
-        .build(t)
-        .key("create")
-        .on_press(|s: &mut State| s.create_project());
-    Modal::new(NEW_PROJECT, "Create New Project")
-        .width(520.0)
-        .child(
-            col()
-                .w_full()
-                .child(caption(t, "Root Directory"))
-                .child(path),
-        )
-        .child(col().w_full().child(caption(t, "Project Name")).child(name))
-        .child(advanced)
-        .child(note)
-        .footer(cancel)
-        .footer(create)
-        .open(true)
-        .on_close(|s: &mut State| s.close(NEW_PROJECT))
-        .build(t, layer);
 }
 
 fn new_group(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
@@ -228,22 +121,6 @@ pub fn rename_field(t: &Tokens, edit: &TextEdit) -> El {
 }
 
 impl State {
-    fn create_project(&mut self) {
-        let path = self.rail.project_path.text.trim().to_owned();
-        if path.is_empty() {
-            return;
-        }
-        let typed = self.rail.project_name.text.trim().to_owned();
-        let name = if typed.is_empty() {
-            basename(&path).to_owned()
-        } else {
-            typed
-        };
-        let colour = self.rail.project_colour.unwrap_or("blue");
-        self.add_project(&name, &path, colour);
-        self.close(NEW_PROJECT);
-    }
-
     fn create_group(&mut self) {
         let name = self.rail.group_name.text.trim().to_owned();
         if name.is_empty() {
