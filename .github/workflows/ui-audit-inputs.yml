@@ -97,9 +97,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ needs.resolve.outputs.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Check out verified audit commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid resolved commit SHA." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$TARGET_SHA" HEAD 2>/dev/null; then
+            git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+            if ! git branch -r --contains "$TARGET_SHA" | grep -q 'origin/'; then
+              echo "Refusing commit not reachable from a repository branch." >&2
+              exit 1
+            fi
+          fi
+          git checkout --detach "$TARGET_SHA"
 
       - name: Install Linux dependencies
         run: |
@@ -209,9 +227,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ needs.resolve.outputs.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Check out verified audit commit
+        shell: bash
+        env:
+          TARGET_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid resolved commit SHA." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$TARGET_SHA" HEAD 2>/dev/null; then
+            git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+            if ! git branch -r --contains "$TARGET_SHA" | grep -q 'origin/'; then
+              echo "Refusing commit not reachable from a repository branch." >&2
+              exit 1
+            fi
+          fi
+          git checkout --detach "$TARGET_SHA"
 
       # Keep `toolchain` equal to apps/rune/rust-toolchain.toml's channel.
       - name: Setup Rust
