@@ -13,6 +13,7 @@ import {
 } from '@antithesishq/bombadil/browser/defaults'
 import { clicks, inputs, scroll, waitOnce } from '@antithesishq/bombadil/browser/defaults/actions'
 import {
+  activeDialogControlKeys,
   excludedSubmitRects,
   findControlElement,
   isExcludedBugReportSubmit,
@@ -96,6 +97,8 @@ const pendingFirstAction = extract((state) => {
 })
 
 const blockedSubmitRects = extract((state) => excludedSubmitRects(state.document, state.window))
+
+const dialogControlKeys = extract((state) => activeDialogControlKeys(state.document, state.window))
 
 const composerControl = extract((state) => {
   const doc = state.document
@@ -204,6 +207,8 @@ export const forcedFirstAction = actions(() => {
 
 const pressNamedControls = actions(() => {
   const state = uiState.current
+  const inDialog = dialogControlKeys.current
+  const allowedInDialog = inDialog && inDialog.length > 0 ? new Set(inDialog) : null
   const seen = new Set<string>()
   const result: ActionTemplate[] = []
   for (const control of state.controls) {
@@ -211,6 +216,7 @@ const pressNamedControls = actions(() => {
     if (!PRESSABLE_ROLES.has(control.role)) continue
     if (isExcludedBugReportSubmit(control.name, state.dialog)) continue
     const key = `${control.role}\u0000${control.name}`
+    if (allowedInDialog && !allowedInDialog.has(key)) continue
     if (seen.has(key)) continue
     seen.add(key)
     result.push(pressByName(control.role, control.name))

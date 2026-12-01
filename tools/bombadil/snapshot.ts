@@ -401,6 +401,32 @@ export function findControlElement(
   return fallback
 }
 
+/**
+ * Return `"role\0name"` keys for visible controls inside the currently open
+ * dialog (or `null` when no dialog is open). Keeps modal exploration inside
+ * the active dialog instead of clicking behind its backdrop.
+ */
+export function activeDialogControlKeys(document: Document, window: Window): string[] | null {
+  const { client, roots } = collectRoots(document, window)
+  if (roots.length === 0) return null
+  const isMirror = client === 'rune'
+  const hasLayout = documentHasLayout(document)
+  const dialogEl = findOpenDialogElement(roots, window, hasLayout, isMirror)
+  if (!dialogEl) return null
+  const keys: string[] = []
+  for (const el of dialogEl.querySelectorAll(CONTROL_SELECTOR)) {
+    if (!isElementVisible(el, window, hasLayout, isMirror)) continue
+    const role = resolveRole(el)
+    if (!role || !INTERACTIVE_ROLES.has(role)) continue
+    const { name, activeFromName } = normalizeControlName(rawAccessibleName(document, el))
+    if (!name) continue
+    const state = resolveControlState(el, activeFromName)
+    if (state.disabled) continue
+    keys.push(`${role}\u0000${name}`)
+  }
+  return keys
+}
+
 /** Bounding boxes of excluded Report a bug Submit controls, so coordinate clicks never hit them. */
 export function excludedSubmitRects(
   document: Document,
