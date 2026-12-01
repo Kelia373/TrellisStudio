@@ -52,12 +52,13 @@ static FENCED: LazyLock<regex_lite::Regex> =
     LazyLock::new(|| regex_lite::Regex::new(r"```(?:sh|shell|bash)?\s*\n((?s:.)*?)```").expect("valid pattern"));
 
 /// `extractSuggestedCommands`: the bodies of the reply's `sh`, `shell`, `bash` or bare fenced
-/// blocks that are one line with no control character, so inserting one cannot run it.
+/// blocks that are one line and pass [`insertable`], the check Insert runs, so every offered
+/// command inserts (and inserting one cannot run it).
 pub fn suggested_commands(markdown: &str) -> Vec<String> {
     FENCED
         .captures_iter(markdown)
         .filter_map(|c| c.get(1).map(|m| m.as_str().trim().to_owned()))
-        .filter(|body| !body.is_empty() && !body.chars().any(|ch| (ch as u32) < 0x20 || ch == '\u{7f}'))
+        .filter(|body| !body.is_empty() && insertable(body))
         .collect()
 }
 
@@ -137,7 +138,9 @@ pub fn assist_card(s: &State, t: &'static Tokens, id: &str) -> Option<El> {
                 .radius(4.0)
                 .hover(c.accent)
                 .child(icon(glyph("X"), 14.0).color(c.muted_foreground))
-                .on_press(|s: &mut State| s.terms.assist = None),
+                .on_press(|s: &mut State| {
+                    s.close_terminal_assist();
+                }),
         );
     let body = match &assist.status {
         AssistStatus::Loading => text("Asking the configured agent…")
@@ -214,15 +217,18 @@ impl State {
     /// goes to the selected agent in a hidden one-shot session, with the terminal's folder and
     /// its last exit code; the card says so until the answer comes back.
     pub(crate) fn terminal_assist(&mut self, id: &str, kind: AssistKind) {
+        // A run still out for the card it replaces is called off.
+        self.abandon_terminal_assist();
         let selection = self.terminal_selection_text(id).map(|t| t.trim().to_owned()).unwrap_or_default();
         let session = self.terms.sessions.get(id);
-        let cwd = session.map(|s| s.cwd.clone()).filter(|cwd| !cwd.is_empty());
+        // An unknown folder goes as "": the model answers that it is not known yet.
+        let cwd = session.map(|s| s.cwd.clone()).unwrap_or_default();
         let exit_code = session.and_then(|s| s.last_exit_code).map_or(Value::Null, Value::from);
-        let Some(cwd) = cwd.filter(|_| !selection.is_empty()) else {
+        if selection.is_empty() {
             let status = AssistStatus::Error("Select some terminal output first".into());
             self.terms.assist = Some(Assist { terminal: id.to_owned(), kind, status, request: None });
             return;
-        };
+        }
         self.terms.assist_seq += 1;
         let request = ASSIST_BASE + self.terms.assist_seq;
         let status = AssistStatus::Loading;
@@ -230,6 +236,14 @@ impl State {
         let name = if kind == AssistKind::Fix { "fix" } else { "explain" };
         log::info!("[term] terminal assist ({name}) asked for {id}");
         self.acp_step(model::acp::Event::AssistTerminal(name.to_owned(), cwd, selection, exit_code, request));
+    }
+
+    /// The card's run is no longer wanted: its temporary session is cancelled and disposed.
+    fn abandon_terminal_assist(&mut self) {
+        if let Some(request) = self.terms.assist.as_mut().and_then(|a| a.request.take()) {
+            log::info!("[term] a terminal assist was called off");
+            self.acp_step(model::acp::Event::AbandonOneShot(request));
+        }
     }
 
     /// An assist run answered: its card shows the reply or why it failed. A card closed or
@@ -249,6 +263,7 @@ impl State {
 
     /// Closes the assist card (Escape, ✕). False when none was open.
     pub(crate) fn close_terminal_assist(&mut self) -> bool {
+        self.abandon_terminal_assist();
         self.terms.assist.take().is_some()
     }
 

@@ -180,6 +180,7 @@ mod sync;
 mod term_host;
 mod term_input;
 mod term_keys;
+mod term_close;
 mod term_menu;
 mod term_select;
 mod terminal;
@@ -555,6 +556,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump(now);
     changed |= state.worktree_autoname();
     changed |= state.pump_viewers();
+    state.sync_terminal_close_setting();
     changed |= state.pump_terminals(now);
     changed |= state.blink_flipped();
     state.sync_chats();

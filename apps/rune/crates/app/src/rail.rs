@@ -109,6 +109,8 @@ impl State {
     fn forget(&mut self, key: &str) {
         let r = &mut self.rail;
         match key {
+            // A rename still open when the drawer goes is kept, as React's field does on blur.
+            crate::DRAWER => self.drawer_end_rename(true),
             crate::ssh::EDITOR => {
                 self.ssh.form.password = TextEdit::default();
                 self.ssh.form.passphrase = TextEdit::default();

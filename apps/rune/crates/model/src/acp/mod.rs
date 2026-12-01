@@ -603,6 +603,7 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         }
         Event::DraftBugReport(input, request) => state.draft_bug_report(input, request, &mut fx),
         Event::OneShotTimerDue(timer) => state.on_oneshot_timer(&timer, &mut fx),
+        Event::AbandonOneShot(request) => state.abandon_oneshot(request, &mut fx),
         Event::ReplayEnd(end) => state.on_replay_end(&end, &mut fx),
         Event::PrewarmAgent(config_id, cwd) => {
             let options = ensure::EnsureOptions {

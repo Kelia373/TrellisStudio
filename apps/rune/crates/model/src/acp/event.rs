@@ -148,6 +148,10 @@ pub enum Event {
     /// A timer an [`Effect::StartOneShotTimer`] started ran out.
     #[serde(skip_deserializing)]
     OneShotTimerDue(Effect),
+    /// The caller no longer wants the answer of the one-shot run it started as this request
+    /// (a terminal assist card closed or asked again): its session is cancelled and disposed.
+    #[serde(skip_deserializing)]
+    AbandonOneShot(super::import::RequestId),
     #[serde(rename = "openHistorySession")]
     OpenHistorySession(super::history::OpenHistoryRequest),
     /// The replay window an [`Effect::EndReplay`] asked to close.

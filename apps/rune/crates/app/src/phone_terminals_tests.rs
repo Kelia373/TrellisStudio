@@ -4,6 +4,7 @@ use serde_json::json;
 use troupe_protocol::terminal::WebTerminalRequestType;
 
 use super::{RENAME_FIELD, Section, rows};
+use crate::term_close::KEY as CLOSE_KEY;
 use crate::State;
 use crate::tests::{present, tap};
 
@@ -104,6 +105,14 @@ fn a_row_shows_its_terminal_renames_it_and_closes_it() {
     rt.state.reap_closed_tabs();
     rt.state.terms.sent.clear();
     tap(&mut rt, &format!("drawer-terminal-close-{}", first.tab));
+    assert_eq!(rows(&rt.state).len(), 2, "confirmTerminalClose is on by default: nothing closed yet");
+    assert!(present(&rt, "close-terminal-dialog"), "Close Terminal asks");
+    assert!(!rt.state.overlays.is_open(crate::DRAWER), "and the drawer gets out of its way");
+    rt.update_if(|s, _| {
+        s.confirm_terminal_close();
+        true
+    });
+    rt.frame(0.4);
     let left: Vec<String> = rows(&rt.state).into_iter().map(|r| r.terminal).collect();
     assert_eq!(left, ["pty-2"], "the row's tab closed");
     rt.state.reap_closed_tabs();
@@ -145,4 +154,98 @@ fn a_row_leaves_the_quick_chat_view_to_show_its_terminal() {
     let first = rows(&rt.state).remove(0);
     tap(&mut rt, &format!("drawer-terminal-{}", first.tab));
     assert!(rt.state.new_chat.quick.is_none(), "the terminal is no longer hidden");
+}
+
+fn active(s: &State) -> (String, Option<String>) {
+    let pane = s.workspace.tree().active_pane_id.clone();
+    let tab = model::workspace::leaves(s.workspace.root()).into_iter().find(|l| l.id == pane).and_then(|l| l.active_tab_id.clone());
+    (pane, tab)
+}
+
+#[test]
+fn an_open_rename_is_kept_when_another_drawer_action_happens() {
+    let typed = |rt: &mut Runtime<State>, name: &str| {
+        tap(rt, "drawer-terminal-rename-pty-1");
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods::default() });
+        for ch in name.chars() {
+            rt.key(KeyEvent { key: Key::Text(ch.to_string()), mods: Mods::default() });
+        }
+    };
+    // Switching section.
+    let mut rt = drawer(&["pty-1", "pty-2"]);
+    typed(&mut rt, "one");
+    tap(&mut rt, "drawer-tab-chats");
+    assert_eq!(rt.state.terms.names.get("pty-1").map(String::as_str), Some("one"));
+    // Another row's tap.
+    tap(&mut rt, "drawer-tab-terminals");
+    typed(&mut rt, "two");
+    let second = rows(&rt.state).remove(1);
+    tap(&mut rt, &format!("drawer-terminal-{}", second.tab));
+    assert_eq!(rt.state.terms.names.get("pty-1").map(String::as_str), Some("two"));
+    // Closing the drawer.
+    rt.update_if(|s, _| {
+        s.open_drawer();
+        true
+    });
+    rt.frame(0.5);
+    typed(&mut rt, "three");
+    tap(&mut rt, "drawer-close");
+    assert_eq!(rt.state.terms.names.get("pty-1").map(String::as_str), Some("three"));
+    assert!(rt.state.phone.rename.is_none());
+}
+
+#[test]
+fn closing_a_terminal_that_is_not_shown_keeps_the_active_tab_and_off_skips_the_confirm() {
+    let mut rt = drawer(&["pty-1", "pty-2"]);
+    rt.update_if(|s, _| {
+        s.set_setting("confirmTerminalClose", json!(false));
+        true
+    });
+    rt.frame(0.2);
+    let before = active(&rt.state);
+    let first = rows(&rt.state).remove(0);
+    assert_ne!(before.1.as_deref(), Some(first.tab.as_str()), "pty-2, opened last, shows");
+    tap(&mut rt, &format!("drawer-terminal-close-{}", first.tab));
+    assert!(!present(&rt, "close-terminal-dialog"), "the setting is off: no confirm");
+    assert_eq!(rows(&rt.state).len(), 1);
+    assert_eq!(active(&rt.state), before, "the active pane and tab did not move");
+    assert!(rt.state.overlays.is_open(crate::DRAWER), "with nothing to hand off to, the drawer stays");
+}
+
+#[test]
+fn dont_ask_again_turns_the_setting_off_and_cancel_keeps_the_terminal() {
+    let mut rt = drawer(&["pty-1"]);
+    let tab = rows(&rt.state).remove(0).tab;
+    rt.update_if(|s, _| {
+        s.close(crate::DRAWER);
+        true
+    });
+    rt.frame(0.2);
+    // The desktop tab bar's ✕ and the `closeTab` key take the same path.
+    rt.update_if(|s, _| {
+        s.close_active_tab();
+        true
+    });
+    rt.frame(0.3);
+    assert!(present(&rt, &format!("{CLOSE_KEY}-dialog")));
+    rt.update_if(|s, _| {
+        s.cancel_terminal_close();
+        true
+    });
+    rt.frame(0.4);
+    assert_eq!(rows(&rt.state).len(), 1, "Cancel keeps it");
+    rt.update_if(|s, _| {
+        s.close_active_tab();
+        true
+    });
+    rt.frame(0.5);
+    tap(&mut rt, "close-terminal-remember");
+    assert!(rt.state.terms.close_remember);
+    rt.update_if(|s, _| {
+        s.confirm_terminal_close();
+        true
+    });
+    rt.frame(0.6);
+    assert!(rows(&rt.state).iter().all(|r| r.tab != tab), "Close closes it");
+    assert_eq!(rt.state.settings.get("confirmTerminalClose"), &json!(false), "and asks no more");
 }

@@ -23,6 +23,9 @@ fn suggested_commands_are_single_line_shell_fences_only() {
     let reply = "Try this:\n```sh\nnpm run build\n```\nor\n```bash\ncd app && ls\n```\n```\nmake\n```\n\
                  ```sh\nrm -rf a\nrm -rf b\n```\n```sh\necho \u{1b}[31m\n```";
     assert_eq!(suggested_commands(reply), ["npm run build", "cd app && ls", "make"]);
+    // Insert refuses C1 controls and bidi or zero-width characters, so they are never offered.
+    let tainted = "```sh\nls \u{9b}\n```\n```sh\nls\u{202e}\n```\n```sh\nl\u{200b}s\n```\n```sh\nls\n```";
+    assert_eq!(suggested_commands(tainted), ["ls"]);
     assert!(suggested_commands("no fences here").is_empty());
 }
 
@@ -304,4 +307,55 @@ fn a_late_answer_does_not_reopen_a_closed_card() {
     assert!(rt.state.close_terminal_assist());
     rt.state.terminal_assist_settled(request, Ok(json!("too late")));
     assert!(rt.state.terms.assist.is_none());
+}
+
+#[test]
+fn an_unknown_folder_gets_the_models_own_refusal() {
+    let mut rt = shown(b"Error: EADDRINUSE");
+    rt.update_if(|s, _| {
+        agent_ready(s);
+        s.terminal_select_all("pty-1");
+        s.terminal_assist("pty-1", AssistKind::Explain);
+        true
+    });
+    let status = rt.state.terms.assist.as_ref().map(|a| a.status.clone());
+    assert_eq!(status, Some(AssistStatus::Error("Error: The terminal working directory is not known yet".into())));
+}
+
+/// The first run's temporary session `tmp-1` is open and its prompt went.
+fn running() -> rune::Runtime<State> {
+    let mut rt = asked();
+    let (create, _) = ws_calls(&rt.state, WsRequestType::CreateSession).pop().expect("a temporary session");
+    reply(&mut rt.state, create, json!({ "sessionId": "tmp-1" }));
+    rt
+}
+
+fn disposed(s: &State) -> Vec<String> {
+    ws_calls(s, WsRequestType::DisposeEphemeralSession).into_iter().filter_map(|(_, p)| p["sessionId"].as_str().map(str::to_owned)).collect()
+}
+
+#[test]
+fn closing_the_card_calls_its_run_off() {
+    let mut rt = running();
+    assert!(rt.state.close_terminal_assist());
+    assert_eq!(disposed(&rt.state), ["tmp-1"], "the temporary session goes");
+    assert!(ws_calls(&rt.state, WsRequestType::CancelPrompt).iter().any(|(_, p)| p["sessionId"] == "tmp-1"));
+    let (dispose, _) = ws_calls(&rt.state, WsRequestType::DisposeEphemeralSession).pop().expect("the dispose");
+    reply(&mut rt.state, dispose, serde_json::Value::Null);
+    assert!(rt.state.terms.assist.is_none(), "the cancelled answer reopens nothing");
+    assert!(rt.state.toasts.visible().is_empty());
+}
+
+#[test]
+fn asking_again_calls_the_replaced_run_off() {
+    let mut rt = running();
+    rt.update_if(|s, _| {
+        s.terminal_assist("pty-1", AssistKind::Explain);
+        true
+    });
+    assert_eq!(disposed(&rt.state), ["tmp-1"]);
+    let (dispose, _) = ws_calls(&rt.state, WsRequestType::DisposeEphemeralSession).pop().expect("the dispose");
+    reply(&mut rt.state, dispose, serde_json::Value::Null);
+    let assist = rt.state.terms.assist.clone().expect("the new card");
+    assert_eq!((assist.kind, assist.status), (AssistKind::Explain, AssistStatus::Loading), "the new run is untouched");
 }

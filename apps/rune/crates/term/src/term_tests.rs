@@ -142,3 +142,37 @@ fn a_million_marks_after_a_resize_to_two_columns_stay_bounded() {
         }
     }
 }
+
+#[test]
+fn a_mark_with_no_base_at_the_wrap_point_wraps_on_the_next_print() {
+    // `printf 'ab\r\033[2Ć́X'` on 2 columns, as xterm.js runs it: the cursor stops
+    // on column 1, the first mark takes that cell, and the second has no base cell at the wrap
+    // point. X then wraps to the next row: it fills column 0, and the cursor rests on column 1.
+    let mut t = Term::new(2, 3);
+    t.advance("ab\r\x1b[2C\u{301}\u{301}".as_bytes());
+    assert_eq!((t.cursor().row, t.cursor().col), (0, 2), "the cursor never passes the edge");
+    t.advance(b"X");
+    assert_eq!(text(&t, 1), "X");
+    assert_eq!((t.cursor().row, t.cursor().col), (1, 1));
+    assert!(t.screen_line(1).expect("a row").wrapped, "the row continues the one above");
+}
+
+#[test]
+fn a_third_mark_at_the_wrap_point_carries_on_at_column_zero_and_scrolls_at_the_bottom() {
+    let mut t = Term::new(2, 1);
+    t.advance("ab\r\x1b[2C\u{301}\u{301}\u{301}".as_bytes());
+    assert_eq!((t.cursor().row, t.cursor().col), (0, 1), "the bottom row scrolled, the mark took column 0");
+    let cell = &t.screen_line(0).expect("a row").cells[0];
+    assert_eq!(cell.ch, '\u{301}');
+}
+
+#[test]
+fn a_line_feed_after_a_mark_at_the_wrap_point_keeps_the_wrap_point() {
+    // xterm.js steps the cursor from `cols + 1` back to `cols`, so the next character wraps.
+    let mut t = Term::new(2, 3);
+    t.advance("ab\r\x1b[2C\u{301}\u{301}\n".as_bytes());
+    assert_eq!((t.cursor().row, t.cursor().col), (1, 2));
+    t.advance(b"Y");
+    assert_eq!((t.cursor().row, t.cursor().col), (2, 1));
+    assert_eq!(text(&t, 2), "Y");
+}

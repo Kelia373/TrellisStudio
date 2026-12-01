@@ -239,13 +239,8 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         .padding(4.0)
         .radius(26.0)
         .fill(c.secondary)
-        .child(tab("MessageSquare", "Chats", !terminals).key("drawer-tab-chats").on_press(|s: &mut State| {
-            s.phone.section = Section::Chats;
-        }))
-        .child(tab("TerminalSquare", "Terminals", terminals).key("drawer-tab-terminals").on_press(|s: &mut State| {
-            s.phone.section = Section::Terminals;
-            s.phone.rename = None;
-        }))
+        .child(tab("MessageSquare", "Chats", !terminals).key("drawer-tab-chats").on_press(|s: &mut State| s.drawer_section(Section::Chats)))
+        .child(tab("TerminalSquare", "Terminals", terminals).key("drawer-tab-terminals").on_press(|s: &mut State| s.drawer_section(Section::Terminals)))
         .child(tab("FileCode", "Files", false).on_press(|s: &mut State| {
             s.close(DRAWER);
             s.open_files();

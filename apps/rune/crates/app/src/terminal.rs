@@ -63,6 +63,8 @@ pub struct TerminalUi {
     pub menu: Option<(String, rune::PointerPress)>,
     /// The assist card, over the terminal it names.
     pub assist: Option<crate::term_menu::Assist>,
+    /// "Close Terminal"'s "Don't ask again" box.
+    pub close_remember: bool,
     /// Assist runs asked for so far, which numbers the next one's request.
     pub(crate) assist_seq: u64,
     /// Restarts waiting for their new PTY: the spawn call and the terminal it replaces.

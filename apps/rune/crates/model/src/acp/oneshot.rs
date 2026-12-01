@@ -708,6 +708,30 @@ impl State {
         self.answer_oneshot(id, fx);
     }
 
+    /// The caller gave up on the run it started as `request`: a session that is open is
+    /// cancelled and disposed (one still opening is disposed once it opens), and the run
+    /// answers as cancelled, which its caller ignores.
+    pub(crate) fn abandon_oneshot(&mut self, request: RequestId, fx: &mut Vec<Effect>) {
+        let Some((&id, run)) = self
+            .book
+            .oneshots
+            .runs
+            .iter()
+            .find(|(_, run)| run.request == request && run.phase != Phase::Disposing)
+        else {
+            return;
+        };
+        let message = match run.kind {
+            Kind::Commit => "Commit message generation cancelled".to_owned(),
+            Kind::Fix | Kind::Explain => {
+                format!("Terminal assist ({}) cancelled", run.kind.assist_name())
+            }
+            Kind::BugReport => "Bug report draft cancelled".to_owned(),
+        };
+        fx.push(Effect::info(run.kind.source(), message));
+        self.dispose_oneshot(id, Err("Error: Cancelled".into()), fx);
+    }
+
     /// A timer an [`Effect::StartOneShotTimer`] started ran out.
     pub(crate) fn on_oneshot_timer(&mut self, timer: &Effect, fx: &mut Vec<Effect>) {
         let Effect::StartOneShotTimer {

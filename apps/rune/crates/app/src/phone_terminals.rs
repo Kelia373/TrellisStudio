@@ -117,10 +117,10 @@ fn terminal_row(s: &State, t: &'static Tokens, r: &TerminalRow, active: bool) ->
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| s.drawer_start_rename(&terminal, &current, tx))
         }
     };
-    let (pane, tab) = (r.pane.clone(), r.tab.clone());
+    let tab = r.tab.clone();
     let close = mobile::icon_button(t, glyph("X"), &format!("Close {spoken}"))
         .key(format!("drawer-terminal-close-{}", r.tab))
-        .on_press(move |s: &mut State| s.drawer_close_terminal(&pane, &tab));
+        .on_press(move |s: &mut State| s.drawer_close_terminal(&tab));
     row().w_full().min_w(0.0).gap(4.0).items_center().child(select).child(rename).child(close)
 }
 
@@ -138,7 +138,7 @@ fn rename_field(t: &Tokens, edit: &TextEdit, spoken: &str) -> El {
         .radius(6.0)
         .fill(c.background)
         .border(1.0, c.border)
-        .on_edit(|s: &mut State| &mut s.phone.rename.get_or_insert_with(|| (String::new(), TextEdit::new(""))).1)
+        .on_edit(|s: &mut State| if let Some((_, edit)) = &mut s.phone.rename { edit } else { &mut s.terms.spare_edit })
         .on_submit(|s: &mut State, _tx: &mut Tx| s.drawer_end_rename(true))
         .on_input_key(|s: &mut State, key: &KeyEvent, _tx: &mut Tx| {
             if matches!(key.key, Key::Escape) {
@@ -157,27 +157,42 @@ impl State {
             model::workspace::Reply::Tab(Some(Tab::Terminal { .. }))
         );
         self.phone.section = if on_terminal { Section::Terminals } else { Section::Chats };
-        self.phone.rename = None;
+        self.drawer_end_rename(true);
         self.overlays.open(DRAWER);
     }
 
     /// A row's press: its tab shows and the drawer closes.
     pub(crate) fn drawer_select_terminal(&mut self, pane: &str, tab: &str) {
+        self.drawer_end_rename(true);
         // A quick chat over the workspace would keep hiding the tab.
         self.leave_quick_view("drawer-terminal");
         self.workspace.select(pane, tab);
         self.close(DRAWER);
     }
 
-    /// The row's Close: the tab goes, as its tab bar ✕ would; the PTY is released with it.
-    pub(crate) fn drawer_close_terminal(&mut self, pane: &str, tab: &str) {
+    /// The row's Close (`closePaneTab`): the tab goes as its tab bar ✕ would, through "Close
+    /// Terminal" while `confirmTerminalClose` is on. The active pane and tab stay where they
+    /// are. A confirm makes the drawer get out of its way (`onConfirmOpened`).
+    pub(crate) fn drawer_close_terminal(&mut self, tab: &str) {
+        self.drawer_end_rename(true);
         log::info!("[phone] closing a terminal from the drawer");
-        self.workspace.focus_pane(pane);
+        self.sync_terminal_close_setting();
         self.workspace.close(tab);
+        if self.workspace.confirm_terminal.is_some() {
+            self.close(DRAWER);
+        }
+    }
+
+    /// The drawer's section tabs: a rename still open is kept, as on blur.
+    pub(crate) fn drawer_section(&mut self, section: Section) {
+        self.drawer_end_rename(true);
+        self.phone.section = section;
     }
 
     /// Rename: the field opens holding the current name.
     pub(crate) fn drawer_start_rename(&mut self, terminal: &str, current: &str, tx: &mut Tx) {
+        // Another row's rename open: that field loses focus first, which keeps its text.
+        self.drawer_end_rename(true);
         let mut edit = TextEdit::new(current);
         edit.anchor = 0;
         edit.focus = current.len();
@@ -185,7 +200,8 @@ impl State {
         tx.focus_when_shown(RENAME_FIELD, false);
     }
 
-    /// Return saves a non-blank name (`renameTerminal`); Escape keeps the old one.
+    /// Return, or any other drawer action (React's field commits on blur, `endRename('commit',
+    /// 'leave')`), saves a non-blank name (`renameTerminal`); Escape keeps the old one.
     pub(crate) fn drawer_end_rename(&mut self, commit: bool) {
         let Some((terminal, edit)) = self.phone.rename.take() else { return };
         let name = edit.text.trim();
@@ -196,6 +212,7 @@ impl State {
 
     /// New terminal, from the Terminals section's footer pill.
     pub(crate) fn drawer_new_terminal(&mut self) {
+        self.drawer_end_rename(true);
         self.close(DRAWER);
         self.leave_quick_view("drawer-new-terminal");
         self.new_terminal(None);

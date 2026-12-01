@@ -101,6 +101,10 @@ pub(crate) struct Emu {
     /// The width of the last character printed in this run (xterm.js's join state), or 0 after
     /// any other action: a zero-width character after it combines onto it.
     pub preceding: u8,
+    /// A zero-width mark with no base cell was printed at the wrap point. xterm.js writes it
+    /// nowhere and moves its cursor to `cols + 1`; that position is kept here as this flag, so
+    /// `x` never passes `cols` while the next print still wraps as xterm.js's does.
+    pub mark_wrap: bool,
     /// The normal buffer's line (counted from its first line ever, [`Buffer::dropped`] included)
     /// where the latest `OSC 133;A;termul` prompt started, until a finish mark closes it.
     pub prompt_mark: Option<usize>,
@@ -127,6 +131,7 @@ impl Emu {
             title: String::new(),
             replies: Vec::new(),
             preceding: 0,
+            mark_wrap: false,
             prompt_mark: None,
         }
     }
@@ -188,6 +193,7 @@ impl Emu {
             return;
         }
         self.print_start();
+        let armed = std::mem::take(&mut self.mark_wrap) && self.buf().x >= self.cols;
         let mut w = width(c);
         let join = w == 0 && self.preceding != 0;
         let old_width = if join { self.preceding } else { 0 };
@@ -197,7 +203,7 @@ impl Emu {
         self.preceding = w;
         let (cols, rows, pen) = (self.cols, self.rows, self.pen);
         let x = self.buf().x;
-        if x + usize::from(w) > cols + usize::from(old_width) {
+        if armed || x + usize::from(w) > cols + usize::from(old_width) {
             if self.modes.wraparound {
                 let y = self.buf().y;
                 let line = self.row(y);
@@ -238,9 +244,10 @@ impl Emu {
             return;
         }
         if w == 0 && x >= cols {
-            // A mark with nothing to join, at the pending wrap: xterm.js writes it nowhere and
-            // walks the cursor on past the edge, one column per mark. It draws and wraps the
-            // same with the cursor held at the wrap, so a long run cannot carry it off.
+            // A mark with no base cell at the wrap point (xterm.js writes it past the line's
+            // last cell, which keeps nothing, and moves to `cols + 1`): nothing is written, and
+            // the next print wraps to column 0 of the next row (scrolling at the bottom).
+            self.mark_wrap = true;
             return;
         }
         let insert = self.modes.insert;
@@ -299,8 +306,11 @@ impl Emu {
             self.row(y).wrapped = false;
         }
         let cols = self.cols;
+        // xterm.js steps a cursor past the edge back one column: from `cols + 1` (the armed
+        // mark wrap) that is `cols` itself, the plain wrap point.
+        let armed = std::mem::take(&mut self.mark_wrap);
         let b = self.buf_mut();
-        if b.x >= cols {
+        if b.x >= cols && !armed {
             b.x -= 1;
         }
     }
@@ -472,6 +482,7 @@ impl Emu {
         let old = (self.cols, self.rows);
         // The cursor may now sit where the last character never was.
         self.preceding = 0;
+        self.mark_wrap = false;
         self.normal.resize(old, cols, rows, self.scrollback);
         if self.alt_active {
             self.alt.resize(old, cols, rows, 0);

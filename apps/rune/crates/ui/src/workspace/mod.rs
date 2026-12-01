@@ -149,6 +149,11 @@ pub struct Workspace {
     pub menu: Option<String>,
     /// The file whose unsaved-changes dialog is open.
     pub confirm_close: Option<String>,
+    /// `confirmTerminalClose`: a terminal tab's close asks first. The app keeps it in step
+    /// with the setting (on by default).
+    pub confirm_terminal_close: bool,
+    /// The terminal tab whose close waits for "Close Terminal" (`closeConfirmTerminal`).
+    pub confirm_terminal: Option<String>,
     pub requests: Vec<Request>,
     /// Log lines the store produced, for the app to write.
     pub logs: Vec<Effect>,
@@ -168,6 +173,8 @@ impl Workspace {
             sizing: None,
             menu: None,
             confirm_close: None,
+            confirm_terminal_close: true,
+            confirm_terminal: None,
             requests: Vec::new(),
             logs: Vec::new(),
             revision: 0,
@@ -225,6 +232,7 @@ impl Workspace {
         self.sizing = None;
         self.menu = None;
         self.confirm_close = None;
+        self.confirm_terminal = None;
         self.step(Event::ActivateProject(project_id.to_owned(), tree));
         self.step(Event::HideAgentLauncher);
         self.ready = true;
@@ -255,11 +263,16 @@ impl Workspace {
         })
     }
 
-    /// The tab bar's close: an editor with unsaved changes asks first.
+    /// The tab bar's close: an editor with unsaved changes asks first, and so does a terminal
+    /// while `confirm_terminal_close` is on (`handleCloseTerminal`).
     pub fn close(&mut self, tab_id: &str) {
         let Some(tab) = self.tab(tab_id) else {
             return;
         };
+        if matches!(tab, Tab::Terminal { .. }) && self.confirm_terminal_close {
+            self.confirm_terminal = Some(tab_id.to_owned());
+            return;
+        }
         if let Tab::Editor { file_path, .. } = &tab
             && self.files.get(file_path).is_some_and(|f| f.needs_attention())
         {
@@ -307,6 +320,17 @@ impl Workspace {
     /// The draft of `path` reached the disk: the file is clean and its tab closes.
     pub fn saved(&mut self, path: &str) {
         self.close_editor(path);
+    }
+
+    /// "Close Terminal"'s Close: the terminal tab goes (its PTY is released with it).
+    pub fn close_terminal_confirmed(&mut self) {
+        if let Some(tab) = self.confirm_terminal.take().and_then(|id| self.tab(&id)) {
+            self.close_now(&tab);
+        }
+    }
+
+    pub fn cancel_terminal_close(&mut self) {
+        self.confirm_terminal = None;
     }
 
     pub fn cancel_close(&mut self) {
