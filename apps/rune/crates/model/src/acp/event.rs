@@ -263,6 +263,13 @@ pub enum Event {
     SetActiveSession(Option<String>),
     #[serde(rename = "markResumeFailed")]
     MarkResumeFailed(String, String),
+    /// "Reload this chat": move it onto a new agent process (`reloadAgentChat`).
+    #[serde(rename = "reloadChat")]
+    ReloadChat(String),
+    /// Retry of a crashed, stopped or retired chat: reopen it on a new process and send its
+    /// last prompt again.
+    #[serde(rename = "retryCrashedSession")]
+    RetryCrashedSession(String),
     #[serde(rename = "sendPrompt")]
     SendPrompt(String, String),
     #[serde(rename = "sendPromptBlocks")]

@@ -450,20 +450,26 @@ impl State {
 /// `runningBackgroundCommands(session) > 0`: commands the chat's own agent
 /// reported running, while the chat is live.
 fn running_background_commands(session: &super::types::Session) -> bool {
+    running_background_command_count(session) > 0
+}
+
+/// `runningBackgroundCommands(session)`.
+pub(crate) fn running_background_command_count(session: &super::types::Session) -> usize {
     if matches!(session.status, SessionStatus::Closed | SessionStatus::Error) {
-        return false;
+        return 0;
     }
     let Some(held) = &session.background_commands else {
-        return false;
+        return 0;
     };
     if held.get("agentId").and_then(Value::as_str) != Some(session.agent_id.as_str()) {
-        return false;
+        return 0;
     }
     held.get("commands")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .any(|command| command.get("state").and_then(Value::as_str) == Some("running"))
+        .filter(|command| command.get("state").and_then(Value::as_str) == Some("running"))
+        .count()
 }
 
 fn option_category<'a>(options: &'a [Value], id: &str) -> Option<Option<&'a str>> {

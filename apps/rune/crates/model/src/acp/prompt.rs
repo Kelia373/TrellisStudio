@@ -71,6 +71,9 @@ enum Caller {
     /// An agent switch's handoff prompt: the turn takes over no bubble of its
     /// own, and the outcome moves the switch on.
     Switch(super::switch_run::SwitchId),
+    /// A crashed chat's Retry sending its last prompt again (`skipUserAppend`): no second
+    /// bubble, and a failure rejects as the user's send does.
+    Resend,
 }
 
 /// What the outcome of a dispatched prompt needs from when it was sent.
@@ -133,6 +136,24 @@ impl State {
         self.run_prompt_turn(session_id, turn, env, fx);
     }
 
+    /// A reopened chat's last user prompt, sent again under its existing bubble
+    /// (`retryCrashedSession`); the host gets the blocks as the display too.
+    pub(crate) fn resend_last_prompt(
+        &mut self,
+        session_id: &str,
+        blocks: Vec<Value>,
+        env: &mut Env<'_>,
+        fx: &mut Vec<Effect>,
+    ) {
+        let turn = Turn {
+            caller: Caller::Resend,
+            display: Some(blocks.clone()),
+            blocks,
+            queued_origin: None,
+        };
+        self.run_prompt_turn(session_id, turn, env, fx);
+    }
+
     /// An agent switch's handoff prompt to its new session: the summary and
     /// the draft on the wire, the draft alone as the bubble.
     pub(crate) fn send_handoff_prompt(
@@ -182,7 +203,7 @@ impl State {
         };
         if let Some(message) = refused {
             return match turn.caller {
-                Caller::User => fx.push(Effect::rejected(message)),
+                Caller::User | Caller::Resend => fx.push(Effect::rejected(message)),
                 Caller::Switch(id) => self.on_switch_dispatched(id, Some(message), env, fx),
                 Caller::QueueFlush | Caller::SendNow => {}
             };
@@ -204,7 +225,10 @@ impl State {
             .prompt_queues
             .get(session_id)
             .is_some_and(|queue| !queue.is_empty());
-        let hold = turn.queued_origin.is_none() && (queued_before || retry_armed);
+        // A Retry's resend keeps its place ahead of the prompts queued after it.
+        let hold = turn.queued_origin.is_none()
+            && turn.caller != Caller::Resend
+            && (queued_before || retry_armed);
         if (busy || awaiting_agent || hold) && switch.is_none() {
             let drain = !busy && !awaiting_agent && !retry_armed;
             let item = match turn.queued_origin {
@@ -239,6 +263,7 @@ impl State {
             message.role == Role::User && !message.id.starts_with(super::splice::SPLICE_PREFIX)
         });
         let user_message_id = match (switch, own_user) {
+            _ if turn.caller == Caller::Resend => String::new(),
             (Some(_), Some(at)) => {
                 list[at].id = format!("turn:{turn_id}");
                 if guard.is_some() {
@@ -298,7 +323,7 @@ impl State {
                 // A send-now and a handoff pass their display blocks to the
                 // host; a summary-only handoff passes none.
                 turn.display.clone().filter(|display| match turn.caller {
-                    Caller::SendNow => true,
+                    Caller::SendNow | Caller::Resend => true,
                     Caller::Switch(_) => !display.is_empty(),
                     Caller::User | Caller::QueueFlush => false,
                 }),
@@ -389,7 +414,7 @@ impl State {
                 self.fail_prompt_turn(&session_id, message.clone(), agent_dead);
                 match dispatch.caller {
                     Caller::Switch(_) => failure = Some(raw),
-                    Caller::User => fx.push(Effect::ActionRejected { message }),
+                    Caller::User | Caller::Resend => fx.push(Effect::ActionRejected { message }),
                     Caller::SendNow => {
                         if let Some(origin) = dispatch.queued_origin.clone() {
                             self.prompt_queues

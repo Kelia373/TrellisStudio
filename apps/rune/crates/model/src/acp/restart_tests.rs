@@ -1,0 +1,213 @@
+use serde_json::{Value, json};
+
+use super::agent_commands::Killer;
+use super::window::PayloadRead;
+use super::types::SessionStatus;
+use super::{Effect, Env, Event, State, reload_confirm_text, step};
+use crate::Ids;
+
+struct Counter(u32);
+
+impl Ids for Counter {
+    fn next_id(&mut self) -> String {
+        self.0 += 1;
+        format!("id{}", self.0)
+    }
+}
+
+fn session(id: &str, agent: &str, extra: Value) -> Value {
+    let mut session = json!({
+        "id": id,
+        "agentId": agent,
+        "status": "active",
+        "title": null,
+        "activeTurn": false,
+        "openTurnId": null,
+        "lastError": null,
+    });
+    session.as_object_mut().expect("an object").extend(extra.as_object().cloned().unwrap_or_default());
+    session
+}
+
+fn state(sessions: Value) -> State {
+    let mut value = serde_json::to_value(State::default()).expect("a state");
+    value["sessions"] = sessions;
+    value["messages"] = json!({
+        "s1": [{ "id": "turn:t0", "role": "user", "blocks": [{ "type": "text", "text": "hello" }], "streaming": false, "timestamp": 1.0 }]
+    });
+    value["agents"] = json!({ "agent-1": { "capabilities": { "loadSession": true } } });
+    serde_json::from_value(value).expect("a state")
+}
+
+fn run(state: &mut State, event: Event) -> Vec<Effect> {
+    let mut ids = Counter(0);
+    let mut env = Env { now: 1_000.0, ids: &mut ids, server_history: true };
+    step(state, event, &mut env)
+}
+
+fn kill(effects: &[Effect]) -> Option<Effect> {
+    effects.iter().find(|e| matches!(e, Effect::KillAgent { by: Killer::Restart(_), .. })).cloned()
+}
+
+fn reads_history(effects: &[Effect], id: &str) -> bool {
+    effects.iter().any(|e| matches!(e, Effect::ReadSessionPayload { session_id, read: PayloadRead::History(_) } if session_id == id))
+}
+
+fn toast(effects: &[Effect]) -> Option<&str> {
+    effects.iter().find_map(|e| match e {
+        Effect::Toast { message, .. } => Some(message.as_str()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_confirm_names_what_a_reload_stops() {
+    assert_eq!(
+        reload_confirm_text(1, 0),
+        "1 background agent is still running. A reload starts a new agent process, and the running agents stop. Their reports do not come back to this chat."
+    );
+    assert_eq!(
+        reload_confirm_text(0, 2),
+        "2 commands are still running in the background. A reload starts a new agent process, and the commands stop. Their output does not come back to this chat."
+    );
+    assert_eq!(
+        reload_confirm_text(2, 1),
+        "2 background agents and 1 command are still running. A reload starts a new agent process, and they stop. Their results do not come back to this chat."
+    );
+}
+
+#[test]
+fn reload_is_blocked_with_its_reason() {
+    let mut s = state(json!({
+        "s1": session("s1", "agent-1", json!({})),
+        "busy": session("busy", "agent-1", json!({ "activeTurn": true })),
+        "gone": session("gone", "agent-1", json!({ "status": "closed" })),
+    }));
+    assert_eq!(s.reload_blocked_reason("s1"), None);
+    assert_eq!(s.reload_blocked_reason("nope"), Some("This chat is not open."));
+    assert_eq!(s.reload_blocked_reason("gone"), Some("This chat is not ready to reload."));
+    assert_eq!(s.reload_blocked_reason("busy"), Some("Wait until this reply finishes."));
+    s.agents.insert("agent-1".into(), json!({ "capabilities": { "loadSession": false } }));
+    assert_eq!(
+        s.reload_blocked_reason("s1"),
+        Some("This agent cannot reload a chat. Open a new chat to use the new settings.")
+    );
+}
+
+#[test]
+fn a_reload_stops_a_lone_process_then_reopens_the_chat_on_a_new_one() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "lastError": "Error: boom" })) }));
+    let fx = run(&mut s, Event::ReloadChat("s1".into()));
+    let kill = kill(&fx).expect("the lone process stops");
+    assert!(s.is_reloading("s1"));
+    assert_eq!(s.reload_blocked_reason("s1"), Some("This chat is reloading."));
+    let fx = run(&mut s, Event::AgentCommandDone(kill, Value::Null));
+    assert!(reads_history(&fx, "s1"), "the chat reopens from its history: {fx:?}");
+    let session = &s.sessions["s1"];
+    assert_eq!(session.status, SessionStatus::Closed);
+    assert_eq!(session.last_error, Some(None), "the reload clears the old error");
+    assert_eq!(s.messages["s1"].len(), 1, "the transcript stays");
+    assert!(s.history_opening("s1"));
+}
+
+#[test]
+fn a_reload_beside_other_chats_closes_only_this_chat_and_keeps_the_transcript() {
+    let mut s = state(json!({
+        "s1": session("s1", "agent-1", json!({})),
+        "s2": session("s2", "agent-1", json!({})),
+    }));
+    let fx = run(&mut s, Event::ReloadChat("s1".into()));
+    assert!(kill(&fx).is_none(), "the shared process keeps running");
+    let close = fx.iter().find(|e| matches!(e, Effect::CloseAgentSession { session_id, .. } if session_id == "s1")).cloned().expect("a close");
+    // The old process announces the close before the command answers.
+    let closed = serde_json::from_value(json!({ "_onSessionClosed": { "sessionId": "s1", "agentId": "agent-1" } })).expect("an event");
+    let fx = run(&mut s, closed);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::DropSessionTranscript { .. })), "the reload keeps the transcript: {fx:?}");
+    let fx = run(&mut s, Event::SessionCommandFailed(close, "no session/close".into()));
+    assert!(reads_history(&fx, "s1"), "a failed close still reopens: {fx:?}");
+    assert_eq!(s.messages["s1"].len(), 1);
+    assert_eq!(s.sessions["s2"].status, SessionStatus::Active);
+}
+
+#[test]
+fn a_reload_whose_kill_fails_says_why_and_ends() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({})) }));
+    let fx = run(&mut s, Event::ReloadChat("s1".into()));
+    let kill = kill(&fx).expect("a kill");
+    let fx = run(&mut s, Event::AgentCommandFailed(kill, "the host refused".into(), None));
+    assert_eq!(toast(&fx), Some("the host refused"));
+    assert!(!s.is_reloading("s1"));
+    assert!(!reads_history(&fx, "s1"));
+}
+
+#[test]
+fn a_blocked_reload_only_says_why() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "activeTurn": true })) }));
+    let fx = run(&mut s, Event::ReloadChat("s1".into()));
+    assert_eq!(toast(&fx), Some("Wait until this reply finishes."));
+    assert!(kill(&fx).is_none());
+}
+
+#[test]
+fn a_stopped_chat_retry_reopens_then_resends_its_last_prompt_without_a_second_bubble() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
+    s.prompt_queues.insert("s1".into(), vec![json!({ "id": "q1", "blocks": [{ "type": "text", "text": "later" }] })]);
+    let fx = run(&mut s, Event::RetryCrashedSession("s1".into()));
+    assert!(kill(&fx).is_none(), "a stopped chat has no process to release");
+    assert!(reads_history(&fx, "s1"));
+    assert!(s.is_retrying_crashed("s1"));
+    assert!(s.suppress_queue_flush.contains_key("s1"), "the queue waits behind the resend");
+    let again = run(&mut s, Event::RetryCrashedSession("s1".into()));
+    assert!(!reads_history(&again, "s1"), "a second Retry while one runs does nothing");
+
+    // The reopen came back live.
+    s.sessions.get_mut("s1").expect("the chat").status = SessionStatus::Active;
+    let restart = s.book.restarts_for_test("s1");
+    s.book.restarts.done.push((restart, None));
+    let mut ids = Counter(0);
+    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true };
+    let mut fx = Vec::new();
+    s.after_restarts(&mut env, &mut fx);
+    let dispatched = fx.iter().find_map(|e| match e {
+        Effect::DispatchPrompt { blocks, display_blocks, .. } => Some((blocks.clone(), display_blocks.clone())),
+        _ => None,
+    });
+    let hello = vec![json!({ "type": "text", "text": "hello" })];
+    assert_eq!(dispatched, Some((hello.clone(), Some(hello))), "the last prompt goes again: {fx:?}");
+    assert_eq!(s.messages["s1"].len(), 1, "no second bubble");
+    assert!(!s.suppress_queue_flush.contains_key("s1"));
+    assert_eq!(s.prompt_queues["s1"].len(), 1, "the queued prompt waits for the resent turn");
+    assert!(!s.is_retrying_crashed("s1"));
+}
+
+#[test]
+fn a_failed_retry_says_so_and_sends_nothing() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "error" })) }));
+    run(&mut s, Event::RetryCrashedSession("s1".into()));
+    let restart = s.book.restarts_for_test("s1");
+    s.book.restarts.done.push((restart, Some(super::host_error::HostError::new("spawn failed".into(), None))));
+    let mut ids = Counter(0);
+    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true };
+    let mut fx = Vec::new();
+    s.after_restarts(&mut env, &mut fx);
+    assert_eq!(toast(&fx), Some("Could not retry. Try again."));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::DispatchPrompt { .. })));
+}
+
+#[test]
+fn a_retired_agent_is_released_before_the_retry() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({})) }));
+    s.agent_status.insert("agent-1".into(), json!("error"));
+    let fx = run(&mut s, Event::RetryCrashedSession("s1".into()));
+    let kill = kill(&fx).expect("the retired process stops first");
+    let fx = run(&mut s, Event::AgentCommandFailed(kill, "already gone".into(), None));
+    assert!(reads_history(&fx, "s1"), "a Retry goes on when the kill fails: {fx:?}");
+}
+
+#[test]
+fn background_work_is_counted_for_the_confirm() {
+    let s = state(json!({
+        "s1": session("s1", "agent-1", json!({ "backgroundCommands": { "agentId": "agent-1", "commands": [{ "state": "running" }, { "state": "running" }, { "state": "done" }] } })),
+    }));
+    assert_eq!(s.reload_background_work("s1"), (0, 2));
+}

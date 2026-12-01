@@ -124,36 +124,72 @@ pub fn notify_notice(notice: &troupe_app::notifications::Notice) {
     post(&notice.title, &notice.body, target);
 }
 
+/// Per click target, the id of the Linux notice on screen and waited on. Its newer ping replaces
+/// it in place (`replaces_id`), so one waiting thread and one D-Bus connection serve each target,
+/// as one `troupe-preview-{target}` notice does on macOS and Windows.
+#[cfg(all(unix, not(target_os = "macos")))]
+static SHOWN: Mutex<std::collections::BTreeMap<String, u32>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Whether a notice the server showed as `id` needs a waiting thread of its own: not when it
+/// replaced the target's waited-on notice in place, whose thread goes on waiting for it.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn needs_waiter(waited: Option<u32>, id: u32) -> bool {
+    waited != Some(id)
+}
+
+/// The waiting thread of `target`'s notice ended (a click or a close): forget it, unless a
+/// newer notice of the target took its place meanwhile.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn forget_waiter(shown: &mut std::collections::BTreeMap<String, u32>, target: &str, id: u32) {
+    if shown.get(target) == Some(&id) {
+        shown.remove(target);
+    }
+}
+
 fn post(title: &str, body: &str, target: Option<String>) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let mut notification = notify_rust::Notification::new();
         notification.appname("Troupe").summary(title).body(body);
-        if target.is_some() {
-            notification.action("default", "Open");
+        let Some(target) = target else {
+            return notification.show().inspect_err(|e| log::warn!("[notify] {e}")).is_ok();
+        };
+        notification.action("default", "Open");
+        // Held across the show, so a waiter ending meanwhile cannot forget the notice we replace.
+        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let waited = shown.get(&target).copied();
+        if let Some(id) = waited {
+            notification.id(id);
         }
-        match notification.show() {
-            Ok(handle) => {
-                if let Some(target) = target {
-                    // Blocks until the notification is clicked or closed.
-                    let spawned = std::thread::Builder::new().name("notify-click".into()).spawn(move || {
-                        handle.wait_for_action(|action| {
-                            if action == "default" {
-                                clicked(target);
-                            }
-                        });
-                    });
-                    if let Err(e) = spawned {
-                        log::warn!("[notify] no click thread: {e}");
-                    }
-                }
-                true
-            }
+        let handle = match notification.show() {
+            Ok(handle) => handle,
             Err(e) => {
                 log::warn!("[notify] {e}");
-                false
+                return false;
             }
+        };
+        let id = handle.id();
+        if !needs_waiter(waited, id) {
+            return true;
         }
+        // The old notice was gone (dismissed), so the server gave a new id: its thread is ending.
+        shown.insert(target.clone(), id);
+        drop(shown);
+        // Blocks until the notice is clicked or closed; a replacement keeps the same id.
+        let waiter = target.clone();
+        let spawned = std::thread::Builder::new().name("notify-click".into()).spawn(move || {
+            handle.wait_for_action(|action| {
+                if action == "default" {
+                    clicked(waiter.clone());
+                }
+            });
+            forget_waiter(&mut SHOWN.lock().unwrap_or_else(|e| e.into_inner()), &waiter, id);
+        });
+        if let Err(e) = spawned {
+            log::warn!("[notify] no click thread: {e}");
+            forget_waiter(&mut SHOWN.lock().unwrap_or_else(|e| e.into_inner()), &target, id);
+        }
+        true
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
@@ -210,4 +246,25 @@ pub fn tray(handle: AppHandle<State>) -> Option<Tray> {
         _ => {}
     });
     tray.inspect_err(|e| log::warn!("[tray] none: {e}")).ok()
+}
+
+#[cfg(test)]
+mod notify_tests {
+    use super::{forget_waiter, needs_waiter};
+
+    #[test]
+    fn a_replaced_notice_keeps_its_waiter() {
+        assert!(needs_waiter(None, 7), "the first notice of a target gets a waiter");
+        assert!(!needs_waiter(Some(7), 7), "a notice replaced in place keeps the waiting thread");
+        assert!(needs_waiter(Some(7), 9), "a dismissed notice's replacement is new and needs one");
+    }
+
+    #[test]
+    fn an_ended_waiter_forgets_only_its_own_notice() {
+        let mut shown = std::collections::BTreeMap::from([("chat:a".to_owned(), 9_u32)]);
+        forget_waiter(&mut shown, "chat:a", 7);
+        assert_eq!(shown.get("chat:a"), Some(&9), "a newer notice of the target stays");
+        forget_waiter(&mut shown, "chat:a", 9);
+        assert!(shown.is_empty());
+    }
 }
