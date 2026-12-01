@@ -527,6 +527,13 @@ impl State {
         tx.focus(format!("{}-field", host.key()), true);
     }
 
+    /// The agent's skills list for `host` as (name, path): what a send or a Retry frames its
+    /// skill pills with.
+    pub(crate) fn skill_paths(&self, host: &Host) -> Vec<(String, String)> {
+        let root = self.root_of(host).unwrap_or_default();
+        self.composer.skills.get(&root).into_iter().flatten().map(|s| (s.name.clone(), s.path.clone())).collect()
+    }
+
     /// Send a chat's draft through the model (`ChatInputBar.submit`).
     pub fn composer_send(&mut self, host: &Host) {
         let Host::Chat(session) = host else {
@@ -539,15 +546,7 @@ impl State {
         }
         let Some(draft) = self.draft(host) else { return };
         let doc = field::doc_of(&draft.edit);
-        let root = self.root_of(host).unwrap_or_default();
-        let skills: Vec<(String, String)> = self
-            .composer
-            .skills
-            .get(&root)
-            .into_iter()
-            .flatten()
-            .map(|s| (s.name.clone(), s.path.clone()))
-            .collect();
+        let skills = self.skill_paths(host);
         let send = match ui::composer::compose(&doc, &skills, None, &draft.attachments) {
             Ok(Some(send)) => send,
             Ok(None) => return,

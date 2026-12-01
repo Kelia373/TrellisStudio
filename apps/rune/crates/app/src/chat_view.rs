@@ -407,7 +407,17 @@ impl State {
             return;
         }
         let Some(display) = self.last_user_blocks(session_id) else { return };
-        let wire = ui::composer::retry_wire_blocks(&display);
+        // Skill paths are not kept with the message: frame the pills from the agent's skills
+        // list as the composer's send does, and stop if one no longer resolves.
+        let skills = self.skill_paths(&crate::composer::Host::Chat(session_id.to_owned()));
+        let framed = match ui::composer::retry_skills(&display, &skills) {
+            Ok(framed) => framed,
+            Err(e) => {
+                self.toast_error(&e.to_string(), "");
+                return;
+            }
+        };
+        let wire = ui::composer::retry_wire_blocks(&display, &framed);
         if let Some(error) = self.chat.acp.sessions.get(session_id).and_then(|s| s.last_error.clone().flatten()) {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }

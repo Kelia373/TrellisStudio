@@ -174,3 +174,31 @@ fn at_the_oldest_message_new_rows_do_not_read_again_until_the_window_trims() {
     state.trim_live_window("s1", &mut Vec::new());
     assert!(read(&apply(&mut state, load())).is_some(), "a trimmed window reads again");
 }
+
+#[test]
+fn a_head_the_payload_cannot_anchor_is_not_the_oldest() {
+    let row = |id: &str| json!({ "id": id, "role": "agent", "blocks": [{ "type": "text", "text": id }], "streaming": false, "timestamp": 1, "hostSeq": 1 });
+    let local = json!({ "id": "msg-local", "role": "agent", "blocks": [{ "type": "text", "text": "live" }], "streaming": false, "timestamp": 1 });
+    let mut state: State = serde_json::from_value(json!({
+        "sessions": {}, "messages": { "s1": [local] }, "toolCalls": {}, "plans": {}, "commands": {},
+        "commandsSeq": {}, "sessionUsage": {}, "sessionIndex": [], "pendingPermissions": {},
+        "pendingQuestions": {}, "pendingElicitations": {}, "pendingBrowserConsents": {},
+        "agentStatus": {}, "turnEndNotices": {}, "promptQueues": {}, "suppressQueueFlush": {},
+        "agentOptionsCache": {}, "configToLiveAgent": {}, "activeSessionId": null,
+        "preparedSessions": {}, "agentSwitches": {}, "agents": {}, "pendingSignIn": {},
+        "autoOpenBrowserUrl": {}, "launchingSessionIds": {}, "discoveredSessions": {},
+        "book": { "seq": 0, "historyWatermarks": {} }
+    }))
+    .expect("a state");
+    let read = |effects: &[Effect]| effects.iter().find(|effect| matches!(effect, Effect::ReadSessionPayload { .. })).cloned();
+    let load = || Event::LoadOlderMessages("s1".into(), 2);
+    let first = read(&apply(&mut state, load())).expect("the first scroll-up reads");
+    // The live head is in neither the payload's ids nor its seqs: nothing anchors it.
+    let payload = json!({ "messages": [row("x"), row("y")], "toolCalls": [], "metadata": {} });
+    let fx = apply(&mut state, Event::SessionPayloadRead(first, Ok(Some(payload))));
+    // A payload that does not reach the head is read again from the host; it has nothing newer.
+    let reload = fx.iter().find(|effect| matches!(effect, Effect::ReloadSessionPayload { .. })).cloned().expect("a re-read");
+    apply(&mut state, Event::SessionPayloadRead(reload, Ok(None)));
+    assert!(!state.book.at_oldest.contains_key("s1"), "an unanchored head is not the oldest");
+    assert!(read(&apply(&mut state, load())).is_some(), "the next scroll-up reads again");
+}

@@ -243,7 +243,8 @@ fn a_retry_rebuilds_the_wire_from_a_sent_message_with_pills() {
     };
     let image = json!({ "type": "image", "mimeType": "image/png", "data": "AA==" });
     let display = vec![json!({ "type": "text", "text": doc.display_text() }), image.clone()];
-    let wire = super::retry_wire_blocks(&display);
+    // A crashed chat's retry has no skill paths at hand: the pill reads `(tidy)`.
+    let wire = super::retry_wire_blocks(&display, &[]);
     assert_eq!(
         wire,
         vec![
@@ -254,7 +255,28 @@ fn a_retry_rebuilds_the_wire_from_a_sent_message_with_pills() {
     );
     // A message without pills goes again as it was, its blocks in their order.
     let plain = vec![json!({ "type": "text", "text": "Describe this:" }), image_block(), json!({ "type": "text", "text": "Answer briefly." })];
-    assert_eq!(super::retry_wire_blocks(&plain), plain);
+    assert_eq!(super::retry_wire_blocks(&plain, &[]), plain);
+}
+
+#[test]
+fn a_live_retry_frames_its_skill_pills_from_the_agents_skills() {
+    let doc = Doc {
+        parts: vec![Part::Text("Please ".into()), Part::Pill(Pill::Skill { name: "tidy".into(), path: "/w/SKILL.md".into() })],
+    };
+    let display = vec![json!({ "type": "text", "text": doc.display_text() })];
+    let skills = vec![("other".to_owned(), "/w/OTHER.md".to_owned()), ("tidy".to_owned(), "/w/SKILL.md".to_owned())];
+    let framed = super::retry_skills(&display, &skills).expect("the skill resolves");
+    assert_eq!(framed, vec![("tidy".to_owned(), "/w/SKILL.md".to_owned())]);
+    let wire = super::retry_wire_blocks(&display, &framed);
+    // The wire is the one a fresh send of the same draft builds.
+    let Ok(Some(super::Send::Blocks { wire: sent, .. })) = super::compose(&doc, &skills, None, &[]) else {
+        panic!("a skill send is blocks");
+    };
+    assert_eq!(wire, sent);
+    assert!(wire[0]["text"].as_str().is_some_and(|t| t.contains("/w/SKILL.md")), "the skill path is on the wire: {wire:?}");
+    // A skill no longer installed stops the retry, as the composer's send does.
+    assert_eq!(super::retry_skills(&display, &skills[..1]), Err(super::MissingSkillPath("tidy".into())));
+    assert_eq!(super::MissingSkillPath("tidy".into()).to_string(), "Skill 'tidy' is missing a path");
 }
 
 fn image_block() -> Value {

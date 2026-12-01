@@ -250,6 +250,19 @@ fn a_retry_sends_the_wire_its_client_built_for_the_last_prompt() {
 }
 
 #[test]
+fn a_retry_with_pill_tokens_and_no_wire_for_them_sends_nothing() {
+    let tokens = vec![json!({ "type": "text", "text": "run \u{E000}tidy\u{E001}" })];
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
+    s.messages.get_mut("s1").expect("the chat").last_mut().expect("the prompt").blocks = tokens.clone();
+    let stale = super::RetryWire { display: vec![json!({ "type": "text", "text": "older" })], wire: vec![json!({ "type": "text", "text": "older" })] };
+    run(&mut s, Event::RetryCrashedSession("s1".into(), Some(stale)));
+    let fx = finish_retry(&mut s);
+    assert!(dispatched(&fx).is_none(), "raw tokens never reach the agent: {fx:?}");
+    assert_eq!(toast(&fx), Some("Could not retry. Try again."));
+    assert!(!s.is_retrying_crashed("s1"));
+}
+
+#[test]
 fn a_retry_resend_on_a_busy_chat_is_sent_not_queued_and_a_busy_host_leaves_one_bubble() {
     let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
     run(&mut s, Event::RetryCrashedSession("s1".into(), None));

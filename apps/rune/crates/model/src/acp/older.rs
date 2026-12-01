@@ -220,8 +220,9 @@ impl State {
             return self.older_in_source_band(session_id, count, &head, origin, fx);
         }
         let rows = super::history_install::renderable_rows(payload);
+        // A head the payload cannot anchor is not the oldest message: the reader can scroll
+        // up again (as React's `loadOlderMessages`), so nothing marks the chat at its oldest.
         let Some(oldest) = anchor_index(&rows, &head.id, host_seq_of(&head)) else {
-            self.mark_at_oldest(session_id, &head.id);
             return fx.push(Effect::warn(
                 SOURCE,
                 format!(

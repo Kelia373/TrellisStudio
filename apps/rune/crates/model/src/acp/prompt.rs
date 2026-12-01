@@ -226,7 +226,8 @@ impl State {
             .prompt_queues
             .get(session_id)
             .is_some_and(|queue| !queue.is_empty());
-        // A Retry's resend keeps its place ahead of the prompts queued after it.
+        // A Retry's resend is never held here: it goes straight to the host, which
+        // puts it at the back of its queue when the turn is busy (as React's does).
         let hold = turn.queued_origin.is_none()
             && turn.caller != Caller::Resend
             && (queued_before || retry_armed);

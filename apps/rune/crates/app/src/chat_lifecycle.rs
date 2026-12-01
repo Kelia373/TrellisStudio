@@ -121,7 +121,7 @@ impl State {
             .messages
             .get(session_id)
             .and_then(|messages| model::acp::queries::last_own_user_prompt_blocks(messages))
-            .map(|display| model::acp::RetryWire { display: display.to_vec(), wire: ui::composer::retry_wire_blocks(display) });
+            .map(|display| model::acp::RetryWire { display: display.to_vec(), wire: ui::composer::retry_wire_blocks(display, &[]) });
         self.acp_step(Event::RetryCrashedSession(session_id.to_owned(), wire));
     }
 

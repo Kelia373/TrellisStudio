@@ -315,8 +315,16 @@ impl State {
                         .filter(|blocks| !blocks.is_empty())
                         .map(<[Value]>::to_vec);
                     if let (true, Some(display)) = (reopened, blocks) {
-                        let wire = run.wire.filter(|wire| wire.display == display).map_or_else(|| display.clone(), |wire| wire.wire);
-                        self.resend_last_prompt(&session_id, wire, display, env, fx);
+                        match run.wire.filter(|wire| wire.display == display) {
+                            Some(wire) => self.resend_last_prompt(&session_id, wire.wire, display, env, fx),
+                            // Pill tokens are private-use characters the agent cannot read:
+                            // without a wire built for this prompt, nothing goes.
+                            None if has_pill_tokens(&display) => fx.push(Effect::Toast {
+                                level: "error".into(),
+                                message: "Could not retry. Try again.".into(),
+                            }),
+                            None => self.resend_last_prompt(&session_id, display.clone(), display, env, fx),
+                        }
                     }
                     self.suppress_queue_flush.remove(&session_id);
                     self.flush_next_queued_prompt(&session_id, env, fx);
@@ -324,6 +332,14 @@ impl State {
             }
         }
     }
+}
+
+/// Whether display blocks carry composer pill tokens (private-use characters U+E000-U+E00F).
+fn has_pill_tokens(display: &[Value]) -> bool {
+    display.iter().any(|block| {
+        block.get("type").and_then(Value::as_str) == Some("text")
+            && block.get("text").and_then(Value::as_str).is_some_and(|text| text.chars().any(|c| ('\u{E000}'..='\u{E00F}').contains(&c)))
+    })
 }
 
 /// `agentCanReopenChat`: the agent can resume or load a session (`decideResume` on a
