@@ -1670,7 +1670,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   // reading `isOverlayLauncher` directly.
   const mobileBottomInset =
     isMobileShell && osk.isOskOpen && osk.keyboardHeight > 0
-      ? `calc(${osk.keyboardHeight}px + 0.5rem)`
+      ? `calc(${osk.keyboardHeight}px + 0.75rem)`
       : undefined
 
   // The worktree pick: in the Composer V2 foot row on desktop, under the
@@ -1732,10 +1732,14 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
           stays pane-pinned at any scroll offset. */}
       <div
         className={cn(
-          'absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto',
+          'absolute inset-0 flex flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain',
           // Desktop: the empty chat's start block rule (chat-start.tsx), so
           // the hero and the composer sit at the same y in both surfaces.
-          isMobileShell ? 'justify-end p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]' : 'px-5'
+          // Phone/PWA: add visual breathing room ON TOP OF safe-area-inset-bottom
+          // so standalone iOS PWAs (34px home indicator) never clip or crowd the composer.
+          isMobileShell
+            ? 'justify-end pt-4 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))]'
+            : 'px-5'
         )}
         style={mobileBottomInset ? { paddingBottom: mobileBottomInset } : undefined}
       >
@@ -1760,7 +1764,10 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
           </div>
         )}
 
-        <div ref={dockRef} className={cn('flex min-w-0 w-full flex-col', CHAT_START_COLUMN_CLASS)}>
+        <div
+          ref={dockRef}
+          className={cn('flex min-w-0 w-full shrink-0 flex-col', CHAT_START_COLUMN_CLASS)}
+        >
           <div
             data-agent-launcher-composer-group="true"
             className={cn(

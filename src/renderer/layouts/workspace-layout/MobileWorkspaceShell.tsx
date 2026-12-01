@@ -90,7 +90,7 @@ export function MobileWorkspaceShell({
       <div
         aria-hidden="true"
         data-safari-edge="bottom"
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-40 h-[max(5px,env(safe-area-inset-bottom))] bg-background"
+        className="pointer-events-none fixed inset-x-0 bottom-0 z-40 h-[5px] bg-background"
       />
       <Suspense fallback={<ShellSkeleton />}>
         <MobileChatShell
