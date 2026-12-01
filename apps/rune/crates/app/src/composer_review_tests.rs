@@ -82,6 +82,7 @@ fn a_launch_with_an_image_for_an_agent_without_images_keeps_the_draft() {
         .collect();
     assert_eq!(kinds, [(troupe_protocol::ws::WsRequestType::KillAgent, json!("agent-9"))], "no session is created, and the agent is killed");
     assert_eq!(toasts(&s), [NO_IMAGES]);
+    assert!(s.chat.acp.agents.contains_key("agent-9"), "the spawn reply registers the agent");
 }
 
 #[test]
