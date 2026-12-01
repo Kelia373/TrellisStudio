@@ -9,6 +9,7 @@ pub mod attach;
 pub mod controls;
 mod doc;
 pub mod field;
+pub mod limit_dock;
 mod foot;
 pub mod menu;
 pub mod selector;

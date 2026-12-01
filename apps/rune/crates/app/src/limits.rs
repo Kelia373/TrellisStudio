@@ -1,0 +1,527 @@
+//! A chat at or near its Account's usage limit, at work (`ClaudeLimitWarning`,
+//! `ClaudeLimitNotice`, their Codex and Antigravity twins, `use-*-limit.ts` and
+//! `*-account/limit-actions.ts`):
+//! - the near-limit warning in the composer, with an Account switch and Dismiss;
+//! - the at-limit notice that takes the composer's dock: switch to another Account and
+//!   continue (the restart sends the switch notice as the next prompt), or continue when the
+//!   window resets (the host keeps the schedule);
+//! - the host's own limit actions: a scheduled or cancelled continue, a failure, and a chat the
+//!   host moved onto another agent, which this client follows once that agent connects here.
+//!
+//! Only Account names and ids reach this module; nothing here reads or logs a token.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use model::acp::limit_follow::Follow;
+use model::acp::types::SessionStatus;
+use model::settings::account_chip as chip;
+use model::settings::accounts::{Provider, UsageTone, format_reset};
+use model::settings::limits::{self as lim, Choice, LimitAction, RateLimit};
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsError, WsEvent, WsEventType, WsRequestType};
+use ui::composer::limit_dock::{LimitAct, LimitDock, Menu, MenuRow, MenuTrigger, Next};
+use ui::overlay::ToastKind;
+
+use crate::State;
+use crate::sync::Pending;
+
+/// How long a follow waits for the host's new agent to connect here (`FOLLOW_WAIT_MS`).
+pub(crate) const FOLLOW_WAIT_S: f64 = 60.0;
+
+/// A continue this client scheduled for a Codex or Antigravity chat.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Resume {
+    /// Epoch ms.
+    pub at: f64,
+    /// The open turn at the schedule (`None`: the turn had ended); a newer turn cancels it.
+    pub turn: Option<String>,
+}
+
+/// A host move this client waits to follow.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PendingFollow {
+    provider: Provider,
+    from_agent: Option<String>,
+    new_agent: String,
+    switched: Option<(String, String)>,
+    deadline: f64,
+}
+
+/// The limit docks' state.
+#[derive(Default)]
+pub struct LimitsUi {
+    /// Dismissed warnings, by chat, status and reset time, so a new window shows again.
+    dismissed: BTreeSet<String>,
+    /// Claude's at-limit pick of the Account to go on with, by chat.
+    chosen: BTreeMap<String, String>,
+    /// The chat whose dock menu is open.
+    menu: Option<String>,
+    /// The Account a switch is in progress to, by chat.
+    pub(crate) switching: BTreeMap<String, String>,
+    /// When the host continues each chat, epoch ms (the Claude store, and the Codex and
+    /// Antigravity resume stores).
+    pub(crate) resume: BTreeMap<String, Resume>,
+    /// Chats whose continue is being cancelled.
+    cancelling: BTreeSet<String>,
+    /// Host moves waiting for their agent to connect here, by chat.
+    follows: BTreeMap<String, PendingFollow>,
+    /// Host failures already shown, by chat and log position.
+    reported: BTreeSet<(String, u64)>,
+}
+
+/// A `set_*_resume` on the wire.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResumeCall {
+    provider: Provider,
+    session: String,
+    at: Option<f64>,
+    /// The open turn at the schedule.
+    turn: Option<String>,
+}
+
+/// What a chat's limit reads now.
+pub(crate) struct LimitCtx {
+    pub provider: Provider,
+    project: String,
+    runs_on: String,
+    own: Option<String>,
+    project_account: String,
+    pub name: String,
+    pub limit: RateLimit,
+    reset: Option<String>,
+    alternatives: Vec<Choice>,
+}
+
+fn set_resume(p: Provider) -> WsRequestType {
+    match p {
+        Provider::Claude => WsRequestType::SetClaudeResume,
+        Provider::Codex => WsRequestType::SetCodexResume,
+        Provider::Antigravity => WsRequestType::SetAntigravityResume,
+    }
+}
+
+fn set_chat(p: Provider) -> WsRequestType {
+    match p {
+        Provider::Claude => WsRequestType::SetChatClaudeAccount,
+        Provider::Codex => WsRequestType::SetChatCodexAccount,
+        Provider::Antigravity => WsRequestType::SetChatAntigravityAccount,
+    }
+}
+
+/// The provider whose limit action an event carries.
+#[must_use]
+pub(crate) fn action_provider(kind: WsEventType) -> Option<Provider> {
+    match kind {
+        WsEventType::ClaudeLimitAction => Some(Provider::Claude),
+        WsEventType::CodexLimitAction => Some(Provider::Codex),
+        WsEventType::AntigravityLimitAction => Some(Provider::Antigravity),
+        _ => None,
+    }
+}
+
+fn tone_color(t: &theme::Tokens, tone: UsageTone) -> rune::Color {
+    match tone {
+        UsageTone::Normal => t.colors.success,
+        UsageTone::Warning => t.colors.warning,
+        UsageTone::Critical => t.colors.destructive,
+    }
+}
+
+impl State {
+    /// The limit a chat shows, with its Accounts; `None` without one, for a chat that is not a
+    /// managed provider's, or once its warning was dismissed.
+    pub(crate) fn limit_ctx(&self, session: &str) -> Option<LimitCtx> {
+        let config = self.chat_config_id(session)?;
+        let provider = chip::provider_for_config(&config)?;
+        let project = self.project_of(&crate::composer::Host::Chat(session.to_owned())).filter(|p| !p.is_empty())?;
+        let group = self.account_group(provider);
+        let snapshot = group.snapshot.as_ref()?;
+        let runs_on = chip::account_for(snapshot, &project, Some(session))?;
+        let current = chip::find_account(snapshot, &runs_on)?;
+        let now_ms = self.now * 1000.0;
+        let live = self.chat.acp.session_usage.get(session).and_then(|u| u.rate_limit.as_ref());
+        let limit = lim::display_limit(provider, live, group.usage.get(&runs_on), now_ms)?;
+        if self.composer.limits.dismissed.contains(&lim::dismiss_key(session, &limit)) {
+            return None;
+        }
+        let usage_of = |id: &str| group.usage.get(id).cloned();
+        Some(LimitCtx {
+            provider,
+            runs_on: runs_on.clone(),
+            own: chip::own_chat_account(snapshot, session),
+            project_account: chip::account_for(snapshot, &project, None).unwrap_or_default(),
+            project,
+            name: current.get("name").and_then(Value::as_str).unwrap_or(&runs_on).to_owned(),
+            reset: format_reset(limit.resets_at.map(|s| s * 1000.0), now_ms),
+            alternatives: lim::alternatives(provider, snapshot, &usage_of, &runs_on, now_ms),
+            limit,
+        })
+    }
+
+    /// `atUsageLimit`: a live chat at its limit, whose dock the at-limit notice takes.
+    pub(crate) fn at_usage_limit(&self, session: &str) -> bool {
+        let live = self.chat.acp.sessions.get(session).is_some_and(|s| s.status == SessionStatus::Active);
+        live && self.limit_ctx(session).is_some_and(|c| lim::is_at_limit(c.provider, &c.limit))
+    }
+
+    /// The dock a chat's composer shows: the at-limit notice (`notice`) or the near-limit
+    /// warning.
+    pub(crate) fn limit_dock(&self, t: &theme::Tokens, session: &str, phone: bool, notice: bool) -> Option<LimitDock> {
+        let ctx = self.limit_ctx(session)?;
+        let ui = &self.composer.limits;
+        let at = lim::is_at_limit(ctx.provider, &ctx.limit);
+        let key = format!("limit-{}-{session}", ctx.provider.id());
+        let menu_open = ui.menu.as_deref() == Some(session);
+        let row = |c: &Choice, checked: bool| MenuRow {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            detail: c.rounded().map(|p| format!("{p}% used")),
+            checked,
+        };
+        if !notice {
+            if at || !lim::is_near_limit(&ctx.limit) {
+                return None;
+            }
+            let (switch_to, menu) = match ctx.provider {
+                Provider::Claude => (
+                    None,
+                    (!ctx.alternatives.is_empty()).then(|| Menu {
+                        trigger: MenuTrigger::Words("Switch account"),
+                        rows: ctx.alternatives.iter().map(|c| row(c, false)).collect(),
+                        exhausted: None,
+                        open: menu_open,
+                    }),
+                ),
+                _ => (ctx.alternatives.first().map(|c| c.name.clone()), None),
+            };
+            return Some(LimitDock {
+                key,
+                at_limit: false,
+                title: lim::warning_title(ctx.provider, &ctx.name, &ctx.limit),
+                body: ctx.reset.as_deref().map(lim::sentence),
+                scheduled: None,
+                next: Next::Warning { switch_to, menu },
+                phone,
+            });
+        }
+        if !at {
+            return None;
+        }
+        let scheduled = ui.resume.get(session).map(|r| (crate::ids::clock_time(r.at), ui.cancelling.contains(session)));
+        let claude = ctx.provider == Provider::Claude;
+        let chosen = if claude {
+            ui.chosen.get(session).and_then(|id| ctx.alternatives.iter().find(|c| &c.id == id)).or(ctx.alternatives.first())
+        } else {
+            ctx.alternatives.first()
+        };
+        let next = if let Some(name) = ui.switching.get(session) {
+            Next::Switching(name.clone())
+        } else if let Some(best) = chosen {
+            if claude {
+                Next::Switch {
+                    lead: Some("Go on with"),
+                    menu: Some(Menu {
+                        trigger: MenuTrigger::Chosen {
+                            name: best.name.clone(),
+                            detail: best.rounded().map(|p| format!("{p}% used")),
+                            tone: tone_color(t, best.tone()),
+                        },
+                        rows: ctx.alternatives.iter().map(|c| row(c, c.id == best.id)).collect(),
+                        exhausted: Some((
+                            ctx.name.clone(),
+                            ctx.reset.as_deref().map_or_else(|| "Resets soon".to_owned(), |r| lim::sentence(r).trim_end_matches('.').to_owned()),
+                        )),
+                        open: menu_open,
+                    }),
+                    primary: "Switch and continue".into(),
+                    primary_icon: false,
+                }
+            } else {
+                let others: Vec<MenuRow> = ctx
+                    .alternatives
+                    .iter()
+                    .skip(1)
+                    .map(|c| MenuRow { detail: if ctx.provider == Provider::Codex { c.rounded().map(|p| format!("{p}% used")) } else { None }, ..row(c, false) })
+                    .collect();
+                Next::Switch {
+                    lead: None,
+                    menu: (!others.is_empty()).then(|| Menu { trigger: MenuTrigger::Words("Other account"), rows: others, exhausted: None, open: menu_open }),
+                    primary: format!("Switch to {} and continue", best.name),
+                    primary_icon: true,
+                }
+            }
+        } else if scheduled.is_some() {
+            Next::None
+        } else {
+            Next::NoRoom { add_account: self.writes_admitted(), resume: ctx.limit.resets_at.is_some() }
+        };
+        Some(LimitDock {
+            key,
+            at_limit: true,
+            title: lim::notice_title(ctx.provider, &ctx.name, &ctx.limit),
+            body: Some(lim::notice_body(ctx.provider, ctx.reset.as_deref(), chosen)),
+            scheduled,
+            next,
+            phone,
+        })
+    }
+
+    /// A press in a chat's limit dock.
+    pub(crate) fn limit_act(&mut self, session: &str, act: LimitAct) {
+        let Some(ctx) = self.limit_ctx(session) else { return };
+        let at = lim::is_at_limit(ctx.provider, &ctx.limit);
+        match act {
+            LimitAct::Menu(open) => self.composer.limits.menu = open.then(|| session.to_owned()),
+            LimitAct::Dismiss => {
+                self.composer.limits.dismissed.insert(lim::dismiss_key(session, &ctx.limit));
+            }
+            LimitAct::Pick(id) => {
+                self.composer.limits.menu = None;
+                if at && ctx.provider == Provider::Claude {
+                    // Claude's at-limit menu picks the Account; the button switches.
+                    self.composer.limits.chosen.insert(session.to_owned(), id);
+                } else if let Some(choice) = ctx.alternatives.iter().find(|c| c.id == id).cloned() {
+                    self.limit_switch(session, &ctx, &choice);
+                }
+            }
+            LimitAct::Switch => {
+                let chosen = self.composer.limits.chosen.get(session).cloned();
+                let choice = chosen.and_then(|id| ctx.alternatives.iter().find(|c| c.id == id).cloned()).filter(|_| ctx.provider == Provider::Claude);
+                if let Some(choice) = choice.or_else(|| ctx.alternatives.first().cloned()) {
+                    self.limit_switch(session, &ctx, &choice);
+                }
+            }
+            LimitAct::Resume => {
+                if let Some(reset) = ctx.limit.resets_at {
+                    self.limit_resume(ctx.provider, session, Some(reset * 1000.0));
+                }
+            }
+            LimitAct::CancelResume => self.limit_resume(ctx.provider, session, None),
+            LimitAct::AddAccount => self.open_settings(Some(crate::settings_accounts::PAGE)),
+        }
+    }
+
+    /// `switchTo`: the chat's own Account becomes `choice`; at the limit, the chat restarts on
+    /// it and continues with the switch notice.
+    fn limit_switch(&mut self, session: &str, ctx: &LimitCtx, choice: &Choice) {
+        if self.composer.limits.switching.contains_key(session) {
+            return;
+        }
+        if ctx.own.as_deref() == Some(choice.id.as_str()) {
+            return;
+        }
+        let at = lim::is_at_limit(ctx.provider, &ctx.limit);
+        log::info!("[limits] a chat switches its {} account (at limit={at})", ctx.provider.id());
+        self.composer.limits.switching.insert(session.to_owned(), choice.name.clone());
+        if ctx.provider == Provider::Claude && self.composer.limits.resume.remove(session).is_some() {
+            self.call(
+                set_resume(ctx.provider),
+                json!({ "sessionId": session, "at": null }),
+                Pending::LimitResume(Box::new(ResumeCall { provider: ctx.provider, session: session.to_owned(), at: None, turn: None })),
+            );
+        }
+        let notice = at.then(|| lim::switch_notice(ctx.provider, &ctx.name, &choice.name, lim::window_name(ctx.provider, &ctx.limit)));
+        let host = crate::composer::Host::Chat(session.to_owned());
+        self.call(
+            set_chat(ctx.provider),
+            json!({ "projectId": ctx.project, "sessionId": session, "accountId": choice.id, "expectedAccountId": ctx.runs_on }),
+            Pending::AccountChip(Box::new(crate::composer_accounts::ChipCall::Chat {
+                provider: ctx.provider,
+                host,
+                session: session.to_owned(),
+                account: Some(choice.id.clone()),
+                runs_on: ctx.runs_on.clone(),
+                project_account: ctx.project_account.clone(),
+                target: Some(choice.name.clone()),
+                notice,
+            })),
+        );
+    }
+
+    /// The host took a limit switch: a Codex or Antigravity continue scheduled before it is
+    /// dropped on the host too.
+    pub(crate) fn limit_switch_acked(&mut self, provider: Provider, session: &str) {
+        if provider != Provider::Claude && self.composer.limits.resume.remove(session).is_some() {
+            self.call(
+                set_resume(provider),
+                json!({ "sessionId": session, "at": null }),
+                Pending::LimitResume(Box::new(ResumeCall { provider, session: session.to_owned(), at: None, turn: None })),
+            );
+        }
+    }
+
+    /// A limit switch ended, however it went.
+    pub(crate) fn limit_switch_done(&mut self, session: &str) {
+        self.composer.limits.switching.remove(session);
+    }
+
+    /// "Continue when it resets" (`at`) or Cancel (`None`). Codex and Antigravity keep the
+    /// schedule here at once; Claude's comes back as the host's `resume_scheduled`.
+    fn limit_resume(&mut self, provider: Provider, session: &str, at: Option<f64>) {
+        let turn = self.chat.acp.sessions.get(session).and_then(|s| s.open_turn_id.clone());
+        match at {
+            Some(at) => {
+                log::info!("[limits] a {} chat continues when its window resets", provider.id());
+                if provider != Provider::Claude {
+                    self.composer.limits.resume.insert(session.to_owned(), Resume { at, turn: turn.clone() });
+                }
+            }
+            None => {
+                if provider == Provider::Claude {
+                    self.composer.limits.resume.remove(session);
+                } else if !self.composer.limits.cancelling.insert(session.to_owned()) {
+                    return;
+                }
+            }
+        }
+        self.call(
+            set_resume(provider),
+            json!({ "sessionId": session, "at": at }),
+            Pending::LimitResume(Box::new(ResumeCall { provider, session: session.to_owned(), at, turn })),
+        );
+    }
+
+    /// The host answered a `set_*_resume`.
+    pub(crate) fn limit_resume_answered(&mut self, call: ResumeCall, result: Result<Option<Value>, WsError>) {
+        let ResumeCall { provider, session, at, turn } = call;
+        let ui = &mut self.composer.limits;
+        let owns = |ui: &LimitsUi| at.is_some_and(|at| ui.resume.get(&session).is_some_and(|r| r.at == at && r.turn == turn));
+        match (at, result) {
+            (Some(_), Err(e)) => {
+                log::warn!("[limits] the host did not schedule a continue: {}", e.code);
+                if provider == Provider::Claude {
+                    self.toast_error("Could not change when the chat continues", &e.message);
+                } else if owns(ui) {
+                    ui.resume.remove(&session);
+                    self.toast_error("Could not schedule the continue", &e.message);
+                }
+            }
+            (Some(_), Ok(_)) => {
+                // A newer turn started while the schedule was on its way: drop it again.
+                let current = self.chat.acp.sessions.get(&session).and_then(|s| s.open_turn_id.clone());
+                if provider != Provider::Claude && owns(ui) && lim::turn_replaced(turn.as_deref(), current.as_deref()) {
+                    self.limit_resume(provider, &session, None);
+                }
+            }
+            (None, Err(e)) => {
+                log::warn!("[limits] the host did not cancel a continue: {}", e.code);
+                ui.cancelling.remove(&session);
+                let title = if provider == Provider::Claude { "Could not change when the chat continues" } else { "Could not cancel the continue" };
+                self.toast_error(title, &e.message);
+            }
+            (None, Ok(_)) => {
+                if ui.cancelling.remove(&session) {
+                    ui.resume.remove(&session);
+                }
+            }
+        }
+    }
+
+    /// One host limit action (`applyClaudeLimitAction` and its twins).
+    pub(crate) fn limit_action_event(&mut self, provider: Provider, event: &WsEvent) {
+        let Some(session) = event.payload.get("sessionId").and_then(Value::as_str).or(event.sid.as_deref()).map(str::to_owned) else { return };
+        let Some(action) = LimitAction::from_value(&event.payload) else { return };
+        let ui = &mut self.composer.limits;
+        match action {
+            LimitAction::ResumeScheduled(at) => {
+                let turn = ui.resume.get(&session).and_then(|r| r.turn.clone());
+                ui.resume.insert(session, Resume { at, turn });
+            }
+            LimitAction::ResumeCancelled => {
+                ui.resume.remove(&session);
+            }
+            LimitAction::Failed(reason) => {
+                ui.resume.remove(&session);
+                if !ui.reported.insert((session, event.seq)) {
+                    return;
+                }
+                self.toasts.push(self.now, ToastKind::Warning, "Troupe could not continue the chat".to_owned(), Some(&reason));
+            }
+            LimitAction::Switched { from_agent, new_agent, from_name, to_name } => {
+                ui.resume.remove(&session);
+                // The host gave the chat its own Account; lists read before show the old one.
+                self.accounts_reload(provider);
+                self.limit_follow(provider, &session, PendingFollow { provider, from_agent, new_agent, switched: Some((from_name, to_name)), deadline: self.now + FOLLOW_WAIT_S });
+            }
+            LimitAction::Resumed { from_agent, new_agent } => {
+                ui.resume.remove(&session);
+                self.limit_follow(provider, &session, PendingFollow { provider, from_agent, new_agent, switched: None, deadline: self.now + FOLLOW_WAIT_S });
+            }
+        }
+    }
+
+    fn limit_follow(&mut self, provider: Provider, session: &str, follow: PendingFollow) {
+        self.composer.limits.follows.remove(session);
+        let config = chip::config_for(provider);
+        let switched = follow.switched.is_some();
+        match self.chat.acp.follow_limit_agent(session, follow.from_agent.as_deref(), &follow.new_agent, config, switched) {
+            Follow::Followed => self.limit_followed(session, &follow),
+            Follow::Waiting => {
+                self.composer.limits.follows.insert(session.to_owned(), follow);
+            }
+            Follow::Stale => {}
+        }
+    }
+
+    fn limit_followed(&mut self, session: &str, follow: &PendingFollow) {
+        log::info!("[limits] a chat follows the host's new {} agent", follow.provider.id());
+        if let Some((from, to)) = &follow.switched {
+            self.toasts.push(self.now, ToastKind::Success, format!("{from} reached its limit. Continued on {to}."), None);
+        }
+        let _ = session;
+    }
+
+    /// Follows waiting on their agent, and Codex/Antigravity continues a newer turn replaced.
+    /// Returns when to look again.
+    pub(crate) fn limits_tick(&mut self, now: f64) -> Option<f64> {
+        let waiting: Vec<(String, PendingFollow)> = self.composer.limits.follows.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut wake: Option<f64> = None;
+        for (session, follow) in waiting {
+            let config = chip::config_for(follow.provider);
+            match self.chat.acp.follow_limit_agent(&session, follow.from_agent.as_deref(), &follow.new_agent, config, follow.switched.is_some()) {
+                Follow::Followed => {
+                    self.composer.limits.follows.remove(&session);
+                    self.limit_followed(&session, &follow);
+                }
+                Follow::Stale => {
+                    self.composer.limits.follows.remove(&session);
+                }
+                Follow::Waiting if now >= follow.deadline => {
+                    log::warn!("[limits] the host's new agent did not connect here within {FOLLOW_WAIT_S} s; stopped waiting");
+                    self.composer.limits.follows.remove(&session);
+                }
+                Follow::Waiting => wake = Some(wake.map_or(follow.deadline, |w: f64| w.min(follow.deadline))),
+            }
+        }
+        let replaced: Vec<(String, Provider)> = self
+            .composer
+            .limits
+            .resume
+            .iter()
+            .filter(|(session, r)| {
+                let current = self.chat.acp.sessions.get(*session).and_then(|s| s.open_turn_id.as_deref());
+                lim::turn_replaced(r.turn.as_deref(), current)
+            })
+            .filter_map(|(session, _)| {
+                let provider = chip::provider_for_config(&self.chat_config_id(session)?)?;
+                (provider != Provider::Claude).then(|| (session.clone(), provider))
+            })
+            .collect();
+        for (session, provider) in replaced {
+            log::info!("[limits] a newer turn replaced a scheduled continue; cancelling it");
+            self.composer.limits.resume.remove(&session);
+            self.call(
+                set_resume(provider),
+                json!({ "sessionId": session, "at": null }),
+                Pending::LimitResume(Box::new(ResumeCall { provider, session: session.clone(), at: None, turn: None })),
+            );
+        }
+        // The open Background panel's elapsed times tick each second while a command runs.
+        let ticking = self.chat.background_open.as_deref().and_then(|id| self.chat.acp.sessions.get(id)).is_some_and(|session| ui::chat::background::commands(session).iter().any(|c| c.running));
+        if ticking {
+            let due = (now + 1.0).floor();
+            wake = Some(wake.map_or(due, |w: f64| w.min(due)));
+        }
+        wake
+    }
+}

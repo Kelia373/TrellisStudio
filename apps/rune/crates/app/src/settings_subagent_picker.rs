@@ -237,7 +237,7 @@ impl State {
                 log::info!("[subagents] a profile picked a mode");
                 self.subagents_edit(id, &[("mode", json!(mode))]);
             }
-            ControlAct::Usage(_) => {}
+            ControlAct::Usage(_) | ControlAct::Compact => {}
         }
     }
 }

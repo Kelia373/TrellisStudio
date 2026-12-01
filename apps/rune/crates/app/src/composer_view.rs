@@ -80,17 +80,26 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         queue_open: (place != Place::Phone) != draft.queue_toggled,
         prompt: match host {
             Host::Chat(id) => {
-                let notice = stopped.or_else(|| crate::chat_view::error_notice(s, t, id));
+                // One notice at a time: a stopped chat, else the usage limit, else a turn error.
+                let phone = place == Place::Phone;
+                let limit = if stopped.is_none() && s.at_usage_limit(id) { limit_dock(s, t, id, phone, true) } else { None };
+                let at_limit = limit.is_some();
+                let notice = stopped.or(limit).or_else(|| crate::chat_view::error_notice(s, t, id));
                 let permission = s
                     .chat
                     .acp
                     .pending_permissions
                     .values()
                     .find(|p| &p.session_id == id)
-                    .map(|p| ui::chat::approvals::permission_prompt(t, p, place == Place::Phone, crate::chat_view::lenses()));
-                match (notice, permission) {
-                    (Some(n), Some(p)) => Some(col().w_full().child(n).child(p)),
-                    (n, p) => n.or(p),
+                    .map(|p| ui::chat::approvals::permission_prompt(t, p, phone, crate::chat_view::lenses()));
+                // The near-limit warning only while no notice shows and the composer is usable.
+                let usable = !closed && s.chat.loaded.contains(id);
+                let warning = if notice.is_none() && !at_limit && usable { limit_dock(s, t, id, phone, false) } else { None };
+                let parts: Vec<El> = [notice, permission, warning].into_iter().flatten().collect();
+                match parts.len() {
+                    0 => None,
+                    1 => parts.into_iter().next(),
+                    _ => Some(col().w_full().children(parts)),
                 }
             }
             Host::Launcher(_) => None,
@@ -99,6 +108,14 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         usage: s.usage_view(host),
     };
     view::composer(t, spec, &State::composer_hooks(host))
+}
+
+/// A chat's usage-limit dock: the at-limit notice (`notice`) or the near-limit warning.
+fn limit_dock(s: &State, t: &'static Tokens, session_id: &str, phone: bool, notice: bool) -> Option<El> {
+    let dock = s.limit_dock(t, session_id, phone, notice)?;
+    let id = session_id.to_owned();
+    let on: ui::composer::limit_dock::OnLimit<State> = std::rc::Rc::new(move |s: &mut State, act| s.limit_act(&id, act));
+    Some(ui::composer::limit_dock::limit_dock(t, &dock, &on))
 }
 
 /// The launcher-to-chat morph's shared id (`data-composer-morph`), per project.

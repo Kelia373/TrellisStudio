@@ -128,6 +128,17 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
     if let Some(plan) = plan_panel(s, t, session_id, phone) {
         chat = chat.child(plan);
     }
+    // The status rail at the chat's top right: the commands its agent left running.
+    let body = match background_rail(s, t, session_id, phone) {
+        Some(rail) => col()
+            .key(format!("chat-status-{session_id}"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(body)
+            .child(rail.pin(Some(12.0), Some(12.0), None, None)),
+        None => body,
+    };
     let body = match s.transport_pill_shown() {
         Some(host_offline) => col()
             .key(format!("chat-body-{session_id}"))
@@ -154,6 +165,33 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
             .child(panel.w_frac(0.38).min_w(320.0).max_w(480.0).border_sides([0.0, 0.0, 0.0, 1.0], c.border)),
         None => frame.child(chat),
     })
+}
+
+/// The Background segment of the status rail, while the chat's agent holds a command list.
+fn background_rail(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
+    let session = s.chat.acp.sessions.get(session_id)?;
+    let commands = ui::chat::background::commands(session);
+    if commands.is_empty() {
+        return None;
+    }
+    let spec = ui::chat::background::Spec {
+        key: format!("chat-background-{session_id}"),
+        commands: &commands,
+        open: s.chat.background_open.as_deref() == Some(session_id),
+        now_ms: s.now * 1000.0,
+        phone,
+    };
+    let id = session_id.to_owned();
+    Some(ui::chat::background::rail(
+        t,
+        spec,
+        move |s: &mut State, open: bool| s.chat.background_open = open.then(|| id.clone()),
+        |s: &mut State, tx: &mut rune::Tx, tool: String| {
+            // The row closes the panel and shows its tool call card in the chat.
+            s.chat.background_open = None;
+            tx.scroll_into_view(format!("tool-{tool}"));
+        },
+    ))
 }
 
 /// The open subagent's panel (`SubagentSurface`), docked beside the chat.

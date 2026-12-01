@@ -14,7 +14,7 @@ const CHAT: &str = "chat-1";
 const CLAUDE: &str = "acp-registry:claude-acp";
 const ANTIGRAVITY: &str = "acp-registry:antigravity-acp";
 
-fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
+pub(crate) fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
     s.sync
         .sent
         .iter()
@@ -26,17 +26,19 @@ fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
 }
 
 /// What the app's poll runs between frames: the chat effects and the chips' tick.
-fn settle(rt: &mut Runtime<State>) {
+pub(crate) fn settle(rt: &mut Runtime<State>) {
     rt.update_if(|s, _| {
         s.flush_chat();
         s.account_chips_tick(s.now);
+        s.limits_tick(s.now);
+        s.compact_tick(s.now);
         s.flush_chat();
         true
     });
     rt.frame(rt.state.now + 0.3);
 }
 
-fn answer(rt: &mut Runtime<State>, kind: WsRequestType, result: Value) {
+pub(crate) fn answer(rt: &mut Runtime<State>, kind: WsRequestType, result: Value) {
     let (call, _) = calls(&rt.state, kind).pop().unwrap_or_else(|| panic!("no {kind:?} sent"));
     rt.update_if(|s, _| {
         s.apply(Output::Reply { call, result: Ok(Some(result.clone())) });
@@ -45,7 +47,7 @@ fn answer(rt: &mut Runtime<State>, kind: WsRequestType, result: Value) {
     settle(rt);
 }
 
-fn claude_snapshot(chat_accounts: Value, project_accounts: Value) -> Value {
+pub(crate) fn claude_snapshot(chat_accounts: Value, project_accounts: Value) -> Value {
     json!({
         "accounts": [
             { "id": "personal", "name": "Personal", "builtin": true, "signedIn": true },
@@ -60,7 +62,7 @@ fn claude_snapshot(chat_accounts: Value, project_accounts: Value) -> Value {
 }
 
 /// A launched Claude chat in `/work` with its tab open, and its account list read.
-fn claude_chat() -> Runtime<State> {
+pub(crate) fn claude_chat() -> Runtime<State> {
     let mut s = crate::tests::showing_alpha();
     s.apply(Output::Reply { call: 7, result: Ok(None) });
     s.apply(Output::Reply { call: 8, result: Ok(None) });
@@ -260,7 +262,7 @@ fn the_antigravity_chip_lists_each_accounts_tier() {
 }
 
 /// The reopen of a restarted chat, answered until it resumes on `agent`.
-fn reopen(rt: &mut Runtime<State>, agent: &str) {
+pub(crate) fn reopen(rt: &mut Runtime<State>, agent: &str) {
     let payload = json!({
         "metadata": { "id": CHAT, "agentId": "agent-1", "agentConfigId": CLAUDE, "cwd": "/work", "projectId": "p-a",
             "title": "Chat", "status": "closed", "createdAt": 5, "lastSeq": 2 },

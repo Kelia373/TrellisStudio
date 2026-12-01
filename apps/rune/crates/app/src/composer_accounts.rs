@@ -59,11 +59,16 @@ pub(crate) struct Restart {
     /// The chat's own Account was checked once this restart ended (a restart for the
     /// Project may land before its own Account shows in a list).
     pub own_checked: bool,
+    /// A switch off an Account at its limit: the prompt the chat continues with once it runs
+    /// again, and its held turn is stopped first (`{ notice, cancelTurn: true }`).
+    pub notice: Option<String>,
+    /// The turn's cancel went out.
+    pub cancel_sent: bool,
 }
 
 impl Restart {
     fn new(phase: Phase, announce: Option<Option<String>>) -> Self {
-        Self { phase, announce, holds: Vec::new(), again: false, own_checked: false }
+        Self { phase, announce, holds: Vec::new(), again: false, own_checked: false, notice: None, cancel_sent: false }
     }
 }
 
@@ -99,6 +104,8 @@ pub(crate) enum ChipCall {
         runs_on: String,
         project_account: String,
         target: Option<String>,
+        /// The limit dock's switch: the prompt the chat continues with.
+        notice: Option<String>,
     },
     Project {
         provider: Provider,
@@ -294,6 +301,7 @@ impl State {
                         runs_on,
                         project_account,
                         target,
+                        notice: None,
                     })),
                 );
             }
@@ -328,23 +336,43 @@ impl State {
     pub(crate) fn account_chip_answered(&mut self, call: ChipCall, result: Result<Option<Value>, WsError>) {
         let applied = |r: &Option<Value>| r.as_ref().and_then(|v| v.get("applied")).and_then(Value::as_bool) != Some(false);
         match call {
-            ChipCall::Chat { provider, host, session, account, runs_on, project_account, target } => {
+            ChipCall::Chat { provider, host, session, account, runs_on, project_account, target, notice } => {
                 let key = (host, provider.id());
+                let limit = notice.is_some();
                 match result {
                     Err(e) => {
                         log::warn!("[composer.accounts] a chat account pick failed: {}", e.code);
-                        self.toast_error("Could not switch the account", &e.message);
+                        if limit {
+                            self.limit_switch_done(&session);
+                            self.toast_error("Could not switch", &e.message);
+                        } else {
+                            self.toast_error("Could not switch the account", &e.message);
+                        }
                     }
                     Ok(reply) if !applied(&reply) => {
                         log::info!("[composer.accounts] a chat's account changed elsewhere first; not restarting it");
+                        self.limit_switch_done(&session);
                         self.account_toast(ChatSwitch::Lost, target.as_deref());
                     }
                     Ok(_) => {
                         self.account_group_mut(provider).ack_chat(&session, account.clone());
                         self.note_own_account(&session, account.is_some());
+                        if limit {
+                            self.limit_switch_acked(provider, &session);
+                        }
                         if account.as_deref().unwrap_or(&project_account) == runs_on {
+                            self.limit_switch_done(&session);
                             self.account_toast(ChatSwitch::Kept, target.as_deref());
+                        } else if let Some(notice) = notice {
+                            // A held turn is stopped and the chat continues with the notice now.
+                            self.restart_chat(&session, Some(target));
+                            if let Some(r) = self.composer.account_chips.restarts.get_mut(&session) {
+                                r.notice = Some(notice);
+                            }
                         } else {
+                            // A warning's switch shows no progress; the chip's spinner and the
+                            // restart toast tell the rest.
+                            self.limit_switch_done(&session);
                             let idle = !self.chat.acp.switch_gate(&session).blocked;
                             if !idle {
                                 self.account_toast(ChatSwitch::Pending, target.as_deref());
@@ -645,6 +673,19 @@ impl State {
         for key in &restart.holds {
             self.release_chip(key);
         }
+        if ok {
+            // A chat that did not come back keeps its limit dock, so the person can retry.
+            if let Some(usage) = self.chat.acp.session_usage.get_mut(session) {
+                usage.rate_limit = None;
+            }
+            if let Some(notice) = &restart.notice {
+                log::info!("[composer.accounts] a chat moved off its limit continues with the switch notice");
+                self.acp_step(Event::SendPrompt(session.to_owned(), notice.clone()));
+            }
+        }
+        if restart.notice.is_some() {
+            self.limit_switch_done(session);
+        }
         log::info!("[composer.accounts] a chat restart {}", if ok { "finished" } else { "did not finish" });
         if let Some(target) = restart.announce {
             self.account_toast(if ok { ChatSwitch::Restarted } else { ChatSwitch::Failed }, target.as_deref());
@@ -698,7 +739,24 @@ impl State {
                     self.finish_restart(session, false);
                     return None;
                 }
-                if self.chat.acp.switch_gate(session).blocked {
+                let limit = self.composer.account_chips.restarts.get(session).is_some_and(|r| r.notice.is_some());
+                if limit {
+                    // A usage limit can keep a turn open until reset: stop it, then go on once
+                    // nothing but background work holds the chat (that work runs on the same
+                    // exhausted Account).
+                    if !self.chat.acp.limit_switch_blocked(session) {
+                        // Idle enough.
+                    } else {
+                        let turn = self.chat.acp.sessions.get(session).is_some_and(model::acp::types::Session::turn_busy);
+                        let r = self.composer.account_chips.restarts.get_mut(session)?;
+                        if turn && !r.cancel_sent {
+                            r.cancel_sent = true;
+                            log::info!("[composer.accounts] stopping a chat's held turn before its limit switch");
+                            self.acp_step(Event::CancelPrompt(session.to_owned()));
+                        }
+                        return None;
+                    }
+                } else if self.chat.acp.switch_gate(session).blocked {
                     return None;
                 }
                 let acp = &self.chat.acp;

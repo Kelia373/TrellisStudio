@@ -42,6 +42,8 @@ pub struct ChatUi {
     pub zoomed_table: Option<String>,
     /// The link waiting for the user's "Open" (`ExternalLinkConfirm`); only one at a time.
     pub link_confirm: Option<String>,
+    /// The chat whose Background status panel is open.
+    pub background_open: Option<String>,
     /// Resumes, the reload confirm and the reconnect graces.
     pub lifecycle: crate::chat_lifecycle::Lifecycle,
     /// What the user typed into each agent MCP install card, by request.
@@ -307,6 +309,10 @@ impl State {
 
     /// One session event from the link.
     pub(crate) fn chat_event(&mut self, event: WsEvent) {
+        if let Some(provider) = crate::limits::action_provider(event.kind) {
+            self.limit_action_event(provider, &event);
+            return;
+        }
         let Some(session) = event.sid.as_deref() else { return };
         if !self.chat.loaded.contains(session) {
             return;
