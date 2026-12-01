@@ -103,6 +103,19 @@ impl PoliciesUi {
         self.picks.retain(|(k, _)| *k != key);
         self.picks.push((key, index));
     }
+
+    /// The project scopes now hold another project: its editors start empty, as React's
+    /// remount under `key={projectId}` does. Project input keys carry `-project-`.
+    fn clear_project_inputs(&mut self) {
+        self.drafts.retain(|(k, _)| !k.contains("-project-"));
+        self.picks.retain(|(k, _)| !k.contains("-project-"));
+    }
+
+    /// The project scopes hold the project the window now edits.
+    #[must_use]
+    pub fn holds(&self, project: Option<&str>) -> bool {
+        project.is_some() && self.project_id.as_deref() == project
+    }
 }
 
 fn base(kind: Kind) -> &'static str {
@@ -194,6 +207,7 @@ impl State {
                 self.policies.project_id = id;
                 self.policies.epoch += 1;
                 self.policies.browser_project = Scope::default();
+                self.policies.clear_project_inputs();
             }
             if self.policies.project_id.is_none() {
                 return;

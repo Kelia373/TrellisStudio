@@ -257,3 +257,45 @@ fn a_reply_from_an_earlier_visit_to_the_project_is_dropped() {
     rt.state.policy_fetched(first, Ok(project_policy(99)));
     assert_eq!(rt.state.policies.scope(Kind::Browser, Which::Project).policy(), None, "the new scope still waits for its own read");
 }
+
+#[test]
+fn the_project_page_follows_a_switch_of_the_active_project() {
+    let mut rt = project_page();
+    let a = rt.state.policies.project_id.clone().expect("project");
+    let b = if a == "p-b" { "p-c" } else { "p-b" };
+    *rt.state.policies.draft_mut("browser-project-allow-origin") = rune::TextEdit::new("https://typed.example");
+    *rt.state.policies.draft_mut("browser-app-pre-origin") = rune::TextEdit::new("https://kept.example");
+    rt.state.policies.set_pick("browser-project-pre-action", 1);
+    rt.state.policies.sent.clear();
+    rt.state.select_project(b);
+    redraw(&mut rt);
+    assert_eq!(rt.state.policies.project_id.as_deref(), Some(b), "the scope follows the active project");
+    let (path, _) = rt.state.policies.sent.last().cloned().expect("the new project's read");
+    assert!(path.starts_with("/host/browser-policy/project?projectId="));
+    assert!(path.ends_with(b), "reads the new project's rules: {path}");
+    assert!(words(&rt).iter().any(|w| w == "Loading browser rules…"), "not the old project's rules");
+    assert!(!words(&rt).iter().any(|w| w == "https://b.example"));
+    assert_eq!(rt.state.policies.draft("browser-project-allow-origin"), "", "the old project's draft goes");
+    assert_eq!(rt.state.policies.pick("browser-project-pre-action"), 0, "and its pick");
+    assert_eq!(rt.state.policies.draft("browser-app-pre-origin"), "https://kept.example", "app drafts stay");
+    let fetch = PolicyFetch { kind: Kind::Browser, which: Which::Project, project: Some(b.to_owned()), read: Some((1, false)), epoch: rt.state.policies.epoch };
+    rt.state.policy_fetched(fetch, Ok(project_policy(7)));
+    redraw(&mut rt);
+    rt.state.policies.sent.clear();
+    let target = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Remove https://b.example")).expect("the row's Remove");
+    let (x, y) = (target.rect[0] + target.rect[2] / 2.0, target.rect[1] + target.rect[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    redraw(&mut rt);
+    let (_, body) = rt.state.policies.sent.last().cloned().expect("the remove");
+    assert_eq!(body.and_then(|b| b.get("projectId").cloned()), Some(json!(b)), "an edit goes to the new project");
+}
+
+#[test]
+fn a_scope_for_another_project_draws_as_loading() {
+    let mut rt = project_page();
+    rt.state.policies.project_id = Some("someone-else".into());
+    redraw(&mut rt);
+    assert!(words(&rt).iter().any(|w| w == "Loading browser rules…"));
+    assert!(!present(&rt, &format!("{PROJECT_ALLOW}-card")));
+}
