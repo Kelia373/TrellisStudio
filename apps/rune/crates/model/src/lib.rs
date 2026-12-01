@@ -12,6 +12,7 @@ pub mod automations;
 pub mod browser;
 pub mod bug_report;
 pub mod chats;
+pub mod compact;
 pub mod editor;
 pub mod explorer;
 pub mod git;

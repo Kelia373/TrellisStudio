@@ -301,7 +301,11 @@ fn an_agent_that_dies_before_its_session_starts_shows_an_error_not_a_respawn() {
     let spawns = calls(&rt, WsRequestType::SpawnAgent);
     assert_eq!(spawns.len(), 1, "opening the row starts the agent");
     reply(&mut rt, spawns[0].0, Ok(json!({ "agentId": "agent-c", "capabilities": {} })));
-    edit(&mut rt, |s| s.flush_chat());
+    // The page's tick sees the agent the prepare runs on.
+    edit(&mut rt, State::subagents_tick);
+    edit(&mut rt, |s| {
+        s.flush_chat();
+    });
     let (create, _) = calls(&rt, WsRequestType::CreateSession).pop().expect("the agent's session is asked for");
     edit(&mut rt, |s| {
         let gone = serde_json::from_value(json!({ "agentId": "agent-c", "reason": "killed" })).expect("event");

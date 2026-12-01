@@ -507,7 +507,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_chips = state.account_chips_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
-    state.model_sheet_tick();
+    let next_sheet = state.model_sheet_tick(now);
     let next_completion = state.pump_command_editors(tx);
     state.history_tick();
     let next_first_run = state.first_run_tick(now);
@@ -537,6 +537,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_chips,
         next_launch_hold,
         next_selector,
+        next_sheet,
         next_completion,
         next_automation,
         next_preview,

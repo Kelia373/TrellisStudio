@@ -16,7 +16,8 @@ use model::settings::accounts::{Provider, Readiness};
 use rune::{El, TextEdit, Tx};
 use serde_json::Value;
 use theme::Tokens;
-use ui::composer::selector::sheet::{self as phone, ClaudeUsage, SheetAct, SheetRoute, SheetSpec, UsageCard};
+use model::compact::{CompactRequest, CompactSignals};
+use ui::composer::selector::sheet::{self as phone, ClaudeUsage, CompactView, SheetAct, SheetRoute, SheetSpec, UsageCard};
 use ui::composer::selector::SelectorAct;
 use ui::composer::view::Place;
 
@@ -26,15 +27,17 @@ use crate::composer::Host;
 /// The sheet's overlay key.
 pub const MODEL_SHEET: &str = "composer-model-sheet";
 
-/// The sheet's own state: its route stack and the providers search.
+/// The sheet's own state: its route stack, the providers search and the Context row's
+/// Compact request, which lives as long as the sheet is open (the card's `useCompactRequest`).
 pub struct ModelSheetUi {
     pub routes: Vec<SheetRoute>,
     pub provider_search: TextEdit,
+    pub compact: CompactRequest,
 }
 
 impl Default for ModelSheetUi {
     fn default() -> Self {
-        Self { routes: Vec::new(), provider_search: crate::composer_selector::fresh_search() }
+        Self { routes: Vec::new(), provider_search: crate::composer_selector::fresh_search(), compact: CompactRequest::default() }
     }
 }
 
@@ -127,7 +130,43 @@ impl State {
                 self.open_settings(Some(crate::settings_accounts::PAGE));
             }
             SheetAct::PickMode(id) => self.composer_control(&host, ui::composer::controls::ControlAct::Mode(id)),
+            SheetAct::Compact => self.sheet_compact(&host),
         }
+    }
+
+    /// The Context row's Compact (`onSend('/compact')`): shown only when the agent lists
+    /// `/compact`, it sends the command as a prompt, once while the request is pending.
+    fn sheet_compact(&mut self, host: &Host) {
+        let Host::Chat(session) = host else { return };
+        if self.sheet_compact_view(host).is_none_or(|k| k.blocked) || !self.composer.model_sheet.compact.request(self.now) {
+            return;
+        }
+        log::info!("[composer] compact requested from the model sheet");
+        self.acp_step(model::acp::Event::SendPrompt(session.clone(), "/compact".to_owned()));
+    }
+
+    /// `CompactSignals` of a chat: connected, its turn, the agent's compaction marker and the
+    /// last usage report.
+    fn sheet_compact_signals(&self, session: &str) -> CompactSignals {
+        let acp = &self.chat.acp;
+        let chat = acp.sessions.get(session);
+        CompactSignals {
+            connected: chat.is_some_and(|c| c.status == model::acp::types::SessionStatus::Active),
+            active_turn: chat.is_some_and(|c| c.active_turn),
+            compaction: chat.and_then(|c| c.opencode_notice.as_ref()).and_then(|n| n.compaction),
+            usage_updated_at: acp.session_usage.get(session).and_then(|u| u.updated_at),
+        }
+    }
+
+    /// The Compact button, when the chat's agent lists `/compact` (`hasCompactCommand`).
+    fn sheet_compact_view(&self, host: &Host) -> Option<CompactView> {
+        let Host::Chat(session) = host else { return None };
+        let listed = self.chat.acp.commands.get(session).is_some_and(|list| list.iter().any(|c| c.get("name").and_then(Value::as_str) == Some("compact")));
+        if !listed {
+            return None;
+        }
+        let signals = self.sheet_compact_signals(session);
+        Some(CompactView { phase: self.composer.model_sheet.compact.phase(), blocked: signals.active_turn || !signals.connected })
     }
 
     /// `pickProvider`: an agent not set up opens its setup; a ready one shows its models; one
@@ -154,19 +193,41 @@ impl State {
         }
     }
 
-    /// The routes follow what the agent did: an installed agent moves on to its setup, a set
-    /// up one shows its models, and a dropped option leaves its sub-view.
-    pub(crate) fn model_sheet_tick(&mut self) {
-        let Some(host) = self.composer.sheet_host.clone() else { return };
+    /// The routes follow what the agent did: an installed agent moves on to its setup (on the
+    /// launcher, back to the list), a set up one shows its models, and a dropped option leaves
+    /// its sub-view.
+    /// Returns when the Compact request's clock wants a look again.
+    pub(crate) fn model_sheet_tick(&mut self, now: f64) -> Option<f64> {
+        let host = self.composer.sheet_host.clone()?;
         if !self.overlays.is_open(MODEL_SHEET) {
-            return;
+            return None;
         }
+        let next = match &host {
+            Host::Chat(session) => {
+                let signals = self.sheet_compact_signals(session);
+                self.composer.model_sheet.compact.tick(now, signals)
+            }
+            Host::Launcher(_) => None,
+        };
+        self.model_sheet_routes_tick(&host);
+        next
+    }
+
+    fn model_sheet_routes_tick(&mut self, host: &Host) {
+        let host = host.clone();
         let Some(top) = self.composer.model_sheet.routes.last().cloned() else { return };
         match top {
             SheetRoute::Install(config_id) => {
                 let ctx = self.selector_ctx(&host);
                 let projection = self.selector_projection(&host, &ctx, true);
                 if projection.all_tabs.iter().any(|t| t.config_id == config_id && sel::is_installed_tab(t)) {
+                    if matches!(host, Host::Launcher(_)) {
+                        // The launcher goes back to the list, which shows the picked agent's
+                        // models and sign-in (`reset()`).
+                        log::info!("[composer] the sheet's agent installed; showing the list");
+                        self.sheet_reset();
+                        return;
+                    }
                     log::info!("[composer] the sheet's agent installed; opening its setup");
                     self.composer.model_sheet.routes.pop();
                     self.selector_act_plain(&host, SelectorAct::OpenSetup(config_id.clone()));
@@ -219,7 +280,8 @@ impl State {
     pub(crate) fn sheet_usage(&self, host: &Host) -> Option<UsageCard> {
         let claude = self.sheet_claude_usage(host);
         let context_percent = self.usage_view(host).map(|u| u.percent().round() as u32);
-        (claude.is_some() || context_percent.is_some()).then_some(UsageCard { claude, context_percent })
+        let compact = context_percent.and(self.sheet_compact_view(host));
+        (claude.is_some() || context_percent.is_some()).then_some(UsageCard { claude, context_percent, compact })
     }
 
     /// `useClaudeUsage`: not ready (with why), or its five-hour reading.
@@ -247,15 +309,23 @@ impl State {
         Some(ClaudeUsage::Reading { label: main.label, percent: u32::try_from(main.percent.max(0)).unwrap_or(0), tone: main.tone, account: name })
     }
 
-    /// Model counts of the ready agents (`useKnownCatalogs`), for the providers list.
-    fn sheet_model_counts(&self, host: &Host, tabs: &[AgentTab]) -> BTreeMap<String, usize> {
+    /// Model counts of the ready agents (`useKnownCatalogs`), for the providers list. The
+    /// composer agent's own list counts first: the known lists may not hold it (`ownCatalog`).
+    pub(crate) fn sheet_model_counts(&self, host: &Host, projection: &sel::PanelProjection) -> BTreeMap<String, usize> {
         let cwd = self.selector_ctx(host).cwd;
-        tabs.iter()
+        let mut counts: BTreeMap<String, usize> = projection
+            .all_tabs
+            .iter()
+            .filter(|tab| sel::is_installed_tab(tab))
             .filter_map(|tab| {
                 let catalog = sel::known_catalog(&self.chat.acp, &self.composer.selector.catalogs, &cwd, &tab.config_id)?;
                 Some((tab.config_id.clone(), catalog.options.len()))
             })
-            .collect()
+            .collect();
+        if let (Some(id), Some(own)) = (&projection.effective_id, &projection.effective_catalog) {
+            counts.insert(id.clone(), own.options.len());
+        }
+        counts
     }
 }
 
@@ -271,7 +341,7 @@ fn sheet_hooks(host: &Host) -> phone::SheetHooks<State> {
 pub fn model_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let Some(host) = s.composer.sheet_host.clone() else { return };
     let Some(selector) = s.selector_spec(&host, Place::Phone) else { return };
-    let model_counts = s.sheet_model_counts(&host, &selector.projection.all_tabs);
+    let model_counts = s.sheet_model_counts(&host, &selector.projection);
     let glyph = |tab: &AgentTab, size: f32| -> El {
         crate::agent_icons::view(s, t, &crate::agent_icons::agent_ref_data(s, &tab.config_id, Some(&tab.name)), size)
     };
