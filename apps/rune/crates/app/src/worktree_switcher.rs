@@ -63,23 +63,55 @@ pub enum TerminalOpen {
 }
 
 impl State {
+    /// `tabPath`: the path a tab is about, or None for tabs without one.
+    fn tab_path(&self, tab: &Tab) -> Option<String> {
+        let path = match tab {
+            Tab::AgentChat { session_id, .. } => self.chats.get(session_id).and_then(|c| c.cwd.clone()),
+            Tab::Terminal { terminal_id, .. } => self.terms.sessions.get(terminal_id).map(|t| t.cwd.clone()),
+            Tab::Editor { file_path, .. } => Some(file_path.clone()),
+            Tab::Diff { cwd, path, .. } | Tab::CommitDiff { cwd, path, .. } if !cwd.trim().is_empty() && !path.is_empty() => {
+                Some(format!("{}/{path}", cwd.trim_end_matches(['/', '\\'])))
+            }
+            _ => None,
+        };
+        path.filter(|p| !p.trim().is_empty())
+    }
+
     /// The paths of the active workspace's tabs (`tabPath`), for the open-tab counts.
     fn tab_paths(&self) -> Vec<String> {
-        let chat_cwd = |id: &str| self.chats.get(id).and_then(|c| c.cwd.clone());
         model::workspace::leaves(self.workspace.root())
             .into_iter()
             .flat_map(|leaf| leaf.tabs.iter())
-            .filter_map(|tab| match tab {
-                Tab::AgentChat { session_id, .. } => chat_cwd(session_id),
-                Tab::Terminal { terminal_id, .. } => self.terms.sessions.get(terminal_id).map(|t| t.cwd.clone()),
-                Tab::Editor { file_path, .. } => Some(file_path.clone()),
-                Tab::Diff { cwd, path, .. } | Tab::CommitDiff { cwd, path, .. } if !cwd.trim().is_empty() && !path.is_empty() => {
-                    Some(format!("{}/{path}", cwd.trim_end_matches(['/', '\\'])))
-                }
-                _ => None,
-            })
-            .filter(|p| !p.trim().is_empty())
+            .filter_map(|tab| self.tab_path(tab))
             .collect()
+    }
+
+    /// `getActiveWorkingCopy`: the active project's working copy of the active pane's active
+    /// tab (the first pane's when the active id is stale), else the switcher pick, else the
+    /// project folder.
+    pub(crate) fn active_working_copy(&self) -> Option<wc::ActiveCopy> {
+        let project = self.active_project()?;
+        let tab = (self.workspace.project() == Some(project.id.as_str())).then(|| {
+            let leaves = model::workspace::leaves(self.workspace.root());
+            let active = &self.workspace.tree().active_pane_id;
+            let leaf = leaves.iter().find(|l| &l.id == active).or_else(|| leaves.first()).copied()?;
+            leaf.tabs.iter().find(|t| Some(t.id()) == leaf.active_tab_id.as_deref()).and_then(|t| self.tab_path(t))
+        });
+        wc::active_working_copy(project, tab.flatten().as_deref(), self.worktree_pick(&project.id))
+    }
+
+    /// `resolveWorkingCopyCwd`: the active working copy's folder, or None with the refusal
+    /// toast when it is a worktree no longer listed.
+    pub(crate) fn working_copy_cwd(&mut self, action: &str) -> Option<String> {
+        match self.active_working_copy() {
+            Some(wc::ActiveCopy::Resolved(path)) => Some(path),
+            Some(wc::ActiveCopy::Unresolved) => {
+                log::warn!("[worktrees] {action} refused: the working copy is no longer listed");
+                self.toast_error("This worktree is no longer available", &format!("{action} is blocked while Troupe refreshes the worktree list."));
+                None
+            }
+            None => self.active_project().and_then(|p| p.path.clone()),
+        }
     }
 
     /// The folders a busy chat of `project` works in. Rune keeps no terminal activity flag,

@@ -45,3 +45,68 @@ fn a_finished_commands_dot_shows_in_the_padding_outside_the_screens_clip() {
     let grid = elements.iter().find(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-grid"))).expect("the grid").rect;
     assert_eq!(grid[0] - (dot.rect[0] + dot.rect[2]), 5.0, "5 px left of the text");
 }
+
+/// Spawn reply `call` makes `id` a live terminal tab of `p-a` in the active pane.
+fn spawned(s: &mut crate::State, call: u64, id: &str) {
+    let pane = s.workspace.tree().active_pane_id.clone();
+    s.terms.sessions.spawn(call, "p-a", Some(pane));
+    s.terminal_output(client::terminal::Output::Reply {
+        call,
+        result: Ok(json!({ "id": id, "shell": "bash", "cwd": "/a", "pid": 10, "cols": 40, "rows": 20, "claim": "c" })),
+    });
+}
+
+/// The terminal layouts written so far, oldest first.
+fn layout_writes(s: &crate::State) -> Vec<serde_json::Value> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            client::ws::Command::Call { payload, .. } if payload["key"].as_str().is_some_and(|k| k.ends_with("/terminals/p-a")) && payload.get("value").is_some() => {
+                Some(payload["value"]["data"].clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Alpha on screen with its workspace record and terminal layout read (`saved` terminals).
+fn alpha_with_layout(saved: serde_json::Value) -> crate::State {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(crate::tests::read_reply(7, serde_json::Value::Null));
+    s.apply(crate::tests::read_reply(8, saved));
+    s.persist_workspace();
+    s
+}
+
+#[test]
+fn terminal_names_are_saved_in_the_projects_terminal_layout() {
+    let mut s = alpha_with_layout(serde_json::Value::Null);
+    assert!(layout_writes(&s).is_empty(), "nothing changed since the read");
+    spawned(&mut s, 41, "pty-1");
+    // The attach names it; a test state has no terminal link to attach with.
+    s.terms.names.insert("pty-1".into(), "Terminal 1".into());
+    s.persist_workspace();
+    let writes = layout_writes(&s);
+    let last = writes.last().expect("the new terminal is saved");
+    assert_eq!(last["terminals"][0]["id"], "pty-1");
+    assert_eq!(last["terminals"][0]["name"], "Terminal 1");
+    assert_eq!(last["terminals"][0]["cwd"], "/a");
+    assert_eq!(last["activeTerminalId"], "pty-1");
+    s.persist_workspace();
+    assert_eq!(layout_writes(&s).len(), writes.len(), "an unchanged layout is not written again");
+    s.phone.rename = Some(("pty-1".into(), rune::TextEdit::new("server")));
+    s.drawer_end_rename(true);
+    s.persist_workspace();
+    assert_eq!(layout_writes(&s).last().expect("the rename is saved")["terminals"][0]["name"], "server");
+}
+
+#[test]
+fn a_restored_terminal_takes_its_saved_name() {
+    let saved = json!({ "activeTerminalId": "pty-1", "terminals": [{ "id": "pty-1", "name": "server", "shell": "bash", "scrollback": ["x"] }] });
+    let mut s = alpha_with_layout(saved);
+    s.terms.sessions.restore(90, "p-a", "pty-1");
+    let reply = json!({ "projectId": "p-a", "terminals": [{ "id": "pty-1", "shell": "bash", "cwd": "/a", "pid": 7, "cols": 80, "rows": 24, "claim": "c1" }] });
+    s.terminal_restored(90, Ok(reply));
+    assert_eq!(s.terms.names.get("pty-1").map(String::as_str), Some("server"), "the name it had before the restart");
+}

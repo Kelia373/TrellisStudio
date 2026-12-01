@@ -506,7 +506,7 @@ fn more_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec
     if project {
         rows.push(mobile::sheet_row(t, glyph("GitBranch"), "Git changes", false).key("more-git").on_press(|s: &mut State| {
             s.close(MORE);
-            s.overlays.open(crate::git::GIT_SHEET);
+            s.open_git_sheet(None);
         }));
         rows.push(mobile::sheet_row(t, glyph("FolderOpen"), "Files", false).key("more-files").on_press(|s: &mut State| {
             s.close(MORE);

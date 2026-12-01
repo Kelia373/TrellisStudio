@@ -35,8 +35,15 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         Host::Chat(id) => s.chat.acp.sessions.get(id).and_then(|x| x.last_error.clone().flatten()).as_deref() == Some(crate::chat_lifecycle::CODEX_SIGNED_OUT),
         Host::Launcher(_) => false,
     };
+    // The launcher waits while a chat starts: its own launch, or another project's.
+    let launching = match host {
+        Host::Launcher(id) => s.composer.launching.as_ref().map(|l| &l.project_id == id),
+        Host::Chat(_) => None,
+    };
     let placeholder = if stopped.is_some() && !codex {
         "Resume the chat to send a message"
+    } else if let Some(own) = launching {
+        if own { crate::launch::STARTING } else { crate::launch::STARTING_ELSEWHERE }
     } else if place == Place::Phone {
         view::PHONE_PLACEHOLDER
     } else {

@@ -426,3 +426,45 @@ fn a_git_tab_on_a_worktree_reads_and_writes_its_own_working_copy() {
     let stage = s.git.unsent.iter().find(|(_, r)| r.path == "/git/stage").map(|(_, r)| format!("{:?}", r.body)).expect("a stage call");
     assert!(stage.contains("/w/alpha-wt"), "the stage goes to the tab's working copy");
 }
+
+#[test]
+fn a_git_tab_on_a_worktree_commits_and_amends_with_its_own_message() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.workspace.step(model::workspace::Event::AddGitTab("/w/alpha-wt".into(), None));
+    s.git_tick();
+    answer_all(&mut s, host);
+    s.git.summary = rune::TextEdit::new("panel message");
+    *s.git_draft_mut("/w/alpha-wt").0 = rune::TextEdit::new("fix: in the worktree");
+    assert_eq!(s.git_summary("/w/alpha").text, "panel message", "the panel keeps its own message");
+    assert_eq!(s.git_summary("/w/alpha-wt").text, "fix: in the worktree");
+    assert!(s.git_can_commit_in("/w/alpha-wt"));
+    s.git_commit_in("/w/alpha-wt", false);
+    let (_, route) = s.git.unsent.first().cloned().expect("a commit call");
+    assert_eq!(route.path, "/git/commit");
+    let body = route.body.expect("a body");
+    assert_eq!(body["cwd"], "/w/alpha-wt");
+    assert_eq!(body["summary"], "fix: in the worktree");
+    answer_all(&mut s, host);
+    assert!(s.git_summary("/w/alpha-wt").text.is_empty(), "the tab's box clears");
+    assert_eq!(s.git.summary.text, "panel message", "the panel's box is left alone");
+    s.git_toggle_amend_in("/w/alpha-wt");
+    assert!(s.git_amend("/w/alpha-wt"));
+    assert!(!s.git.amend, "amend is the tab's only");
+    let (pane, tab) = git_tab(&s);
+    s.workspace.step(model::workspace::Event::CloseTab(pane, tab));
+    s.now = 2.0;
+    s.git_tick();
+    assert!(s.git.others.is_empty(), "a closed Git tab's message goes with it");
+}
+
+/// The pane and id of the Git tab.
+fn git_tab(s: &State) -> (String, String) {
+    model::workspace::leaves(s.workspace.root())
+        .into_iter()
+        .find_map(|leaf| {
+            let tab = leaf.tabs.iter().find(|t| matches!(t, model::workspace::Tab::Git { .. }))?;
+            Some((leaf.id.clone(), tab.id().to_owned()))
+        })
+        .expect("a Git tab")
+}

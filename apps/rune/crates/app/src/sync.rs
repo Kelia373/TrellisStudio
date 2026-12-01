@@ -708,9 +708,11 @@ impl State {
             },
             Pending::ReadTerminals { project_id, record } => {
                 let terminals = match result {
-                    Ok(reply) => stored_value(reply)
-                        .and_then(|layout| layout.get("terminals").cloned())
-                        .and_then(|list| serde_json::from_value(list).ok()),
+                    Ok(reply) => {
+                        let list = stored_value(reply).and_then(|layout| layout.get("terminals").cloned());
+                        self.terminal_layout_read(&project_id, list.as_ref());
+                        list.and_then(|list| serde_json::from_value(list).ok())
+                    }
                     Err(e) => {
                         log::warn!("[app] reading the terminal layout of {project_id} failed: {}", e.code);
                         None
@@ -917,6 +919,7 @@ impl State {
         self.run(logs);
         // A request a handler made after this frame's poll began.
         self.run_workspace_requests();
+        self.persist_terminal_layout();
         if self.workspace.revision == self.sync.persisted_revision {
             return;
         }

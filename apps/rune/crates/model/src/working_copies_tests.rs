@@ -133,3 +133,15 @@ fn the_busy_dialog_names_what_still_runs() {
     assert!(mv.message.starts_with("2 chats and 2 terminals are still running"));
     assert_eq!(mv.confirm, "Stop and change folder");
 }
+
+#[test]
+fn the_active_working_copy_is_the_tab_s_then_the_pick_then_the_project_folder() {
+    let p = three();
+    let resolved = |s: &str| Some(ActiveCopy::Resolved(s.to_owned()));
+    assert_eq!(active_working_copy(&p, Some("/repo/.termul/worktrees/two/src/a.rs"), None), resolved("/repo/.termul/worktrees/two"));
+    assert_eq!(active_working_copy(&p, Some("/repo/src/a.rs"), Some("/repo/.termul/worktrees/one")), resolved("/repo"), "the tab wins over the pick");
+    assert_eq!(active_working_copy(&p, None, Some("/repo/.termul/worktrees/one")), resolved("/repo/.termul/worktrees/one"));
+    assert_eq!(active_working_copy(&p, Some("/tmp/x"), Some("/elsewhere/ext")), resolved("/repo"), "an unusable pick is the folder");
+    assert_eq!(active_working_copy(&p, Some("/repo/.termul/worktrees/gone/a"), None), Some(ActiveCopy::Unresolved));
+    assert_eq!(working_copy_key("/repo/.termul/worktrees/gone/a", &p), None);
+}

@@ -676,3 +676,15 @@ fn edit_resets_the_menu_as_if_the_text_were_typed() {
     assert_eq!(draft.panel, ui::composer::menu::Panel::Root, "the drilled panel closes");
     assert_eq!(draft.dismissed, None, "an earlier Escape does not keep a new @ closed");
 }
+
+#[test]
+fn a_send_while_another_launch_runs_says_so_and_keeps_that_launch() {
+    let mut s = crate::tests::showing_alpha();
+    launching_in_alpha(&mut s);
+    let sent = s.sync.sent.len();
+    s.launch_from(&Host::Launcher("p-b".into()));
+    let titles: Vec<String> = s.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert!(titles.contains(&"A chat is still starting".to_owned()), "{titles:?}");
+    assert_eq!(s.composer.launching.as_ref().map(|l| l.project_id.as_str()), Some("p-a"), "alpha's launch goes on");
+    assert_eq!(s.sync.sent.len(), sent, "nothing is spawned");
+}

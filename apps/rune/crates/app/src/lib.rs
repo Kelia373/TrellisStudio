@@ -185,6 +185,7 @@ mod term_host;
 mod term_input;
 mod term_keys;
 mod term_close;
+mod term_layout;
 mod term_menu;
 mod term_select;
 mod terminal;

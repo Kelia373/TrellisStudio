@@ -46,6 +46,10 @@ pub struct TerminalUi {
     pub views: BTreeMap<String, TermView>,
     /// The tab names (`Terminal <n>`), by terminal id.
     pub names: BTreeMap<String, String>,
+    /// Per project, the terminal layout's list as last read or written (`terminals/<id>`).
+    pub(crate) layouts: BTreeMap<String, Vec<Value>>,
+    /// Per project, the list last written, or taken as written right after the read.
+    pub(crate) layout_written: BTreeMap<String, Vec<Value>>,
     /// Terminals opened so far, which numbers the next tab's name.
     opened: usize,
     next_call: CallId,
@@ -116,9 +120,12 @@ impl TerminalUi {
 }
 
 impl State {
-    /// The `+` menu's "New terminal": a login shell in the visible project's folder.
+    /// The `+` menu's "New terminal" and the `worktreeOpenTerminal` key
+    /// (`handleCreateTerminalInPane`): a login shell in the active working copy (the active
+    /// tab's worktree, else the switcher pick, else the project folder).
     pub(crate) fn new_terminal(&mut self, pane: Option<String>) {
-        self.spawn_terminal(pane);
+        let Some(cwd) = self.working_copy_cwd("Opening a terminal") else { return };
+        self.spawn_terminal_in(pane, Some(cwd));
     }
 
     /// Asks the host for a shell in the visible project's folder; the spawn's call, when a
@@ -304,6 +311,11 @@ impl State {
         let (id, claim, cols, rows, pid) = (session.id.clone(), session.claim.clone(), session.cols, session.rows, session.pid);
         log::info!("[term] re-attaching restored terminal {id} (pid {pid})");
         self.terminal_attach(&id, &claim, cols, rows);
+        // The name it had before the restart (`PersistedTerminal.name`).
+        let saved = self.workspace.project().and_then(|p| self.terms.layouts.get(p)).and_then(|l| model::persistence::terminal_layout::saved_name(l, &id));
+        if let Some(name) = saved {
+            self.terms.names.insert(id, name);
+        }
     }
 
     /// A closed terminal tab kills its PTY, when this client holds it. A tab that went because
