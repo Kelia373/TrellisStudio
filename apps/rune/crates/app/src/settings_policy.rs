@@ -16,6 +16,7 @@ use crate::host::Fetch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Browser,
+    Comu,
 }
 
 /// The app rules, or the shown project's rules.
@@ -43,6 +44,8 @@ pub struct PolicyFetch {
 pub struct PoliciesUi {
     pub browser_app: Scope,
     pub browser_project: Scope,
+    pub comu_app: Scope,
+    pub comu_project: Scope,
     /// The project the project scopes hold.
     pub project_id: Option<String>,
     /// Counts the project scopes made; tags each project request.
@@ -62,6 +65,8 @@ impl PoliciesUi {
         match (kind, which) {
             (Kind::Browser, Which::App) => &self.browser_app,
             (Kind::Browser, Which::Project) => &self.browser_project,
+            (Kind::Comu, Which::App) => &self.comu_app,
+            (Kind::Comu, Which::Project) => &self.comu_project,
         }
     }
 
@@ -69,6 +74,8 @@ impl PoliciesUi {
         match (kind, which) {
             (Kind::Browser, Which::App) => &mut self.browser_app,
             (Kind::Browser, Which::Project) => &mut self.browser_project,
+            (Kind::Comu, Which::App) => &mut self.comu_app,
+            (Kind::Comu, Which::Project) => &mut self.comu_project,
         }
     }
 
@@ -121,12 +128,14 @@ impl PoliciesUi {
 fn base(kind: Kind) -> &'static str {
     match kind {
         Kind::Browser => "/host/browser-policy",
+        Kind::Comu => "/host/comu/policy",
     }
 }
 
 fn log_source(kind: Kind) -> &'static str {
     match kind {
         Kind::Browser => "browser-policy-api",
+        Kind::Comu => "comu-policy-api",
     }
 }
 
@@ -153,12 +162,14 @@ pub fn failure_of(error: HttpError) -> Failure {
 pub fn describe(kind: Kind, failure: &Failure) -> String {
     match kind {
         Kind::Browser => model::settings::browser::describe(failure),
+        Kind::Comu => model::settings::comu::describe(failure),
     }
 }
 
 fn reason(kind: Kind, failure: &Failure) -> String {
     match kind {
         Kind::Browser => model::settings::browser::reason(failure),
+        Kind::Comu => model::settings::comu::reason(failure),
     }
 }
 
@@ -207,6 +218,7 @@ impl State {
                 self.policies.project_id = id;
                 self.policies.epoch += 1;
                 self.policies.browser_project = Scope::default();
+                self.policies.comu_project = Scope::default();
                 self.policies.clear_project_inputs();
             }
             if self.policies.project_id.is_none() {
@@ -274,6 +286,9 @@ impl State {
         if let Some(settled) = settled {
             self.policy_settled(kind, which, &settled);
         }
+        if (kind, which) == (Kind::Comu, Which::App) {
+            self.comu_policy_ready();
+        }
         if let Some(next) = next {
             self.policy_send(kind, which, next);
         }
@@ -286,6 +301,7 @@ impl State {
         }
         match kind {
             Kind::Browser => self.browser_settled(which, settled),
+            Kind::Comu => self.comu_settled(which, settled),
         }
     }
 }

@@ -123,7 +123,7 @@ pub const APP_PAGES: [Page; 12] = [
         Some("Agents"),
         "Monitor",
         "Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.",
-        Owner::Later("R11"),
+        Owner::Here,
     ),
     page(
         "shortcuts",
@@ -191,7 +191,7 @@ pub const PROJECT_PAGES: [Page; 7] = [
         Some("Agents"),
         "Monitor",
         "Which desktop apps agents may operate in this project without asking.",
-        Owner::Later("R11"),
+        Owner::Here,
     ),
 ];
 

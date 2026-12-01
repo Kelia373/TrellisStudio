@@ -12,6 +12,7 @@ mod normalize;
 pub mod account_chip;
 pub mod accounts;
 pub mod browser;
+pub mod comu;
 pub mod mcp;
 pub mod mcp_catalog;
 pub mod mcp_install;
