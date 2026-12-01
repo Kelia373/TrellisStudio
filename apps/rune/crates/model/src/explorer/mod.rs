@@ -8,7 +8,7 @@
 //! editor tabs, open a file, toast. A folder lists when it first opens; an operation lists its
 //! folder again when it lands, as `refreshDirectory` does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::Value;
 
@@ -93,6 +93,33 @@ pub enum Op {
     Delete { entry: Entry },
 }
 
+/// How a copy is named when its name is taken (or always, for a duplicate).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copies {
+    /// A paste keeps the name when it is free, else `<stem> (copy)<ext>`.
+    Keep,
+    /// `duplicateSelected`: always `<stem> (copy)<ext>`.
+    Bracket,
+    /// The phone's `handleDuplicate`: always `<stem> copy<ext>`.
+    Phone,
+}
+
+/// A paste or duplicate waiting for fresh listings of the folders it names copies in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Job {
+    /// Each item (its path, and whether it is a folder) copies or moves into `dir`.
+    Paste { dir: String, cut: bool, items: Vec<(String, bool)> },
+    /// Each entry copies beside itself.
+    Duplicate { entries: Vec<Entry>, copies: Copies },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub job: Job,
+    /// The folders whose listing has not come back yet.
+    pub dirs: BTreeSet<String>,
+}
+
 /// Copied or cut paths waiting for a paste (`FileClipboard`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clipboard {
@@ -112,8 +139,16 @@ pub struct Explorer {
     /// Every selected row (`selectedPaths`); holds `selected` after a plain click.
     pub selection: BTreeSet<String>,
     pub clipboard: Option<Clipboard>,
-    /// A paste waiting for its folder's listing, to name around what is already there.
-    pub paste_into: Option<String>,
+    /// Pastes and duplicates waiting for their folders to list again, to name around what
+    /// is there now.
+    pub waiting: Vec<Waiting>,
+    /// A paste's or duplicate's copies and moves, run one at a time as React awaits each.
+    pub queue: VecDeque<Op>,
+    /// The queued operation on its way.
+    pub running: Option<Op>,
+    /// The server's file system ignores case (Windows, macOS): a copy's name must differ
+    /// from the names there in more than case. The app sets it; it outlives a new root.
+    pub fold_case: bool,
     pub inline: Option<Inline>,
     /// The confirm is open while this holds entries.
     pub deleting: Vec<Entry>,
@@ -222,6 +257,8 @@ pub enum Effect {
     Renamed { from: String, to: String },
     /// Open editor tabs at or under `path` close.
     Deleted { path: String },
+    /// A note that is not an error.
+    Notice(String),
     /// The tree scrolls this row into view.
     Reveal(String),
     Toast(String),
@@ -258,12 +295,15 @@ pub fn is_within(path: &str, dir: &str) -> bool {
     path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with(['/', '\\']))
 }
 
-/// A name for a copy of `name` that `taken` does not hold: `name` itself when it is free, else
-/// `<stem> (copy)<ext>` as `duplicateSelected` names it, then `<stem> (copy 2)<ext>` and on. The
-/// host's copy and rename replace a file already there, so a paste never lands on one.
+/// A name for a copy of `name` that `taken` does not hold: with [`Copies::Keep`], `name` itself
+/// when it is free, else `<stem> (copy)<ext>` as `duplicateSelected` names it, then
+/// `<stem> (copy 2)<ext>` and on ([`Copies::Phone`]: `<stem> copy<ext>`, `<stem> copy 2<ext>`).
+/// With `fold`, names differing only in case count as taken. The host's copy and rename replace
+/// a file already there, so a copy never lands on one.
 #[must_use]
-pub fn free_name(name: &str, taken: &BTreeSet<String>, copy_first: bool) -> String {
-    if !copy_first && !taken.contains(name) {
+pub fn free_name(name: &str, taken: &BTreeSet<String>, copies: Copies, fold: bool) -> String {
+    let has = |n: &str| if fold { taken.iter().any(|t| t.to_lowercase() == n.to_lowercase()) } else { taken.contains(n) };
+    if copies == Copies::Keep && !has(name) {
         return name.to_owned();
     }
     let (stem, ext) = match name.rfind('.') {
@@ -272,8 +312,13 @@ pub fn free_name(name: &str, taken: &BTreeSet<String>, copy_first: bool) -> Stri
     };
     let mut n = 1;
     loop {
-        let candidate = if n == 1 { format!("{stem} (copy){ext}") } else { format!("{stem} (copy {n}){ext}") };
-        if !taken.contains(&candidate) {
+        let candidate = match (copies, n) {
+            (Copies::Phone, 1) => format!("{stem} copy{ext}"),
+            (Copies::Phone, _) => format!("{stem} copy {n}{ext}"),
+            (_, 1) => format!("{stem} (copy){ext}"),
+            _ => format!("{stem} (copy {n}){ext}"),
+        };
+        if !has(&candidate) {
             return candidate;
         }
         n += 1;
@@ -477,6 +522,13 @@ impl Explorer {
                 if self.selection.remove(&from) {
                     self.selection.insert(to.clone());
                 }
+                if let Some(clipboard) = &mut self.clipboard {
+                    for p in &mut clipboard.paths {
+                        if is_within(p, &from) {
+                            *p = format!("{to}{}", &p[from.len()..]);
+                        }
+                    }
+                }
                 self.forget(&from);
                 self.relist(parent_of(&to), fx);
                 if parent_of(&from) != parent_of(&to) {
@@ -484,7 +536,12 @@ impl Explorer {
                 }
                 fx.push(Effect::Renamed { from, to });
             }
-            Op::Copy { to, .. } => self.relist(parent_of(&to), fx),
+            Op::Copy { to, dir, .. } => {
+                if dir {
+                    fx.push(Effect::Notice(format!("Created {} as an empty folder: a folder\u{2019}s contents are not copied", base_name(&to))));
+                }
+                self.relist(parent_of(&to), fx);
+            }
             Op::Delete { .. } => {}
         }
     }
@@ -492,8 +549,22 @@ impl Explorer {
     /// One delete of the confirm's batch answered; the last one settles the confirm: it closes
     /// when all went, or stays open on the ones that failed (`confirmDelete`).
     fn delete_done(&mut self, entry: Entry, result: Result<(), String>, fx: &mut Vec<Effect>) {
+        // An answer from before a project switch (or for no open confirm): the file is gone,
+        // so its tabs close, but this tree's confirm and selection stay as they are.
+        if !self.busy || !self.deleting.iter().any(|e| e.path == entry.path) {
+            if result.is_ok() {
+                fx.push(Effect::Deleted { path: entry.path });
+            }
+            return;
+        }
         match result {
             Ok(()) => {
+                if let Some(clipboard) = &mut self.clipboard {
+                    clipboard.paths.retain(|p| !is_within(p, &entry.path));
+                    if clipboard.paths.is_empty() {
+                        self.clipboard = None;
+                    }
+                }
                 self.selection.remove(&entry.path);
                 self.forget(&entry.path);
                 self.relist(parent_of(&entry.path), fx);
@@ -581,67 +652,119 @@ impl Explorer {
         }
     }
 
-    /// Starts a paste into `dir`: at once when its listing is in, else once it lists.
+    /// Starts a paste into `dir` (`paste`): its folder lists again first, so the copies are
+    /// named around what is there now. A cut clipboard empties.
     fn paste(&mut self, dir: String, fx: &mut Vec<Effect>) {
-        if self.clipboard.as_ref().is_none_or(|c| c.paths.is_empty()) {
-            return;
-        }
-        match self.listings.get(&dir) {
-            Some(Listing::Ready(_)) => self.paste_now(&dir, fx),
-            Some(Listing::Loading) => self.paste_into = Some(dir),
-            _ => {
-                self.listings.insert(dir.clone(), Listing::Loading);
-                fx.push(Effect::List(dir.clone()));
-                self.paste_into = Some(dir);
-            }
-        }
-    }
-
-    /// `paste`: each clipboard path copies (or, cut, moves) into `dir` under its own name, or
-    /// a free `(copy)` name when the folder already holds one. A cut clipboard empties.
-    fn paste_now(&mut self, dir: &str, fx: &mut Vec<Effect>) {
-        let Some(clipboard) = self.clipboard.clone() else { return };
-        let mut taken: BTreeSet<String> = match self.listings.get(dir) {
-            Some(Listing::Ready(entries)) => entries.iter().map(|e| e.name.clone()).collect(),
-            _ => BTreeSet::new(),
-        };
-        for from in &clipboard.paths {
-            if clipboard.cut && parent_of(from) == dir {
-                continue;
-            }
-            if clipboard.cut && is_within(dir, from) {
-                fx.push(Effect::Toast(format!("Cannot move {} into itself", base_name(from))));
-                continue;
-            }
-            let name = free_name(base_name(from), &taken, false);
-            taken.insert(name.clone());
-            let to = join(dir, &name);
-            let op = if clipboard.cut {
-                Op::Rename { from: from.clone(), to }
-            } else {
-                let dir = self.entry(from).is_some_and(|e| e.dir);
-                Op::Copy { from: from.clone(), to, dir }
-            };
-            fx.push(Effect::Run(op));
-        }
+        let Some(clipboard) = self.clipboard.clone().filter(|c| !c.paths.is_empty()) else { return };
+        let items = clipboard.paths.iter().map(|p| (p.clone(), self.entry(p).is_some_and(|e| e.dir))).collect();
         if clipboard.cut {
             self.clipboard = None;
         }
+        let dirs = BTreeSet::from([dir.clone()]);
+        self.wait_for(Job::Paste { dir, cut: clipboard.cut, items }, dirs, fx);
     }
 
-    /// `duplicateSelected`: each selected entry copies beside itself as `<stem> (copy)<ext>`.
-    fn duplicate_selection(&mut self, fx: &mut Vec<Effect>) {
-        let mut taken: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for path in self.selection.clone() {
-            let Some(entry) = self.entry(&path).cloned() else { continue };
-            let dir = parent_of(&path).to_owned();
-            let names = taken.entry(dir.clone()).or_insert_with(|| match self.listings.get(&dir) {
-                Some(Listing::Ready(entries)) => entries.iter().map(|e| e.name.clone()).collect(),
-                _ => BTreeSet::new(),
-            });
-            let name = free_name(&entry.name, names, true);
-            names.insert(name.clone());
-            fx.push(Effect::Run(Op::Copy { from: path, to: join(&dir, &name), dir: entry.dir }));
+    /// Duplicates `paths` beside themselves once their folders list again.
+    fn duplicate(&mut self, paths: Vec<String>, copies: Copies, fx: &mut Vec<Effect>) {
+        let entries: Vec<Entry> = paths.iter().filter_map(|p| self.entry(p).cloned()).collect();
+        if entries.is_empty() {
+            return;
+        }
+        let dirs = entries.iter().map(|e| parent_of(&e.path).to_owned()).collect();
+        self.wait_for(Job::Duplicate { entries, copies }, dirs, fx);
+    }
+
+    /// Lists each of `dirs` again and parks `job` until they are all in.
+    fn wait_for(&mut self, job: Job, dirs: BTreeSet<String>, fx: &mut Vec<Effect>) {
+        for dir in &dirs {
+            match self.listings.get(dir) {
+                Some(Listing::Loading) => {}
+                Some(Listing::Ready(_)) => fx.push(Effect::List(dir.clone())),
+                _ => {
+                    self.listings.insert(dir.clone(), Listing::Loading);
+                    fx.push(Effect::List(dir.clone()));
+                }
+            }
+        }
+        self.waiting.push(Waiting { job, dirs });
+    }
+
+    /// A folder's listing came back: the jobs waiting on it run once all their folders are in,
+    /// or fail with it.
+    fn listed(&mut self, dir: &str, error: Option<&str>, fx: &mut Vec<Effect>) {
+        for mut waiting in std::mem::take(&mut self.waiting) {
+            if !waiting.dirs.remove(dir) {
+                self.waiting.push(waiting);
+                continue;
+            }
+            if let Some(message) = error {
+                let what = if matches!(waiting.job, Job::Paste { .. }) { "paste" } else { "copy" };
+                fx.push(Effect::Toast(format!("Failed to {what}: {message}")));
+            } else if waiting.dirs.is_empty() {
+                self.run_job(waiting.job, fx);
+            } else {
+                self.waiting.push(waiting);
+            }
+        }
+    }
+
+    fn taken(&self, dir: &str) -> BTreeSet<String> {
+        match self.listings.get(dir) {
+            Some(Listing::Ready(entries)) => entries.iter().map(|e| e.name.clone()).collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Names each copy or move of `job` around what its folder holds and queues it.
+    fn run_job(&mut self, job: Job, fx: &mut Vec<Effect>) {
+        let fold = self.fold_case;
+        match job {
+            Job::Paste { dir, cut, items } => {
+                let mut taken = self.taken(&dir);
+                let paths: Vec<&String> = items.iter().map(|(p, _)| p).collect();
+                for (from, is_dir) in &items {
+                    if cut && parent_of(from) == dir {
+                        continue;
+                    }
+                    if cut && is_within(&dir, from) {
+                        fx.push(Effect::Toast(format!("Cannot move {} into itself", base_name(from))));
+                        continue;
+                    }
+                    // A cut item inside another cut folder moves with it.
+                    if cut && paths.iter().any(|p| *p != from && is_within(from, p)) {
+                        continue;
+                    }
+                    let name = free_name(base_name(from), &taken, Copies::Keep, fold);
+                    taken.insert(name.clone());
+                    let to = join(&dir, &name);
+                    self.queue.push_back(if cut {
+                        Op::Rename { from: from.clone(), to }
+                    } else {
+                        Op::Copy { from: from.clone(), to, dir: *is_dir }
+                    });
+                }
+            }
+            Job::Duplicate { entries, copies } => {
+                let mut taken: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                for entry in entries {
+                    let dir = parent_of(&entry.path).to_owned();
+                    let names = taken.entry(dir.clone()).or_insert_with(|| self.taken(&dir));
+                    let name = free_name(&entry.name, names, copies, fold);
+                    names.insert(name.clone());
+                    self.queue.push_back(Op::Copy { from: entry.path, to: join(&dir, &name), dir: entry.dir });
+                }
+            }
+        }
+        self.pump(fx);
+    }
+
+    /// Sends the next queued operation when none is on its way.
+    fn pump(&mut self, fx: &mut Vec<Effect>) {
+        if self.running.is_none()
+            && let Some(op) = self.queue.pop_front()
+        {
+            self.running = Some(op.clone());
+            fx.push(Effect::Run(op));
         }
     }
 
@@ -667,7 +790,10 @@ pub fn step(x: &mut Explorer, event: Event) -> Vec<Effect> {
             if x.root == root {
                 return fx;
             }
-            *x = Explorer { root: root.clone(), ..Explorer::default() };
+            // The search id carries on, so an answer for the old project's query (an older
+            // id) is never taken for the new one's.
+            let search = search::Search { id: x.search.id, ..search::Search::default() };
+            *x = Explorer { root: root.clone(), search, fold_case: x.fold_case, ..Explorer::default() };
             if let Some(root) = root {
                 x.listings.insert(root.clone(), Listing::Loading);
                 fx.push(Effect::List(root));
@@ -678,25 +804,15 @@ pub fn step(x: &mut Explorer, event: Event) -> Vec<Effect> {
             if !known {
                 return fx;
             }
-            let pasting = x.paste_into.as_deref() == Some(&dir);
-            if pasting {
-                x.paste_into = None;
-            }
-            let listing = match result {
-                Ok(entries) => Listing::Ready(entries),
+            let (listing, error) = match result {
+                Ok(entries) => (Listing::Ready(entries), None),
                 Err(message) => {
                     fx.push(log(Level::Warn, format!("explorer list failed {dir}: {message}")));
-                    if pasting {
-                        fx.push(Effect::Toast(format!("Failed to paste: {message}")));
-                    }
-                    Listing::Failed(message)
+                    (Listing::Failed(message.clone()), Some(message))
                 }
             };
-            let ready = matches!(listing, Listing::Ready(_));
             x.listings.insert(dir.clone(), listing);
-            if pasting && ready {
-                x.paste_now(&dir, &mut fx);
-            }
+            x.listed(&dir, error.as_deref(), &mut fx);
         }
         Event::Browse(dir) => {
             if !matches!(x.listings.get(&dir), Some(Listing::Ready(_) | Listing::Loading)) {
@@ -704,18 +820,11 @@ pub fn step(x: &mut Explorer, event: Event) -> Vec<Effect> {
                 fx.push(Effect::List(dir));
             }
         }
-        Event::Duplicate(path) => {
-            if let Some(entry) = x.entry(&path) {
-                let (stem, ext) = match entry.name.rfind('.') {
-                    Some(dot) if dot > 0 => entry.name.split_at(dot),
-                    _ => (entry.name.as_str(), ""),
-                };
-                let to = join(parent_of(&path), &format!("{stem} copy{ext}"));
-                let dir = entry.dir;
-                fx.push(Effect::Run(Op::Copy { from: path, to, dir }));
-            }
+        Event::Duplicate(path) => x.duplicate(vec![path], Copies::Phone, &mut fx),
+        Event::DuplicateSelection => {
+            let paths = x.selection.iter().cloned().collect();
+            x.duplicate(paths, Copies::Bracket, &mut fx);
         }
-        Event::DuplicateSelection => x.duplicate_selection(&mut fx),
         Event::Press(path) => x.press(&path, &mut fx),
         Event::Select(path) => x.select_only(&path),
         Event::MenuOn(path) => {
@@ -809,7 +918,16 @@ pub fn step(x: &mut Explorer, event: Event) -> Vec<Effect> {
                 x.deleting.clear();
             }
         }
-        Event::Done { op, result } => x.done(op, result, &mut fx),
+        Event::Done { op, result } => {
+            let queued = x.running.as_ref() == Some(&op);
+            if queued {
+                x.running = None;
+            }
+            x.done(op, result, &mut fx);
+            if queued {
+                x.pump(&mut fx);
+            }
+        }
     }
     fx
 }

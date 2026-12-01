@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Clipboard, Effect, Entry, Event, Explorer, Inline, Kind, Listing, Nav, Op, Row, Selection, free_name, parent_of, step};
+use super::{Clipboard, Copies, Effect, Entry, Event, Explorer, Inline, Kind, Listing, Nav, Op, Row, Selection, free_name, parent_of, step};
 
 fn file(path: &str) -> Entry {
     Entry { name: path.rsplit('/').next().unwrap().into(), path: path.into(), dir: false, ignored: false }
@@ -10,12 +10,26 @@ fn dir(path: &str) -> Entry {
     Entry { dir: true, ..file(path) }
 }
 
-/// `/p` listed as `src/` and `README.md`, `src` as `main.rs`.
+/// `/p` listed as `src/` and `README.md`.
 fn tree() -> Explorer {
     let mut x = Explorer::default();
     assert_eq!(step(&mut x, Event::Root(Some("/p".into()))), [Effect::List("/p".into())]);
     step(&mut x, Event::Listed { dir: "/p".into(), result: Ok(vec![dir("/p/src"), file("/p/README.md")]) });
     x
+}
+
+/// `dir` lists again as `entries`; returns what that set off.
+fn relisted(x: &mut Explorer, dir: &str, entries: Vec<Entry>) -> Vec<Effect> {
+    step(x, Event::Listed { dir: dir.into(), result: Ok(entries) })
+}
+
+/// Answers the running queued operation and returns the next one sent, if any.
+fn answer(x: &mut Explorer) -> Option<Op> {
+    let op = x.running.clone().expect("an operation is running");
+    step(x, Event::Done { op, result: Ok(()) }).into_iter().find_map(|e| match e {
+        Effect::Run(op) => Some(op),
+        _ => None,
+    })
 }
 
 fn names(x: &Explorer) -> Vec<String> {
@@ -155,14 +169,18 @@ fn parent_of_keeps_the_root_slash() {
 }
 
 #[test]
-fn duplicate_copies_beside_the_entry_with_copy_before_the_extension() {
+fn duplicate_copies_beside_the_entry_with_copy_before_the_extension_around_a_fresh_listing() {
     let mut x = tree();
-    let fx = step(&mut x, Event::Duplicate("/p/README.md".into()));
-    let op = Op::Copy { from: "/p/README.md".into(), to: "/p/README copy.md".into(), dir: false };
-    assert_eq!(fx, [Effect::Run(op.clone())]);
+    assert_eq!(step(&mut x, Event::Duplicate("/p/README.md".into())), [Effect::List("/p".into())], "the folder lists first");
+    let fx = relisted(&mut x, "/p", vec![dir("/p/src"), file("/p/README.md"), file("/p/README copy.md")]);
+    let op = Op::Copy { from: "/p/README.md".into(), to: "/p/README copy 2.md".into(), dir: false };
+    assert_eq!(fx, [Effect::Run(op.clone())], "a copy made since the cached listing is not replaced");
     assert_eq!(step(&mut x, Event::Done { op, result: Ok(()) }), [Effect::List("/p".into())]);
-    let fx = step(&mut x, Event::Duplicate("/p/src".into()));
+    step(&mut x, Event::Duplicate("/p/src".into()));
+    let fx = relisted(&mut x, "/p", vec![dir("/p/src"), file("/p/README.md")]);
     assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/src".into(), to: "/p/src copy".into(), dir: true })]);
+    let fx = step(&mut x, Event::Done { op: Op::Copy { from: "/p/src".into(), to: "/p/src copy".into(), dir: true }, result: Ok(()) });
+    assert!(fx.contains(&Effect::Notice("Created src copy as an empty folder: a folder\u{2019}s contents are not copied".into())), "{fx:?}");
 }
 
 #[test]
@@ -209,21 +227,31 @@ fn ctrl_click_toggles_and_shift_click_selects_the_visible_range() {
 }
 
 #[test]
-fn copy_then_paste_into_a_folder_names_around_what_is_there() {
+fn copy_then_paste_into_a_folder_names_around_what_is_there_one_at_a_time() {
     let mut x = open_tree();
     step(&mut x, Event::Select("/p/src/main.rs".into()));
     step(&mut x, Event::ToggleSelect("/p/README.md".into()));
     step(&mut x, Event::Copy);
     assert_eq!(x.clipboard, Some(Clipboard { cut: false, paths: vec!["/p/README.md".into(), "/p/src/main.rs".into()] }));
-    let fx = step(&mut x, Event::Paste(Some("/p/src".into())));
-    assert_eq!(
-        fx,
-        [
-            Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/src/README.md".into(), dir: false }),
-            Effect::Run(Op::Copy { from: "/p/src/main.rs".into(), to: "/p/src/main (copy).rs".into(), dir: false }),
-        ]
-    );
+    assert_eq!(step(&mut x, Event::Paste(Some("/p/src".into()))), [Effect::List("/p/src".into())], "the folder lists again first");
+    let fx = relisted(&mut x, "/p/src", vec![file("/p/src/main.rs"), file("/p/src/lib.rs"), file("/p/src/main (copy).rs")]);
+    assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/src/README.md".into(), dir: false })]);
+    assert_eq!(answer(&mut x), Some(Op::Copy { from: "/p/src/main.rs".into(), to: "/p/src/main (copy 2).rs".into(), dir: false }));
+    assert_eq!(answer(&mut x), None);
     assert!(x.clipboard.is_some(), "a copy clipboard pastes again");
+}
+
+#[test]
+fn a_case_insensitive_server_counts_a_name_differing_in_case_as_taken() {
+    let mut x = open_tree();
+    x.fold_case = true;
+    step(&mut x, Event::Select("/p/README.md".into()));
+    step(&mut x, Event::Copy);
+    step(&mut x, Event::Paste(Some("/p/src".into())));
+    let fx = relisted(&mut x, "/p/src", vec![file("/p/src/readme.md")]);
+    assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/src/README (copy).md".into(), dir: false })]);
+    step(&mut x, Event::Root(Some("/q".into())));
+    assert!(x.fold_case, "the server's case rule outlives a project switch");
 }
 
 #[test]
@@ -232,13 +260,56 @@ fn cut_then_paste_waits_for_an_unlisted_folder_then_moves_and_empties_the_clipbo
     step(&mut x, Event::Select("/p/README.md".into()));
     step(&mut x, Event::Cut);
     assert_eq!(step(&mut x, Event::Paste(Some("/p/src".into()))), [Effect::List("/p/src".into())]);
-    let fx = step(&mut x, Event::Listed { dir: "/p/src".into(), result: Ok(vec![file("/p/src/README.md")]) });
+    assert_eq!(x.clipboard, None);
+    let fx = relisted(&mut x, "/p/src", vec![file("/p/src/README.md")]);
     let op = Op::Rename { from: "/p/README.md".into(), to: "/p/src/README (copy).md".into() };
     assert_eq!(fx, [Effect::Run(op.clone())]);
-    assert_eq!(x.clipboard, None);
     let fx = step(&mut x, Event::Done { op, result: Ok(()) });
     assert!(fx.contains(&Effect::List("/p/src".into())) && fx.contains(&Effect::List("/p".into())), "both folders list again: {fx:?}");
     assert_eq!(selection(&x), ["/p/src/README (copy).md"]);
+}
+
+#[test]
+fn a_cut_item_inside_another_cut_folder_moves_with_it_and_moves_run_in_turn() {
+    let mut x = open_tree();
+    step(&mut x, Event::Listed { dir: "/p".into(), result: Ok(vec![dir("/p/src"), dir("/p/dst"), file("/p/README.md")]) });
+    step(&mut x, Event::Select("/p/src".into()));
+    step(&mut x, Event::ToggleSelect("/p/src/main.rs".into()));
+    step(&mut x, Event::ToggleSelect("/p/README.md".into()));
+    step(&mut x, Event::Cut);
+    step(&mut x, Event::Paste(Some("/p/dst".into())));
+    let fx = relisted(&mut x, "/p/dst", vec![]);
+    assert_eq!(fx, [Effect::Run(Op::Rename { from: "/p/README.md".into(), to: "/p/dst/README.md".into() })], "one move at a time");
+    assert_eq!(answer(&mut x), Some(Op::Rename { from: "/p/src".into(), to: "/p/dst/src".into() }));
+    assert_eq!(answer(&mut x), None, "main.rs went with src");
+}
+
+#[test]
+fn the_clipboard_follows_a_rename_and_drops_a_deleted_path() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/src/main.rs".into()));
+    step(&mut x, Event::ToggleSelect("/p/README.md".into()));
+    step(&mut x, Event::Copy);
+    step(&mut x, Event::Done { op: Op::Rename { from: "/p/src".into(), to: "/p/lib".into() }, result: Ok(()) });
+    assert_eq!(x.clipboard.as_ref().map(|c| c.paths.clone()), Some(vec!["/p/README.md".into(), "/p/lib/main.rs".into()]));
+    step(&mut x, Event::Select("/p/README.md".into()));
+    step(&mut x, Event::RequestDeleteSelection(None));
+    step(&mut x, Event::ConfirmDelete);
+    step(&mut x, Event::Done { op: Op::Delete { entry: file("/p/README.md") }, result: Ok(()) });
+    assert_eq!(x.clipboard.as_ref().map(|c| c.paths.clone()), Some(vec!["/p/lib/main.rs".into()]));
+}
+
+#[test]
+fn a_delete_answer_after_a_project_switch_leaves_the_new_tree_alone() {
+    let mut x = tree();
+    step(&mut x, Event::RequestDelete("/p/README.md".into()));
+    step(&mut x, Event::ConfirmDelete);
+    step(&mut x, Event::Root(Some("/q".into())));
+    let fx = step(&mut x, Event::Done { op: Op::Delete { entry: file("/p/README.md") }, result: Err("busy".into()) });
+    assert_eq!(fx, []);
+    assert!(x.deleting.is_empty() && !x.busy, "no confirm opens on the new project");
+    let fx = step(&mut x, Event::Done { op: Op::Delete { entry: file("/p/README.md") }, result: Ok(()) });
+    assert_eq!(fx, [Effect::Deleted { path: "/p/README.md".into() }], "its tabs still close");
 }
 
 #[test]
@@ -246,11 +317,13 @@ fn cut_into_its_own_folder_or_into_itself_moves_nothing() {
     let mut x = open_tree();
     step(&mut x, Event::Select("/p/src".into()));
     step(&mut x, Event::Cut);
-    let fx = step(&mut x, Event::Paste(Some("/p/src".into())));
+    step(&mut x, Event::Paste(Some("/p/src".into())));
+    let fx = relisted(&mut x, "/p/src", vec![file("/p/src/main.rs")]);
     assert_eq!(fx, [Effect::Toast("Cannot move src into itself".into())]);
     step(&mut x, Event::Select("/p/src".into()));
     step(&mut x, Event::Cut);
-    assert_eq!(step(&mut x, Event::Paste(Some("/p".into()))), []);
+    step(&mut x, Event::Paste(Some("/p".into())));
+    assert_eq!(relisted(&mut x, "/p", vec![dir("/p/src"), file("/p/README.md")]), []);
 }
 
 #[test]
@@ -259,10 +332,13 @@ fn paste_without_a_folder_targets_the_selection_then_the_root() {
     step(&mut x, Event::Select("/p/README.md".into()));
     step(&mut x, Event::Copy);
     step(&mut x, Event::Select("/p/src/main.rs".into()));
-    let fx = step(&mut x, Event::Paste(None));
+    assert_eq!(step(&mut x, Event::Paste(None)), [Effect::List("/p/src".into())]);
+    let fx = relisted(&mut x, "/p/src", vec![file("/p/src/main.rs")]);
     assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/src/README.md".into(), dir: false })]);
+    answer(&mut x);
     step(&mut x, Event::ClearSelection);
-    let fx = step(&mut x, Event::Paste(None));
+    assert_eq!(step(&mut x, Event::Paste(None)), [Effect::List("/p".into())]);
+    let fx = relisted(&mut x, "/p", vec![dir("/p/src"), file("/p/README.md")]);
     assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/README (copy).md".into(), dir: false })]);
 }
 
@@ -271,22 +347,21 @@ fn duplicate_selection_names_each_copy_with_copy_in_brackets() {
     let mut x = open_tree();
     step(&mut x, Event::Select("/p/src".into()));
     step(&mut x, Event::ToggleSelect("/p/README.md".into()));
-    let fx = step(&mut x, Event::DuplicateSelection);
-    assert_eq!(
-        fx,
-        [
-            Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/README (copy).md".into(), dir: false }),
-            Effect::Run(Op::Copy { from: "/p/src".into(), to: "/p/src (copy)".into(), dir: true }),
-        ]
-    );
+    assert_eq!(step(&mut x, Event::DuplicateSelection), [Effect::List("/p".into())]);
+    let fx = relisted(&mut x, "/p", vec![dir("/p/src"), file("/p/README.md")]);
+    assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/README (copy).md".into(), dir: false })]);
+    assert_eq!(answer(&mut x), Some(Op::Copy { from: "/p/src".into(), to: "/p/src (copy)".into(), dir: true }));
 }
 
 #[test]
 fn free_name_counts_past_taken_copies() {
-    let taken = ["a.txt", "a (copy).txt", "a (copy 2).txt"].map(String::from).into_iter().collect();
-    assert_eq!(free_name("a.txt", &taken, false), "a (copy 3).txt");
-    assert_eq!(free_name("b", &taken, false), "b");
-    assert_eq!(free_name(".env", &taken, true), ".env (copy)");
+    let taken = ["a.txt", "a (copy).txt", "a (copy 2).txt", "b copy"].map(String::from).into_iter().collect();
+    assert_eq!(free_name("a.txt", &taken, Copies::Keep, false), "a (copy 3).txt");
+    assert_eq!(free_name("b", &taken, Copies::Keep, false), "b");
+    assert_eq!(free_name("b", &taken, Copies::Phone, false), "b copy 2");
+    assert_eq!(free_name(".env", &taken, Copies::Bracket, false), ".env (copy)");
+    assert_eq!(free_name("A.TXT", &taken, Copies::Keep, false), "A.TXT");
+    assert_eq!(free_name("A.TXT", &taken, Copies::Keep, true), "A (copy 3).TXT", "case folds on Windows and macOS");
 }
 
 #[test]

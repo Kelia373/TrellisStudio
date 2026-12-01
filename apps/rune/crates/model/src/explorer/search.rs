@@ -79,12 +79,18 @@ impl Content {
 #[must_use]
 pub fn parse_file_names(root: &str, value: &Value) -> Option<(Vec<String>, bool)> {
     let root = root.trim_end_matches(['/', '\\']);
+    // A Windows root (backslashes only) joins its results with backslashes too, so they name
+    // the same files the tree and the editor tabs do.
+    let windows = root.contains('\\') && !root.contains('/');
     let files = value
         .get("files")?
         .as_array()?
         .iter()
         .filter(|f| f.get("kind").and_then(Value::as_str) != Some("dir"))
-        .filter_map(|f| Some(format!("{root}/{}", f.get("path")?.as_str()?)))
+        .filter_map(|f| {
+            let relative = f.get("path")?.as_str()?;
+            Some(if windows { format!("{root}\\{}", relative.replace('/', "\\")) } else { format!("{root}/{relative}") })
+        })
         .collect();
     Some((files, value.get("truncated").and_then(Value::as_bool).unwrap_or(false)))
 }
@@ -110,6 +116,8 @@ pub struct Search {
     pub due: Option<f64>,
     /// The latest request's id; older answers are dropped.
     pub id: u64,
+    /// The folder the latest request searched; an answer for another is dropped.
+    pub root: Option<String>,
     pub results: Vec<FileHits>,
     /// `None` until the file-name answer for the current request lands.
     pub files: Option<Vec<String>>,
@@ -247,6 +255,7 @@ impl Search {
         }
         self.due = None;
         self.id += 1;
+        self.root = root.map(str::to_owned);
         let query = self.trimmed().to_owned();
         let Some(root) = root else {
             self.content_pending = false;
@@ -255,7 +264,7 @@ impl Search {
             return Vec::new();
         };
         if query.chars().count() < MIN_QUERY {
-            *self = Search { query: self.query.clone(), id: self.id, tab: self.tab, picked_tab: self.picked_tab, ..Search::default() };
+            *self = Search { query: self.query.clone(), id: self.id, root: self.root.clone(), tab: self.tab, picked_tab: self.picked_tab, ..Search::default() };
             return Vec::new();
         }
         // A longer query of the last one narrows its results while the new answer comes.
@@ -281,8 +290,13 @@ impl Search {
         ]
     }
 
-    pub fn content_done(&mut self, id: u64, result: Result<Content, String>) {
-        if id != self.id || !self.content_pending {
+    /// Whether an answer for request `id` over `root` is for the latest request.
+    fn latest(&self, id: u64, root: &str) -> bool {
+        id == self.id && self.root.as_deref() == Some(root)
+    }
+
+    pub fn content_done(&mut self, id: u64, root: &str, result: Result<Content, String>) {
+        if !self.latest(id, root) || !self.content_pending {
             return;
         }
         self.content_pending = false;
@@ -302,8 +316,8 @@ impl Search {
         self.follow_tab();
     }
 
-    pub fn files_done(&mut self, id: u64, result: Result<(Vec<String>, bool), String>) {
-        if id != self.id || !self.files_pending {
+    pub fn files_done(&mut self, id: u64, root: &str, result: Result<(Vec<String>, bool), String>) {
+        if !self.latest(id, root) || !self.files_pending {
             return;
         }
         self.files_pending = false;

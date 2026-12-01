@@ -162,9 +162,18 @@ fn tree_list<S: 'static>(x: &Explorer, get: Get<S>, lens: Lens<S>, t: &'static T
 /// and V select all, copy, cut and paste; Escape clears the selection (`useExplorerKeyboard`).
 /// The rename and delete keys are the `fileExplorerRename` and `fileExplorerDelete` shortcuts,
 /// which the app fires while the tree has focus.
+///
+/// While search results stand in for the tree, the tree's keys are off: its selection is not
+/// on screen, and a focused result takes its own Return.
 fn on_key<S>(s: &mut S, lens: Lens<S>, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if !lens(s).tree.search.shows_tree() {
+        return false;
+    }
     let m = key.mods;
     if m.cmd || m.ctrl {
+        if m.shift || m.alt {
+            return false;
+        }
         let letter = match &key.key {
             Key::Command(c) => c.to_ascii_lowercase(),
             Key::Text(t) if t.len() == 1 => t.chars().next().unwrap_or_default().to_ascii_lowercase(),
@@ -180,7 +189,7 @@ fn on_key<S>(s: &mut S, lens: Lens<S>, key: &rune::KeyEvent, tx: &mut Tx) -> boo
         act(s, lens, event, tx);
         return true;
     }
-    if m.alt {
+    if m.alt || m.shift {
         return false;
     }
     let event = match &key.key {

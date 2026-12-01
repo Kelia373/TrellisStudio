@@ -44,14 +44,21 @@ pub fn reveal_path(path: &str) -> Result<(), String> {
         log::info!("[opener] open -R {}", path.display());
         return Command::new("open").arg("-R").arg(path).spawn().map(|_| ()).map_err(|e| format!("open: {e}"));
     }
-    if cfg!(target_os = "windows") {
-        log::info!("[opener] explorer /select {}", path.display());
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path);
-        return Command::new("explorer").arg(arg).spawn().map(|_| ()).map_err(|e| format!("explorer: {e}"));
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer parses its own command line: `/select,` takes the rest verbatim, so it goes
+        // unquoted (`arg` would quote a path with spaces into `"/select,C:\a b"`, which
+        // Explorer does not read), with backslashes, quoted only around the path.
+        let windows_path = path.to_string_lossy().replace('/', "\\");
+        log::info!("[opener] explorer /select {windows_path}");
+        Command::new("explorer").raw_arg(format!("/select,\"{windows_path}\"")).spawn().map(|_| ()).map_err(|e| format!("explorer: {e}"))
     }
-    let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-    open_path(dir)
+    #[cfg(not(target_os = "windows"))]
+    {
+        let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+        open_path(dir)
+    }
 }
 
 /// Opens a file in its default app (`openWithExternalApp`).

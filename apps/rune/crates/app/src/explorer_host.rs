@@ -67,7 +67,10 @@ fn open_match(s: &mut State, path: &str, line: usize) {
             file.view_mode = model::persistence::ViewMode::Code;
         }
     }
-    s.editors.reveal_line(path, line);
+    // Only a file that opens as text takes the caret (an image or a canvas has no doc).
+    if ui::viewers::viewer_for_path(path).is_none() && !ui::canvas::is_canvas_doc_path(path) {
+        s.editors.reveal_line(path, line);
+    }
     s.run_explorer_effects();
 }
 
@@ -106,6 +109,7 @@ impl State {
     /// when the search's debounce ends.
     pub(crate) fn sync_explorer(&mut self) -> Option<f64> {
         let root = self.active_project().and_then(|p| p.path.clone());
+        self.explorer.tree.fold_case = self.server_folds_case(root.as_deref());
         if self.explorer.tree.root != root {
             self.explorer.step(Event::Root(root.clone()));
             self.explorer_host.decorated = None;
@@ -122,6 +126,16 @@ impl State {
         }
         self.run_explorer_effects();
         self.explorer.tree.search.due.map(|due| due / 1000.0)
+    }
+
+    /// Whether the server's file system ignores case (Windows and macOS by default): from the
+    /// host's OS in the ACP catalog, else guessed from the project's path.
+    fn server_folds_case(&self, root: Option<&str>) -> bool {
+        let os = self.composer.selector.acp_catalog.as_ref().and_then(model::new_project::picker::host_os);
+        match os {
+            Some(os) => matches!(os, "windows" | "macos"),
+            None => root.is_some_and(|r| r.as_bytes().get(1) == Some(&b':') || r.contains('\\') || r.starts_with("/Users/")),
+        }
     }
 
     fn decorate(&mut self) {
@@ -144,8 +158,8 @@ impl State {
         });
         let Some(host) = &mut self.host else {
             match request {
-                Request::Content { id, .. } => self.explorer.tree.search.content_done(id, Err("No server".into())),
-                Request::FileNames { id, .. } => self.explorer.tree.search.files_done(id, Err("No server".into())),
+                Request::Content { id, root, .. } => self.explorer.tree.search.content_done(id, &root, Err("No server".into())),
+                Request::FileNames { id, root, .. } => self.explorer.tree.search.files_done(id, &root, Err("No server".into())),
             }
             return;
         };
@@ -186,6 +200,9 @@ impl State {
                 Effect::Reveal(_) => {}
                 Effect::Toast(message) => {
                     self.toasts.push(self.now, ToastKind::Error, message, None);
+                }
+                Effect::Notice(message) => {
+                    self.toasts.push(self.now, ToastKind::Info, message, None);
                 }
                 Effect::Log { level, message } => match level {
                     Level::Error => log::error!("[explorer] {message}"),
@@ -267,13 +284,13 @@ impl State {
                 };
                 let search = &mut self.explorer.tree.search;
                 match request {
-                    Request::Content { id, .. } => {
+                    Request::Content { id, root, .. } => {
                         let result = result.map_err(error).and_then(|v| Content::parse(&v).ok_or_else(|| "the search answer was not readable".to_owned()));
-                        search.content_done(id, result);
+                        search.content_done(id, &root, result);
                     }
                     Request::FileNames { id, root, .. } => {
                         let result = result.map_err(error).and_then(|v| parse_file_names(&root, &v).ok_or_else(|| "the search answer was not readable".to_owned()));
-                        search.files_done(id, result);
+                        search.files_done(id, &root, result);
                     }
                 }
             }

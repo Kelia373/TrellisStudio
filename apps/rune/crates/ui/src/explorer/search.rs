@@ -39,7 +39,12 @@ pub fn field<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens) 
                 true
             }
             Key::Down => {
-                tx.focus(TREE_KEY, false);
+                // Down goes to what shows below: the tree, or the first search result.
+                let x = lens(s);
+                match first_result(x) {
+                    Some(key) if !x.tree.search.shows_tree() => tx.focus(key, false),
+                    _ => tx.focus(TREE_KEY, false),
+                }
                 true
             }
             _ => false,
@@ -59,6 +64,28 @@ pub fn field<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens) 
         stack = stack.child(clear_button);
     }
     row().key("explorer-search-field").w_full().px(8.0).pb(8.0).child(stack)
+}
+
+/// The key of the first result row on screen.
+fn first_result(x: &Explorer) -> Option<String> {
+    let search = &x.tree.search;
+    match search.tab {
+        Tab::Files => search.files.as_deref().and_then(<[String]>::first).map(|p| format!("explorer-search-file-{p}")),
+        Tab::Content => search.results.first().map(|h| format!("explorer-search-file-{}", h.path)),
+    }
+}
+
+/// A result row presses on a click and on Return while it has focus (Space presses any
+/// focused control already).
+fn pressable<S: 'static>(r: El, press: impl Fn(&mut S) + Clone + 'static) -> El {
+    let on_return = press.clone();
+    r.on_press(press).on_key(move |s: &mut S, key, _tx| {
+        if key.key == Key::Enter && key.mods == rune::Mods::default() {
+            on_return(s);
+            return true;
+        }
+        false
+    })
 }
 
 fn clear<S>(s: &mut S, lens: Lens<S>, tx: &mut Tx) {
@@ -90,7 +117,7 @@ pub fn results<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, hook
         Tab::Files => {
             for path in files {
                 let opened = path.clone();
-                out = out.child(file_row(t, path, &root, false, None).on_press(move |s: &mut S| (hooks.open_match)(s, &opened, 1)));
+                out = out.child(pressable(file_row(t, path, &root, false, None), move |s: &mut S| (hooks.open_match)(s, &opened, 1)));
             }
         }
         Tab::Content => {
@@ -170,7 +197,7 @@ fn content_result<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, h
     let mut out = col()
         .w_full()
         .pb(4.0)
-        .child(file_row(t, &hits.path, root, true, Some(hits.matches.len())).on_press(move |s: &mut S| (hooks.open_match)(s, &opened, first)));
+        .child(pressable(file_row(t, &hits.path, root, true, Some(hits.matches.len())), move |s: &mut S| (hooks.open_match)(s, &opened, first)));
     let shown = if expanded { hits.matches.len() } else { hits.matches.len().min(FOLDED_MATCHES) };
     for (i, m) in hits.matches.iter().take(shown).enumerate() {
         let active = search.active.as_ref().is_some_and(|(p, l, n)| *p == hits.path && *l == m.line && *n == i);
@@ -180,7 +207,7 @@ fn content_result<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, h
             .collect();
         let line_text = if spans.is_empty() { text(m.text.clone()) } else { rich(m.text.clone(), spans) };
         let (path, line) = (hits.path.clone(), m.line);
-        let mut r = row()
+        let r = row()
             .key(format!("explorer-search-match-{}:{}:{i}", hits.path, m.line))
             .role("button")
             .label(format!("Line {}: {}", m.line, m.text))
@@ -194,11 +221,11 @@ fn content_result<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, h
             .radius(6.0)
             .focus_ring(2.0, 0.0, c.focus_ring)
             .child(text(m.line.to_string()).font(mono(MICRO, 400.0, 16.0)).color(c.muted_foreground).w(20.0).align(rune::Align::End).a11y_hidden())
-            .child(line_text.font(mono(MICRO, 400.0, 16.0)).color(c.foreground.alpha(0.9)).single_line().truncate().grow(1.0).min_w(0.0).a11y_hidden())
-            .on_press(move |s: &mut S| {
-                lens(s).tree.search.active = Some((path.clone(), line, i));
-                (hooks.open_match)(s, &path, line);
-            });
+            .child(line_text.font(mono(MICRO, 400.0, 16.0)).color(c.foreground.alpha(0.9)).single_line().truncate().grow(1.0).min_w(0.0).a11y_hidden());
+        let mut r = pressable(r, move |s: &mut S| {
+            lens(s).tree.search.active = Some((path.clone(), line, i));
+            (hooks.open_match)(s, &path, line);
+        });
         r = if active { crate::paint::shadows(r.fill(c.keycap_fill), &t.shadows.keycap_shadow) } else { r.hover(c.foreground.alpha(0.03)) };
         out = out.child(r);
     }
@@ -206,8 +233,7 @@ fn content_result<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, h
         let hidden = hits.matches.len() - shown;
         let label = if expanded { "Show less".to_owned() } else { format!("Show {hidden} more") };
         let path = hits.path.clone();
-        out = out.child(
-            row()
+        let more = row()
                 .key(format!("explorer-search-more-{}", hits.path))
                 .role("button")
                 .label(label.clone())
@@ -218,9 +244,8 @@ fn content_result<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, h
                 .items_center()
                 .radius(6.0)
                 .focus_ring(2.0, 0.0, c.focus_ring)
-                .child(text(label).font(sans(MICRO, 400.0, 16.0)).color(c.muted_foreground).a11y_hidden())
-                .on_press(move |s: &mut S| lens(s).tree.search.toggle_expanded(&path)),
-        );
+                .child(text(label).font(sans(MICRO, 400.0, 16.0)).color(c.muted_foreground).a11y_hidden());
+        out = out.child(pressable(more, move |s: &mut S| lens(s).tree.search.toggle_expanded(&path)));
     }
     out
 }

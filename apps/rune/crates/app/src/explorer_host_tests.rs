@@ -140,3 +140,102 @@ fn a_search_match_opens_its_file_with_the_caret_waiting_for_its_line() {
     assert_eq!(rt.state.editors.lines.get(&path), Some(&7), "the caret waits for the file to load");
     assert_eq!(rt.state.explorer.tree.search.active.as_ref().map(|(p, l, _)| (p.as_str(), *l)), Some((path.as_str(), 7)));
 }
+
+fn editor_tabs(rt: &rune::Runtime<State>) -> Vec<String> {
+    model::workspace::leaves(rt.state.workspace.root())
+        .into_iter()
+        .flat_map(|leaf| leaf.tabs.iter())
+        .filter_map(|tab| match tab {
+            model::workspace::Tab::Editor { file_path, .. } => Some(file_path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    rt.frame(0.5);
+    rt.frame(0.55);
+}
+
+/// `a.rs` selected in the tree, and a finished search whose one result is `b.rs`, on screen.
+fn searched(files_tab: bool) -> (rune::Runtime<State>, String, String) {
+    use model::explorer::search::{FileHits, Match, Tab as SearchTab};
+    let mut rt = listed_tree();
+    let root = rt.state.explorer.tree.root.clone().expect("a root");
+    let (a, b) = (format!("{root}/a.rs"), format!("{root}/b.rs"));
+    let hits = FileHits { path: b.clone(), matches: vec![Match { line: 2, text: "fn b() {}".into() }] };
+    rt.update_if(|s, _tx| {
+        s.explorer.step(Tree::Select(a.clone()));
+        s.explorer.query = rune::TextEdit::new("fn b");
+        let search = &mut s.explorer.tree.search;
+        search.query = "fn b".into();
+        search.completed = "fn b".into();
+        search.results = vec![hits.clone()];
+        search.files = Some(vec![b.clone()]);
+        if files_tab {
+            search.pick_tab(SearchTab::Files);
+        }
+        true
+    });
+    rt.frame(0.3);
+    rt.frame(0.35);
+    assert!(!crate::tests::present(&rt, "explorer-rows"), "the results stand in for the tree");
+    (rt, a, b)
+}
+
+#[test]
+fn return_on_a_focused_search_result_opens_the_match_not_the_hidden_tree_selection() {
+    let (mut rt, a, b) = searched(false);
+    let key = format!("explorer-search-match-{b}:2:0");
+    rt.update_if(|_s, tx| {
+        tx.focus(key.clone(), false);
+        true
+    });
+    rt.frame(0.4);
+    press(&mut rt, Key::Enter, Mods::default());
+    let tabs = editor_tabs(&rt);
+    assert!(tabs.contains(&b), "the match opens: {tabs:?}");
+    assert!(!tabs.contains(&a), "the tree's hidden selection does not open: {tabs:?}");
+    assert_eq!(rt.state.editors.lines.get(&b), Some(&2));
+}
+
+#[test]
+fn keys_from_the_search_field_skip_the_hidden_tree_and_reach_the_results() {
+    let (mut rt, a, b) = searched(true);
+    rt.update_if(|_s, tx| {
+        tx.focus(ui::explorer::SEARCH_KEY, false);
+        true
+    });
+    rt.frame(0.4);
+    press(&mut rt, Key::Down, Mods::default());
+    assert_eq!(rt.state.explorer.tree.selected.as_deref(), Some(a.as_str()), "Down does not walk the hidden tree");
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    press(&mut rt, Key::Text("a".into()), ctrl);
+    press(&mut rt, Key::Text("c".into()), ctrl);
+    assert!(rt.state.explorer.tree.clipboard.is_none(), "Ctrl+C does not copy the hidden selection");
+    assert_eq!(rt.state.explorer.tree.selection.len(), 1, "Ctrl+A does not select the hidden rows");
+    press(&mut rt, Key::Enter, Mods::default());
+    let tabs = editor_tabs(&rt);
+    assert!(tabs.contains(&b) && !tabs.contains(&a), "Return opens the first file result: {tabs:?}");
+}
+
+#[test]
+fn shift_with_an_arrow_leaves_the_tree_alone() {
+    let mut rt = listed_tree();
+    let root = rt.state.explorer.tree.root.clone().expect("a root");
+    let a = format!("{root}/a.rs");
+    crate::tests::tap(&mut rt, &ui::explorer::row_key(&a));
+    press(&mut rt, Key::Down, Mods { shift: true, ..Mods::default() });
+    assert_eq!(rt.state.explorer.tree.selected.as_deref(), Some(a.as_str()));
+    press(&mut rt, Key::Down, Mods::default());
+    assert_eq!(rt.state.explorer.tree.selected, Some(format!("{root}/b.rs")));
+}
+
+#[test]
+fn a_match_in_a_file_that_opens_without_a_text_doc_leaves_no_line_waiting() {
+    let mut s = editing(&[]);
+    s.editors.reveal_line("/w/alpha/logo.png", 4);
+    s.sync_editors();
+    assert!(s.editors.lines.is_empty(), "no doc will ever take the line");
+}
