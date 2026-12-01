@@ -334,4 +334,54 @@ describe('MobileSheetContent drag release', () => {
     expect(sheet).toHaveAttribute('data-drag-dismissed')
     height.mockRestore()
   })
+
+  it('stays interruptible: catching a dismissing sheet mid-flight cancels close and snaps back', () => {
+    vi.useFakeTimers()
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    try {
+      render(<Harness />)
+      const sheet = openSheet()
+      const handle = within(sheet).getByRole('button', { name: 'Close' })
+      // Drag past the 60px dismiss threshold and release.
+      fireEvent(handle, pointer('pointerdown', 100, 0))
+      fireEvent(window, pointer('pointermove', 180, 20))
+      fireEvent(window, pointer('pointerup', 180, 30))
+      expect(sheet).toHaveAttribute('data-drag-dismissed')
+
+      // Catch the sheet mid-close (before 200ms) and pull it back up to y <= 0.
+      act(() => {
+        vi.advanceTimersByTime(50)
+      })
+      fireEvent(handle, pointer('pointerdown', 300, 80))
+      expect(sheet).not.toHaveAttribute('data-drag-dismissed')
+      fireEvent(window, pointer('pointermove', -100, 90))
+      fireEvent(window, pointer('pointerup', -100, 100))
+
+      // Even well past the original settle window, the sheet remains open.
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+    } finally {
+      height.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not start a drag when pointerDown lands inside [data-sheet-drag-ignore]', () => {
+    render(
+      <Sheet open onOpenChange={() => undefined}>
+        <MobileSheetContent title="Ignore test" aria-describedby={undefined}>
+          <p>Body</p>
+        </MobileSheetContent>
+      </Sheet>
+    )
+    const sheet = screen.getByRole('dialog', { name: 'Ignore test' })
+    const handle = within(sheet).getByRole('button', { name: 'Close' })
+    handle.setAttribute('data-sheet-drag-ignore', '')
+    fireEvent(handle, pointer('pointerdown', 100, 0))
+    fireEvent(window, pointer('pointermove', 200, 20))
+    expect(sheet.style.transform).toBe('')
+    fireEvent(window, pointer('pointerup', 200, 30))
+  })
 })
