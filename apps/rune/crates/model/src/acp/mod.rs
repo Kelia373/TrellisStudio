@@ -22,6 +22,9 @@ mod clamp;
 mod close;
 pub mod controls;
 mod create;
+pub mod changed_files;
+#[cfg(test)]
+mod changed_files_tests;
 mod diff_stat;
 mod discovery;
 mod effect;
