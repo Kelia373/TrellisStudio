@@ -122,18 +122,25 @@ export function ThemePicker(): React.JSX.Element | null {
       ? flatFilteredRows.findIndex((row) => row.themeId === highlightedThemeId)
       : 0
     setFocusIndex(highlightedIndex >= 0 ? highlightedIndex : 0)
+  }, [flatFilteredRows, highlightedThemeId, isOpen])
 
+  // Schedule initial focus only on open so preview/filter changes never cancel
+  // the opening frame or pull focus out of the search input while typing.
+  const isMobileShellRef = useRef(isMobileShell)
+  isMobileShellRef.current = isMobileShell
+  useEffect(() => {
+    if (!isOpen) return
     const frame = requestAnimationFrame(() => {
       // On phones focusing the search field immediately pops the on-screen
       // keyboard over the theme list; focus the dialog container instead.
-      if (isMobileShell) {
+      if (isMobileShellRef.current) {
         dialogRef.current?.focus()
       } else {
         inputRef.current?.focus()
       }
     })
     return () => cancelAnimationFrame(frame)
-  }, [flatFilteredRows, highlightedThemeId, isMobileShell, isOpen])
+  }, [isOpen])
 
   useEffect(() => {
     if (!isOpen) return
