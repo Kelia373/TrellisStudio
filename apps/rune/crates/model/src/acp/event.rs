@@ -236,6 +236,13 @@ pub enum Event {
     /// until it is ported (PR 8).
     #[serde(rename = "agentConfigsChanged")]
     AgentConfigsChanged(Vec<Object>),
+    /// An agent update saved its config (`applyAgentUpdate`'s tail): the config's warm
+    /// state goes and the version waits for the next chat.
+    #[serde(rename = "agentUpdateApplied")]
+    AgentUpdateApplied(String, String),
+    /// A saved config was removed (`deleteAgentConfig` after its write).
+    #[serde(rename = "agentConfigDeleted")]
+    AgentConfigDeleted(String),
     #[serde(rename = "authenticateAgent")]
     AuthenticateAgent(String, String, #[serde(default)] Option<Value>),
     #[serde(rename = "logoutAgent")]

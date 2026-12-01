@@ -74,6 +74,8 @@ fn claude_chat() -> Runtime<State> {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
             pane: None,
+            spawn: serde_json::Value::Null,
+            worktree_progress: None, worktree: None,
             config_id: CLAUDE.into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },

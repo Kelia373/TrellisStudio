@@ -142,6 +142,56 @@ pub fn decode<T: DeserializeOwned>(data: Value) -> Result<T, HttpError> {
     serde_json::from_value(data).map_err(|e| HttpError::Network(format!("unexpected body: {e}")))
 }
 
+/// The bytes of a streamed `application/x-ndjson` reply, cut into JSON frames as they come.
+/// A line that is not JSON is skipped.
+#[derive(Debug, Default)]
+pub struct NdjsonLines {
+    buf: Vec<u8>,
+}
+
+impl NdjsonLines {
+    /// The frames `chunk` completes.
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
+        self.buf.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(at) = self.buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=at).collect();
+            out.extend(frame(&line));
+        }
+        out
+    }
+
+    /// The last frame when the body ends without a newline.
+    pub fn finish(&mut self) -> Option<Value> {
+        let rest = std::mem::take(&mut self.buf);
+        frame(&rest)
+    }
+}
+
+fn frame(line: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(line).ok()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
+/// A streamed reply's outcome: its `{type: "result", result}` frame read as a body.
+#[must_use]
+pub fn stream_result(frame: &Value) -> Option<Result<Value, HttpError>> {
+    if frame.get("type").and_then(Value::as_str) != Some("result") {
+        return None;
+    }
+    let result = frame.get("result")?;
+    Some(parse_body(200, result.to_string().as_bytes()))
+}
+
+/// Whether a `Content-Type` is a streamed NDJSON reply.
+#[must_use]
+pub fn is_ndjson(content_type: &str) -> bool {
+    content_type.trim_start().starts_with("application/x-ndjson")
+}
+
 /// One project of `GET /projects`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,6 +218,23 @@ pub struct ProjectList {
 #[cfg(test)]
 mod debug_tests {
     use super::*;
+
+    #[test]
+    fn ndjson_frames_split_across_chunks() {
+        let mut lines = NdjsonLines::default();
+        assert!(lines.push(b"{\"type\":\"prep").is_empty());
+        let got = lines.push(b"aring\"}\n{\"type\":\"progress\",\"line\":\"a\"}\nnot json\n{\"type\":\"result\",");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1]["line"], "a");
+        assert!(lines.push(b"\"result\":{\"success\":true,\"data\":{\"path\":\"/w\"}}}").is_empty());
+        let last = lines.finish().expect("the unterminated last frame");
+        assert_eq!(stream_result(&last), Some(Ok(serde_json::json!({"path": "/w"}))));
+        assert_eq!(stream_result(&got[0]), None);
+        let refused = serde_json::json!({"type": "result", "result": {"success": false, "error": "e", "code": "BRANCH_EXISTS"}});
+        assert!(matches!(stream_result(&refused), Some(Err(HttpError::Refused { code, .. })) if code == "BRANCH_EXISTS"));
+        assert!(is_ndjson("application/x-ndjson"));
+        assert!(!is_ndjson("application/json"));
+    }
 
     #[test]
     fn a_secret_body_never_prints() {

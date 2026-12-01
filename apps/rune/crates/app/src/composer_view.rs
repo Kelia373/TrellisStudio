@@ -93,10 +93,11 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
                     (n, p) => n.or(p),
                 }
             }
-            Host::Launcher(_) => None,
+            Host::Launcher(id) => s.launcher_worktree_card(t, id),
         },
         mode: s.mode_view(host),
         usage: s.usage_view(host),
+        cta: s.launcher_update_cta(t, host, place == Place::Phone),
     };
     view::composer(t, spec, &State::composer_hooks(host))
 }

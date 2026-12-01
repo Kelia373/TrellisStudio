@@ -33,6 +33,7 @@ pub mod snapshots;
 pub mod ssh;
 pub mod terminal;
 pub mod workspace;
+pub mod worktrees;
 
 use serde::{Deserialize, Serialize};
 

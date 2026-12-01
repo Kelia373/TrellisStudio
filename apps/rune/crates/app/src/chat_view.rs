@@ -36,6 +36,7 @@ pub(crate) fn lenses() -> Lenses<State> {
         retry: |s: &mut State, session_id| {
             if s.can_offer_retry(session_id) { s.retry_last_turn(session_id) } else { s.retry_stopped(session_id) }
         },
+        worktree_card: |s: &State, t, session_id| s.session_worktree_card(t, session_id),
     }
 }
 

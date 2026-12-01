@@ -31,6 +31,8 @@ web-sys = { version = "0.3", features = [
   "Event",
   "Headers",
   "MessageEvent",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
   "Request",
   "RequestInit",
   "Response",

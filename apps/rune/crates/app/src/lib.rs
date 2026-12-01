@@ -138,6 +138,7 @@ mod project_accounts;
 mod project_accounts_tests;
 mod rail_view;
 mod settings;
+mod settings_agents;
 mod settings_accounts;
 mod settings_browser;
 #[cfg(test)]
@@ -176,6 +177,13 @@ mod terminal;
 mod terminal_view;
 mod theme_picker;
 mod view;
+mod worktree_launch;
+#[cfg(test)]
+mod worktree_launch_tests;
+mod worktrees;
+mod worktrees_view;
+#[cfg(test)]
+mod worktrees_tests;
 
 use client::Config;
 use client::link::Status;
@@ -300,6 +308,7 @@ pub struct State {
     /// The MCP servers page, its dialogs and the host side of the registry.
     pub mcp_ui: settings_mcp::McpUi,
     pub subagents_ui: settings_subagents::SubagentsUi,
+    pub agents_ui: settings_agents::AgentsUi,
     pub accounts_ui: settings_accounts::AccountsUi,
     /// The Browser and Computer Use pages' policy scopes, drafts and picks.
     pub policies: settings_policy::PoliciesUi,
@@ -323,6 +332,8 @@ pub struct State {
     pub(crate) canvas_host: canvas_host::CanvasHost,
     /// The server-hosted browser panes: sessions, screencast pixels and agent control state.
     pub browser: browser_host::BrowserUi,
+    /// The New Worktree dialog and the worktree progress ops.
+    pub worktrees: worktrees::WorktreesUi,
     /// System notifications: what was seen, the timers and the clicks.
     pub notify: notify::NotifyUi,
     /// The window's waker, kept for `reload`.
@@ -390,6 +401,7 @@ impl Default for State {
             project_ui: project_settings::ProjectSettingsUi::default(),
             mcp_ui: settings_mcp::McpUi::default(),
             subagents_ui: settings_subagents::SubagentsUi::default(),
+            agents_ui: settings_agents::AgentsUi::default(),
             accounts_ui: settings_accounts::AccountsUi::default(),
             policies: settings_policy::PoliciesUi::default(),
             comu_perms: settings_comu::PermissionsUi::default(),
@@ -403,6 +415,7 @@ impl Default for State {
             canvases: ui::canvas::Canvases::default(),
             canvas_host: canvas_host::CanvasHost::default(),
             browser: browser_host::BrowserUi::default(),
+            worktrees: worktrees::WorktreesUi::default(),
             notify: notify::NotifyUi::default(),
             waker: None,
         }
@@ -517,6 +530,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= state.close_top();
     }
     changed |= state.pump(now);
+    changed |= state.worktree_autoname();
     changed |= state.pump_viewers();
     changed |= state.pump_terminals(now);
     changed |= state.blink_flipped();
@@ -556,6 +570,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_chips = state.account_chips_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
+    let next_agents = state.agents_tick(now);
     let next_sheet = state.model_sheet_tick(now);
     let next_completion = state.pump_command_editors(tx);
     state.history_tick();
@@ -586,6 +601,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_chips,
         next_launch_hold,
         next_selector,
+        next_agents,
         next_sheet,
         next_completion,
         next_automation,

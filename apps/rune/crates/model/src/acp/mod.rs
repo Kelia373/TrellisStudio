@@ -7,6 +7,7 @@
 //! reads no clock and draws no randomness: [`Env`] carries both.
 
 mod agent_commands;
+mod agent_update;
 #[cfg(test)]
 mod agent_commands_tests;
 pub mod agents;
@@ -616,6 +617,8 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::SetProjects(projects) => state.book.projects = projects,
         Event::SetOwnAccountChats(chats) => state.book.own_account_chats = chats.into_iter().collect(),
         Event::AgentConfigsChanged(configs) => state.agent_configs = configs,
+        Event::AgentUpdateApplied(config_id, version) => state.agent_update_applied(&config_id, &version, &mut fx),
+        Event::AgentConfigDeleted(config_id) => state.agent_config_deleted(&config_id, &mut fx),
         Event::AuthenticateAgent(agent_id, method_id, input) => {
             state.authenticate_agent(agent_id, &method_id, input, &mut fx);
         }

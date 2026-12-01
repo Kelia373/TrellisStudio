@@ -23,6 +23,7 @@ pub mod thought;
 pub use switch::strip_handoff_header;
 pub mod timeline;
 pub mod tool_call;
+pub mod worktree_card;
 
 #[cfg(test)]
 mod diff_tests;
@@ -278,6 +279,8 @@ pub struct Lenses<S> {
     pub can_retry: fn(&S, &str) -> bool,
     /// A reply's Retry: send the session's last user turn again (`handleRetry`).
     pub retry: fn(&mut S, &str),
+    /// The worktree creation card of a chat launched into a new worktree, if it has one.
+    pub worktree_card: fn(&S, &'static Tokens, &str) -> Option<El>,
 }
 
 impl<S> Clone for Lenses<S> {
@@ -328,7 +331,12 @@ pub fn transcript<S: 'static>(
     let tools = acp_state.tool_calls.get(session_id).map_or(&[][..], Vec::as_slice);
     let switches = acp_state.agent_switches.get(session_id).map_or(&[][..], Vec::as_slice);
     let active = turn_active(acp_state, session_id);
-    let rows = rows(messages, tools, switches, active);
+    let mut rows = rows(messages, tools, switches, active);
+    if (lenses.worktree_card)(state, t, session_id).is_some() {
+        // `AgentChatPanel`: right after the first user message, else first.
+        let at = rows.iter().position(|r| matches!(r.kind, RowKind::User(_))).map_or(0, |n| n + 1);
+        rows.insert(at, Row { key: format!("worktree:{session_id}"), kind: RowKind::Worktree });
+    }
     if rows.is_empty() {
         return empty(t, state, session_id, lenses);
     }
