@@ -91,7 +91,7 @@ impl Reading {
     }
 }
 
-fn ok_windows(usage: Option<&Value>) -> Vec<Value> {
+pub(crate) fn ok_windows(usage: Option<&Value>) -> Vec<Value> {
     usage
         .filter(|u| u.get("status").and_then(Value::as_str) == Some("ok"))
         .and_then(|u| u.get("windows"))
@@ -113,7 +113,7 @@ fn str_of<'a>(w: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The most used window, the first one on a tie (`reduce` with `>`).
-fn most_used(windows: &[&Value]) -> Option<usize> {
+pub(crate) fn most_used(windows: &[&Value]) -> Option<usize> {
     let mut top: Option<usize> = None;
     for (i, w) in windows.iter().enumerate() {
         if top.is_none_or(|t| percent(w) > percent(windows[t])) {
@@ -208,7 +208,7 @@ pub fn codex_chip_usage(usage: Option<&Value>) -> Option<(Reading, Option<Readin
 }
 
 /// ISO time in ms, `None` when it does not parse.
-fn iso_ms(text: Option<&str>) -> Option<f64> {
+pub(crate) fn iso_ms(text: Option<&str>) -> Option<f64> {
     let text = text?;
     chrono_like_parse(text)
 }

@@ -284,7 +284,9 @@ fn the_context_row_compacts_once_and_says_when_it_did_not_finish() {
     with_compact(&mut rt);
     rt.frame(3.5);
     tap(&mut rt, "model-sheet-compact");
-    assert_eq!(sent(&rt.state, WsRequestType::SendPrompt).len(), 1, "Compact sends /compact as a prompt");
+    let prompts = sent(&rt.state, WsRequestType::SendPrompt);
+    assert_eq!(prompts.len(), 1, "Compact sends one prompt");
+    assert_eq!(prompts[0]["content"], json!([{ "type": "text", "text": "/compact" }]), "the prompt is /compact");
     assert_eq!(label_of(&rt, "model-sheet-compact").as_deref(), Some("Compacting…"));
     act(&mut rt, SheetAct::Compact);
     assert_eq!(sent(&rt.state, WsRequestType::SendPrompt).len(), 1, "a pending request sends nothing more");

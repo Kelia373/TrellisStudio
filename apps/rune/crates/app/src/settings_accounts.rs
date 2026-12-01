@@ -338,6 +338,9 @@ impl State {
                         g.acked_chats.retain(|(asked, _, _)| *asked >= seq);
                         g.lay_acked_chats();
                         g.error = None;
+                        // A followed host switch takes its key first, so the sync below finds
+                        // the chat's agent keyed to it.
+                        self.limit_listed(p, seq);
                         // A chat's own Account keys its next agent to it.
                         self.sync_own_account_chats();
                         // Only a list that arrived settles a saved pick; a failed read keeps it.

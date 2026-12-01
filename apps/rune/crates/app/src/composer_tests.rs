@@ -659,3 +659,20 @@ fn a_launched_chat_reads_its_project_before_the_chat_list_names_it() {
     assert_eq!(s.root_of(&chat), s.root_of(&Host::Launcher("p-a".into())));
     assert!(s.root_of(&chat).is_some());
 }
+
+#[test]
+fn edit_resets_the_menu_as_if_the_text_were_typed() {
+    let (mut s, host) = chat();
+    let draft = s.draft_mut(&host);
+    draft.edit.insert("@");
+    draft.highlight = 3;
+    draft.panel = ui::composer::menu::Panel::Explorer("/w/src".into());
+    draft.dismissed = Some(0);
+    let mut tx = rune::Tx::default();
+    s.seed_composer("chat-1", "rewrite this", &mut tx);
+    let draft = s.draft(&host).expect("the draft");
+    assert_eq!(draft.edit.text, "rewrite this");
+    assert_eq!(draft.highlight, 0);
+    assert_eq!(draft.panel, ui::composer::menu::Panel::Root, "the drilled panel closes");
+    assert_eq!(draft.dismissed, None, "an earlier Escape does not keep a new @ closed");
+}

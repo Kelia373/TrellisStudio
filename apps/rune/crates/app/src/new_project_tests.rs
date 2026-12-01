@@ -262,3 +262,37 @@ fn the_phone_form_has_44_point_fields_and_buttons() {
     assert_eq!(height(&rt, "picker-select"), 44.0);
 }
 
+
+#[test]
+fn a_server_switch_fails_the_runs_and_listing_the_old_server_owed() {
+    let mut rt = opened((1280.0, 800.0));
+    typed(&mut rt, "/w/one");
+    tap(&mut rt, "create");
+    // The test has no link, so pretend the mkdir went out to the old server.
+    rt.state.new_project.runs[0].held = None;
+    rt.state.overlays.open(NEW_PROJECT);
+    settle(&mut rt);
+    typed(&mut rt, "/w/two");
+    tap(&mut rt, "create");
+    assert!(rt.state.new_project.runs[1].held.is_some(), "this one never left");
+    // A listing out to the old server (with no link the picker would fail it at once).
+    rt.state.overlays.open(PICKER);
+    rt.state.new_project.picker.load("/srv");
+
+    rt.state.new_project_link_replaced();
+    settle(&mut rt);
+    assert_eq!(rt.state.new_project.runs.len(), 1, "the in-flight run failed");
+    assert!(rt.state.new_project.runs[0].held.is_some(), "the held run goes to the new server");
+    assert!(rt.state.toasts.visible().iter().any(|t| t.title == "Setup failed: The server connection changed"));
+    let picker = &rt.state.new_project.picker;
+    assert!(!picker.loading, "the listing stops waiting");
+    assert_eq!(picker.error.as_deref(), Some("The server connection changed"));
+}
+
+#[test]
+fn the_browser_platform_names_windows_as_navigator_platform_does() {
+    assert!(crate::new_project::is_windows_platform("Win32"));
+    assert!(!crate::new_project::is_windows_platform("MacIntel"));
+    assert!(!crate::new_project::is_windows_platform("Linux x86_64"));
+    assert_eq!(crate::new_project::client_windows(), cfg!(windows), "the desktop build uses its own OS");
+}

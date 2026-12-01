@@ -452,6 +452,23 @@ pub(crate) fn resolve_request_path(path: &Path) -> Result<PathBuf, (String, &'st
     Ok(safe_path)
 }
 
+/// A Windows path as the user writes it: `canonicalize()` there returns the verbatim form
+/// (`\\?\C:\work`, `\\?\UNC\server\share`), which pickers and project roots must not
+/// show. Drops the prefix the way `dunce::simplified` does for drive and UNC paths; any other
+/// path (every Unix path) comes back unchanged.
+pub(crate) fn without_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return rest.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
 /// Build a `DirectoryEntryDto` from a directory entry path + optional
 /// metadata. Falls back to conservative defaults (`size: 0`,
 /// `modified_at: 0`, type inferred from `file_type()` when available else
@@ -462,7 +479,7 @@ pub(crate) fn resolve_request_path(path: &Path) -> Result<PathBuf, (String, &'st
 /// listing.
 fn entry_dto(parent: &Path, name: String, metadata: Option<&fs::Metadata>) -> DirectoryEntryDto {
     let full = parent.join(&name);
-    let full_str = full.to_string_lossy().into_owned();
+    let full_str = without_verbatim_prefix(&full.to_string_lossy());
     let (is_dir, size, modified_at) = match metadata {
         Some(m) => {
             let modified_at = m

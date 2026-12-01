@@ -24,6 +24,8 @@ mod agent_switch_tests;
 mod composer_selector_tests;
 #[cfg(test)]
 mod composer_accounts_tests;
+#[cfg(test)]
+mod limits_tests;
 mod answers;
 mod browser_host;
 mod bug_report;
@@ -106,6 +108,7 @@ mod ids;
 mod keys;
 mod link_previews;
 mod launch;
+mod limits;
 mod new_chat;
 #[cfg(test)]
 mod new_chat_tests;
@@ -442,6 +445,10 @@ impl State {
 
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
+        // Leaving the active project spends a notification's pending terminal click.
+        if self.active_project().map(|p| p.id.as_str()) != Some(id) {
+            self.notify.pending_terminal = None;
+        }
         self.projects_step(projects::Event::SelectProject(id.to_owned()));
         // A project leaves the quick chat view (`leaveQuickChatView`).
         self.leave_quick_view("select-project");
@@ -565,6 +572,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_catalog = state.catalog_tick(now);
     let next_accounts = state.accounts_tick(now);
     let next_chips = state.account_chips_tick(now);
+    let next_limits = state.limits_tick(now);
+    let next_compact = state.compact_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
     let next_agents = state.agents_tick(now);
@@ -597,6 +606,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_catalog,
         next_accounts,
         next_chips,
+        next_limits,
+        next_compact,
         next_launch_hold,
         next_selector,
         next_agents,

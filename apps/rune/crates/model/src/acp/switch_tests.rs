@@ -101,7 +101,8 @@ fn an_arm_on_a_chat_with_no_folder_arms_and_then_fails() {
     assert_eq!(
         effects,
         vec![Effect::ActionRejected {
-            message: "TypeError: session s1 has no cwd to warm codex in".into()
+            message: "TypeError: session s1 has no cwd to warm codex in".into(),
+            request: None,
         }]
     );
     assert_eq!(

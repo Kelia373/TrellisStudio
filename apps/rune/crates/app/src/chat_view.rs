@@ -129,6 +129,17 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
     if let Some(plan) = plan_panel(s, t, session_id, phone) {
         chat = chat.child(plan);
     }
+    // The status rail at the chat's top right: the commands its agent left running.
+    let body = match background_rail(s, t, session_id, phone) {
+        Some(rail) => col()
+            .key(format!("chat-status-{session_id}"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(body)
+            .child(rail.pin(Some(12.0), Some(12.0), None, None)),
+        None => body,
+    };
     let body = match s.transport_pill_shown() {
         Some(host_offline) => col()
             .key(format!("chat-body-{session_id}"))
@@ -155,6 +166,33 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
             .child(panel.w_frac(0.38).min_w(320.0).max_w(480.0).border_sides([0.0, 0.0, 0.0, 1.0], c.border)),
         None => frame.child(chat),
     })
+}
+
+/// The Background segment of the status rail, while the chat's agent holds a command list.
+fn background_rail(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
+    let session = s.chat.acp.sessions.get(session_id)?;
+    let commands = ui::chat::background::commands(session);
+    if commands.is_empty() {
+        return None;
+    }
+    let spec = ui::chat::background::Spec {
+        key: format!("chat-background-{session_id}"),
+        commands: &commands,
+        open: s.chat.background_open.as_deref() == Some(session_id),
+        now_ms: crate::ids::now_ms(),
+        phone,
+    };
+    let id = session_id.to_owned();
+    Some(ui::chat::background::rail(
+        t,
+        spec,
+        move |s: &mut State, open: bool| s.chat.background_open = open.then(|| id.clone()),
+        |s: &mut State, tx: &mut rune::Tx, tool: String| {
+            // The row closes the panel and shows its tool call card in the chat.
+            s.chat.background_open = None;
+            tx.scroll_into_view(format!("tool-{tool}"));
+        },
+    ))
 }
 
 /// The open subagent's panel (`SubagentSurface`), docked beside the chat.
@@ -282,7 +320,7 @@ pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> O
 /// `PendingRestartBanner` over the transcript.
 fn pending_restart_banner(s: &State, t: &'static Tokens, session_id: &str, phone: bool) -> Option<El> {
     let (config, version) = s.pending_restart(session_id)?;
-    let opening = s.chat.lifecycle.opening.contains(&config);
+    let opening = s.pending_restart_opening(&config);
     let id = session_id.to_owned();
     let banner = ui::chat::lifecycle::pending_restart_banner(t, format!("pending-restart-{session_id}"), &version, opening, phone, move |s: &mut State| {
         s.open_pending_restart_chat(&id)
@@ -366,15 +404,15 @@ fn mcp_install_menus(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
 }
 
 impl State {
-    /// The last user message's blocks, when one has something to send again
-    /// (`canRetryLastUserTurn`) and no composer token (whose wire form the composer rebuilds).
+    /// The last user message's display blocks, when one has something to send again
+    /// (`canRetryLastUserTurn`). Its pill tokens go back on the wire through
+    /// [`ui::composer::retry_wire_blocks`].
     pub(crate) fn last_user_blocks(&self, session_id: &str) -> Option<Vec<serde_json::Value>> {
         let messages = self.chat.acp.messages.get(session_id)?;
         let last = messages.iter().rev().find(|m| m.role == model::acp::types::Role::User)?;
         let text = |b: &serde_json::Value| b.get("text").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
         let sendable = last.blocks.iter().any(|b| b.get("type").and_then(serde_json::Value::as_str) != Some("text") || !text(b).trim().is_empty());
-        let tokens = last.blocks.iter().any(|b| text(b).contains(|c: char| ('\u{E000}'..='\u{E00F}').contains(&c)));
-        (sendable && !tokens).then(|| last.blocks.clone())
+        sendable.then(|| last.blocks.clone())
     }
 
     /// Whether a live chat offers Retry (`canOfferRetry`): idle, with a last user turn that has
@@ -388,13 +426,16 @@ impl State {
     }
 
     /// A user message's Edit (`seedComposer`): its text replaces the chat composer's draft,
-    /// chips and all, with the caret at the end and the field focused.
+    /// chips and all, with the caret at the end and the field focused. The menu state follows
+    /// the new text as if typed (`updateMentions`): highlight, drilled panel and an Escape's
+    /// dismissal reset.
     pub(crate) fn seed_composer(&mut self, session_id: &str, typed: &str, tx: &mut rune::Tx) {
         let host = crate::composer::Host::Chat(session_id.to_owned());
         let draft = self.draft_mut(&host);
         draft.edit = ui::composer::field::edit_of(&ui::composer::parse_display(typed));
         let end = draft.edit.text.len();
         draft.edit.set_caret(end);
+        self.composer_changed(&host);
         tx.focus(format!("{}-field", host.key()), true);
     }
 
@@ -403,12 +444,23 @@ impl State {
         if !self.can_offer_retry(session_id) {
             return;
         }
-        let Some(blocks) = self.last_user_blocks(session_id) else { return };
+        let Some(display) = self.last_user_blocks(session_id) else { return };
+        // Skill paths are not kept with the message: frame the pills from the agent's skills
+        // list as the composer's send does, and stop if one no longer resolves.
+        let skills = self.skill_paths(&crate::composer::Host::Chat(session_id.to_owned()));
+        let framed = match ui::composer::retry_skills(&display, &skills) {
+            Ok(framed) => framed,
+            Err(e) => {
+                self.toast_error(&e.to_string(), "");
+                return;
+            }
+        };
+        let wire = ui::composer::retry_wire_blocks(&display, &framed);
         if let Some(error) = self.chat.acp.sessions.get(session_id).and_then(|s| s.last_error.clone().flatten()) {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }
         log::info!("[chat] retry the last turn of {session_id}");
-        self.acp_step(model::acp::Event::SendPromptBlocks(session_id.to_owned(), blocks.clone(), Some(model::acp::prompt::SendOptions { display_blocks: Some(blocks) })));
+        self.acp_step(model::acp::Event::SendPromptBlocks(session_id.to_owned(), wire, Some(model::acp::prompt::SendOptions { display_blocks: Some(display) })));
     }
 }
 

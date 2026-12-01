@@ -17,6 +17,11 @@ use super::{Effect, Env, State, js};
 const ARM_SOURCE: &str = "acp.switchAgent.start";
 const PICK_SOURCE: &str = "acp.setSwitchPendingOption";
 
+/// `isBackgroundWorkBlock`.
+pub(super) fn background_block(reason: &str) -> bool {
+    reason == SUBAGENTS_BLOCK || reason == COMMANDS_BLOCK
+}
+
 /// `BACKGROUND_SUBAGENTS_BLOCK_REASON`.
 pub(super) const SUBAGENTS_BLOCK: &str =
     "background subagents are still running — switching would stop them";
@@ -225,7 +230,7 @@ impl State {
                 request,
                 value: json!(armed),
             }),
-            Err(message) => fx.push(Effect::ActionRejected { message }),
+            Err(message) => fx.push(Effect::ActionRejected { message, request: None }),
         }
     }
 
