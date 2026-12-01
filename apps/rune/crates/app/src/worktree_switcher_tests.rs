@@ -354,3 +354,27 @@ fn a_newer_choice_or_a_failed_listing_does_not_lose_the_pick_order() {
     reply(&mut rt, WorktreeFetch::List { project: "p-a".into(), root: "/w/alpha".into(), request }, Ok(later));
     assert_eq!(pick(&rt), None);
 }
+
+#[test]
+fn a_choice_made_while_the_create_runs_is_kept() {
+    let mut rt = desktop();
+    rt.update_if(|s, _| {
+        s.layout.record.worktree_pick_by_project.insert("p-a".into(), ONE.into());
+        s.open_worktree_switcher("p-a");
+        s.switcher_create("mid");
+        s.worktree_switch_shortcut("worktreeSwitchRoot");
+        true
+    });
+    let progress = rt.state.worktrees.switcher.creating.clone().expect("a create").progress;
+    let made = "/w/alpha/.termul/worktrees/mid";
+    reply(&mut rt, WorktreeFetch::Create { progress }, Ok(json!({"name": "mid", "branch": "mid", "path": made, "headCommit": "c"})));
+    assert!(!rt.state.projects.store.is_worktree_operation_locked, "the create still settles");
+    assert!(rt.state.worktrees.switcher.pending_pick.is_none());
+    let request = rt.state.worktrees.list_reads["p-a"];
+    reply(
+        &mut rt,
+        WorktreeFetch::List { project: "p-a".into(), root: "/w/alpha".into(), request },
+        Ok(json!([{"name": "mid", "branch": "mid", "path": made, "headCommit": "c"}])),
+    );
+    assert_eq!(pick(&rt), None, "the root choice stays");
+}

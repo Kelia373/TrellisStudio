@@ -25,6 +25,8 @@ pub struct SwitcherCreate {
     pub progress: String,
     pub project: String,
     pub root: String,
+    /// Pick the worktree once listed; a choice made meanwhile turns it off.
+    pub auto_pick: bool,
 }
 
 /// The Rail worktree switcher (`RailWorktreeSwitcherContext` and the panel's state).
@@ -245,7 +247,7 @@ impl State {
         let root = project.path.clone().unwrap_or_default();
         let progress = crate::ids::uuid();
         self.worktrees.switcher.error = None;
-        self.worktrees.switcher.creating = Some(SwitcherCreate { progress: progress.clone(), project: project.id.clone(), root: root.clone() });
+        self.worktrees.switcher.creating = Some(SwitcherCreate { progress: progress.clone(), project: project.id.clone(), root: root.clone(), auto_pick: true });
         self.worktrees.ops.insert(progress.clone(), Op::begin(Some(name.to_owned())));
         self.projects_step(model::projects::Event::SetWorktreeOperationLock(true));
         let request = wt::CreateRequest { project_path: root, name: name.to_owned(), branch: name.to_owned(), is_new_branch: true, start_ref: None };
@@ -280,7 +282,9 @@ impl State {
                 return;
             }
         };
-        self.worktrees.switcher.pending_pick = Some((job.project.clone(), created.path.clone()));
+        if job.auto_pick {
+            self.worktrees.switcher.pending_pick = Some((job.project.clone(), created.path.clone()));
+        }
         self.reconcile_worktrees(&job.project);
         let symlinks = self.project_by_id(&job.project).and_then(|p| p.client.symlink_dirs.clone()).unwrap_or_default();
         if !symlinks.is_empty() {
@@ -301,6 +305,10 @@ impl State {
     /// A newer explicit choice wins over a created worktree still waiting to be listed.
     fn cancel_pending_pick(&mut self, project: &str) {
         self.worktrees.switcher.pending_pick.take_if(|(p, _)| p == project);
+        // A create still running settles as usual, without picking.
+        if let Some(job) = self.worktrees.switcher.creating.as_mut().filter(|c| c.project == project) {
+            job.auto_pick = false;
+        }
     }
 
     /// After a successful listing of `project`: pick the switcher's new worktree if the listing

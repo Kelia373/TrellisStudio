@@ -47,6 +47,8 @@ pub struct LaunchPick {
     /// The local branches, for the base picker.
     pub branches: Vec<String>,
     pub fetched: bool,
+    /// The agent whose New choice waits for its default base: a late base saves to it only.
+    pub base_owner: Option<String>,
 }
 
 /// A launch's worktree being made.
@@ -146,6 +148,7 @@ impl State {
         }
         let (mode, existing) = self.effective_pick(project);
         let admitted = self.writes_admitted();
+        let owner = self.launcher_config(project);
         let pick = self.worktrees.picks.entry(project.clone()).or_default();
         match act {
             // Opening or closing a menu changes no choice: nothing to save.
@@ -156,6 +159,7 @@ impl State {
                 pick.open = None;
                 pick.mode = next;
                 pick.existing = if next == Mode::Existing { existing } else { None };
+                pick.base_owner = (next == Mode::New).then_some(owner).flatten();
                 if next == Mode::New {
                     self.fill_base(project);
                     self.fetch_base(project);
@@ -271,6 +275,7 @@ impl State {
     pub(crate) fn reset_launch_workspace(&mut self, project: &str) {
         if let Some(pick) = self.worktrees.picks.get_mut(project) {
             pick.touched = false;
+            pick.base_owner = None;
             pick.mode = Mode::Current;
             pick.existing = None;
             pick.base = None;
@@ -328,7 +333,9 @@ impl State {
         self.fill_base(project);
         // The default base a New pick waited for is the agent's saved base too.
         let filled = self.worktrees.picks.get(project).is_some_and(|p| p.touched && p.mode == Mode::New && p.base.is_some());
-        if filled && !had_base {
+        // Only for the agent that chose New, and only while the launcher still shows it.
+        let owner = self.worktrees.picks.get(project).and_then(|p| p.base_owner.clone());
+        if filled && !had_base && owner.is_some() && owner == self.launcher_config(project) {
             self.persist_launch_isolation(project);
         }
         if let (Some(root), Some(host)) = (root, &mut self.host) {
