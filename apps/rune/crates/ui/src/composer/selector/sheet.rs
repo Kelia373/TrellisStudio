@@ -16,6 +16,7 @@ use model::selector::{
     agent_tab_selected, entry_disable_reason, favorite_id, favorite_key, favorite_row_name,
     group_agent_tabs, is_installed_tab,
 };
+use model::compact::CompactPhase;
 use model::settings::accounts::UsageTone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text, text_input};
 use theme::Tokens;
@@ -56,6 +57,16 @@ pub struct UsageCard {
     pub claude: Option<ClaudeUsage>,
     /// `displayedUsagePercent`, rounded.
     pub context_percent: Option<u32>,
+    /// The Context row's Compact button, when the agent lists `/compact`.
+    pub compact: Option<CompactView>,
+}
+
+/// The Context row's Compact button (`CompactControl` and `useCompactRequest`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompactView {
+    pub phase: CompactPhase,
+    /// A turn runs, or the chat is not connected.
+    pub blocked: bool,
 }
 
 /// Everything the sheet draws beyond the selector's own state.
@@ -84,6 +95,8 @@ pub enum SheetAct {
     ProviderSearch,
     ManageAccounts,
     PickMode(String),
+    /// The Context row's Compact: `/compact` sent as a prompt.
+    Compact,
 }
 
 type EditAccess<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut TextEdit>;
@@ -817,13 +830,43 @@ fn usage_card<S: 'static>(t: &'static Tokens, card: &UsageCard, hooks: &SheetHoo
             .fill(c.foreground.alpha(0.1))
             .clip_rounded(3.0)
             .child(el().h(6.0).w(128.0 * percent.min(100) as f32 / 100.0).radius(3.0).fill(fill));
-        let title = col().min_w(0.0).child(title_text(t, "Context")).child(bar);
+        let mut title = col().min_w(0.0).child(title_text(t, "Context")).child(bar);
+        let failed = card.compact.is_some_and(|k| k.phase == CompactPhase::Failed);
+        if failed {
+            title = title.child(text("Compact didn't finish").key(format!("{KEY}-compact-failed")).font(sans(13.0, 400.0, 18.0)).color(c.destructive).mt(4.0));
+        }
         let mut r = Row::new(t, format!("{KEY}-usage-context"), format!("Context, {percent}%"));
         r.title = title;
         r.value = Some(value_text(t, format!("{percent}%"), c.muted_foreground));
-        rows.push(r.build::<S>(t, None::<fn(&mut S, &mut Tx)>, None));
+        let aside = card.compact.map(|k| compact_button(t, k, hooks));
+        rows.push(r.build::<S>(t, None::<fn(&mut S, &mut Tx)>, aside));
     }
     (!rows.is_empty()).then(|| group(t, None, rows))
+}
+
+/// The Context row's Compact button: "Compacting…" while the request is pending; off while a
+/// turn runs or the chat is not connected.
+fn compact_button<S: 'static>(t: &'static Tokens, compact: CompactView, hooks: &SheetHooks<S>) -> El {
+    let c = &t.colors;
+    let pending = compact.phase == CompactPhase::Pending;
+    let off = pending || compact.blocked;
+    let label = if pending { "Compacting…" } else { "Compact" };
+    let mut b = row()
+        .key(format!("{KEY}-compact"))
+        .role("button")
+        .label(label)
+        .disabled(off)
+        .my(8.0)
+        .mr(12.0)
+        .px(12.0)
+        .py(8.0)
+        .radius(999.0)
+        .fill(c.foreground.alpha(0.08))
+        .child(text(label).font(sans(14.0, 500.0, 20.0)).color(if off { c.disabled_foreground } else { c.foreground }).single_line());
+    if !off {
+        b = b.hover(c.foreground.alpha(0.14)).on_press_tx(send(hooks, SheetAct::Compact));
+    }
+    b
 }
 
 /// `ProviderSetupScreen`: a hero with the agent's icon, then save, start or sign in.

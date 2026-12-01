@@ -31,6 +31,9 @@ pub(crate) fn lenses() -> Lenses<State> {
             let data = crate::agent_icons::chat_data(s, session_id);
             crate::agent_icons::view(s, t, &data, size)
         },
+        edit_message: |s: &mut State, session_id, typed, tx| s.seed_composer(session_id, &typed, tx),
+        can_retry: |s: &State, session_id| s.can_offer_retry(session_id),
+        retry: |s: &mut State, session_id| s.retry_last_turn(session_id),
     }
 }
 
@@ -182,7 +185,7 @@ pub(crate) fn error_notice(s: &State, t: &'static Tokens, session_id: &str) -> O
     }
     let closed = session.status == model::acp::types::SessionStatus::Closed;
     let busy = session.turn_busy();
-    let retry = (!busy && !closed && session.status != model::acp::types::SessionStatus::Error && s.last_user_blocks(session_id).is_some()).then_some("Retry");
+    let retry = (!busy && !closed && s.can_offer_retry(session_id)).then_some("Retry");
     let (details, retried, dismissed) = (session_id.to_owned(), session_id.to_owned(), session_id.to_owned());
     let error = raw.clone();
     let spec = ui::chat::notice::Spec {
@@ -221,8 +224,32 @@ impl State {
         (sendable && !tokens).then(|| last.blocks.clone())
     }
 
-    /// The notice's Retry for a live chat: send the last user turn again.
+    /// Whether the chat offers Retry (`canOfferRetry`): a live, idle chat whose last user
+    /// turn has something to send again. A crashed or stopped chat has no relaunch here yet.
+    pub(crate) fn can_offer_retry(&self, session_id: &str) -> bool {
+        use model::acp::types::SessionStatus;
+        let Some(session) = self.chat.acp.sessions.get(session_id) else { return false };
+        !session.turn_busy()
+            && !matches!(session.status, SessionStatus::Closed | SessionStatus::Error)
+            && self.last_user_blocks(session_id).is_some()
+    }
+
+    /// A user message's Edit (`seedComposer`): its text replaces the chat composer's draft,
+    /// chips and all, with the caret at the end and the field focused.
+    pub(crate) fn seed_composer(&mut self, session_id: &str, typed: &str, tx: &mut rune::Tx) {
+        let host = crate::composer::Host::Chat(session_id.to_owned());
+        let draft = self.draft_mut(&host);
+        draft.edit = ui::composer::field::edit_of(&ui::composer::parse_display(typed));
+        let end = draft.edit.text.len();
+        draft.edit.set_caret(end);
+        tx.focus(format!("{}-field", host.key()), true);
+    }
+
+    /// Retry for a live chat (the error notice's and a reply's): send the last user turn again.
     pub(crate) fn retry_last_turn(&mut self, session_id: &str) {
+        if !self.can_offer_retry(session_id) {
+            return;
+        }
         let Some(blocks) = self.last_user_blocks(session_id) else { return };
         if let Some(error) = self.chat.acp.sessions.get(session_id).and_then(|s| s.last_error.clone().flatten()) {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);

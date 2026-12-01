@@ -6,7 +6,7 @@ use theme::icons as i;
 use std::rc::Rc;
 
 use super::timeline::{Activity, Item, Row, RowKind, message_text, tool_id};
-use super::{Ctx, placeholder, tool_call};
+use super::{Ctx, tool_call};
 use crate::markdown::{self, LinkChipView, classify};
 use crate::type_::sans;
 use crate::{BubbleAlign, BubbleLink, BubbleVariant, IconActionButton, IconActionSize};
@@ -28,7 +28,8 @@ pub(super) fn build<S: 'static>(ctx: &Ctx<S>, s: &S, r: &Row, n: usize) -> El {
         RowKind::Reply { index, tail } => messages.get(*index).map(|m| {
             scan_message(ctx, m);
             let streaming = m.streaming && last;
-            reply(ctx, &m.id, &message_text(m), streaming, *tail && !m.streaming, last)
+            let retry = (ctx.lenses.can_retry)(s, &ctx.session);
+            reply(ctx, &m.id, &message_text(m), streaming, *tail && !m.streaming, last, retry)
         }),
         RowKind::Activity(a) => Some(activity(ctx, s, &r.key, a)),
         RowKind::Switch(i) => ctx.switches(s).get(*i).map(|record| super::switch::separator(ctx, s, &r.key, record)),
@@ -50,21 +51,42 @@ pub fn duration(ms: f64) -> String {
     }
 }
 
-/// `MessageActions`: Copy, then Edit (the user's) or Retry (a reply). Hover reveals the row
-/// unless it is pinned (the last message).
-fn actions<S: 'static>(ctx: &Ctx<S>, text: String, user: bool, pinned: bool) -> El {
+/// What a message row's second action does.
+enum Second {
+    /// The user's message: Edit loads this text into the composer.
+    Edit(String),
+    /// A reply's tail: Retry sends the last user turn again.
+    Retry,
+    None,
+}
+
+/// `MessageActions`: Copy, then Edit (the user's) or Retry (a reply) when the chat offers it.
+/// Hover reveals the row unless it is pinned (the last message).
+fn actions<S: 'static>(ctx: &Ctx<S>, text: String, second: Second, pinned: bool) -> El {
     let t = ctx.t;
+    let user = matches!(second, Second::Edit(_));
     let mut buttons = vec![
         IconActionButton::new(&i::COPY, "Copy")
             .size(IconActionSize::Sm)
             .build(t)
             .on_press_tx(markdown::copies::<S>(text)),
     ];
-    buttons.push(if user {
-        IconActionButton::new(&i::EDIT, "Edit").size(IconActionSize::Sm).build(t)
-    } else {
-        IconActionButton::new(&i::ROTATE_CCW, "Retry").size(IconActionSize::Sm).build(t)
-    });
+    let (lenses, session) = (ctx.lenses, ctx.session.clone());
+    match second {
+        Second::Edit(typed) => buttons.push(
+            IconActionButton::new(&i::EDIT, "Edit")
+                .size(IconActionSize::Sm)
+                .build(t)
+                .on_press_tx(move |s: &mut S, tx: &mut rune::Tx| (lenses.edit_message)(s, &session, typed.clone(), tx)),
+        ),
+        Second::Retry => buttons.push(
+            IconActionButton::new(&i::ROTATE_CCW, "Retry")
+                .size(IconActionSize::Sm)
+                .build(t)
+                .on_press(move |s: &mut S| (lenses.retry)(s, &session)),
+        ),
+        Second::None => {}
+    }
     let mut bar = row().gap(10.0).items_center().children(buttons);
     if user {
         bar = bar.justify_end().mr(-4.0);
@@ -76,6 +98,8 @@ fn actions<S: 'static>(ctx: &Ctx<S>, text: String, user: bool, pinned: bool) -> 
 
 /// The user's turn: a tinted bubble at the end of the row, `max-w-[85%]`, with its actions.
 fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
+    // Edit keeps the raw token text, so the composer re-seeds with its chips inline.
+    let edit = if words.is_empty() { Second::None } else { Second::Edit(words.to_owned()) };
     let (shown, spans, links) = user_inline(ctx.t, words, &ctx.hooks);
     let bubble = crate::Bubble::new(shown).spans(spans).links(links).variant(BubbleVariant::Tinted).align(BubbleAlign::End);
     let on_link = ctx.hooks.on_link.clone();
@@ -89,7 +113,7 @@ fn user<S: 'static>(ctx: &Ctx<S>, words: &str, last: bool) -> El {
         .py(8.0)
         .items_end()
         .hover_group()
-        .child(col().w_frac(0.85).items_end().gap(4.0).child(bubble).child(actions(ctx, crate::composer::wire::copy_text(words), true, last)))
+        .child(col().w_frac(0.85).items_end().gap(4.0).child(bubble).child(actions(ctx, crate::composer::wire::copy_text(words), edit, last)))
 }
 
 
@@ -143,17 +167,18 @@ fn user_inline<S>(t: &theme::Tokens, display: &str, hooks: &crate::markdown::Hoo
 
 /// A visible reply: its prose in a ghost bubble, then the turn's actions on its tail, shown
 /// at rest only on the last row.
-fn reply<S: 'static>(ctx: &Ctx<S>, id: &str, words: &str, streaming: bool, tail: bool, pinned: bool) -> El {
+fn reply<S: 'static>(ctx: &Ctx<S>, id: &str, words: &str, streaming: bool, tail: bool, pinned: bool, retry: bool) -> El {
     let prose = markdown::prose(ctx.t, &format!("md-{id}"), words, streaming, &ctx.hooks);
     let mut content = col().w_full().min_w(0.0).gap(4.0).child(prose);
     if tail {
-        content = content.child(actions(ctx, words.to_owned(), false, pinned));
+        let second = if retry { Second::Retry } else { Second::None };
+        content = content.child(actions(ctx, words.to_owned(), second, pinned));
     }
     col().w_full().py(8.0).hover_group().child(content)
 }
 
 /// `TurnActivity`: the chevron and "Worked for 12s" (or "Working…"), and when open, the
-/// turn's steps: thoughts and tool calls as card placeholders, narration as prose.
+/// turn's steps: thought groups and tool call cards, narration as prose.
 fn activity<S: 'static>(ctx: &Ctx<S>, s: &S, key: &str, a: &Activity) -> El {
     let t = ctx.t;
     let c = &t.colors;
@@ -175,7 +200,7 @@ fn activity<S: 'static>(ctx: &Ctx<S>, s: &S, key: &str, a: &Activity) -> El {
         // A down chevron, not a rotated right one: the web client's CPU canvas stops presenting
         // frames while a rotated icon is on screen (Rune at the pin).
         .child(icon(if open { &i::CHEVRON_DOWN } else { &i::CHEVRON_RIGHT }, 13.0).color(ink))
-        .child(text(label).font(sans(12.0, 500.0, 16.0)).color(ink));
+        .child(super::thought::thinking_status(t, &label, a.active, sans(12.0, 500.0, 16.0), ink));
     let tools = ctx.tools(s);
     let calls: Vec<&model::acp::types::Object> = a.items.iter().filter_map(|i| if let Item::Tool(n) = i { tools.get(*n) } else { None }).collect();
     if let Some((_, added, removed)) = tool_call::summarize(&calls, 0).filter(|(_, a, r)| a + r > 0) {
@@ -227,7 +252,7 @@ fn steps<S: 'static>(ctx: &Ctx<S>, s: &S, a: &Activity) -> Vec<El> {
             Item::Tool(_) | Item::Thoughts(_) => run.push(item),
             Item::Message(_) => {
                 flush_run(&mut run, &mut out);
-                out.push(step(ctx, s, item, a.active));
+                out.push(step(ctx, s, item, a.active, false));
             }
             Item::Switch(_) => {}
         }
@@ -248,7 +273,7 @@ fn work_run<S: 'static>(ctx: &Ctx<S>, s: &S, items: &[&Item], live: bool) -> El 
     let calls: Vec<&model::acp::types::Object> = items.iter().filter_map(|i| if let Item::Tool(n) = i { tools.get(*n) } else { None }).collect();
     let thoughts = items.len() - calls.len();
     let Some((label, added, removed)) = tool_call::summarize(&calls, thoughts).filter(|_| !calls.is_empty()) else {
-        return col().w_full().children(items.iter().map(|i| step(ctx, s, i, live)).collect::<Vec<_>>());
+        return col().w_full().children(steps_of(ctx, s, items, live));
     };
     let failed = calls.iter().any(|t| t.get("status").and_then(serde_json::Value::as_str) == Some("failed"));
     let key = format!("run-{}", calls.first().map_or("", |t| tool_id(t)));
@@ -274,20 +299,23 @@ fn work_run<S: 'static>(ctx: &Ctx<S>, s: &S, items: &[&Item], live: bool) -> El 
     let trigger = trigger.on_press(move |s: &mut S| reader(s).toggle_tool(&toggled));
     let mut frame = col().key(key).w_full().min_w(0.0).child(trigger);
     if open {
-        frame = frame.child(col().w_full().min_w(0.0).pl(16.0).children(items.iter().map(|i| step(ctx, s, i, live)).collect::<Vec<_>>()));
+        frame = frame.child(col().w_full().min_w(0.0).pl(16.0).children(steps_of(ctx, s, items, live)));
     }
     frame
 }
 
-fn step<S: 'static>(ctx: &Ctx<S>, s: &S, item: &Item, active: bool) -> El {
+/// A run's steps; only its last can be the turn's live tail.
+fn steps_of<S: 'static>(ctx: &Ctx<S>, s: &S, items: &[&Item], live: bool) -> Vec<El> {
+    let last = items.len().saturating_sub(1);
+    items.iter().enumerate().map(|(n, i)| step(ctx, s, i, live, live && n == last)).collect()
+}
+
+/// One step of a turn; `live_tail` when it is the active turn's last.
+fn step<S: 'static>(ctx: &Ctx<S>, s: &S, item: &Item, active: bool, live_tail: bool) -> El {
     let t = ctx.t;
     let (messages, tools) = (ctx.messages(s), ctx.tools(s));
     match item {
-        Item::Thoughts(run) => {
-            let words: String = run.iter().filter_map(|&i| messages.get(i)).map(message_text).collect();
-            let first = words.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned();
-            placeholder(t, "Thought", &first)
-        }
+        Item::Thoughts(run) => super::thought::group(ctx, s, run, live_tail),
         Item::Tool(i) => {
             let Some(tool) = tools.get(*i) else { return el() };
             tool_card(ctx, s, tool)

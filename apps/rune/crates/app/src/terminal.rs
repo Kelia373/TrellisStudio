@@ -169,6 +169,7 @@ impl State {
                         self.terms.blink_from = now;
                     }
                     self.command_editor_screen(&id);
+                    self.notify_terminal_output(&id, now);
                     redrawn.push(id)
                 }
                 TermEvent::Link(output) => self.terminal_output(output),
@@ -216,6 +217,7 @@ impl State {
             Output::Event(event) => match event {
                 WebTerminalEventPayload::Exit { terminal_id, exit_code, .. } => {
                     log::info!("[term] {terminal_id} exited ({exit_code:?})");
+                    self.notify_terminal_exit(&terminal_id, exit_code);
                     self.terms.sessions.exited(&terminal_id, exit_code);
                 }
                 WebTerminalEventPayload::CwdChanged { terminal_id, cwd } => self.terms.sessions.cwd_changed(&terminal_id, &cwd),

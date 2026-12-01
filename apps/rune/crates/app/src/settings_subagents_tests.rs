@@ -269,3 +269,59 @@ fn an_open_rows_agent_is_prepared_again_when_its_prepared_chat_goes_away() {
     edit(&mut rt, State::subagents_tick);
     assert!(!busy(&rt), "a closed row prepares nothing");
 }
+
+/// The store reads of `config`'s saved model list sent so far.
+fn catalog_reads(rt: &Runtime<State>, config: &str) -> Vec<u64> {
+    let key = model::selector::model_catalog_key(config);
+    calls(rt, WsRequestType::StoreRead).into_iter().filter(|(_, p)| p["key"].as_str().is_some_and(|k| k.ends_with(&key))).map(|(c, _)| c).collect()
+}
+
+#[test]
+fn a_failed_model_list_read_is_not_asked_again_every_frame() {
+    let mut rt = opened();
+    edit(&mut rt, |s| s.select_project("p-a"));
+    edit(&mut rt, |s| s.subagents_toggle("claude"));
+    let reads = catalog_reads(&rt, "claude-acp");
+    assert_eq!(reads.len(), 1, "opening the row reads the saved list");
+    reply(&mut rt, reads[0], Err(WsError { code: "STORE".into(), message: "unreadable".into(), details: None }));
+    for _ in 0..5 {
+        edit(&mut rt, State::subagents_tick);
+    }
+    assert_eq!(catalog_reads(&rt, "claude-acp").len(), 1, "the open row does not read the store again each frame");
+    edit(&mut rt, |s| s.subagents_model_menu("claude", true));
+    assert_eq!(catalog_reads(&rt, "claude-acp").len(), 2, "opening the model menu asks again");
+}
+
+#[test]
+fn an_agent_that_dies_before_its_session_starts_shows_an_error_not_a_respawn() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    edit(&mut rt, |s| s.select_project("p-a"));
+    edit(&mut rt, |s| s.subagents_toggle("codex"));
+    let spawns = calls(&rt, WsRequestType::SpawnAgent);
+    assert_eq!(spawns.len(), 1, "opening the row starts the agent");
+    reply(&mut rt, spawns[0].0, Ok(json!({ "agentId": "agent-c", "capabilities": {} })));
+    // The page's tick sees the agent the prepare runs on.
+    edit(&mut rt, State::subagents_tick);
+    edit(&mut rt, |s| {
+        s.flush_chat();
+    });
+    let (create, _) = calls(&rt, WsRequestType::CreateSession).pop().expect("the agent's session is asked for");
+    edit(&mut rt, |s| {
+        let gone = serde_json::from_value(json!({ "agentId": "agent-c", "reason": "killed" })).expect("event");
+        s.acp_step(model::acp::Event::AgentDisconnected(gone));
+    });
+    reply(&mut rt, create, Ok(json!({ "sessionId": "warm-c" })));
+    for _ in 0..5 {
+        edit(&mut rt, State::subagents_tick);
+    }
+    assert_eq!(calls(&rt, WsRequestType::SpawnAgent).len(), 1, "the agent is not started again every frame");
+    let cwd = rt.state.active_project().and_then(|p| p.path.clone()).unwrap_or_default();
+    let status = rt.state.chat.acp.prepare_status("codex-acp", &cwd);
+    assert!(!status.prepared && !status.preparing);
+    let error = status.error.expect("the prepare records the error");
+    assert_eq!(error["label"], json!("The agent stopped while starting"));
+    assert!(present(&rt, "mode-retry"), "the row offers Try again");
+    tap(&mut rt, "mode-retry");
+    assert_eq!(calls(&rt, WsRequestType::SpawnAgent).len(), 2, "Try again starts the agent again");
+}

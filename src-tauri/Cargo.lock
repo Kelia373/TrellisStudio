@@ -1606,7 +1606,7 @@ dependencies = [
 [[package]]
 name = "cua-cursor-motion"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "serde",
 ]
@@ -1614,7 +1614,7 @@ dependencies = [
 [[package]]
 name = "cua-driver-contract"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "schemars 1.2.2",
  "serde",
@@ -1624,7 +1624,7 @@ dependencies = [
 [[package]]
 name = "cua-driver-core"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1665,7 +1665,7 @@ dependencies = [
 [[package]]
 name = "cursor-overlay"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "anyhow",
  "cua-cursor-motion",
@@ -5964,7 +5964,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 [[package]]
 name = "platform-linux"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -6010,7 +6010,7 @@ dependencies = [
 [[package]]
 name = "platform-macos"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6048,7 +6048,7 @@ dependencies = [
 [[package]]
 name = "platform-windows"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -9504,7 +9504,7 @@ dependencies = [
 [[package]]
 name = "troupe-comu-engine"
 version = "0.1.0"
-source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.0#184a1090442eb8a30b1d9ce0cb4bd30f8c4fb531"
+source = "git+https://github.com/naddrzz/troupe-comu?tag=troupe-v0.1.1#9836daeba05dbc76964b5814579ef98979c7ffbc"
 dependencies = [
  "cua-cursor-motion",
  "cua-driver-contract",

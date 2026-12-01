@@ -143,6 +143,27 @@ pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bo
     col().key(key.to_owned()).w_full().min_w(0.0).children(blocks)
 }
 
+/// A thought's markdown (`.thought-markdown`): 12-point muted text, bold in the foreground
+/// ink, headings at the body's size, code in a plain frame. `raw` is already shaped by
+/// `thoughtMarkdown`.
+pub fn thought_prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bool, hooks: &Hooks<S>) -> El {
+    let c = &t.colors;
+    let body = crate::type_::sans(12.0, 400.0, 16.0);
+    let heading = crate::type_::sans(12.0, 600.0, 16.0);
+    let style = markdown_style(t)
+        .text(c.muted_foreground)
+        .body_font(body)
+        .heading_font(1, heading)
+        .heading_font(2, heading)
+        .heading_font(3, heading)
+        .inline_code_bg(c.muted.alpha(0.45))
+        .code_block_font(crate::type_::mono(12.0, 400.0, 16.0))
+        .code_block_text(c.muted_foreground)
+        .table_font(body);
+    let md = markdown(t, link_file_paths(raw), streaming, hooks).render(&style);
+    col().key(key.to_owned()).w_full().min_w(0.0).child(md)
+}
+
 /// The rune-kit `Markdown` for one prose run, with Troupe's hooks.
 pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> Markdown {
     let link = hooks.on_link.clone();

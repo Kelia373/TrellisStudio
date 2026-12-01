@@ -74,6 +74,8 @@ pub struct SubagentsUi {
     /// The open row's name and note fields.
     pub name: TextEdit,
     pub note: TextEdit,
+    /// Prepares this page started, by prepare key, with the agent each one runs on once known.
+    pub(crate) preparing: std::collections::BTreeMap<String, Option<String>>,
 }
 
 /// What a sub-agent settings reply is for.

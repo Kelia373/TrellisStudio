@@ -206,7 +206,11 @@ impl State {
     pub(crate) fn launch_created(&mut self, agent_id: String, result: Result<Option<Value>, WsError>) {
         let reply = match result {
             Ok(reply) => reply.unwrap_or(Value::Null),
-            Err(e) => return self.launch_failed("creating the session", &e),
+            Err(e) => {
+                // The agent was spawned for this chat only: it does not stay running with none.
+                self.acp_step(Event::KillAgent(agent_id));
+                return self.launch_failed("creating the session", &e);
+            }
         };
         let Some(session_id) = reply.get("sessionId").and_then(Value::as_str).map(str::to_owned) else {
             self.acp_step(Event::KillAgent(agent_id));

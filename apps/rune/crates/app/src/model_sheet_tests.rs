@@ -247,3 +247,93 @@ fn the_usage_card_shows_the_claude_accounts_five_hour_use() {
     let label = rt.elements().iter().find(|e| e.key.as_deref() == Some("model-sheet-usage-claude")).and_then(|e| e.label.clone());
     assert_eq!(label.as_deref(), Some("Usage, 42%, 5-hour limit · Personal"));
 }
+
+/// The chat's agent lists `/compact`, and the chat has a context reading.
+fn with_compact(rt: &mut Runtime<State>) {
+    rt.update_if(|s, _| {
+        s.chat.acp.commands.insert("chat-1".into(), vec![json!({ "name": "compact", "description": "Compact the context" })]);
+        let wrote = json!({ "id": "u-1", "role": "user", "blocks": [{ "type": "text", "text": "hi" }], "streaming": false, "timestamp": 0 });
+        s.chat.acp.messages.entry("chat-1".into()).or_default().push(serde_json::from_value(wrote).expect("message"));
+        let usage = json!({ "used": 50000, "size": 200000, "baselineUsed": 0, "updatedAt": 1.0, "source": "acp" });
+        s.chat.acp.session_usage.insert("chat-1".into(), serde_json::from_value(usage).expect("usage"));
+        true
+    });
+    rt.frame(0.1);
+}
+
+fn label_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).and_then(|e| e.label.clone())
+}
+
+#[test]
+fn the_context_row_compacts_once_and_says_when_it_did_not_finish() {
+    let mut rt = phone_chat();
+    tap(&mut rt, "composer-chat-chat-1-agent");
+    with_compact(&mut rt);
+    rt.frame(2.5);
+    assert!(present(&rt, "model-sheet-usage-context"));
+    assert_eq!(label_of(&rt, "model-sheet-compact").as_deref(), Some("Compact"));
+    rt.update_if(|s, _| {
+        s.chat.acp.commands.clear();
+        true
+    });
+    rt.frame(3.0);
+    assert!(!present(&rt, "model-sheet-compact"), "no Compact when the agent lists no /compact");
+    with_compact(&mut rt);
+    rt.frame(3.5);
+    tap(&mut rt, "model-sheet-compact");
+    assert_eq!(sent(&rt.state, WsRequestType::SendPrompt).len(), 1, "Compact sends /compact as a prompt");
+    assert_eq!(label_of(&rt, "model-sheet-compact").as_deref(), Some("Compacting…"));
+    act(&mut rt, SheetAct::Compact);
+    assert_eq!(sent(&rt.state, WsRequestType::SendPrompt).len(), 1, "a pending request sends nothing more");
+    // The poll's tick, a minute and more after the press.
+    rt.update_if(|s, _| {
+        let pressed = s.now;
+        assert!(s.model_sheet_tick(pressed + 1.0).is_some(), "the clock runs");
+        assert_eq!(s.model_sheet_tick(pressed + 61.0), None);
+        true
+    });
+    rt.frame(120.0);
+    assert!(present(&rt, "model-sheet-compact-failed"), "a request that never settles says Compact didn't finish");
+}
+
+#[test]
+fn the_providers_list_counts_the_composer_agents_own_models() {
+    let mut rt = phone_chat();
+    tap(&mut rt, "composer-chat-chat-1-agent");
+    rt.update_if(|s, _| {
+        // The known lists hold nothing for the chat's own agent.
+        s.chat.acp.agent_options_cache.clear();
+        true
+    });
+    let s = &rt.state;
+    let spec = s.selector_spec(&host(), ui::composer::view::Place::Phone).expect("the sheet's selector");
+    let cwd = s.selector_ctx(&host()).cwd;
+    assert!(
+        model::selector::known_catalog(&s.chat.acp, &s.composer.selector.catalogs, &cwd, "claude").is_none(),
+        "the known lists do not hold the chat's agent"
+    );
+    let counts = s.sheet_model_counts(&host(), &spec.projection);
+    assert_eq!(counts.get("claude"), Some(&2), "the chat's own two models count");
+}
+
+#[test]
+fn an_agent_installed_from_the_launchers_sheet_goes_back_to_the_list() {
+    let mut rt = phone_chat();
+    let launcher = crate::composer::Host::Launcher("p-a".into());
+    rt.update_if(|s, _| {
+        s.open_model_sheet(&launcher);
+        s.composer.model_sheet.routes.push(SheetRoute::Install("gemini".into()));
+        let _ = s.model_sheet_tick(s.now);
+        true
+    });
+    assert!(rt.state.composer.model_sheet.routes.is_empty(), "the launcher shows the list, as React's reset() does");
+    rt.update_if(|s, _| {
+        s.close_model_sheet();
+        s.open_model_sheet(&host());
+        s.composer.model_sheet.routes.push(SheetRoute::Install("gemini".into()));
+        let _ = s.model_sheet_tick(s.now);
+        true
+    });
+    assert_eq!(rt.state.composer.model_sheet.routes, [SheetRoute::Setup("gemini".into())], "a chat moves on to the setup");
+}

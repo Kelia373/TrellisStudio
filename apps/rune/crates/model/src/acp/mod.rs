@@ -45,6 +45,7 @@ mod mcp_oauth;
 #[cfg(test)]
 mod mcp_tests;
 mod older;
+mod older_band;
 #[cfg(test)]
 mod older_tests;
 mod oneshot;

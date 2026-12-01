@@ -301,6 +301,21 @@ fn killed(s: &State) -> Vec<Value> {
 }
 
 #[test]
+fn a_quick_launch_whose_session_fails_kills_its_agent_and_keeps_the_draft() {
+    let mut s = quick_launch_spawning();
+    let spawn = last_call(&s, WsRequestType::SpawnAgent);
+    reply(&mut s, spawn, json!({ "agentId": "agent-q" }));
+    let create = last_call(&s, WsRequestType::CreateSession);
+    let error = troupe_protocol::ws::WsError { code: "CREATE_FAILED".into(), message: "no folder".into(), details: None };
+    s.apply(client::ws::Output::Reply { call: create, result: Err(error) });
+    assert_eq!(killed(&s), vec![json!("agent-q")], "the agent spawned for the chat is killed");
+    assert!(s.composer.launching.is_none());
+    assert_eq!(s.new_chat.quick, Some(QuickView::Launcher), "the placeholder goes back to its launcher");
+    assert_eq!(s.draft(&Host::Launcher(QUICK.into())).map(|d| d.edit.text.clone()), Some("hi".into()), "the draft stays");
+    assert!(prompted(&s).is_empty());
+}
+
+#[test]
 fn send_moves_the_quick_view_to_the_starting_chat() {
     let s = quick_launch_spawning();
     assert_eq!(s.new_chat.quick, Some(QuickView::Starting), "the placeholder chat shows on Send");

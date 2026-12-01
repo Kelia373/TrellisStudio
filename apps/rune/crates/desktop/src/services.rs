@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use rune::{AppHandle, FileDialogOptions, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
 use troupe_app::State;
@@ -86,10 +86,69 @@ pub fn copy_log(s: &mut State, tx: &mut Tx) {
 
 /// Posts a system notification; false where none can show.
 pub fn notify(title: &str, body: &str) -> bool {
+    post(title, body, None)
+}
+
+/// The window a notification click brings forward, and whose state it opens the target in.
+static CLICKS: Mutex<Option<AppHandle<State>>> = Mutex::new(None);
+
+/// Routes notification clicks to `handle`'s window from now on.
+pub fn route_clicks(handle: AppHandle<State>) {
+    *CLICKS.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    rune_notify::on_click(|click| {
+        if click.action().is_none()
+            && let Some(target) = click.get(TARGET_KEY)
+        {
+            clicked(target.to_owned());
+        }
+    });
+}
+
+/// The user-info key a notification carries its click target under.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const TARGET_KEY: &str = "target";
+
+/// A click on a notification: show and focus the window (`notification_show`'s click), then
+/// open what it names.
+fn clicked(target: String) {
+    let Some(handle) = CLICKS.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    handle.open();
+    handle.focus();
+    handle.update(move |s, _| s.notification_clicked(&target));
+}
+
+/// The app's chat and terminal notifications (`troupe_app::set_notifier`).
+pub fn notify_notice(notice: &troupe_app::notifications::Notice) {
+    let target = notice.target.as_ref().map(troupe_app::notifications::Target::encode);
+    post(&notice.title, &notice.body, target);
+}
+
+fn post(title: &str, body: &str, target: Option<String>) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        match notify_rust::Notification::new().appname("Troupe").summary(title).body(body).show() {
-            Ok(_) => true,
+        let mut notification = notify_rust::Notification::new();
+        notification.appname("Troupe").summary(title).body(body);
+        if target.is_some() {
+            notification.action("default", "Open");
+        }
+        match notification.show() {
+            Ok(handle) => {
+                if let Some(target) = target {
+                    // Blocks until the notification is clicked or closed.
+                    let spawned = std::thread::Builder::new().name("notify-click".into()).spawn(move || {
+                        handle.wait_for_action(|action| {
+                            if action == "default" {
+                                clicked(target);
+                            }
+                        });
+                    });
+                    if let Err(e) = spawned {
+                        log::warn!("[notify] no click thread: {e}");
+                    }
+                }
+                true
+            }
             Err(e) => {
                 log::warn!("[notify] {e}");
                 false
@@ -106,7 +165,13 @@ pub fn notify(title: &str, body: &str) -> bool {
                 return false;
             }
         }
-        rune_notify::post(&rune_notify::Notification::new("troupe-preview", title).body(body))
+        // One notification per chat or terminal: its newer ping replaces the older one.
+        let id = target.as_deref().map_or_else(|| "troupe-preview".to_owned(), |t| format!("troupe-preview-{t}"));
+        let mut notification = rune_notify::Notification::new(id, title).body(body);
+        if let Some(target) = target {
+            notification = notification.info(TARGET_KEY, target);
+        }
+        rune_notify::post(&notification)
     }
 }
 
