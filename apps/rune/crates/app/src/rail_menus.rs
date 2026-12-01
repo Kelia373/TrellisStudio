@@ -238,12 +238,19 @@ fn chat_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
         .at(s.rail.at)
         .placement(ui::overlay::Placement::BottomEnd)
         .open(true)
-        .item(
-            // Reload needs the chat's live agent, which ports with the chat view (R6).
-            MenuItem::new("Reload this chat")
-                .icon(glyph("RotateCcw"))
-                .disabled(true),
-        )
+        .item({
+            // `ReloadChatMenuItem`: disabled with its reason as the hint.
+            let blocked = s.chat.acp.reload_blocked_reason(&chat.session_id);
+            let reload = chat.session_id.clone();
+            let item = MenuItem::new("Reload this chat").icon(glyph("RefreshCw")).disabled(blocked.is_some()).on_select(move |s: &mut State| {
+                s.close(CHAT_MENU);
+                s.reload_chat(&reload);
+            });
+            match blocked {
+                Some(reason) => item.help(reason),
+                None => item,
+            }
+        })
         .item(
             MenuItem::new("Open in split")
                 .icon(glyph("Columns2"))

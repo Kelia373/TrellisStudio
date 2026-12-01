@@ -178,6 +178,10 @@ pub struct State {
     /// Per session, the prompt command waiting to be confirmed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompt_command_states: BTreeMap<String, Value>,
+    /// Per agent config, the version an applied update installed that its running chats do
+    /// not run yet (`pendingRestartVersions`). Agent updates fill it.
+    #[serde(default, rename = "pendingRestartVersions", skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_restart_versions: BTreeMap<String, Value>,
     /// Warm-pool keys whose prepare is running.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preparing_chat_keys: BTreeMap<String, Value>,
