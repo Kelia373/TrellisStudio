@@ -139,6 +139,9 @@ impl State {
         if self.settings_page().id == crate::settings_browser::PAGE {
             self.browser_page_opened();
         }
+        if self.settings_page().id == crate::settings_comu::PAGE {
+            self.comu_page_opened();
+        }
         if self.settings_page().id == crate::settings_subagents::PAGE {
             self.subagents_opened();
         }
