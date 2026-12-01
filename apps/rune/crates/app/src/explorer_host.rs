@@ -188,8 +188,13 @@ impl State {
                 }
                 Effect::Run(op) => self.run_op(op),
                 Effect::Open(path) => self.open_file(&path),
-                Effect::Renamed { from, to } => self.follow_rename(&from, &to),
+                Effect::Renamed { from, to } => {
+                    self.editor_images_forget(&from);
+                    self.editor_images_forget(&to);
+                    self.follow_rename(&from, &to);
+                }
                 Effect::Deleted { path: gone } => {
+                    self.editor_images_forget(&gone);
                     for path in self.open_editor_paths() {
                         if under(&path, &gone).is_some() {
                             self.workspace.step(model::workspace::Event::RemoveTab(model::workspace::editor_tab_id(&path)));

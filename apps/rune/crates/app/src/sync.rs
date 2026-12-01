@@ -417,6 +417,7 @@ impl State {
                 crate::host::Fetch::FileLink(request) => self.file_link_answered(request, result),
                 crate::host::Fetch::FolderEmpty(path) => self.folder_emptiness(path, result),
                 crate::host::Fetch::NewProject(run) => self.new_project_answered(run, result),
+                crate::host::Fetch::HtmlPreview(tag) => self.html_preview_replied(tag, result),
                 tag => self.editor_fetched(tag, result),
             }
         }

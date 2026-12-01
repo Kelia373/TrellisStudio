@@ -28,7 +28,8 @@ use troupe_editor::{Command, Selection};
 
 pub use keys::Outcome;
 pub use markdown::is_markdown;
-pub use view::{LINE, surface_key, view};
+pub use model::editor::html_preview::Mode as HtmlMode;
+pub use view::{LINE, PreviewHost, surface_key, view, view_with};
 pub(crate) use view::unavailable;
 
 /// The find widget over the editor's top right (`FindPanel` in `codemirror-find.tsx`).
@@ -111,6 +112,10 @@ pub struct Pane {
     pub markdown: bool,
     /// Drawn as a document (`markdown`), not as source.
     pub preview: bool,
+    /// An HTML file: it has the toolbar's Preview / Split / Source switch.
+    pub html: bool,
+    /// The HTML file's view.
+    pub html_mode: HtmlMode,
     /// The Markdown blocks, and the buffer version they were split at.
     blocks: BlockCache,
 }
@@ -127,6 +132,8 @@ impl Pane {
             reveal: false,
             markdown: is_markdown(path),
             preview: is_markdown(path),
+            html: model::editor::html_preview::is_html(path),
+            html_mode: HtmlMode::default(),
             blocks: RefCell::new(None),
         }
     }
@@ -161,7 +168,12 @@ pub struct Editors {
     pub spare: TextEdit,
     /// Lines to put the caret on once their file has loaded (an explorer search match).
     pub lines: BTreeMap<String, usize>,
+    /// The app's picture for a Markdown image, by file path and source as written.
+    pub images: Option<Images>,
 }
+
+/// The app's picture for an image `src` of the Markdown file `path`, if it has one yet.
+pub type Images = std::rc::Rc<dyn Fn(&str, &str) -> Option<rune::Image>>;
 
 impl Editors {
     pub fn step(&mut self, event: Event) {

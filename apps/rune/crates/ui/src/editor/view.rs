@@ -15,7 +15,7 @@ use troupe_editor::highlight::Tag;
 use troupe_editor::{Command, line_len, wrap};
 
 use super::keys::Outcome;
-use super::{Editors, Field};
+use super::{Editors, Field, HtmlMode};
 use crate::type_::{mono, sans};
 
 /// Lines per virtual row.
@@ -62,8 +62,22 @@ fn gutter_width(lines: usize) -> f32 {
     5.0 + digits * advance() + 3.0 + 14.0
 }
 
-/// One editor tab for `path`, or None while the app holds no such file.
+/// What the app draws inside an editor tab.
+pub struct PreviewHost<'a, S> {
+    /// The phone layout: an HTML file's split shows its preview.
+    pub phone: bool,
+    /// The preview pane of the HTML file at the path.
+    pub html: &'a dyn Fn(&S, &str) -> El,
+}
+
+/// One editor tab for `path`, or None while the app holds no such file; an HTML file's
+/// preview pane draws empty.
 pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, path: &str) -> Option<El> {
+    view_with(s, get, lens, t, path, &PreviewHost { phone: false, html: &|_, _| el() })
+}
+
+/// [`view`], with the app's HTML preview pane.
+pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, path: &str, host: &PreviewHost<'_, S>) -> Option<El> {
     let editors = get(s);
     let doc = editors.docs.docs.get(path)?;
     let pane = editors.panes.get(path)?;
@@ -79,8 +93,14 @@ pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, p
         model::editor::Load::Unavailable(why) => return Some(body.child(unavailable::<S>(t, path, why))),
         model::editor::Load::Ready => {}
     }
+    let html = pane.html.then(|| pane.html_mode.on_phone(host.phone));
     if pane.markdown {
         body = body.child(super::markdown::toolbar(t, lens, path, pane.preview));
+    } else if pane.html {
+        body = body.child(super::markdown::html_toolbar(t, lens, path, pane.html_mode, host.phone));
+    }
+    if html == Some(HtmlMode::Preview) {
+        return Some(body.child(html_pane(s, t, path, host, false)));
     }
     let preview = pane.preview;
     let lines = doc.editor.len_lines();
@@ -122,7 +142,23 @@ pub fn view<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, p
     if let Some(field) = &pane.goto {
         surface = surface.child(super::view_find::goto(t, lens, path, field));
     }
+    if html == Some(HtmlMode::Split) {
+        // `EditorPanel`'s html row: source and preview side by side, halves of the width.
+        let source = col().key(format!("editor-split-source-{path}")).w_frac(0.5).h_full().min_w(0.0).child(surface);
+        let split = row().key(format!("editor-split-{path}")).w_full().grow(1.0).min_h(0.0).child(source).child(html_pane(s, t, path, host, true));
+        return Some(body.child(split));
+    }
     Some(body.child(surface))
+}
+
+/// The HTML preview pane: the whole body, or the right half of a split behind a hairline.
+fn html_pane<S: 'static>(s: &S, t: &'static Tokens, path: &str, host: &PreviewHost<'_, S>, split: bool) -> El {
+    let pane = col().key(format!("editor-html-preview-{path}")).min_w(0.0).min_h(0.0).child((host.html)(s, path));
+    if split {
+        pane.w_frac(0.5).h_full().border_sides([0.0, 0.0, 0.0, 1.0], t.colors.border)
+    } else {
+        pane.w_full().grow(1.0)
+    }
 }
 
 /// The code view's scroll viewport: the text in 32-line virtual rows beside the gutter.

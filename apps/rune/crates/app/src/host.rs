@@ -73,6 +73,8 @@ pub enum Fetch {
     FolderEmpty(String),
     /// A step of a new project's creation run.
     NewProject(u64),
+    /// An `/html-preview/*` call of an HTML file's preview.
+    HtmlPreview(crate::html_preview_host::HtmlFetch),
 }
 
 pub type Fetched = (Fetch, Result<Value, HttpError>);

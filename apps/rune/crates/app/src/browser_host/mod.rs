@@ -68,6 +68,12 @@ pub struct PaneRuntime {
     /// The zoom factor last sent to the page, re-sent after a load since
     /// the host applies it to the document.
     pub applied_zoom: f64,
+    /// A pane another view draws (an HTML file's preview), not a workspace tab: the
+    /// workspace's tab reconciling leaves it alone and its owner closes it.
+    pub embedded: bool,
+    /// The latest navigation asked for while `browser_tab_open` was on its way (the
+    /// `browser_tab_navigate` fields, `url` or `preview`); sent once the host tab exists.
+    pub queued_nav: Option<Value>,
 }
 
 impl PaneRuntime {
@@ -90,6 +96,8 @@ impl PaneRuntime {
             dialog_seen: false,
             file_pick: None,
             applied_zoom: 1.0,
+            embedded: false,
+            queued_nav: None,
         }
     }
 }
@@ -118,6 +126,12 @@ pub struct BrowserUi {
     /// When (State::now, ms) each consent ticket first showed in a pane strip;
     /// its answers arm [`controls::CONSENT_ARM_DELAY_MS`] later.
     pub(crate) consent_shown: BTreeMap<String, f64>,
+    /// Embedded panes drawn in the latest `view` pass; `sync_browser_panes` adds them to
+    /// the visible set.
+    pub(crate) embedded_now: RefCell<BTreeSet<String>>,
+    /// Panes closed while their `browser_tab_open` was on its way, with the owner
+    /// `(projectId, sessionId)` the host needs to close the tab its reply names.
+    pub(crate) closed_opening: BTreeMap<String, (String, Option<String>)>,
 }
 
 impl BrowserUi {
@@ -167,6 +181,84 @@ impl State {
         }
     }
 
+    /// A browser pane `tab_id` that another view draws (see [`PaneRuntime::embedded`]),
+    /// for the active project; false without one.
+    pub(crate) fn open_embedded_browser(&mut self, tab_id: &str) -> bool {
+        let Some(project_id) = self.active_project().map(|p| p.id.clone()) else {
+            return false;
+        };
+        step_session(&mut self.browser.session, SessionEvent::CreateTab(tab_id.to_owned(), String::new()), now_u64());
+        let mut rt = PaneRuntime::new(project_id, "");
+        rt.embedded = true;
+        self.browser.panes.insert(tab_id.to_owned(), rt);
+        true
+    }
+
+    /// Drops the pane `id`: stops its screencast and closes its host tab.
+    pub(crate) fn close_browser_runtime(&mut self, id: &str) {
+        self.sync_browser_watch(id, false);
+        if let Some(rt) = self.browser.panes.remove(id) {
+            match rt.host_tab_id {
+                Some(host_tab_id) => self.close_host_tab(host_tab_id, rt.project_id, rt.session_id),
+                // The open reply closes the tab it names (`BrowserWsPending::Open`).
+                None if rt.opening => {
+                    self.browser.closed_opening.insert(id.to_owned(), (rt.project_id, rt.session_id));
+                }
+                None => {}
+            }
+        }
+        step_session(&mut self.browser.session, SessionEvent::RemoveTab(id.to_owned()), now_u64());
+        self.browser.reported_visible.remove(id);
+        if self.browser.focused.as_deref() == Some(id) {
+            self.browser.focused = None;
+        }
+    }
+
+    fn close_host_tab(&mut self, host_tab_id: String, project_id: String, session_id: Option<String>) {
+        let mut payload = json!({ "tabId": host_tab_id });
+        if !project_id.is_empty() {
+            payload["projectId"] = json!(project_id);
+        }
+        if let Some(sid) = session_id {
+            payload["sessionId"] = json!(sid);
+        }
+        self.raw_call("browser_tab_close", payload, Pending::Browser(BrowserWsPending::Close { host_tab_id }));
+    }
+
+    /// Shows an HTML preview session's page in the embedded pane `tab_id`. The server
+    /// builds the page's URL on its own loopback listener from the token, the one own-port
+    /// URL its browser host loads (`browser_tab_navigate {preview}`).
+    pub(crate) fn browser_show_preview(&mut self, tab_id: &str, token: &str, reload: u64) {
+        let nav = json!({ "preview": { "token": token, "reload": reload } });
+        self.browser_navigate_with(tab_id, nav, "about:blank");
+    }
+
+    /// Sends `nav` (`browser_tab_navigate`'s `url` or `preview`) to the pane's host tab;
+    /// before the tab exists it opens one at `open_url` and keeps `nav` for its reply, so
+    /// a navigation asked for while the open is on its way is not dropped.
+    fn browser_navigate_with(&mut self, tab_id: &str, nav: Value, open_url: &str) {
+        let Some(rt) = self.browser.panes.get_mut(tab_id) else { return };
+        match rt.host_tab_id.clone() {
+            Some(host_tab_id) => {
+                let payload = self.browser_tab_payload(tab_id, &host_tab_id, nav);
+                self.raw_call(
+                    "browser_tab_navigate",
+                    payload,
+                    Pending::Browser(BrowserWsPending::Navigate {
+                        tab_id: tab_id.to_owned(),
+                    }),
+                );
+            }
+            None if rt.opening => rt.queued_nav = Some(nav),
+            None => {
+                if nav.get("url").is_none() {
+                    rt.queued_nav = Some(nav);
+                }
+                self.request_browser_open(tab_id, open_url);
+            }
+        }
+    }
+
     /// Ensures a restored workspace `Tab::Browser` has a runtime entry in `self.browser`.
     pub(super) fn ensure_browser_tab(&mut self, tab_id: &str) {
         let project_id = self
@@ -205,24 +297,7 @@ impl State {
             rt.url_dirty = false;
             rt.status_note = None;
         }
-        let host_tab = self
-            .browser
-            .panes
-            .get(tab_id)
-            .and_then(|rt| rt.host_tab_id.clone());
-        match host_tab {
-            Some(host_tab_id) => {
-                let payload = self.browser_tab_payload(tab_id, &host_tab_id, json!({ "url": url }));
-                self.raw_call(
-                    "browser_tab_navigate",
-                    payload,
-                    Pending::Browser(BrowserWsPending::Navigate {
-                        tab_id: tab_id.to_owned(),
-                    }),
-                );
-            }
-            None => self.request_browser_open(tab_id, &url),
-        }
+        self.browser_navigate_with(tab_id, json!({ "url": url }), &url);
     }
 
     pub(super) fn request_browser_open(&mut self, tab_id: &str, url: &str) {
@@ -471,6 +546,7 @@ impl State {
     ) {
         match pending {
             BrowserWsPending::Open { tab_id } => {
+                let closed = self.browser.closed_opening.remove(&tab_id);
                 if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
                     rt.opening = false;
                 }
@@ -480,10 +556,24 @@ impl State {
                             log::warn!("[browser] browser_tab_open reply missing tabId");
                             return;
                         };
-                        if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
-                            rt.host_tab_id = Some(host_tab_id);
-                            rt.last_size = None;
-                            rt.status_note = None;
+                        let Some(rt) = self.browser.panes.get_mut(&tab_id) else {
+                            // The pane closed while the tab opened: nobody claims it, so close it.
+                            if let Some((project_id, session_id)) = closed {
+                                log::info!("[browser] closing a host tab opened for a closed pane");
+                                self.close_host_tab(host_tab_id, project_id, session_id);
+                            }
+                            return;
+                        };
+                        rt.host_tab_id = Some(host_tab_id.clone());
+                        rt.last_size = None;
+                        rt.status_note = None;
+                        if let Some(nav) = rt.queued_nav.take() {
+                            let payload = self.browser_tab_payload(&tab_id, &host_tab_id, nav);
+                            self.raw_call(
+                                "browser_tab_navigate",
+                                payload,
+                                Pending::Browser(BrowserWsPending::Navigate { tab_id: tab_id.clone() }),
+                            );
                         }
                         if let Some(tab_val) = v.get("tab")
                             && let Ok(mut view) = serde_json::from_value::<BrowserTabView>(tab_val.clone())
@@ -500,6 +590,7 @@ impl State {
                         log::warn!("[browser] browser_tab_open failed: {}", e.code);
                         if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
                             rt.status_note = Some(e.message.clone());
+                            rt.queued_nav = None;
                         }
                         let host = self
                             .browser

@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use model::browser::{SessionEvent, ViewportPreset, step_session};
+use model::browser::ViewportPreset;
 use model::workspace::Tab;
-use rune::{Cx, El, KeyEvent, PointerPress, TextEdit, Tx, col, icon, row, text, text_input};
-use serde_json::{Value, json};
+use rune::{Cx, El, KeyEvent, Pixels, PointerPress, TextEdit, Tx, col, icon, row, text, text_input};
+use serde_json::Value;
 use theme::Tokens;
 use theme::icons as i;
 use ui::browser::{
@@ -15,9 +15,7 @@ use ui::browser::{
 use ui::overlay::ToastKind;
 use ui::type_::sans;
 
-use super::{BrowserWsPending, now_u64};
 use crate::State;
-use crate::sync::Pending;
 
 /// The small status dot of the "Agent driving" pill.
 fn el_dot(color: rune::Color) -> El {
@@ -67,7 +65,9 @@ impl State {
             return KeyDisposition::Forward;
         }
         let agent_controlled = self.browser_read_only(tab_id);
-        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled {
+        // An HTML preview pane draws no find bar, so the page keeps its own Find shortcut.
+        let embedded = self.browser.panes.get(tab_id).is_some_and(|rt| rt.embedded);
+        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded {
             self.browser_open_find(tab_id);
             return KeyDisposition::Handled;
         }
@@ -105,6 +105,11 @@ impl State {
         tx: &mut Tx,
     ) {
         self.browser.focused = Some(tab_id.to_owned());
+        // An HTML file's preview pane has no browser chrome: Back, Reload, Copy link and
+        // the rest would act on the preview's private URL, so it opens no menu.
+        if self.browser.panes.get(tab_id).is_some_and(|rt| rt.embedded) {
+            return;
+        }
         self.browser.menu = Some((tab_id.to_owned(), at));
         self.browser.menu_point = Some(local);
         self.overlays.open(CONTEXT_MENU);
@@ -186,6 +191,7 @@ impl State {
                 }
             }
         }
+        visible.extend(self.browser.embedded_now.borrow().iter().cloned());
         *self.browser.visible_now.borrow_mut() = visible;
     }
 
@@ -231,35 +237,11 @@ impl State {
                     .browser
                     .panes
                     .iter()
-                    .filter(|(id, rt)| rt.project_id == active_project && !open_tabs.contains(*id))
+                    .filter(|(id, rt)| !rt.embedded && rt.project_id == active_project && !open_tabs.contains(*id))
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in gone {
-                    self.sync_browser_watch(&id, false);
-                    if let Some(rt) = self.browser.panes.remove(&id)
-                        && let Some(host_tab_id) = rt.host_tab_id
-                    {
-                        let mut payload = json!({ "tabId": host_tab_id });
-                        if !rt.project_id.is_empty() {
-                            payload["projectId"] = json!(rt.project_id);
-                        }
-                        if let Some(sid) = rt.session_id {
-                            payload["sessionId"] = json!(sid);
-                        }
-                        self.raw_call(
-                            "browser_tab_close",
-                            payload,
-                            Pending::Browser(BrowserWsPending::Close { host_tab_id }),
-                        );
-                    }
-                    step_session(
-                        &mut self.browser.session,
-                        SessionEvent::RemoveTab(id.clone()),
-                        now_u64(),
-                    );
-                    if self.browser.focused.as_deref() == Some(id.as_str()) {
-                        self.browser.focused = None;
-                    }
+                    self.close_browser_runtime(&id);
                     changed = true;
                 }
             }
@@ -432,40 +414,7 @@ impl State {
             && let Some(rt) = rt
             && (rt.host_tab_id.is_some() || rt.has_frame)
         {
-            surface(
-                PaneSurfaceProps {
-                    tab_id: &id,
-                    pixels: &rt.pixels,
-                    touch_mode,
-                    read_only,
-                    fixed_size: None,
-                },
-                t,
-                PaneCallbacks {
-                    on_focus: |s: &mut State, tid: &str| {
-                        s.browser.focused = Some(tid.to_owned());
-                    },
-                    on_input: |s: &mut State, tid: &str, ev: Value| {
-                        s.browser_send_input(tid, ev);
-                    },
-                    on_key: |s: &mut State, tid: &str, key: &KeyEvent, down: bool, tx: &mut Tx| {
-                        s.browser_key_event(tid, key, down, tx)
-                    },
-                    on_context_menu: |s: &mut State,
-                                      tid: &str,
-                                      at: PointerPress,
-                                      local: (f32, f32),
-                                      tx: &mut Tx| {
-                        s.open_browser_menu(tid, at, local, tx);
-                    },
-                    on_layout: |s: &mut State, tid: &str, w: f32, h: f32| {
-                        if let Some(r) = s.browser.panes.get_mut(tid) {
-                            r.measured = (w, h);
-                        }
-                        s.maybe_resize_browser(tid);
-                    },
-                },
-            )
+            Self::pane_surface(t, &id, &rt.pixels, touch_mode, read_only)
         } else {
             let note = if crashed {
                 "The browser page stopped unexpectedly. Press Reload to restore it."
@@ -516,6 +465,44 @@ impl State {
                 .children(self.browser_consent_strip(t, &id, phone))
                 .children(self.browser_find_bar(t, &id, phone))
                 .child(stage),
+        )
+    }
+
+    /// The live page of the pane `id`: its screencast, taking pointer and keys.
+    pub(crate) fn pane_surface(t: &'static Tokens, id: &str, pixels: &Pixels, touch_mode: bool, read_only: bool) -> El {
+        surface(
+            PaneSurfaceProps {
+                tab_id: id,
+                pixels,
+                touch_mode,
+                read_only,
+                fixed_size: None,
+            },
+            t,
+            PaneCallbacks {
+                on_focus: |s: &mut State, tid: &str| {
+                    s.browser.focused = Some(tid.to_owned());
+                },
+                on_input: |s: &mut State, tid: &str, ev: Value| {
+                    s.browser_send_input(tid, ev);
+                },
+                on_key: |s: &mut State, tid: &str, key: &KeyEvent, down: bool, tx: &mut Tx| {
+                    s.browser_key_event(tid, key, down, tx)
+                },
+                on_context_menu: |s: &mut State,
+                                  tid: &str,
+                                  at: PointerPress,
+                                  local: (f32, f32),
+                                  tx: &mut Tx| {
+                    s.open_browser_menu(tid, at, local, tx);
+                },
+                on_layout: |s: &mut State, tid: &str, w: f32, h: f32| {
+                    if let Some(r) = s.browser.panes.get_mut(tid) {
+                        r.measured = (w, h);
+                    }
+                    s.maybe_resize_browser(tid);
+                },
+            },
         )
     }
 
