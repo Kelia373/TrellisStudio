@@ -5,6 +5,7 @@
 
 pub mod account_chip;
 pub mod agent_menu;
+pub mod attach;
 pub mod controls;
 mod doc;
 pub mod field;
@@ -14,8 +15,11 @@ pub mod selector;
 mod send;
 mod uri;
 pub mod view;
+pub mod viewer;
 pub mod wire;
 
+#[cfg(test)]
+mod attach_tests;
 #[cfg(test)]
 mod field_tests;
 #[cfg(test)]
@@ -23,5 +27,5 @@ mod serialize_tests;
 
 pub use doc::{Doc, Part, Pill, context_preview, conversation_title_text, is_js_space, js_trim, parse_display};
 pub use send::{Attachment, ChatContexts, MissingSkillPath, Send, compose, file_url, guess_mime_type};
-pub use uri::{base64, encode_uri_component as encode_query};
+pub use uri::{base64, base64_decode, encode_uri_component as encode_query};
 pub use wire::{Context, Gap, create_context};

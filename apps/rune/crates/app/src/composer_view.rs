@@ -12,6 +12,7 @@ use crate::composer::Host;
 /// The composer of `host`.
 pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El {
     let draft = s.draft(host).unwrap_or(&s.composer.empty);
+    s.composer.attach.shown.borrow_mut().push(host.clone());
     let busy = match host {
         Host::Chat(id) => s
             .chat
@@ -49,6 +50,9 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         accounts: s.account_chip_views(host, place),
         foot: s.foot(host),
         attachments: &draft.attachments,
+        thumbs: s.attachment_thumbs(&draft.attachments),
+        attachment_hover: draft.attachment_hover,
+        drop_active: draft.drop_active,
         menu: s.menu_view(host),
         add_open: draft.add_open,
         tools_open: draft.tools_open,

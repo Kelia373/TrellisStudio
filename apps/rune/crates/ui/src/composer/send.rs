@@ -26,12 +26,21 @@ pub enum Attachment {
         name: String,
         mime_type: String,
         path: String,
+        /// A `data:` thumbnail when the linked file is an image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_url: Option<String>,
+        /// The app wrote this temp file (a pasted image for an agent that reads by path):
+        /// removing the attachment deletes it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        app_owned_temp: bool,
     },
     FileEmbed {
         id: String,
         name: String,
         mime_type: String,
         text: String,
+        #[serde(default)]
+        size: usize,
     },
 }
 
@@ -187,6 +196,8 @@ pub fn file_mention_blocks(value: &str) -> Vec<Value> {
                 name: display,
                 mime_type: mime.to_owned(),
                 path: abs_path.clone(),
+                preview_url: None,
+                app_owned_temp: false,
             }
             .block(),
         );
@@ -227,7 +238,7 @@ pub fn file_url(path: &str) -> String {
     format!("file://{}", encode_uri(&with_slash))
 }
 
-fn basename(path: &str) -> &str {
+pub(super) fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
@@ -311,6 +322,11 @@ const EXT_MIME: &[(&str, &str)] = &[
 
 fn lookup(table: &[(&str, &'static str)], ext: &str) -> Option<&'static str> {
     table.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
+}
+
+/// An extension `EXT_MIME` knows (code, config, docs).
+pub(super) fn is_known_text_ext(ext: &str) -> bool {
+    lookup(EXT_MIME, ext).is_some()
 }
 
 /// `guessMimeType`: media types first, then text and code, else `text/plain`.

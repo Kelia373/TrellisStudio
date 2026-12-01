@@ -34,18 +34,20 @@ fn mention_labels(s: &mut crate::State, host: &Host) -> Vec<String> {
 }
 
 #[test]
-fn a_pasted_image_over_10_mb_is_refused_as_too_large() {
+fn a_pasted_image_over_10_mb_is_refused_as_an_image_too_large() {
     let (mut s, host) = chat();
     assert!(s.composer_paste(&host, &png(MAX_IMAGE_BYTES + 1)));
     assert!(s.draft(&host).is_none_or(|d| d.attachments.is_empty()));
-    assert_eq!(toasts(&s), ["File too large"]);
+    assert_eq!(toasts(&s), ["Image too large (max 10 MB)"], "`handlePaste`'s own toast");
     assert!(s.composer_paste(&host, &png(MAX_IMAGE_BYTES)));
     assert_eq!(s.draft(&host).map(|d| d.attachments.len()), Some(1), "10 MB itself is allowed");
 }
 
 #[test]
-fn an_agent_without_image_prompts_refuses_a_pasted_image() {
+fn an_agent_without_image_prompts_refuses_a_pasted_image_on_the_web() {
     let (mut s, host) = chat();
+    // The web has no temp file to link the image by path (the desktop's is in composer_attach_tests).
+    s.composer.attach.no_temp_files = true;
     s.chat.acp.agents.insert("agent-1".into(), json!({ "capabilities": { "promptCapabilities": { "image": false } } }));
     assert!(s.composer_paste(&host, &png(64)));
     assert!(s.draft(&host).is_none_or(|d| d.attachments.is_empty()));

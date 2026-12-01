@@ -10,6 +10,7 @@ use ui::type_::sans;
 
 use crate::State;
 use crate::composer::Host;
+use crate::composer_attach::PickKind;
 
 /// The sheet's overlay key, and its Troupe tools sub-view's above it.
 pub const ADD_SHEET: &str = "composer-add-sheet";
@@ -91,7 +92,7 @@ pub(crate) fn group(t: &Tokens, rows: Vec<El>) -> El {
 }
 
 /// `AttachTile`: an 18-point glyph over a 15-point label on a 76-point muted tile.
-fn tile(t: &Tokens, glyph: &'static rune::Icon, label: &'static str) -> El {
+fn tile(t: &Tokens, glyph: &'static rune::Icon, label: &'static str, kind: PickKind, enabled: bool) -> El {
     let c = &t.colors;
     let tile = col()
         .key(format!("add-tile-{}", label.to_lowercase()))
@@ -105,14 +106,26 @@ fn tile(t: &Tokens, glyph: &'static rune::Icon, label: &'static str) -> El {
         .fill(c.muted)
         .child(well(t, glyph))
         .child(text(label).font(sans(15.0, 400.0, 20.0)).color(c.foreground))
-        .on_press(|s: &mut State| {
+        .focusable(enabled)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            // A disabled tile (`canPick` / `canPickImages` false) does nothing.
+            if !enabled {
+                return;
+            }
             s.close(ADD_SHEET);
-            s.toast_later("Attaching files from the picker");
+            if let Some(host) = s.composer.sheet_host.clone() {
+                s.composer_pick_files(&host, kind, tx);
+            }
         });
+    let tile = if enabled { tile } else { tile.opacity(0.5) };
     ui::paint::shadows(tile, &t.shadows.shadow_control)
 }
 
-fn root_view(t: &Tokens) -> Vec<El> {
+fn root_view(s: &State, t: &Tokens) -> Vec<El> {
+    // `canPick` and `canPickImages`: the web takes an image only for an agent that takes them.
+    let host = s.composer.sheet_host.as_ref();
+    let can_pick = host.is_some_and(|h| !s.composer_locked(h));
+    let can_pick_images = can_pick && host.is_some_and(|h| s.attach_caps(h).image || s.attach_caps(h).temp_files);
     let trigger = |key: &str, c: &'static str, title: &str, subtitle: &str| {
         sheet_row(t, key, well_text(t, c), title, subtitle, false)
             .on_press_tx(move |s: &mut State, tx: &mut Tx| s.sheet_add(c, tx))
@@ -121,9 +134,9 @@ fn root_view(t: &Tokens) -> Vec<El> {
         row()
             .w_full()
             .gap(8.0)
-            .child(tile(t, &i::CAMERA, "Camera"))
-            .child(tile(t, &i::IMAGE_ICON, "Photos"))
-            .child(tile(t, &i::FILE_TEXT, "Files")),
+            .child(tile(t, &i::CAMERA, "Camera", PickKind::Camera, can_pick_images))
+            .child(tile(t, &i::IMAGE_ICON, "Photos", PickKind::Photos, can_pick_images))
+            .child(tile(t, &i::FILE_TEXT, "Files", PickKind::Files, can_pick)),
         group(
             t,
             vec![
@@ -161,7 +174,7 @@ pub fn add_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut 
     let (title, depth, body) = if tools {
         ("Troupe tools", 1, tools_view(t))
     } else {
-        ("Add to chat", 0, root_view(t))
+        ("Add to chat", 0, root_view(s, t))
     };
     let mut sheet = crate::phone::sheet(ADD_SHEET, title.to_owned(), s)
         .depth(depth)
