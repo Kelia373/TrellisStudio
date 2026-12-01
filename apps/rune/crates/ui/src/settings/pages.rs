@@ -115,7 +115,7 @@ pub const APP_PAGES: [Page; 12] = [
         Some("Agents"),
         "Globe",
         "Which sites agents may browse without asking, and whether they keep logins between chats.",
-        Owner::Later("R11"),
+        Owner::Here,
     ),
     page(
         "comu",
@@ -183,7 +183,7 @@ pub const PROJECT_PAGES: [Page; 7] = [
         Some("Agents"),
         "Globe",
         "Which sites agents may browse in this project without asking.",
-        Owner::Later("R11"),
+        Owner::Here,
     ),
     page(
         "comu",

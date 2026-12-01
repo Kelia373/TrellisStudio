@@ -117,6 +117,11 @@ mod project_settings_view;
 mod rail_view;
 mod settings;
 mod settings_accounts;
+mod settings_browser;
+#[cfg(test)]
+mod settings_browser_tests;
+mod settings_policy;
+mod settings_policy_view;
 mod settings_accounts_dialogs;
 mod settings_mcp;
 mod settings_mcp_dialog;
@@ -267,6 +272,8 @@ pub struct State {
     pub mcp_ui: settings_mcp::McpUi,
     pub subagents_ui: settings_subagents::SubagentsUi,
     pub accounts_ui: settings_accounts::AccountsUi,
+    /// The Browser settings pages' policy scopes, drafts and picks.
+    pub policies: settings_policy::PoliciesUi,
     /// The browser-auth paste-back and device-code prompts.
     pub agent_auth: agent_auth::AgentAuthUi,
     pub(crate) sync: sync::Sync,
@@ -350,6 +357,7 @@ impl Default for State {
             mcp_ui: settings_mcp::McpUi::default(),
             subagents_ui: settings_subagents::SubagentsUi::default(),
             accounts_ui: settings_accounts::AccountsUi::default(),
+            policies: settings_policy::PoliciesUi::default(),
             agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
