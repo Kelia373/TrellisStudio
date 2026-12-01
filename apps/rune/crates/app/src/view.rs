@@ -69,7 +69,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(s.toasts.build_with_action(
                 t,
                 |id| Box::new(move |s: &mut State| s.toasts.dismiss(id)),
-                |id| Some(Box::new(move |s: &mut State| s.run_undo(id)) as Box<dyn Fn(&mut State)>),
+                |id| {
+                    Some(Box::new(move |s: &mut State| {
+                        s.run_undo(id);
+                        s.run_refusal_toast(id);
+                    }) as Box<dyn Fn(&mut State)>)
+                },
             )),
     );
     match crate::shell_bar().filter(|_| !phone) {

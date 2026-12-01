@@ -18,6 +18,7 @@ pub mod explorer;
 pub mod git;
 pub mod github;
 pub mod link_previews;
+pub mod notify;
 pub mod overlay;
 pub mod persistence;
 pub mod prefs;

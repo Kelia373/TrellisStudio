@@ -583,3 +583,40 @@ fn an_older_account_list_does_not_undo_a_chat_pick_the_host_applied() {
     answer(&mut rt, WsRequestType::ListClaudeAccounts, claude_snapshot(json!({}), json!({})));
     assert!(!rt.state.chat.acp.book.own_account_chats.contains(CHAT), "a newer list wins");
 }
+
+/// The project window's Accounts page saves Work for p-a; the host answers `reply`.
+fn save_project_account(reply: Value) -> Runtime<State> {
+    let mut rt = claude_chat();
+    rt.update_if(|s, _| {
+        s.open_project_settings(Some("p-a"), Some("provider"));
+        true
+    });
+    settle(&mut rt);
+    answer(&mut rt, WsRequestType::ListClaudeAccounts, claude_snapshot(json!({}), json!({})));
+    rt.update_if(|s, _| {
+        s.project_account_choose(model::settings::accounts::Provider::Claude, Some("work".into()));
+        s.save_project_accounts("p-a");
+        true
+    });
+    settle(&mut rt);
+    let (_, set) = calls(&rt.state, WsRequestType::SetProjectClaudeAccount).pop().expect("the save goes to the host");
+    assert_eq!(set, json!({ "projectId": "p-a", "accountId": "work" }));
+    answer(&mut rt, WsRequestType::SetProjectClaudeAccount, reply);
+    rt
+}
+
+#[test]
+fn a_project_settings_save_restarts_the_projects_open_chats() {
+    let rt = save_project_account(json!({ "applied": true }));
+    assert_eq!(
+        calls(&rt.state, WsRequestType::CloseSession).last().map(|(_, p)| p["sessionId"].clone()),
+        Some(json!(CHAT)),
+        "the project's open chat restarts on the new account"
+    );
+}
+
+#[test]
+fn a_project_settings_save_the_host_did_not_apply_restarts_nothing() {
+    let rt = save_project_account(json!({ "applied": false }));
+    assert!(calls(&rt.state, WsRequestType::CloseSession).is_empty(), "nothing restarts");
+}

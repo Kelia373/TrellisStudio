@@ -175,7 +175,7 @@ pub const PROJECT_PAGES: [Page; 7] = [
         Some("Agents"),
         "KeyRound",
         "Choose the account that this project's agent chats use.",
-        Owner::Later("R9c follow-up"),
+        Owner::Here,
     ),
     page(
         "browser",
