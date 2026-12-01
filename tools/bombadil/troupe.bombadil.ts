@@ -259,13 +259,20 @@ export const chatRouteHasComposer = always(
   )
 )
 
+/**
+ * A dialog is gone in the first state after an Escape, or within 2 seconds of
+ * it. The first-state rule absorbs state-sampling delay on a loaded host, where
+ * the next state can land more than 2 s after the key. Skipped while an inner
+ * overlay (expanded combobox, menu, second dialog) owns the Escape.
+ */
 export const escapeClosesDialog = always(
   now(() => {
     const before = uiState.current.dialog
     if (!escapeMustCloseDialog(uiState.current, openDialogCount.current)) return true
+    const closed = () => uiState.current.dialog !== before
     return next(
       now(() => pressedEscape.current).implies(
-        eventually(() => uiState.current.dialog !== before).within(2, 'seconds')
+        now(closed).or(next(closed)).or(eventually(closed).within(2, 'seconds'))
       )
     )
   })

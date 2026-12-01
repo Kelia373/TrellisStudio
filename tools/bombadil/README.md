@@ -56,7 +56,7 @@ Each `run.ts` invocation writes four files into `--out`:
   - Mixes named mirror/DOM activations (`pressByName(role, name)`) with Bombadil's default coordinate clicks, typing, scrolling, and Escape presses.
   - Records `snapshotUi` on every state as the `uiState` extractor.
   - Excludes the Report a bug dialog's Submit button from every action (see Safety guards).
-  - Properties: `loadingNeverStuck` (20 s), `chatRouteHasComposer` (only on `#/c/:chat` with no dialog open and no non-chat tab active), `escapeClosesDialog` (2 s, skipped while an inner overlay owns the Escape), plus Bombadil's `noConsoleErrors`, `noUncaughtExceptions`, and `noUnhandledPromiseRejections`.
+  - Properties: `loadingNeverStuck` (20 s), `chatRouteHasComposer` (only on `#/c/:chat` with no dialog open and no non-chat tab active), `escapeClosesDialog` (the dialog is gone in the first state after an Escape or within 2 s of it; skipped while an inner overlay owns the Escape), plus Bombadil's `noConsoleErrors`, `noUncaughtExceptions`, and `noUnhandledPromiseRejections`.
 - `seed.ts` — seeds a running `troupe-server` using `tools/parity/world.ts` from this checkout (four projects, git repo changes in `alpha`, scripted agent chat, `--zoom`, `--profile`).
 - `run.ts` — single local entrypoint managing server startup, guards, seeding, Bombadil execution, trace export, and cleanup.
 - `states.ts` — converts `trace.jsonl` into `states.jsonl`, skipping truncated lines cleanly.
@@ -82,7 +82,7 @@ Lane 2 passes when the unknown count is 0.
 
 ### `escapeClosesDialog` on the `Agent launcher` dialog
 
-The property applies only when a dialog is open and no inner overlay owns the Escape (an expanded combobox such as the command palette over Preferences, an open menu, or a second dialog). A violation is known when the dialog open right before the Escape is `Agent launcher`:
+The property requires the dialog to be gone in the first state after the Escape or within 2 s of it (the first-state rule absorbs state-sampling delay on a loaded host). It applies only when a dialog is open and no inner overlay owns the Escape (an expanded combobox such as the command palette over Preferences, an open menu, or a second dialog). A violation is known when the dialog open right before the Escape is `Agent launcher`:
 
 1. React: the Agent launcher (`src/renderer/components/workspace/PaneContent.tsx:651-668`) closes on Escape only when the key event starts inside the launcher. Opened from an outside button such as `New chat in gamma`, focus stays on that button and Escape does nothing (Q2 verdict, lane 2 state 96).
 2. Rune: the Agent launcher ignores Escape (Q2 verdict, lane 4 states 44, 48 and 78).
