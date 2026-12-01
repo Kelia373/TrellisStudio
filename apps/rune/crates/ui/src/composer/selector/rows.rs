@@ -8,11 +8,12 @@ use model::selector::{
     AgentTab, ChoiceSection, edit_button_accessible_name,
     row_accessible_name, sections_label, thinking_label,
 };
-use rune::{El, Tx, col, el, icon, row, text};
+use rune::{Color, El, Tx, col, el, icon, row, text};
 use theme::Tokens;
 use theme::icons as i;
 
 use super::{ContextSummaryView, SelectorAct, SelectorHooks};
+use crate::agent_icon::{AgentIconData, AgentIcons};
 use crate::base::switch::{Switch, SwitchSize};
 use crate::composer::controls::token_count;
 use crate::type_::sans;
@@ -42,14 +43,54 @@ pub(super) fn inset_divider(t: &Tokens) -> El {
     el().mx(8.0).my(4.0).h(0.5).fill(t.colors.border)
 }
 
-/// Placeholder agent glyph; swapped to `ui::agent_icon` once `rune/agent-logos` merges.
-pub(super) fn agent_glyph(t: &Tokens, size: f32, active: bool) -> El {
-    let color = if active {
-        t.colors.foreground
-    } else {
-        t.colors.muted_foreground
-    };
-    icon(&i::BOT, size).color(color).a11y_hidden()
+/// `TabGlyph` (`EntryGlyph`): the tab's stored custom icon, then its template's registry
+/// logo (`entry.agent.id ?? config.templateId`), then its name's letter.
+#[must_use]
+pub fn tab_icon_data(tab: &AgentTab) -> AgentIconData {
+    let config = tab.config.as_ref();
+    AgentIconData {
+        agent_id: Some(tab.config_id.clone()),
+        template_id: config
+            .and_then(|c| c.template_id.clone())
+            .or_else(|| tab.entry.as_ref().map(|e| e.id.clone())),
+        name: Some(tab.name.clone()),
+        icon: config.and_then(|c| c.icon.clone()).filter(|s| !s.is_empty()),
+        definition_icon: None,
+    }
+}
+
+/// The selector's agent glyphs: the shared `ui::agent_icon` resolver over the panel's tabs.
+#[derive(Clone, Copy)]
+pub(super) struct Glyphs<'a> {
+    pub icons: Option<&'a AgentIcons>,
+    pub tabs: &'a [AgentTab],
+}
+
+impl Glyphs<'_> {
+    /// A config's glyph identity: its tab's, else the bare id the resolver still maps.
+    pub fn data(&self, config_id: &str) -> AgentIconData {
+        self.tabs
+            .iter()
+            .find(|t| t.config_id == config_id)
+            .or_else(|| self.tabs.iter().find(|t| model::selector::agent_tab_selected(t, Some(config_id))))
+            .map_or_else(
+                || AgentIconData { agent_id: Some(config_id.to_owned()), ..AgentIconData::default() },
+                tab_icon_data,
+            )
+    }
+
+    pub fn view(&self, t: &Tokens, data: &AgentIconData, size: f32, colour: Color) -> El {
+        agent_glyph(t, self.icons, data, size, colour)
+    }
+}
+
+/// `AgentGlyph`: overlay logo, then registry SVG, then a letter; `colour` paints a glyph with
+/// no brand colour (a brand colour always wins).
+pub(super) fn agent_glyph(t: &Tokens, icons: Option<&AgentIcons>, data: &AgentIconData, size: f32, colour: Color) -> El {
+    match icons {
+        Some(icons) => icons.view(t, data.input(), size, 2.0, colour, t.dark),
+        None => AgentIcons::default().view(t, data.input(), size, 1.0, colour, t.dark),
+    }
 }
 
 /// The agent, model and option values a star toggles.
@@ -78,6 +119,7 @@ pub(super) struct DenseRowArgs<'a> {
 /// and inline Edit button + expandable flyout for Thinking / Context / Fast mode.
 pub(super) fn dense_model_row<S: 'static>(
     t: &'static Tokens,
+    glyphs: Glyphs<'_>,
     args: DenseRowArgs<'_>,
     hooks: &SelectorHooks<S>,
 ) -> El {
@@ -86,6 +128,10 @@ pub(super) fn dense_model_row<S: 'static>(
     let label = row_accessible_name(&args.name, args.agent_name.as_deref());
     let editable = args.edit_sections.is_some_and(|s| !s.is_empty());
     let thinking = args.edit_sections.and_then(thinking_label);
+    let glyph = args
+        .pick_config
+        .as_deref()
+        .map(|cid| glyphs.view(t, &glyphs.data(cid), 14.0, c.foreground.alpha(0.8)));
 
     let on_pick = hooks.act.clone();
     let pick_act = SelectorAct::PickModel {
@@ -106,7 +152,7 @@ pub(super) fn dense_model_row<S: 'static>(
         .radius(6.0)
         .focusable(!args.disabled)
         .disabled(args.disabled)
-        .child(row().w(16.0).center().child(agent_glyph(t, 14.0, args.selected)))
+        .child(row().w(16.0).center().children(glyph))
         .child(
             text(args.name.trim().to_owned())
                 .font(sans(12.0, 400.0, 16.0))
@@ -156,7 +202,7 @@ pub(super) fn dense_model_row<S: 'static>(
             options: opts,
             in_favorites: args.in_favorites,
         };
-        let star_w = if args.touch { 40.0 } else { 22.0 };
+        let star_w = if args.touch { 44.0 } else { 22.0 };
         let star_ink = if args.starred {
             c.warning
         } else {
@@ -209,7 +255,7 @@ pub(super) fn dense_model_row<S: 'static>(
             .key(format!("{}-edit", args.key))
             .role("button")
             .label(aria)
-            .h(if args.touch { 36.0 } else { 22.0 })
+            .h(if args.touch { 44.0 } else { 22.0 })
             .px(6.0)
             .mr(4.0)
             .gap(4.0)
@@ -269,7 +315,7 @@ pub(super) fn choice_list<S: 'static>(
     hooks: &SelectorHooks<S>,
 ) -> El {
     let c = &t.colors;
-    let row_h = if touch { 40.0 } else { 26.0 };
+    let row_h = if touch { 44.0 } else { 26.0 };
     let mut box_el = col()
         .key(key.to_owned())
         .role("menu")
@@ -562,6 +608,7 @@ pub(super) fn session_options<S: 'static>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn agent_row<S: 'static>(
     t: &'static Tokens,
+    icons: Option<&AgentIcons>,
     key: String,
     tab: &AgentTab,
     badge: Option<&str>,
@@ -585,7 +632,7 @@ pub(super) fn agent_row<S: 'static>(
         .hover(c.foreground.alpha(0.06))
         .focusable(!disabled)
         .disabled(disabled)
-        .child(row().w(16.0).center().child(agent_glyph(t, 14.0, false)))
+        .child(row().w(16.0).center().child(agent_glyph(t, icons, &tab_icon_data(tab), 14.0, c.foreground.alpha(0.8))))
         .child(
             text(tab.name.clone())
                 .font(sans(12.0, 400.0, 16.0))

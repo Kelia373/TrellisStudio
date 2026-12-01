@@ -100,6 +100,7 @@ pub use create::{CreateOptions, CreateRequest};
 pub use effect::Effect;
 pub use ensure::{EnsureId, Holder};
 pub use event::Event;
+pub use switch::agent_wide_values;
 pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
 pub use history::{OpenHistoryOptions, OpenHistoryRequest};
 pub use import::RequestId;
@@ -277,6 +278,11 @@ pub struct Book {
     /// equal to the workspace; a closed session it lists keeps its transcript.
     #[serde(skip)]
     pub open_chat_tabs: BTreeSet<String>,
+    /// Chats that run an Account of their own (`readReuseScope`): a reopen keys their agent
+    /// to the chat, so the host starts it on that Account. The app sets it from the account
+    /// lists.
+    #[serde(skip)]
+    pub own_account_chats: BTreeSet<String>,
     /// Browser-open URLs caught before their agent registered, oldest first.
     #[serde(skip)]
     pub early_browser_opens: VecDeque<(String, String)>,
@@ -591,6 +597,7 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.renew_agent_credentials(&config_id, &project_id);
         }
         Event::SetProjects(projects) => state.book.projects = projects,
+        Event::SetOwnAccountChats(chats) => state.book.own_account_chats = chats.into_iter().collect(),
         Event::AgentConfigsChanged(configs) => state.agent_configs = configs,
         Event::AuthenticateAgent(agent_id, method_id, input) => {
             state.authenticate_agent(agent_id, &method_id, input, &mut fx);

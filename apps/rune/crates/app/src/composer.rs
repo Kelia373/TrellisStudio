@@ -123,6 +123,10 @@ pub struct ComposerUi {
     pub namespaces: BTreeMap<String, String>,
     /// The project and folder of each chat the launcher started, until the chat list names it.
     pub launched: BTreeMap<String, Launched>,
+    /// A new chat's first prompt held until the launcher's picks are applied, by request.
+    pub(crate) launch_holds: BTreeMap<u64, crate::launch::LaunchHold>,
+    /// The last request id a launch hold took.
+    pub(crate) launch_hold_seq: u64,
     /// What a composer with no draft yet draws.
     pub empty: Draft,
     /// The agent reads went out on this link.
@@ -136,6 +140,8 @@ pub struct ComposerUi {
     pub sheet_host: Option<Host>,
     /// The agent and model selector's favorites, saved model lists and agent catalog.
     pub selector: crate::composer_selector::SelectorUi,
+    /// The account chips: the open menu, the picks in flight, the chat restarts.
+    pub account_chips: crate::composer_accounts::AccountChipsUi,
 }
 
 pub const NO_DRAFT: &str = "";
@@ -644,6 +650,10 @@ impl State {
             pick_agent: Rc::new(move |s: &mut State, id: &str, tx: &mut Tx| s.composer_pick_agent(&pick_agent_host, id, tx)),
             switch: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.composer_switch(&switch_host, act, tx)),
             selector,
+            account: {
+                let account_host = host.clone();
+                Rc::new(move |s: &mut State, provider: &'static str, act| s.account_chip_act(&account_host, provider, act))
+            },
             remove_attachment: Rc::new(move |s: &mut State, n: usize| {
                 if s.composer_locked(&rm_host) {
                     return;

@@ -243,7 +243,7 @@ fn a_saved_agent_starts_and_signs_in_with_a_typed_key_then_starts_again() {
     let before = s.sync.sent.len();
     s.apply(Output::Reply { call: auth_call, result: Ok(Some(json!({}))) });
     s.flush_chat();
-    assert!(s.composer.selector.signing_in.is_none(), "the method stops spinning");
+    assert!(s.composer.selector.signing_in.is_empty(), "the method stops spinning");
     let again = s.sync.sent[before..].iter().any(|c| {
         matches!(c, Command::Call { kind: WsRequestType::CreateSession | WsRequestType::SpawnAgent, .. })
     });
@@ -353,6 +353,29 @@ fn the_launchers_model_pick_is_applied_to_its_new_chat() {
     let set = store_calls_of(&s, WsRequestType::SetModel);
     assert_eq!(set.last().map(|(_, p)| (p["sessionId"].clone(), p["modelId"].clone())), Some((json!("chat-9"), json!("opus"))));
     assert!(s.composer.selector.launcher_picks.is_empty(), "the pick is used once");
+    // The first prompt waits until the pick is applied (`AgentLauncher` awaits it).
+    assert!(store_calls_of(&s, WsRequestType::SendPrompt).is_empty(), "the prompt waits for the model");
+    let (call, _) = set.last().cloned().expect("set_model sent");
+    s.apply(client::ws::Output::Reply { call, result: Ok(Some(json!({}))) });
+    s.flush_chat();
+    assert_eq!(store_calls_of(&s, WsRequestType::SendPrompt).len(), 1, "then the prompt goes");
+    assert!(s.composer.launch_holds.is_empty());
+}
+
+#[test]
+fn a_launch_prompt_held_for_picks_that_never_settle_goes_after_the_timeout() {
+    let mut s = crate::tests::showing_alpha();
+    s.composer.launch_holds.insert(
+        1,
+        crate::launch::LaunchHold {
+            session_id: "chat-9".into(),
+            send: Some(ui::composer::Send::Text { text: "go".into() }),
+            since: 0.0,
+        },
+    );
+    assert_eq!(s.launch_holds_tick(10.0), Some(30.0), "it waits");
+    assert_eq!(s.launch_holds_tick(31.0), None);
+    assert!(s.composer.launch_holds.is_empty(), "the hold is released");
 }
 
 #[test]
@@ -418,4 +441,219 @@ fn a_typed_api_key_is_never_drawn() {
         }
     }
     assert_eq!(rt.state.draft(&host).map(|d| d.selector_api_key.text.clone()).as_deref(), Some(SECRET), "the real value stays for submit");
+}
+
+/// Saves and starts Gemini from the picker, then presses its API-key sign-in.
+fn picker_signing_in() -> (crate::State, Host, u64) {
+    let (mut s, host) = with_catalog();
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.selector_act(&host, SelectorAct::OpenSetup(GEMINI.into()), &mut tx);
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::SetupStart, &mut tx);
+    let writes = agents_writes(&s, from);
+    s.apply(Output::Reply { call: writes[0].0, result: Ok(Some(json!({ "revision": 4 }))) });
+    s.flush_chat();
+    let spawn = store_calls_of(&s, WsRequestType::SpawnAgent).pop().expect("the saved agent starts");
+    let methods = json!([{ "id": "gemini-key", "name": "Use an API key", "type": "env_var" }]);
+    s.apply(Output::Reply { call: spawn.0, result: Ok(Some(json!({ "agentId": "agent-g", "capabilities": {}, "authMethods": methods }))) });
+    s.flush_chat();
+    s.draft_mut(&host).selector_api_key = rune::TextEdit::new("sk-typed-key");
+    s.selector_act(&host, SelectorAct::SignInApiKey { config_id: GEMINI.into(), method_id: "gemini-key".into() }, &mut tx);
+    s.flush_chat();
+    let (call, _) = store_calls_of(&s, WsRequestType::AuthenticateAgent).pop().expect("authenticate goes to the host");
+    (s, host, call)
+}
+
+#[test]
+fn the_shared_sign_in_dialog_names_the_pickers_agent() {
+    let (s, _, _) = picker_signing_in();
+    assert_eq!(s.agent_auth_name("agent-g"), "Gemini", "the agent's prompts name it, not \"Agent\"");
+    assert_eq!(s.agent_auth_name("agent-other"), "Agent");
+}
+
+#[test]
+fn a_failed_picker_sign_in_stays_on_its_step_and_starts_nothing() {
+    let (mut s, host, call) = picker_signing_in();
+    let before = s.sync.sent.len();
+    let error = WsError { code: "auth_failed".into(), message: "Invalid API key".into(), details: None };
+    s.apply(Output::Reply { call, result: Err(error) });
+    s.flush_chat();
+    assert!(s.composer.selector.signing_in.is_empty(), "the method stops spinning");
+    let restarted = s.sync.sent[before..]
+        .iter()
+        .any(|c| matches!(c, Command::Call { kind: WsRequestType::CreateSession | WsRequestType::SpawnAgent, .. }));
+    assert!(!restarted, "a failed sign-in does not start the agent again");
+    assert_eq!(s.draft(&host).and_then(|d| d.selector.setup_config_id.clone()).as_deref(), Some(GEMINI), "the setup stays open");
+}
+
+#[test]
+fn another_agents_authenticate_does_not_settle_the_pickers() {
+    let (mut s, _, _) = picker_signing_in();
+    // An authenticate of another agent (an account dialog's, say) settles on its own.
+    s.acp_step(model::acp::Event::AuthenticateAgent("agent-other".into(), "oauth".into(), None));
+    s.flush_chat();
+    let (call, payload) = store_calls_of(&s, WsRequestType::AuthenticateAgent).pop().expect("the other authenticate");
+    assert_eq!(payload["agentId"], "agent-other");
+    s.apply(Output::Reply { call, result: Ok(Some(json!({}))) });
+    s.flush_chat();
+    assert_eq!(s.composer.selector.signing_in.values().next().map(|sign| sign.agent_id.as_str()), Some("agent-g"), "still signing in");
+}
+
+/// The launcher's panel for agent 1, opened in alpha, as the projection draws it.
+fn launcher_view(s: &crate::State, host: &Host) -> model::selector::PanelView {
+    let ctx = s.selector_ctx(host);
+    s.selector_projection(host, &ctx, false).view
+}
+
+/// Opens the launcher's panel and answers agent 1's saved-list read with `stored`.
+fn open_with_saved(s: &mut crate::State, host: &Host, stored: Option<Value>) {
+    let mut tx = rune::Tx::default();
+    let from = s.sync.sent.len();
+    s.selector_act(host, SelectorAct::Open(true), &mut tx);
+    let key = s.device_key("agents/model-catalog/agent-1");
+    let call = store_calls(s, WsRequestType::StoreRead, from)
+        .into_iter()
+        .find(|(_, k, _)| *k == key)
+        .map(|(c, _, _)| c)
+        .expect("the saved list is read");
+    let reply = match stored {
+        Some(v) => json!({ "revision": 1, "value": { "_version": 1, "data": v } }),
+        None => json!({ "revision": 0 }),
+    };
+    s.apply(Output::Reply { call, result: Ok(Some(reply)) });
+    s.flush_chat();
+}
+
+#[test]
+fn a_launcher_agent_never_run_here_loads_its_models_instead_of_saying_it_has_none() {
+    let (mut s, host) = with_catalog();
+    s.open_new_chat(None, None, "test");
+    open_with_saved(&mut s, &host, None);
+
+    // `AgentLauncher` warms the agent; the panel says so while it starts.
+    let view = launcher_view(&s, &host);
+    assert!(matches!(view, model::selector::PanelView::Loading { .. }), "{view:?}");
+    let spawn = store_calls_of(&s, WsRequestType::SpawnAgent).pop().expect("the launcher's agent starts silently");
+    assert_eq!(spawn.1["config"]["configId"], "agent-1");
+    s.apply(Output::Reply { call: spawn.0, result: Ok(Some(json!({ "agentId": "agent-a", "capabilities": {} }))) });
+    s.flush_chat();
+    let (create, _) = store_calls_of(&s, WsRequestType::CreateSession).pop().expect("its warm session");
+    let models = json!({ "currentModelId": "sonnet", "availableModels": [
+        { "modelId": "sonnet", "name": "Sonnet" }, { "modelId": "opus", "name": "Opus" }
+    ]});
+    s.apply(Output::Reply { call: create, result: Ok(Some(json!({ "sessionId": "warm-a", "models": models }))) });
+    s.flush_chat();
+
+    match launcher_view(&s, &host) {
+        model::selector::PanelView::Effective { catalog: Some(catalog), .. } => {
+            let names: Vec<&str> = catalog.options.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(names, ["Sonnet", "Opus"]);
+        }
+        other => panic!("the warm session's models are listed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_saved_model_list_is_listed_without_starting_the_agent() {
+    let (mut s, host) = with_catalog();
+    s.open_new_chat(None, None, "test");
+    let saved = json!({ "models": { "currentModelId": "opus", "availableModels": [
+        { "modelId": "opus", "name": "Opus" }
+    ]}, "updatedAt": 1 });
+    open_with_saved(&mut s, &host, Some(saved));
+    assert!(store_calls_of(&s, WsRequestType::SpawnAgent).is_empty(), "a saved list needs no agent");
+    match launcher_view(&s, &host) {
+        model::selector::PanelView::Effective { catalog: Some(catalog), .. } => assert_eq!(catalog.options[0].name, "Opus"),
+        other => panic!("the saved list is listed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_launcher_agent_that_fails_to_start_shows_the_error_and_retries() {
+    let (mut s, host) = with_catalog();
+    s.open_new_chat(None, None, "test");
+    open_with_saved(&mut s, &host, None);
+    let spawn = store_calls_of(&s, WsRequestType::SpawnAgent).pop().expect("the launcher's agent starts silently");
+    let error = WsError { code: "spawn_failed".into(), message: "exit 1".into(), details: None };
+    s.apply(Output::Reply { call: spawn.0, result: Err(error) });
+    s.flush_chat();
+    match launcher_view(&s, &host) {
+        model::selector::PanelView::Error { title, status: Some(status), .. } => {
+            assert!(!title.is_empty(), "the start failure is named");
+            assert!(status.can_retry, "Try again is offered");
+        }
+        other => panic!("the start failure is shown: {other:?}"),
+    }
+    let spawns = store_calls_of(&s, WsRequestType::SpawnAgent).len();
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::RetryModels, &mut tx);
+    s.flush_chat();
+    assert!(store_calls_of(&s, WsRequestType::SpawnAgent).len() > spawns, "Try again starts the agent again");
+    assert!(matches!(launcher_view(&s, &host), model::selector::PanelView::Loading { .. }));
+}
+
+#[test]
+fn the_pickers_agent_tabs_and_chip_draw_each_agents_logo_not_a_generic_robot() {
+    let (mut s, host) = with_catalog();
+    s.agents_loaded(Some(json!([
+        { "id": "acp-registry:claude-acp", "name": "Claude Agent", "templateId": "claude-acp", "command": "claude-acp", "args": [], "env": {} },
+        { "id": "agent-1", "name": "Agent", "command": "agent", "args": [], "env": {} }
+    ])));
+    s.open_new_chat(None, None, "test");
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+
+    // `TabGlyph`: the registry logo resolves for the Claude tab.
+    let ctx = s.selector_ctx(&host);
+    let projection = s.selector_projection(&host, &ctx, false);
+    let claude = projection.all_tabs.iter().find(|t| t.config_id == "acp-registry:claude-acp").expect("the Claude tab");
+    let data = ui::composer::selector::tab_icon_data(claude);
+    assert!(s.agent_icons.resolve(data.input()).svg.is_some_and(|svg| svg.contains("<svg")), "Claude's logo resolves");
+
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.05);
+    let elements = rt.elements();
+    // With no image cache in tests the resolver paints its letter while the SVG decodes; the
+    // placeholder robot drew no letter at all.
+    let letter_under = |key: &str| -> Option<String> {
+        let parent = elements.iter().find(|e| e.key.as_deref() == Some(key))?;
+        elements
+            .iter()
+            .filter(|e| e.path.starts_with(&parent.path) && e.path != parent.path)
+            .find_map(|e| e.text.clone().filter(|t| t.chars().count() == 1))
+    };
+    let key = host.key();
+    assert_eq!(letter_under(&format!("{key}-tab-acp-registry:claude-acp")).as_deref(), Some("C"), "the Claude tab");
+    assert_eq!(letter_under(&format!("{key}-tab-agent-1")).as_deref(), Some("A"), "a custom agent falls back to its letter");
+    assert_eq!(letter_under(&format!("{key}-agent")).as_deref(), Some("C"), "the chip shows the launcher's agent");
+}
+
+#[test]
+fn clearing_a_search_starts_the_model_load_the_search_held_back() {
+    let (mut s, host) = with_catalog();
+    s.open_new_chat(None, None, "test");
+    let mut tx = rune::Tx::default();
+    let from = s.sync.sent.len();
+    s.selector_act(&host, SelectorAct::Open(true), &mut tx);
+    s.draft_mut(&host).selector_search = rune::TextEdit::new("zzz");
+    s.selector_act(&host, SelectorAct::SearchChanged, &mut tx);
+
+    // The saved-list read finds nothing while the search hides the loading view.
+    let key = s.device_key("agents/model-catalog/agent-1");
+    let call = store_calls(&s, WsRequestType::StoreRead, from)
+        .into_iter()
+        .find(|(_, k, _)| *k == key)
+        .map(|(c, _, _)| c)
+        .expect("the saved list is read");
+    s.apply(Output::Reply { call, result: Ok(Some(json!({ "revision": 0 }))) });
+    s.flush_chat();
+    assert!(store_calls_of(&s, WsRequestType::SpawnAgent).is_empty(), "no start behind a search");
+
+    s.draft_mut(&host).selector_search = rune::TextEdit::new("");
+    s.selector_act(&host, SelectorAct::SearchChanged, &mut tx);
+    s.flush_chat();
+    assert!(!store_calls_of(&s, WsRequestType::SpawnAgent).is_empty(), "clearing the search starts the agent");
+    assert!(matches!(launcher_view(&s, &host), model::selector::PanelView::Loading { .. }));
 }

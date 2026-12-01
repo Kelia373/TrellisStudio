@@ -6,7 +6,8 @@ use rune::{El, Tx, col, icon, row, text, text_input};
 use theme::Tokens;
 use theme::icons as i;
 
-use super::rows::{agent_glyph, list_message};
+use super::rows::{agent_glyph, list_message, tab_icon_data};
+use crate::agent_icon::AgentIcons;
 use super::{SelectorAct, SelectorHooks, SetupView, SignInView};
 use crate::type_::sans;
 use crate::{Button, ButtonSize, ButtonVariant, Spinner};
@@ -76,7 +77,7 @@ pub(super) fn install_state<S: 'static>(
     t: &'static Tokens,
     key: &str,
     tab: &AgentTab,
-    entry_id: String,
+    config_id: String,
     reason: Option<String>,
     installing: bool,
     blocked: bool,
@@ -106,7 +107,7 @@ pub(super) fn install_state<S: 'static>(
         .w_full();
     if !installing && !blocked {
         btn = btn.on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            on_install(s, SelectorAct::Install(entry_id.clone()), tx);
+            on_install(s, SelectorAct::Install(config_id.clone()), tx);
         });
     }
     col()
@@ -187,7 +188,8 @@ pub(super) fn status_actions<S: 'static>(
     out
 }
 
-/// `SignInActions`: runnable agent/terminal buttons, API-key input (masked), gateway form,
+/// `SignInActions`: runnable agent buttons, terminal methods as guidance (no terminal opens
+/// from this client yet), API-key input (masked), gateway form,
 /// and guidance notes. Secrets are never logged.
 pub(super) fn sign_in_actions<S: 'static>(
     t: &'static Tokens,
@@ -218,8 +220,9 @@ pub(super) fn sign_in_actions<S: 'static>(
     let runnable: Vec<_> = sign
         .methods
         .iter()
-        .filter(|m| matches!(m.kind.as_str(), "agent" | "terminal"))
+        .filter(|m| m.kind == "agent")
         .collect();
+    let terminals: Vec<_> = sign.methods.iter().filter(|m| m.kind == "terminal").collect();
     let api_keys: Vec<_> = sign.methods.iter().filter(|m| m.kind == "api-key").collect();
     let gateway = sign.methods.iter().find(|m| m.kind == "gateway");
     let guidance: Vec<_> = sign.methods.iter().filter(|m| m.kind == "guidance").collect();
@@ -378,16 +381,21 @@ pub(super) fn sign_in_actions<S: 'static>(
             out = out.child(note(t, desc.to_owned()));
         }
     }
-    if let Some(first) = runnable.first() {
-        let copy = if first.kind == "terminal" {
-            "Opens a sign-in terminal on this server.".to_owned()
-        } else {
-            format!(
-                "{} opens its sign-in page. Come back here when you are done.",
-                sign.agent_name
-            )
-        };
+    if !runnable.is_empty() {
+        let copy = format!(
+            "{} opens its sign-in page. Come back here when you are done.",
+            sign.agent_name
+        );
         out = out.child(note(t, copy));
+    }
+    for method in terminals {
+        out = out.child(note(
+            t,
+            format!(
+                "{} signs in from a terminal, which this client cannot open yet. Run the agent's sign-in in a terminal, then retry.",
+                method.name
+            ),
+        ));
     }
     out
 }
@@ -404,6 +412,7 @@ fn note(t: &Tokens, copy: String) -> El {
 /// `PanelAgentSetup`: in-picker agent setup flow.
 pub(super) fn setup_view<S: 'static>(
     t: &'static Tokens,
+    icons: Option<&AgentIcons>,
     key: &str,
     setup: &SetupView<'_>,
     disabled: bool,
@@ -446,7 +455,7 @@ pub(super) fn setup_view<S: 'static>(
                     .center()
                     .radius(12.0)
                     .fill(c.foreground.alpha(0.06))
-                    .child(agent_glyph(t, 18.0, true)),
+                    .child(agent_glyph(t, icons, &tab_icon_data(&setup.tab), 18.0, c.foreground.alpha(0.8))),
             )
             .child(
                 text(title)
