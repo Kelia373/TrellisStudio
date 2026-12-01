@@ -144,10 +144,13 @@ fn after_a_refusal_the_next_change_waits_for_the_host_to_be_read_again() {
 /// The composer's agents: Claude and Codex, plus Gemini, which no profile names yet.
 fn with_composer_agents(rt: &mut Runtime<State>) {
     edit(rt, |s| {
-        s.composer.agents = [("claude-acp", "Claude Agent"), ("codex-acp", "Codex"), ("gemini", "Gemini CLI")]
-            .into_iter()
-            .map(|(id, name)| crate::composer::AgentConfig { id: id.into(), name: name.into(), raw: json!({ "id": id, "name": name }) })
-            .collect();
+        // As the host's agent read lands: the acp model learns the configs too, so it can
+        // prepare them.
+        s.agents_loaded(Some(json!([
+            { "id": "claude-acp", "name": "Claude Agent", "command": "claude-acp" },
+            { "id": "codex-acp", "name": "Codex", "command": "codex-acp" },
+            { "id": "gemini", "name": "Gemini CLI", "command": "gemini" }
+        ])));
         s.composer.selector.catalogs.on_read("claude-acp", Some(json!({
             "models": { "currentModelId": "sonnet", "availableModels": [{ "modelId": "sonnet", "name": "Sonnet" }, { "modelId": "opus", "name": "Opus" }] },
             "modes": { "currentModeId": "default", "availableModes": [{ "id": "default", "name": "Default" }, { "id": "plan", "name": "Plan" }] }
