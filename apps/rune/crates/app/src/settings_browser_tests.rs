@@ -41,12 +41,17 @@ fn refused(error: &str) -> HttpError {
     HttpError::Refused { status: 400, code: "invalid_params".into(), message: error.into() }
 }
 
+/// The epoch of the one project scope each test opens.
+fn epoch(which: Which) -> u64 {
+    u64::from(which == Which::Project)
+}
+
 fn read(which: Which, project: Option<&str>, generation: u64, for_edit: bool) -> PolicyFetch {
-    PolicyFetch { kind: Kind::Browser, which, project: project.map(str::to_owned), read: Some((generation, for_edit)) }
+    PolicyFetch { kind: Kind::Browser, which, project: project.map(str::to_owned), read: Some((generation, for_edit)), epoch: epoch(which) }
 }
 
 fn apply(which: Which, project: Option<&str>) -> PolicyFetch {
-    PolicyFetch { kind: Kind::Browser, which, project: project.map(str::to_owned), read: None }
+    PolicyFetch { kind: Kind::Browser, which, project: project.map(str::to_owned), read: None, epoch: epoch(which) }
 }
 
 fn words(rt: &rune::Runtime<crate::State>) -> Vec<String> {
@@ -228,3 +233,27 @@ fn the_phone_page_has_touch_sized_add_buttons() {
     assert!(adds.iter().all(|h| *h >= 44.0), "touch-sized Add: {adds:?}");
 }
 
+
+#[test]
+fn a_draft_typed_while_the_add_was_out_stays() {
+    let mut rt = app_page();
+    *rt.state.policies.draft_mut("browser-app-pre-origin") = rune::TextEdit::new("https://x.example");
+    redraw(&mut rt);
+    tap(&mut rt, "add");
+    *rt.state.policies.draft_mut("browser-app-pre-origin") = rune::TextEdit::new("https://y.example");
+    rt.state.policy_fetched(apply(Which::App, None), Ok(app_policy(3)));
+    assert_eq!(rt.state.policies.draft("browser-app-pre-origin"), "https://y.example");
+}
+
+#[test]
+fn a_reply_from_an_earlier_visit_to_the_project_is_dropped() {
+    let mut rt = project_page();
+    let a = rt.state.policies.project_id.clone().expect("project");
+    let first = PolicyFetch { kind: Kind::Browser, which: Which::Project, project: Some(a.clone()), read: Some((1, false)), epoch: rt.state.policies.epoch };
+    let other = if a == "p-b" { "p-c" } else { "p-b" };
+    rt.state.open_project_settings(Some(other), Some("browser"));
+    rt.state.open_project_settings(Some(&a), Some("browser"));
+    assert_eq!(rt.state.policies.project_id.as_deref(), Some(a.as_str()));
+    rt.state.policy_fetched(first, Ok(project_policy(99)));
+    assert_eq!(rt.state.policies.scope(Kind::Browser, Which::Project).policy(), None, "the new scope still waits for its own read");
+}
