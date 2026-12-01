@@ -153,6 +153,12 @@ fn a_pasted_image_for_an_agent_without_images_is_a_temp_file_removal_deletes() {
     assert_eq!(name, "pasted-image.png");
     let file = std::path::Path::new(path).to_path_buf();
     assert!(file.exists(), "the agent reads it by path");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).expect("the temp file").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "only its owner reads it");
+    }
     assert!(file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("faizui-") && n.ends_with("-pasted-image.png")));
     s.composer_attachment(&host, AttachAct::Remove(0));
     assert!(staged(&s, &host).is_empty());
@@ -214,9 +220,11 @@ fn a_page_drop_lands_in_the_composer_last_used() {
     s.composer.attach.inbox.borrow_mut().push(Arrival {
         host: None,
         files: vec![ReadFile { name: "a.txt".into(), mime: Some("text/plain".into()), size: 2, bytes: b"hi".to_vec() }],
+        failed: 1,
     });
     assert!(s.drain_attachments());
-    assert_eq!(staged(&s, &host).len(), 1);
+    assert_eq!(staged(&s, &host).len(), 1, "the files read still stage");
+    assert_eq!(toasts(&s), [attach::READ_FAILED], "the one the browser could not read is reported");
     assert!(!s.drain_attachments(), "the inbox is empty after");
 }
 
@@ -309,4 +317,14 @@ fn send_carries_the_attachments_as_react_blocks() {
         ]
     );
     assert!(staged(&s, &host).is_empty());
+}
+
+#[test]
+fn a_picked_image_past_10_mb_links_without_reading_it_whole() {
+    let dir = Scratch::new("pick-big");
+    let (mut s, host) = chat(true, true);
+    let big = dir.file("big.bmp", &vec![0; attach::MAX_IMAGE_BYTES + 1]);
+    s.attach_paths(&host, &[big]);
+    assert!(matches!(&staged(&s, &host)[..], [Attachment::FileRef { preview_url: None, .. }]));
+    assert_eq!(toasts(&s), [LINKED_INSTEAD]);
 }

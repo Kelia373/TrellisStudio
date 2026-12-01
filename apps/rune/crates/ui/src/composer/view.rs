@@ -527,6 +527,8 @@ fn attachments<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, la
         if has_picture {
             info = info.role("button").label(label.clone());
             if phone {
+                // A 44-point tap target on the phone (DESIGN.md).
+                info = info.min_h(44.0).min_w(44.0);
                 let open = hooks.attachment.clone();
                 info = info.on_press(move |s: &mut S| open(s, AttachAct::View(n)));
             }

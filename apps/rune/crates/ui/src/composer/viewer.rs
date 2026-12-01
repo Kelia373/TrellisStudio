@@ -63,7 +63,7 @@ pub fn viewer<S: 'static>(
         .px(8.0)
         .items_center()
         .child(
-            row().w(72.0).child(shut.press(bar_button("viewer-close").w(44.0).label("Close preview").child(icon(&i::X, 20.0).color(c.foreground)))),
+            row().w(72.0).child(shut.press(bar_button("viewer-close").w(44.0).label("Close preview").focusable(true).child(icon(&i::X, 20.0).color(c.foreground)))),
         )
         .child(
             row().grow(1.0).min_w(0.0).justify_center().child(

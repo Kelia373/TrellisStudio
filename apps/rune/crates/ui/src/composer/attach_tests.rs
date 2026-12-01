@@ -85,6 +85,9 @@ fn opaque_names_read_as_image_or_screenshot() {
     assert_eq!(humanize_name("/tmp/faizui-0a1b-2c3d-screenshot.png"), "Screenshot");
     assert_eq!(humanize_name("faizui-0a1b-x.png"), "Image");
     assert_eq!(humanize_name("diagram.png"), "diagram.png");
+    // A multi-byte character where the GUID's dashes would be is no GUID, and no panic.
+    assert_eq!(humanize_name("diagramé-final.png"), "diagramé-final.png");
+    assert_eq!(humanize_name("abcdefgé-1234-x.png"), "abcdefgé-1234-x.png");
     assert_eq!(humanize_name("a-very-long-file-name-for-the-chip.png"), "a-very-long-file-name-f…");
 }
 

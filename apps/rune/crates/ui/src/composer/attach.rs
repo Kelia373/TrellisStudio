@@ -187,14 +187,10 @@ pub fn safe_temp_name(name: &str) -> String {
 const GENERIC_IMAGE_NAMES: &[&str] = &["", "image", "image.png", "pasted-image.png"];
 const DISPLAY_NAME_MAX: usize = 24;
 
-fn is_hex(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// `GUID_LIKE_STEM_RE` (`^\{?[0-9a-f]{8}-[0-9a-f]{4}-`), which also covers the full GUID.
 fn guid_like(stem: &str) -> bool {
-    let s = stem.strip_prefix('{').unwrap_or(stem);
-    s.len() >= 14 && s.is_char_boundary(14) && is_hex(&s[..8]) && &s[8..9] == "-" && is_hex(&s[9..13]) && &s[13..14] == "-"
+    let s = stem.strip_prefix('{').unwrap_or(stem).as_bytes();
+    s.len() >= 14 && s[..8].iter().all(u8::is_ascii_hexdigit) && s[8] == b'-' && s[9..13].iter().all(u8::is_ascii_hexdigit) && s[13] == b'-'
 }
 
 /// `FAIZUI_TEMP_RE` (`^faizui-[0-9a-f-]+-`): the desktop's temp-file prefix.

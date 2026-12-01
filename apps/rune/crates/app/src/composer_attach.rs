@@ -37,6 +37,8 @@ pub struct Arrival {
     /// The composer that asked; a page drop names none and goes to the last one used.
     pub host: Option<Host>,
     pub files: Vec<ReadFile>,
+    /// Files the browser could not read.
+    pub failed: usize,
 }
 
 /// Which picker a press asks for (`BrowserPickOptions`): the phone's Camera and Photos take
@@ -121,6 +123,10 @@ impl State {
             Plan::Refuse(why) => Err(why),
             Plan::Image { mime } => {
                 let bytes = read().ok_or(attach::READ_FAILED)?;
+                // The file may have grown since its size was read.
+                if bytes.len() > attach::MAX_IMAGE_BYTES {
+                    return Err(attach::TOO_LARGE);
+                }
                 let id = self.attachment_id();
                 self.keep_thumb(&id, &bytes);
                 let name = if file.name.is_empty() { "image".to_owned() } else { file.name.clone() };
@@ -146,6 +152,9 @@ impl State {
             }
             Plan::Embed { mime } => {
                 let bytes = read().ok_or(attach::READ_FAILED)?;
+                if bytes.len() > attach::MAX_EMBED_BYTES {
+                    return Err(attach::TOO_LARGE);
+                }
                 let id = self.attachment_id();
                 Ok(Attachment::FileEmbed { id, name, mime_type: mime, text: String::from_utf8_lossy(&bytes).into_owned(), size: file.size })
             }
@@ -168,7 +177,15 @@ impl State {
             }
         }
         self.push_attachments(host, staged);
+        self.toast_read_failures(&refusals);
         self.toast_refusals(&refusals);
+    }
+
+    /// A read or temp write that failed, once per batch (the refusal toasts skip it).
+    fn toast_read_failures(&mut self, refusals: &[&'static str]) {
+        if refusals.contains(&attach::READ_FAILED) {
+            self.toast_error(attach::READ_FAILED, "");
+        }
     }
 
     /// A desktop drop: files on this machine, by `addFiles`' rule, an image the agent can't
@@ -191,15 +208,13 @@ impl State {
             let shown = path.to_string_lossy().into_owned();
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let incoming = Incoming { name, mime: None, size: meta.len() as usize, path: Some(shown) };
-            match self.stage(caps, &incoming, &mut || std::fs::read(path).ok()) {
+            match self.stage(caps, &incoming, &mut || read_bounded(path, attach::MAX_IMAGE_BYTES)) {
                 Ok(a) => staged.push(a),
                 Err(why) => refusals.push(why),
             }
         }
-        if refusals.contains(&attach::READ_FAILED) {
-            self.toast_error(attach::READ_FAILED, "");
-        }
         self.push_attachments(host, staged);
+        self.toast_read_failures(&refusals);
         self.toast_refusals(&refusals);
     }
 
@@ -221,7 +236,7 @@ impl State {
             };
             match attach::plan_path(&shown, image_capable) {
                 PathPlan::Unsupported => unsupported += 1,
-                PathPlan::Inline { mime } => match std::fs::read(path).ok().filter(|b| b.len() <= attach::MAX_IMAGE_BYTES) {
+                PathPlan::Inline { mime } => match read_bounded(path, attach::MAX_IMAGE_BYTES) {
                     Some(bytes) => {
                         let id = self.attachment_id();
                         self.keep_thumb(&id, &bytes);
@@ -233,7 +248,7 @@ impl State {
                     }
                 },
                 PathPlan::Link { mime, thumb } => {
-                    let bytes = thumb.then(|| std::fs::read(path).ok()).flatten().filter(|b| b.len() <= attach::MAX_IMAGE_BYTES);
+                    let bytes = thumb.then(|| read_bounded(path, attach::MAX_IMAGE_BYTES)).flatten();
                     let preview = bytes.as_ref().map(|b| format!("data:{mime};base64,{}", ui::composer::base64(b)));
                     let (id, a) = link(self, mime, preview);
                     if let Some(bytes) = bytes {
@@ -299,6 +314,10 @@ impl State {
                 log::info!("[composer] a dropped file found no composer");
                 continue;
             };
+            if arrival.failed > 0 {
+                log::warn!("[composer] {} file(s) could not be read", arrival.failed);
+                self.toast_error(attach::READ_FAILED, "");
+            }
             self.attach_files(&host, arrival.files);
         }
         any
@@ -384,9 +403,16 @@ fn write_temp(bytes: &[u8], safe: &str) -> Option<String> {
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = std::env::temp_dir().join(format!("{TEMP_PREFIX}{stamp:x}-{}-{n:x}-{safe}", std::process::id()));
-    match std::fs::write(&path, bytes) {
+    // Owner-only, and never an existing file or link at the path: the temp folder is shared.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, bytes));
+    match written {
         Ok(()) => Some(path.to_string_lossy().into_owned()),
         Err(e) => {
+            let _ = std::fs::remove_file(&path);
             log::warn!("[composer] could not write an attachment's temp file: {e}");
             None
         }
@@ -396,6 +422,14 @@ fn write_temp(bytes: &[u8], safe: &str) -> Option<String> {
 #[cfg(target_arch = "wasm32")]
 fn write_temp(_: &[u8], _: &str) -> Option<String> {
     None
+}
+
+/// A file's bytes when it holds at most `limit` of them; reads no more than `limit + 1`.
+fn read_bounded(path: &std::path::Path, limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= limit).then_some(bytes)
 }
 
 /// `deleteTempFile`: only files this app wrote in the temp folder.

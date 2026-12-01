@@ -110,6 +110,7 @@ fn read_into(host: Option<Host>, files: Vec<File>, inbox: Inbox, wake: Waker) {
     }
     wasm_bindgen_futures::spawn_local(async move {
         let mut read = Vec::with_capacity(files.len());
+        let mut failed = 0;
         for file in files {
             let size = file.size() as usize;
             let bytes = if size <= MAX_IMAGE_BYTES {
@@ -117,6 +118,7 @@ fn read_into(host: Option<Host>, files: Vec<File>, inbox: Inbox, wake: Waker) {
                     Ok(buffer) => js_sys::Uint8Array::new(&buffer).to_vec(),
                     Err(_) => {
                         log::warn!("[composer] a picked file could not be read");
+                        failed += 1;
                         continue;
                     }
                 }
@@ -126,7 +128,7 @@ fn read_into(host: Option<Host>, files: Vec<File>, inbox: Inbox, wake: Waker) {
             let mime = Some(file.type_()).filter(|m| !m.is_empty());
             read.push(ReadFile { name: file.name(), mime, size, bytes });
         }
-        inbox.borrow_mut().push(Arrival { host, files: read });
+        inbox.borrow_mut().push(Arrival { host, files: read, failed });
         wake();
     });
 }
