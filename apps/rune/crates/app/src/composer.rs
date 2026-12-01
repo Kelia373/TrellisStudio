@@ -41,6 +41,10 @@ impl Host {
 pub struct Draft {
     pub edit: TextEdit,
     pub attachments: Vec<Attachment>,
+    /// The image chip whose hover card shows.
+    pub attachment_hover: Option<usize>,
+    /// A file drag is over the composer.
+    pub drop_active: bool,
     pub highlight: usize,
     pub panel: Panel,
     /// The trigger start Escape closed the menu at; it stays closed until the trigger moves.
@@ -69,6 +73,8 @@ impl Default for Draft {
         Draft {
             edit: TextEdit::new("").rich(),
             attachments: Vec::new(),
+            attachment_hover: None,
+            drop_active: false,
             highlight: 0,
             panel: Panel::Root,
             dismissed: None,
@@ -146,6 +152,8 @@ pub struct ComposerUi {
     pub selector: crate::composer_selector::SelectorUi,
     /// The account chips: the open menu, the picks in flight, the chat restarts.
     pub account_chips: crate::composer_accounts::AccountChipsUi,
+    /// Staged pictures, the image viewer and the web's file arrivals.
+    pub attach: crate::composer_attach::AttachUi,
 }
 
 pub const NO_DRAFT: &str = "";
@@ -288,6 +296,7 @@ impl State {
 
     /// The field changed: reset the highlight, and leave a drilled panel when the trigger goes.
     fn composer_changed(&mut self, host: &Host) {
+        self.composer.attach.last_host = Some(host.clone());
         let trigger = self.draft(host).and_then(|d| field::trigger(&d.edit));
         let draft = self.draft_mut(host);
         draft.highlight = 0;
@@ -503,7 +512,7 @@ impl State {
                 draft.edit.insert(&format!("{lead}{what}"));
             }
             "attach" => {
-                self.toast_later("Attaching files from the picker");
+                self.composer_pick_files(host, crate::composer_attach::PickKind::Files, tx);
                 return;
             }
             id => {
@@ -661,15 +670,7 @@ impl State {
                 let account_host = host.clone();
                 Rc::new(move |s: &mut State, provider: &'static str, act| s.account_chip_act(&account_host, provider, act))
             },
-            remove_attachment: Rc::new(move |s: &mut State, n: usize| {
-                if s.composer_locked(&rm_host) {
-                    return;
-                }
-                let draft = s.draft_mut(&rm_host);
-                if n < draft.attachments.len() {
-                    draft.attachments.remove(n);
-                }
-            }),
+            attachment: Rc::new(move |s: &mut State, act| s.composer_attachment(&rm_host, act)),
         }
     }
 

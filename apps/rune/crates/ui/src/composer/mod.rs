@@ -5,6 +5,7 @@
 
 pub mod account_chip;
 pub mod agent_menu;
+pub mod attach;
 pub mod controls;
 mod doc;
 pub mod field;
@@ -14,8 +15,11 @@ pub mod selector;
 mod send;
 mod uri;
 pub mod view;
+pub mod viewer;
 pub mod wire;
 
+#[cfg(test)]
+mod attach_tests;
 #[cfg(test)]
 mod field_tests;
 #[cfg(test)]

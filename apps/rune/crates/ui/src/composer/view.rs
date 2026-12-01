@@ -15,7 +15,7 @@ pub use super::foot::Foot;
 use super::foot::{phone_strip, worktree};
 use super::menu::{Item, Row, Section};
 use super::{Attachment, Pill};
-use crate::overlay::{Menu, MenuItem, Placement};
+use crate::overlay::{HoverCard, Menu, MenuItem, Placement};
 use crate::paint::{pad, shadows};
 use crate::type_::sans;
 use crate::{Button, ButtonSize, ButtonVariant};
@@ -29,6 +29,22 @@ type OnIndex<S> = Rc<dyn Fn(&mut S, usize)>;
 type OnFlag<S> = Rc<dyn Fn(&mut S, bool)>;
 type OnAdd<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
 type OnQueue<S> = Rc<dyn Fn(&mut S, QueueAct, &mut Tx)>;
+type OnAttachment<S> = Rc<dyn Fn(&mut S, AttachAct)>;
+
+/// A staged attachment's chip, or a file drag over the composer (`AttachmentPreviewGroup`,
+/// `useAttachmentDropZone`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttachAct {
+    Remove(usize),
+    /// The pointer rests on (true) or leaves an image chip: its hover card.
+    Hover(usize, bool),
+    /// A tap on an image chip on the phone: the full-screen viewer.
+    View(usize),
+    /// Files dropped on the composer, from another app.
+    Drop(Vec<std::path::PathBuf>),
+    /// A file drag enters (true) or leaves the composer.
+    DropHover(bool),
+}
 
 /// A press in the queued-prompts panel (`PromptQueuePanel`), by queue id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +95,7 @@ pub struct Hooks<S> {
     pub selector: super::selector::SelectorHooks<S>,
     /// The account chips' presses.
     pub account: super::account_chip::OnAccount<S>,
-    pub remove_attachment: OnIndex<S>,
+    pub attachment: OnAttachment<S>,
     pub queue: OnQueue<S>,
     /// The mode chip and the context ring.
     pub control: super::controls::OnControl<S>,
@@ -105,7 +121,7 @@ impl<S> Clone for Hooks<S> {
             switch: self.switch.clone(),
             selector: self.selector.clone(),
             account: self.account.clone(),
-            remove_attachment: self.remove_attachment.clone(),
+            attachment: self.attachment.clone(),
             queue: self.queue.clone(),
             control: self.control.clone(),
         }
@@ -165,6 +181,12 @@ pub struct Spec<'a> {
     /// The working copy under the card.
     pub foot: Foot,
     pub attachments: &'a [Attachment],
+    /// Each attachment's picture, when it has one and it has decoded.
+    pub thumbs: Vec<Option<rune::Image>>,
+    /// The image chip whose hover card shows.
+    pub attachment_hover: Option<usize>,
+    /// A file drag is over the composer (`dragActive`): the drop overlay shows.
+    pub drop_active: bool,
     pub menu: Option<MenuView>,
     pub add_open: bool,
     pub tools_open: bool,
@@ -447,46 +469,105 @@ fn queue_panel<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) ->
     Some(col().w_full().child(panel).child(el().w_full().h(0.5).fill(c.border)))
 }
 
-fn attachments<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) -> Option<El> {
+/// A picture `w` by `h` points at most, its aspect kept; a muted box until it decodes.
+pub fn picture(image: Option<&rune::Image>, w: f32, h: f32) -> El {
+    let Some((image, [iw, ih])) = image.and_then(|i| i.size().map(|n| (i, n))) else {
+        return el().w(w).h(h);
+    };
+    let scale = (w / iw.max(1) as f32).min(h / ih.max(1) as f32);
+    el().w(iw as f32 * scale).h(ih as f32 * scale).pixels(image.pixels())
+}
+
+/// `AttachmentPreviewGroup`: a chip per staged attachment (32 points, a 20-point picture or a
+/// file glyph, the name, remove). An image chip shows its picture in a hover card on the
+/// desktop and opens the full-screen viewer on a tap on the phone.
+fn attachments<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, layer: &mut Vec<El>) -> Option<El> {
     if spec.attachments.is_empty() {
         return None;
     }
     let c = &t.colors;
-    let chips = spec.attachments.iter().enumerate().map(|(n, a)| {
-        let (name, glyph) = match a {
-            Attachment::Image { name, .. } => (name.clone(), &i::IMAGE_ICON),
-            Attachment::FileRef { name, .. } | Attachment::FileEmbed { name, .. } => (name.clone(), &i::FILE_TEXT),
+    let phone = spec.place == Place::Phone;
+    let chips: Vec<El> = spec.attachments.iter().enumerate().map(|(n, a)| {
+        let thumb = spec.thumbs.get(n).cloned().flatten();
+        let has_picture = a.preview_url().is_some();
+        let name = a.chip_name();
+        let label = super::attach::aria_label(a.name());
+        let lead = if has_picture {
+            row()
+                .w(20.0)
+                .h(20.0)
+                .center()
+                .radius(4.0)
+                .fill(c.background)
+                .clip_rounded(4.0)
+                .child(picture(thumb.as_ref(), 20.0, 20.0))
+        } else {
+            let glyph = if super::attach::is_image_mime(match a {
+                Attachment::Image { mime_type, .. } | Attachment::FileRef { mime_type, .. } | Attachment::FileEmbed { mime_type, .. } => mime_type,
+            }) {
+                &i::IMAGE_ICON
+            } else {
+                &i::FILE_TEXT
+            };
+            row().w(20.0).h(20.0).center().radius(4.0).fill(c.background).child(icon(glyph, 12.0).color(c.muted_foreground))
         };
-        let remove = hooks.remove_attachment.clone();
+        let mut info = row()
+            .key("info")
+            .gap(6.0)
+            .items_center()
+            .min_w(0.0)
+            .child(lead)
+            .child(
+                text(name.clone())
+                    .font(sans(if phone { 15.0 } else { 12.0 }, 500.0, 16.0))
+                    .color(c.foreground)
+                    .truncate()
+                    .max_w(160.0),
+            );
+        if has_picture {
+            info = info.role("button").label(label.clone());
+            if phone {
+                let open = hooks.attachment.clone();
+                info = info.on_press(move |s: &mut S| open(s, AttachAct::View(n)));
+            }
+        }
+        let info = if has_picture && !phone {
+            let hover = hooks.attachment.clone();
+            let mut card = HoverCard::new(format!("{}-attachment-{n}-preview", spec.key), info)
+                .placement(Placement::Top)
+                .open(spec.attachment_hover == Some(n))
+                .on_toggle(move |s: &mut S, on| hover(s, AttachAct::Hover(n, on)));
+            card = card.child(row().w_full().h(128.0).center().child(picture(thumb.as_ref(), 222.0, 128.0)));
+            card.build(t, layer)
+        } else {
+            info
+        };
+        let remove = hooks.attachment.clone();
+        let remove_size = if phone { 44.0 } else { 20.0 };
         row()
             .key(format!("{}-attachment-{n}", spec.key))
-            .h(32.0)
+            .h(if phone { 44.0 } else { 32.0 })
             .pl(8.0)
             .pr(4.0)
             .gap(6.0)
             .items_center()
             .radius(8.0)
             .fill(c.muted)
-            .child(icon(glyph, 14.0).color(c.muted_foreground))
-            .child(
-                text(name.clone())
-                    .font(sans(12.0, 400.0, 16.0))
-                    .color(c.foreground)
-                    .truncate()
-                    .max_w(160.0),
-            )
+            .help(a.name().to_owned())
+            .child(info)
             .child(
                 row()
                     .key("remove")
-                    .w(20.0)
-                    .h(20.0)
+                    .w(remove_size)
+                    .h(remove_size)
                     .center()
                     .role("button")
-                    .label(format!("Remove {name}"))
+                    .label(format!("Remove {label}"))
+                    .focusable(!spec.disabled)
                     .child(icon(&i::X, 12.0).color(c.muted_foreground))
-                    .on_press(move |s: &mut S| remove(s, n)),
+                    .on_press(move |s: &mut S| remove(s, AttachAct::Remove(n))),
             )
-    });
+    }).collect();
     Some(
         row()
             .key(format!("{}-attachments", spec.key))
@@ -497,6 +578,23 @@ fn attachments<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) ->
             .wrap()
             .children(chips),
     )
+}
+
+/// `ComposerDropOverlay`: over the tray while a file drag is on it.
+fn drop_overlay(t: &Tokens, key: &str, radius: f32) -> El {
+    let c = &t.colors;
+    row()
+        .key(format!("{key}-drop-overlay"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .gap(8.0)
+        .radius(radius)
+        .border(2.0, c.primary.alpha(0.6))
+        .fill(c.background.alpha(0.8))
+        .child(icon(&i::PAPERCLIP, 16.0).color(c.foreground))
+        .child(text("Drop files to attach").font(sans(14.0, 500.0, 20.0)).color(c.foreground))
 }
 
 fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, lit: bool, hooks: &Hooks<S>) -> El {
@@ -713,7 +811,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     if let Some(prompt) = spec.prompt.take() {
         card = card.child(prompt);
     }
-    if let Some(row) = attachments(t, &spec, hooks) {
+    if let Some(row) = attachments(t, &spec, hooks, layer) {
         card = card.child(row);
     }
     card = card.child(input_row).child(toolbar);
@@ -764,6 +862,20 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             .pt(6.0)
             .child(card)
             .child(foot)
+    };
+    // `useAttachmentDropZone`: files dragged from another app attach to this composer.
+    let tray = if spec.disabled {
+        tray
+    } else {
+        let (drop, hover) = (hooks.attachment.clone(), hooks.attachment.clone());
+        let tray = tray
+            .on_drop_files(move |s: &mut S, files, _| drop(s, AttachAct::Drop(files.to_vec())))
+            .on_drop_hover(move |s: &mut S, over, _| hover(s, AttachAct::DropHover(over)));
+        if spec.drop_active {
+            tray.child(drop_overlay(t, &spec.key, 20.0))
+        } else {
+            tray
+        }
     };
     let tray = match &spec.matched {
         Some(id) => tray.matched(id.as_str()),

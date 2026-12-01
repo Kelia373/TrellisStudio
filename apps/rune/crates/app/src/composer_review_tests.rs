@@ -44,8 +44,10 @@ fn a_pasted_image_over_10_mb_is_refused_as_too_large() {
 }
 
 #[test]
-fn an_agent_without_image_prompts_refuses_a_pasted_image() {
+fn an_agent_without_image_prompts_refuses_a_pasted_image_on_the_web() {
     let (mut s, host) = chat();
+    // The web has no temp file to link the image by path (the desktop's is in composer_attach_tests).
+    s.composer.attach.no_temp_files = true;
     s.chat.acp.agents.insert("agent-1".into(), json!({ "capabilities": { "promptCapabilities": { "image": false } } }));
     assert!(s.composer_paste(&host, &png(64)));
     assert!(s.draft(&host).is_none_or(|d| d.attachments.is_empty()));

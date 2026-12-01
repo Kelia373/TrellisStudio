@@ -58,6 +58,9 @@ mod command_editor_view;
 mod command_history;
 mod composer;
 mod composer_agents;
+mod composer_attach;
+#[cfg(target_arch = "wasm32")]
+mod composer_attach_web;
 mod composer_accounts;
 mod composer_selector;
 mod composer_selector_setup;
@@ -460,6 +463,8 @@ fn setup(state: &mut State, wake: Waker) {
     state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
     state.viewers.images = Some(rune::ImageCache::new(wake.clone()));
     state.viewers.waker = Some(wake.clone());
+    #[cfg(target_arch = "wasm32")]
+    composer_attach_web::install_drop(wake.clone());
     if let Some(config) = LAUNCH.get().and_then(|l| l.config.clone()) {
         // The web client asks `/health` first: a server in setup mode or one that refuses its
         // token shows a first-run screen before the link starts.
@@ -490,6 +495,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.read_agents();
     state.subagents_tick();
     changed |= state.flush_chat();
+    changed |= state.drain_attachments();
+    state.prune_thumbs();
     let (retried, next_retry) = state.fire_retries(now);
     let (waited, next_wait) = state.fire_readvertise_waits(now);
     let (gave_up, next_arm) = state.expire_pending_arms(now);

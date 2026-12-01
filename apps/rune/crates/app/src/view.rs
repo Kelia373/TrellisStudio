@@ -46,6 +46,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::theme_picker::build(s, t, phone, &mut layer);
     crate::palette::build(s, t, phone, window, &mut layer);
     crate::chat_view::layer(s, t, &mut layer);
+    crate::composer_attach::layer(s, t, window, &mut layer);
     crate::keys::build(s, t, window.1, &mut layer);
     crate::term_menu::build(s, t, &mut layer);
     crate::command_history::build(s, t, phone, window.1, &mut layer);
@@ -487,6 +488,14 @@ fn phone_launcher_overlay(s: &State, t: &'static Tokens, project: &model::projec
 /// launcher just started, say); otherwise the launcher.
 fn active_chat_tab(s: &State) -> Option<&model::workspace::Tab> {
     active_phone_tab(s).filter(|tab| matches!(tab, model::workspace::Tab::AgentChat { .. }))
+}
+
+/// The chat the active pane shows: where a file dropped on the web page attaches.
+pub(crate) fn active_chat_session(s: &State) -> Option<String> {
+    match active_chat_tab(s)? {
+        model::workspace::Tab::AgentChat { session_id, .. } => Some(session_id.clone()),
+        _ => None,
+    }
 }
 
 /// The visible project's active pane's active tab.

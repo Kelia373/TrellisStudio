@@ -178,13 +178,20 @@ impl State {
             Ok(spawned) => self.acp_step(Event::AgentSpawned(spawned)),
             Err(e) => log::warn!("[launch] unreadable spawn reply for {agent_id}: {e}"),
         }
-        let image_capable = reply.pointer("/capabilities/promptCapabilities/image").and_then(Value::as_bool) == Some(true);
-        if sends_image(&launch.send) && !image_capable {
-            log::warn!("[launch] {agent_id} takes no images; the draft stays");
+        let takes = |name: &str| reply.pointer(&format!("/capabilities/promptCapabilities/{name}")).and_then(Value::as_bool) == Some(true);
+        let refusal = if sends_block(&launch.send, "image") && !takes("image") {
+            Some(crate::composer_agents::NO_IMAGES)
+        } else if sends_block(&launch.send, "resource") && !takes("embeddedContext") {
+            Some(crate::composer_agents::NO_EMBED)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            log::warn!("[launch] {agent_id} takes none of the draft's attachments; the draft stays");
             // The agent was spawned for this chat only: it does not stay running with none.
             self.acp_step(Event::KillAgent(agent_id));
             self.launch_ended();
-            self.toast_error(crate::composer_agents::NO_IMAGES, "");
+            self.toast_error(refusal, "");
             return;
         }
         // `kind: "quick"` asks the host for the chat's folder; the client sends none.
@@ -332,10 +339,11 @@ impl State {
     }
 }
 
-fn sends_image(send: &Send) -> bool {
+/// Whether the send carries a block of `kind` (`image`, or an embedded `resource`).
+fn sends_block(send: &Send, kind: &str) -> bool {
     match send {
         Send::Text { .. } => false,
-        Send::Blocks { wire, .. } => wire.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("image")),
+        Send::Blocks { wire, .. } => wire.iter().any(|b| b.get("type").and_then(Value::as_str) == Some(kind)),
     }
 }
 
