@@ -73,8 +73,6 @@ fn an_open_reply_for_an_earlier_instance_of_the_preview_does_not_fail_the_new_on
     let mut s = opened();
     s.host = None;
     shown(&s, &[PATH]);
-    // Without a server the first open fails at once; reopen through Reload to get an
-    // instance waiting in Opening.
     s.pump_html_previews(0.0);
     let first = s.html_previews.previews.get(PATH).map(|p| p.tab.clone()).expect("preview");
     shown(&s, &[]);
@@ -83,11 +81,20 @@ fn an_open_reply_for_an_earlier_instance_of_the_preview_does_not_fail_the_new_on
     s.pump_html_previews(2.0);
     let second = s.html_previews.previews.get(PATH).map(|p| p.tab.clone()).expect("preview");
     assert_ne!(first, second);
-    let before = s.html_previews.previews[PATH].session.shown();
+    // Without a server the replacement's own open failed at once; put it back in the
+    // state a pending open leaves it in (generation 0, Opening).
+    s.html_previews.previews.get_mut(PATH).expect("preview").session = model::editor::html_preview::Session::new().0;
+    assert_eq!(s.html_previews.previews[PATH].session.shown(), Shown::Opening);
     // The old instance's late failure is not this preview's.
     s.html_preview_replied(
         HtmlFetch::Open { path: PATH.into(), tab: first, generation: 0 },
         Err(client::http::HttpError::Network("gone".into())),
     );
-    assert_eq!(s.html_previews.previews[PATH].session.shown(), before);
+    assert_eq!(s.html_previews.previews[PATH].session.shown(), Shown::Opening);
+    // The same failure for the current instance does fail it.
+    s.html_preview_replied(
+        HtmlFetch::Open { path: PATH.into(), tab: second, generation: 0 },
+        Err(client::http::HttpError::Network("gone".into())),
+    );
+    assert_eq!(s.html_previews.previews[PATH].session.shown(), Shown::Failed);
 }
