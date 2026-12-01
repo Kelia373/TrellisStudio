@@ -2,8 +2,9 @@
 //! (`armAgentSwitch`, with its busy gate), the composer picks made while it
 //! is armed (`setSwitchPendingOption`) and `cancelAgentSwitch`, the host's
 //! durable `agent_switch` marker, and the continuation edge it stamps on the
-//! index (`stampSwitchContinuation`). The switch itself (`switchAgent`, with
-//! the handoff summary and the transcript splice) is not ported yet.
+//! index (`stampSwitchContinuation`). The switch itself (`switchAgent`) runs
+//! in `switch_run.rs`, the handoff summary in `handoff.rs`, the transcript
+//! splice in `splice.rs` and the reopen redirect in `reopen_switch.rs`.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
