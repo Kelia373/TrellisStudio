@@ -257,6 +257,7 @@ export function MobileShellDrawer({
   const contentRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLHeadingElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const reducedMotion = useReducedMotion() ?? false
   const drawerSwipe = useDrawerSwipeDismiss(
     contentRef,
@@ -349,7 +350,8 @@ export function MobileShellDrawer({
         side="left"
         id="mobile-shell-drawer"
         // The side insets keep rows clear of the notch on a landscape phone.
-        className="flex w-full max-w-none flex-col gap-0 border-r-0 p-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] sm:max-w-none data-[drag-dismissed]:animate-none! [&>button:last-child]:mt-[env(safe-area-inset-top)]"
+        // touch-pan-y keeps vertical scrolling native while horizontal swipes reach the dismiss hook.
+        className="flex w-full max-w-none flex-col gap-0 border-r-0 p-0 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] sm:max-w-none touch-pan-y data-[drag-dismissed]:animate-none! [&>button:last-child]:mt-[env(safe-area-inset-top)]"
         onPointerDown={drawerSwipe.onPointerDown}
         onClickCapture={drawerSwipe.onClickCapture}
         onEscapeKeyDown={(event) => {
@@ -460,6 +462,7 @@ export function MobileShellDrawer({
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
               />
               <input
+                ref={searchInputRef}
                 id={searchId}
                 type="text"
                 inputMode="search"
@@ -479,7 +482,10 @@ export function MobileShellDrawer({
               {query && (
                 <button
                   type="button"
-                  onClick={() => setQuery('')}
+                  onClick={() => {
+                    setQuery('')
+                    searchInputRef.current?.focus()
+                  }}
                   aria-label="Clear search"
                   className={cn(
                     QUIET_ICON_BUTTON_CLASS,
@@ -496,7 +502,7 @@ export function MobileShellDrawer({
         {/* A column, so a section's empty message can take the free height and centre in it. */}
         <div
           ref={scrollRef}
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain touch-pan-y"
         >
           <h2 id={listHeadingId} tabIndex={-1} className="sr-only">
             {SECTION_HEADINGS[listSection]}

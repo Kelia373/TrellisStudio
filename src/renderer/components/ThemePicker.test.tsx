@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import { useThemePickerStore } from '@/stores/theme-picker-store'
@@ -68,6 +68,14 @@ describe('ThemePicker anchor', () => {
       expect(input).toHaveAttribute('enterkeyhint', 'search')
       expect(dialog).toHaveFocus()
       expect(input).not.toHaveFocus()
+
+      // Tapping Search themes and typing must keep focus in the search input.
+      input.focus()
+      expect(input).toHaveFocus()
+      act(() => {
+        fireEvent.change(input, { target: { value: 'drac' } })
+      })
+      expect(input).toHaveFocus()
     } finally {
       raf.mockRestore()
       window.matchMedia = originalMatchMedia

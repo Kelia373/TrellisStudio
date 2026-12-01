@@ -1828,5 +1828,22 @@ describe('MobileShellDrawer swipe-to-dismiss and search clear', () => {
     expect(clear).toHaveClass('size-11')
     fireEvent.click(clear)
     expect(input).toHaveValue('')
+    expect(input).toHaveFocus()
+  })
+
+  it('does not treat an opening transform offset as an active drag on tap', () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(360)
+    const onOpenChange = vi.fn()
+    try {
+      const dialog = renderOpenDrawer(onOpenChange)
+      // Simulate Radix entry slide still 120px left of rest (no gesture settle active).
+      dialog.style.transform = 'translate3d(-120px, 0, 0)'
+      fireEvent(dialog, pointer('pointerdown', 200, 200, 0))
+      fireEvent(window, pointer('pointerup', 200, 200, 10))
+      expect(dialog).not.toHaveAttribute('data-drag-dismissed')
+      expect(onOpenChange).not.toHaveBeenCalled()
+    } finally {
+      width.mockRestore()
+    }
   })
 })

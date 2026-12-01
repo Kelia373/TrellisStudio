@@ -114,15 +114,15 @@ export function ThemePicker(): React.JSX.Element | null {
   const wasOpenRef = useRef(false)
 
   useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
-      const highlightedIndex = highlightedThemeId
-        ? flatFilteredRows.findIndex((row) => row.themeId === highlightedThemeId)
-        : 0
-      setFocusIndex(highlightedIndex >= 0 ? highlightedIndex : 0)
-    }
+    const justOpened = isOpen && !wasOpenRef.current
     wasOpenRef.current = isOpen
+    if (!justOpened) return
 
-    if (!isOpen) return
+    const highlightedIndex = highlightedThemeId
+      ? flatFilteredRows.findIndex((row) => row.themeId === highlightedThemeId)
+      : 0
+    setFocusIndex(highlightedIndex >= 0 ? highlightedIndex : 0)
+
     const frame = requestAnimationFrame(() => {
       // On phones focusing the search field immediately pops the on-screen
       // keyboard over the theme list; focus the dialog container instead.

@@ -600,14 +600,20 @@ export function CommandPalette({
                 : { opacity: 0, transform: `translateY(${isMobile ? 8 : -8}px) scale(0.97)` }
             }
             transition={{ duration: reducedMotion ? 0 : 0.15 }}
-            className="w-full max-w-[100vw] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl md:max-w-xl"
+            className={cn(
+              'w-full max-w-[100vw] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl md:max-w-xl',
+              isMobile && 'flex max-h-full flex-col'
+            )}
             onClick={(e) => e.stopPropagation()}
           >
             <Command
-              className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground"
+              className={cn(
+                '[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground',
+                isMobile && 'min-h-0 flex-1'
+              )}
               shouldFilter={true}
             >
-              <div className="relative">
+              <div className="relative shrink-0">
                 <CommandInput
                   ref={inputRef}
                   placeholder={
@@ -643,10 +649,8 @@ export function CommandPalette({
               </div>
               <CommandList
                 className={cn(
-                  'overscroll-contain px-1 py-1',
-                  isMobile
-                    ? 'max-h-[min(52dvh,calc(100dvh-var(--termul-keyboard-height,0px)-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-8rem))]'
-                    : 'max-h-[52dvh]'
+                  'max-h-[52dvh] overscroll-contain px-1 py-1',
+                  isMobile && 'min-h-0 flex-1'
                 )}
               >
                 <CommandEmpty>No commands found.</CommandEmpty>

@@ -88,6 +88,17 @@ function placeLeftDrawer(content: HTMLElement, x: number, width: number, transit
   }
 }
 
+/** Clear inline gesture styles after snap-back so a later X/Esc close plays its exit animation. */
+function clearSnapBackInlineStyles(content: HTMLElement): void {
+  content.style.animation = ''
+  content.style.transition = ''
+  const overlay = overlayOf(content)
+  if (overlay) {
+    overlay.style.transition = ''
+    overlay.style.opacity = ''
+  }
+}
+
 /** Movement before a press becomes a bottom-sheet drag, so taps on Back and the handle stay taps. */
 const SHEET_DRAG_SLOP_PX = 4
 /** Release speed that dismisses a bottom sheet on its own (px/ms, a flick). */
@@ -99,7 +110,8 @@ const SHEET_DISMISS_VELOCITY = 0.11
  * fades with the drag; on release a pull past min(64px, 15% of the sheet) or a
  * downward flick closes the sheet from where it is, else it snaps back.
  * Catching the sheet mid-close or mid-snap-back cancels the settle and resumes
- * 1:1 tracking from its live position.
+ * 1:1 tracking from its signed live position without treating Radix's entry
+ * animation as a drag.
  */
 export function useSheetDrag(
   contentRef: React.RefObject<HTMLDivElement>,
@@ -121,7 +133,28 @@ export function useSheetDrag(
     height: number
   } | null>(null)
   const dismissTimerRef = useRef<number | null>(null)
+  const settleTimerRef = useRef<number | null>(null)
+  const swallowTimerRef = useRef<number | null>(null)
+  const settlingRef = useRef(false)
   const swallowClick = useRef(false)
+
+  const clearSwallow = useCallback(() => {
+    if (swallowTimerRef.current !== null) {
+      window.clearTimeout(swallowTimerRef.current)
+      swallowTimerRef.current = null
+    }
+    swallowClick.current = false
+  }, [])
+
+  const armSwallow = useCallback(() => {
+    clearSwallow()
+    swallowClick.current = true
+    // Release the suppression after the current turn if no click fires for this release.
+    swallowTimerRef.current = window.setTimeout(() => {
+      swallowTimerRef.current = null
+      swallowClick.current = false
+    }, 0)
+  }, [clearSwallow])
 
   const onMove = useCallback(
     (event: PointerEvent) => {
@@ -133,6 +166,7 @@ export function useSheetDrag(
         if (Math.abs(dy) < SHEET_DRAG_SLOP_PX) return
         state.dragging = true
         state.height = content.offsetHeight
+        content.setAttribute('data-drag-settled', '')
         content.style.animation = 'none'
         ;(event.target as Element | null)?.setPointerCapture?.(event.pointerId)
       }
@@ -158,15 +192,28 @@ export function useSheetDrag(
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
       if (!state.dragging || !content) return
-      swallowClick.current = true
+      const cancelled = event.type === 'pointercancel'
+      if (!cancelled) {
+        armSwallow()
+      }
       const velocity = event.timeStamp - state.lastT > STALE_VELOCITY_MS ? 0 : state.velocity
       const threshold = Math.min(64, state.height * 0.15)
       const dismiss =
-        event.type !== 'pointercancel' &&
-        (state.y > threshold || (velocity > SHEET_DISMISS_VELOCITY && state.y > 0))
+        !cancelled && (state.y > threshold || (velocity > SHEET_DISMISS_VELOCITY && state.y > 0))
       const settle = reduced ? 'none' : `transform ${SHEET_SETTLE_MS}ms ${SHEET_EASE}`
       if (!dismiss) {
         placeBottomSheet(content, 0, state.height, settle)
+        if (reduced) {
+          settlingRef.current = false
+          clearSnapBackInlineStyles(content)
+          return
+        }
+        settlingRef.current = true
+        settleTimerRef.current = window.setTimeout(() => {
+          settleTimerRef.current = null
+          settlingRef.current = false
+          clearSnapBackInlineStyles(content)
+        }, SHEET_SETTLE_MS)
         return
       }
       content.setAttribute('data-drag-dismissed', '')
@@ -174,17 +221,19 @@ export function useSheetDrag(
       if (overlay) overlay.style.animation = 'none'
       const close = (): void => {
         dismissTimerRef.current = null
-        swallowClick.current = false
+        settlingRef.current = false
+        clearSwallow()
         closeRef.current?.click()
       }
       if (reduced) {
         close()
         return
       }
+      settlingRef.current = true
       placeBottomSheet(content, state.height, state.height, settle)
       dismissTimerRef.current = window.setTimeout(close, SHEET_SETTLE_MS)
     },
-    [contentRef, closeRef, onMove, reduced]
+    [armSwallow, clearSwallow, contentRef, closeRef, onMove, reduced]
   )
 
   useEffect(
@@ -193,11 +242,17 @@ export function useSheetDrag(
         window.clearTimeout(dismissTimerRef.current)
         dismissTimerRef.current = null
       }
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current)
+        settleTimerRef.current = null
+      }
+      clearSwallow()
+      settlingRef.current = false
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     },
-    [onMove, onUp]
+    [clearSwallow, onMove, onUp]
   )
 
   const onPointerDown = useCallback(
@@ -208,26 +263,36 @@ export function useSheetDrag(
       }
       const content = contentRef.current
       let caught = false
-      let baseY = 0
       if (dismissTimerRef.current !== null) {
         window.clearTimeout(dismissTimerRef.current)
         dismissTimerRef.current = null
         caught = true
         content?.removeAttribute('data-drag-dismissed')
       }
-      if (content) {
-        baseY = Math.max(0, readTranslateAxis(content, 'y'))
-        if (caught || baseY > 0) {
-          caught = true
-          content.style.animation = 'none'
-          placeBottomSheet(content, baseY, content.offsetHeight, 'none')
-        }
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current)
+        settleTimerRef.current = null
+        caught = true
+      }
+      if (settlingRef.current) {
+        settlingRef.current = false
+        caught = true
+      }
+      let baseY = 0
+      let liveY = 0
+      if (caught && content) {
+        liveY = readTranslateAxis(content, 'y')
+        // Convert rubber-banded upward offsets back to unscaled drag space so tracking never jumps.
+        baseY = liveY < 0 ? liveY / RUBBER_BAND : liveY
+        content.setAttribute('data-drag-settled', '')
+        content.style.animation = 'none'
+        placeBottomSheet(content, liveY, content.offsetHeight, 'none')
       }
       drag.current = {
         id: event.pointerId,
         startY: event.clientY,
         baseY,
-        y: baseY,
+        y: liveY,
         lastY: event.clientY,
         lastT: event.timeStamp,
         velocity: 0,
@@ -241,12 +306,15 @@ export function useSheetDrag(
     [contentRef, onMove, onUp]
   )
 
-  const onClickCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    if (!swallowClick.current) return
-    swallowClick.current = false
-    event.preventDefault()
-    event.stopPropagation()
-  }, [])
+  const onClickCapture = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!swallowClick.current) return
+      clearSwallow()
+      event.preventDefault()
+      event.stopPropagation()
+    },
+    [clearSwallow]
+  )
 
   return { onPointerDown, onClickCapture }
 }
@@ -258,7 +326,8 @@ const DRAWER_DISMISS_VELOCITY = 0.15
  * Spatial-consistency swipe-left-to-dismiss for a left drawer: locks axis only
  * when horizontal movement dominates (so vertical list scrolling stays native),
  * tracks 1:1 with linked overlay opacity, rubber-bands rightward pulls, and
- * remains interruptible if caught mid-close.
+ * remains interruptible if caught mid-settle without treating Radix's entry
+ * animation as a drag.
  */
 export function useDrawerSwipeDismiss(
   contentRef: React.RefObject<HTMLDivElement>,
@@ -281,10 +350,30 @@ export function useDrawerSwipeDismiss(
     width: number
   } | null>(null)
   const dismissTimerRef = useRef<number | null>(null)
+  const settleTimerRef = useRef<number | null>(null)
+  const swallowTimerRef = useRef<number | null>(null)
+  const settlingRef = useRef(false)
   const swallowClick = useRef(false)
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
   const onUpRef = useRef<(event: PointerEvent) => void>(() => {})
+
+  const clearSwallow = useCallback(() => {
+    if (swallowTimerRef.current !== null) {
+      window.clearTimeout(swallowTimerRef.current)
+      swallowTimerRef.current = null
+    }
+    swallowClick.current = false
+  }, [])
+
+  const armSwallow = useCallback(() => {
+    clearSwallow()
+    swallowClick.current = true
+    swallowTimerRef.current = window.setTimeout(() => {
+      swallowTimerRef.current = null
+      swallowClick.current = false
+    }, 0)
+  }, [clearSwallow])
 
   const onMove = useCallback(
     (event: PointerEvent) => {
@@ -304,6 +393,7 @@ export function useDrawerSwipeDismiss(
         }
         state.dragging = true
         state.width = content.offsetWidth
+        content.setAttribute('data-drag-settled', '')
         content.style.animation = 'none'
       }
       const now = event.timeStamp
@@ -328,15 +418,28 @@ export function useDrawerSwipeDismiss(
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
       if (!state.dragging || !content) return
-      swallowClick.current = true
+      const cancelled = event.type === 'pointercancel'
+      if (!cancelled) {
+        armSwallow()
+      }
       const velocity = event.timeStamp - state.lastT > STALE_VELOCITY_MS ? 0 : state.velocity
       const threshold = Math.min(80, state.width * 0.2)
       const dismiss =
-        event.type !== 'pointercancel' &&
-        (state.x < -threshold || (velocity < -DRAWER_DISMISS_VELOCITY && state.x < 0))
+        !cancelled && (state.x < -threshold || (velocity < -DRAWER_DISMISS_VELOCITY && state.x < 0))
       const settle = reduced ? 'none' : `transform ${SHEET_SETTLE_MS}ms ${SHEET_EASE}`
       if (!dismiss) {
         placeLeftDrawer(content, 0, state.width, settle)
+        if (reduced) {
+          settlingRef.current = false
+          clearSnapBackInlineStyles(content)
+          return
+        }
+        settlingRef.current = true
+        settleTimerRef.current = window.setTimeout(() => {
+          settleTimerRef.current = null
+          settlingRef.current = false
+          clearSnapBackInlineStyles(content)
+        }, SHEET_SETTLE_MS)
         return
       }
       content.setAttribute('data-drag-dismissed', '')
@@ -344,17 +447,19 @@ export function useDrawerSwipeDismiss(
       if (overlay) overlay.style.animation = 'none'
       const finish = (): void => {
         dismissTimerRef.current = null
-        swallowClick.current = false
+        settlingRef.current = false
+        clearSwallow()
         onDismissRef.current()
       }
       if (reduced) {
         finish()
         return
       }
+      settlingRef.current = true
       placeLeftDrawer(content, -state.width, state.width, settle)
       dismissTimerRef.current = window.setTimeout(finish, SHEET_SETTLE_MS)
     },
-    [contentRef, onMove, reduced]
+    [armSwallow, clearSwallow, contentRef, onMove, reduced]
   )
   onUpRef.current = onUp
 
@@ -364,11 +469,17 @@ export function useDrawerSwipeDismiss(
         window.clearTimeout(dismissTimerRef.current)
         dismissTimerRef.current = null
       }
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current)
+        settleTimerRef.current = null
+      }
+      clearSwallow()
+      settlingRef.current = false
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     },
-    [onMove, onUp]
+    [clearSwallow, onMove, onUp]
   )
 
   const onPointerDown = useCallback(
@@ -384,27 +495,37 @@ export function useDrawerSwipeDismiss(
       }
       const content = contentRef.current
       let caught = false
-      let baseX = 0
       if (dismissTimerRef.current !== null) {
         window.clearTimeout(dismissTimerRef.current)
         dismissTimerRef.current = null
         caught = true
         content?.removeAttribute('data-drag-dismissed')
       }
-      if (content) {
-        baseX = Math.min(0, readTranslateAxis(content, 'x'))
-        if (caught || baseX < 0) {
-          caught = true
-          content.style.animation = 'none'
-          placeLeftDrawer(content, baseX, content.offsetWidth, 'none')
-        }
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current)
+        settleTimerRef.current = null
+        caught = true
+      }
+      if (settlingRef.current) {
+        settlingRef.current = false
+        caught = true
+      }
+      let baseX = 0
+      let liveX = 0
+      if (caught && content) {
+        liveX = readTranslateAxis(content, 'x')
+        // Convert rubber-banded rightward offsets back to unscaled drag space so tracking never jumps.
+        baseX = liveX > 0 ? liveX / RUBBER_BAND : liveX
+        content.setAttribute('data-drag-settled', '')
+        content.style.animation = 'none'
+        placeLeftDrawer(content, liveX, content.offsetWidth, 'none')
       }
       drag.current = {
         id: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
         baseX,
-        x: baseX,
+        x: liveX,
         lastX: event.clientX,
         lastT: event.timeStamp,
         velocity: 0,
@@ -418,12 +539,15 @@ export function useDrawerSwipeDismiss(
     [contentRef, onMove, onUp]
   )
 
-  const onClickCapture = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    if (!swallowClick.current) return
-    swallowClick.current = false
-    event.preventDefault()
-    event.stopPropagation()
-  }, [])
+  const onClickCapture = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!swallowClick.current) return
+      clearSwallow()
+      event.preventDefault()
+      event.stopPropagation()
+    },
+    [clearSwallow]
+  )
 
   return { onPointerDown, onClickCapture }
 }

@@ -934,6 +934,13 @@
   animation: none;
 }
 
+/* After a sheet or drawer snaps back from a gesture drag, suppress only its
+   open entry animation so clearing inline animation never replays slide-in,
+   while Radix's `data-state="closed"` slide-out exit still runs on close. */
+[data-sheet][data-state="open"][data-drag-settled] {
+  animation: none;
+}
+
 @keyframes termul-popover-fade-in {
   from {
     opacity: 0;

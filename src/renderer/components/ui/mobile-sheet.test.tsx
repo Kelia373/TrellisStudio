@@ -384,4 +384,41 @@ describe('MobileSheetContent drag release', () => {
     expect(sheet.style.transform).toBe('')
     fireEvent(window, pointer('pointerup', 200, 30))
   })
+
+  it('does not swallow the next tap after a cancelled drag', () => {
+    render(<Harness />)
+    const sheet = openSheet()
+    const handle = within(sheet).getByRole('button', { name: 'Close' })
+    fireEvent(handle, pointer('pointerdown', 100, 0))
+    fireEvent(window, pointer('pointermove', 130, 10))
+    fireEvent(window, pointer('pointercancel', 130, 20))
+
+    // Next tap on the close handle activates normally instead of being swallowed.
+    fireEvent.click(handle)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('clears inline animation override after snap-back settles so later closes can animate out', () => {
+    vi.useFakeTimers()
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    try {
+      render(<Harness />)
+      const sheet = openSheet()
+      const handle = within(sheet).getByRole('button', { name: 'Close' })
+      // Pull slightly past slop and hold before releasing so velocity is 0 (snap-back, not flick).
+      fireEvent(handle, pointer('pointerdown', 100, 0))
+      fireEvent(window, pointer('pointermove', 120, 10))
+      expect(sheet.style.animation).toBe('none')
+      fireEvent(window, pointer('pointerup', 120, 200))
+
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+      expect(sheet.style.animation).toBe('')
+      expect(sheet).toHaveAttribute('data-drag-settled')
+    } finally {
+      height.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })
