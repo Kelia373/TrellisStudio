@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use client::http::{HttpError, HttpRequest, Method};
 use model::Level;
@@ -26,8 +27,49 @@ pub struct ExplorerHost {
     geometry: RefCell<Geometry>,
 }
 
+/// The desktop shell's openers for the row menu: a file in its default app, and a row shown
+/// in the system file manager. Unset on the web, where React leaves those items out.
+#[derive(Clone, Copy)]
+pub struct Openers {
+    pub open_external: fn(&str) -> Result<(), String>,
+    pub reveal: fn(&str) -> Result<(), String>,
+}
+
+static OPENERS: OnceLock<Openers> = OnceLock::new();
+
+/// Sets the desktop openers; call before the app runs.
+pub fn set_openers(openers: Openers) {
+    let _ = OPENERS.set(openers);
+}
+
 pub(crate) fn hooks() -> Hooks<State> {
-    Hooks { file_drag, open_terminal }
+    let desktop = OPENERS.get().is_some();
+    Hooks {
+        file_drag,
+        open_terminal,
+        open_external: desktop.then_some(open_external as fn(&mut State, &str)),
+        reveal: desktop.then_some(reveal as fn(&mut State, &str)),
+    }
+}
+
+/// `openWithExternal`.
+fn open_external(s: &mut State, path: &str) {
+    if let Some(o) = OPENERS.get()
+        && let Err(e) = (o.open_external)(path)
+    {
+        log::warn!("[explorer] open with external app failed: {e}");
+        s.toasts.push(s.now, ToastKind::Error, format!("Failed to open file: {e}"), None);
+    }
+}
+
+/// `showInFileManager`.
+fn reveal(s: &mut State, path: &str) {
+    if let Some(o) = OPENERS.get()
+        && let Err(e) = (o.reveal)(path)
+    {
+        log::warn!("[explorer] reveal in file manager failed: {e}");
+        s.toasts.push(s.now, ToastKind::Error, format!("Failed to reveal in file manager: {e}"), None);
+    }
 }
 
 pub(crate) fn get(s: &State) -> &ui::explorer::Explorer {
@@ -124,7 +166,9 @@ impl State {
             Op::Create { path, kind: Kind::File } => ("/fs/write", json!({ "path": path, "content": "", "expected": "absent" })),
             Op::Create { path, kind: Kind::Folder } => ("/fs/mkdir", json!({ "path": path })),
             Op::Rename { from, to } => ("/fs/rename", json!({ "from": from, "to": to })),
-            Op::Copy { from, to } => ("/fs/copy", json!({ "from": from, "to": to })),
+            // `copyPath`: a folder copies as a new empty folder.
+            Op::Copy { to, dir: true, .. } => ("/fs/mkdir", json!({ "path": to })),
+            Op::Copy { from, to, dir: false } => ("/fs/copy", json!({ "from": from, "to": to })),
             Op::Delete { entry } => ("/fs/delete", json!({ "path": entry.path, "recursive": entry.dir })),
         };
         log::info!("[explorer] {path} {op:?}");

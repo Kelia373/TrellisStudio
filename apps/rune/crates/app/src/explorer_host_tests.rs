@@ -60,3 +60,49 @@ fn renaming_a_folder_moves_every_open_file_inside_it_with_its_edits() {
     assert_eq!(buffer(&s, "/w/alpha/srcx.rs"), Some(("xdisk".into(), true)), "a sibling sharing the prefix stays");
     assert!(s.workspace.files.get("/w/alpha/lib/deep/b.rs").is_some());
 }
+
+/// The app with its project's folder listed as `a.rs` and `b.rs`, on screen.
+fn listed_tree() -> rune::Runtime<State> {
+    let mut rt = crate::tests::runtime_at((1280.0, 800.0));
+    rt.update_if(|s, _tx| {
+        let root = s.active_project().and_then(|p| p.path.clone()).expect("the project has a folder");
+        let file = |name: &str| Entry { name: name.into(), path: format!("{root}/{name}"), dir: false, ignored: false };
+        let entries = vec![file("a.rs"), file("b.rs")];
+        s.explorer.step(Tree::Root(Some(root.clone())));
+        s.explorer.step(Tree::Listed { dir: root, result: Ok(entries) });
+        s.explorer.effects.clear();
+        s.layout_step(model::shell_layout::Event::SetSidePanelVisible(serde_json::json!(true)));
+        true
+    });
+    rt.frame(0.05);
+    rt.frame(0.1);
+    rt
+}
+
+fn shortcut(rt: &mut rune::Runtime<State>, key: Key) {
+    rt.update_if(|s, tx| crate::keys::on_key(s, &KeyEvent { key: key.clone(), mods: Mods::default() }, tx));
+    rt.frame(0.2);
+}
+
+#[test]
+fn the_rename_and_delete_shortcuts_act_on_the_explorer_only_while_it_has_focus() {
+    let mut rt = listed_tree();
+    let root = rt.state.explorer.tree.root.clone().expect("a root");
+    let a = format!("{root}/a.rs");
+    rt.update_if(|s, _tx| {
+        s.explorer.step(Tree::Select(a.clone()));
+        true
+    });
+    shortcut(&mut rt, Key::Function(2));
+    assert!(rt.state.explorer.tree.inline.is_none(), "F2 elsewhere leaves the explorer alone");
+    crate::tests::tap(&mut rt, &ui::explorer::row_key(&a));
+    shortcut(&mut rt, Key::Delete);
+    assert_eq!(rt.state.explorer.tree.deleting.len(), 1, "Delete asks to delete the selection");
+    rt.update_if(|s, _tx| {
+        s.explorer.step(Tree::CancelDelete);
+        true
+    });
+    crate::tests::tap(&mut rt, &ui::explorer::row_key(&a));
+    shortcut(&mut rt, Key::Function(2));
+    assert!(matches!(&rt.state.explorer.tree.inline, Some(model::explorer::Inline::Rename { entry }) if entry.path == a));
+}

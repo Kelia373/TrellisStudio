@@ -18,7 +18,7 @@ use model::explorer::{self as store, Effect, Event, Inline};
 use rune::{PointerPress, TextEdit};
 
 pub use phone::{FILES, PHONE_NAME_KEY, PhoneHooks, files_sheet, phone_confirm};
-pub use view::{Hooks, NAME_KEY, TREE_KEY, confirm, header_actions, layer, row_key, view};
+pub use view::{Hooks, NAME_KEY, TREE_KEY, confirm, delete_key, has_focus, header_actions, layer, rename_key, row_key, view};
 
 /// A file row dragged toward a pane (`startFileDrag`).
 #[derive(Clone, Debug, PartialEq)]

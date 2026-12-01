@@ -302,7 +302,7 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
         if dir {
             lens(s).browse(tapped.clone());
         } else {
-            lens(s).tree.selected = Some(tapped.clone());
+            lens(s).step(Event::Select(tapped.clone()));
             (hooks.open_file)(s, &tapped);
         }
     });
@@ -315,7 +315,7 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
 
 /// The Files sheet's delete confirm (`MobileFileExplorer`'s `AlertDialog`).
 pub fn phone_confirm<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Tokens, layer: &mut Vec<El>) {
-    let Some(entry) = &get(s).tree.deleting else { return };
+    let Some(entry) = get(s).tree.deleting.first() else { return };
     let message = if entry.dir {
         "This will delete the folder and all its contents. This cannot be undone."
     } else {

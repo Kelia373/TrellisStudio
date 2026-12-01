@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Effect, Entry, Event, Explorer, Inline, Kind, Listing, Nav, Op, Row, parent_of, step};
+use super::{Clipboard, Effect, Entry, Event, Explorer, Inline, Kind, Listing, Nav, Op, Row, Selection, free_name, parent_of, step};
 
 fn file(path: &str) -> Entry {
     Entry { name: path.rsplit('/').next().unwrap().into(), path: path.into(), dir: false, ignored: false }
@@ -127,14 +127,15 @@ fn delete_asks_first_then_forgets_the_folder_and_closes_its_tabs() {
     step(&mut x, Event::Press("/p/src".into()));
     step(&mut x, Event::Listed { dir: "/p/src".into(), result: Ok(vec![file("/p/src/main.rs")]) });
     step(&mut x, Event::RequestDelete("/p/src".into()));
-    let entry = x.deleting.clone().expect("the confirm opens");
-    assert_eq!((super::delete_title(&entry), super::delete_message(&entry).as_str()), ("Delete folder", "Delete \"src\"? This cannot be undone."));
+    let entry = x.deleting.first().cloned().expect("the confirm opens");
+    let title = super::delete_title(&x.deleting);
+    assert_eq!((title.as_str(), super::delete_message(&x.deleting).as_str()), ("Delete folder", "Delete \"src\"? This cannot be undone."));
     let fx = step(&mut x, Event::ConfirmDelete);
     assert_eq!(fx, [Effect::Run(Op::Delete { entry: entry.clone() })]);
     assert_eq!(step(&mut x, Event::ConfirmDelete), [], "a second confirm while busy sends nothing");
     let fx = step(&mut x, Event::Done { op: Op::Delete { entry }, result: Ok(()) });
     assert_eq!(fx, [Effect::List("/p".into()), Effect::Deleted { path: "/p/src".into() }]);
-    assert_eq!((x.deleting.clone(), x.busy), (None, false));
+    assert_eq!((x.deleting.clone(), x.busy), (vec![], false));
     assert!(!x.listings.contains_key("/p/src") && !x.open.contains("/p/src"));
     assert_eq!(x.listings.get("/p").map(|l| matches!(l, Listing::Ready(_))), Some(true));
 }
@@ -157,11 +158,11 @@ fn parent_of_keeps_the_root_slash() {
 fn duplicate_copies_beside_the_entry_with_copy_before_the_extension() {
     let mut x = tree();
     let fx = step(&mut x, Event::Duplicate("/p/README.md".into()));
-    let op = Op::Copy { from: "/p/README.md".into(), to: "/p/README copy.md".into() };
+    let op = Op::Copy { from: "/p/README.md".into(), to: "/p/README copy.md".into(), dir: false };
     assert_eq!(fx, [Effect::Run(op.clone())]);
     assert_eq!(step(&mut x, Event::Done { op, result: Ok(()) }), [Effect::List("/p".into())]);
     let fx = step(&mut x, Event::Duplicate("/p/src".into()));
-    assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/src".into(), to: "/p/src copy".into() })]);
+    assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/src".into(), to: "/p/src copy".into(), dir: true })]);
 }
 
 #[test]
@@ -170,4 +171,167 @@ fn browsing_a_folder_lists_it_once_without_opening_it() {
     assert_eq!(step(&mut x, Event::Browse("/p/src".into())), [Effect::List("/p/src".into())]);
     assert_eq!(step(&mut x, Event::Browse("/p/src".into())), []);
     assert!(!x.open.contains("/p/src"));
+}
+
+/// `/p` with `src/` open holding `main.rs` and `lib.rs`, then `README.md`.
+fn open_tree() -> Explorer {
+    let mut x = tree();
+    step(&mut x, Event::Press("/p/src".into()));
+    step(&mut x, Event::Listed { dir: "/p/src".into(), result: Ok(vec![file("/p/src/main.rs"), file("/p/src/lib.rs")]) });
+    x
+}
+
+fn selection(x: &Explorer) -> Vec<&str> {
+    x.selection.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn ctrl_click_toggles_and_shift_click_selects_the_visible_range() {
+    let mut x = open_tree();
+    step(&mut x, Event::Press("/p/src/main.rs".into()));
+    step(&mut x, Event::ToggleSelect("/p/README.md".into()));
+    assert_eq!(selection(&x), ["/p/README.md", "/p/src/main.rs"]);
+    assert_eq!(x.selection_of("/p/README.md"), Selection::Primary, "the last clicked row is the keycap");
+    assert_eq!(x.selection_of("/p/src/main.rs"), Selection::Multi);
+    step(&mut x, Event::ToggleSelect("/p/README.md".into()));
+    assert_eq!(selection(&x), ["/p/src/main.rs"]);
+    step(&mut x, Event::Select("/p/src".into()));
+    step(&mut x, Event::SelectRange("/p/src/lib.rs".into()));
+    assert_eq!(selection(&x), ["/p/src", "/p/src/lib.rs", "/p/src/main.rs"]);
+    assert_eq!(x.selected.as_deref(), Some("/p/src/lib.rs"));
+    step(&mut x, Event::SelectAll);
+    assert_eq!(x.selection.len(), 4);
+    step(&mut x, Event::MenuOn("/p/README.md".into()));
+    assert_eq!(x.selection.len(), 4, "a right click inside the selection keeps it");
+    step(&mut x, Event::ClearSelection);
+    step(&mut x, Event::MenuOn("/p/README.md".into()));
+    assert_eq!(selection(&x), ["/p/README.md"]);
+}
+
+#[test]
+fn copy_then_paste_into_a_folder_names_around_what_is_there() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/src/main.rs".into()));
+    step(&mut x, Event::ToggleSelect("/p/README.md".into()));
+    step(&mut x, Event::Copy);
+    assert_eq!(x.clipboard, Some(Clipboard { cut: false, paths: vec!["/p/README.md".into(), "/p/src/main.rs".into()] }));
+    let fx = step(&mut x, Event::Paste(Some("/p/src".into())));
+    assert_eq!(
+        fx,
+        [
+            Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/src/README.md".into(), dir: false }),
+            Effect::Run(Op::Copy { from: "/p/src/main.rs".into(), to: "/p/src/main (copy).rs".into(), dir: false }),
+        ]
+    );
+    assert!(x.clipboard.is_some(), "a copy clipboard pastes again");
+}
+
+#[test]
+fn cut_then_paste_waits_for_an_unlisted_folder_then_moves_and_empties_the_clipboard() {
+    let mut x = tree();
+    step(&mut x, Event::Select("/p/README.md".into()));
+    step(&mut x, Event::Cut);
+    assert_eq!(step(&mut x, Event::Paste(Some("/p/src".into()))), [Effect::List("/p/src".into())]);
+    let fx = step(&mut x, Event::Listed { dir: "/p/src".into(), result: Ok(vec![file("/p/src/README.md")]) });
+    let op = Op::Rename { from: "/p/README.md".into(), to: "/p/src/README (copy).md".into() };
+    assert_eq!(fx, [Effect::Run(op.clone())]);
+    assert_eq!(x.clipboard, None);
+    let fx = step(&mut x, Event::Done { op, result: Ok(()) });
+    assert!(fx.contains(&Effect::List("/p/src".into())) && fx.contains(&Effect::List("/p".into())), "both folders list again: {fx:?}");
+    assert_eq!(selection(&x), ["/p/src/README (copy).md"]);
+}
+
+#[test]
+fn cut_into_its_own_folder_or_into_itself_moves_nothing() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/src".into()));
+    step(&mut x, Event::Cut);
+    let fx = step(&mut x, Event::Paste(Some("/p/src".into())));
+    assert_eq!(fx, [Effect::Toast("Cannot move src into itself".into())]);
+    step(&mut x, Event::Select("/p/src".into()));
+    step(&mut x, Event::Cut);
+    assert_eq!(step(&mut x, Event::Paste(Some("/p".into()))), []);
+}
+
+#[test]
+fn paste_without_a_folder_targets_the_selection_then_the_root() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/README.md".into()));
+    step(&mut x, Event::Copy);
+    step(&mut x, Event::Select("/p/src/main.rs".into()));
+    let fx = step(&mut x, Event::Paste(None));
+    assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/src/README.md".into(), dir: false })]);
+    step(&mut x, Event::ClearSelection);
+    let fx = step(&mut x, Event::Paste(None));
+    assert_eq!(fx, [Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/README (copy).md".into(), dir: false })]);
+}
+
+#[test]
+fn duplicate_selection_names_each_copy_with_copy_in_brackets() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/src".into()));
+    step(&mut x, Event::ToggleSelect("/p/README.md".into()));
+    let fx = step(&mut x, Event::DuplicateSelection);
+    assert_eq!(
+        fx,
+        [
+            Effect::Run(Op::Copy { from: "/p/README.md".into(), to: "/p/README (copy).md".into(), dir: false }),
+            Effect::Run(Op::Copy { from: "/p/src".into(), to: "/p/src (copy)".into(), dir: true }),
+        ]
+    );
+}
+
+#[test]
+fn free_name_counts_past_taken_copies() {
+    let taken = ["a.txt", "a (copy).txt", "a (copy 2).txt"].map(String::from).into_iter().collect();
+    assert_eq!(free_name("a.txt", &taken, false), "a (copy 3).txt");
+    assert_eq!(free_name("b", &taken, false), "b");
+    assert_eq!(free_name(".env", &taken, true), ".env (copy)");
+}
+
+#[test]
+fn delete_of_the_selection_skips_nested_entries_and_keeps_the_failures_open() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/src".into()));
+    step(&mut x, Event::ToggleSelect("/p/src/main.rs".into()));
+    step(&mut x, Event::ToggleSelect("/p/README.md".into()));
+    step(&mut x, Event::RequestDeleteSelection(Some("/p/README.md".into())));
+    let names: Vec<&str> = x.deleting.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["README.md", "src"], "main.rs goes with its folder");
+    assert_eq!(super::delete_title(&x.deleting), "Delete 2 items");
+    assert_eq!(super::delete_message(&x.deleting), "Delete \"README.md\", \"src\"? This cannot be undone.");
+    let fx = step(&mut x, Event::ConfirmDelete);
+    assert_eq!(fx.len(), 2);
+    let (readme, src) = (x.deleting[0].clone(), x.deleting[1].clone());
+    let fx = step(&mut x, Event::Done { op: Op::Delete { entry: readme }, result: Ok(()) });
+    assert!(fx.contains(&Effect::Deleted { path: "/p/README.md".into() }));
+    assert!(x.busy, "one answer is still out");
+    let fx = step(&mut x, Event::Done { op: Op::Delete { entry: src.clone() }, result: Err("busy".into()) });
+    assert!(fx.contains(&Effect::Toast("Failed to delete /p/src: busy".into())), "{fx:?}");
+    assert_eq!((x.deleting.clone(), x.busy), (vec![src], false));
+    assert!(x.selection.is_empty());
+}
+
+#[test]
+fn delete_on_a_row_outside_the_selection_takes_only_that_row_and_many_list_a_count() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/src/main.rs".into()));
+    step(&mut x, Event::RequestDeleteSelection(Some("/p/README.md".into())));
+    assert_eq!(x.deleting.len(), 1);
+    step(&mut x, Event::CancelDelete);
+    assert!(x.deleting.is_empty());
+    let many = [file("/p/a"), file("/p/b"), file("/p/c"), file("/p/d")];
+    assert_eq!(super::delete_message(&many), "Delete 4 items? This cannot be undone.");
+}
+
+#[test]
+fn the_rename_key_renames_only_a_single_selection() {
+    let mut x = open_tree();
+    step(&mut x, Event::Select("/p/README.md".into()));
+    step(&mut x, Event::ToggleSelect("/p/src".into()));
+    step(&mut x, Event::RenameSelection);
+    assert!(x.inline.is_none());
+    step(&mut x, Event::Select("/p/README.md".into()));
+    step(&mut x, Event::RenameSelection);
+    assert!(matches!(&x.inline, Some(Inline::Rename { entry }) if entry.path == "/p/README.md"));
 }

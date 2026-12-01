@@ -36,6 +36,29 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("{program}: {e}"))
 }
 
+/// Shows `path` in the system file manager, selected where the platform can (Finder's `-R`,
+/// Explorer's `/select`); elsewhere its folder opens (a folder opens itself).
+pub fn reveal_path(path: &str) -> Result<(), String> {
+    let path = Path::new(path);
+    if cfg!(target_os = "macos") {
+        log::info!("[opener] open -R {}", path.display());
+        return Command::new("open").arg("-R").arg(path).spawn().map(|_| ()).map_err(|e| format!("open: {e}"));
+    }
+    if cfg!(target_os = "windows") {
+        log::info!("[opener] explorer /select {}", path.display());
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path);
+        return Command::new("explorer").arg(arg).spawn().map(|_| ()).map_err(|e| format!("explorer: {e}"));
+    }
+    let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    open_path(dir)
+}
+
+/// Opens a file in its default app (`openWithExternalApp`).
+pub fn open_external(path: &str) -> Result<(), String> {
+    open_path(Path::new(path))
+}
+
 pub fn reveal_logs(s: &mut State) {
     let file = log_file();
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();

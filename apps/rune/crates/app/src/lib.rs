@@ -198,6 +198,7 @@ use ui::workspace::{Uuids, Workspace};
 pub use host::Host;
 pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
+pub use explorer_host::{Openers as ExplorerOpeners, set_openers as set_explorer_openers};
 pub use view::view;
 
 /// What the window shows.
