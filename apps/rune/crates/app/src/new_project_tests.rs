@@ -144,7 +144,7 @@ fn advanced_options_scaffold_a_template_with_git_and_its_env_vars() {
     assert_eq!(added[0]["color"], "green");
     let id = added[0]["id"].as_str().unwrap().to_owned();
     let known = rt.state.projects.prefs.known.iter().find(|(p, _)| *p == id).map(|(_, f)| f.clone()).expect("remembered before the reply");
-    assert_eq!(known.default_shell.as_deref(), Some("bash"));
+    assert_eq!(known.default_shell.as_deref(), Some(if cfg!(windows) { "powershell" } else { "bash" }));
     assert_eq!(known.env_vars.as_ref().map(Vec::len), Some(2));
     assert!(rt.state.new_project_registered(&id, Ok(())));
     assert!(rt.state.new_project.runs.is_empty(), "git init done: no probe");
