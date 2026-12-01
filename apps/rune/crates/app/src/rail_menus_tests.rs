@@ -111,6 +111,10 @@ fn the_add_menu_creates_a_project_and_a_group() {
     typed(&mut rt, "/w/omega");
     enter(&mut rt);
     assert_eq!(rt.state.overlays.top(), None);
+    // The creation run makes the folder first, then registers it.
+    let run = rt.state.new_project.runs[0].id;
+    rt.state.answer_run(run, Ok(Value::Null));
+    rt.invalidate();
     let added = calls(&rt, WsRequestType::AddProject);
     assert_eq!(added.len(), 1);
     assert_eq!(

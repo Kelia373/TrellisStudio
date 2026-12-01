@@ -668,6 +668,7 @@ impl State {
                 self.agents_catalog_read(&Err(e.to_string()));
             }
         }
+        self.folder_picker_catalog_settled();
     }
 
     pub(crate) fn selector_replied(&mut self, call: SelectorCall, result: Result<Option<Value>, WsError>) {

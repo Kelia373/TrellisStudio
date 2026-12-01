@@ -61,6 +61,12 @@ pub enum Fetch {
     Automation(crate::automations::AutoFetch),
     /// A `/canvas/*` route or `/fs/ls` for opening a project's canvas.
     Canvas(crate::canvas_host::CanvasFetch),
+    /// `/fs/browse` of the folder picker's listing, tagged with its session.
+    Browse { session: u64, path: String },
+    /// `/fs/ls` of the new project's folder: is it empty?
+    FolderEmpty(String),
+    /// A step of a new project's creation run.
+    NewProject(u64),
 }
 
 pub type Fetched = (Fetch, Result<Value, HttpError>);
