@@ -25,10 +25,17 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab) -> Option<El> {
     let Tab::Diff { id, cwd, path, staged } = tab else {
         return None;
     };
+    let header = header(t, id, path, *staged);
+    let body = diff_body(s, t, id, cwd, path, *staged);
+    Some(col().key(format!("tab-body-{id}")).w_full().grow(1.0).min_h(0.0).child(header).child(body))
+}
+
+/// The diff's header: the file, its folder and the side shown.
+pub fn header(t: &Tokens, id: &str, path: &str, staged: bool) -> El {
     let c = &t.colors;
     let (name, dir) = split_path(path);
-    let side = if *staged { "Staged" } else { "Unstaged" };
-    let header = row()
+    let side = if staged { "Staged" } else { "Unstaged" };
+    row()
         .key(format!("diff-header-{id}"))
         .w_full()
         .h(36.0)
@@ -39,9 +46,7 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab) -> Option<El> {
         .child(icon(glyph("FileDiff"), 13.0).color(c.muted_foreground))
         .child(text(name.to_owned()).font(sans(12.0, 500.0, 16.0)).color(c.foreground).single_line())
         .child(text(dir.to_owned()).font(sans(MICRO, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate().min_w(0.0).grow(1.0))
-        .child(text(side).font(sans(MICRO, 400.0, 16.0)).color(c.muted_foreground));
-    let body = diff_body(s, t, id, cwd, path, *staged);
-    Some(col().key(format!("tab-body-{id}")).w_full().grow(1.0).min_h(0.0).child(header).child(body))
+        .child(text(side).font(sans(MICRO, 400.0, 16.0)).color(c.muted_foreground))
 }
 
 /// The diff of one file side under view key `id`: the view, its read failure, or a note.

@@ -25,9 +25,15 @@ pub const BRANCH_MENU: &str = "git-branch-menu";
 pub const CREATE_BRANCH: &str = "git-create-branch";
 pub const SWITCH_BRANCH: &str = "git-switch-branch";
 pub const STASH_MENU: &str = "git-stash-menu";
+/// The Git tab's own branch and stash menus: apart from the side panel's, so each anchors to
+/// and returns focus to the trigger that opened it.
+pub const TAB_BRANCH_MENU: &str = "git-tab-branch-menu";
+pub const TAB_STASH_MENU: &str = "git-tab-stash-menu";
 pub const STASH_DIALOG: &str = "git-stash-dialog";
 pub const DISCARD_CONFIRM: &str = "git-discard-confirm";
 pub const AMEND_CONFIRM: &str = "git-amend-confirm";
+/// The phone commit box's "More actions" menu (Publish branch) before an upstream exists.
+pub const PUSH_MENU: &str = "git-push-menu";
 /// The phone's Git changes sheet (`MobileWorkspaceShell`'s git sheet).
 pub const GIT_SHEET: &str = "git-sheet";
 
@@ -50,6 +56,8 @@ enum Then {
     StashThenSwitch { cwd: String, name: String },
     SwitchThenPop { cwd: String, name: String },
     Pop { name: String },
+    /// A staged diff read for the commit message generation started under this token.
+    Generate { token: u64, cwd: String, path: String },
 }
 
 /// A working-tree diff open in a tab or the phone sheet. `hunks` is captured with `text`:
@@ -105,7 +113,20 @@ pub struct GitUi {
     pub filter: TextEdit,
     pub committing: bool,
     pub pushing: bool,
+    /// `isGenerating`: a commit message is being generated.
+    pub generating: bool,
+    /// The generation in flight, kept until it settles even when the repository changed.
+    pub(crate) generation: Option<crate::git_generate::Generation>,
+    /// `generationToken`: bumped by each generation and by a repository change.
+    pub(crate) generation_token: u64,
     pub mutating: bool,
+    /// The working copy the open discard, branch or stash dialog acts on: the one of the
+    /// surface (side panel or Git tab) it was opened from.
+    pub(crate) dialog_cwd: Option<String>,
+    /// The working copy the selected file belongs to.
+    pub selected_cwd: Option<String>,
+    /// The Git tabs' working copies apart from the panel's: when each was last refreshed.
+    tab_reads: HashMap<String, f64>,
     /// The paths the discard confirm names.
     pub discard: Vec<String>,
     /// The branch the uncommitted-changes dialog switches to.
@@ -122,9 +143,9 @@ pub struct GitUi {
 }
 
 impl GitUi {
-    /// Whether a write is running, so the panel's write controls are off.
+    /// Whether a write or a generation is running, so the panel's write controls are off.
     pub fn busy(&self) -> bool {
-        self.mutating || self.committing || self.pushing
+        self.mutating || self.committing || self.pushing || self.generating
     }
 }
 
@@ -319,6 +340,7 @@ impl State {
             Then::Diff(key) => {
                 self.git.reading.remove(&key);
             }
+            Then::Generate { token, cwd, path } => self.git_generation_diff_read(token, &cwd, &path),
             Then::StashThenSwitch { cwd, name } => match failed {
                 Some(error) => self.switch_failed(&error),
                 None => self.git_action(Event::BranchSwitch(cwd.clone(), name.clone()), Then::SwitchThenPop { cwd, name }),
@@ -374,11 +396,49 @@ impl State {
             }
             self.git_step(Event::RefreshWorkingCopy(cwd.clone()));
         }
+        let tab_next = self.refresh_tab_cwds(&cwd);
         self.read_open_diffs();
         self.copy_branch(&cwd);
-        let next = self.git.read.as_ref().map(|(_, at)| at + POLL_SECS);
+        let next = self.git.read.as_ref().map(|(_, at)| at + POLL_SECS).into_iter().chain(tab_next).reduce(f64::min);
         let trailing = self.git.due.iter().map(|(_, at)| at / 1000.0).reduce(f64::min);
         [next, trailing].into_iter().flatten().reduce(f64::min)
+    }
+
+    /// The working copies of the open Git tabs (`GitPanel cwd={tab.cwd}`), each once.
+    pub(crate) fn git_tab_cwds(&self) -> Vec<String> {
+        let Some(root) = self.workspace.record().map(|_| self.workspace.root()) else {
+            return Vec::new();
+        };
+        let mut cwds: Vec<String> = Vec::new();
+        for tab in model::workspace::leaves(root).into_iter().flat_map(|leaf| leaf.tabs.iter()) {
+            if let Tab::Git { cwd, .. } = tab
+                && !cwd.is_empty()
+                && !cwds.contains(cwd)
+            {
+                cwds.push(cwd.clone());
+            }
+        }
+        cwds
+    }
+
+    /// A Git tab on another working copy than the panel's (a worktree) reads its own status,
+    /// branches and stashes on the same 30 s poll. Returns when the next read is due.
+    fn refresh_tab_cwds(&mut self, panel: &str) -> Option<f64> {
+        let cwds: Vec<String> = self.git_tab_cwds().into_iter().filter(|c| c != panel).collect();
+        self.git.tab_reads.retain(|cwd, _| cwds.contains(cwd));
+        for cwd in &cwds {
+            let read = self.git.tab_reads.get(cwd).copied();
+            if read.is_some_and(|at| self.now - at < POLL_SECS) {
+                continue;
+            }
+            self.git.tab_reads.insert(cwd.clone(), self.now);
+            if read.is_none() {
+                self.git_step(Event::FetchStashes(cwd.clone()));
+                self.git_step(Event::FetchBranches(cwd.clone()));
+            }
+            self.git_step(Event::RefreshWorkingCopy(cwd.clone()));
+        }
+        self.git.tab_reads.values().map(|at| at + POLL_SECS).reduce(f64::min)
     }
 
     /// `use-git-actions`' reset when the repo changes: the commit box, amend and its confirm,
@@ -389,6 +449,8 @@ impl State {
             return;
         }
         self.git.draft_cwd = Some(cwd.to_owned());
+        // A generation still running answers into nothing: its token is stale now.
+        self.git.generation_token += 1;
         self.git.summary = TextEdit::default();
         self.git.description = TextEdit::default();
         self.git.amend = false;
@@ -398,7 +460,10 @@ impl State {
         self.git.new_branch = TextEdit::default();
         self.git.stash_message = TextEdit::default();
         self.git.selected_staged = false;
-        for key in [AMEND_CONFIRM, DISCARD_CONFIRM, SWITCH_BRANCH, CREATE_BRANCH, STASH_DIALOG, BRANCH_MENU, STASH_MENU] {
+        self.git.selected_cwd = None;
+        self.git.dialog_cwd = None;
+        let menus = [BRANCH_MENU, STASH_MENU, TAB_BRANCH_MENU, TAB_STASH_MENU, PUSH_MENU];
+        for key in [AMEND_CONFIRM, DISCARD_CONFIRM, SWITCH_BRANCH, CREATE_BRANCH, STASH_DIALOG].into_iter().chain(menus) {
             self.overlays.close(key);
         }
         if self.git.cache.selected_file.is_some() {
@@ -442,6 +507,11 @@ impl State {
             .flat_map(|leaf| leaf.tabs.iter())
             .filter_map(|tab| match tab {
                 Tab::Diff { id, cwd, path, staged } => Some((id.clone(), cwd.clone(), path.clone(), *staged)),
+                // A Git tab shows the selected file when it belongs to the tab's working copy.
+                Tab::Git { id, cwd } => {
+                    let file = self.git.cache.selected_file.clone()?;
+                    (self.git.selected_cwd.as_deref() == Some(cwd.as_str())).then(|| (id.clone(), cwd.clone(), file, self.git.selected_staged))
+                }
                 _ => None,
             })
             .chain(self.sheet_diff())
@@ -481,8 +551,29 @@ impl State {
         }
     }
 
-    pub(crate) fn git_stage(&mut self, paths: Vec<String>) {
-        let Some(cwd) = self.git_cwd() else { return };
+    /// A staged diff read for the generation started under `token`.
+    pub(crate) fn git_generation_read(&mut self, cwd: String, path: String, token: u64) {
+        let quiet = Some(git::FetchDiffOptions { notify: Some(false) });
+        let event = Event::FetchDiff(cwd.clone(), path.clone(), true, quiet);
+        self.git_action(event, Then::Generate { token, cwd, path });
+    }
+
+    /// The diff keys an open diff tab, Git tab or the phone sheet shows.
+    pub(crate) fn git_shown_diff(&self, cwd: &str, path: &str, staged: bool) -> bool {
+        let key = git::diff_key(cwd, path, staged);
+        let Some(root) = self.workspace.record().map(|_| self.workspace.root()) else {
+            return false;
+        };
+        let selected = self.git.cache.selected_file.as_deref() == Some(path)
+            && self.git.selected_staged == staged
+            && self.git.selected_cwd.as_deref().is_some_and(|c| git::diff_key(c, path, staged) == key);
+        selected
+            || model::workspace::leaves(root).into_iter().flat_map(|leaf| leaf.tabs.iter()).any(|tab| {
+                matches!(tab, Tab::Diff { cwd: c, path: p, staged: st, .. } if git::diff_key(c, p, *st) == key)
+            })
+    }
+
+    pub(crate) fn git_stage(&mut self, cwd: String, paths: Vec<String>) {
         if paths.is_empty() || self.git.busy() {
             return;
         }
@@ -490,8 +581,7 @@ impl State {
         self.git_action(Event::StageFiles(cwd, paths), Then::Toast { ok: None, fail: "Failed to stage" });
     }
 
-    pub(crate) fn git_unstage(&mut self, paths: Vec<String>) {
-        let Some(cwd) = self.git_cwd() else { return };
+    pub(crate) fn git_unstage(&mut self, cwd: String, paths: Vec<String>) {
         if paths.is_empty() || self.git.busy() {
             return;
         }
@@ -519,26 +609,24 @@ impl State {
         self.git_action(Event::UnstageHunk(cwd, path, hunk_patch), Then::Toast { ok: None, fail: "Failed to unstage hunk" });
     }
 
-    /// `requestDiscard`: the confirm names the paths.
     /// Discards `paths` (relative to `root`) for a chat's Changes panel.
     pub(crate) fn git_chat_discard(&mut self, session: String, cwd: String, root: String, paths: Vec<String>) {
         self.git_action(Event::DiscardFiles(root.clone(), paths), Then::ChatDiscard { session, cwd, root });
     }
 
-    pub(crate) fn git_request_discard(&mut self, paths: Vec<String>) {
-        if paths.is_empty() {
+    /// `requestDiscard`: the confirm names the paths.
+    pub(crate) fn git_request_discard(&mut self, cwd: String, paths: Vec<String>) {
+        if paths.is_empty() || self.git.generating {
             return;
         }
+        self.git.dialog_cwd = Some(cwd);
         self.git.discard = paths;
         self.overlays.open(DISCARD_CONFIRM);
     }
 
     pub(crate) fn git_confirm_discard(&mut self) {
-        let Some(cwd) = self.git_cwd() else { return };
-        if self.git.draft_cwd.as_deref() != Some(cwd.as_str()) {
-            self.git_reset_drafts(&cwd);
-            return;
-        }
+        // A project switch closes the confirm and forgets its working copy.
+        let Some(cwd) = self.git.dialog_cwd.clone() else { return };
         let paths = self.git.discard.clone();
         if paths.is_empty() || self.git.mutating {
             return;
@@ -571,6 +659,7 @@ impl State {
         let staged = context.as_ref().map_or(0, |c| c.staged_count);
         !self.git.summary.text.trim().is_empty()
             && !self.git.committing
+            && !self.git.generating
             && !self.git.pushing
             && if self.git.amend { context.is_some_and(|c| c.has_head) } else { staged > 0 }
     }
@@ -597,9 +686,8 @@ impl State {
         self.git_action(event, Then::Commit { amend });
     }
 
-    pub(crate) fn git_push(&mut self) {
-        let Some(cwd) = self.git_cwd() else { return };
-        if self.git.pushing || self.git.committing {
+    pub(crate) fn git_push(&mut self, cwd: String) {
+        if self.git.pushing || self.git.committing || self.git.generating {
             return;
         }
         self.git.pushing = true;
@@ -607,10 +695,14 @@ impl State {
     }
 
     /// `handleSwitchBranch`: with uncommitted changes, ask how to carry them first.
-    pub(crate) fn git_switch_branch(&mut self, name: String) {
-        let Some(cwd) = self.git_cwd() else { return };
+    pub(crate) fn git_switch_branch(&mut self, cwd: String, name: String) {
         self.overlays.close(BRANCH_MENU);
+        self.overlays.close(TAB_BRANCH_MENU);
+        if self.git.generating {
+            return;
+        }
         if !self.git.cache.statuses(&cwd).is_empty() {
+            self.git.dialog_cwd = Some(cwd);
             self.git.pending_branch = Some(name);
             self.overlays.open(SWITCH_BRANCH);
             return;
@@ -622,7 +714,7 @@ impl State {
 
     /// `handleExecuteSwitchBranch`: bring the changes along, or stash, switch and pop.
     pub(crate) fn git_execute_switch(&mut self, stash: bool) {
-        let (Some(cwd), Some(name)) = (self.git_cwd(), self.git.pending_branch.take()) else {
+        let (Some(cwd), Some(name)) = (self.git.dialog_cwd.clone(), self.git.pending_branch.take()) else {
             return;
         };
         self.overlays.close(SWITCH_BRANCH);
@@ -636,8 +728,17 @@ impl State {
         }
     }
 
+    /// Opens a dialog (create branch, stash) for the working copy of the surface pressed.
+    pub(crate) fn git_open_dialog(&mut self, cwd: String, dialog: &str) {
+        self.git.dialog_cwd = Some(cwd);
+        self.overlays.open(dialog);
+    }
+
     pub(crate) fn git_create_branch(&mut self) {
-        let Some(cwd) = self.git_cwd() else { return };
+        let Some(cwd) = self.git.dialog_cwd.clone() else { return };
+        if self.git.generating {
+            return;
+        }
         let name = self.git.new_branch.text.trim().to_owned();
         if name.is_empty() {
             return;
@@ -650,7 +751,10 @@ impl State {
     }
 
     pub(crate) fn git_stash_save(&mut self) {
-        let Some(cwd) = self.git_cwd() else { return };
+        let Some(cwd) = self.git.dialog_cwd.clone() else { return };
+        if self.git.generating {
+            return;
+        }
         let message = Some(self.git.stash_message.text.trim().to_owned()).filter(|m| !m.is_empty());
         let untracked = self.git.stash_untracked;
         self.overlays.close(STASH_DIALOG);
@@ -661,9 +765,12 @@ impl State {
     }
 
     /// Apply, pop or drop stash `index`.
-    pub(crate) fn git_stash(&mut self, op: StashOp, index: u32) {
-        let Some(cwd) = self.git_cwd() else { return };
+    pub(crate) fn git_stash(&mut self, cwd: String, op: StashOp, index: u32) {
         self.overlays.close(STASH_MENU);
+        self.overlays.close(TAB_STASH_MENU);
+        if self.git.generating {
+            return;
+        }
         self.git.mutating = true;
         let (event, done, fail) = match op {
             StashOp::Apply => (Event::StashApply(cwd.clone(), index), "applied", "Failed to apply stash"),
@@ -673,12 +780,23 @@ impl State {
         self.git_action(event, Then::Stash { cwd, ok: format!("Stash@{{{index}}} {done}"), fail });
     }
 
+    /// A file row's click in the Git tab `tab_id`: select it; the tab shows its diff beside
+    /// the list.
+    pub(crate) fn git_select_in_tab(&mut self, tab_id: &str, cwd: String, path: String, staged: bool) {
+        self.git_step(Event::SetSelectedFile(Some(path.clone())));
+        self.git.selected_staged = staged;
+        self.git.selected_cwd = Some(cwd.clone());
+        self.git.diff_views.remove(tab_id);
+        self.read_diff(cwd, path, staged);
+    }
+
     /// A file row's plain click: select it and open its diff tab. In the phone sheet the
     /// selection is the stack pointer: the sheet shows that file's diff in place.
     pub(crate) fn git_open_diff(&mut self, path: String, staged: bool) {
         let Some(cwd) = self.git_cwd() else { return };
         self.git_step(Event::SetSelectedFile(Some(path.clone())));
         self.git.selected_staged = staged;
+        self.git.selected_cwd = Some(cwd.clone());
         if self.overlays.is_open(GIT_SHEET) {
             self.git.diff_views.remove(GIT_SHEET);
             self.read_diff(cwd, path, staged);

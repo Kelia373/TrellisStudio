@@ -121,6 +121,9 @@ impl State {
 
     /// The host's answer to an agent, session or switch command.
     pub(crate) fn agent_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        if let Effect::DisposeEphemeralSession { session_id, .. } = &effect {
+            self.forget_oneshot_session(session_id);
+        }
         let authenticate = matches!(effect, Effect::Authenticate { .. });
         let sign_in_response = match &effect {
             Effect::RespondElicitation { agent_id, request_id, action } => Some((agent_id.clone(), request_id.clone(), action.clone())),

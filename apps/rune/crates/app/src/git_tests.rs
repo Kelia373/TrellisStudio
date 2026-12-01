@@ -127,7 +127,7 @@ fn the_poll_rereads_after_30_seconds_only() {
 fn staging_a_row_posts_the_stage_then_refreshes() {
     let mut s = on_alpha();
     answer_all(&mut s, host);
-    s.git_stage(vec!["src/a.rs".into()]);
+    s.git_stage("/w/alpha".into(), vec!["src/a.rs".into()]);
     assert!(s.git.mutating);
     let paths = answer_all(&mut s, host);
     assert_eq!(paths[..2], ["/git/stage".to_owned(), "/git/status".to_owned()]);
@@ -165,7 +165,7 @@ fn a_refused_commit_toasts_the_host_message() {
 fn switching_with_changes_asks_first_and_stash_switch_pops_after() {
     let mut s = on_alpha();
     answer_all(&mut s, host);
-    s.git_switch_branch("main".into());
+    s.git_switch_branch("/w/alpha".into(), "main".into());
     assert!(s.overlays.is_open(SWITCH_BRANCH));
     assert!(s.git.unsent.is_empty());
     s.git_execute_switch(true);
@@ -218,6 +218,30 @@ fn the_git_tab_shows_the_changed_file_count_and_the_panel_lists_the_files() {
         .flat_map(|l| l.tabs.iter())
         .any(|t| matches!(t, model::workspace::Tab::Diff { path, staged: false, .. } if path == "src/a.rs"));
     assert!(opened, "a row click opens its diff tab");
+}
+
+#[test]
+fn the_git_tab_lists_the_files_and_shows_the_picked_ones_diff_in_place() {
+    let mut rt = crate::tests::runtime_at((1280.0, 800.0));
+    for call in 7..=10 {
+        rt.state.apply(read_reply(call, Value::Null));
+    }
+    rt.state.now = 1.0;
+    rt.state.git_tick();
+    answer_all(&mut rt.state, host);
+    rt.state.workspace.step(model::workspace::Event::AddGitTab("/w/alpha".into(), None));
+    rt.invalidate();
+    rt.frame(0.05);
+    rt.frame(0.066);
+    assert!(crate::tests::present(&rt, "git-tab-changes"), "the Git tab has a body");
+    assert!(crate::tests::present(&rt, "git-tab-commit-box"), "with the commit composer");
+    crate::tests::tap(&mut rt, "git-tab-unstaged-src/a.rs");
+    assert_eq!(rt.state.git.cache.selected_file.as_deref(), Some("src/a.rs"));
+    let diff_tab = model::workspace::leaves(rt.state.workspace.root())
+        .iter()
+        .flat_map(|l| l.tabs.iter())
+        .any(|t| matches!(t, model::workspace::Tab::Diff { .. }));
+    assert!(!diff_tab, "the Git tab shows the diff beside its list instead of opening a tab");
 }
 
 #[test]
@@ -319,19 +343,19 @@ fn switching_projects_clears_the_commit_box_amend_and_selection() {
 fn a_lost_stash_drop_rereads_the_list_and_its_retry_resends_the_same_id() {
     let mut s = on_alpha();
     answer_all(&mut s, host);
-    s.git_stash(StashOp::Drop, 0);
+    s.git_stash("/w/alpha".into(), StashOp::Drop, 0);
     let (task, first) = s.git.unsent.remove(0);
     assert_eq!(first.path, "/git/stash-drop");
     let id = first.command_id.clone().expect("a ledgered drop");
     s.git_replied(task, Err(client::http::HttpError::Network("connection reset".into())));
     assert!(s.git.unsent.iter().any(|(_, r)| r.path.starts_with("/git/stash-list")), "the list is read again");
     s.git.unsent.clear();
-    s.git_stash(StashOp::Drop, 0);
+    s.git_stash("/w/alpha".into(), StashOp::Drop, 0);
     let (task, retry) = s.git.unsent.remove(0);
     assert_eq!(retry.command_id.as_deref(), Some(id.as_str()), "the host answers the retry from its ledger");
     s.git_replied(task, Ok(Value::Null));
     s.git.unsent.clear();
-    s.git_stash(StashOp::Drop, 0);
+    s.git_stash("/w/alpha".into(), StashOp::Drop, 0);
     let (_, next) = s.git.unsent.remove(0);
     assert_ne!(next.command_id.as_deref(), Some(id.as_str()), "a settled id is not reused");
 }
@@ -350,4 +374,55 @@ fn a_fresh_route_never_reuses_an_unresolved_id() {
     let retry = s.git.unsent.iter().find(|(_, r)| r.path == "/git/commit").map(|(_, r)| r.command_id.clone());
     assert!(retry.is_some());
     assert_ne!(retry.unwrap(), first.command_id, "a commit carries content its key cannot name");
+}
+
+#[test]
+fn a_partly_staged_file_lights_only_the_side_shown() {
+    let mut s = on_alpha();
+    answer_all(&mut s, |path| match path {
+        "/git/status" => json!([{ "path": "src/a.rs", "status": "modified", "staged": true }, { "path": "src/a.rs", "status": "modified", "staged": false }]),
+        p => host(p),
+    });
+    s.git_open_diff("src/a.rs".into(), false);
+    use crate::git_view::row_state;
+    use ui::git::RowState;
+    assert_eq!(row_state(&s, "/w/alpha", "src/a.rs", false), RowState::Active);
+    assert_eq!(row_state(&s, "/w/alpha", "src/a.rs", true), RowState::Idle, "the staged row stays unlit");
+    assert_eq!(row_state(&s, "/w/other", "src/a.rs", false), RowState::Idle, "another working copy's row stays unlit");
+}
+
+#[test]
+fn the_panel_and_the_git_tab_open_menus_of_their_own() {
+    let mut rt = crate::tests::runtime_at((1280.0, 800.0));
+    for call in 7..=10 {
+        rt.state.apply(read_reply(call, Value::Null));
+    }
+    rt.state.now = 1.0;
+    rt.state.git_tick();
+    answer_all(&mut rt.state, host);
+    rt.state.workspace.step(model::workspace::Event::AddGitTab("/w/alpha".into(), None));
+    rt.invalidate();
+    rt.frame(0.05);
+    rt.frame(0.066);
+    crate::tests::tap(&mut rt, "git-tab-branch-button");
+    assert!(rt.state.overlays.is_open(TAB_BRANCH_MENU));
+    assert!(!rt.state.overlays.is_open(BRANCH_MENU), "the side panel's menu stays shut");
+}
+
+#[test]
+fn a_git_tab_on_a_worktree_reads_and_writes_its_own_working_copy() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.workspace.step(model::workspace::Event::AddGitTab("/w/alpha-wt".into(), None));
+    s.git_tick();
+    let bodies: Vec<String> = s.git.unsent.iter().map(|(_, r)| format!("{:?}", r.body)).collect();
+    assert!(bodies.iter().any(|b| b.contains("/w/alpha-wt")), "the worktree's status is read: {bodies:?}");
+    answer_all(&mut s, |path| match path {
+        "/git/status" => json!([{ "path": "wt.rs", "status": "modified", "staged": false }]),
+        p => host(p),
+    });
+    assert!(s.git.cache.statuses("/w/alpha-wt").iter().any(|f| f.path == "wt.rs"));
+    s.git_stage("/w/alpha-wt".into(), vec!["wt.rs".into()]);
+    let stage = s.git.unsent.iter().find(|(_, r)| r.path == "/git/stage").map(|(_, r)| format!("{:?}", r.body)).expect("a stage call");
+    assert!(stage.contains("/w/alpha-wt"), "the stage goes to the tab's working copy");
 }
