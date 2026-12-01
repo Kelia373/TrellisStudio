@@ -487,6 +487,16 @@ async function ensureInputsInVolume(
   }
 }
 
+export function requireModalEnv(env: Record<string, string | undefined> = process.env): void {
+  const hasId = Boolean(env.MODAL_TOKEN_ID?.trim())
+  const hasSecret = Boolean(env.MODAL_TOKEN_SECRET?.trim())
+  if (!hasId || !hasSecret) {
+    throw new Error(
+      'MODAL_TOKEN_ID and MODAL_TOKEN_SECRET must be exported in the environment (never stored in ~/.modal.toml or the repo)'
+    )
+  }
+}
+
 export async function runAudit(opts: AuditCliOptions): Promise<number> {
   const cells = buildCellMatrix({
     runs: opts.runs,
@@ -502,6 +512,8 @@ export async function runAudit(opts: AuditCliOptions): Promise<number> {
     console.error(budget.message)
     return 1
   }
+
+  requireModalEnv()
 
   const fullSha = await resolveFullSha(opts.repo, opts.sha)
   const runId = opts.runId ?? generateRunId(fullSha)

@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import path from 'node:path'
-import { buildCellMatrix, checkBudget, estimateCostUsd, parseAuditArgs } from '../modal/audit'
+import {
+  buildCellMatrix,
+  checkBudget,
+  estimateCostUsd,
+  parseAuditArgs,
+  requireModalEnv
+} from '../modal/audit'
 
 const AUDIT_CLI = path.resolve(import.meta.dir, '../modal/audit.ts')
 
@@ -208,5 +214,13 @@ describe('Modal audit matrix and budget guard', () => {
     expect(() => parseAuditArgs(['--sha', 'not-a-sha!'])).toThrow(/--sha/)
     expect(() => parseAuditArgs(['--sha', '3114971b6e3c', '--minutes', '60'])).toThrow(/--minutes/)
     expect(() => buildCellMatrix({ runs: 1, minutes: 60 })).toThrow(/minutes/)
+  })
+
+  test('requireModalEnv requires MODAL_TOKEN_ID and MODAL_TOKEN_SECRET from environment', () => {
+    expect(() => requireModalEnv({})).toThrow(/MODAL_TOKEN_ID/)
+    expect(() => requireModalEnv({ MODAL_TOKEN_ID: 'only-id' })).toThrow(/MODAL_TOKEN_SECRET/)
+    expect(() =>
+      requireModalEnv({ MODAL_TOKEN_ID: 'id-val', MODAL_TOKEN_SECRET: 'sec-val' })
+    ).not.toThrow()
   })
 })

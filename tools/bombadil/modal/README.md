@@ -7,9 +7,24 @@ serially on a local host.
 ## Prerequisites
 
 - GitHub CLI (`gh`) authenticated with access to `gnoviawan/troupe` Actions artifacts.
-- Modal CLI (`modal`) authenticated via `modal token new`, with a monthly
-  spending limit configured in the Modal workspace dashboard.
+- Modal CLI (`modal`) installed, with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`
+  exported in your shell environment (and a monthly spending limit configured in
+  the Modal workspace dashboard). `audit.ts` reads `MODAL_TOKEN_ID` and
+  `MODAL_TOKEN_SECRET` from the environment only; never write them into
+  `~/.modal.toml`, the repo, or a Modal secret.
 - The target commit SHA must include `tools/bombadil/run.ts` (landed by Q2).
+
+```sh
+export MODAL_TOKEN_ID=...
+export MODAL_TOKEN_SECRET=...
+```
+
+To verify Chromium, Bombadil 0.8.0, and credential isolation inside the Modal
+image without waiting for Q2:
+
+```sh
+TROUPE_AUDIT_SHA=<sha> modal run tools/bombadil/modal/app.py::smoke_check
+```
 
 ## 1. Build matched audit inputs in CI
 

@@ -11,6 +11,7 @@ share one code path. The image holds no `gh`, no tokens, and no Modal secrets.
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -97,7 +99,7 @@ def _build_image(audit_sha: str, audit_repo: str) -> modal.Image:
         f"(git -C {REPO_DIR} fetch --depth 1 origin {sha} && "
         f"git -C {REPO_DIR} checkout FETCH_HEAD || "
         f"(git -C {REPO_DIR} fetch origin && git -C {REPO_DIR} checkout {sha})) && "
-        f"cd {REPO_DIR} && bun install --frozen-lockfile"
+        f"cd {REPO_DIR} && HK=0 bun install --frozen-lockfile"
     )
     return (
         modal.Image.debian_slim(python_version="3.12")
@@ -382,6 +384,139 @@ def explore_cell(cell: dict[str, Any]) -> dict[str, Any]:
             "duration_s": elapsed,
             "files": written,
             "summary": summary,
+        }
+
+
+@app.function(
+    image=image,
+    cpu=2,
+    memory=4096,
+    timeout=300,
+)
+def smoke_check(seconds: int = 30) -> dict[str, Any]:
+    """Verify Chromium, Bombadil 0.8.0, and credential isolation inside the Modal image."""
+    if seconds < 5 or seconds > 120:
+        raise ValueError(f"seconds must be in [5, 120], got {seconds}")
+
+    started = time.monotonic()
+    chromium_version = subprocess.run(
+        ["chromium", "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    bombadil_version = subprocess.run(
+        ["bombadil", "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    gh_path = shutil.which("gh") or ""
+    token_env_keys = sorted(k for k in os.environ if "token" in k.lower())
+
+    print(f"[smoke] chromium: {chromium_version}", flush=True)
+    print(f"[smoke] bombadil: {bombadil_version}", flush=True)
+    print(f"[smoke] which gh: {gh_path!r}", flush=True)
+    print(f"[smoke] token env keys: {token_env_keys}", flush=True)
+
+    with tempfile.TemporaryDirectory(prefix="bombadil-smoke-") as tmp_raw:
+        tmp_dir = Path(tmp_raw)
+        site_dir = tmp_dir / "site"
+        site_dir.mkdir(parents=True, exist_ok=True)
+        (site_dir / "index.html").write_text(
+            """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Bombadil Modal Smoke</title></head>
+<body>
+  <h1 id="heading">Bombadil Smoke</h1>
+  <button id="inc" type="button">Increment</button>
+  <button id="toggle" type="button">Toggle Panel</button>
+  <p id="count">0</p>
+  <div id="panel" hidden>Panel Open</div>
+  <script>
+    let n = 0;
+    document.getElementById('inc').addEventListener('click', () => {
+      n += 1;
+      document.getElementById('count').textContent = String(n);
+    });
+    document.getElementById('toggle').addEventListener('click', () => {
+      const el = document.getElementById('panel');
+      el.hidden = !el.hidden;
+    });
+  </script>
+</body>
+</html>
+""",
+            encoding="utf-8",
+        )
+
+        class _QuietServer(http.server.ThreadingHTTPServer):
+            allow_reuse_address = True
+
+        class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, directory=str(site_dir), **kwargs)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server = _QuietServer(("127.0.0.1", 0), _QuietHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        trace_bin = tmp_dir / "smoke.bin"
+        try:
+            test_proc = subprocess.run(
+                [
+                    "bombadil",
+                    "browser",
+                    "test",
+                    "--headless",
+                    "--no-sandbox",
+                    "--time-limit",
+                    f"{seconds}s",
+                    "--output-path",
+                    str(trace_bin),
+                    "--output-path-overwrite",
+                    f"http://127.0.0.1:{port}/",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        state_count = 0
+        if trace_bin.is_file():
+            trace_proc = subprocess.run(
+                ["bombadil", "trace", "--json", str(trace_bin)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if trace_proc.returncode == 0:
+                state_count = sum(1 for line in trace_proc.stdout.splitlines() if line.strip())
+
+        elapsed = round(time.monotonic() - started, 2)
+        print(
+            f"[smoke] exit={test_proc.returncode} states={state_count} duration={elapsed}s",
+            flush=True,
+        )
+        if test_proc.returncode != 0:
+            stderr_tail = "\n".join(test_proc.stderr.splitlines()[-10:])
+            print(f"[smoke] stderr tail:\n{stderr_tail}", flush=True)
+
+        return {
+            "chromium_version": chromium_version,
+            "bombadil_version": bombadil_version,
+            "gh_path": gh_path,
+            "token_env_keys": token_env_keys,
+            "exit_code": test_proc.returncode,
+            "state_count": state_count,
+            "duration_s": elapsed,
         }
 
 
