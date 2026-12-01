@@ -72,6 +72,8 @@ pub struct ProjectSettingsUi {
     pub syncing: bool,
     /// The project whose empty list `.gitignore` already filled once.
     pub autofilled: Option<String>,
+    /// The Accounts page's choices, saved with the footer Save.
+    pub accounts: crate::project_accounts::ProjectAccountsUi,
 }
 
 impl State {
@@ -93,6 +95,7 @@ impl State {
         }
         self.fetch_shells();
         self.autofill_symlinks(&p);
+        self.accounts_opened();
         self.project_policy_page_opened();
         if !self.overlays.is_open(PROJECT) {
             self.overlays.open(PROJECT);
@@ -119,6 +122,7 @@ impl State {
     /// `resetForm`: every field back to the saved project; a pending `.env` read is dropped.
     fn reset_project_form(&mut self, p: &Project) {
         let draft = Draft::of(p);
+        self.project_accounts_reset();
         let ui = &mut self.project_ui;
         ui.inited = Some(p.id.clone());
         ui.name = TextEdit::new(&draft.name);
@@ -147,7 +151,7 @@ impl State {
     }
 
     pub(crate) fn project_dirty(&self) -> bool {
-        self.project_ui.inited.is_some() && self.project_draft() != self.project_ui.base
+        self.project_ui.inited.is_some() && (self.project_draft() != self.project_ui.base || self.project_accounts_dirty())
     }
 
     /// The project the form's fields were loaded from, while it is listed and not archived.
@@ -168,7 +172,8 @@ impl State {
         self.project_ui.env = env.iter().map(EnvRow::of).collect();
         self.project_ui.dirs = dirs.iter().map(TextEdit::new).collect();
         self.project_ui.base = self.project_draft();
-        self.projects_step(ProjectEvent::UpdateProject(id, updates));
+        self.projects_step(ProjectEvent::UpdateProject(id.clone(), updates));
+        self.save_project_accounts(&id);
     }
 
     /// `handleDiscard`.

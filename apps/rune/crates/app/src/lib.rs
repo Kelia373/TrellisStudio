@@ -114,6 +114,9 @@ mod mcp_install_view;
 mod mcp_host;
 mod project_settings;
 mod project_settings_view;
+mod project_accounts;
+#[cfg(test)]
+mod project_accounts_tests;
 mod rail_view;
 mod settings;
 mod settings_accounts;

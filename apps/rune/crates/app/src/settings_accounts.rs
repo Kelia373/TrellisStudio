@@ -104,6 +104,8 @@ pub enum AccountsCall {
     LinkStart(String),
     LinkFinish(String),
     Cancel(String),
+    /// `set_project_*_account` from the project window's Save, for the project.
+    ProjectChoice(Provider, String),
 }
 
 fn index(p: Provider) -> usize {
@@ -350,6 +352,7 @@ impl State {
                     }
                 }
             }
+            AccountsCall::ProjectChoice(p, project) => self.project_account_saved_reply(p, &project, result),
             other => self.accounts_add_answered(other, result),
         }
     }
@@ -367,11 +370,11 @@ impl State {
     }
 }
 
-fn glyph(name: &str) -> &'static rune::Icon {
+pub(crate) fn glyph(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).expect("bundled icon")
 }
 
-fn dot(t: &Tokens, tone: AccountTone) -> El {
+pub(crate) fn dot(t: &Tokens, tone: AccountTone) -> El {
     let c = &t.colors;
     let fill = match tone {
         AccountTone::Ok => c.success,
@@ -383,7 +386,7 @@ fn dot(t: &Tokens, tone: AccountTone) -> El {
 }
 
 
-fn provider_data(p: Provider) -> ui::agent_icon::AgentIconData {
+pub(crate) fn provider_data(p: Provider) -> ui::agent_icon::AgentIconData {
     let template = match p {
         Provider::Claude => "claude-acp",
         Provider::Codex => "codex-acp",
@@ -400,7 +403,7 @@ fn provider_data(p: Provider) -> ui::agent_icon::AgentIconData {
 
 /// `AccountAvatar`.
 
-fn avatar(t: &Tokens, name: &str) -> El {
+pub(crate) fn avatar(t: &Tokens, name: &str) -> El {
     let c = &t.colors;
     let letter: String = name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
     row()
@@ -416,7 +419,7 @@ fn avatar(t: &Tokens, name: &str) -> El {
         .a11y_hidden()
 }
 
-fn percent_color(t: &Tokens, tone: UsageTone) -> rune::Color {
+pub(crate) fn percent_color(t: &Tokens, tone: UsageTone) -> rune::Color {
     match tone {
         UsageTone::Normal => t.colors.foreground,
         UsageTone::Warning => t.colors.warning,
@@ -425,7 +428,7 @@ fn percent_color(t: &Tokens, tone: UsageTone) -> rune::Color {
 }
 
 /// `UsageBar`: a 4 px track; any use above zero shows a sliver.
-fn bar(t: &Tokens, m: &Meter) -> El {
+pub(crate) fn bar(t: &Tokens, m: &Meter) -> El {
     let c = &t.colors;
     let fill = if m.percent > 0.0 { m.percent.clamp(1.5, 100.0) } else { 0.0 };
     let ink = match rules::usage_tone(m.percent) {

@@ -19,6 +19,7 @@ pub mod mcp_json;
 pub mod palette;
 pub mod policy;
 pub mod profiles;
+pub mod project_accounts;
 pub mod project;
 pub mod routes;
 pub mod subagents;
