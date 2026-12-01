@@ -131,6 +131,8 @@ pub(crate) enum Pending {
     SessionCommand(Box<model::acp::Effect>),
     /// An account chip's pick (`set_chat_*_account`, `set_project_*_account`).
     AccountChip(Box<crate::composer_accounts::ChipCall>),
+    /// A limit dock's `set_*_resume`.
+    LimitResume(Box<crate::limits::ResumeCall>),
 }
 
 /// A device read: not answered yet, or answered (`None` when the key is empty).
@@ -661,6 +663,7 @@ impl State {
             Pending::Selector(call) => self.selector_replied(call, result),
             Pending::SessionCommand(effect) => self.session_command_settled(*effect, result),
             Pending::AccountChip(call) => self.account_chip_answered(*call, result),
+            Pending::LimitResume(call) => self.limit_resume_answered(*call, result),
             Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
             Pending::ListChats => {
                 match result.map(|r| r.map(parse_chat_list)) {
