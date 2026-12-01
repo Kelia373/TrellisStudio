@@ -261,8 +261,11 @@ pub fn app_page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
 
 /// The project window's Computer Use page.
 pub fn project_page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
-    if s.policies.project_id.is_none() {
+    let Some(project) = s.settings_project().map(|p| p.id.as_str()) else {
         return vec![notice(t, "comu-no-project", "Open a project to set its Computer Use rules.")];
+    };
+    if !s.policies.holds(Some(project)) {
+        return vec![pv::loading(t, LOADING)];
     }
     let policy: ProjectPolicy = match ready(s, t, Which::Project) {
         Ok(p) => p,

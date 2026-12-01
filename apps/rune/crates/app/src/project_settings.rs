@@ -218,6 +218,7 @@ impl State {
                 self.select_close();
                 self.reset_project_form(&p);
                 self.autofill_symlinks(&p);
+                self.project_policy_page_opened();
                 return;
             }
             _ => {}

@@ -170,3 +170,33 @@ fn a_successful_add_clears_only_the_draft_it_sent() {
     rt.state.policy_fetched(apply(Which::App), Ok(app_policy(4, true)));
     assert_eq!(rt.state.policies.draft("comu-app-allowed-app"), "Mail");
 }
+
+#[test]
+fn the_project_page_follows_a_switch_of_the_active_project() {
+    let mut rt = runtime_with(loaded(), (1280.0, 800.0));
+    rt.state.open_project_settings(None, Some("comu"));
+    redraw(&mut rt);
+    let a = rt.state.policies.project_id.clone().expect("project");
+    rt.state.policy_fetched(read(Which::Project, Some(&a), 1), Ok(json!({ "revision": 1, "readOnly": false, "allowedApps": ["Notes"] })));
+    redraw(&mut rt);
+    assert!(words(&rt).iter().any(|w| w == "Notes"));
+    *rt.state.policies.draft_mut("comu-project-allowed-app") = rune::TextEdit::new("Calculator");
+    let b = if a == "p-b" { "p-c" } else { "p-b" };
+    rt.state.policies.sent.clear();
+    rt.state.select_project(b);
+    redraw(&mut rt);
+    assert_eq!(rt.state.policies.project_id.as_deref(), Some(b), "the scope follows the active project");
+    assert!(paths(&rt).last().is_some_and(|p| p.starts_with("/host/comu/policy/project?projectId=") && p.ends_with(b)));
+    assert!(words(&rt).iter().any(|w| w == "Loading Computer Use rules…"), "not the old project's rules");
+    assert!(!words(&rt).iter().any(|w| w == "Notes"));
+    assert_eq!(rt.state.policies.draft("comu-project-allowed-app"), "", "the old project's draft goes");
+    let fetch = PolicyFetch { kind: Kind::Comu, which: Which::Project, project: Some(b.to_owned()), read: Some((1, false)), epoch: rt.state.policies.epoch };
+    rt.state.policy_fetched(fetch, Ok(json!({ "revision": 4, "readOnly": false, "allowedApps": [] })));
+    redraw(&mut rt);
+    *rt.state.policies.draft_mut("comu-project-allowed-app") = rune::TextEdit::new("Calculator");
+    redraw(&mut rt);
+    rt.state.policies.sent.clear();
+    tap(&mut rt, "add");
+    let body = rt.state.policies.sent.last().and_then(|(_, b)| b.clone()).expect("the add");
+    assert_eq!(body.get("projectId"), Some(&json!(b)), "an add goes to the new project");
+}

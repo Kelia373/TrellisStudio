@@ -219,6 +219,22 @@ impl State {
             .is_some_and(|launch| launch.signature == *recorded)
     }
 
+    /// The chat's agent was spawned keyed to the chat (`reuseScopeFor`), the launch
+    /// a chat with its own Account resolves to (an agent the model did not spawn
+    /// counts as current).
+    #[must_use]
+    pub fn runs_own_account_launch(&self, session_id: &str, config_id: &str) -> bool {
+        let Some(session) = self.sessions.get(session_id) else { return false };
+        let Some(recorded) = self.book.ensure.signatures.get(&session.agent_id) else { return true };
+        let cwd = session.rest.get("cwd").and_then(Value::as_str).unwrap_or_default();
+        let project = session.rest.get("projectId").and_then(Value::as_str);
+        self.current_launch(config_id, crate::js_trim(cwd), project, Some(session_id))
+            .is_some_and(|launch| {
+                launch.signature == *recorded
+                    && self.live_agent(&launch.reuse_key).as_deref() == Some(session.agent_id.as_str())
+            })
+    }
+
     fn hold_agent(&mut self, agent_id: &str, holder: Holder) {
         let book = &mut self.book.ensure;
         match holder {

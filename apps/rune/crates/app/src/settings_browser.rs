@@ -237,8 +237,11 @@ pub fn app_page(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>)
 
 /// `ProjectBrowserSection`.
 pub fn project_page(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
-    if s.policies.project_id.is_none() {
+    let Some(project) = s.settings_project().map(|p| p.id.as_str()) else {
         return vec![notice(t, "browser-no-project", "Open a project to set its browser rules.")];
+    };
+    if !s.policies.holds(Some(project)) {
+        return vec![pv::loading(t, LOADING)];
     }
     let policy: ProjectBrowserPolicy = match ready(s, t, Which::Project) {
         Ok(p) => p,

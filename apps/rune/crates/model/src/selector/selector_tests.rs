@@ -272,6 +272,11 @@ fn base_sort_key_matches_locale_compare_base() {
         ]
     );
     assert_eq!(tabs::base_sort_key("Éclair"), tabs::base_sort_key("eclair"));
+    // Canonically equivalent names compare equal, so a stable sort keeps their order.
+    assert_eq!(tabs::base_sort_key("E\u{301}clair"), tabs::base_sort_key("Éclair"));
+    let mut pair = vec!["E\u{301}clair", "Éclair"];
+    pair.sort_by_key(|n| tabs::base_sort_key(n));
+    assert_eq!(pair, ["E\u{301}clair", "Éclair"]);
     assert_eq!(tabs::base_sort_key("Straße"), tabs::base_sort_key("STRASSE"));
 }
 

@@ -151,6 +151,9 @@ impl State {
         {
             return sign.target.provider.name().to_owned();
         }
+        if let Some(name) = self.selector_sign_in_name(agent_id) {
+            return name;
+        }
         "Agent".to_owned()
     }
 
