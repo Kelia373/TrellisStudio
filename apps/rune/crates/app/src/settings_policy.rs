@@ -34,6 +34,9 @@ pub struct PolicyFetch {
     pub project: Option<String>,
     /// `Some((generation, for_edit))` for a read, `None` for an apply.
     pub read: Option<(u64, bool)>,
+    /// Which project scope the request was for: a scope made again for the same project
+    /// (A, then B, then A) drops the replies of the one before. `0` for the app scope.
+    pub epoch: u64,
 }
 
 #[derive(Default)]
@@ -42,6 +45,8 @@ pub struct PoliciesUi {
     pub browser_project: Scope,
     /// The project the project scopes hold.
     pub project_id: Option<String>,
+    /// Counts the project scopes made; tags each project request.
+    pub epoch: u64,
     /// Text drafts by input key.
     drafts: Vec<(&'static str, TextEdit)>,
     /// The picked action index by select key.
@@ -173,10 +178,11 @@ impl State {
                 (HttpRequest { method: Method::Post, path, body: Some(body), command_id: None }, None)
             }
         };
+        let epoch = if which == Which::Project { self.policies.epoch } else { 0 };
         #[cfg(test)]
         self.policies.sent.push((http.path.clone(), http.body.clone()));
         if let Some(host) = &mut self.host {
-            host.request(http, Fetch::Policy(PolicyFetch { kind, which, project, read }));
+            host.request(http, Fetch::Policy(PolicyFetch { kind, which, project, read, epoch }));
         }
     }
 
@@ -186,6 +192,7 @@ impl State {
             let id = self.settings_project().map(|p| p.id.clone());
             if self.policies.project_id != id {
                 self.policies.project_id = id;
+                self.policies.epoch += 1;
                 self.policies.browser_project = Scope::default();
             }
             if self.policies.project_id.is_none() {
@@ -234,8 +241,8 @@ impl State {
     }
 
     pub(crate) fn policy_fetched(&mut self, tag: PolicyFetch, result: Result<Value, HttpError>) {
-        let PolicyFetch { kind, which, project, read } = tag;
-        if which == Which::Project && project != self.policies.project_id {
+        let PolicyFetch { kind, which, project, read, epoch } = tag;
+        if which == Which::Project && (project != self.policies.project_id || epoch != self.policies.epoch) {
             return;
         }
         let result = result.map_err(failure_of);

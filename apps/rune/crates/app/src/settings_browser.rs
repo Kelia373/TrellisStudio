@@ -59,9 +59,12 @@ impl State {
             return;
         }
         let added = settled.op.get("op").and_then(Value::as_str).is_some_and(|op| op.starts_with("add_"));
+        let sent = settled.op.get("origin").and_then(Value::as_str);
         if settled.failure.is_none()
             && added
             && let Some(key) = draft_of(settled.slot)
+            // A draft typed while the add was out stays.
+            && sent == Some(self.policies.draft(key).trim())
         {
             self.policies.clear_draft(key);
         }
