@@ -378,12 +378,7 @@ impl State {
             WorktreeFetch::LaunchBranches { project } => self.launch_branches_replied(&project, result),
             WorktreeFetch::Include { progress } => self.launch_include_copied(&progress, result),
             WorktreeFetch::Remove { project, path } => self.launch_worktree_removed(&project, &path, result),
-            WorktreeFetch::SwitcherSymlinks => {
-                // Non-blocking, as in the dialog: the worktree itself exists.
-                if let Err(e) = result {
-                    log::warn!("[workspace-switcher] symlink setup failed code={}", error_code(&e));
-                }
-            }
+            WorktreeFetch::SwitcherSymlinks => self.switcher_symlinked(result),
         }
     }
 
@@ -518,6 +513,24 @@ impl State {
         self.toasts.push(self.now, ToastKind::Info, title, Some(&detail));
     }
 
+    /// The switcher's symlink setup: non-blocking (the worktree exists), but a failed request
+    /// or folder is said.
+    fn switcher_symlinked(&mut self, result: Result<Value, HttpError>) {
+        let failed = match &result {
+            Err(e) => {
+                log::warn!("[workspace-switcher] symlink setup failed code={}", error_code(e));
+                None
+            }
+            Ok(v) => Some(v.as_array().map_or(0, |rows| rows.iter().filter(|r| r.get("status").and_then(Value::as_str) == Some("failed")).count())),
+        };
+        let detail = match failed {
+            Some(0) => return,
+            Some(n) => format!("{n} symlink(s) failed."),
+            None => "Symlink setup had issues.".to_owned(),
+        };
+        self.toasts.push(self.now, ToastKind::Info, "Worktree created with symlink warnings", Some(&detail));
+    }
+
     /// Merge a listing into the project's worktrees (a failed listing leaves them).
     fn worktrees_listed(&mut self, project: &str, root: &str, result: Result<Value, HttpError>) {
         let Some(p) = self.project_by_id(project) else {
@@ -533,7 +546,6 @@ impl State {
                 if (c == "NOT_A_GIT_REPO" || c == "GIT_NOT_FOUND") && p.client.is_git_repo != Some(false) {
                     self.update_client(project, ClientFields { is_git_repo: Some(false), ..ClientFields::default() });
                 }
-                self.settle_pending_pick(project);
                 return;
             }
         };

@@ -93,6 +93,12 @@ impl State {
             self.overlays.open(crate::project_settings::LEAVE);
             return true;
         }
+        // Back on the busy dialog is Keep project; a resend in flight holds it, and the next
+        // waiting request keeps the dialog up.
+        if self.overlays.top() == Some(crate::project_busy::PROJECT_BUSY) {
+            self.dismiss_project_busy();
+            return true;
+        }
         let Some(top) = self.overlays.pop() else {
             return false;
         };

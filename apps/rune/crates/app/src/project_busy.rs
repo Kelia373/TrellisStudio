@@ -129,7 +129,7 @@ impl State {
         match result {
             Ok(_) => {
                 let name = self.project_by_id(project_id).map_or_else(|| "The project".to_owned(), |p| p.name.clone());
-                self.toasts.push(self.now, ui::overlay::ToastKind::Success, &format!("\"{name}\" is now the host default"), None);
+                self.toasts.push(self.now, ui::overlay::ToastKind::Success, format!("\"{name}\" is now the host default"), None);
             }
             Err(e) => {
                 log::warn!("[projects] set_default_project failed: {}", e.code);

@@ -148,7 +148,8 @@ impl State {
         let admitted = self.writes_admitted();
         let pick = self.worktrees.picks.entry(project.clone()).or_default();
         match act {
-            WorkspaceAct::Open(menu) => pick.open = menu,
+            // Opening or closing a menu changes no choice: nothing to save.
+            WorkspaceAct::Open(menu) => return pick.open = menu,
             WorkspaceAct::Mode(Mode::New) if !admitted => return,
             WorkspaceAct::Mode(next) => {
                 pick.touched = true;
@@ -241,7 +242,14 @@ impl State {
     fn apply_launch_isolation(&mut self, project: &str, saved: &Value) {
         let base = saved.get("baseBranch").and_then(Value::as_str).filter(|b| !b.is_empty());
         let worktree = saved.get("isolationMode").and_then(Value::as_str) == Some("worktree");
-        let Some(base) = base.filter(|_| worktree && self.can_use_worktree(project)) else { return };
+        let Some(base) = base.filter(|_| worktree && self.can_use_worktree(project)) else {
+            // A saved Current choice: a New pick left from before follows the switcher again
+            // (a fresh launcher starts there); an Existing choice stays.
+            if self.worktrees.picks.get(project).is_some_and(|p| p.mode == Mode::New) {
+                self.reset_launch_workspace(project);
+            }
+            return;
+        };
         if self.switcher_pick(project).is_some() {
             return;
         }
@@ -316,7 +324,13 @@ impl State {
         if let Some(pick) = self.worktrees.picks.get_mut(project) {
             pick.info = Some(info);
         }
+        let had_base = self.worktrees.picks.get(project).is_some_and(|p| p.base.is_some());
         self.fill_base(project);
+        // The default base a New pick waited for is the agent's saved base too.
+        let filled = self.worktrees.picks.get(project).is_some_and(|p| p.touched && p.mode == Mode::New && p.base.is_some());
+        if filled && !had_base {
+            self.persist_launch_isolation(project);
+        }
         if let (Some(root), Some(host)) = (root, &mut self.host) {
             let request = HttpRequest::get(&format!("/worktree/branches?projectPath={}", ui::composer::encode_query(&root)));
             host.request(request, Fetch::Worktree(WorktreeFetch::LaunchBranches { project: project.to_owned() }));

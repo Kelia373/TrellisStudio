@@ -138,7 +138,8 @@ impl State {
             return;
         }
         log::info!("[composer] launcher agent: {id}");
-        let changed = self.composer.picked.as_deref() != Some(id);
+        // The agent the launcher shows (the first one before any pick), not only the saved pick.
+        let changed = self.shown_agent(host).map(|a| a.id.as_str()) != Some(id);
         self.composer.picked = Some(id.to_owned());
         if changed && let Host::Launcher(project) = host {
             // The new agent's saved worktree choice replaces the last one's.

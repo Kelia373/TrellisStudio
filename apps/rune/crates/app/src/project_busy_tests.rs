@@ -152,3 +152,21 @@ fn make_default_sets_the_host_default_once() {
     assert!(rt.state.sync.defaulting.is_none());
     assert_eq!(rt.state.toasts.visible().len(), 1);
 }
+
+#[test]
+fn back_on_the_busy_dialog_keeps_the_project() {
+    let mut rt = desktop();
+    rt.update_if(|s, _| {
+        s.delete_project("p-b");
+        true
+    });
+    frame(&mut rt);
+    answer(&mut rt, Err(busy(1, 0)));
+    let sent = rt.state.sync.sent.len();
+    rt.update_if(|s, _| s.close_top());
+    frame(&mut rt);
+    assert!(rt.state.busy.requests.is_empty());
+    assert!(!rt.state.overlays.is_open(PROJECT_BUSY));
+    assert!(!present(&rt, "confirm"));
+    assert_eq!(rt.state.sync.sent.len(), sent);
+}

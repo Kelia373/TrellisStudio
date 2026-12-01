@@ -166,6 +166,7 @@ impl State {
             return;
         }
         let worktree = row.kind == wc::RowKind::Worktree;
+        self.cancel_pending_pick(project);
         self.layout_step(LayoutEvent::SetWorktreePick(project.to_owned(), worktree.then(|| Value::from(row.path.clone()))));
         log::info!("[rail] worktree switch: {}", if worktree { "a worktree" } else { "the project folder" });
         self.close_worktree_switcher();
@@ -226,6 +227,7 @@ impl State {
             }
             _ => return,
         };
+        self.cancel_pending_pick(&p.id);
         self.layout_step(LayoutEvent::SetWorktreePick(p.id, next));
     }
 
@@ -267,12 +269,14 @@ impl State {
         self.worktrees.ops.remove(&job.progress);
         self.worktrees.collapsed.remove(&job.progress);
         self.projects_step(model::projects::Event::SetWorktreeOperationLock(false));
-        let created = match result.and_then(|v| client::http::decode::<Listed>(v)) {
+        let created = match result.and_then(client::http::decode::<Listed>) {
             Ok(created) => created,
             Err(e) => {
                 // The error text only: never the branch name or anything the user typed.
                 log::warn!("[workspace-switcher] create worktree failed code={}", crate::worktrees::error_code(&e));
                 self.toast_error("Failed to create worktree", &crate::worktrees::reason(&e));
+                // git may have made the checkout before the reply was lost: list what exists.
+                self.reconcile_worktrees(&job.project);
                 return;
             }
         };
@@ -294,7 +298,13 @@ impl State {
         }
     }
 
-    /// After a listing of `project`: pick the switcher's new worktree if the listing has it.
+    /// A newer explicit choice wins over a created worktree still waiting to be listed.
+    fn cancel_pending_pick(&mut self, project: &str) {
+        self.worktrees.switcher.pending_pick.take_if(|(p, _)| p == project);
+    }
+
+    /// After a successful listing of `project`: pick the switcher's new worktree if the listing
+    /// has it (a failed listing leaves it waiting).
     pub(crate) fn settle_pending_pick(&mut self, project: &str) {
         let Some((_, path)) = self.worktrees.switcher.pending_pick.take_if(|(p, _)| p == project) else { return };
         let key = model::workspace::normalize_path(&path);
@@ -381,7 +391,7 @@ pub fn layer(s: &State, t: &'static Tokens, collapsed: bool, layer: &mut Vec<El>
         .clip_rounded(12.0)
         .child(band)
         .child(body)
-        .focus_return(&format!("project-item-{project}"));
+        .focus_return(format!("project-item-{project}"));
     let surface = ui::paint::shadows(surface.radius(12.0).fill(c.popover).border(1.0, c.border), &t.shadows.elevation_lg)
         .modal(true, |s: &mut State| s.close_worktree_switcher());
     let anchor = format!("project-item-{project}");
