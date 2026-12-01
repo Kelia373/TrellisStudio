@@ -403,7 +403,10 @@ pub(crate) fn option_sections(
         .as_ref()
         .and_then(|t| t.get("id").and_then(Value::as_str))
         .and_then(|id| live.get(id).cloned());
-    let fast_value = controls.fast_mode.as_ref().and_then(sel::stored_config_value);
+    // A pending Fast mode pick wins over the advertised value, as the Thinking control reads it.
+    let fast_value = controls.fast_mode.as_ref().and_then(|f| {
+        f.get("id").and_then(Value::as_str).and_then(|id| live.get(id).cloned()).or_else(|| sel::stored_config_value(f))
+    });
     let fast_on = controls.fast_mode.as_ref().is_some_and(|f| sel::is_fast_mode_enabled(f, fast_value.as_deref()));
     let has_toggle =
         controls.fast_mode.as_ref().is_some_and(|f| sel::opposite_fast_mode_value(f, fast_value.as_deref()).is_some());

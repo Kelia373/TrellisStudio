@@ -22,6 +22,8 @@ mod agent_switch;
 mod agent_switch_tests;
 #[cfg(test)]
 mod composer_selector_tests;
+#[cfg(test)]
+mod composer_accounts_tests;
 mod answers;
 mod browser_host;
 mod bug_report;
@@ -56,6 +58,7 @@ mod command_editor_view;
 mod command_history;
 mod composer;
 mod composer_agents;
+mod composer_accounts;
 mod composer_selector;
 mod composer_selector_setup;
 mod composer_selector_view;
@@ -135,6 +138,7 @@ mod settings_mcp_json;
 mod settings_pages;
 mod settings_profiles;
 mod settings_shortcuts;
+mod settings_subagent_picker;
 mod settings_subagents;
 #[cfg(test)]
 mod settings_tests;
@@ -493,6 +497,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.sync_new_chat(tx);
     state.link_previews_tick();
     state.read_agents();
+    state.subagents_tick();
     changed |= state.flush_chat();
     let (retried, next_retry) = state.fire_retries(now);
     let (waited, next_wait) = state.fire_readvertise_waits(now);
@@ -508,7 +513,10 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_mcp = state.mcp_tick(now);
     let next_catalog = state.catalog_tick(now);
     let next_accounts = state.accounts_tick(now);
+    let next_chips = state.account_chips_tick(now);
+    let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
+    state.model_sheet_tick();
     let next_completion = state.pump_command_editors(tx);
     state.history_tick();
     let next_first_run = state.first_run_tick(now);
@@ -535,6 +543,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_first_run,
         next_catalog,
         next_accounts,
+        next_chips,
+        next_launch_hold,
         next_selector,
         next_completion,
         next_automation,

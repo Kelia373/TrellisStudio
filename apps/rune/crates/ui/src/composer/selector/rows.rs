@@ -202,7 +202,7 @@ pub(super) fn dense_model_row<S: 'static>(
             options: opts,
             in_favorites: args.in_favorites,
         };
-        let star_w = if args.touch { 40.0 } else { 22.0 };
+        let star_w = if args.touch { 44.0 } else { 22.0 };
         let star_ink = if args.starred {
             c.warning
         } else {
@@ -255,7 +255,7 @@ pub(super) fn dense_model_row<S: 'static>(
             .key(format!("{}-edit", args.key))
             .role("button")
             .label(aria)
-            .h(if args.touch { 36.0 } else { 22.0 })
+            .h(if args.touch { 44.0 } else { 22.0 })
             .px(6.0)
             .mr(4.0)
             .gap(4.0)
@@ -315,7 +315,7 @@ pub(super) fn choice_list<S: 'static>(
     hooks: &SelectorHooks<S>,
 ) -> El {
     let c = &t.colors;
-    let row_h = if touch { 40.0 } else { 26.0 };
+    let row_h = if touch { 44.0 } else { 26.0 };
     let mut box_el = col()
         .key(key.to_owned())
         .role("menu")
