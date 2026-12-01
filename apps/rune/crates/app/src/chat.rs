@@ -349,6 +349,7 @@ impl State {
                 },
                 Effect::RequestAutomationResync => self.automation_changed(None),
                 Effect::PersistModelCatalog { config_id, catalog } => self.persist_model_catalog(config_id, catalog),
+                Effect::ActionResolved { request, .. } if self.is_launch_hold(request) => self.launch_hold_released(request),
                 other => {
                     if let Some(other) = self
                         .run_control(other)

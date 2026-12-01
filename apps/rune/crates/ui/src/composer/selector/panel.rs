@@ -324,7 +324,7 @@ fn panel_body<S: 'static>(
                 t,
                 key,
                 tab,
-                entry.id.clone(),
+                tab.config_id.clone(),
                 entry_disable_reason(entry),
                 *installing,
                 *install_blocked,

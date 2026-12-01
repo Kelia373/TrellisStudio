@@ -140,3 +140,132 @@ fn after_a_refusal_the_next_change_waits_for_the_host_to_be_read_again() {
     assert_eq!(sets.len(), 2);
     assert_eq!(sets[1].1, json!({ "maxDepth": 2 }), "the change is built on what the host holds now");
 }
+
+/// The composer's agents: Claude and Codex, plus Gemini, which no profile names yet.
+fn with_composer_agents(rt: &mut Runtime<State>) {
+    edit(rt, |s| {
+        // As the host's agent read lands: the acp model learns the configs too, so it can
+        // prepare them.
+        s.agents_loaded(Some(json!([
+            { "id": "claude-acp", "name": "Claude Agent", "command": "claude-acp" },
+            { "id": "codex-acp", "name": "Codex", "command": "codex-acp" },
+            { "id": "gemini", "name": "Gemini CLI", "command": "gemini" }
+        ])));
+        s.composer.selector.catalogs.on_read("claude-acp", Some(json!({
+            "models": { "currentModelId": "sonnet", "availableModels": [{ "modelId": "sonnet", "name": "Sonnet" }, { "modelId": "opus", "name": "Opus" }] },
+            "modes": { "currentModeId": "default", "availableModes": [{ "id": "default", "name": "Default" }, { "id": "plan", "name": "Plan" }] }
+        })));
+        s.composer.selector.catalogs.on_read("codex-acp", Some(json!({
+            "modelOption": { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gpt-5", "options": [{ "value": "gpt-5", "name": "GPT-5" }] }
+        })));
+    });
+}
+
+/// The key of the element labelled `label`.
+fn keyed(rt: &Runtime<State>, label: &str) -> String {
+    rt.elements().iter().find(|e| e.label.as_deref() == Some(label) && !e.exiting).and_then(|e| e.key.clone()).unwrap_or_else(|| panic!("nothing labelled {label}"))
+}
+
+fn last_upsert(rt: &Runtime<State>) -> Value {
+    let set = calls(rt, WsRequestType::SubagentSettingsSet).pop().expect("a save");
+    set.1["upsertProfiles"].as_array().unwrap().last().unwrap()["profile"].clone()
+}
+
+#[test]
+fn each_installed_profile_has_a_model_chip_naming_its_model() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    assert!(present(&rt, "model-chip"));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Model for claude: Sonnet")), "the saved list's current model");
+}
+
+#[test]
+fn a_model_pick_saves_it_on_the_profile() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    edit(&mut rt, |s| s.subagents_model_menu("claude", true));
+    let opus = keyed(&rt, "Opus");
+    tap(&mut rt, &opus);
+    let profile = last_upsert(&rt);
+    assert_eq!(profile["agentId"], json!("claude-acp"));
+    assert_eq!(profile["model"], json!("opus"));
+    assert_eq!(rt.state.subagents_ui.model_menu, None, "the menu closes");
+}
+
+#[test]
+fn another_agents_model_moves_the_profile_with_its_option_value() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    edit(&mut rt, |s| s.subagents_model_menu("codex-2", true));
+    let sonnet = keyed(&rt, "Claude Agent · Sonnet");
+    tap(&mut rt, &sonnet);
+    let profile = last_upsert(&rt);
+    assert_eq!((profile["id"].clone(), profile["agentId"].clone(), profile["model"].clone(), profile["mode"].clone()), (json!("codex-2"), json!("claude-acp"), json!("sonnet"), Value::Null));
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    edit(&mut rt, |s| s.subagents_pick_model("codex-2", "codex-acp", "gpt-5"));
+    assert_eq!(last_upsert(&rt)["configOptions"], json!({ "model": "gpt-5" }), "a config-option model is saved in its option too");
+}
+
+#[test]
+fn the_pickers_agents_are_the_composers_that_the_host_can_start() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    let tabs = |rt: &Runtime<State>, id: &str| {
+        let view = rt.state.subagents_view().unwrap();
+        let all = model::settings::subagents::profiles_of(&view);
+        let p = all.iter().find(|p| p["id"] == json!(id)).unwrap().clone();
+        rt.state.subagent_tabs(&p, &all).into_iter().map(|(a, _)| a).collect::<Vec<_>>()
+    };
+    assert_eq!(tabs(&rt, "codex-2"), ["claude-acp", "codex-acp"], "Gemini has no profile, so the host cannot start it");
+    assert_eq!(tabs(&rt, "claude"), ["claude-acp"], "an agent's only profile stays on it");
+    edit(&mut rt, |s| s.composer.agents.retain(|a| a.id != "claude-acp"));
+    assert_eq!(tabs(&rt, "codex-2"), ["codex-acp"], "an agent gone from the composer is gone here");
+}
+
+#[test]
+fn the_mode_row_shows_the_agents_modes_and_saves_a_pick() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    edit(&mut rt, |s| s.subagents_toggle("claude"));
+    assert!(present(&rt, "mode-field"), "the saved list's modes show at once");
+    edit(&mut rt, |s| s.subagents_mode_act("claude", ui::composer::controls::ControlAct::Mode("plan".into())));
+    assert_eq!(last_upsert(&rt)["mode"], json!("plan"));
+}
+
+#[test]
+fn an_agent_with_no_known_modes_loads_them_when_its_row_opens() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    // The agent is prepared in the open project.
+    edit(&mut rt, |s| s.select_project("p-a"));
+    edit(&mut rt, |s| s.subagents_toggle("codex"));
+    assert!(present(&rt, "mode-note"), "Loading modes… while the agent starts");
+    let cwd = rt.state.active_project().and_then(|p| p.path.clone()).unwrap_or_default();
+    let status = rt.state.chat.acp.prepare_status("codex-acp", &cwd);
+    assert!(status.preparing || status.prepared || status.error.is_some(), "opening the row prepares the agent");
+}
+
+#[test]
+fn an_open_rows_agent_is_prepared_again_when_its_prepared_chat_goes_away() {
+    let mut rt = opened();
+    with_composer_agents(&mut rt);
+    // The agent is prepared in the open project.
+    edit(&mut rt, |s| s.select_project("p-a"));
+    edit(&mut rt, |s| s.subagents_toggle("codex"));
+    let cwd = rt.state.active_project().and_then(|p| p.path.clone()).unwrap_or_default();
+    let key = model::acp::State::prepare_key("codex-acp", &cwd);
+    let busy = |rt: &Runtime<State>| {
+        let status = rt.state.chat.acp.prepare_status("codex-acp", &cwd);
+        status.preparing || status.prepared
+    };
+    assert!(busy(&rt), "opening the row prepares the agent");
+    edit(&mut rt, |s| s.acp_step(model::acp::Event::CancelPreparedChat(key.clone())));
+    assert!(!busy(&rt), "the prepared chat went away");
+    edit(&mut rt, State::subagents_tick);
+    assert!(busy(&rt), "the open row prepares its agent again");
+    edit(&mut rt, |s| s.subagents_toggle("codex"));
+    edit(&mut rt, |s| s.acp_step(model::acp::Event::CancelPreparedChat(key.clone())));
+    edit(&mut rt, State::subagents_tick);
+    assert!(!busy(&rt), "a closed row prepares nothing");
+}
