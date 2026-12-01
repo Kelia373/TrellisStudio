@@ -220,7 +220,8 @@ fn a_listing_answered_with_no_page_fails() {
     assert_eq!(
         failed,
         vec![Effect::ActionRejected {
-            message: "Error: session/list answered with no page".into()
+            message: "Error: session/list answered with no page".into(),
+            request: None,
         }]
     );
 }

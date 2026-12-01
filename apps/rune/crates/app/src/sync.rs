@@ -194,6 +194,9 @@ impl State {
     /// Takes the link and asks for everything the shell shows.
     pub(crate) fn connect(&mut self, host: Host) {
         self.chat.previews.borrow_mut().requeue_inflight();
+        if self.host.is_some() {
+            self.new_project_link_replaced();
+        }
         self.host = Some(host);
         self.begin();
         self.link_previews_tick();
