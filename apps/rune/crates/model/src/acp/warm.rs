@@ -339,6 +339,11 @@ impl State {
         self.reap_orphan_prepared_session(&session_id, None, fx);
     }
 
+    /// The keys whose prepare is in flight (`inFlightPrepared`).
+    pub(crate) fn prepare_keys_in_flight(&self) -> Vec<String> {
+        self.book.warm.in_flight.keys().cloned().collect()
+    }
+
     /// `cancelPreparedChatEntry`: the key forgets its task and its slot.
     fn cancel_prepared_entry(&mut self, key: &str) {
         self.book.warm.in_flight.remove(key);
@@ -393,6 +398,9 @@ impl State {
             session_id: session_id.to_owned(),
         });
         self.cancel_prepared_entry(key);
+        // Claiming a prepared session is a chat the user opened: an applied update is
+        // live in it now.
+        self.clear_pending_restart(key.split('\0').next());
         let mut parts = key.split('\0');
         let (config_id, cwd, mcp) = (
             parts.next().unwrap_or_default(),

@@ -479,6 +479,15 @@ impl State {
         self.spawn_agent(Value::Object(config), project_id, session_id, Some(id), fx);
     }
 
+    /// A config's update or removal: its spawns in flight give up their reuse keys, so
+    /// the next ensure starts a new process; each lands detached for its own callers.
+    pub(crate) fn detach_spawns_in_flight(&mut self, config_id: &str) {
+        self.book
+            .ensure
+            .in_flight
+            .retain(|key, _| super::queries::config_id_from_reuse_key(key) != config_id);
+    }
+
     /// The ensure's spawn answered with this agent.
     pub(crate) fn on_ensure_spawned(
         &mut self,
