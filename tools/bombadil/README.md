@@ -18,12 +18,17 @@ bun tools/bombadil/run.ts --client rune --minutes 5 --port 8196 --zoom 1.1 \
 
 # Convert a trace.jsonl dump into normalized states.jsonl
 bun tools/bombadil/states.ts /tmp/bombadil-rune/trace.jsonl /tmp/bombadil-rune/states.jsonl
+
+# Run the Bombadil harness unit tests
+bun run test tools/bombadil/__tests__
 ```
 
 Package scripts:
 
 - `bun run bombadil:run -- --client react --minutes 3 --port 8196`
 - `bun run bombadil:states -- /tmp/bombadil-rune/trace.jsonl`
+
+Use `--first-action "button:Report a bug"` with `run.ts` to force the first exploration action after boot.
 
 To replay a recorded binary trace against the same client and seeded server:
 

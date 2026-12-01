@@ -1,4 +1,4 @@
-import { always, eventually, now, weighted } from '@antithesishq/bombadil'
+import { always, eventually, next, now, weighted } from '@antithesishq/bombadil'
 import { isAction, type Range } from '@antithesishq/bombadil/actions'
 import {
   type ActionTemplate,
@@ -57,16 +57,12 @@ const needsDeviceSeed = extract((state) => {
 
 const RUNE_MIRROR_READY_SELECTOR = `${RUNE_MIRROR_SELECTOR} button, ${RUNE_MIRROR_SELECTOR} a`
 
-const onRunePath = extract((state) => state.window.location.pathname.startsWith('/rune'))
-
-const hasRuneMirror = extract((state) =>
-  Boolean(state.document.querySelector(RUNE_MIRROR_READY_SELECTOR))
-)
-
 const loadingVisible = extract((state) => {
   const doc = state.document
   const statusLoading = [...doc.querySelectorAll('[role="status"], [aria-busy="true"]')].some(
     (el) => {
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1) return false
       const name = `${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`
       return /loading/i.test(name)
     }
@@ -82,10 +78,13 @@ const readyToExplore = extract((state) => {
   if (!storage.getItem('termul.webAuthToken')) return false
   if (state.window.location.hash.startsWith('#token=')) return false
   const isRune = state.window.location.pathname.startsWith('/rune')
-  if (isRune && !state.document.querySelector(RUNE_MIRROR_READY_SELECTOR)) return false
-  const statusEl = state.document.querySelector('#status')
-  if (statusEl && /loading/i.test(statusEl.textContent ?? '')) return false
-  return true
+  if (isRune) {
+    if (!state.document.querySelector(RUNE_MIRROR_READY_SELECTOR)) return false
+    const statusEl = state.document.querySelector('#status')
+    if (statusEl && /loading/i.test(statusEl.textContent ?? '')) return false
+    return true
+  }
+  return Boolean(state.document.querySelector('button, a[href], [role="button"]'))
 })
 
 const pendingFirstAction = extract((state) => {
@@ -179,7 +178,7 @@ export const pinBombadilDevice = actions(() => (needsDeviceSeed.current ? [seedD
 
 export const waitWhileBooting = actions(() => {
   if (needsDeviceSeed.current) return []
-  if ((onRunePath.current && !hasRuneMirror.current) || loadingVisible.current) {
+  if (!readyToExplore.current || uiState.current.controls.length === 0) {
     return [waitForBoot()]
   }
   return []
@@ -194,7 +193,7 @@ function hasPendingForcedAction(): boolean {
 }
 
 export const forcedFirstAction = actions(() => {
-  if (!readyToExplore.current || loadingVisible.current) return []
+  if (!readyToExplore.current) return []
   const forced = pendingFirstAction.current
   if (!forced) return []
   const present = uiState.current.controls.some(
@@ -255,7 +254,7 @@ export const explore = weighted([
   [1, scroll],
   [1, pressEscapeOnDialog],
   [1, waitOnce]
-]).when(() => readyToExplore.current && !loadingVisible.current && !hasPendingForcedAction())
+]).when(() => readyToExplore.current && !hasPendingForcedAction())
 
 export const loadingNeverStuck = always(
   now(() => !needsDeviceSeed.current && loadingVisible.current).implies(
@@ -283,7 +282,13 @@ export const chatRouteHasComposer = always(
 )
 
 export const escapeClosesDialog = always(
-  now(() => pressedEscape.current && uiState.current.dialog !== null).implies(
-    eventually(() => uiState.current.dialog === null).within(2, 'seconds')
-  )
+  now(() => {
+    const before = uiState.current.dialog
+    if (before === null) return true
+    return next(
+      now(() => pressedEscape.current).implies(
+        eventually(() => uiState.current.dialog !== before).within(2, 'seconds')
+      )
+    )
+  })
 )

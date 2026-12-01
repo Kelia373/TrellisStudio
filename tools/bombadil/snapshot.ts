@@ -223,7 +223,7 @@ function resolveDialogName(document: Document, dialog: Element): string {
   if (ariaLabel) return ariaLabel
   const labelledBy = resolveLabelledBy(document, dialog)
   if (labelledBy) return labelledBy
-  const heading = dialog.querySelector('h1, h2, h3, [role="heading"]')
+  const heading = dialog.querySelector('h1, h2, h3, h4, [role="heading"]')
   const headingText = cleanText(heading?.textContent)
   if (headingText) return headingText
   return 'Dialog'

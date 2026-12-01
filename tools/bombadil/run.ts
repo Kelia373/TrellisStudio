@@ -6,7 +6,15 @@
  *   bun tools/bombadil/run.ts --client <react|rune> --minutes 5 --port 8196 [--zoom 1.0] [--out <dir>]
  */
 
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { seededServerArgs } from '../../tests/e2e/seeded-server-args'
@@ -53,6 +61,7 @@ export function validatePort(port: number): void {
 }
 
 export function checkGhAuthIsolated(env: Record<string, string | undefined>): void {
+  if (!Bun.which('gh')) return
   const proc = Bun.spawnSync(['gh', 'auth', 'status'], {
     env,
     stdout: 'pipe',
@@ -120,6 +129,26 @@ function resolveBombadilBinary(): string {
   return 'bombadil'
 }
 
+function newestPlaywrightChrome(): string | undefined {
+  const cacheDir =
+    process.env.PLAYWRIGHT_BROWSERS_PATH?.trim() || path.join(os.homedir(), '.cache/ms-playwright')
+  if (!existsSync(cacheDir)) return undefined
+  const revisions = readdirSync(cacheDir)
+    .map((entry) => {
+      const match = entry.match(/^chromium-(\d+)$/)
+      return match ? { entry, rev: Number(match[1]) } : null
+    })
+    .filter((item): item is { entry: string; rev: number } => item !== null)
+    .sort((a, b) => b.rev - a.rev)
+  for (const { entry } of revisions) {
+    for (const rel of ['chrome-linux64/chrome', 'chrome-linux/chrome']) {
+      const candidate = path.join(cacheDir, entry, rel)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
 async function resolveChromeExecutable(): Promise<string | undefined> {
   const fromEnv = process.env.CHROME?.trim()
   if (fromEnv && existsSync(fromEnv)) return fromEnv
@@ -127,6 +156,8 @@ async function resolveChromeExecutable(): Promise<string | undefined> {
     const found = Bun.which(bin)
     if (found) return found
   }
+  const cached = newestPlaywrightChrome()
+  if (cached) return cached
   try {
     const { chromium } = await import('playwright')
     const pwPath = chromium.executablePath()
