@@ -5,7 +5,6 @@
 //! answer fills the commit box unless the repository changed meanwhile.
 
 use model::acp::Event as AcpEvent;
-use model::git::{Event, FetchDiffOptions};
 use rune::TextEdit;
 use serde_json::Value;
 use ui::overlay::ToastKind;
@@ -116,31 +115,41 @@ impl State {
         }
         self.git.generation = Some(Generation { token, cwd: cwd.clone(), paths: paths.clone(), waiting: paths.len(), request: None });
         for path in paths {
-            let quiet = Some(FetchDiffOptions { notify: Some(false) });
-            self.git_generation_read(Event::FetchDiff(cwd.clone(), path, true, quiet), token);
+            self.git_generation_read(cwd.clone(), path, token);
+        }
+    }
+
+    /// Drops a staged diff the generation read from the cache, unless a diff view shows it.
+    fn forget_generation_diff(&mut self, cwd: &str, path: &str) {
+        if !self.git_shown_diff(cwd, path, true) {
+            self.git.cache.forget_diff(cwd, path, true);
         }
     }
 
     /// One staged diff read ended.
-    pub(crate) fn git_generation_diff_read(&mut self, token: u64) {
+    pub(crate) fn git_generation_diff_read(&mut self, token: u64, cwd: &str, path: &str) {
         let Some(run) = self.git.generation.as_mut().filter(|g| g.token == token && g.request.is_none()) else {
-            return;
+            // A read of a generation already settled: nothing will use it.
+            return self.forget_generation_diff(cwd, path);
         };
         run.waiting = run.waiting.saturating_sub(1);
         if run.waiting > 0 {
             return;
         }
         let run = run.clone();
+        // Taken out of the cache whatever the outcome: the prompt gets its own copy.
         let mut sections = Vec::with_capacity(run.paths.len());
+        let mut failure: Option<String> = None;
         for path in &run.paths {
             match (self.git.cache.diff(&run.cwd, path, true), self.git.cache.diff_error(&run.cwd, path, true)) {
-                (_, Some(error)) => {
-                    let error = error.to_owned();
-                    return self.git_generation_failed(&error);
-                }
+                (_, Some(error)) => failure = failure.or_else(|| Some(error.to_owned())),
                 (Some(diff), None) => sections.push((path.clone(), diff.to_owned())),
-                (None, None) => return self.git_generation_failed(CHANGED),
+                (None, None) => failure = failure.or_else(|| Some(CHANGED.to_owned())),
             }
+            self.forget_generation_diff(&run.cwd, path);
+        }
+        if let Some(error) = failure {
+            return self.git_generation_failed(&error);
         }
         let mut latest = self.staged_paths(&run.cwd);
         let mut asked = run.paths.clone();

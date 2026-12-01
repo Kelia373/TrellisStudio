@@ -176,7 +176,7 @@ fn while_generating_the_write_controls_are_off() {
     assert!(s.git.busy());
     assert!(!s.git_can_commit());
     assert!(!s.git_can_generate());
-    s.git_push();
+    s.git_push("/w/alpha".into());
     assert!(!s.git.pushing);
 }
 
@@ -190,4 +190,77 @@ fn the_staged_diff_wraps_each_file_and_drops_empty_ones() {
     assert_eq!(grouped(120_000), "120,000");
     assert_eq!(grouped(1_234_567), "1,234,567");
     assert_eq!(grouped(999), "999");
+}
+
+/// Starts a generation and answers its staged diff read with `diff` (an error for `Err`).
+fn generate_with(s: &mut State, diff: Result<Value, &str>) {
+    s.git_generate_message();
+    assert!(s.git.generating);
+    let calls = std::mem::take(&mut s.git.unsent);
+    for (task, route) in calls {
+        let reply = match (route.path.as_str(), &diff) {
+            ("/git/diff", Ok(d)) => Ok(d.clone()),
+            ("/git/diff", Err(e)) => Err(client::http::HttpError::Network((*e).to_owned())),
+            (p, _) => Ok(host(p)),
+        };
+        s.git_replied(task, reply);
+    }
+}
+
+fn kept(s: &State) -> bool {
+    s.git.cache.diff("/w/alpha", "src/a.rs", true).is_some() || s.git.cache.diff_error("/w/alpha", "src/a.rs", true).is_some()
+}
+
+#[test]
+fn an_over_limit_diff_fails_and_is_not_kept() {
+    let mut s = on_alpha(true);
+    let huge = format!("{DIFF}{}", "+x\n".repeat(50_000));
+    generate_with(&mut s, Ok(json!(huge)));
+    assert!(!s.git.generating);
+    assert!(calls(&s, WsRequestType::CreateSession).is_empty(), "nothing goes to the agent");
+    assert!(
+        titles(&s).iter().any(|t| t.starts_with("The staged diff is too large to generate safely (150,") && t.ends_with("characters; limit 120,000)")),
+        "{:?}",
+        titles(&s)
+    );
+    assert!(!kept(&s), "the staged diff is dropped from the cache");
+}
+
+#[test]
+fn a_failed_diff_read_fails_the_generation_and_is_not_kept() {
+    let mut s = on_alpha(true);
+    generate_with(&mut s, Err("disk gone"));
+    assert!(!s.git.generating);
+    assert!(titles(&s).contains(&"disk gone".to_owned()), "{:?}", titles(&s));
+    assert!(!kept(&s));
+}
+
+#[test]
+fn a_staged_set_changed_mid_read_fails_the_generation() {
+    let mut s = on_alpha(true);
+    s.git_generate_message();
+    let diff = s.git.unsent.iter().position(|(_, r)| r.path == "/git/diff").expect("the staged diff read");
+    let (task, _) = s.git.unsent.remove(diff);
+    // Another file gets staged while the read is out.
+    s.git_step(model::git::Event::RefreshWorkingCopy("/w/alpha".into()));
+    for (t, route) in std::mem::take(&mut s.git.unsent) {
+        let reply = match route.path.as_str() {
+            "/git/status" => json!([{ "path": "src/a.rs", "status": "modified", "staged": true }, { "path": "b.md", "status": "added", "staged": true }]),
+            p => host(p),
+        };
+        s.git_replied(t, Ok(reply));
+    }
+    s.git_replied(task, Ok(json!(DIFF)));
+    assert!(!s.git.generating);
+    assert!(calls(&s, WsRequestType::CreateSession).is_empty());
+    assert!(titles(&s).contains(&"Staged files or repository changed during generation. Retry".to_owned()), "{:?}", titles(&s));
+    assert!(!kept(&s));
+}
+
+#[test]
+fn a_sent_generation_keeps_no_staged_diff() {
+    let mut s = on_alpha(true);
+    generate_with(&mut s, Ok(json!(DIFF)));
+    assert!(!calls(&s, WsRequestType::CreateSession).is_empty(), "the diff went to the agent");
+    assert!(!kept(&s), "the prompt holds its own copy; the cache does not");
 }

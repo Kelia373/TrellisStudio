@@ -572,6 +572,17 @@ impl State {
         }
     }
 
+    /// Drops one cached diff and its error, so a caller that only needed it once (the commit
+    /// message generation) does not keep a large staged diff alive. A read still in flight
+    /// for the key still lands.
+    pub fn forget_diff(&mut self, cwd: &str, path: &str, staged: bool) {
+        let key = diff_key(cwd, path, staged);
+        if self.diffs.remove(&key).is_some() {
+            self.book.diff_revision += 1;
+        }
+        self.diff_errors.remove(&key);
+    }
+
     fn invalidate_file_diffs(&mut self, cwd: &str, path: &str) {
         for staged in [true, false] {
             let key = diff_key(cwd, path, staged);

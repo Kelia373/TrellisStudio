@@ -457,6 +457,7 @@ impl State {
         for (_, timer) in timers {
             self.acp_step(Event::OneShotTimerDue(timer));
         }
+        self.sweep_oneshot_sessions();
         let next_retry = self.chat.retries.iter().map(|r| r.0);
         (fired, next_retry.chain(self.chat.oneshot_timers.iter().map(|t| t.0)).reduce(f64::min))
     }
@@ -476,6 +477,17 @@ impl State {
     pub(crate) fn forget_oneshot_session(&mut self, session_id: &str) {
         if self.chat.oneshot_sessions.remove(session_id) {
             self.send(Command::Unsubscribe { session_id: session_id.to_owned() });
+        }
+    }
+
+    /// Stops following every one-shot session the model let go of without a dispose reply
+    /// (the cleanup timer ran out), so a lost `DisposeEphemeralSession` answer never leaves
+    /// a subscription behind.
+    fn sweep_oneshot_sessions(&mut self) {
+        let gone: Vec<String> =
+            self.chat.oneshot_sessions.iter().filter(|id| !self.chat.acp.is_ephemeral_session(id)).cloned().collect();
+        for session_id in gone {
+            self.forget_oneshot_session(&session_id);
         }
     }
 

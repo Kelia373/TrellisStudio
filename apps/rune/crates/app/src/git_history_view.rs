@@ -205,7 +205,7 @@ fn history_tab(s: &State, t: &'static Tokens, id: &str, cwd: &str, layer: &mut V
             }
             if !filtering {
                 let height = geometry.column_height(&layout);
-                rows = rows.min_h(height).child(lane_graph(t, &layout, &geometry).size(graph_w, height).pin(Some(0.0), Some(0.0), None, None));
+                rows = rows.min_h(height).child(lane_graph(t, id, &layout, &geometry).size(graph_w, height).pin(Some(0.0), Some(0.0), None, None));
             }
             let list = col()
                 .grow(1.0)
@@ -264,7 +264,7 @@ fn layout_of(commits: &[Commit]) -> GraphLayout {
 /// `LaneGraph`: the parent edges (straight in a lane, a bend between lanes), then each
 /// commit's node with a ring of the background around it. Drawn over the rows, taking no
 /// input.
-fn lane_graph(t: &Tokens, layout: &GraphLayout, geometry: &Geometry) -> El {
+fn lane_graph(t: &Tokens, tab_id: &str, layout: &GraphLayout, geometry: &Geometry) -> El {
     let mut shape = Shape::new();
     for segment in graph::segments(layout, geometry) {
         let path = if segment.straight() {
@@ -282,7 +282,8 @@ fn lane_graph(t: &Tokens, layout: &GraphLayout, geometry: &Geometry) -> El {
             .fill(disc(center, geometry.node_radius + 0.75), t.colors.background)
             .fill(disc(center, geometry.node_radius - 0.75), lane_color(t, row.lane));
     }
-    canvas(shape).key("git-lane-graph").a11y_hidden()
+    // Keyed by its tab: two history tabs on screen keep apart.
+    canvas(shape).key(format!("git-lane-graph-{tab_id}")).a11y_hidden()
 }
 
 fn commit_row(t: &Tokens, cwd: &str, commit: &Commit, selected: bool, graph_w: f32, height: f32, now: f64) -> El {
