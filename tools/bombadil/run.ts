@@ -207,9 +207,29 @@ function resolveRuneWebDir(explicit?: string): string {
   )
 }
 
-function resolveBombadilBinary(): string {
-  const local = path.join(REPO_DIR, 'node_modules/.bin/bombadil')
-  if (existsSync(local)) return local
+const BOMBADIL_BINARIES: Record<string, string> = {
+  'linux-x64': 'bombadil-linux-x64',
+  'linux-arm64': 'bombadil-linux-arm64',
+  'darwin-arm64': 'bombadil-darwin-arm64'
+}
+
+/**
+ * Prefer the native Bombadil binary over the `node_modules/.bin` Node shim:
+ * the shim runs it with spawnSync and does not forward signals, so stopping
+ * the shim orphans the explorer and its Chrome.
+ */
+export function resolveBombadilBinary(
+  repoDir = REPO_DIR,
+  platform: string = process.platform,
+  arch: string = process.arch
+): string {
+  const native = BOMBADIL_BINARIES[`${platform}-${arch}`]
+  if (native) {
+    const candidate = path.join(repoDir, 'node_modules/@antithesishq/bombadil/binaries', native)
+    if (existsSync(candidate)) return candidate
+  }
+  const shim = path.join(repoDir, 'node_modules/.bin/bombadil')
+  if (existsSync(shim)) return shim
   return 'bombadil'
 }
 
@@ -459,11 +479,14 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
   let serverProc: ChildProcess | null = null
   let bombadilProc: ChildProcess | null = null
   let interruptedSignal: StopSignal | null = null
-  let cleanedUp = false
+  let cleanupPromise: Promise<void> | null = null
 
-  const cleanup = async (): Promise<void> => {
-    if (cleanedUp) return
-    cleanedUp = true
+  // One shared cleanup: a second signal waits for the cleanup already running.
+  const cleanup = (): Promise<void> => {
+    cleanupPromise ??= removeRunState()
+    return cleanupPromise
+  }
+  const removeRunState = async (): Promise<void> => {
     if (serverProc) await stopProcess(serverProc, 'troupe-server')
     if (existsSync(stateLogPath)) {
       try {
@@ -482,6 +505,7 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     if (interruptedSignal) {
       console.error(`[bombadil] received a second signal (${sig}), killing explorer and server`)
       if (bombadilProc && !hasExited(bombadilProc)) bombadilProc.kill('SIGKILL')
+      if (serverProc && !hasExited(serverProc)) serverProc.kill('SIGKILL')
       void cleanup().finally(() => process.exit(SIGNAL_EXIT[interruptedSignal ?? sig]))
       return
     }

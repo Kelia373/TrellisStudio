@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -12,7 +13,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { JSDOM } from 'jsdom'
 import { validatePort } from '../ports'
-import { buildServerEnv, checkGhAuthIsolated, isolateGitHub, runExitCode } from '../run'
+import {
+  buildServerEnv,
+  checkGhAuthIsolated,
+  isolateGitHub,
+  resolveBombadilBinary,
+  runExitCode
+} from '../run'
 import { parseSeedArgs, seedServer, waitForHealth } from '../seed'
 import {
   countOpenDialogs,
@@ -482,4 +489,20 @@ test('a non-string captured console entry makes the violation unknown', () => {
   expect(isKnownConsoleViolation(violation([{ message: known }, null]))).toBe(false)
   expect(isKnownConsoleViolation(violation([{ message: known }, 'raw string']))).toBe(false)
   expect(isKnownConsoleViolation(violation({ message: known }))).toBe(false)
+})
+
+test('runs the native Bombadil binary, not the Node shim that drops signals', () => {
+  const repo = tempDir('bombadil-repo-')
+  const binDir = path.join(repo, 'node_modules/@antithesishq/bombadil/binaries')
+  mkdirSync(binDir, { recursive: true })
+  mkdirSync(path.join(repo, 'node_modules/.bin'), { recursive: true })
+  writeFileSync(path.join(repo, 'node_modules/.bin/bombadil'), '')
+  expect(resolveBombadilBinary(repo, 'linux', 'x64')).toBe(
+    path.join(repo, 'node_modules/.bin/bombadil')
+  )
+  writeFileSync(path.join(binDir, 'bombadil-linux-x64'), '')
+  expect(resolveBombadilBinary(repo, 'linux', 'x64')).toBe(path.join(binDir, 'bombadil-linux-x64'))
+  expect(resolveBombadilBinary(repo, 'win32', 'x64')).toBe(
+    path.join(repo, 'node_modules/.bin/bombadil')
+  )
 })
