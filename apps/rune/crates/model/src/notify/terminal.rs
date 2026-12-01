@@ -35,7 +35,8 @@ pub fn evaluate(state: IdleState, now: f64, quiet: f64, min_busy: f64) -> (bool,
     let (Some(busy_since), Some(last_output_at)) = (state.busy_since, state.last_output_at) else {
         return (false, state);
     };
-    if now - last_output_at < quiet {
+    // The same sum the quiet timer was set with, so a poll at its deadline counts as quiet.
+    if now < last_output_at + quiet {
         return (false, state);
     }
     // The span of output, not wall-clock: `now` already includes `quiet`.

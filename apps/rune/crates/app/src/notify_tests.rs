@@ -108,7 +108,7 @@ fn a_long_terminal_burst_pings_once_it_goes_quiet() {
         at += 1.0;
     }
     let last = at - 1.0;
-    assert_eq!(s.notify_tick(last + 1.0, true), Some(last + QUIET));
+    assert_eq!(s.notify_tick(last + 1.0, true).1, Some(last + QUIET));
     assert!(s.notify.sent.is_empty());
     s.notify_tick(last + QUIET, true);
     assert_eq!(
@@ -169,4 +169,19 @@ fn clicking_a_chat_ping_opens_its_tab() {
         .flat_map(|leaf| leaf.tabs.iter())
         .any(|tab| matches!(tab, Tab::AgentChat { session_id, .. } if session_id == "s1"));
     assert!(open);
+}
+
+#[test]
+fn the_snapshots_page_hides_the_chat_tab_and_a_click_returns_to_the_workspace() {
+    let mut s = with_chat();
+    s.workspace.step(WorkspaceEvent::AddAgentChatTab("s1".into(), None));
+    s.route = crate::Route::Snapshots;
+    end_turn(&mut s, 1, "end_turn");
+    s.notify_tick(1.0, true);
+    assert_eq!(bodies(&s), vec!["Deploy — finished"], "the page covers the chat's tab");
+
+    s.notify.clicks.borrow_mut().push_back(Target::Chat("s1".into()).encode());
+    let (changed, _) = s.notify_tick(2.0, true);
+    assert!(changed, "the click redraws");
+    assert_eq!(s.route, crate::Route::Workspace);
 }

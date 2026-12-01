@@ -498,7 +498,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.read_agents();
     state.subagents_tick();
     changed |= state.flush_chat();
-    let next_notify = state.notify_tick(now, tx.window_visible());
+    let (notified, next_notify) = state.notify_tick(now, tx.window_visible());
+    changed |= notified;
     let (retried, next_retry) = state.fire_retries(now);
     let (waited, next_wait) = state.fire_readvertise_waits(now);
     let (gave_up, next_arm) = state.expire_pending_arms(now);

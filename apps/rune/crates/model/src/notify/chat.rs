@@ -173,28 +173,30 @@ pub struct ChatNotifier {
 }
 
 impl ChatNotifier {
-    /// Fires the settle timers due by `now`, then compares `next` with the previous snapshot
-    /// (the hook's `emit`, which runs on every store change).
+    /// Reconciles the waiting finishes with `next`, fires the settle timers due by `now`, then
+    /// compares `next` with the previous snapshot (the hook's `emit`, which runs on every store
+    /// change).
     pub fn step(&mut self, mut next: Snapshot, now: f64) -> Step {
         let mut out = Step::default();
-        self.fire_settled(&next, now, &mut out);
-
         let prev = self.prev.take();
         for session_id in self.deferred.clone() {
             let session = next.sessions.get(&session_id);
             let prev_seq = prev.as_ref().and_then(|p| p.sessions.get(&session_id)).map_or(0, |s| s.turn_end_seq);
-            // A newer turn that ended without a notifiable reason (cancelled) supersedes it.
-            let superseded = session.is_some_and(|s| s.turn_end_seq > prev_seq && !is_notifiable_stop_reason(s.stop_reason.as_deref()));
+            // A newer turn end supersedes the waiting finish: a cancel drops it, and `decide`
+            // judges a newer finish on its own (deferring it again if a command still runs).
+            let superseded = session.is_some_and(|s| s.turn_end_seq > prev_seq);
             match session {
                 None => self.forget(&session_id),
                 Some(_) if !next.notify_turn_finished || superseded => self.forget(&session_id),
-                // The agent woke up: the next idle stretch gets a full settle window.
-                Some(s) if s.busy => {
+                // Not idle (the agent woke up, a command or prompt came back): the next idle
+                // stretch gets a full settle window.
+                Some(s) if !s.idle() => {
                     self.settle.remove(&session_id);
                 }
                 Some(_) => {}
             }
         }
+        self.fire_settled(&next, now, &mut out);
         next.deferred_finishes = self.deferred.clone();
         let events = decide(prev.as_ref(), &next);
         self.prev = Some(next);
@@ -209,7 +211,7 @@ impl ChatNotifier {
                 }
                 event => {
                     if let Event::TurnFinished { session_id, .. } = &event {
-                        self.deferred.remove(session_id);
+                        self.forget(session_id);
                     }
                     out.send.push(event);
                 }

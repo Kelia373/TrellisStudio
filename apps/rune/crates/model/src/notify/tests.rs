@@ -317,3 +317,43 @@ fn targets_round_trip() {
     assert_eq!(Target::decode("chat:"), None);
     assert_eq!(Target::decode("other:x"), None);
 }
+
+#[test]
+fn a_newer_finish_supersedes_a_due_deferred_one_and_pings_once() {
+    let mut n = ChatNotifier::default();
+    n.step(snap(session()), 0.0);
+    n.step(snap(with(running)), 0.0);
+    n.step(snap(with(ended)), 0.0);
+    let newer = snap(with(|s| (s.turn_end_seq, s.stop_reason) = (2, Some("end_turn".into()))));
+    assert_eq!(n.step(newer, DEFERRED_FINISH_SETTLE).send, vec![finished("s1")]);
+    assert_eq!(n.next_due(), None);
+
+    let mut n = ChatNotifier::default();
+    n.step(snap(session()), 0.0);
+    n.step(snap(with(running)), 0.0);
+    n.step(snap(with(ended)), 0.0);
+    let cancelled = snap(with(|s| (s.turn_end_seq, s.stop_reason) = (2, Some("cancelled".into()))));
+    assert!(n.step(cancelled, DEFERRED_FINISH_SETTLE).send.is_empty(), "the due timer does not fire for a superseded finish");
+}
+
+#[test]
+fn any_non_idle_stretch_restarts_the_settle_window() {
+    let mut n = ChatNotifier::default();
+    n.step(snap(session()), 0.0);
+    n.step(snap(with(running)), 0.0);
+    n.step(snap(with(ended)), 2.0);
+    // A background command again, without the agent turning busy.
+    n.step(snap(with(running)), 4.0);
+    n.step(snap(with(ended)), 6.0);
+    assert!(n.step(snap(with(ended)), 7.0).send.is_empty(), "idle for one second only");
+    assert_eq!(n.step(snap(with(ended)), 6.0 + DEFERRED_FINISH_SETTLE).send.len(), 1);
+}
+
+#[test]
+fn a_quiet_terminal_pings_at_its_exact_deadline() {
+    let mut t = IdleTracker::default();
+    t.output("t1", 0.3, true);
+    t.output("t1", 25.3, true);
+    let due = t.next_due().expect("a timer");
+    assert_eq!(t.take_quiet(due), vec!["t1".to_owned()]);
+}

@@ -80,6 +80,10 @@ impl State {
     /// The visible project's active pane's active tab, or the quick chat view's chat over it
     /// (`useWorkspaceStore.getActiveTab`).
     fn notify_active_tab(&self) -> Option<Tab> {
+        // The snapshots page covers the workspace: no tab is on screen.
+        if self.route == crate::Route::Snapshots {
+            return None;
+        }
         if let Some(tab) = self.quick_chat_tab() {
             return Some(tab);
         }
@@ -96,14 +100,16 @@ impl State {
     }
 
     /// One poll's notifications: settle timers, the chat snapshot, quiet terminals and the
-    /// clicks the browser reported. The next timer, for the poll's wake.
-    pub(crate) fn notify_tick(&mut self, now: f64, visible: bool) -> Option<f64> {
+    /// clicks the browser reported. Whether a click changed what shows, and the next timer for
+    /// the poll's wake.
+    pub(crate) fn notify_tick(&mut self, now: f64, visible: bool) -> (bool, Option<f64>) {
         self.notify.visible = visible;
         let clicks: Vec<String> = self.notify.clicks.borrow_mut().drain(..).collect();
+        let mut changed = !clicks.is_empty();
         for target in clicks {
             self.notification_clicked(&target);
         }
-        self.show_pending_terminal();
+        changed |= self.show_pending_terminal();
 
         let viewing = match self.notify_active_tab() {
             Some(Tab::AgentChat { session_id, .. }) if self.window_watched() => Some(session_id),
@@ -135,7 +141,8 @@ impl State {
         for terminal_id in self.notify.idle.take_quiet(now) {
             self.terminal_went_quiet(&terminal_id);
         }
-        [self.notify.chat.next_due(), self.notify.idle.next_due()].into_iter().flatten().reduce(f64::min)
+        let next = [self.notify.chat.next_due(), self.notify.idle.next_due()].into_iter().flatten().reduce(f64::min);
+        (changed, next)
     }
 
     /// Output from terminal `id` (`terminalApi.onData`).
@@ -198,6 +205,7 @@ impl State {
         match Target::decode(target) {
             Some(Target::Chat(session_id)) => {
                 log::info!("[notify] a click opens its chat");
+                self.route = crate::Route::Workspace;
                 self.open_chat(&session_id);
             }
             Some(Target::Terminal(terminal_id)) => {
@@ -205,6 +213,7 @@ impl State {
                     return;
                 };
                 log::info!("[notify] a click shows its terminal");
+                self.route = crate::Route::Workspace;
                 if self.workspace.project() != Some(project.as_str()) {
                     self.select_project(&project);
                 } else {
@@ -217,11 +226,12 @@ impl State {
         }
     }
 
-    /// Selects the clicked terminal's tab once its project's workspace shows.
-    fn show_pending_terminal(&mut self) {
-        let Some((project, terminal_id)) = &self.notify.pending_terminal else { return };
+    /// Selects the clicked terminal's tab once its project's workspace shows; true when it
+    /// did.
+    fn show_pending_terminal(&mut self) -> bool {
+        let Some((project, terminal_id)) = &self.notify.pending_terminal else { return false };
         if self.workspace.project() != Some(project.as_str()) || !self.workspace.ready {
-            return;
+            return false;
         }
         let found = model::workspace::leaves(self.workspace.root()).into_iter().find_map(|leaf| {
             leaf.tabs.iter().find_map(|tab| match tab {
@@ -230,10 +240,10 @@ impl State {
             })
         });
         self.notify.pending_terminal = None;
-        if let Some((pane, tab, terminal_id)) = found {
-            self.workspace.select(&pane, &tab);
-            self.terms.focused = Some(terminal_id);
-        }
+        let Some((pane, tab, terminal_id)) = found else { return false };
+        self.workspace.select(&pane, &tab);
+        self.terms.focused = Some(terminal_id);
+        true
     }
 }
 
