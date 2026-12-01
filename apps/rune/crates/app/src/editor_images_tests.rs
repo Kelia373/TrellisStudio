@@ -55,3 +55,31 @@ fn a_data_image_decodes_in_process() {
     assert!(store.get(FILE, "data:image/png;base64,iVBORw0KGgo=").is_some());
     assert!(store.take_wanted().is_empty());
 }
+
+#[test]
+fn a_saved_or_changed_file_and_every_refused_read_are_read_again() {
+    let store = store();
+    store.get(FILE, "a.png");
+    store.get(FILE, "b.png");
+    store.get(FILE, "img/c.png");
+    store.get(FILE, "gone.png");
+    store.take_wanted();
+    assert!(store.loaded("/root/game/docs/a.png", Some(vec![1])));
+    assert!(store.loaded("/root/game/docs/b.png", Some(vec![2])));
+    assert!(store.loaded("/root/game/docs/img/c.png", Some(vec![3])));
+    assert!(store.loaded("/root/game/docs/gone.png", None));
+
+    store.forget("/root/game/docs/a.png");
+    store.get(FILE, "a.png");
+    store.get(FILE, "b.png");
+    store.get(FILE, "gone.png");
+    assert_eq!(
+        store.take_wanted(),
+        vec!["/root/game/docs/a.png".to_owned(), "/root/game/docs/gone.png".to_owned()],
+        "the changed file and the refused read go again; b.png stays cached"
+    );
+    // A folder renamed or deleted drops what sat under it.
+    store.forget("/root/game/docs/img");
+    store.get(FILE, "img/c.png");
+    assert_eq!(store.take_wanted(), vec!["/root/game/docs/img/c.png".to_owned()]);
+}

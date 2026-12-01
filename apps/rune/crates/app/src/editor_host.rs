@@ -145,6 +145,7 @@ impl State {
                     }
                 }
                 Effect::Saved { path, clean } => {
+                    self.editor_images_forget(&path);
                     let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
                     self.toasts.push(self.now, ToastKind::Success, format!("{name} saved"), None);
                     if !clean {
@@ -169,6 +170,7 @@ impl State {
                     self.editor_host.closing.remove(&path);
                 }
                 Effect::ExternalChange { path } => {
+                    self.editor_images_forget(&path);
                     let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
                     self.toasts.push(self.now, ToastKind::Error, "File changed externally", Some(&name));
                     self.editor_host.closing.remove(&path);

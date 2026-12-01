@@ -103,6 +103,11 @@ impl State {
         tx: &mut Tx,
     ) {
         self.browser.focused = Some(tab_id.to_owned());
+        // An HTML file's preview pane has no browser chrome: Back, Reload, Copy link and
+        // the rest would act on the preview's private URL, so it opens no menu.
+        if self.browser.panes.get(tab_id).is_some_and(|rt| rt.embedded) {
+            return;
+        }
         self.browser.menu = Some((tab_id.to_owned(), at));
         self.browser.menu_point = Some(local);
         self.overlays.open(CONTEXT_MENU);

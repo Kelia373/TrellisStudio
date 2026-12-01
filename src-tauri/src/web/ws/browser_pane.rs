@@ -5,7 +5,9 @@
 //! - `browser_tab_attach {tabId, sessionId?, projectId?}` → `{}`, to attach or
 //!   re-attach after reconnect to a tab this chat owns (including an agent's);
 //! - `browser_tab_close {tabId, sessionId?, projectId?}`,
-//!   `browser_tab_navigate {tabId, url, sessionId?, projectId?}`,
+//!   `browser_tab_navigate {tabId, url | preview: {token, reload?}, sessionId?, projectId?}`
+//!   (`preview` loads an open HTML preview session's page from this host's
+//!   own loopback listener; the server builds that URL),
 //!   `browser_tab_resize {tabId, width, height, mobile?, sessionId?, projectId?}`;
 //! - `browser_tab_input {tabId, event, sessionId?, projectId?}`, one pointer,
 //!   wheel, key, text, IME or touch event (`browser_host::input::PaneInput`).
@@ -61,11 +63,35 @@ struct TabPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NavigatePayload {
     tab_id: String,
-    url: String,
+    #[serde(default)]
+    url: Option<String>,
+    /// An HTML preview session to show instead of `url`: the server builds
+    /// the loopback page URL from the token itself
+    /// (`html_preview::Registry::loopback_url`), so a client never names an
+    /// own-port URL.
+    #[serde(default)]
+    preview: Option<PreviewTarget>,
     #[serde(default)]
     session_id: Option<String>,
     #[serde(default)]
     project_id: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewTarget {
+    token: String,
+    #[serde(default)]
+    reload: u64,
+}
+
+// No `Debug`: the preview token must never reach a log line.
+#[cfg(unix)]
+impl std::fmt::Debug for PreviewTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewTarget").finish_non_exhaustive()
+    }
 }
 
 #[cfg(unix)]
@@ -469,7 +495,22 @@ async fn navigate(
         payload.project_id.as_deref(),
         env,
     )?;
-    tabs.navigate(&payload.tab_id, &payload.url)
+    let url = match (payload.url, payload.preview) {
+        (Some(url), None) => url,
+        (None, Some(preview)) => crate::html_preview::registry()
+            .loopback_url(&preview.token, preview.reload)
+            .ok_or((
+                WsErrorCode::NotFound,
+                "the preview session is closed".to_string(),
+            ))?,
+        _ => {
+            return Err((
+                WsErrorCode::Unsupported,
+                "give url or preview".to_string(),
+            ))
+        }
+    };
+    tabs.navigate(&payload.tab_id, &url)
         .await
         .map_err(|e| (WsErrorCode::Unsupported, e))?;
     Ok(json!({}))

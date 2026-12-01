@@ -97,8 +97,10 @@ pub enum Effect {
     Update { token: String, content: String },
     /// `POST /html-preview/close {token}`.
     Close { token: String },
-    /// Load the page at this host path in the preview pane.
-    Show(String),
+    /// Load the session's page in the preview pane. The server builds the page's
+    /// loopback URL from the token (`browser_tab_navigate {preview}`); `reload` changes the
+    /// URL so the page loads again.
+    Show { token: String, reload: u64 },
     /// A warning for the log (`htmlPreview.open` / `htmlPreview.update` failures).
     Warn(String),
 }
@@ -118,6 +120,11 @@ pub struct Session {
     phase: Phase,
     /// The buffer version the host last accepted.
     sent: Option<u64>,
+    /// The buffer version the host last refused (not `SESSION_NOT_FOUND`): it is not sent
+    /// again until the buffer changes, as React's effect only fires on a content change.
+    refused: Option<u64>,
+    /// Why the host refused the last update, until one lands.
+    error: Option<String>,
     /// The update on its way, with its buffer version.
     in_flight: Option<u64>,
     /// The page reloads when the update on its way lands.
@@ -131,7 +138,7 @@ impl Session {
     /// A session for the file; carry out the effects.
     #[must_use]
     pub fn new() -> (Self, Vec<Effect>) {
-        let s = Session { generation: 0, phase: Phase::Opening, sent: None, in_flight: None, reload_on_land: false, seen: None, reloads: 0 };
+        let s = Session { generation: 0, phase: Phase::Opening, sent: None, refused: None, error: None, in_flight: None, reload_on_land: false, seen: None, reloads: 0 };
         (s, vec![Effect::Open { generation: 0 }])
     }
 
@@ -142,6 +149,8 @@ impl Session {
         self.generation += 1;
         self.phase = Phase::Opening;
         self.sent = None;
+        self.refused = None;
+        self.error = None;
         self.in_flight = None;
         self.reload_on_land = false;
         out.push(Effect::Open { generation: self.generation });
@@ -153,6 +162,19 @@ impl Session {
             Phase::Opening | Phase::Open { ready: false, .. } => Shown::Opening,
             Phase::Failed => Shown::Failed,
             Phase::Open { token, entry, ready: true } => Shown::Open(preview_src(token, entry, self.reloads)),
+        }
+    }
+
+    /// The code of the host's last refused update, until one lands.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    fn show(&self) -> Option<Effect> {
+        match &self.phase {
+            Phase::Open { token, ready: true, .. } => Some(Effect::Show { token: token.clone(), reload: self.reloads }),
+            _ => None,
         }
     }
 
@@ -191,6 +213,8 @@ impl Session {
         match reply {
             Ok(()) => {
                 self.sent = version;
+                self.refused = None;
+                self.error = None;
                 if !*ready {
                     *ready = true;
                 } else if reload {
@@ -198,20 +222,19 @@ impl Session {
                 } else {
                     return Vec::new();
                 }
-                match self.shown() {
-                    Shown::Open(src) => vec![Effect::Show(src)],
-                    _ => Vec::new(),
-                }
+                self.show().into_iter().collect()
             }
             Err(code) => {
                 let mut out = vec![Effect::Warn(format!("html preview update failed: {code}"))];
                 if code == "SESSION_NOT_FOUND" {
                     self.reopen(&mut out);
-                } else if !*ready {
+                    return out;
+                }
+                self.refused = version;
+                self.error = Some(code);
+                if !*ready {
                     *ready = true;
-                    if let Shown::Open(src) = self.shown() {
-                        out.push(Effect::Show(src));
-                    }
+                    out.extend(self.show());
                 }
                 out
             }
@@ -227,7 +250,7 @@ impl Session {
             _ => self.seen = Some((version, now)),
         }
         let ready = matches!(self.phase, Phase::Open { ready: true, .. });
-        if !ready || self.in_flight.is_some() || self.sent == Some(version) {
+        if !ready || self.in_flight.is_some() || self.sent == Some(version) || self.refused == Some(version) {
             return (Vec::new(), None);
         }
         let since = self.seen.map_or(now, |(_, at)| at);

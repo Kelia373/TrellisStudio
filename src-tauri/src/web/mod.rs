@@ -451,6 +451,9 @@ pub async fn serve_router(
     let listener = TcpListener::bind(bind_addr).await?;
     let addr = listener.local_addr()?;
     let owned_port = crate::host_perimeter::OwnedPort::claim(addr.port());
+    // The router serves `/preview/<token>/`; the browser host may load those
+    // pages (and nothing else) from this own port (`perimeter::Policy`).
+    let preview_port = crate::html_preview::ServingPort::claim(addr.port());
     info!("ACP web server listening on http://{}", addr);
 
     // Only warn when NEITHER the on-disk `dist-web/` (dev) NOR the embedded
@@ -534,6 +537,7 @@ pub async fn serve_router(
     let store_gc = store::spawn_gc_task(store_for_gc, Arc::clone(ws_relay.presence()));
     let handle = tokio::spawn(async move {
         let _owned_port = owned_port;
+        let _preview_port = preview_port;
         // Patch D: `into_make_service_with_connect_info::<SocketAddr>()` so
         // the fs WRITE routes can extract `ConnectInfo<SocketAddr>` for the
         // localhost-only guard. Read routes and `/ws` are unaffected.

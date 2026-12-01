@@ -1,7 +1,10 @@
 //! The HTML preview of an `.html` file (`HtmlPreview.tsx`): a host preview session serves
 //! the editor's buffer, saved or not, at `/preview/<token>/<entry>` (#2134), and the page
 //! loads in a browser pane of the server's browser host (R11's pane, on desktop and web
-//! alike), drawn inside the editor tab instead of as a workspace tab.
+//! alike), drawn inside the editor tab instead of as a workspace tab. The pane asks the
+//! server to show the session by token (`browser_tab_navigate {preview}`): the server
+//! builds the page's URL on its own loopback listener, the one own-port path its browser
+//! perimeter lets a tab load.
 //!
 //! A preview pane drawn in a frame keeps its session; one no frame drew (its tab closed,
 //! hidden, or switched to Source) closes the session and its browser tab, as React's
@@ -57,6 +60,11 @@ fn refusal_code(e: &HttpError) -> String {
         HttpError::Network(_) => "NETWORK_ERROR".to_owned(),
         HttpError::InProgress => "COMMAND_IN_PROGRESS".to_owned(),
     }
+}
+
+/// The bar's note for a refused update.
+pub(crate) fn update_error_note(code: &str) -> String {
+    format!("The preview could not be updated ({code}). Edit or Reload to try again.")
 }
 
 fn post(path: &str, body: Value) -> HttpRequest {
@@ -127,10 +135,9 @@ impl State {
                         host.request(post("/html-preview/close", json!({ "token": token })), Fetch::HtmlPreview(HtmlFetch::Close));
                     }
                 }
-                Effect::Show(src) => {
-                    let Some(base) = self.host.as_ref().map(|h| h.base_url().to_owned()) else { continue };
+                Effect::Show { token, reload } => {
                     if let Some(tab) = self.html_previews.previews.get(path).map(|p| p.tab.clone()) {
-                        self.browser_navigate(&tab, &format!("{base}{src}"));
+                        self.browser_show_preview(&tab, &token, reload);
                     }
                 }
                 Effect::Warn(message) => log::warn!("[editor] {message}"),
@@ -216,8 +223,21 @@ impl State {
             .gap(4.0)
             .items_center()
             .justify_end()
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
-            .child(reload);
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border);
+        // The host refused the last edit (too large, unreadable): say so instead of
+        // silently showing the older page.
+        let bar = match preview.and_then(|p| p.session.error()) {
+            Some(code) => bar.child(
+                text(update_error_note(code))
+                    .key(format!("html-preview-error-{path}"))
+                    .font(sans(if phone { 15.0 } else { 12.0 }, 400.0, if phone { 20.0 } else { 16.0 }))
+                    .color(c.destructive)
+                    .grow(1.0)
+                    .min_w(0.0),
+            ),
+            None => bar,
+        }
+        .child(reload);
         let note = |message: &str| {
             col().w_full().grow(1.0).min_h(0.0).center().padding(16.0).child(text(message.to_owned()).font(sans(if phone { 15.0 } else { 12.0 }, 400.0, if phone { 20.0 } else { 16.0 })).color(c.muted_foreground))
         };

@@ -80,6 +80,14 @@ impl EditorImages {
         true
     }
 
+    /// Drops what was read for `path` (and anything under it, for a folder) and every
+    /// refused read, so the preview reads them again: React fetches with `no-store`, so a
+    /// picture saved, replaced or created since shows its new bytes.
+    pub fn forget(&self, path: &str) {
+        let under = |p: &str| p == path || p.strip_prefix(path).is_some_and(|rest| rest.starts_with(['/', '\\']));
+        self.seen.borrow_mut().retain(|key, image| image.is_some() && !under(key));
+    }
+
     fn set_root(&self, root: Option<String>) {
         *self.root.borrow_mut() = root;
     }
@@ -106,6 +114,13 @@ impl State {
                     store.loaded(&path, None);
                 }
             }
+        }
+    }
+
+    /// A file was saved, renamed or deleted: the preview images read it again.
+    pub(crate) fn editor_images_forget(&self, path: &str) {
+        if let Some(store) = &self.editor_images {
+            store.forget(path);
         }
     }
 

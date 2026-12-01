@@ -302,3 +302,72 @@ fn screencast_frame_larger_than_the_pane_allows_is_refused() {
     s.browser_screencast_frame(tab, &frame);
     assert!(s.browser.panes[tab].has_frame);
 }
+
+fn raw_calls(s: &State, want: &str) -> Vec<(u64, serde_json::Value)> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::RawCall { call, kind, payload } if kind == want => Some((*call, payload.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_preview_shown_while_its_tab_opens_is_sent_once_the_tab_exists() {
+    let mut s = state_with_project();
+    assert!(s.open_embedded_browser("html-preview-0"));
+    s.browser_show_preview("html-preview-0", "tok", 0);
+    // A Reload while the open is on its way is kept, not dropped.
+    s.browser_show_preview("html-preview-0", "tok", 1);
+    let opens = raw_calls(&s, "browser_tab_open");
+    assert_eq!(opens.len(), 1, "one open");
+    assert_eq!(opens[0].1["url"], "about:blank", "the client never names the preview's own-port URL");
+    assert!(raw_calls(&s, "browser_tab_navigate").is_empty());
+
+    s.apply(Output::Reply { call: opens[0].0, result: Ok(Some(json!({ "tabId": "host-tab-9" }))) });
+    let navs = raw_calls(&s, "browser_tab_navigate");
+    assert_eq!(navs.len(), 1);
+    assert_eq!(navs[0].1["tabId"], "host-tab-9");
+    assert_eq!(navs[0].1["preview"], json!({ "token": "tok", "reload": 1 }));
+    assert!(navs[0].1.get("url").is_none());
+
+    // With the tab open, a Show navigates at once.
+    s.browser_show_preview("html-preview-0", "tok", 2);
+    let navs = raw_calls(&s, "browser_tab_navigate");
+    assert_eq!(navs.len(), 2);
+    assert_eq!(navs[1].1["preview"]["reload"], 2);
+}
+
+#[test]
+fn a_tab_opened_for_a_pane_that_closed_meanwhile_is_closed() {
+    let mut s = state_with_project();
+    assert!(s.open_embedded_browser("html-preview-0"));
+    s.browser_show_preview("html-preview-0", "tok", 0);
+    let (call, _) = raw_calls(&s, "browser_tab_open")[0].clone();
+    s.close_browser_runtime("html-preview-0");
+    assert!(raw_calls(&s, "browser_tab_close").is_empty(), "no host tab id yet");
+
+    s.apply(Output::Reply { call, result: Ok(Some(json!({ "tabId": "host-tab-orphan" }))) });
+    let closes = raw_calls(&s, "browser_tab_close");
+    assert_eq!(closes.len(), 1, "the unclaimed tab is closed");
+    assert_eq!(closes[0].1["tabId"], "host-tab-orphan");
+    assert_eq!(closes[0].1["projectId"], "proj-1");
+    assert!(raw_calls(&s, "browser_tab_navigate").is_empty());
+    assert!(s.browser.closed_opening.is_empty());
+}
+
+#[test]
+fn a_url_typed_while_the_tab_opens_is_not_dropped() {
+    let mut s = state_with_project();
+    s.open_browser_tab(None, Some("127.0.0.1:8199/a".into()));
+    let tab = s.browser.focused.clone().expect("tab");
+    s.browser_navigate(&tab, "127.0.0.1:8199/b");
+    let opens = raw_calls(&s, "browser_tab_open");
+    assert_eq!(opens.len(), 1);
+    s.apply(Output::Reply { call: opens[0].0, result: Ok(Some(json!({ "tabId": "host-tab-2" }))) });
+    let navs = raw_calls(&s, "browser_tab_navigate");
+    assert_eq!(navs.len(), 1);
+    assert_eq!(navs[0].1["url"], "http://127.0.0.1:8199/b");
+}

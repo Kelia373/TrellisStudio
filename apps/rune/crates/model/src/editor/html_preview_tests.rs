@@ -11,7 +11,7 @@ fn open_session() -> Session {
     assert_eq!(fx, vec![update("tok", "<p>one</p>")]);
     assert_eq!(s.shown(), Shown::Opening, "the page waits for its first buffer");
     let fx = s.updated("tok", Ok(()));
-    assert_eq!(fx, vec![Effect::Show("/preview/tok/index.html?r=0".into())]);
+    assert_eq!(fx, vec![Effect::Show { token: "tok".into(), reload: 0 }]);
     s
 }
 
@@ -54,7 +54,7 @@ fn an_edit_is_sent_after_a_pause_and_reloads_the_page() {
     // One update at a time.
     let (fx, _) = s.tick(2000.0, 4, || unreachable!("one in flight"));
     assert!(fx.is_empty());
-    assert_eq!(s.updated("tok", Ok(())), vec![Effect::Show("/preview/tok/index.html?r=1".into())]);
+    assert_eq!(s.updated("tok", Ok(())), vec![Effect::Show { token: "tok".into(), reload: 1 }]);
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn a_failed_open_shows_the_failure_and_reload_retries() {
 fn reload_resends_the_buffer_and_loads_the_page_again() {
     let mut s = open_session();
     assert_eq!(s.reload(1, "<p>one</p>".into()), vec![update("tok", "<p>one</p>")]);
-    assert_eq!(s.updated("tok", Ok(())), vec![Effect::Show("/preview/tok/index.html?r=1".into())]);
+    assert_eq!(s.updated("tok", Ok(())), vec![Effect::Show { token: "tok".into(), reload: 1 }]);
 }
 
 #[test]
@@ -94,4 +94,39 @@ fn closing_ends_the_host_session() {
     assert_eq!(s.close(), vec![Effect::Close { token: "tok".into() }]);
     let (s, _) = Session::new();
     assert!(s.close().is_empty());
+}
+
+#[test]
+fn a_refused_update_is_not_resent_until_the_buffer_changes() {
+    let mut s = open_session();
+    let (fx, _) = s.tick(1000.0, 2, || "<p>big</p>".into());
+    assert!(fx.is_empty());
+    let (fx, _) = s.tick(1200.0, 2, || "<p>big</p>".into());
+    assert_eq!(fx, vec![update("tok", "<p>big</p>")]);
+    let fx = s.updated("tok", Err("BUFFER_TOO_LARGE".into()));
+    assert_eq!(fx, vec![Effect::Warn("html preview update failed: BUFFER_TOO_LARGE".into())]);
+    assert_eq!(s.error(), Some("BUFFER_TOO_LARGE"), "the refusal is surfaced");
+    // Polling with the same buffer sends nothing, however long it waits.
+    for at in [1500.0, 5000.0, 60_000.0] {
+        let (fx, wait) = s.tick(at, 2, || unreachable!("the refused buffer is not resent"));
+        assert!(fx.is_empty());
+        assert_eq!(wait, None);
+    }
+    // A change goes out after the pause; once it lands the error clears.
+    let (fx, _) = s.tick(61_000.0, 3, || unreachable!("not due yet"));
+    assert!(fx.is_empty());
+    let (fx, _) = s.tick(61_200.0, 3, || "<p>small</p>".into());
+    assert_eq!(fx, vec![update("tok", "<p>small</p>")]);
+    assert_eq!(s.updated("tok", Ok(())), vec![Effect::Show { token: "tok".into(), reload: 1 }]);
+    assert_eq!(s.error(), None);
+}
+
+#[test]
+fn reload_resends_a_refused_buffer() {
+    let mut s = open_session();
+    let (_, _) = s.tick(1000.0, 2, || "x".into());
+    let (fx, _) = s.tick(1200.0, 2, || "x".into());
+    assert_eq!(fx.len(), 1);
+    let _ = s.updated("tok", Err("READ_ERROR".into()));
+    assert_eq!(s.reload(2, "x".into()), vec![update("tok", "x")]);
 }
