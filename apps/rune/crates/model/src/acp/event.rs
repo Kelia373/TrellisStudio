@@ -225,6 +225,10 @@ pub enum Event {
     /// `renewAgentCredentials`: the Project's account for the config changed.
     #[serde(rename = "renewAgentCredentials")]
     RenewAgentCredentials(String, String),
+    /// The chats with an Account of their own changed (the Claude, Codex and Antigravity
+    /// account lists' `chatAccounts`).
+    #[serde(rename = "setOwnAccountChats")]
+    SetOwnAccountChats(Vec<String>),
     /// The user's Projects changed (`useProjectStore`).
     #[serde(rename = "setProjects")]
     SetProjects(Vec<Value>),

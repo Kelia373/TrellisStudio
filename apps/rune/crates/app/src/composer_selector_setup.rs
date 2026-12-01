@@ -14,6 +14,14 @@ use crate::composer::{Draft, Host};
 use crate::composer_selector_view::tab_in;
 use crate::sync::Shared;
 
+/// An authenticate the picker started on a config's live agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SelectorSignIn {
+    pub agent_id: String,
+    pub config_id: String,
+    pub method_id: String,
+}
+
 /// The config list a setup save replaced, kept to roll back when the write fails.
 pub(crate) struct SetupSave {
     host: Host,
@@ -146,7 +154,12 @@ impl State {
             draft.selector_api_key = crate::composer_selector::fresh_search();
             draft.selector_gateway_key = crate::composer_selector::fresh_search();
         }
-        self.composer.selector.signing_in = Some((config_id.to_owned(), method_id.to_owned()));
+        self.composer.selector.signing_in.insert(
+            agent_id.clone(),
+            SelectorSignIn { agent_id: agent_id.clone(), config_id: config_id.to_owned(), method_id: method_id.to_owned() },
+        );
+        // The agent's browser or device-code prompts show in the shared sign-in dialog
+        // (`agent_auth`), which names the agent from `selector_sign_in_name`.
         self.acp_step(Event::AuthenticateAgent(agent_id, method_id.to_owned(), input));
     }
 
@@ -203,9 +216,9 @@ impl State {
             .composer
             .selector
             .signing_in
-            .as_ref()
-            .filter(|(cfg, _)| cfg == config_id)
-            .map(|(_, method)| method.clone());
+            .get(&agent_id)
+            .filter(|sign| sign.config_id == config_id)
+            .map(|sign| sign.method_id.clone());
         Some(SignInView {
             config_id: config_id.to_owned(),
             agent_name: name.to_owned(),
@@ -238,18 +251,34 @@ impl State {
         Some(input)
     }
 
-    /// An authenticate settled: the pressed method stops spinning, and the agent starts again.
-    pub(crate) fn selector_sign_in_settled(&mut self) {
-        let Some((config_id, _)) = self.composer.selector.signing_in.take() else { return };
+    /// The authenticate of `agent_id` ended. Only the picker's own sign-in settles here
+    /// (the account dialogs settle theirs in `accounts_agent_auth_settled`): the pressed
+    /// method stops spinning and, once signed in, the agent starts again
+    /// (`onSignedIn`); a failure leaves the setup on its sign-in step. Returns whether
+    /// the authenticate was the picker's.
+    pub(crate) fn selector_sign_in_settled(&mut self, agent_id: &str, outcome: Result<(), String>) -> bool {
+        let Some(sign) = self.composer.selector.signing_in.remove(agent_id) else { return false };
+        if outcome.is_err() {
+            log::info!("[composer] a sign-in from the selector did not finish");
+            return true;
+        }
+        log::info!("[composer] signed in from the selector; reading the agent's models again");
         let hosts: Vec<Host> = self
             .composer
             .drafts
             .iter()
-            .filter(|(_, d)| d.selector.setup_config_id.as_deref() == Some(config_id.as_str()))
+            .filter(|(_, d)| d.selector.setup_config_id.as_deref() == Some(sign.config_id.as_str()))
             .map(|(h, _)| h.clone())
             .collect();
         for host in hosts {
-            self.selector_setup_prepare(&host, &config_id, true);
+            self.selector_setup_prepare(&host, &sign.config_id, true);
         }
+        true
+    }
+
+    /// The name the shared sign-in dialog gives an agent the picker is signing in to.
+    pub(crate) fn selector_sign_in_name(&self, agent_id: &str) -> Option<String> {
+        let sign = self.composer.selector.signing_in.get(agent_id)?;
+        Some(self.composer.agents.iter().find(|a| a.id == sign.config_id).map_or_else(|| sign.config_id.clone(), |a| a.name.clone()))
     }
 }

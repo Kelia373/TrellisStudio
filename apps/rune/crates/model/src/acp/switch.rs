@@ -474,7 +474,8 @@ fn option_category<'a>(options: &'a [Value], id: &str) -> Option<Option<&'a str>
 
 /// `agentWideValues`: the values that stay across a model pick, the
 /// mode-category ones; all of them while no option is known.
-fn agent_wide_values(values: Map<String, Value>, options: &[Value]) -> Map<String, Value> {
+#[must_use]
+pub fn agent_wide_values(values: Map<String, Value>, options: &[Value]) -> Map<String, Value> {
     if options.is_empty() {
         return values;
     }

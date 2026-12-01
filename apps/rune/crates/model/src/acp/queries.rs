@@ -114,6 +114,16 @@ impl State {
         }
     }
 
+    /// `runsProjectAccount`: the chat's agent was spawned with the launch its
+    /// config and Project resolve to now (an agent the model did not spawn
+    /// counts as current).
+    pub fn runs_project_account(&self, session_id: &str, config_id: &str) -> bool {
+        let Some(session) = self.sessions.get(session_id) else { return false };
+        let cwd = session.rest.get("cwd").and_then(Value::as_str).unwrap_or_default();
+        let project = session.rest.get("projectId").and_then(Value::as_str);
+        self.runs_current_launch(&session.agent_id, config_id, cwd, project)
+    }
+
     /// The warm session an armed switch prepared for its target
     /// (`preparedSessions[prepareChatKey(toConfigId, cwd)]`), whose models
     /// the composer shows until the switch runs.

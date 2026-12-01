@@ -9,6 +9,7 @@ pub mod chip;
 pub mod panel;
 pub mod rows;
 pub mod setup;
+pub mod sheet;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -16,8 +17,11 @@ use std::rc::Rc;
 use model::selector::{AgentTab, ChoiceSection, PanelProjection, SetupPhase};
 use rune::{TextEdit, Tx};
 
+use crate::agent_icon::{AgentIconData, AgentIcons};
+
 pub use chip::selector_chip;
 pub use panel::selector_panel;
+pub use rows::tab_icon_data;
 
 /// One advertised auth method for in-picker sign-in (`AuthMethod`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +103,11 @@ pub struct SelectorSpec<'a> {
     pub current_agent_name: String,
     /// Phone composers open `MobileModelSheet` instead of the desktop popover.
     pub phone_sheet: bool,
+    /// The shared agent-logo cache (`State::agent_icons`); `None` draws uncached.
+    pub agent_icons: Option<&'a AgentIcons>,
+    /// The trigger's agent (`AgentGlyph`'s `templateId`/`icon`): the armed target, else the
+    /// composer's own agent.
+    pub chip_icon: Option<AgentIconData>,
 }
 
 /// A key the search field hands to the panel (`onSearchKeyDown`).
