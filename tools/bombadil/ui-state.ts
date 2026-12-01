@@ -3,7 +3,7 @@
  * state-graph diffing (Q4), and differential replay (Q5).
  *
  * Keep this module pure and browser-safe (no Node/Bun-only imports):
- * Bombadil bundles `troupe.spec.ts` into the browser runtime.
+ * Bombadil bundles `troupe.bombadil.ts` into the browser runtime.
  */
 
 export type UiClient = 'react' | 'rune'

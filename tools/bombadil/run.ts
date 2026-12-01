@@ -181,7 +181,7 @@ function parseCliArgs(argv: string[]): RunOptions {
   let outDir: string | undefined
   let serverBin: string | undefined
   let runeWebDir: string | undefined
-  let specPath = path.join(import.meta.dir, 'troupe.spec.ts')
+  let specPath = path.join(import.meta.dir, 'troupe.bombadil.ts')
   let firstAction: string | undefined
   let token = TOKEN
   let keepState = false
@@ -255,7 +255,7 @@ function parseCliArgs(argv: string[]): RunOptions {
             '  --out <dir>                  Output directory for trace.bin, trace.jsonl, states.jsonl, server.log',
             '  --server-bin <path>          Path to troupe-server binary',
             '  --rune-web-dir <dir>         Path to built troupe-web directory (required for --client rune)',
-            '  --spec <path>                Bombadil spec file (default: tools/bombadil/troupe.spec.ts)',
+            '  --spec <path>                Bombadil spec file (default: tools/bombadil/troupe.bombadil.ts)',
             '  --first-action <role:name>   Force the first exploration pressByName action',
             '  --keep-state                 Keep temporary server state dir on exit'
           ].join('\n')
@@ -525,14 +525,16 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
 
     let stateCount = 0
     let violationCount = 0
+    let knownConsoleErrors = 0
     if (dumpTraceJsonl(bombadilBin, traceBinPath, traceJsonlPath)) {
       const converted = convertTraceJsonlFile(traceJsonlPath, statesJsonlPath)
       stateCount = converted.written
       violationCount = converted.violations
+      knownConsoleErrors = converted.knownConsoleErrors
     }
 
     console.log(
-      `${opts.client}: ${stateCount} states, ${violationCount} violations, trace ${traceBinPath}`
+      `${opts.client}: ${stateCount} states, ${violationCount} violations (${knownConsoleErrors} known console errors), trace ${traceBinPath}`
     )
     if (interruptedSignal) {
       return interruptedSignal === 'SIGINT' ? 130 : 143

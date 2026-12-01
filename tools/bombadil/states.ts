@@ -131,6 +131,42 @@ function formatViolation(entry: unknown): string {
   return JSON.stringify(entry)
 }
 
+// Match only the pre-existing messages documented in README.md.
+export function isKnownConsoleViolation(entry: unknown): boolean {
+  if (
+    !entry ||
+    typeof entry !== 'object' ||
+    (entry as { name?: string }).name !== 'noConsoleErrors'
+  )
+    return false
+  const messages: string[] = []
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return
+    if (Array.isArray(value)) {
+      value.forEach(visit)
+      return
+    }
+    const obj = value as Record<string, unknown>
+    if (obj.name === 'consoleErrors' && Array.isArray(obj.value)) {
+      for (const error of obj.value) {
+        if (typeof error?.message === 'string') messages.push(error.message)
+      }
+    }
+    Object.values(obj).forEach(visit)
+  }
+  visit(entry)
+  return (
+    messages.length > 0 &&
+    messages.every(
+      (message) =>
+        /^Failed to load terminal layout: Key not found: terminals\/[^\s]+$/.test(message) ||
+        /^Failed to fetch (branches|stashes): Error: fatal: not a git repository \(or any of the parent directories\): \.git$/.test(
+          message
+        )
+    )
+  )
+}
+
 interface RawTraceLine {
   index?: number
   metadata?: {
@@ -175,6 +211,7 @@ export interface ConvertResult {
   written: number
   skipped: number
   violations: number
+  knownConsoleErrors: number
   records: StateRecord[]
 }
 
@@ -183,6 +220,7 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
   const records: StateRecord[] = []
   let skipped = 0
   let violations = 0
+  let knownConsoleErrors = 0
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]?.trim()
@@ -193,6 +231,8 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
         skipped++
         continue
       }
+      const row = JSON.parse(raw) as RawTraceLine
+      knownConsoleErrors += row.metadata?.violations?.filter(isKnownConsoleViolation).length ?? 0
       records.push(parsed)
       violations += parsed.violations.length
     } catch {
@@ -201,7 +241,7 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
     }
   }
 
-  return { written: records.length, skipped, violations, records }
+  return { written: records.length, skipped, violations, knownConsoleErrors, records }
 }
 
 export function convertTraceJsonlFile(inputPath: string, outputPath: string | '-'): ConvertResult {
