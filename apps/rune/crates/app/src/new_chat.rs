@@ -18,6 +18,9 @@ pub const QUICK: &str = "__quick_chat__";
 pub enum QuickView {
     /// The launcher of a new quick chat.
     Launcher,
+    /// The quick chat Send started, while its agent spawns and its session is created: the
+    /// placeholder chat `launchChat` opens on Send (`createLaunchPlaceholder`).
+    Starting,
     /// A quick chat the launcher started, by session.
     Chat(String),
 }
@@ -49,7 +52,7 @@ impl State {
             return self.open_new_quick_chat(reason);
         };
         // The launcher goes in the project tree; a quick chat on top would hide it.
-        self.new_chat.quick = None;
+        self.leave_quick_view(reason);
         self.route = Route::Workspace;
         self.overlays.close(DRAWER);
         let shown = self.workspace.project() == Some(project.as_str())
@@ -107,9 +110,37 @@ impl State {
         self.open_new_chat(None, Some(pane), "shortcut");
     }
 
-    /// Escape over the launcher overlay closes it.
+    /// `leaveQuickChatView`: the quick chat view closes and the project view shows again. A
+    /// quick launch already sent keeps going, as React's `launchChat` does: its chat opens
+    /// from the rail with the first prompt delivered, so no empty quick chat is left behind.
+    pub(crate) fn leave_quick_view(&mut self, reason: &str) {
+        let Some(view) = self.new_chat.quick.take() else {
+            return;
+        };
+        if view == QuickView::Starting {
+            log::info!("[new-chat] reason={reason} left a starting quick chat; its launch goes on");
+        }
+        log::info!("[new-chat] reason={reason} left the quick chat view");
+    }
+
+    /// Escape over the launcher overlay, or over the quick chat launcher, closes it (the
+    /// launcher's `dismiss`). Over a quick chat that is still starting it calls the launch
+    /// off: the draft stays and the spawned agent is killed (`LaunchAbort`).
     pub(crate) fn close_launcher_overlay(&mut self) -> bool {
-        if self.new_chat.quick.is_some() || self.workspace.launcher_pane().is_none() {
+        match self.new_chat.quick {
+            Some(QuickView::Launcher) => {
+                self.leave_quick_view("agentLauncher.dismiss");
+                return true;
+            }
+            Some(QuickView::Starting) => {
+                self.cancel_launch("agentLauncher.dismiss");
+                self.leave_quick_view("agentLauncher.dismiss");
+                return true;
+            }
+            Some(QuickView::Chat(_)) => return false,
+            None => {}
+        }
+        if self.workspace.launcher_pane().is_none() {
             return false;
         }
         self.workspace.hide_launcher()

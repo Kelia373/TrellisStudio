@@ -103,7 +103,41 @@ impl State {
         } else {
             json!({ "config": config, "projectId": project_id })
         };
-        self.command(WsRequestType::SpawnAgent, spawn, Pending::LaunchSpawn);
+        if quick && self.new_chat.quick == Some(QuickView::Launcher) {
+            // The quick view moves to the starting chat, as `launchChat` opens its placeholder.
+            self.new_chat.quick = Some(QuickView::Starting);
+        }
+        self.composer.launch_seq += 1;
+        self.command(WsRequestType::SpawnAgent, spawn, Pending::LaunchSpawn(self.composer.launch_seq));
+    }
+
+    /// The user called the launch off before its chat started (`LaunchAbort`): its draft stays,
+    /// and its late replies are dropped, the agent they name killed
+    /// ([`Self::cancelled_launch_replied`]).
+    pub(crate) fn cancel_launch(&mut self, reason: &str) {
+        if self.composer.launching.take().is_none() {
+            return;
+        }
+        self.composer.launch_seq += 1;
+        log::info!("[launch] reason={reason} cancelled a launch that had not started");
+    }
+
+    /// A reply of a cancelled launch: the agent it spawned, or the one its session was created
+    /// on, is killed so it does not keep running with no chat.
+    pub(crate) fn cancelled_launch_replied(&mut self, agent_id: Option<String>, result: Result<Option<Value>, WsError>) {
+        let agent_id = agent_id.or_else(|| {
+            result
+                .as_ref()
+                .ok()
+                .and_then(|reply| reply.as_ref()?.get("agentId")?.as_str().map(str::to_owned))
+        });
+        match agent_id {
+            Some(agent_id) => {
+                log::info!("[launch] killed the agent of a cancelled launch");
+                self.acp_step(Event::KillAgent(agent_id));
+            }
+            None => log::info!("[launch] dropped the reply of a cancelled launch"),
+        }
     }
 
     /// A launch needs the saved agent read, and `project_id`'s own workspace tree showing, so
@@ -114,8 +148,17 @@ impl State {
 
     fn launch_failed(&mut self, step: &str, e: &WsError) {
         log::warn!("[launch] {step} failed: {}: {}", e.code, e.message);
-        self.composer.launching = None;
+        self.launch_ended();
         self.toast_error("Could not start the chat", &e.message);
+    }
+
+    /// A launch that did not start a chat: a quick chat's placeholder goes back to its
+    /// launcher, where the draft still is (`rollbackLaunchPlaceholder`).
+    fn launch_ended(&mut self) {
+        self.composer.launching = None;
+        if self.new_chat.quick == Some(QuickView::Starting) {
+            self.new_chat.quick = Some(QuickView::Launcher);
+        }
     }
 
     pub(crate) fn launch_spawned(&mut self, result: Result<Option<Value>, WsError>) {
@@ -127,7 +170,7 @@ impl State {
             reply.get("agentId").and_then(Value::as_str).map(str::to_owned),
             self.composer.launching.clone(),
         ) else {
-            self.composer.launching = None;
+            self.launch_ended();
             return log::warn!("[launch] the spawn reply names no agent");
         };
         // The spawn reply is the agent's registration (CAP-4): its capabilities decide images.
@@ -138,7 +181,9 @@ impl State {
         let image_capable = reply.pointer("/capabilities/promptCapabilities/image").and_then(Value::as_bool) == Some(true);
         if sends_image(&launch.send) && !image_capable {
             log::warn!("[launch] {agent_id} takes no images; the draft stays");
-            self.composer.launching = None;
+            // The agent was spawned for this chat only: it does not stay running with none.
+            self.acp_step(Event::KillAgent(agent_id));
+            self.launch_ended();
             self.toast_error(crate::composer_agents::NO_IMAGES, "");
             return;
         }
@@ -148,7 +193,7 @@ impl State {
         } else {
             json!({ "agentId": agent_id, "cwd": launch.cwd, "projectId": launch.project_id })
         };
-        self.command(WsRequestType::CreateSession, create, Pending::LaunchSession(agent_id));
+        self.command(WsRequestType::CreateSession, create, Pending::LaunchSession(agent_id, self.composer.launch_seq));
     }
 
     pub(crate) fn launch_created(&mut self, agent_id: String, result: Result<Option<Value>, WsError>) {
@@ -156,11 +201,13 @@ impl State {
             Ok(reply) => reply.unwrap_or(Value::Null),
             Err(e) => return self.launch_failed("creating the session", &e),
         };
+        let Some(session_id) = reply.get("sessionId").and_then(Value::as_str).map(str::to_owned) else {
+            self.acp_step(Event::KillAgent(agent_id));
+            self.launch_ended();
+            return log::warn!("[launch] the session reply names no session");
+        };
         let Some(launch) = self.composer.launching.take() else {
             return;
-        };
-        let Some(session_id) = reply.get("sessionId").and_then(Value::as_str).map(str::to_owned) else {
-            return log::warn!("[launch] the session reply names no session");
         };
         log::info!("[launch] chat {session_id} on agent {agent_id}");
         self.install_launched_chat(&session_id, &agent_id, &launch);
@@ -228,7 +275,7 @@ impl State {
         let draft = self.draft_mut(&Host::Launcher(QUICK.to_owned()));
         draft.edit.clear();
         draft.attachments.clear();
-        if self.new_chat.quick == Some(QuickView::Launcher) {
+        if self.new_chat.quick == Some(QuickView::Starting) {
             self.new_chat.quick = Some(QuickView::Chat(session_id.clone()));
         } else {
             log::info!("[launch] the quick chat view closed; quick chat {session_id} opens from the rail");

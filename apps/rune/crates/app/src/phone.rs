@@ -72,11 +72,10 @@ pub fn frame(s: &State, t: &'static Tokens, main: El) -> El {
         .child(mobile::header_title(
             t,
             &header_title(s),
-            mobile::header_subtitle(
-                t,
-                &project_line(s),
-                &format!("{}, switch project", project_line(s)),
-            )
+            {
+                let (line, label) = header_subtitle(s);
+                mobile::header_subtitle(t, &line, &label)
+            }
             .key("phone-project-line")
             .on_press(|s: &mut State| s.overlays.open(PROJECTS)),
         ))
@@ -91,6 +90,15 @@ pub fn frame(s: &State, t: &'static Tokens, main: El) -> El {
         frame = frame.child(drawer(s, t));
     }
     frame
+}
+
+/// The header's subtitle and its label: the project line, or "Quick chat" while the quick
+/// chat view (a chat with no project, or its launcher) covers the panes.
+fn header_subtitle(s: &State) -> (String, String) {
+    if s.new_chat.quick.is_some() {
+        return ("Quick chat".to_owned(), "Quick chat, no project, switch project".to_owned());
+    }
+    (project_line(s), format!("{}, switch project", project_line(s)))
 }
 
 /// The header's new button (`MobileShellHeader`): New terminal over a terminal, else New chat,
@@ -465,38 +473,38 @@ pub(crate) fn sheet(key: &'static str, title: String, s: &State) -> MobileSheet 
 }
 
 fn more_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<El>) {
-    sheet(MORE, "Troupe".to_owned(), s)
-        .child(stack(
-            vec![
-                mobile::sheet_subtitle(t, &project_line(s)),
-                mobile::sheet_row(t, glyph("GitBranch"), "Git changes", false).key("more-git").on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.overlays.open(crate::git::GIT_SHEET);
-                }),
-                mobile::sheet_row(t, glyph("FolderOpen"), "Files", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_files();
-                }),
-                mobile::sheet_row(t, glyph("Search"), "Command palette", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_palette(true);
-                }),
-                mobile::sheet_row(t, glyph("TerminalSquare"), "New terminal", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.new_terminal(None);
-                }),
-                mobile::sheet_row(t, glyph("Settings"), "Project settings", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_project_settings(None, None);
-                }),
-                mobile::sheet_row(t, glyph("Bug"), "Report a bug", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_bug_report();
-                }),
-            ],
-            0.0,
-        ))
-        .build(t, window, layer);
+    // A quick chat has no project: no Git, Files, terminal or project settings.
+    let project = s.new_chat.quick.is_none();
+    let mut rows = vec![mobile::sheet_subtitle(t, &header_subtitle(s).0)];
+    if project {
+        rows.push(mobile::sheet_row(t, glyph("GitBranch"), "Git changes", false).key("more-git").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.overlays.open(crate::git::GIT_SHEET);
+        }));
+        rows.push(mobile::sheet_row(t, glyph("FolderOpen"), "Files", false).key("more-files").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.open_files();
+        }));
+    }
+    rows.push(mobile::sheet_row(t, glyph("Search"), "Command palette", false).on_press(|s: &mut State| {
+        s.close(MORE);
+        s.open_palette(true);
+    }));
+    if project {
+        rows.push(mobile::sheet_row(t, glyph("TerminalSquare"), "New terminal", false).key("more-terminal").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.new_terminal(None);
+        }));
+        rows.push(mobile::sheet_row(t, glyph("Settings"), "Project settings", false).key("more-project-settings").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.open_project_settings(None, None);
+        }));
+    }
+    rows.push(mobile::sheet_row(t, glyph("Bug"), "Report a bug", false).on_press(|s: &mut State| {
+        s.close(MORE);
+        s.open_bug_report();
+    }));
+    sheet(MORE, "Troupe".to_owned(), s).child(stack(rows, 0.0)).build(t, window, layer);
 }
 
 fn projects_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<El>) {

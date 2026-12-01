@@ -613,6 +613,7 @@ pub(super) fn load_jsonl(
         }
         offset = next_offset;
     }
+    super::tail_scan::note_full_parses(session_id, records.len());
     Ok(records)
 }
 
@@ -766,6 +767,7 @@ pub(super) fn load_jsonl_tail(
         }
         offset = next_offset;
     }
+    super::tail_scan::note_full_parses(session_id, records.len());
     Ok(TailSlice {
         records,
         reached_head,
