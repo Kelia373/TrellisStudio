@@ -18,9 +18,7 @@
         "value": "development"
       }
     ],
-    "dirs": [
-      "src"
-    ],
+    "dirs": ["src"],
     "files": [
       {
         "path": "package.json",
@@ -44,9 +42,7 @@
     "id": "rust",
     "name": "Rust Project",
     "description": "A standard Cargo Rust project structure with src/main.rs.",
-    "dirs": [
-      "src"
-    ],
+    "dirs": ["src"],
     "files": [
       {
         "path": "Cargo.toml",
@@ -66,9 +62,7 @@
     "id": "react",
     "name": "React App (Vite)",
     "description": "React + TypeScript SPA scaffolded using Vite configuration.",
-    "dirs": [
-      "src"
-    ],
+    "dirs": ["src"],
     "files": [
       {
         "path": "package.json",
@@ -108,9 +102,7 @@
     "id": "python",
     "name": "Python Project",
     "description": "A clean Python structure with requirements.txt and virtualenv gitignore.",
-    "dirs": [
-      "src"
-    ],
+    "dirs": ["src"],
     "files": [
       {
         "path": "main.py",
