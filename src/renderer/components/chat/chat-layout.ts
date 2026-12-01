@@ -56,10 +56,12 @@ export const CHAT_ROW_ICON = 'size-7 pointer-coarse:size-11'
 
 /**
  * Max height for the scrollable body of an inline agent prompt panel
- * (`AskUserQuestion`, `ElicitationQuestions`). Bounded so a long question
- * batch can never push the message list off-screen.
+ * (`AskUserQuestion`, `ElicitationQuestions`, `McpInstallCard`). Uses `dvh`
+ * and subtracts the OSK height + safe areas with a 10rem floor so a long
+ * question batch can never push the header, footer, or transcript off-screen.
  */
-export const QUESTION_PANEL_MAX_H = 'max-h-[min(55vh,30rem)]'
+export const QUESTION_PANEL_MAX_H =
+  'max-h-[min(55dvh,30rem,max(10rem,calc(100dvh-var(--termul-keyboard-height,0px)-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-11rem)))]'
 
 export type ComposerToolbarMode = 'narrow' | 'wide'
 
