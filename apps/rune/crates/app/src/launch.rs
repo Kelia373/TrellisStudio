@@ -166,6 +166,8 @@ impl State {
         let image_capable = reply.pointer("/capabilities/promptCapabilities/image").and_then(Value::as_bool) == Some(true);
         if sends_image(&launch.send) && !image_capable {
             log::warn!("[launch] {agent_id} takes no images; the draft stays");
+            // The agent was spawned for this chat only: it does not stay running with none.
+            self.acp_step(Event::KillAgent(agent_id));
             self.launch_ended();
             self.toast_error(crate::composer_agents::NO_IMAGES, "");
             return;
@@ -185,6 +187,7 @@ impl State {
             Err(e) => return self.launch_failed("creating the session", &e),
         };
         let Some(session_id) = reply.get("sessionId").and_then(Value::as_str).map(str::to_owned) else {
+            self.acp_step(Event::KillAgent(agent_id));
             self.launch_ended();
             return log::warn!("[launch] the session reply names no session");
         };

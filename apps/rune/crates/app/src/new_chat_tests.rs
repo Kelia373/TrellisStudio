@@ -380,6 +380,18 @@ fn a_failed_quick_launch_goes_back_to_its_launcher_with_the_draft() {
 }
 
 #[test]
+fn a_session_reply_naming_no_session_kills_the_agent_and_restores_the_launcher() {
+    let mut s = quick_launch_spawning();
+    let spawn = last_call(&s, WsRequestType::SpawnAgent);
+    reply(&mut s, spawn, json!({ "agentId": "agent-q" }));
+    let create = last_call(&s, WsRequestType::CreateSession);
+    reply(&mut s, create, json!({}));
+    assert_eq!(killed(&s), vec![json!("agent-q")], "no agent runs without a chat");
+    assert_eq!(s.new_chat.quick, Some(QuickView::Launcher));
+    assert!(prompted(&s).is_empty());
+}
+
+#[test]
 fn a_cancelled_quick_launchs_late_reply_does_not_start_the_next_launch() {
     let mut s = quick_launch_spawning();
     let stale = last_call(&s, WsRequestType::SpawnAgent);
