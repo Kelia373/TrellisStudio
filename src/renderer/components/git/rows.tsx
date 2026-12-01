@@ -53,8 +53,13 @@ export function ChangesFilter({
       <Search size={13} aria-hidden className={PANEL_FIELD_ICON_CLASS} />
       <input
         type="text"
+        inputMode="search"
         aria-label="Filter changes"
         placeholder="Filter changes"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="search"
         className={cn(
           PANEL_FIELD_CLASS,
           'w-full pl-7 pr-2.5',

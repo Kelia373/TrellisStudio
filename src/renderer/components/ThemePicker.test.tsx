@@ -44,4 +44,33 @@ describe('ThemePicker anchor', () => {
     act(() => useShellLayoutStore.getState().setRailWidth(300))
     expect(dialog.style.left).toBe('308px')
   })
+
+  it('does not auto-focus the search field on mobile shell so the keyboard stays down', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn()
+    })) as unknown as typeof window.matchMedia
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0)
+      return 1
+    })
+    try {
+      render(<ThemePicker />)
+      const dialog = openPicker()
+      const input = screen.getByRole('searchbox', { name: 'Search themes' })
+      expect(input).toHaveAttribute('enterkeyhint', 'search')
+      expect(dialog).toHaveFocus()
+      expect(input).not.toHaveFocus()
+    } finally {
+      raf.mockRestore()
+      window.matchMedia = originalMatchMedia
+    }
+  })
 })

@@ -513,6 +513,11 @@
     text-size-adjust: 100%;
   }
 
+  /* Links answer a tap at once (no double-tap-zoom wait) while keeping text selectable. */
+  a {
+    touch-action: manipulation;
+  }
+
   /* Controls answer a tap at once (no double-tap-zoom wait) and a long press
      does not select their label or open the link callout. Text that is
      content (messages, code, links in prose) stays selectable. */
@@ -1109,7 +1114,7 @@
   .switch-track[data-state="checked"] {
     background-color: var(--switch-track-on);
   }
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .switch-track[data-state="unchecked"]:enabled:hover {
       background-color: var(--switch-track-off-hover);
       transition-duration: var(--duration-quick, 150ms);
@@ -1373,12 +1378,28 @@
     height: 14px;
     flex-shrink: 0;
   }
-  .chat-prose pre:hover .chat-code-copy,
   .chat-code-copy:focus-visible {
     opacity: 1;
   }
-  .chat-code-copy:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .chat-prose pre:hover .chat-code-copy {
+      opacity: 1;
+    }
+    .chat-code-copy:hover {
+      color: oklch(var(--foreground));
+    }
+  }
+  /* Touch devices have no hover: keep the copy control visible at a 44px target. */
+  @media (hover: none), (pointer: coarse) {
+    .chat-code-copy {
+      min-width: 2.75rem;
+      min-height: 2.75rem;
+      opacity: 1;
+    }
+  }
+  .chat-code-copy:active {
     color: oklch(var(--foreground));
+    background: oklch(var(--secondary));
   }
   .chat-code-copy.is-copied {
     opacity: 1;
@@ -1589,6 +1610,7 @@
   }
   .t-think.is-settled .t-think-text {
     color: inherit;
+    will-change: auto;
   }
   .t-think.is-settled .t-think-text::before {
     /* biome-ignore lint/complexity/noImportantStyles: settled labels must suppress the live shimmer pseudo-element */
@@ -1704,8 +1726,10 @@
     transition-property: color;
     transition-duration: var(--duration-quick, 150ms);
   }
-  .chat-streamdown [data-streamdown="table-toolbar"] button:hover {
-    color: oklch(var(--foreground));
+  @media (hover: hover) and (pointer: fine) {
+    .chat-streamdown [data-streamdown="table-toolbar"] button:hover {
+      color: oklch(var(--foreground));
+    }
   }
   .chat-streamdown [data-streamdown="table-toolbar"] button:disabled {
     cursor: not-allowed;
@@ -1754,7 +1778,12 @@
     transition-property: color;
     transition-duration: var(--duration-quick, 150ms);
   }
-  [data-streamdown="table-fullscreen"] button:hover {
+  @media (hover: hover) and (pointer: fine) {
+    [data-streamdown="table-fullscreen"] button:hover {
+      color: oklch(var(--foreground));
+    }
+  }
+  [data-streamdown="table-fullscreen"] button:active {
     color: oklch(var(--foreground));
   }
   [data-streamdown="table-fullscreen"] button:disabled {
@@ -2147,9 +2176,14 @@
   .termul-marquee {
     animation: termul-marquee var(--termul-marquee-duration, 8s) ease-in-out infinite;
   }
-  /* WCAG 2.2.2 partial mitigation: hovering the label or keyboard-focusing
-     its parent control pauses the loop so the text can be read in place. */
-  .termul-marquee:hover,
+  /* WCAG 2.2.2 partial mitigation: hovering (on fine pointers), touching, or
+     keyboard-focusing its parent control pauses the loop so text can be read. */
+  @media (hover: hover) and (pointer: fine) {
+    .termul-marquee:hover {
+      animation-play-state: paused;
+    }
+  }
+  .termul-marquee:active,
   *:focus-visible .termul-marquee {
     animation-play-state: paused;
   }
