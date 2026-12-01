@@ -44,6 +44,9 @@ pub struct ProjectAccountsUi {
     pub picks: [Pick; 3],
     /// The "Open Accounts" toast of a signed-out refusal.
     pub refusal_toast: Option<u64>,
+    /// A saved pick clears once the account list read after the save (this `list_asked` or
+    /// later) arrives, so the choice never flicks back to the old saved one in between.
+    pub settle: [Option<u64>; 3],
 }
 
 impl State {
@@ -68,12 +71,25 @@ impl State {
     }
 
     pub(crate) fn project_accounts_dirty(&self) -> bool {
-        Provider::ALL.iter().any(|p| self.project_ui.accounts.picks[index(*p)].dirty(self.project_account_saved(*p).as_deref()))
+        // A saved pick waiting for the reloaded list is not a change.
+        Provider::ALL.iter().any(|p| {
+            self.project_ui.accounts.settle[index(*p)].is_none()
+                && self.project_ui.accounts.picks[index(*p)].dirty(self.project_account_saved(*p).as_deref())
+        })
     }
 
     pub(crate) fn project_accounts_reset(&mut self) {
         for pick in &mut self.project_ui.accounts.picks {
             pick.reset();
+        }
+        self.project_ui.accounts.settle = [None; 3];
+    }
+
+    /// An account list read arrived: a pick saved before it asked is now the saved choice.
+    pub(crate) fn project_accounts_listed(&mut self, p: Provider, seq: u64) {
+        if self.project_ui.accounts.settle[index(p)].is_some_and(|asked| seq >= asked) {
+            self.project_ui.accounts.settle[index(p)] = None;
+            self.project_ui.accounts.picks[index(p)].reset();
         }
     }
 
@@ -84,6 +100,7 @@ impl State {
             return;
         }
         let saved = self.project_account_saved(p);
+        self.project_ui.accounts.settle[index(p)] = None;
         self.project_ui.accounts.picks[index(p)].set(choice, saved.as_deref());
     }
 
@@ -101,7 +118,7 @@ impl State {
     pub(crate) fn save_project_accounts(&mut self, project: &str) {
         for p in Provider::ALL {
             let saved = self.project_account_saved(p);
-            if !self.project_ui.accounts.picks[index(p)].dirty(saved.as_deref()) {
+            if self.project_ui.accounts.settle[index(p)].is_some() || !self.project_ui.accounts.picks[index(p)].dirty(saved.as_deref()) {
                 continue;
             }
             let value = self.project_account_value(p);
@@ -113,10 +130,19 @@ impl State {
 
     pub(crate) fn project_account_saved_reply(&mut self, p: Provider, project: &str, result: Result<Option<Value>, WsError>) {
         match result {
-            Ok(_) => {
-                if self.accounts_project().as_deref() == Some(project) {
-                    self.project_ui.accounts.picks[index(p)].reset();
+            Ok(reply) => {
+                // `applied: false`: the host kept the choice it had, so no chat restarts.
+                if reply.as_ref().and_then(|v| v.get("applied")).and_then(Value::as_bool) == Some(false) {
+                    log::info!("[project-settings] the {} account choice was not applied; not restarting chats", p.id());
+                } else {
+                    // The credentials were renewed before the write (`credentialsRenewed`).
+                    self.apply_project_account(p, project);
                 }
+                self.accounts_reload(p);
+                if self.accounts_project().as_deref() == Some(project) {
+                    self.project_ui.accounts.settle[index(p)] = Some(self.account_group(p).list_asked);
+                }
+                return;
             }
             Err(e) => {
                 log::warn!("[project-settings] the {} account choice was refused: {}", p.id(), e.code);

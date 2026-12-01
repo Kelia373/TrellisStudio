@@ -346,6 +346,7 @@ impl State {
                         g.error = Some(e.message);
                     }
                 }
+                self.project_accounts_listed(p, seq);
             }
             AccountsCall::Usage(p) => {
                 let g = self.account_group_mut(p);

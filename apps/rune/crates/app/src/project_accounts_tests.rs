@@ -176,3 +176,29 @@ fn a_signed_out_refusal_offers_open_accounts() {
     edit(&mut rt, move |s| s.run_refusal_toast(toast.id));
     assert_eq!(rt.state.settings_page().id, "provider");
 }
+
+#[test]
+fn a_saved_choice_holds_until_the_reloaded_list_arrives() {
+    let mut rt = opened();
+    tap(&mut rt, "codex-option-team");
+    tap(&mut rt, "save");
+    let (call, _) = last(&rt, WsRequestType::SetProjectCodexAccount);
+    let asked = calls(&rt, WsRequestType::ListCodexAccounts).len();
+    reply(&mut rt, call, Ok(json!({ "applied": true })));
+    assert_eq!(calls(&rt, WsRequestType::ListCodexAccounts).len(), asked + 1, "the list is read again");
+    assert_eq!(picked(&rt, Provider::Codex), Some("team".into()), "no flick back to the old choice before the list");
+    assert!(!rt.state.project_dirty(), "and nothing is left to save");
+    let mut saved = codex();
+    saved["projectAccounts"] = json!({ "p-a": "team" });
+    let (list, _) = last(&rt, WsRequestType::ListCodexAccounts);
+    reply(&mut rt, list, Ok(saved));
+    assert_eq!(picked(&rt, Provider::Codex), Some("team".into()));
+    assert!(!rt.state.project_dirty());
+    // The pick cleared: a later change elsewhere shows.
+    let mut moved = codex();
+    moved["projectAccounts"] = json!({ "p-a": "home" });
+    edit(&mut rt, |s| s.accounts_reload(Provider::Codex));
+    let (list, _) = last(&rt, WsRequestType::ListCodexAccounts);
+    reply(&mut rt, list, Ok(moved));
+    assert_eq!(picked(&rt, Provider::Codex), Some("home".into()));
+}

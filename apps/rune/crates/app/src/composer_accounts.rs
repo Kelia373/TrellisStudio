@@ -450,7 +450,7 @@ impl State {
     /// sessions are prepared again; a chat still reopening from its history restarts once it
     /// has opened unless it came back on the new Account (`restartAfterReopen`). Returns the
     /// idle open chats that restart now, which the chip waits for.
-    fn apply_project_account(&mut self, provider: Provider, project: &str) -> Vec<String> {
+    pub(crate) fn apply_project_account(&mut self, provider: Provider, project: &str) -> Vec<String> {
         let config = chip::config_for(provider);
         let own = self.chat.acp.book.own_account_chats.clone();
         let open_tabs = self.chat.acp.book.open_chat_tabs.clone();
