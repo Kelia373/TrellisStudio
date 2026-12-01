@@ -428,6 +428,10 @@ impl State {
 
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
+        // Leaving the active project spends a notification's pending terminal click.
+        if self.active_project().map(|p| p.id.as_str()) != Some(id) {
+            self.notify.pending_terminal = None;
+        }
         self.projects_step(projects::Event::SelectProject(id.to_owned()));
         // A project leaves the quick chat view (`leaveQuickChatView`).
         self.leave_quick_view("select-project");

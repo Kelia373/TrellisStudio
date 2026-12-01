@@ -218,8 +218,10 @@ fn a_terminal_click_is_dropped_when_the_user_goes_to_another_project_first() {
     assert_eq!(s.active_project().map(|p| p.id.as_str()), Some("p-b"));
     assert!(s.notify.pending_terminal.is_some(), "waits for beta's workspace");
     s.select_project("p-c");
+    assert!(s.notify.pending_terminal.is_none(), "the user moved on: the click is spent at once");
+    s.select_project("p-b");
     s.notify_tick(1.0, true);
-    assert!(s.notify.pending_terminal.is_none(), "the user moved on: the click is spent");
+    assert!(s.notify.pending_terminal.is_none(), "coming back does not revive it");
 }
 
 #[test]

@@ -174,7 +174,9 @@ fn open_new_chat_on_another_project_says_opening_until_its_launcher_shows() {
     // A second press while it opens does nothing.
     set(&mut rt, |s| s.open_pending_restart_chat("chat-1"));
     assert_eq!(rt.state.new_chat.when_shown.as_deref(), Some("p-b"));
-    // The launcher showed: the flag clears on the next tick, which redraws.
+    // Another New chat for a project still coming on screen drops this launcher.
+    set(&mut rt, |s| s.new_chat.when_shown = Some("p-c".into()));
+    assert!(!rt.state.pending_restart_opening("claude"), "a replaced launcher no longer says Opening…");
     set(&mut rt, |s| s.new_chat.when_shown = None);
     assert!(!rt.state.pending_restart_opening("claude"));
     let (changed, _) = tick(&mut rt, 20.0);

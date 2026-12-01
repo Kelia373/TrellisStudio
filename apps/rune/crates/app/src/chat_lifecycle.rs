@@ -43,7 +43,8 @@ pub struct Lifecycle {
     pub unconfirmed_since: BTreeMap<String, f64>,
     /// Configs whose pending-restart "Open new chat" waits for the chat's project to show its
     /// launcher ("Opening…"); cleared once no launcher waits.
-    pub opening: std::collections::BTreeSet<String>,
+    /// Config → the project whose launcher it waits for.
+    pub opening: BTreeMap<String, String>,
     /// What the last tick showed: the reconnect pill, and the chats with a prompt re-check.
     pill_shown: bool,
     reconcile_shown: std::collections::BTreeSet<String>,
@@ -202,14 +203,15 @@ impl State {
         self.open_new_chat(project.as_deref(), None, "pending-restart");
         // The launcher shows at once for the project on screen; another project shows it once
         // that project is on screen, and the banner says "Opening…" until then.
-        if self.new_chat.when_shown.is_some() {
-            self.chat.lifecycle.opening.insert(config);
+        if let Some(waiting) = self.new_chat.when_shown.clone() {
+            self.chat.lifecycle.opening.insert(config, waiting);
         }
     }
 
-    /// Whether the banner's Open new chat for `config` is still waiting on its launcher.
+    /// Whether the banner's Open new chat for `config` is still waiting on its launcher: a
+    /// launcher another New chat replaced no longer counts.
     pub(crate) fn pending_restart_opening(&self, config: &str) -> bool {
-        self.new_chat.when_shown.is_some() && self.chat.lifecycle.opening.contains(config)
+        self.chat.lifecycle.opening.get(config).is_some_and(|project| self.new_chat.when_shown.as_ref() == Some(project))
     }
 
     /// Notes when the link went down and when each chat's prompt started waiting, for the
@@ -239,12 +241,11 @@ impl State {
         let pill = self.transport_pill_shown().is_some();
         let reconcile: std::collections::BTreeSet<String> =
             self.chat.lifecycle.unconfirmed_since.keys().filter(|id| self.reconcile_shown(id).is_some()).cloned().collect();
-        let launcher_waits = self.new_chat.when_shown.is_some();
+        let waiting = self.new_chat.when_shown.clone();
         let ui = &mut self.chat.lifecycle;
-        let opened = !launcher_waits && !ui.opening.is_empty();
-        if opened {
-            ui.opening.clear();
-        }
+        let before = ui.opening.len();
+        ui.opening.retain(|_, project| waiting.as_ref() == Some(project));
+        let opened = ui.opening.len() != before;
         let changed = opened || pill != ui.pill_shown || reconcile != ui.reconcile_shown;
         ui.pill_shown = pill;
         ui.reconcile_shown = reconcile;

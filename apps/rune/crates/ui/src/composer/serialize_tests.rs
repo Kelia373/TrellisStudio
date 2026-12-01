@@ -252,5 +252,11 @@ fn a_retry_rebuilds_the_wire_from_a_sent_message_with_pills() {
             json!({ "type": "resource_link", "uri": "file:///w/README.md", "name": "README.md", "mimeType": "text/markdown" }),
         ]
     );
-    assert!(super::retry_wire_blocks(&[json!({ "type": "text", "text": "  " })]).is_empty());
+    // A message without pills goes again as it was, its blocks in their order.
+    let plain = vec![json!({ "type": "text", "text": "Describe this:" }), image_block(), json!({ "type": "text", "text": "Answer briefly." })];
+    assert_eq!(super::retry_wire_blocks(&plain), plain);
+}
+
+fn image_block() -> Value {
+    json!({ "type": "image", "mimeType": "image/png", "data": "AA==" })
 }

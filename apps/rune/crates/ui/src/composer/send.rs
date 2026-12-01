@@ -181,8 +181,16 @@ pub fn compose(
 /// `retryWireBlocks`: the wire for sending a user message again from its display (token)
 /// blocks, built like a fresh send: the wire text, the original non-text blocks, and a
 /// `resource_link` per mentioned file. No skill paths are at hand, so a skill pill reads
-/// `(name)`; mentioned chats get no transcript (as the composer's send).
+/// `(name)`; mentioned chats get no transcript (as the composer's send). A message without
+/// pill tokens goes again as it was, so its text and other blocks keep their order.
 pub fn retry_wire_blocks(display: &[Value]) -> Vec<Value> {
+    let token = |c: char| ('\u{E000}'..='\u{E00F}').contains(&c);
+    let has_tokens = display
+        .iter()
+        .any(|b| b["type"] == "text" && b["text"].as_str().is_some_and(|t| t.contains(token)));
+    if !has_tokens {
+        return display.to_vec();
+    }
     let token_text: String = display
         .iter()
         .filter(|b| b["type"] == "text")
