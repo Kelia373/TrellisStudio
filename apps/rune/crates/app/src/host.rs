@@ -215,11 +215,6 @@ mod imp {
             Host { commands, outputs, config, wake, fetched, media: mpsc::channel(), streamed: mpsc::channel(), previews }
         }
 
-        /// The server's address, as this client reaches it.
-        pub fn base_url(&self) -> &str {
-            self.config.base_url.trim_end_matches('/')
-        }
-
         /// GETs `path` off the window's thread; the answer comes back through [`Host::fetched`].
         pub fn fetch(&mut self, path: String, tag: Fetch) {
             self.request(HttpRequest::get(&path), tag);
@@ -375,11 +370,6 @@ mod imp {
                 media: Rc::default(),
                 streamed: Rc::default(),
             }
-        }
-
-        /// The server's address, as this client reaches it.
-        pub fn base_url(&self) -> &str {
-            self.config.base_url.trim_end_matches('/')
         }
 
         /// GETs `path` with the page's `fetch`; the answer comes back through [`Host::fetched`].
