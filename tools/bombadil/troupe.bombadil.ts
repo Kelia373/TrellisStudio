@@ -234,9 +234,10 @@ const pressEscapeOnDialog = actions(() =>
 function isAllowedDefaultAction(action: ActionTemplate): boolean {
   const dialog = uiState.current.dialog
   if (isAction(action, 'Click') || isAction(action, 'DoubleClick')) {
+    if (uiState.current.client === 'rune' && dialog && /report a bug/i.test(dialog)) return false
     const payload = isAction(action, 'Click') ? action.Click : action.DoubleClick
     const fp = payload.fingerprint
-    const name = fp.accessibleName ?? fp.textContent ?? ''
+    const name = fp.accessibleName || fp.textContent || ''
     if (isExcludedBugReportSubmit(name, dialog)) return false
     for (const rect of blockedSubmitRects.current) {
       if (

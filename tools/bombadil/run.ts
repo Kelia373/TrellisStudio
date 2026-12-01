@@ -63,15 +63,19 @@ export function validatePort(port: number): void {
 }
 
 export function checkGhAuthIsolated(env: Record<string, string | undefined>): void {
-  if (!Bun.which('gh')) return
-  const proc = Bun.spawnSync(['gh', 'auth', 'status'], {
+  if (!env.GH_CONFIG_DIR || existsSync(path.join(env.GH_CONFIG_DIR, 'hosts.yml'))) {
+    throw new Error('refusing GitHub configuration containing hosts.yml')
+  }
+  if (!Bun.which('gh', { PATH: env.PATH })) throw new Error('refusing to start: gh is missing')
+  const proc = Bun.spawnSync(['gh', 'auth', 'token'], {
     env,
+    timeout: 5_000,
     stdout: 'pipe',
     stderr: 'pipe'
   })
   if (proc.exitCode === 0) {
     throw new Error(
-      'refusing to start: `gh auth status` succeeded under the server environment; unset GH_CONFIG_DIR/GH_TOKEN or point GH_CONFIG_DIR at an empty directory'
+      'refusing to start: `gh auth token` succeeded under the server environment; unset GH_CONFIG_DIR/GH_TOKEN or point GH_CONFIG_DIR at an empty directory'
     )
   }
 }
@@ -347,20 +351,16 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
   // pointing GH_CONFIG_DIR at a real gh login fails fast before spawning a server.
   // Otherwise, isolate with a fresh empty temp dir and empty tokens, then still verify.
   let createdGhDir: string | null = null
-  const callerGhDir = process.env.GH_CONFIG_DIR?.trim()
-  const callerGhToken = process.env.GH_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim()
-  let ghConfigDir: string
-  if (callerGhDir) {
-    ghConfigDir = callerGhDir
-  } else {
-    createdGhDir = mkdtempSync(path.join(os.tmpdir(), 'bombadil-gh-'))
-    ghConfigDir = createdGhDir
+  if (process.env.GH_CONFIG_DIR?.trim()) {
+    throw new Error('refusing caller-set GH_CONFIG_DIR; an empty fresh directory is required')
   }
+  createdGhDir = mkdtempSync(path.join(os.tmpdir(), 'bombadil-gh-'))
+  const ghConfigDir = createdGhDir
   const ghCheckEnv: Record<string, string | undefined> = {
     ...process.env,
     GH_CONFIG_DIR: ghConfigDir,
-    GH_TOKEN: callerGhToken ? process.env.GH_TOKEN : '',
-    GITHUB_TOKEN: callerGhToken ? process.env.GITHUB_TOKEN : ''
+    GH_TOKEN: '',
+    GITHUB_TOKEN: ''
   }
   try {
     checkGhAuthIsolated(ghCheckEnv)
