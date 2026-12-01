@@ -7,13 +7,14 @@
 //! line by line, with a light parse that materializes only the few fields the
 //! summary fold reads: a tool's (often huge) `content` is tokenized, never
 //! built, and a subagent dispatch's content is re-read from its line at the
-//! end. Memory stays at the summary state plus 9 bytes per record instead of
-//! the whole log as `serde_json::Value`s.
+//! end. Memory stays at the summary state plus a 16-byte [`ToolEntry`] per
+//! record instead of the whole log as `serde_json::Value`s.
 //!
 //! [`scan_messages_log`] is the matching pass over `messages.jsonl` for the
 //! rare tail that must reproduce the full payload: it validates every line
-//! like `load_jsonl` and indexes each record by seq and kind, so only the
-//! records the payload needs are parsed in full.
+//! like `load_jsonl` and indexes each record by seq and kind (a 32-byte
+//! [`MessageEntry`] per record), so only the records the payload needs are
+//! parsed in full.
 
 use std::fmt;
 use std::io::{BufRead, Read, Seek, SeekFrom};
@@ -147,15 +148,24 @@ pub(super) fn scan_tool_log(
 /// How a `messages.jsonl` record matters to a full-equivalent tail payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MessageKind {
-    /// `user_prompt`/`agent_switch`: resets the message fold and opens the
-    /// turn suffix the open-turn fold reads.
+    /// `user_prompt`: resets the message fold and opens the turn suffix the
+    /// open-turn fold reads.
     TurnStart,
+    /// `agent_switch`: a [`MessageKind::TurnStart`] that also yields a
+    /// switch marker.
+    Switch,
     /// `tool_call` (a legacy log may hold one): resets the message fold.
     ToolCall,
     PromptComplete,
     CommandsUpdate,
     Controls,
     Other,
+}
+
+impl MessageKind {
+    fn starts_turn(self) -> bool {
+        matches!(self, MessageKind::TurnStart | MessageKind::Switch)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -177,6 +187,13 @@ pub(super) struct MessagesLogScan {
 
 static PARENT_TOOL_CALL_NEEDLE: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
     std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"\"parentToolCallId\""));
+
+/// Whether a `message_chunk` line may carry a `parentToolCallId` key: the
+/// literal key, or any `\u` escape (a key spelled with escapes decodes to
+/// the same name, so such a line is parsed in full to decide).
+fn may_have_parent_tool_call(line: &[u8]) -> bool {
+    PARENT_TOOL_CALL_NEEDLE.find(line).is_some() || memchr::memmem::find(line, b"\\u").is_some()
+}
 
 /// Validate and index every line of `messages.jsonl` the way
 /// `load_jsonl(path, _, false)` + `validate_and_sort` would accept them,
@@ -206,7 +223,8 @@ pub(super) fn scan_messages_log(path: &Path, session_id: &str) -> Result<Message
         parsed += 1;
         let probe = parse_probe(&line, session_id)?;
         let kind = match probe.type_.as_str() {
-            "user_prompt" | "agent_switch" => MessageKind::TurnStart,
+            "user_prompt" => MessageKind::TurnStart,
+            "agent_switch" => MessageKind::Switch,
             "tool_call" => MessageKind::ToolCall,
             "prompt_complete" => MessageKind::PromptComplete,
             "commands_update" => MessageKind::CommandsUpdate,
@@ -216,10 +234,11 @@ pub(super) fn scan_messages_log(path: &Path, session_id: &str) -> Result<Message
             _ => MessageKind::Other,
         };
         let maybe_tool_log = matches!(probe.type_.as_str(), "tool_call" | "tool_call_update")
-            || (probe.type_ == "message_chunk" && PARENT_TOOL_CALL_NEEDLE.find(&line).is_some());
+            || (probe.type_ == "message_chunk" && may_have_parent_tool_call(&line));
         if maybe_tool_log {
             let record: PersistedEventRecord = serde_json::from_slice(&line)
                 .map_err(|_| SessionPersistenceError::CorruptSession)?;
+            note_full_parses(session_id, 1);
             if is_tool_log_record(&record.type_, &record.payload) {
                 tool_log_records.push(record);
             }
@@ -762,7 +781,7 @@ impl SessionPersistence {
                         payload.messages.len(),
                         metadata.message_count
                     );
-                    return self.full_tail(session_id, limit, &metadata, tools, &dir, false);
+                    return self.full_tail(session_id, limit, &metadata, &dir, false);
                 }
                 payload.tool_calls = tools.summaries;
                 if payload.messages.len() > limit {
@@ -783,7 +802,7 @@ impl SessionPersistence {
                     limit,
                     max_lines
                 );
-                return self.full_tail(session_id, limit, &metadata, tools, &dir, true);
+                return self.full_tail(session_id, limit, &metadata, &dir, true);
             }
             max_lines = (max_lines.saturating_mul(2)).min(TAIL_DEEPEN_MAX_LINES);
         }
@@ -801,6 +820,10 @@ impl SessionPersistence {
     /// boundaries, the newest `commands_update`, the controls records) join
     /// the fold; their bubbles fall outside the kept slice.
     ///
+    /// `tool-calls.jsonl` is scanned again after `messages.jsonl`, so every
+    /// `tool_call` appended before a scanned message is a boundary of its
+    /// fold (the scan [`Self::bounded_tail`] made came before the messages).
+    ///
     /// `ceiling`: the old deepen-ceiling path, whose payload took its
     /// `commands`/`controls` from the caches unless it fell back further.
     fn full_tail(
@@ -808,13 +831,21 @@ impl SessionPersistence {
         session_id: &str,
         limit: usize,
         metadata: &SessionMetadata,
-        mut tools: ToolLogScan,
         dir: &Path,
         ceiling: bool,
     ) -> Result<BoundedTail> {
         let messages_path = dir.join(MESSAGES_FILE);
         let messages = scan_messages_log(&messages_path, session_id)?;
-        note_full_parses(session_id, messages.tool_log_records.len());
+        // `extra`: subagent text a pre-#1688 writer put in `messages.jsonl`;
+        // the full payload's summaries fold it in at its seq.
+        let tools = match scan_tool_log(
+            &dir.join(TOOL_CALLS_FILE),
+            session_id,
+            &messages.tool_log_records,
+        )? {
+            ToolLogOutcome::Scanned(tools) => tools,
+            ToolLogOutcome::Unordered => return Ok(BoundedTail::Legacy),
+        };
         // `validate_and_sort` across both logs: no seq in both.
         let (mut m, mut t) = (messages.entries.iter().peekable(), tools.entries.iter().peekable());
         while let (Some(message), Some(tool)) = (m.peek(), t.peek()) {
@@ -828,18 +859,9 @@ impl SessionPersistence {
                 std::cmp::Ordering::Equal => return Err(SessionPersistenceError::CorruptSession),
             }
         }
-        if !messages.tool_log_records.is_empty() {
-            // Subagent text a pre-#1688 writer put in `messages.jsonl`: the
-            // full payload's summaries fold it in at its seq.
-            let tool_calls_path = dir.join(TOOL_CALLS_FILE);
-            match scan_tool_log(&tool_calls_path, session_id, &messages.tool_log_records)? {
-                ToolLogOutcome::Scanned(rescanned) => tools = rescanned,
-                ToolLogOutcome::Unordered => return Ok(BoundedTail::Legacy),
-            }
-        }
         let entries = &messages.entries;
         let resets_at = |entry: &MessageEntry| {
-            matches!(entry.kind, MessageKind::TurnStart | MessageKind::ToolCall)
+            entry.kind.starts_turn() || entry.kind == MessageKind::ToolCall
         };
         let mut lines = limit.saturating_mul(4).max(limit + 4);
         let (payload, head) = loop {
@@ -870,9 +892,10 @@ impl SessionPersistence {
                 let before = &entries[..entries.partition_point(|entry| entry.seq < start_seq)];
                 // The open-turn fold from the last turn start, and the
                 // newest turn boundary for `lastTurnError`.
-                match before.iter().rposition(|entry| entry.kind == MessageKind::TurnStart) {
+                let turn_start = before.iter().rposition(|entry| entry.kind.starts_turn());
+                match turn_start {
                     Some(turn_start) => wanted.extend(before[turn_start..].iter().filter(|entry| {
-                        matches!(entry.kind, MessageKind::TurnStart | MessageKind::PromptComplete)
+                        entry.kind.starts_turn() || entry.kind == MessageKind::PromptComplete
                     })),
                     None => wanted.extend(
                         before
@@ -888,6 +911,17 @@ impl SessionPersistence {
                         .find(|entry| entry.kind == MessageKind::CommandsUpdate),
                 );
                 wanted.extend(before.iter().filter(|entry| entry.kind == MessageKind::Controls));
+                if limit == 0 {
+                    // No message is kept, so the full payload keeps every
+                    // switch marker (the retain cutoff is seq 0). The ones
+                    // the open-turn fold already reads are not repeated.
+                    let end = turn_start.unwrap_or(before.len());
+                    wanted.extend(
+                        before[..end]
+                            .iter()
+                            .filter(|entry| entry.kind == MessageKind::Switch),
+                    );
+                }
             }
             let from = entries.partition_point(|entry| entry.seq < start_seq);
             wanted.extend(entries[from..].iter().copied());

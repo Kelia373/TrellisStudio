@@ -246,11 +246,23 @@ impl<'a> LogBuilder<'a> {
     }
 }
 
-/// Compare the bounded tail with the pre-#2251 one, byte for byte.
+/// Compare the bounded tail with the pre-#2251 one, byte for byte. Both
+/// must succeed: the fixture is a healthy log.
 async fn assert_matches_legacy(
     persistence: &Arc<SessionPersistence>,
     session_id: &str,
     limits: impl IntoIterator<Item = usize>,
+) {
+    assert_matches_legacy_or_fails_alike(persistence, session_id, limits, true).await;
+}
+
+/// [`assert_matches_legacy`], also accepting the same error from both when
+/// `healthy` is false (a damaged log).
+async fn assert_matches_legacy_or_fails_alike(
+    persistence: &Arc<SessionPersistence>,
+    session_id: &str,
+    limits: impl IntoIterator<Item = usize>,
+    healthy: bool,
 ) {
     for limit in limits {
         let bounded = persistence.session_payload_tail_async(session_id, limit).await;
@@ -263,7 +275,7 @@ async fn assert_matches_legacy(
                 serde_json::to_string(&legacy).unwrap(),
                 "payload differs at limit {limit}"
             ),
-            (Err(bounded), Err(legacy)) => {
+            (Err(bounded), Err(legacy)) if !healthy => {
                 assert_eq!(bounded.to_string(), legacy.to_string(), "limit {limit}")
             }
             (bounded, legacy) => panic!(
@@ -322,6 +334,12 @@ async fn bounded_tail_matches_legacy_past_the_deepen_ceiling() {
     let session_id = "tail-ceiling";
     let persistence = open_store(&root, session_id).await;
     let mut log = LogBuilder::new(&persistence, session_id, 5);
+    // An early switch: at limit 0 the full payload keeps every marker, also
+    // ones older than the turn the fold starts at.
+    log.push(
+        "agent_switch",
+        json!({"fromConfigId": "one", "toConfigId": "two", "newSessionId": "s2", "summaryText": "s"}),
+    );
     for turn in 0..6 {
         log.turn(turn, 5, true);
     }
@@ -461,7 +479,159 @@ async fn bounded_tail_edge_cases_match_legacy() {
             .session_dir(&persistence.metadata(&session_id).unwrap().storage_key)
             .unwrap();
         damage(&dir);
-        assert_matches_legacy(&persistence, &session_id, [1, 3, 8, 20, 400]).await;
+        assert_matches_legacy_or_fails_alike(&persistence, &session_id, [1, 3, 8, 20, 400], false)
+            .await;
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// A pre-#1688 log: subagent text (one chunk with its key spelled with a
+/// `\u` escape) and a `tool_call` written to `messages.jsonl`. The
+/// full-equivalent tail must fold them like the full replay does.
+#[tokio::test]
+async fn bounded_tail_matches_legacy_with_tool_records_in_the_messages_log() {
+    let root = temp_dir("legacy-messages");
+    let session_id = "tail-legacy-messages";
+    let persistence = open_store(&root, session_id).await;
+    let mut log = LogBuilder::new(&persistence, session_id, 17);
+    for turn in 0..10 {
+        log.turn(turn, 80, true);
+    }
+    log.push(
+        "user_prompt",
+        json!({"turnId": "legacy", "content": [{"type": "text", "text": "dispatch"}]}),
+    );
+    log.push(
+        "tool_call",
+        json!({"toolCall": {
+            "toolCallId": "dispatch-legacy",
+            "kind": "think",
+            "status": "in_progress",
+            "title": "Task",
+            "content": [{"type": "content", "content": {"type": "text", "text": "brief"}}],
+            "_meta": {"termul/subagent": {"agent": "worker", "state": "running"}},
+        }}),
+    );
+    // Seqs written by hand into `messages.jsonl` below.
+    let mut hand: Vec<(u64, String)> = Vec::new();
+    let hand_record = |seq: u64, type_: &str, payload: Value| {
+        let record = PersistedEventRecord {
+            schema_version: SESSION_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            seq,
+            type_: type_.to_string(),
+            recorded_at: 1_000 + seq,
+            payload,
+        };
+        (seq, serde_json::to_string(&record).unwrap())
+    };
+    for (text, escaped) in [("legacy-plain ", false), ("legacy-escaped ", true)] {
+        log.seq += 1;
+        let (seq, mut line) = hand_record(
+            log.seq,
+            "message_chunk",
+            json!({
+                "role": "agent",
+                "parentToolCallId": "dispatch-legacy",
+                "messageId": "m-legacy",
+                "content": {"type": "text", "text": text},
+            }),
+        );
+        if escaped {
+            line = line.replace("\"parentToolCallId\"", "\"\\u0070arentToolCallId\"");
+            assert!(line.contains("\\u0070arent"));
+        }
+        hand.push((seq, line));
+    }
+    log.seq += 1;
+    hand.push(hand_record(
+        log.seq,
+        "tool_call",
+        json!({"toolCall": {"toolCallId": "legacy-tool", "kind": "read", "status": "completed", "title": "Read"}}),
+    ));
+    log.push(
+        "tool_call_update",
+        json!({"update": {
+            "toolCallId": "dispatch-legacy",
+            "status": "completed",
+            "_meta": {"termul/subagent": {"agent": "worker", "state": "done"}},
+        }}),
+    );
+    for turn in 10..20 {
+        log.turn(turn, 80, true);
+    }
+    persistence.flush_session(session_id).await.unwrap();
+    let dir = persistence
+        .session_dir(&persistence.metadata(session_id).unwrap().storage_key)
+        .unwrap();
+    let path = dir.join(MESSAGES_FILE);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<(u64, String)> = text
+        .lines()
+        .map(|line| {
+            let seq = serde_json::from_str::<Value>(line).unwrap()["seq"].as_u64().unwrap();
+            (seq, line.to_string())
+        })
+        .chain(hand)
+        .collect();
+    lines.sort_by_key(|(seq, _)| *seq);
+    let body: String = lines.into_iter().map(|(_, line)| line + "\n").collect();
+    fs::write(&path, body).unwrap();
+
+    let total = persistence.metadata(session_id).unwrap().message_count as usize;
+    let limits = limits(total);
+    assert_matches_legacy(&persistence, session_id, limits.clone()).await;
+    // The subagent text reaches the dispatch's summary on the
+    // full-equivalent path, the escaped key included.
+    let mut folded = 0;
+    for limit in limits {
+        let payload = persistence
+            .session_payload_tail_async(session_id, limit)
+            .await
+            .unwrap();
+        let json = serde_json::to_string(&payload.tool_calls).unwrap();
+        if json.contains("legacy-plain") {
+            assert!(json.contains("legacy-escaped"), "limit {limit}: {json}");
+            folded += 1;
+        }
+    }
+    assert!(folded > 0, "no limit took the full-equivalent path");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A chat with no tool records: an empty tool log reads like the full
+/// replay, and a missing one fails (or not) exactly as before.
+#[tokio::test]
+async fn bounded_tail_matches_legacy_with_an_empty_or_missing_tool_log() {
+    for missing in [false, true] {
+        let root = temp_dir(if missing { "missing-tools" } else { "empty-tools" });
+        let session_id = format!("tail-no-tools-{missing}");
+        let persistence = open_store(&root, &session_id).await;
+        let mut log = LogBuilder::new(&persistence, &session_id, 23);
+        for turn in 0..12 {
+            log.push(
+                "user_prompt",
+                json!({"turnId": format!("turn-{turn}"), "content": [{"type": "text", "text": "p"}]}),
+            );
+            log.chunks("agent", 1 + turn % 5);
+            log.push(
+                "prompt_complete",
+                json!({"turnId": format!("turn-{turn}"), "stopReason": "end_turn"}),
+            );
+        }
+        persistence.flush_session(&session_id).await.unwrap();
+        let dir = persistence
+            .session_dir(&persistence.metadata(&session_id).unwrap().storage_key)
+            .unwrap();
+        let tools = dir.join(TOOL_CALLS_FILE);
+        if missing {
+            let _ = fs::remove_file(&tools);
+        } else {
+            fs::write(&tools, b"").unwrap();
+        }
+        let total = persistence.metadata(&session_id).unwrap().message_count as usize;
+        assert_matches_legacy_or_fails_alike(&persistence, &session_id, limits(total), missing)
+            .await;
         let _ = fs::remove_dir_all(root);
     }
 }
