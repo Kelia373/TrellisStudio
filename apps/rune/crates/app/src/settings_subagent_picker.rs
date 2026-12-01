@@ -23,6 +23,9 @@ use crate::composer_selector_view::model_config_id;
 
 /// `NO_PROJECT`.
 const NO_PROJECT: &str = "Open a project to load models";
+/// A prepare whose agent went away before its session started.
+const AGENT_GONE: &str = "The agent stopped while starting";
+const AGENT_GONE_DETAIL: &str = "It exited before its session started.";
 
 /// State of the Mode row (`ProfileModeField`).
 #[derive(Clone, Debug, PartialEq)]
@@ -80,9 +83,14 @@ impl State {
     }
 
     /// `prepare`: start `agent` silently in the open project to read its options, once; a retry
-    /// drops the recorded failure first. Its saved model list is read too.
+    /// drops the recorded failure first. Its saved model list is read too, here only: the
+    /// per-frame [`Self::subagents_tick`] does not ask the store again after a failed read.
     pub(crate) fn subagents_prepare(&mut self, agent: &str, fresh: bool) {
         self.read_catalog(agent);
+        self.subagents_start_prepare(agent, fresh);
+    }
+
+    fn subagents_start_prepare(&mut self, agent: &str, fresh: bool) {
         let (cwd, project) = self.subagents_place();
         if cwd.is_empty() || !self.composer.agents.iter().any(|a| a.id == agent) {
             return;
@@ -94,7 +102,43 @@ impl State {
             return;
         }
         log::info!("[subagents] starting {agent} silently to read its models");
+        self.subagents_ui.preparing.insert(model::acp::State::prepare_key(agent, &cwd), None);
         self.acp_step(Event::PrepareChat(PrepareRequest(agent.to_owned(), cwd, None, project, Some(PrepareOptions { silent: true }))));
+    }
+
+    /// Follows a prepare this page started. An agent that went away before its `session/new`
+    /// answered leaves no session and no error (the store drops it quietly): that is recorded
+    /// as the prepare's error, so the open row offers Try again instead of starting the agent
+    /// again every frame. Returns whether the agent may be prepared now.
+    fn subagents_watch_prepare(&mut self, agent: &str) -> bool {
+        let (cwd, project) = self.subagents_place();
+        if cwd.is_empty() {
+            return true;
+        }
+        let key = model::acp::State::prepare_key(agent, &cwd);
+        let status = self.chat.acp.prepare_status(agent, &cwd);
+        let acp = &self.chat.acp;
+        if status.prepared || status.error.is_some() {
+            self.subagents_ui.preparing.remove(&key);
+            return true;
+        }
+        if status.preparing {
+            let live = acp.live_agent_for(agent, &cwd, project.as_deref());
+            if let Some(slot) = self.subagents_ui.preparing.get_mut(&key) {
+                if slot.is_none() {
+                    *slot = live;
+                }
+            }
+            return true;
+        }
+        let Some(started) = self.subagents_ui.preparing.remove(&key) else { return true };
+        let died = started.is_some_and(|live| acp.agent_status.get(&live) != Some(&json!("connected")));
+        if !died {
+            return true;
+        }
+        log::warn!("[subagents] {agent} went away before its session started");
+        self.chat.acp.prepare_chat_errors.insert(key, json!({ "category": "exited", "label": AGENT_GONE, "detail": AGENT_GONE_DETAIL }));
+        false
     }
 
     /// While the page shows an expanded profile, or a model chip's menu is open, its agent is
@@ -112,8 +156,10 @@ impl State {
                 .subagents_profile(&id)
                 .filter(|p| p.get("agentName").is_some_and(|n| !n.is_null()))
                 .and_then(|p| p["agentId"].as_str().map(str::to_owned));
-            if let Some(agent) = agent {
-                self.subagents_prepare(&agent, false);
+            if let Some(agent) = agent
+                && self.subagents_watch_prepare(&agent)
+            {
+                self.subagents_start_prepare(&agent, false);
             }
         }
     }
