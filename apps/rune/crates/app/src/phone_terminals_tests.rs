@@ -134,3 +134,15 @@ fn the_drawer_opens_on_the_section_of_the_active_tab() {
     tap(&mut rt, "phone-menu");
     assert_eq!(rt.state.phone.section, Section::Terminals, "a terminal shows, so Terminals is preselected");
 }
+
+#[test]
+fn a_row_leaves_the_quick_chat_view_to_show_its_terminal() {
+    let mut rt = drawer(&["pty-1"]);
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Launcher);
+        true
+    });
+    let first = rows(&rt.state).remove(0);
+    tap(&mut rt, &format!("drawer-terminal-{}", first.tab));
+    assert!(rt.state.new_chat.quick.is_none(), "the terminal is no longer hidden");
+}

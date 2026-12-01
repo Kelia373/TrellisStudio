@@ -163,6 +163,8 @@ impl State {
 
     /// A row's press: its tab shows and the drawer closes.
     pub(crate) fn drawer_select_terminal(&mut self, pane: &str, tab: &str) {
+        // A quick chat over the workspace would keep hiding the tab.
+        self.leave_quick_view("drawer-terminal");
         self.workspace.select(pane, tab);
         self.close(DRAWER);
     }
@@ -195,6 +197,7 @@ impl State {
     /// New terminal, from the Terminals section's footer pill.
     pub(crate) fn drawer_new_terminal(&mut self) {
         self.close(DRAWER);
+        self.leave_quick_view("drawer-new-terminal");
         self.new_terminal(None);
     }
 }

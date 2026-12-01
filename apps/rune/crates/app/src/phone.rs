@@ -333,9 +333,6 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     // The section's primary pill: New chat, or New terminal on the Terminals list.
     let (pill_key, pill_label) = if terminals { ("drawer-new-terminal", "New terminal") } else { ("drawer-new-chat", "New chat") };
     let new_chat = row()
-        .key(pill_key)
-        .role("button")
-        .label(pill_label)
         .h(36.0)
         .px(14.0)
         .gap(8.0)
@@ -352,6 +349,9 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
                 .font(sans(16.0, 500.0, 24.0))
                 .color(c.primary_foreground),
         );
+    // The pill draws at 36 px; its press area is the 44 px touch floor (React's `::after`
+    // hit-slop).
+    let new_chat = row().key(pill_key).role("button").label(pill_label).h(TOUCH).items_center().child(new_chat);
     let new_chat = if !terminals {
         new_chat.on_press(|s: &mut State| s.open_new_chat(None, None, "menu"))
     } else if project.is_some() {
