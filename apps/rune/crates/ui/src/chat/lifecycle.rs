@@ -4,6 +4,7 @@
 //! - `AgentConnectionLamp`: the coloured dot with its spoken name.
 //! - `PromptReconcileNotice`: a prompt the host has not confirmed yet, with its re-check.
 //! - `PendingRestartBanner`: the chat still runs an agent version an update replaced.
+//! - `AgentUpdateCta`: the launcher's Update → Updating… → Restart pill.
 //! - The "Reconnecting…" / "Host offline" pill over the transcript.
 
 use rune::{El, el, row, text};
@@ -185,6 +186,31 @@ pub fn pending_restart_banner<S: 'static>(t: &'static Tokens, key: String, versi
         .fill(c.connection.alpha(0.1))
         .child(text(words).font(sans(font, 400.0, line)).color(c.foreground).wrap().min_w(0.0).grow(1.0))
         .child(open)
+}
+
+/// `AgentUpdateCta`: the launcher's one pill for an agent update, Update → Updating… →
+/// Restart; `a11y` is its accessible name. A busy pill shows a spinner and takes no press.
+#[allow(clippy::too_many_arguments)]
+pub fn update_cta<S: 'static>(t: &'static Tokens, key: String, label: &str, a11y: &str, busy: bool, phone: bool, on_press: impl Fn(&mut S) + 'static) -> El {
+    let c = &t.colors;
+    let (font, line) = if phone { (15.0, 20.0) } else { (12.0, 16.0) };
+    let mut pill = row()
+        .key(key)
+        .role("button")
+        .label(a11y.to_owned())
+        .disabled(busy)
+        .gap(6.0)
+        .px(10.0)
+        .min_h(if phone { 44.0 } else { 24.0 })
+        .items_center()
+        .radius(9999.0)
+        .fill(c.connection.alpha(0.15));
+    if busy {
+        pill = pill.child(crate::Spinner::new().size(11.0).decorative().build(c.connection, false).key("spinner")).opacity(0.7);
+    } else {
+        pill = pill.hover(c.connection.alpha(0.25)).focusable(true).on_press(on_press);
+    }
+    pill.child(text(label).font(sans(font, 500.0, line)).color(c.connection).single_line())
 }
 
 /// The transcript's "Reconnecting…" or "Host offline" pill.

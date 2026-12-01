@@ -351,6 +351,87 @@ pub fn http_send(config: &Config, request: &HttpRequest) -> Result<Value, HttpEr
     parse_body(status, &bytes)
 }
 
+/// How long a streamed reply may run (a large checkout streams for minutes).
+const STREAM_BUDGET: Duration = Duration::from_secs(600);
+
+/// `POST` a route that answers in NDJSON when it streams (`/worktree/create` with
+/// `streamProgress`): each frame goes to `on_frame` as it arrives, and the `result` frame is
+/// the outcome. A plain JSON reply (a refusal before the stream starts) reads as usual.
+pub fn http_send_ndjson(
+    config: &Config,
+    request: &HttpRequest,
+    on_frame: &mut dyn FnMut(Value),
+) -> Result<Value, HttpError> {
+    use std::io::Read;
+
+    use crate::http::{NdjsonLines, is_ndjson, stream_result};
+
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .http_status_as_error(false)
+        .timeout_global(Some(STREAM_BUDGET))
+        .build()
+        .into();
+    let url = format!("{}{}", config.base_url.trim_end_matches('/'), request.path);
+    let network = |e: ureq::Error| HttpError::Network(e.to_string());
+    let mut builder = agent.post(&url);
+    if let Some(token) = &config.token {
+        builder = builder.header("Authorization", &format!("Bearer {token}"));
+    }
+    if let Some(id) = &request.command_id {
+        builder = builder.header(COMMAND_ID_HEADER, id);
+    }
+    let body = request.body.as_ref().map_or_else(String::new, Value::to_string);
+    let mut response = builder
+        .header("Accept", "application/x-ndjson, application/json")
+        .content_type("application/json")
+        .send(body.as_bytes())
+        .map_err(network)?;
+    let status = response.status().as_u16();
+    let streamed = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(is_ndjson);
+    if !streamed {
+        let bytes = response.body_mut().read_to_vec().map_err(network)?;
+        return parse_body(status, &bytes);
+    }
+    let mut reader = response.body_mut().as_reader();
+    let mut lines = NdjsonLines::default();
+    let mut outcome = None;
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let read = reader
+            .read(&mut chunk)
+            .map_err(|e| HttpError::Network(e.to_string()))?;
+        let frames = if read == 0 {
+            lines.finish().into_iter().collect()
+        } else {
+            lines.push(&chunk[..read])
+        };
+        for frame in frames {
+            if let Some(result) = stream_result(&frame) {
+                outcome = Some(result);
+            } else {
+                on_frame(frame);
+            }
+        }
+        // The result is the last frame: a later read error must not discard it.
+        if let Some(result) = outcome.take() {
+            return result;
+        }
+        if read == 0 {
+            break;
+        }
+    }
+    outcome.unwrap_or_else(|| Err(HttpError::Network("the stream ended without a result".into())))
+}
+
 /// The largest body [`http_get_bytes`] reads: the host's video limit (`MEDIA_MAX_BYTES`).
 pub const MAX_RAW_BYTES: u64 = 100 * 1024 * 1024;
 

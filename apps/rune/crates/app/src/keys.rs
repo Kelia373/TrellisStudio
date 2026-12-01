@@ -238,6 +238,7 @@ impl State {
                     self.toast_later(&label);
                 }
             }
+            "worktreeCreate" => self.worktree_create_shortcut(),
             "worktreeSwitchRoot" | "worktreeSwitchNext" | "worktreeSwitchPrev" => {
                 self.toast_later(&label);
             }

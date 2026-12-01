@@ -26,6 +26,8 @@ struct S {
     edited: Option<(String, String)>,
     retried: usize,
     can_retry: bool,
+    /// The chat was launched into a new worktree: its creation card shows.
+    worktree: bool,
 }
 
 fn view(s: &S, _cx: &mut Cx<S>) -> El {
@@ -48,6 +50,7 @@ fn view(s: &S, _cx: &mut Cx<S>) -> El {
         edit_message: |s: &mut S, session, typed, _| s.edited = Some((session.to_owned(), typed)),
         can_retry: |s: &S, _| s.can_retry,
         retry: |s: &mut S, _| s.retried += 1,
+        worktree_card: |s: &S, _, _| s.worktree.then(|| rune::el().key("worktree-card").w_full().h(28.0)),
     };
     transcript(theme::tokens("termul", true), s, "c1", lenses, Hooks::default())
 }
@@ -282,4 +285,22 @@ fn a_finished_thought_run_folds_to_its_line_count_and_opens_on_press() {
     assert!(shows(&rt, "Then answer."), "pressing it opens the thinking");
     assert!(pressed(&mut rt, "Thought · 3 lines"));
     assert!(!shows(&rt, "Then answer."), "and pressing again folds it");
+}
+
+#[test]
+fn a_worktree_launch_shows_its_card_after_the_first_user_message() {
+    let mut rt = chat(2);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("worktree-card")));
+    rt.update_if(|s, _| {
+        s.worktree = true;
+        true
+    });
+    settle(&mut rt);
+    let y = |rt: &Runtime<S>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect[1]);
+    let card = y(&rt, "worktree-card").expect("the card row");
+    let first = rt.elements().iter().filter(|e| !e.exiting && e.label.as_deref() == Some("Message 0, a line of prose long enough to read.")).map(|e| e.rect[1]).next();
+    let second = rt.elements().iter().filter(|e| !e.exiting && e.label.as_deref() == Some("Message 1, a line of prose long enough to read.")).map(|e| e.rect[1]).next();
+    if let (Some(first), Some(second)) = (first, second) {
+        assert!(first < card && card < second, "between the first user message and the reply");
+    }
 }

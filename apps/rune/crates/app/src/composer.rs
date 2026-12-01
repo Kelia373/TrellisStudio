@@ -220,7 +220,10 @@ impl State {
         match host {
             Host::Chat(_) => ui::composer::view::Foot::Chat { branch },
             Host::Launcher(id) if id == crate::new_chat::QUICK => ui::composer::view::Foot::Quick,
-            Host::Launcher(_) => ui::composer::view::Foot::Launcher { branch },
+            Host::Launcher(id) => {
+                let workspace = self.launch_workspace(id, branch.as_deref());
+                ui::composer::view::Foot::Launcher { branch, workspace }
+            }
         }
     }
 
@@ -669,6 +672,10 @@ impl State {
             add_sheet: Rc::new(move |s: &mut State, _: &mut Tx| s.open_add_sheet(&sheet_host)),
             agent: Rc::new(move |s: &mut State, open: bool| s.composer_agent_menu(&agent_host, open)),
             control: Rc::new(move |s: &mut State, act| s.composer_control(&control_host, act)),
+            workspace: {
+                let host = host.clone();
+                Rc::new(move |s: &mut State, act| s.launch_workspace_act(&host, act))
+            },
             queue: Rc::new(move |s: &mut State, act: QueueAct, tx: &mut Tx| s.composer_queue(&queue_host, act, tx)),
             pick_agent: Rc::new(move |s: &mut State, id: &str, tx: &mut Tx| s.composer_pick_agent(&pick_agent_host, id, tx)),
             switch: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.composer_switch(&switch_host, act, tx)),

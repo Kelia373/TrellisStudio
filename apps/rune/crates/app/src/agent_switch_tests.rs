@@ -28,6 +28,8 @@ fn claude_chat() -> Runtime<State> {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
             pane: None,
+            spawn: serde_json::Value::Null,
+            worktree_progress: None, worktree: None,
             config_id: "claude".into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },
@@ -139,6 +141,8 @@ fn two_chats_each_keep_their_own_cancel_then_switch() {
         let launch = crate::launch::Launch {
             project_id: "p-a".into(),
             pane: None,
+            spawn: serde_json::Value::Null,
+            worktree_progress: None, worktree: None,
             config_id: "claude".into(),
             cwd: "/work".into(),
             send: ui::composer::Send::Text { text: String::new() },
