@@ -149,6 +149,27 @@ fn escape_during_a_run_stops_it_instead_of_closing() {
 }
 
 #[test]
+fn a_dialog_opened_before_the_agents_load_lists_once_they_arrive() {
+    let mut rt = runtime_with(loaded(), (1280.0, 800.0));
+    open(&mut rt);
+    assert!(present(&rt, "import-chats-no-agent"));
+    assert!(calls(&rt.state, WsRequestType::SpawnAgent).is_empty());
+    rt.update_if(|s, _| {
+        s.agents_loaded(Some(json!([{ "id": CLAUDE, "name": "Claude Code", "command": "claude-acp" }])));
+        s.flush_chat();
+        true
+    });
+    rt.frame(0.3);
+    assert_eq!(calls(&rt.state, WsRequestType::SpawnAgent).len(), 1, "the listing starts");
+    assert!(present(&rt, "import-chats-loading"));
+    rt.update_if(|s, _| {
+        s.agents_loaded(Some(json!([{ "id": CLAUDE, "name": "Claude Code", "command": "claude-acp" }])));
+        true
+    });
+    assert_eq!(calls(&rt.state, WsRequestType::SpawnAgent).len(), 1, "a listing out is not started twice");
+}
+
+#[test]
 fn an_agent_that_cannot_list_says_so() {
     let mut rt = runtime_with(ready_state(), (1280.0, 800.0));
     open(&mut rt);

@@ -112,6 +112,17 @@ impl State {
         id
     }
 
+    /// The agent configs arrived: a dialog opened before them, still loading with no
+    /// listing out, starts its listing now.
+    pub(crate) fn import_agents_changed(&mut self) {
+        let chats = &self.import_ui.chats;
+        let token = chats.listing;
+        let waiting = chats.open && chats.phase == Some(rules::Phase::Loading);
+        if waiting && !self.import_ui.requests.values().any(|r| *r == Request::List(token)) {
+            self.import_list(token);
+        }
+    }
+
     /// The Agent select picked the `index`-th agent.
     pub fn import_pick_agent(&mut self, index: usize) {
         self.close(AGENT_SELECT);
