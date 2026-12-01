@@ -44,6 +44,9 @@ pub struct ChatUi {
     pub zoomed_session: Option<String>,
     /// The link waiting for the user's "Open" (`ExternalLinkConfirm`); only one at a time.
     pub link_confirm: Option<String>,
+    /// File links being checked on the host, by request: the link as written and its probe.
+    pub(crate) file_links: std::collections::BTreeMap<u64, (String, model::file_links::Probe)>,
+    pub(crate) next_file_link: u64,
     /// The chat whose Background status panel is open.
     pub background_open: Option<String>,
     /// Resumes, the reload confirm and the reconnect graces.

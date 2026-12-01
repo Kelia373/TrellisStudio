@@ -210,8 +210,10 @@ impl State {
         if !ready {
             return;
         }
-        if let Some((_, cwd)) = self.worktrees.switcher.terminal_when_shown.take() {
-            self.spawn_terminal_in(None, Some(cwd));
+        if let Some((_, cwd)) = self.worktrees.switcher.terminal_when_shown.take()
+            && self.spawn_terminal_in(None, Some(cwd)).is_none()
+        {
+            self.toast_error("No active pane", "Cannot open terminal without an active workspace pane.");
         }
     }
 

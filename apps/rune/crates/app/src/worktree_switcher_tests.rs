@@ -118,6 +118,20 @@ fn the_branch_chip_opens_the_switcher() {
 }
 
 #[test]
+fn the_branch_chip_does_not_also_select_its_project() {
+    let mut rt = desktop();
+    rt.update_if(|s, _| {
+        s.layout.record.worktree_pick_by_project.insert("p-a".into(), TWO.into());
+        s.select_project("p-b");
+        true
+    });
+    frame(&mut rt);
+    tap(&mut rt, "worktree-branch");
+    assert_eq!(rt.state.worktrees.switcher.open.as_deref(), Some("p-a"));
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"), "the chip stops at the switcher");
+}
+
+#[test]
 fn a_query_filters_and_offers_a_new_worktree() {
     let mut rt = desktop();
     open(&mut rt);
@@ -250,6 +264,33 @@ fn a_rows_terminal_opens_in_that_working_copy() {
 }
 
 #[test]
+fn a_newer_project_pick_drops_the_deferred_terminal() {
+    let mut rt = desktop();
+    rt.update_if(|s, _| {
+        assert!(matches!(s.open_terminal_at("p-b", "/w/beta".into()), crate::worktree_switcher::TerminalOpen::Deferred));
+        true
+    });
+    assert!(rt.state.worktrees.switcher.terminal_when_shown.is_some());
+    rt.update_if(|s, _| {
+        s.select_project("p-b");
+        true
+    });
+    assert!(rt.state.worktrees.switcher.terminal_when_shown.is_some(), "the switch it waits on keeps it");
+    rt.update_if(|s, _| {
+        s.select_project("p-c");
+        true
+    });
+    assert!(rt.state.worktrees.switcher.terminal_when_shown.is_none());
+    frame(&mut rt);
+    rt.update_if(|s, _| {
+        s.select_project("p-b");
+        true
+    });
+    frame(&mut rt);
+    assert!(rt.state.terms.sessions.spawning.is_empty(), "no terminal opens later in beta");
+}
+
+#[test]
 fn a_read_only_server_disables_new_worktree_in_the_launcher() {
     let mut rt = desktop();
     rt.update_if(|s, _| {
@@ -276,9 +317,12 @@ fn a_chats_relative_file_link_resolves_in_its_worktree() {
         s.chats.replace(vec![serde_json::from_value(first).expect("a chat"), serde_json::from_value(chat).expect("a chat")]);
         true
     });
-    assert_eq!(rt.state.resolve_path(Some("chat-w"), "./src/a.rs"), format!("{ONE}/src/a.rs"));
-    assert_eq!(rt.state.resolve_path(None, "src/a.rs"), "/w/alpha/src/a.rs");
-    assert_eq!(rt.state.resolve_path(Some("chat-w"), "/abs/x.rs"), "/abs/x.rs");
+    let (cwd, root) = rt.state.file_link_roots(Some("chat-w"));
+    let got = model::file_links::candidates("./src/a.rs", cwd.as_deref(), root.as_deref());
+    assert_eq!(got, Ok(vec![format!("{ONE}/src/a.rs"), "/w/alpha/src/a.rs".to_owned()]));
+    assert_eq!(rt.state.file_link_roots(None), (None, None));
+    let got = model::file_links::candidates("/abs/x.rs", cwd.as_deref(), root.as_deref());
+    assert_eq!(got, Err(model::file_links::Failure::NotFound));
 }
 
 #[test]

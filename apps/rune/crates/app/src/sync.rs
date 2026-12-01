@@ -67,7 +67,7 @@ pub(crate) enum Pending {
     Host(&'static str),
     /// A delete, archive or folder change that can find the project busy; true for the
     /// busy dialog's cascade resend.
-    ProjectCommand(Box<crate::project_busy::ProjectCommand>, bool),
+    ProjectCommand(Box<crate::project_busy::ProjectCommand>, Option<u64>),
     /// `set_default_project` for this project.
     SetDefault(String),
     /// `add_project`: select the new project once the host has it.
@@ -411,6 +411,7 @@ impl State {
                 crate::host::Fetch::Canvas(tag) => self.canvas_fetched(tag, result),
                 crate::host::Fetch::Worktree(tag) => self.worktree_replied(tag, result),
                 crate::host::Fetch::Browse { session, path } => self.folder_picker_listed(session, &path, result),
+                crate::host::Fetch::FileLink(request) => self.file_link_answered(request, result),
                 crate::host::Fetch::FolderEmpty(path) => self.folder_emptiness(path, result),
                 crate::host::Fetch::NewProject(run) => self.new_project_answered(run, result),
                 tag => self.editor_fetched(tag, result),

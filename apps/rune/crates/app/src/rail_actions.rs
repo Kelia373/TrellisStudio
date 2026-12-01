@@ -78,5 +78,19 @@ fn open_in_file_manager(path: &str) -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    std::process::Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("{program}: {}", e.kind()))
+    std::process::Command::new(program).arg(opener_arg(path)).spawn().map(|_| ()).map_err(|e| format!("{program}: {}", e.kind()))
+}
+
+/// `path` as the opener's one argument: a path that starts with `-` gets `./` in front so it
+/// never reads as an option. (`xdg-open` refuses a `--` separator as an unknown option.)
+#[cfg(not(target_arch = "wasm32"))]
+fn opener_arg(path: &str) -> String {
+    if path.starts_with('-') { format!("./{path}") } else { path.to_owned() }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn a_dash_path_never_reads_as_an_option() {
+    assert_eq!(opener_arg("/w/alpha"), "/w/alpha");
+    assert_eq!(opener_arg("--help"), "./--help");
 }

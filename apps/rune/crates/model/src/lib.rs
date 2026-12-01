@@ -15,6 +15,7 @@ pub mod chats;
 pub mod compact;
 pub mod editor;
 pub mod explorer;
+pub mod file_links;
 pub mod git;
 pub mod github;
 pub mod link_previews;

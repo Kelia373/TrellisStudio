@@ -170,3 +170,53 @@ fn back_on_the_busy_dialog_keeps_the_project() {
     assert!(!present(&rt, "confirm"));
     assert_eq!(rt.state.sync.sent.len(), sent);
 }
+
+#[test]
+fn a_resends_reply_drops_only_the_request_it_answered() {
+    let mut rt = desktop();
+    rt.update_if(|s, _| {
+        s.delete_project("p-b");
+        true
+    });
+    frame(&mut rt);
+    answer(&mut rt, Err(busy(1, 0)));
+    rt.update_if(|s, _| {
+        s.confirm_project_busy();
+        true
+    });
+    let resend = rt.state.sync.last_call();
+    // While the cascade delete runs, an archive of the same project is refused too.
+    rt.update_if(|s, _| {
+        s.archive_project("p-b");
+        true
+    });
+    frame(&mut rt);
+    answer(&mut rt, Err(busy(1, 0)));
+    rt.update_if(move |s, _| {
+        s.apply(Output::Reply { call: resend, result: Ok(None) });
+        true
+    });
+    frame(&mut rt);
+    let kinds: Vec<_> = rt.state.busy.requests.iter().map(|r| r.command.kind).collect();
+    assert_eq!(kinds, [model::working_copies::BusyKind::Archive], "the newer refusal still waits");
+    assert!(rt.state.overlays.is_open(PROJECT_BUSY));
+}
+
+#[test]
+fn the_busy_dialog_draws_only_while_its_overlay_is_open() {
+    let mut rt = desktop();
+    rt.update_if(|s, _| {
+        s.delete_project("p-b");
+        true
+    });
+    frame(&mut rt);
+    answer(&mut rt, Err(busy(1, 0)));
+    assert!(present(&rt, "confirm"));
+    rt.update_if(|s, _| {
+        s.overlays.close(PROJECT_BUSY);
+        true
+    });
+    frame(&mut rt);
+    assert!(!rt.state.busy.requests.is_empty());
+    assert!(!present(&rt, "confirm"), "a request alone does not draw the dialog");
+}

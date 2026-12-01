@@ -36,6 +36,8 @@ pub struct ProjectCommand {
 /// A refusal waiting for the user's answer (`ProjectBusyRequest`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BusyRequest {
+    /// Which refusal this is, so a resend's reply drops this one and no other.
+    pub id: u64,
     pub command: ProjectCommand,
     pub project_name: String,
     pub sessions: usize,
@@ -48,13 +50,14 @@ pub struct BusyUi {
     pub requests: VecDeque<BusyRequest>,
     /// The cascade resend of the first request is in flight.
     pub resending: bool,
+    next_id: u64,
 }
 
 impl State {
     /// Sends a delete, archive or folder change; a busy refusal asks the user.
     pub(crate) fn project_command(&mut self, command: ProjectCommand) {
         log::info!("[projects] {:?} sent", command.kind);
-        self.call(command.request, command.payload.clone(), Pending::ProjectCommand(Box::new(command), false));
+        self.call(command.request, command.payload.clone(), Pending::ProjectCommand(Box::new(command), None));
     }
 
     /// `remove_project`.
@@ -79,14 +82,13 @@ impl State {
         });
     }
 
-    /// A project command's reply. `resent` is the cascade resend the dialog's Confirm sent.
-    pub(crate) fn project_command_replied(&mut self, command: ProjectCommand, resent: bool, result: Result<Option<Value>, WsError>) {
-        if resent {
+    /// A project command's reply. `resent` names the request whose cascade resend the
+    /// dialog's Confirm sent.
+    pub(crate) fn project_command_replied(&mut self, command: ProjectCommand, resent: Option<u64>, result: Result<Option<Value>, WsError>) {
+        if let Some(id) = resent {
             // Drop only the request just answered: a resend refused again queues a fresh one.
             self.busy.resending = false;
-            if let Some(i) = self.busy.requests.iter().position(|r| r.command.project_id == command.project_id) {
-                self.busy.requests.remove(i);
-            }
+            self.busy.requests.retain(|r| r.id != id);
         }
         match result {
             Ok(_) => {
@@ -101,7 +103,9 @@ impl State {
                 log::info!("[projects] {:?} refused: project busy ({sessions} chat(s), {terminals} terminal(s))", command.kind);
                 let project_name = self.project_by_id(&command.project_id).map_or_else(|| "This project".to_owned(), |p| p.name.clone());
                 self.busy.requests.retain(|r| r.command.project_id != command.project_id);
-                self.busy.requests.push_back(BusyRequest { command, project_name, sessions, terminals });
+                let id = self.busy.next_id;
+                self.busy.next_id += 1;
+                self.busy.requests.push_back(BusyRequest { id, command, project_name, sessions, terminals });
                 self.overlays.open(PROJECT_BUSY);
             }
             Err(e) => {
@@ -148,7 +152,7 @@ impl State {
         let mut command = first.command;
         command.payload["cascade"] = Value::Bool(true);
         log::info!("[projects] {:?} resent with cascade", command.kind);
-        self.call(command.request, command.payload.clone(), Pending::ProjectCommand(Box::new(command), true));
+        self.call(command.request, command.payload.clone(), Pending::ProjectCommand(Box::new(command), Some(first.id)));
     }
 
     /// Cancel: the project stays as it is.
@@ -164,6 +168,9 @@ impl State {
 }
 
 pub fn layer(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+    if !s.overlays.is_open(PROJECT_BUSY) {
+        return;
+    }
     let Some(request) = s.busy.requests.front() else { return };
     let copy = busy_copy(request.command.kind, &request.project_name, request.sessions, request.terminals);
     ConfirmDialog::new(PROJECT_BUSY, copy.title, copy.message)

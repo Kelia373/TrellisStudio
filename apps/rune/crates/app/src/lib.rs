@@ -74,6 +74,9 @@ mod composer_sheet;
 mod composer_view;
 mod controls;
 mod editor_host;
+mod file_link;
+#[cfg(test)]
+mod file_link_tests;
 mod viewer_host;
 mod explorer_host;
 mod first_run;
@@ -450,6 +453,15 @@ impl State {
 
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
+        // A newer pick replaces the switch a deferred open waited on (`projectSwitch.request`
+        // keeps only the latest `afterCommit`): its terminal or chat never opens later.
+        if self.worktrees.switcher.terminal_when_shown.as_ref().is_some_and(|(project, _)| project != id) {
+            log::info!("[rail] deferred terminal dropped: another project was picked");
+            self.worktrees.switcher.terminal_when_shown = None;
+        }
+        if self.chat.open_when_shown.as_ref().is_some_and(|(project, _)| project != id) {
+            self.chat.open_when_shown = None;
+        }
         self.projects_step(projects::Event::SelectProject(id.to_owned()));
         // A project leaves the quick chat view (`leaveQuickChatView`).
         self.leave_quick_view("select-project");
