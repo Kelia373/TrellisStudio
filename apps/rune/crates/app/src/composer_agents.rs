@@ -8,7 +8,9 @@ use crate::State;
 use crate::composer::{AgentConfig, Host};
 use crate::sync::Pending;
 
-pub use ui::composer::attach::{MAX_IMAGE_BYTES, NO_EMBED, NO_IMAGES};
+#[cfg(test)]
+pub use ui::composer::attach::MAX_IMAGE_BYTES;
+pub use ui::composer::attach::{NO_EMBED, NO_IMAGES};
 
 impl State {
     /// The agent a composer's chip names; a chat with a model choice names its model

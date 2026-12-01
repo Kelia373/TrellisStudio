@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use rune::{El, FileDialogOptions, Tx};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::FileDialogOptions;
+use rune::{El, Tx};
 use theme::Tokens;
 use ui::composer::Attachment;
 use ui::composer::attach::{self, Caps, Incoming, PathPlan, Plan};
@@ -62,6 +64,7 @@ pub struct AttachUi {
     pub no_temp_files: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const TEMP_PREFIX: &str = "faizui-";
 
 impl State {
@@ -202,6 +205,7 @@ impl State {
 
     /// `pickFiles` on the desktop: picked paths link by path; an image is read inline when the
     /// agent takes images, else linked with a thumbnail.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn attach_paths(&mut self, host: &Host, paths: &[PathBuf]) {
         if self.composer_locked(host) {
             return;
