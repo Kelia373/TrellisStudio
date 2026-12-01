@@ -202,3 +202,71 @@ fn a_saved_choice_holds_until_the_reloaded_list_arrives() {
     reply(&mut rt, list, Ok(moved));
     assert_eq!(picked(&rt, Provider::Codex), Some("home".into()));
 }
+
+#[test]
+fn a_pick_made_after_save_survives_the_save_reply() {
+    let mut rt = opened();
+    tap(&mut rt, "codex-option-team");
+    tap(&mut rt, "save");
+    let (call, _) = last(&rt, WsRequestType::SetProjectCodexAccount);
+    tap(&mut rt, "codex-option-home");
+    reply(&mut rt, call, Ok(json!({ "applied": true })));
+    assert_eq!(picked(&rt, Provider::Codex), Some("home".into()), "the reply for Team does not settle the Home pick");
+    assert!(rt.state.project_dirty(), "Home is still to save");
+    let mut saved = codex();
+    saved["projectAccounts"] = json!({ "p-a": "team" });
+    let (list, _) = last(&rt, WsRequestType::ListCodexAccounts);
+    reply(&mut rt, list, Ok(saved));
+    assert_eq!(picked(&rt, Provider::Codex), Some("home".into()), "the reloaded list does not reset it either");
+    assert!(rt.state.project_dirty());
+    tap(&mut rt, "save");
+    assert_eq!(last(&rt, WsRequestType::SetProjectCodexAccount).1, json!({ "projectId": "p-a", "accountId": "home" }));
+}
+
+#[test]
+fn every_signed_out_refusal_keeps_its_open_accounts() {
+    let mut rt = opened();
+    tap(&mut rt, "claude-option-follow-default");
+    tap(&mut rt, "codex-option-team");
+    tap(&mut rt, "save");
+    let (claude_call, _) = last(&rt, WsRequestType::SetProjectClaudeAccount);
+    let (codex_call, _) = last(&rt, WsRequestType::SetProjectCodexAccount);
+    reply(&mut rt, claude_call, Err(WsError { code: "claude_account_signed_out".into(), message: "Default is signed out.".into(), details: None }));
+    reply(&mut rt, codex_call, Err(WsError { code: "codex_account_signed_out".into(), message: "Team is signed out.".into(), details: None }));
+    let first = rt.state.toasts.visible().iter().find(|t| t.title == "Default is signed out.").expect("the first refusal").id;
+    let second = rt.state.toasts.visible().iter().find(|t| t.title == "Team is signed out.").expect("the second refusal").id;
+    edit(&mut rt, move |s| s.run_refusal_toast(first));
+    assert_eq!(rt.state.settings_page().id, "provider", "the first toast's action still opens Accounts");
+    assert!(!rt.state.toasts.visible().iter().any(|t| t.id == first));
+    assert_eq!(rt.state.project_ui.accounts.refusal_toasts, vec![second], "the second toast's action is still live");
+}
+
+#[test]
+fn a_failed_reload_after_save_keeps_the_saved_pick() {
+    let mut rt = opened();
+    tap(&mut rt, "codex-option-team");
+    tap(&mut rt, "save");
+    let (call, _) = last(&rt, WsRequestType::SetProjectCodexAccount);
+    reply(&mut rt, call, Ok(json!({ "applied": true })));
+    let (list, _) = last(&rt, WsRequestType::ListCodexAccounts);
+    reply(&mut rt, list, Err(WsError { code: "INTERNAL".into(), message: "busy".into(), details: None }));
+    assert_eq!(picked(&rt, Provider::Codex), Some("team".into()), "an error does not drop the saved pick");
+    edit(&mut rt, |s| s.accounts_reload(Provider::Codex));
+    let (list, _) = last(&rt, WsRequestType::ListCodexAccounts);
+    edit(&mut rt, move |s| s.apply(Output::Reply { call: list, result: Ok(None) }));
+    assert_eq!(picked(&rt, Provider::Codex), Some("team".into()), "nor does an empty reply");
+    assert!(!rt.state.project_dirty());
+    let mut saved = codex();
+    saved["projectAccounts"] = json!({ "p-a": "team" });
+    edit(&mut rt, |s| s.accounts_reload(Provider::Codex));
+    let (list, _) = last(&rt, WsRequestType::ListCodexAccounts);
+    reply(&mut rt, list, Ok(saved));
+    assert_eq!(picked(&rt, Provider::Codex), Some("team".into()));
+    // The list settled the pick: a later change elsewhere shows.
+    let mut moved = codex();
+    moved["projectAccounts"] = json!({ "p-a": "home" });
+    edit(&mut rt, |s| s.accounts_reload(Provider::Codex));
+    let (list, _) = last(&rt, WsRequestType::ListCodexAccounts);
+    reply(&mut rt, list, Ok(moved));
+    assert_eq!(picked(&rt, Provider::Codex), Some("home".into()));
+}

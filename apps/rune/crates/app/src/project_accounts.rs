@@ -42,8 +42,10 @@ fn set_kind(p: Provider) -> WsRequestType {
 #[derive(Default)]
 pub struct ProjectAccountsUi {
     pub picks: [Pick; 3],
-    /// The "Open Accounts" toast of a signed-out refusal.
-    pub refusal_toast: Option<u64>,
+    /// Counts each provider's picks, so a save reply settles only the pick it wrote.
+    pub revision: [u64; 3],
+    /// The "Open Accounts" toasts of signed-out refusals still waiting for a press.
+    pub refusal_toasts: Vec<u64>,
     /// A saved pick clears once the account list read after the save (this `list_asked` or
     /// later) arrives, so the choice never flicks back to the old saved one in between.
     pub settle: [Option<u64>; 3],
@@ -101,6 +103,7 @@ impl State {
         }
         let saved = self.project_account_saved(p);
         self.project_ui.accounts.settle[index(p)] = None;
+        self.project_ui.accounts.revision[index(p)] += 1;
         self.project_ui.accounts.picks[index(p)].set(choice, saved.as_deref());
     }
 
@@ -122,13 +125,15 @@ impl State {
                 continue;
             }
             let value = self.project_account_value(p);
+            let revision = self.project_ui.accounts.revision[index(p)];
             log::info!("[project-settings] save the {} account choice", p.id());
             self.acp_step(Event::RenewAgentCredentials(rules::config_id(p).to_owned(), project.to_owned()));
-            self.call(set_kind(p), json!({ "projectId": project, "accountId": value }), Pending::Accounts(AccountsCall::ProjectChoice(p, project.to_owned())));
+            self.call(set_kind(p), json!({ "projectId": project, "accountId": value }), Pending::Accounts(AccountsCall::ProjectChoice(p, project.to_owned(), revision)));
         }
     }
 
-    pub(crate) fn project_account_saved_reply(&mut self, p: Provider, project: &str, result: Result<Option<Value>, WsError>) {
+    /// A save's reply. `revision` is the pick it wrote: a pick made after Save stays a draft.
+    pub(crate) fn project_account_saved_reply(&mut self, p: Provider, project: &str, revision: u64, result: Result<Option<Value>, WsError>) {
         match result {
             Ok(reply) => {
                 // `applied: false`: the host kept the choice it had, so no chat restarts.
@@ -139,7 +144,7 @@ impl State {
                     self.apply_project_account(p, project);
                 }
                 self.accounts_reload(p);
-                if self.accounts_project().as_deref() == Some(project) {
+                if self.accounts_project().as_deref() == Some(project) && self.project_ui.accounts.revision[index(p)] == revision {
                     self.project_ui.accounts.settle[index(p)] = Some(self.account_group(p).list_asked);
                 }
                 return;
@@ -150,7 +155,7 @@ impl State {
                     Some(sentence) => {
                         let id = self.toasts.push(self.now, ToastKind::Error, sentence, None);
                         self.toasts.action(id, "Open Accounts");
-                        self.project_ui.accounts.refusal_toast = Some(id);
+                        self.project_ui.accounts.refusal_toasts.push(id);
                     }
                     None => {
                         let words = format!("Could not save the {} account: {}", p.name(), e.message);
@@ -162,11 +167,11 @@ impl State {
         self.accounts_reload(p);
     }
 
-    /// The refusal toast's "Open Accounts".
+    /// A refusal toast's "Open Accounts".
     pub(crate) fn run_refusal_toast(&mut self, toast: u64) {
-        if self.project_ui.accounts.refusal_toast.take_if(|id| *id == toast).is_none() {
-            return;
-        }
+        let toasts = &mut self.project_ui.accounts.refusal_toasts;
+        let Some(at) = toasts.iter().position(|id| *id == toast) else { return };
+        toasts.remove(at);
         self.toasts.dismiss(toast);
         self.open_settings(Some(PAGE));
     }

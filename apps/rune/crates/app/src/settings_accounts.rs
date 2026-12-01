@@ -137,8 +137,9 @@ pub enum AccountsCall {
     LinkStart(String),
     LinkFinish(String),
     Cancel(String),
-    /// `set_project_*_account` from the project window's Save, for the project.
-    ProjectChoice(Provider, String),
+    /// `set_project_*_account` from the project window's Save, for the project and the pick's
+    /// revision (`ProjectAccountsUi::revision`).
+    ProjectChoice(Provider, String, u64),
 }
 
 fn index(p: Provider) -> usize {
@@ -339,6 +340,8 @@ impl State {
                         g.error = None;
                         // A chat's own Account keys its next agent to it.
                         self.sync_own_account_chats();
+                        // Only a list that arrived settles a saved pick; a failed read keeps it.
+                        self.project_accounts_listed(p, seq);
                     }
                     Ok(None) => g.error = Some("The host sent no account list".into()),
                     Err(e) => {
@@ -346,7 +349,6 @@ impl State {
                         g.error = Some(e.message);
                     }
                 }
-                self.project_accounts_listed(p, seq);
             }
             AccountsCall::Usage(p) => {
                 let g = self.account_group_mut(p);
@@ -394,7 +396,7 @@ impl State {
                     }
                 }
             }
-            AccountsCall::ProjectChoice(p, project) => self.project_account_saved_reply(p, &project, result),
+            AccountsCall::ProjectChoice(p, project, revision) => self.project_account_saved_reply(p, &project, revision, result),
             other => self.accounts_add_answered(other, result),
         }
     }
