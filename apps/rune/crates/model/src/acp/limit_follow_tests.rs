@@ -40,3 +40,12 @@ fn a_chat_with_its_own_account_keeps_a_key_of_its_own() {
     let chat_key = s.config_to_live_agent.iter().find(|(k, _)| k.contains("\0chat\0s1")).map(|(_, v)| v.clone());
     assert_eq!(chat_key, Some(Value::from("new")));
 }
+
+#[test]
+fn a_closed_chat_is_not_reopened_by_a_waiting_follow() {
+    let mut s = state();
+    s.sessions.get_mut("s1").expect("chat").status = SessionStatus::Closed;
+    s.agent_status.insert("new".into(), json!("connected"));
+    assert_eq!(s.follow_limit_agent("s1", Some("old"), "new", CLAUDE, false), Follow::Stale);
+    assert_eq!(s.sessions["s1"].status, SessionStatus::Closed);
+}

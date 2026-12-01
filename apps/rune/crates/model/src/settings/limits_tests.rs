@@ -107,3 +107,22 @@ fn host_limit_actions_read() {
     assert_eq!(LimitAction::from_value(&json!({ "action": "resume_scheduled", "at": 5.0 })), Some(LimitAction::ResumeScheduled(5.0)));
     assert_eq!(LimitAction::from_value(&json!({ "action": "other" })), None);
 }
+
+#[test]
+fn a_codex_rejection_takes_a_reset_only_from_its_own_window() {
+    let usage = json!({ "status": "ok", "windows": [
+        { "kind": "weekly", "percent": 90, "resetsAt": "2099-01-01T00:00:00Z" },
+        { "kind": "session", "percent": 50 },
+    ] });
+    let five = json!({ "status": "rejected", "kind": "five_hour" });
+    assert_eq!(display_limit(Provider::Codex, Some(&five), Some(&usage), 0.0).expect("rejected").resets_at, None, "the weekly reset is not the 5-hour one");
+    let weekly = json!({ "status": "rejected", "kind": "seven_day" });
+    assert_eq!(display_limit(Provider::Codex, Some(&weekly), Some(&usage), 0.0).expect("rejected").resets_at, Some(4_070_908_800.0));
+}
+
+#[test]
+fn a_dismissed_warning_for_one_window_does_not_hide_another() {
+    let session = limit(json!({ "status": "allowed_warning", "kind": "five_hour" }));
+    let weekly = limit(json!({ "status": "allowed_warning", "kind": "seven_day" }));
+    assert_ne!(dismiss_key("c", &session), dismiss_key("c", &weekly));
+}

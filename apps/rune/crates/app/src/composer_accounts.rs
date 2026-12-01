@@ -814,10 +814,13 @@ impl State {
                     }
                     _ if now - since >= CLOSE_TIMEOUT_S => {
                         log::warn!("[composer.accounts] a chat's session did not close in time; it reopens when it does");
+                        // A limit switch's notice still goes out once the late reopen lands.
+                        let notice = self.composer.account_chips.restarts.get(session).and_then(|r| r.notice.clone());
                         self.finish_restart(session, false);
                         let restarts = &mut self.composer.account_chips.restarts;
                         if !restarts.contains_key(session) {
-                            let late = Restart::new(Phase::LateClose, None);
+                            let mut late = Restart::new(Phase::LateClose, None);
+                            late.notice = notice;
                             restarts.insert(session.to_owned(), late);
                         }
                         None

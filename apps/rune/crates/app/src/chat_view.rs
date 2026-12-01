@@ -178,7 +178,7 @@ fn background_rail(s: &State, t: &'static Tokens, session_id: &str, phone: bool)
         key: format!("chat-background-{session_id}"),
         commands: &commands,
         open: s.chat.background_open.as_deref() == Some(session_id),
-        now_ms: s.now * 1000.0,
+        now_ms: crate::ids::now_ms(),
         phone,
     };
     let id = session_id.to_owned();

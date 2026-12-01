@@ -23,7 +23,7 @@ impl State {
     /// `followAgent`, then for a `switched` move `keyFollowedAgent`.
     pub fn follow_limit_agent(&mut self, session_id: &str, from_agent: Option<&str>, new_agent: &str, config_id: &str, switched: bool) -> Follow {
         let Some(session) = self.sessions.get(session_id) else { return Follow::Stale };
-        if from_agent.is_none_or(|from| session.agent_id != from) {
+        if session.status == SessionStatus::Closed || from_agent.is_none_or(|from| session.agent_id != from) {
             return Follow::Stale;
         }
         if self.agent_status.get(new_agent).and_then(Value::as_str) != Some("connected") {

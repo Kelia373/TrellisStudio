@@ -61,8 +61,11 @@ pub struct LimitsUi {
     /// When the host continues each chat, epoch ms (the Claude store, and the Codex and
     /// Antigravity resume stores).
     pub(crate) resume: BTreeMap<String, Resume>,
-    /// Chats whose continue is being cancelled.
-    cancelling: BTreeSet<String>,
+    /// Chats whose continue is being cancelled, with the cancel's number: only the reply to
+    /// that cancel settles it, and the schedule stays shown until the host confirms.
+    cancelling: BTreeMap<String, u64>,
+    /// The last cancel's number.
+    cancel_seq: u64,
     /// Host moves waiting for their agent to connect here, by chat.
     follows: BTreeMap<String, PendingFollow>,
     /// Host failures already shown, by chat and log position.
@@ -77,6 +80,8 @@ pub(crate) struct ResumeCall {
     at: Option<f64>,
     /// The open turn at the schedule.
     turn: Option<String>,
+    /// A cancel's number (0 for a schedule).
+    cancel: u64,
 }
 
 /// What a chat's limit reads now.
@@ -138,7 +143,8 @@ impl State {
         let snapshot = group.snapshot.as_ref()?;
         let runs_on = chip::account_for(snapshot, &project, Some(session))?;
         let current = chip::find_account(snapshot, &runs_on)?;
-        let now_ms = self.now * 1000.0;
+        // Resets are wall-clock times.
+        let now_ms = crate::ids::now_ms();
         let live = self.chat.acp.session_usage.get(session).and_then(|u| u.rate_limit.as_ref());
         let limit = lim::display_limit(provider, live, group.usage.get(&runs_on), now_ms)?;
         if self.composer.limits.dismissed.contains(&lim::dismiss_key(session, &limit)) {
@@ -207,7 +213,7 @@ impl State {
         if !at {
             return None;
         }
-        let scheduled = ui.resume.get(session).map(|r| (crate::ids::clock_time(r.at), ui.cancelling.contains(session)));
+        let scheduled = ui.resume.get(session).map(|r| (crate::ids::clock_time(r.at), ui.cancelling.contains_key(session)));
         let claude = ctx.provider == Provider::Claude;
         let chosen = if claude {
             ui.chosen.get(session).and_then(|id| ctx.alternatives.iter().find(|c| &c.id == id)).or(ctx.alternatives.first())
@@ -313,12 +319,8 @@ impl State {
         let at = lim::is_at_limit(ctx.provider, &ctx.limit);
         log::info!("[limits] a chat switches its {} account (at limit={at})", ctx.provider.id());
         self.composer.limits.switching.insert(session.to_owned(), choice.name.clone());
-        if ctx.provider == Provider::Claude && self.composer.limits.resume.remove(session).is_some() {
-            self.call(
-                set_resume(ctx.provider),
-                json!({ "sessionId": session, "at": null }),
-                Pending::LimitResume(Box::new(ResumeCall { provider: ctx.provider, session: session.to_owned(), at: None, turn: None })),
-            );
+        if ctx.provider == Provider::Claude && self.composer.limits.resume.contains_key(session) {
+            self.cancel_resume(ctx.provider, session);
         }
         let notice = at.then(|| lim::switch_notice(ctx.provider, &ctx.name, &choice.name, lim::window_name(ctx.provider, &ctx.limit)));
         let host = crate::composer::Host::Chat(session.to_owned());
@@ -341,13 +343,26 @@ impl State {
     /// The host took a limit switch: a Codex or Antigravity continue scheduled before it is
     /// dropped on the host too.
     pub(crate) fn limit_switch_acked(&mut self, provider: Provider, session: &str) {
-        if provider != Provider::Claude && self.composer.limits.resume.remove(session).is_some() {
-            self.call(
-                set_resume(provider),
-                json!({ "sessionId": session, "at": null }),
-                Pending::LimitResume(Box::new(ResumeCall { provider, session: session.to_owned(), at: None, turn: None })),
-            );
+        if provider != Provider::Claude && self.composer.limits.resume.contains_key(session) {
+            self.cancel_resume(provider, session);
         }
+    }
+
+    /// Asks the host to drop a chat's continue, once while a cancel is out. The schedule stays
+    /// shown (with "Cancelling…") until the host confirms, so a refused cancel can be retried.
+    fn cancel_resume(&mut self, provider: Provider, session: &str) {
+        let ui = &mut self.composer.limits;
+        if ui.cancelling.contains_key(session) {
+            return;
+        }
+        ui.cancel_seq += 1;
+        let cancel = ui.cancel_seq;
+        ui.cancelling.insert(session.to_owned(), cancel);
+        self.call(
+            set_resume(provider),
+            json!({ "sessionId": session, "at": null }),
+            Pending::LimitResume(Box::new(ResumeCall { provider, session: session.to_owned(), at: None, turn: None, cancel })),
+        );
     }
 
     /// A limit switch ended, however it went.
@@ -358,32 +373,27 @@ impl State {
     /// "Continue when it resets" (`at`) or Cancel (`None`). Codex and Antigravity keep the
     /// schedule here at once; Claude's comes back as the host's `resume_scheduled`.
     fn limit_resume(&mut self, provider: Provider, session: &str, at: Option<f64>) {
+        let Some(at) = at else {
+            self.cancel_resume(provider, session);
+            return;
+        };
         let turn = self.chat.acp.sessions.get(session).and_then(|s| s.open_turn_id.clone());
-        match at {
-            Some(at) => {
-                log::info!("[limits] a {} chat continues when its window resets", provider.id());
-                if provider != Provider::Claude {
-                    self.composer.limits.resume.insert(session.to_owned(), Resume { at, turn: turn.clone() });
-                }
-            }
-            None => {
-                if provider == Provider::Claude {
-                    self.composer.limits.resume.remove(session);
-                } else if !self.composer.limits.cancelling.insert(session.to_owned()) {
-                    return;
-                }
-            }
+        log::info!("[limits] a {} chat continues when its window resets", provider.id());
+        // A newer schedule supersedes a cancel still out: its reply settles nothing.
+        self.composer.limits.cancelling.remove(session);
+        if provider != Provider::Claude {
+            self.composer.limits.resume.insert(session.to_owned(), Resume { at, turn: turn.clone() });
         }
         self.call(
             set_resume(provider),
             json!({ "sessionId": session, "at": at }),
-            Pending::LimitResume(Box::new(ResumeCall { provider, session: session.to_owned(), at, turn })),
+            Pending::LimitResume(Box::new(ResumeCall { provider, session: session.to_owned(), at: Some(at), turn, cancel: 0 })),
         );
     }
 
     /// The host answered a `set_*_resume`.
     pub(crate) fn limit_resume_answered(&mut self, call: ResumeCall, result: Result<Option<Value>, WsError>) {
-        let ResumeCall { provider, session, at, turn } = call;
+        let ResumeCall { provider, session, at, turn, cancel } = call;
         let ui = &mut self.composer.limits;
         let owns = |ui: &LimitsUi| at.is_some_and(|at| ui.resume.get(&session).is_some_and(|r| r.at == at && r.turn == turn));
         match (at, result) {
@@ -404,13 +414,23 @@ impl State {
                 }
             }
             (None, Err(e)) => {
+                if ui.cancelling.get(&session) != Some(&cancel) {
+                    return;
+                }
                 log::warn!("[limits] the host did not cancel a continue: {}", e.code);
+                // The schedule stays shown, with its Cancel to try again; it now counts as the
+                // current turn's, so the replaced-turn check does not resend the cancel.
                 ui.cancelling.remove(&session);
+                let current = self.chat.acp.sessions.get(&session).and_then(|s| s.open_turn_id.clone());
+                if let Some(r) = self.composer.limits.resume.get_mut(&session) {
+                    r.turn = current;
+                }
                 let title = if provider == Provider::Claude { "Could not change when the chat continues" } else { "Could not cancel the continue" };
                 self.toast_error(title, &e.message);
             }
             (None, Ok(_)) => {
-                if ui.cancelling.remove(&session) {
+                if ui.cancelling.get(&session) == Some(&cancel) {
+                    ui.cancelling.remove(&session);
                     ui.resume.remove(&session);
                 }
             }
@@ -429,12 +449,15 @@ impl State {
             }
             LimitAction::ResumeCancelled => {
                 ui.resume.remove(&session);
+                ui.cancelling.remove(&session);
             }
             LimitAction::Failed(reason) => {
-                ui.resume.remove(&session);
-                if !ui.reported.insert((session, event.seq)) {
+                if !ui.reported.insert((session.clone(), event.seq)) {
                     return;
                 }
+                ui.resume.remove(&session);
+                ui.cancelling.remove(&session);
+                log::warn!("[limits] the host could not continue a {} chat at its limit", provider.id());
                 self.toasts.push(self.now, ToastKind::Warning, "Troupe could not continue the chat".to_owned(), Some(&reason));
             }
             LimitAction::Switched { from_agent, new_agent, from_name, to_name } => {
@@ -499,6 +522,9 @@ impl State {
             .resume
             .iter()
             .filter(|(session, r)| {
+                if self.composer.limits.cancelling.contains_key(*session) {
+                    return false;
+                }
                 let current = self.chat.acp.sessions.get(*session).and_then(|s| s.open_turn_id.as_deref());
                 lim::turn_replaced(r.turn.as_deref(), current)
             })
@@ -509,12 +535,7 @@ impl State {
             .collect();
         for (session, provider) in replaced {
             log::info!("[limits] a newer turn replaced a scheduled continue; cancelling it");
-            self.composer.limits.resume.remove(&session);
-            self.call(
-                set_resume(provider),
-                json!({ "sessionId": session, "at": null }),
-                Pending::LimitResume(Box::new(ResumeCall { provider, session: session.clone(), at: None, turn: None })),
-            );
+            self.cancel_resume(provider, &session);
         }
         // The open Background panel's elapsed times tick each second while a command runs.
         let ticking = self.chat.background_open.as_deref().and_then(|id| self.chat.acp.sessions.get(id)).is_some_and(|session| ui::chat::background::commands(session).iter().any(|c| c.running));

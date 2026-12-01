@@ -111,9 +111,12 @@ pub fn display_limit(provider: Provider, live: Option<&Value>, usage: Option<&Va
             let window = primary_codex_window(usage, now_ms);
             let kind_of = |w: &Value| if w.get("kind").and_then(Value::as_str) == Some("weekly") { "seven_day" } else { "five_hour" }.to_owned();
             if let Some(live) = live.filter(RateLimit::rejected) {
+                // A reset only from the window the rejection names (or, naming none, the one
+                // its kind comes from): never another window's reset.
+                let same = window.as_ref().filter(|w| live.kind.as_deref().is_none_or(|k| k == kind_of(w)));
                 return Some(RateLimit {
                     status: "rejected".into(),
-                    resets_at: live.resets_at.or_else(|| window.as_ref().and_then(reset_seconds)),
+                    resets_at: live.resets_at.or_else(|| same.and_then(reset_seconds)),
                     kind: live.kind.or_else(|| window.as_ref().map(kind_of)),
                     percent: Some(live.percent.or_else(|| window.as_ref().map(percent)).unwrap_or(100.0)),
                     overage_in_use: false,
@@ -226,11 +229,11 @@ pub fn sentence(text: &str) -> String {
     }
 }
 
-/// The key a dismissed warning is kept under: a new status or window shows again.
+/// The key a dismissed warning is kept under: a new status, window kind or reset shows again.
 #[must_use]
 pub fn dismiss_key(session_id: &str, limit: &RateLimit) -> String {
     let reset = limit.resets_at.map(|r| format!("{r}")).unwrap_or_default();
-    format!("{session_id}:{}:{reset}", limit.status)
+    format!("{session_id}:{}:{}:{reset}", limit.status, limit.kind.as_deref().unwrap_or_default())
 }
 
 /// The near-limit warning's title: "Personal has used 84% of its 5-hour limit."
