@@ -73,7 +73,14 @@ fn a_launch_with_an_image_for_an_agent_without_images_keeps_the_draft() {
     let sent = s.sync.sent.len();
     s.launch_spawned(Ok(Some(json!({ "agentId": "agent-9", "capabilities": { "promptCapabilities": { "image": false } }, "authMethods": [], "hostAuthReady": false }))));
     assert!(s.composer.launching.is_none());
-    assert_eq!(s.sync.sent.len(), sent, "no session is created");
+    let kinds: Vec<_> = s.sync.sent[sent..]
+        .iter()
+        .filter_map(|c| match c {
+            client::ws::Command::Call { kind, payload, .. } => Some((*kind, payload["agentId"].clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [(troupe_protocol::ws::WsRequestType::KillAgent, json!("agent-9"))], "no session is created, and the agent is killed");
     assert_eq!(toasts(&s), [NO_IMAGES]);
     assert!(s.chat.acp.agents.contains_key("agent-9"), "the spawn reply registers the agent");
 }

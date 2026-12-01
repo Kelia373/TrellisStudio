@@ -115,6 +115,9 @@ pub fn to_event(event: &WsEvent) -> Option<Result<Event, serde_json::Error>> {
 impl State {
     /// A rail chat row: show the chat's project, then its tab.
     pub fn open_chat(&mut self, session_id: &str) {
+        // The chat opens as a tab: the quick chat view covering the panes closes
+        // (`useMobileTabActions.selectTab`).
+        self.leave_quick_view("open-chat");
         let project = self.chats.get(session_id).and_then(|c| c.project_id.clone());
         match project {
             Some(project) if self.workspace.project() != Some(project.as_str()) => {

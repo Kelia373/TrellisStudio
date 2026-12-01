@@ -99,10 +99,10 @@ pub(crate) enum Pending {
     BrowserConsent(Box<Value>),
     /// An agent, session or switch command the model sent; its reply goes back to the model.
     Agent(Box<model::acp::Effect>),
-    /// The launcher's `spawn_agent`.
-    LaunchSpawn,
+    /// The launcher's `spawn_agent`, by the launch's number (`ComposerUi::launch_seq`).
+    LaunchSpawn(u64),
     /// Then its `create_session`, on that agent.
-    LaunchSession(String),
+    LaunchSession(String, u64),
     /// A project's saved commands, for the command history modal.
     ReadHistory(String),
     /// The acp model's MCP registry read.
@@ -618,8 +618,10 @@ impl State {
             Pending::ComposerOptions(effect) => self.composer_options_read(*effect, result),
             Pending::SavedPicks(config_id) => self.saved_picks_read(config_id, result),
             Pending::Agent(effect) => self.agent_command_settled(*effect, result),
-            Pending::LaunchSpawn => self.launch_spawned(result),
-            Pending::LaunchSession(agent_id) => self.launch_created(agent_id, result),
+            Pending::LaunchSpawn(seq) if seq == self.composer.launch_seq => self.launch_spawned(result),
+            Pending::LaunchSession(agent_id, seq) if seq == self.composer.launch_seq => self.launch_created(agent_id, result),
+            Pending::LaunchSpawn(_) => self.cancelled_launch_replied(None, result),
+            Pending::LaunchSession(agent_id, _) => self.cancelled_launch_replied(Some(agent_id), result),
             Pending::ReadHistory(project) => self.history_read(project, result),
             Pending::ClearHistory(project) => self.history_cleared(project, result),
             Pending::Snapshots(call) => self.snapshots_replied(call, result),
