@@ -185,3 +185,58 @@ fn the_snapshots_page_hides_the_chat_tab_and_a_click_returns_to_the_workspace() 
     assert!(changed, "the click redraws");
     assert_eq!(s.route, crate::Route::Workspace);
 }
+
+#[test]
+fn clicking_a_ping_for_a_chat_the_host_list_lacks_opens_it_in_its_own_project() {
+    let mut s = with_chat();
+    let session = json!({
+        "id": "s2", "agentId": "a1", "status": "active", "title": "Beta work",
+        "activeTurn": false, "openTurnId": null, "projectId": "p-b"
+    });
+    s.chat.acp.sessions.insert("s2".into(), serde_json::from_value(session).expect("a session"));
+    assert!(s.chats.get("s2").is_none(), "the host's chat list has not caught up");
+    s.notification_clicked(&Target::Chat("s2".into()).encode());
+    assert_eq!(s.active_project().map(|p| p.id.as_str()), Some("p-b"), "the chat's own project shows");
+    assert_eq!(s.chat.open_when_shown, Some(("p-b".into(), "s2".into())));
+}
+
+#[test]
+fn a_terminal_click_is_dropped_when_the_user_goes_to_another_project_first() {
+    let mut s = alpha();
+    s.terms.sessions.spawn(1, "p-b", None);
+    let spawned = model::terminal::Spawned {
+        id: "pty-b".into(),
+        shell: "/bin/bash".into(),
+        cwd: "/w/beta".into(),
+        pid: 8,
+        cols: 80,
+        rows: 24,
+        claim: "c".into(),
+    };
+    s.terms.sessions.spawned(1, spawned);
+    s.notification_clicked(&Target::Terminal("pty-b".into()).encode());
+    assert_eq!(s.active_project().map(|p| p.id.as_str()), Some("p-b"));
+    assert!(s.notify.pending_terminal.is_some(), "waits for beta's workspace");
+    s.select_project("p-c");
+    s.notify_tick(1.0, true);
+    assert!(s.notify.pending_terminal.is_none(), "the user moved on: the click is spent");
+}
+
+#[test]
+fn notices_posted_while_the_permission_prompt_is_open_share_it() {
+    let slot = std::cell::RefCell::new(None);
+    let mut asked = 0;
+    let first = crate::notify::shared_request(&slot, || {
+        asked += 1;
+        Some(asked)
+    });
+    let second = crate::notify::shared_request(&slot, || {
+        asked += 1;
+        Some(asked)
+    });
+    assert_eq!((first, second, asked), (Some(1), Some(1), 1), "the browser is asked once");
+    slot.borrow_mut().take();
+    let third = crate::notify::shared_request(&slot, || Some(9));
+    assert_eq!(third, Some(9), "an answered prompt lets the next notice ask again");
+    assert_eq!(crate::notify::shared_request(&std::cell::RefCell::new(None::<u8>), || None), None);
+}

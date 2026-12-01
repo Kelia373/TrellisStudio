@@ -130,6 +130,10 @@ impl State {
         count: usize,
         fx: &mut Vec<Effect>,
     ) {
+        let head = self.messages.get(&session_id).and_then(|list| list.first());
+        if head.is_some_and(|head| self.book.at_oldest.get(&session_id) == Some(&head.id)) {
+            return;
+        }
         if !self.book.loading_older.insert(session_id.clone()) {
             return;
         }
@@ -217,6 +221,7 @@ impl State {
         }
         let rows = super::history_install::renderable_rows(payload);
         let Some(oldest) = anchor_index(&rows, &head.id, host_seq_of(&head)) else {
+            self.mark_at_oldest(session_id, &head.id);
             return fx.push(Effect::warn(
                 SOURCE,
                 format!(
@@ -245,6 +250,11 @@ impl State {
             return self.newest_of_previous_band(session_id, count, &head.id, session_id, fx);
         }
         self.prepend_older(session_id, &head.id, page.to_vec(), seq_anchored);
+    }
+
+    /// Paging found nothing older than the window head `head_id`.
+    pub(super) fn mark_at_oldest(&mut self, session_id: &str, head_id: &str) {
+        self.book.at_oldest.insert(session_id.to_owned(), head_id.to_owned());
     }
 
     /// Lands `page` in front of the window head `head_id`, without the

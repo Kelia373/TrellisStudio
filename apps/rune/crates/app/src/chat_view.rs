@@ -387,13 +387,16 @@ impl State {
     }
 
     /// A user message's Edit (`seedComposer`): its text replaces the chat composer's draft,
-    /// chips and all, with the caret at the end and the field focused.
+    /// chips and all, with the caret at the end and the field focused. The menu state follows
+    /// the new text as if typed (`updateMentions`): highlight, drilled panel and an Escape's
+    /// dismissal reset.
     pub(crate) fn seed_composer(&mut self, session_id: &str, typed: &str, tx: &mut rune::Tx) {
         let host = crate::composer::Host::Chat(session_id.to_owned());
         let draft = self.draft_mut(&host);
         draft.edit = ui::composer::field::edit_of(&ui::composer::parse_display(typed));
         let end = draft.edit.text.len();
         draft.edit.set_caret(end);
+        self.composer_changed(&host);
         tx.focus(format!("{}-field", host.key()), true);
     }
 

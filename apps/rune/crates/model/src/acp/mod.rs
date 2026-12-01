@@ -350,6 +350,11 @@ pub struct Book {
     /// Sessions whose `loadOlderMessages` is in flight.
     #[serde(skip)]
     pub(crate) loading_older: BTreeSet<String>,
+    /// Per session, the window head that paging found no older history before. A load at
+    /// the same head does nothing until the window trims, so each streamed row seen with the
+    /// top on screen does not read the payload again.
+    #[serde(skip)]
+    pub(crate) at_oldest: BTreeMap<String, String>,
     /// Sessions whose history is known durable, so their window may trim.
     #[serde(skip)]
     pub(crate) durable_history: BTreeSet<String>,

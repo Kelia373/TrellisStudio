@@ -295,7 +295,7 @@ impl State {
     }
 
     /// The field changed: reset the highlight, and leave a drilled panel when the trigger goes.
-    fn composer_changed(&mut self, host: &Host) {
+    pub(crate) fn composer_changed(&mut self, host: &Host) {
         self.composer.attach.last_host = Some(host.clone());
         let trigger = self.draft(host).and_then(|d| field::trigger(&d.edit));
         let draft = self.draft_mut(host);

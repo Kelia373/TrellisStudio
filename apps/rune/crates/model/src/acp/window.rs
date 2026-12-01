@@ -155,6 +155,8 @@ impl State {
         let keep = streaming.max(MAX_LIVE_WINDOW_MESSAGES + backfill);
         if keep < len {
             messages.drain(..len - keep);
+            // A new head: older history may be paged in again.
+            self.book.at_oldest.remove(session_id);
         }
     }
 

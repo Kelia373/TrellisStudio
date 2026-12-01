@@ -121,10 +121,12 @@ impl State {
     fn previous_hop(&mut self, target: &str, count: usize, head_id: &str, successor: String, mut visited: Vec<String>, fx: &mut Vec<Effect>) {
         let switches = self.agent_switches.get(target).map_or(&[][..], Vec::as_slice);
         let Some(separator) = separator_before(switches, &successor) else {
+            self.mark_at_oldest(target, head_id);
             return self.older_done(target);
         };
         let origin = separator.get("id").and_then(Value::as_str).and_then(splice_origin);
         let Some(origin) = origin.filter(|origin| !visited.contains(&origin.source_id)) else {
+            self.mark_at_oldest(target, head_id);
             return self.older_done(target);
         };
         let separator_seq = js::finite(separator.get("seq")).unwrap_or(0.0);
