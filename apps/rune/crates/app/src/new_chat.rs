@@ -78,6 +78,7 @@ impl State {
         }
         self.workspace.show_launcher(&pane);
         self.new_chat.focus = Some(launcher_field(project));
+        self.restore_launch_isolation(project);
         log::info!("[new-chat] reason={reason} opened the launcher in pane {pane} of {project}");
     }
 

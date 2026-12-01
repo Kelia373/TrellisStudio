@@ -83,6 +83,21 @@ impl State {
         }
     }
 
+    /// Reads a config's saved picks once, without writing (the launcher's restore).
+    pub(crate) fn read_saved_picks(&mut self, config_id: String) {
+        let queued = match self.chat.saved_picks.remove(&config_id) {
+            Some(SavedPicks::Unread(queued)) => queued,
+            Some(other) => {
+                self.chat.saved_picks.insert(config_id, other);
+                return;
+            }
+            None => Vec::new(),
+        };
+        self.chat.saved_picks.insert(config_id.clone(), SavedPicks::Reading(queued));
+        let key = self.device_key(&composer_options_key(&config_id));
+        self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::SavedPicks(config_id));
+    }
+
     /// The saved picks' first read: merge the waiting patches into it and write once.
     pub(crate) fn saved_picks_read(&mut self, config_id: String, result: Result<Option<Value>, WsError>) {
         let Some(SavedPicks::Reading(queued)) = self.chat.saved_picks.remove(&config_id) else { return };
@@ -96,8 +111,11 @@ impl State {
         };
         let merged = queued.iter().fold(saved, |acc, patch| merge_picks(&acc, patch));
         self.chat.saved_picks.insert(config_id.clone(), SavedPicks::Read(merged.clone()));
-        log::info!("[chat] saving the composer picks of {config_id}");
-        self.write(&composer_options_key(&config_id), merged, Pending::Write(composer_options_key(&config_id)));
+        if !queued.is_empty() {
+            log::info!("[chat] saving the composer picks of {config_id}");
+            self.write(&composer_options_key(&config_id), merged, Pending::Write(composer_options_key(&config_id)));
+        }
+        self.launch_isolation_read(&config_id);
     }
 
     /// Runs a control effect; any other effect comes back.

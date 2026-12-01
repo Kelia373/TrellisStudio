@@ -15,6 +15,7 @@ pub mod chats;
 pub mod compact;
 pub mod editor;
 pub mod explorer;
+pub mod file_links;
 pub mod git;
 pub mod github;
 pub mod link_previews;
@@ -33,6 +34,7 @@ pub mod snapshots;
 pub mod ssh;
 pub mod terminal;
 pub mod workspace;
+pub mod working_copies;
 pub mod worktrees;
 
 use serde::{Deserialize, Serialize};

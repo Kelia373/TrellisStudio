@@ -86,7 +86,21 @@ fn project_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
     );
     let (rename_id, colour_id, archive_id, settings_id) =
         (id.clone(), id.clone(), id.clone(), id.clone());
-    let worktree_id = id.clone();
+    let (worktree_id, switch_id) = (id.clone(), id.clone());
+    let admitted = s.writes_admitted();
+    let new_worktree = MenuItem::new(if git {
+        "New worktree"
+    } else {
+        "New worktree (no git repo)"
+    })
+    .icon(glyph("GitBranch"))
+    .disabled(!git || !admitted)
+    .on_select(move |s: &mut State| {
+        s.close(PROJECT_MENU);
+        s.open_new_worktree(&worktree_id);
+    });
+    // `WriteGate`: on a read-only server the item says why it is off.
+    let new_worktree = if git && !admitted { new_worktree.help(ui::base::READ_ONLY_SERVER_REASON) } else { new_worktree };
     let menu =
         Menu::new(PROJECT_MENU)
             .width(224.0)
@@ -133,32 +147,16 @@ fn project_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
                 MenuItem::new("Switch worktree…")
                     .icon(glyph("GitBranch"))
                     .disabled(!git)
-                    .on_select(|s: &mut State| {
+                    .on_select(move |s: &mut State| {
                         s.close(PROJECT_MENU);
-                        s.toast_later("The worktree switcher");
+                        s.open_worktree_switcher(&switch_id);
                     }),
             )
-            .item(
-                MenuItem::new(if git {
-                    "New worktree"
-                } else {
-                    "New worktree (no git repo)"
-                })
-                .icon(glyph("GitBranch"))
-                .disabled(!git)
-                .on_select(move |s: &mut State| {
-                    s.close(PROJECT_MENU);
-                    s.open_new_worktree(&worktree_id);
-                }),
-            )
+            .item(new_worktree)
             .item(MenuItem::new("Archive").icon(glyph("Archive")).on_select(
                 move |s: &mut State| {
                     s.close(PROJECT_MENU);
-                    s.host_command(
-                        WsRequestType::UpdateProject,
-                        json!({ "projectId": archive_id, "isArchived": true }),
-                        "Failed to archive the project",
-                    );
+                    s.archive_project(&archive_id);
                 },
             ))
             .item(
@@ -233,8 +231,11 @@ fn chat_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
     }
     let reference = chat_reference(s, &chat.session_id);
     let cwd = chat.cwd.clone().filter(|c| !c.is_empty());
+    // A quick or older chat has no project pane: no split, no terminal there.
+    let project = chat.project_id.clone();
     let (id_copy, id) = (chat.session_id.clone(), chat.session_id.clone());
-    let menu = Menu::new(CHAT_MENU)
+    let (split_id, reveal_cwd, terminal_cwd, copy_cwd) = (chat.session_id.clone(), cwd.clone(), cwd.clone(), cwd.clone());
+    let mut menu = Menu::new(CHAT_MENU)
         .width(224.0)
         .at(s.rail.at)
         .placement(ui::overlay::Placement::BottomEnd)
@@ -251,31 +252,39 @@ fn chat_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
                 Some(reason) => item.help(reason),
                 None => item,
             }
-        })
-        .item(
-            MenuItem::new("Open in split")
-                .icon(glyph("Columns2"))
-                .on_select(|s: &mut State| {
-                    s.close(CHAT_MENU);
-                    s.toast_later("Open in split");
-                }),
-        )
-        .separator()
-        .item(
+        });
+    if project.is_some() {
+        menu = menu.item(MenuItem::new("Open in split").icon(glyph("Columns2")).on_select(move |s: &mut State| {
+            s.close(CHAT_MENU);
+            s.open_chat_in_split(&split_id);
+        }));
+    }
+    menu = menu.separator();
+    if let Some(project) = project {
+        menu = menu.item(
             MenuItem::new("Open terminal here")
                 .icon(glyph("Terminal"))
-                .on_select(|s: &mut State| {
+                .disabled(cwd.is_none())
+                .on_select(move |s: &mut State| {
                     s.close(CHAT_MENU);
-                    s.toast_later("Open terminal here");
+                    if let Some(cwd) = &terminal_cwd
+                        && s.open_terminal_at(&project, cwd.clone()) == crate::worktree_switcher::TerminalOpen::NoPane
+                    {
+                        s.toast_error("No active pane", "Open a pane first, then try again.");
+                    }
                 }),
-        )
+        );
+    }
+    let menu = menu
         .item(
             MenuItem::new("Open in file explorer")
                 .icon(glyph("FolderOpen"))
                 .disabled(cwd.is_none())
-                .on_select(|s: &mut State| {
+                .on_select_tx(move |s: &mut State, tx: &mut Tx| {
                     s.close(CHAT_MENU);
-                    s.toast_later("Open in file explorer");
+                    if let Some(cwd) = &reveal_cwd {
+                        s.reveal_in_file_manager(cwd, tx);
+                    }
                 }),
         )
         .item(
@@ -283,10 +292,10 @@ fn chat_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
                 .icon(glyph("Copy"))
                 .disabled(cwd.is_none())
                 .on_select_tx(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(cwd) = &cwd {
-                        tx.copy(cwd.clone());
-                    }
                     s.close(CHAT_MENU);
+                    if let Some(cwd) = &copy_cwd {
+                        s.copy_path(cwd, tx);
+                    }
                 }),
         )
         .separator()
@@ -455,12 +464,8 @@ fn confirms(s: &State, t: &Tokens, layer: &mut Vec<El>) {
         .on_cancel(|s: &mut State| s.close(DELETE_PROJECT))
         .on_confirm(move |s: &mut State| {
             s.close(DELETE_PROJECT);
-            s.host_command(
-                WsRequestType::RemoveProject,
-                json!({ "projectId": id }),
-                "Failed to delete the project",
-            );
-            s.projects_step(ProjectEvent::ForgetProjectPrefs(id.clone()));
+            // The prefs go once the host has dropped it: a busy refusal keeps the project.
+            s.delete_project(&id);
         })
         .build(t, layer);
     }

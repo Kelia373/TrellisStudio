@@ -116,8 +116,10 @@ pub fn project_badge(t: &Tokens, name: &str, color: &str) -> El {
 }
 
 /// A project row: badge and name, then `trailing` (the active project's new-chat `+`). The
-/// collapsed rail shows the badge alone, on the keycap surface when `active`.
-pub fn project_row(
+/// collapsed rail shows the badge alone, on the keycap surface when `active`. A press on the
+/// picked worktree's branch runs `on_branch` (the worktree switcher).
+#[allow(clippy::too_many_arguments)]
+pub fn project_row<S: 'static>(
     t: &Tokens,
     name: &str,
     color: &str,
@@ -125,6 +127,7 @@ pub fn project_row(
     collapsed: bool,
     trailing: Option<El>,
     worktree: Option<&str>,
+    on_branch: impl Fn(&mut S) + 'static,
 ) -> El {
     let c = &t.colors;
     let mut badge = project_badge(t, name, color);
@@ -155,11 +158,13 @@ pub fn project_row(
         Some(branch) => e.child(label_text(t, name, 500.0).grow(0.0)).child(
             row()
                 .key("worktree-branch")
+                .role("button")
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(4.0)
                 .items_center()
-                .label(format!("Worktree: {branch}"))
+                .label(format!("Worktree: {branch}. Switch worktree"))
+                .on_press(on_branch)
                 .child(icon(&theme::icons::GIT_BRANCH, 10.0).color(c.muted_foreground).a11y_hidden())
                 .child(text(branch.to_owned()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate().min_w(0.0)),
         ),

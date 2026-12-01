@@ -23,6 +23,8 @@ pub enum Fetch {
     Listing { dir: String, root: String },
     /// `/fs/read` of a file an editor tab opened.
     FileRead(String),
+    /// `/fs/info` or `/fs/read` of a chat file link's candidate, by request.
+    FileLink(u64),
     /// `/fs/write` of an editor's buffer.
     FileWrite { path: String, content: String },
     /// `/fs/read` after a write whose reply was lost: does the file hold `content`?

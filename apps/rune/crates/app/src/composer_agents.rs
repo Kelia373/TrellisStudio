@@ -138,7 +138,14 @@ impl State {
             return;
         }
         log::info!("[composer] launcher agent: {id}");
+        // The agent the launcher shows (the first one before any pick), not only the saved pick.
+        let changed = self.shown_agent(host).map(|a| a.id.as_str()) != Some(id);
         self.composer.picked = Some(id.to_owned());
+        if changed && let Host::Launcher(project) = host {
+            // The new agent's saved worktree choice replaces the last one's.
+            self.reset_launch_workspace(project);
+            self.restore_launch_isolation(project);
+        }
         let key = "agents/last-selected";
         self.write(key, serde_json::json!({ "agentId": id, "mode": "acp" }), Pending::Write(key.to_owned()));
         tx.focus(format!("{}-field", host.key()), false);
@@ -193,5 +200,12 @@ impl State {
         self.composer.picked = data
             .filter(|v| v.get("mode").and_then(Value::as_str) == Some("acp"))
             .and_then(|v| v.get("agentId").and_then(Value::as_str).map(str::to_owned));
+        // A launcher already on screen restores for the agent it now shows.
+        if self.composer.picked.is_some()
+            && self.workspace.launcher_pane().is_some()
+            && let Some(project) = self.workspace.project().map(str::to_owned)
+        {
+            self.restore_launch_isolation(&project);
+        }
     }
 }
