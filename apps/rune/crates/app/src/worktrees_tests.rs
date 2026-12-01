@@ -104,9 +104,13 @@ fn create_streams_progress_then_opens_a_terminal_and_closes() {
     assert!(!rt.state.projects.store.is_worktree_operation_locked);
     assert_eq!(rt.state.terms.sessions.spawning.len(), 1, "a terminal spawns in the new worktree");
 
+    let request = rt.state.worktrees.list_reads["p-a"];
+    let stale = WorktreeFetch::List { project: "p-a".into(), root: "/w/alpha".into(), request: request - 1 };
+    reply(&mut rt, stale, Ok(json!([])));
+    assert!(rt.state.project_by_id("p-a").and_then(|p| p.client.worktrees.clone()).is_none(), "an older listing is ignored");
     reply(
         &mut rt,
-        WorktreeFetch::List { project: "p-a".into(), root: "/w/alpha".into() },
+        WorktreeFetch::List { project: "p-a".into(), root: "/w/alpha".into(), request },
         Ok(json!([
             {"name": "alpha", "branch": "main", "path": "/w/alpha", "headCommit": "a"},
             {"name": "try hero", "branch": "try-hero", "path": "/w/alpha/.termul/worktrees/try hero", "headCommit": "b"}

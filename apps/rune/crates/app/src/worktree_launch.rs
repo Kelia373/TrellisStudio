@@ -216,8 +216,12 @@ impl State {
     }
 
     pub(crate) fn launch_branches_replied(&mut self, project: &str, result: Result<Value, HttpError>) {
-        let Ok(branches) = result.and_then(|v| client::http::decode::<Vec<wt::Branch>>(v)) else { return };
         let Some(pick) = self.worktrees.picks.get_mut(project) else { return };
+        let Ok(branches) = result.and_then(|v| client::http::decode::<Vec<wt::Branch>>(v)) else {
+            // The next New worktree pick asks again.
+            pick.fetched = false;
+            return;
+        };
         pick.branches = branches.into_iter().filter(|b| !b.is_remote).map(|b| b.name).collect();
         // A restored branch may be gone once the list loads: use the default then.
         if let Some(base) = &pick.base
@@ -349,6 +353,9 @@ impl State {
     }
 
     pub(crate) fn launch_include_copied(&mut self, progress: &str, result: Result<Value, HttpError>) {
+        if let Some(project) = self.worktrees.abandoned.remove(progress) {
+            return self.reconcile_worktrees(&project);
+        }
         if let Err(e) = result {
             log::warn!("[launch] copyIncludeFiles failed code={}", crate::worktrees::error_code(&e));
         }

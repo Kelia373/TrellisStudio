@@ -146,7 +146,9 @@ impl State {
             return;
         }
         if let Some(c) = self.worktrees.launch.take() {
+            // Its worktree may still appear: its late replies re-list the project.
             self.worktrees.ops.remove(&c.progress);
+            self.worktrees.abandoned.insert(c.progress, c.project);
         }
         self.composer.launch_seq += 1;
         log::info!("[launch] reason={reason} cancelled a launch that had not started");

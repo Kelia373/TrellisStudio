@@ -34,8 +34,8 @@ pub enum WorktreeFetch {
     Create { progress: String },
     /// `POST /worktree/create-symlinks` after the dialog's create.
     Symlinks { name: String, branch: String },
-    /// `POST /worktree/list` re-listing a project's worktrees.
-    List { project: String, root: String },
+    /// `POST /worktree/list` re-listing a project's worktrees; only the latest read applies.
+    List { project: String, root: String, request: u64 },
     /// `/worktree/resolve-base-branch` for a launcher's New worktree.
     BaseInfo { project: String },
     /// `/worktree/branches` for a launcher's base picker.
@@ -62,6 +62,8 @@ pub struct Dialog {
     pub branches_request: u64,
     /// The symlink directories checked when Create was pressed.
     pub submitted_symlinks: Vec<String>,
+    /// The repository the create was sent for: the symlinks come from it.
+    pub submitted_root: String,
     pub show_remote: bool,
     pub show_advanced: bool,
     pub show_symlinks: bool,
@@ -92,6 +94,12 @@ pub struct WorktreesUi {
     pub collapsed: BTreeSet<String>,
     /// The last branch read's number.
     pub branch_reads: u64,
+    /// The last worktree listing's number.
+    pub list_seq: u64,
+    /// The latest worktree listing per project.
+    pub list_reads: BTreeMap<String, u64>,
+    /// Launch creates called off before their reply, with their project.
+    pub abandoned: BTreeMap<String, String>,
     /// Each launcher's Workspace pick, by project.
     pub picks: crate::worktree_launch::Picks,
     /// A launch's worktree being made.
@@ -201,13 +209,16 @@ impl State {
         let Some(root) = self.project_by_id(project).and_then(|p| p.path.clone()) else {
             return;
         };
-        let request = HttpRequest {
+        self.worktrees.list_seq += 1;
+        let request = self.worktrees.list_seq;
+        self.worktrees.list_reads.insert(project.to_owned(), request);
+        let http = HttpRequest {
             method: Method::Post,
             path: "/worktree/list".into(),
             body: Some(json!({ "projectPath": root })),
             command_id: None,
         };
-        self.worktree_request(request, WorktreeFetch::List { project: project.to_owned(), root });
+        self.worktree_request(http, WorktreeFetch::List { project: project.to_owned(), root, request });
     }
 
     /// The name follows the branch while it is empty (`NewWorktreeModal`'s auto-fill effect).
@@ -260,6 +271,7 @@ impl State {
             d.creating = Some(progress.clone());
             d.error = None;
             d.submitted_symlinks = d.symlinks.iter().cloned().collect();
+            d.submitted_root = request.project_path.clone();
         });
         self.projects_step(ProjectEvent::SetWorktreeOperationLock(true));
         let http = HttpRequest {
@@ -294,7 +306,11 @@ impl State {
             WorktreeFetch::Branches { project, request } => self.worktree_branches(&project, request, result),
             WorktreeFetch::Create { progress } => self.worktree_created(&progress, result),
             WorktreeFetch::Symlinks { name, branch } => self.worktree_symlinked(&name, &branch, result),
-            WorktreeFetch::List { project, root } => self.worktrees_listed(&project, &root, result),
+            WorktreeFetch::List { project, root, request } => {
+                if self.worktrees.list_reads.get(&project) == Some(&request) {
+                    self.worktrees_listed(&project, &root, result);
+                }
+            }
             WorktreeFetch::BaseInfo { project } => self.base_info_replied(&project, result),
             WorktreeFetch::LaunchBranches { project } => self.launch_branches_replied(&project, result),
             WorktreeFetch::Include { progress } => self.launch_include_copied(&progress, result),
@@ -322,6 +338,9 @@ impl State {
         if self.is_launch_progress(progress) {
             return self.launch_created_worktree(result);
         }
+        if let Some(project) = self.worktrees.abandoned.remove(progress) {
+            return self.reconcile_worktrees(&project);
+        }
         let created = result.and_then(|v| client::http::decode::<Listed>(v));
         if let Some(op) = self.worktrees.ops.get_mut(progress) {
             op.finish(created.as_ref().err().map(reason));
@@ -347,9 +366,9 @@ impl State {
         };
         let project = d.project.clone();
         let symlinks = std::mem::take(&mut d.submitted_symlinks);
+        let root = std::mem::take(&mut d.submitted_root);
         log::info!("[worktree] create ok");
         self.reconcile_worktrees(&project);
-        let root = self.project_by_id(&project).and_then(|p| p.path.clone()).unwrap_or_default();
         if symlinks.is_empty() {
             self.toasts.push(
                 self.now,

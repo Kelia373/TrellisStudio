@@ -153,3 +153,18 @@ fn an_existing_worktree_launch_runs_in_its_folder() {
     assert_eq!(s.composer.launching.as_ref().map(|l| l.cwd.as_str()), Some("/w/alpha/.termul/worktrees/feat"));
     assert_eq!(spawns(&s).len(), 1);
 }
+
+#[test]
+fn a_called_off_launch_relists_when_its_worktree_lands() {
+    let mut s = ready(None);
+    base_known(&mut s);
+    send(&mut s, "go");
+    let c = s.worktrees.launch.clone().expect("making");
+    s.cancel_launch("test");
+    assert!(s.worktrees.launch.is_none());
+    let before = s.worktrees.list_reads.get("p-a").copied();
+    s.worktree_replied(WorktreeFetch::Create { progress: c.progress.clone() }, Ok(json!({ "name": c.id, "branch": "b", "path": "/w/alpha/x", "headCommit": "a" })));
+    assert_ne!(s.worktrees.list_reads.get("p-a").copied(), before, "the project is listed again");
+    assert!(s.worktrees.abandoned.is_empty());
+    assert!(spawns(&s).is_empty());
+}
