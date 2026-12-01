@@ -36,6 +36,36 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     Command::new(program).arg(path).spawn().map(|_| ()).map_err(|e| format!("{program}: {e}"))
 }
 
+/// Shows `path` in the system file manager, selected where the platform can (Finder's `-R`,
+/// Explorer's `/select`); elsewhere its folder opens (a folder opens itself).
+pub fn reveal_path(path: &str) -> Result<(), String> {
+    let path = Path::new(path);
+    if cfg!(target_os = "macos") {
+        log::info!("[opener] open -R {}", path.display());
+        return Command::new("open").arg("-R").arg(path).spawn().map(|_| ()).map_err(|e| format!("open: {e}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer parses its own command line: `/select,` takes the rest verbatim, so it goes
+        // unquoted (`arg` would quote a path with spaces into `"/select,C:\a b"`, which
+        // Explorer does not read), with backslashes, quoted only around the path.
+        let windows_path = path.to_string_lossy().replace('/', "\\");
+        log::info!("[opener] explorer /select {windows_path}");
+        Command::new("explorer").raw_arg(format!("/select,\"{windows_path}\"")).spawn().map(|_| ()).map_err(|e| format!("explorer: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+        open_path(dir)
+    }
+}
+
+/// Opens a file in its default app (`openWithExternalApp`).
+pub fn open_external(path: &str) -> Result<(), String> {
+    open_path(Path::new(path))
+}
+
 pub fn reveal_logs(s: &mut State) {
     let file = log_file();
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();

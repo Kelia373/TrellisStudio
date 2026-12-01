@@ -649,13 +649,15 @@ export function ChatInputBar({
     <div
       ref={rootRef}
       className={cn(
-        isMobileShell ? COMPOSER_PHONE_GUTTER_X : CHAT_GUTTER_X,
-        !(startScreen && !isMobileShell) && 'pt-3',
-        // Phone: keep the composer clear of the home indicator. While the
-        // keyboard is open it covers the inset, so the keyboard height is
-        // taken off and the plain 24px floor wins (no double space).
         isMobileShell
-          ? 'pb-[max(1.5rem,calc(env(safe-area-inset-bottom,0px)-var(--termul-keyboard-height,0px)))]'
+          ? `${COMPOSER_PHONE_GUTTER_X} pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))]`
+          : CHAT_GUTTER_X,
+        !(startScreen && !isMobileShell) && 'pt-3',
+        // Phone/PWA: keep 1rem of air ABOVE the home indicator in standalone PWA
+        // (max(1.5rem, 34px) gave 0px gap above the 34px inset). While the keyboard
+        // is open it covers the inset, so the safe-area term clamps to 0.
+        isMobileShell
+          ? 'pb-[calc(1rem+max(0px,calc(env(safe-area-inset-bottom,0px)-var(--termul-keyboard-height,0px))))]'
           : !startScreen && 'pb-6',
         // The slash/mention menu overflows upward into the message list; lift
         // it above the list's jump-to-latest button (z-20).

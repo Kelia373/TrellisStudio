@@ -152,12 +152,12 @@ fn a_blocked_reload_only_says_why() {
 fn a_stopped_chat_retry_reopens_then_resends_its_last_prompt_without_a_second_bubble() {
     let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
     s.prompt_queues.insert("s1".into(), vec![json!({ "id": "q1", "blocks": [{ "type": "text", "text": "later" }] })]);
-    let fx = run(&mut s, Event::RetryCrashedSession("s1".into()));
+    let fx = run(&mut s, Event::RetryCrashedSession("s1".into(), None));
     assert!(kill(&fx).is_none(), "a stopped chat has no process to release");
     assert!(reads_history(&fx, "s1"));
     assert!(s.is_retrying_crashed("s1"));
     assert!(s.suppress_queue_flush.contains_key("s1"), "the queue waits behind the resend");
-    let again = run(&mut s, Event::RetryCrashedSession("s1".into()));
+    let again = run(&mut s, Event::RetryCrashedSession("s1".into(), None));
     assert!(!reads_history(&again, "s1"), "a second Retry while one runs does nothing");
 
     // The reopen came back live.
@@ -183,7 +183,7 @@ fn a_stopped_chat_retry_reopens_then_resends_its_last_prompt_without_a_second_bu
 #[test]
 fn a_failed_retry_says_so_and_sends_nothing() {
     let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "error" })) }));
-    run(&mut s, Event::RetryCrashedSession("s1".into()));
+    run(&mut s, Event::RetryCrashedSession("s1".into(), None));
     let restart = s.book.restarts_for_test("s1");
     s.book.restarts.done.push((restart, Some(super::host_error::HostError::new("spawn failed".into(), None))));
     let mut ids = Counter(0);
@@ -198,7 +198,7 @@ fn a_failed_retry_says_so_and_sends_nothing() {
 fn a_retired_agent_is_released_before_the_retry() {
     let mut s = state(json!({ "s1": session("s1", "agent-1", json!({})) }));
     s.agent_status.insert("agent-1".into(), json!("error"));
-    let fx = run(&mut s, Event::RetryCrashedSession("s1".into()));
+    let fx = run(&mut s, Event::RetryCrashedSession("s1".into(), None));
     let kill = kill(&fx).expect("the retired process stops first");
     let fx = run(&mut s, Event::AgentCommandFailed(kill, "already gone".into(), None));
     assert!(reads_history(&fx, "s1"), "a Retry goes on when the kill fails: {fx:?}");
@@ -210,4 +210,85 @@ fn background_work_is_counted_for_the_confirm() {
         "s1": session("s1", "agent-1", json!({ "backgroundCommands": { "agentId": "agent-1", "commands": [{ "state": "running" }, { "state": "running" }, { "state": "done" }] } })),
     }));
     assert_eq!(s.reload_background_work("s1"), (0, 2));
+}
+
+/// Reopens the retrying chat live and finishes its restart, returning the step's effects.
+fn finish_retry(s: &mut State) -> Vec<Effect> {
+    s.sessions.get_mut("s1").expect("the chat").status = SessionStatus::Active;
+    let restart = s.book.restarts_for_test("s1");
+    s.book.restarts.done.push((restart, None));
+    let mut ids = Counter(0);
+    let mut env = Env { now: 2_000.0, ids: &mut ids, server_history: true };
+    let mut fx = Vec::new();
+    s.after_restarts(&mut env, &mut fx);
+    fx
+}
+
+fn dispatched(fx: &[Effect]) -> Option<(String, Vec<Value>, Option<Vec<Value>>)> {
+    fx.iter().find_map(|e| match e {
+        Effect::DispatchPrompt { turn_id, blocks, display_blocks, .. } => Some((turn_id.clone(), blocks.clone(), display_blocks.clone())),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_retry_sends_the_wire_its_client_built_for_the_last_prompt() {
+    let hello = vec![json!({ "type": "text", "text": "hello" })];
+    let wire = vec![json!({ "type": "text", "text": "hello (a.rs)" }), json!({ "type": "resource_link", "uri": "file:///a.rs" })];
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
+    let retry = super::RetryWire { display: hello.clone(), wire: wire.clone() };
+    run(&mut s, Event::RetryCrashedSession("s1".into(), Some(retry)));
+    let (_, blocks, display) = dispatched(&finish_retry(&mut s)).expect("the resend");
+    assert_eq!((blocks, display), (wire, Some(hello.clone())));
+
+    // A wire built for another prompt is not used: the last prompt's blocks go as they are.
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
+    let stale = super::RetryWire { display: vec![json!({ "type": "text", "text": "older" })], wire: vec![json!({ "type": "text", "text": "older" })] };
+    run(&mut s, Event::RetryCrashedSession("s1".into(), Some(stale)));
+    let (_, blocks, display) = dispatched(&finish_retry(&mut s)).expect("the resend");
+    assert_eq!((blocks, display), (hello.clone(), Some(hello)));
+}
+
+#[test]
+fn a_retry_with_pill_tokens_and_no_wire_for_them_sends_nothing() {
+    let tokens = vec![json!({ "type": "text", "text": "run \u{E000}tidy\u{E001}" })];
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
+    s.messages.get_mut("s1").expect("the chat").last_mut().expect("the prompt").blocks = tokens.clone();
+    let stale = super::RetryWire { display: vec![json!({ "type": "text", "text": "older" })], wire: vec![json!({ "type": "text", "text": "older" })] };
+    run(&mut s, Event::RetryCrashedSession("s1".into(), Some(stale)));
+    let fx = finish_retry(&mut s);
+    assert!(dispatched(&fx).is_none(), "raw tokens never reach the agent: {fx:?}");
+    assert_eq!(toast(&fx), Some("Could not retry. Try again."));
+    assert!(!s.is_retrying_crashed("s1"));
+}
+
+#[test]
+fn a_retry_resend_on_a_busy_chat_is_sent_not_queued_and_a_busy_host_leaves_one_bubble() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({ "status": "closed", "lastError": "Error: crashed" })) }));
+    run(&mut s, Event::RetryCrashedSession("s1".into(), None));
+    // The reopened chat reports a turn running (another client's).
+    s.sessions.get_mut("s1").expect("the chat").active_turn = true;
+    let fx = finish_retry(&mut s);
+    let (turn_id, ..) = dispatched(&fx).expect("a resend is never queued");
+    assert!(s.prompt_queues.get("s1").is_none_or(Vec::is_empty), "nothing queued: {:?}", s.prompt_queues);
+    assert_eq!(s.messages["s1"].len(), 1);
+    assert_eq!(s.messages["s1"][0].id, format!("turn:{turn_id}"), "the bubble is the resent turn's");
+
+    // The host is busy: the bubble comes off and the prompt waits in the queue, once.
+    let settled = super::prompt::PromptSettled { session_id: "s1".into(), turn_id, outcome: super::prompt::DispatchOutcome::Busy };
+    run(&mut s, Event::PromptSettled(settled));
+    assert!(s.messages["s1"].is_empty(), "no bubble is left to double: {:?}", s.messages["s1"]);
+    assert_eq!(s.prompt_queues["s1"].len(), 1);
+}
+
+#[test]
+fn reload_waits_while_a_retry_releases_the_chat() {
+    let mut s = state(json!({ "s1": session("s1", "agent-1", json!({})) }));
+    s.agent_status.insert("agent-1".into(), json!("error"));
+    run(&mut s, Event::RetryCrashedSession("s1".into(), None));
+    assert!(!s.is_reloading("s1"));
+    assert_eq!(s.reload_blocked_reason("s1"), Some("This chat is reloading."));
+    let fx = run(&mut s, Event::ReloadChat("s1".into()));
+    assert!(kill(&fx).is_none(), "no second restart starts");
+    assert!(s.is_retrying_crashed("s1"));
 }

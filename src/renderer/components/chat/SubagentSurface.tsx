@@ -284,7 +284,7 @@ export function SubagentSurfaceProvider({
             }}
             className={
               isMobile
-                ? 'flex h-[100dvh] max-h-[100dvh] flex-col gap-0 rounded-none bg-card p-0 pt-[env(safe-area-inset-top)]'
+                ? 'flex h-[100dvh] max-h-[100dvh] flex-col gap-0 rounded-none bg-card p-0 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]'
                 : 'flex w-[min(30rem,90%)] flex-col gap-0 bg-card p-0 sm:max-w-none'
             }
           >

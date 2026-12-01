@@ -43,7 +43,15 @@ html.dark [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
   color: oklch(var(--muted-foreground));
 }
 
-[data-sonner-toaster] [data-sonner-toast] [data-close-button]:hover {
+@media (hover: hover) and (pointer: fine) {
+  [data-sonner-toaster] [data-sonner-toast] [data-close-button]:hover {
+    background: oklch(var(--secondary));
+    border-color: oklch(var(--border));
+    color: oklch(var(--foreground));
+  }
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button]:active {
   background: oklch(var(--secondary));
   border-color: oklch(var(--border));
   color: oklch(var(--foreground));
@@ -60,7 +68,7 @@ html.dark [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
 }
 
 /* Touch screens: sonner draws a 20px close button. An invisible ::after
-   grows the hit area to 44px; the action buttons get a 36px floor. */
+   grows the hit area to 44px; the action buttons keep the 44px touch floor. */
 @media (pointer: coarse) {
   [data-sonner-toaster] [data-sonner-toast] [data-close-button]::after {
     content: "";
@@ -69,6 +77,6 @@ html.dark [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
   }
 
   [data-sonner-toaster] [data-sonner-toast] :is([data-button], [data-cancel]) {
-    min-height: 36px;
+    min-height: 44px;
   }
 }

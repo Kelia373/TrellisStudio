@@ -289,7 +289,7 @@ impl State {
                     request,
                     value: Value::Null,
                 }),
-                (OpenWaiter::Action(_), Some(error)) => fx.push(Effect::rejected_by(error)),
+                (OpenWaiter::Action(request), Some(error)) => fx.push(Effect::ActionRejected { message: super::effect::error_text(error), request: Some(request) }),
                 (OpenWaiter::Create(create), None) => {
                     let opened = (create, open.session_id.clone());
                     self.book.history.created.push(opened);

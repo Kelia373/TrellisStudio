@@ -239,6 +239,19 @@ impl State {
                 }
             }
             "worktreeCreate" => self.worktree_create_shortcut(),
+            // F2 and Delete act on the explorer's selection while the tree has focus; elsewhere
+            // they do nothing, as React's explorer keyboard hook checks the panel holds focus.
+            "fileExplorerRename" | "fileExplorerDelete" => {
+                if ui::explorer::has_focus(tx.focused()) {
+                    let lens = crate::explorer_host::lens;
+                    if id == "fileExplorerRename" {
+                        ui::explorer::rename_key(self, lens, tx);
+                    } else {
+                        ui::explorer::delete_key(self, lens, tx);
+                    }
+                    self.run_explorer_effects();
+                }
+            }
             "worktreeSwitchRoot" | "worktreeSwitchNext" | "worktreeSwitchPrev" => {
                 self.toast_later(&label);
             }

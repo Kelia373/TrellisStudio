@@ -203,6 +203,7 @@ use ui::workspace::{Uuids, Workspace};
 pub use host::Host;
 pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
+pub use explorer_host::{Openers as ExplorerOpeners, set_openers as set_explorer_openers};
 pub use view::view;
 
 /// What the window shows.
@@ -452,6 +453,10 @@ impl State {
 
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
+        // Leaving the active project spends a notification's pending terminal click.
+        if self.active_project().map(|p| p.id.as_str()) != Some(id) {
+            self.notify.pending_terminal = None;
+        }
         self.projects_step(projects::Event::SelectProject(id.to_owned()));
         // A project leaves the quick chat view (`leaveQuickChatView`).
         self.leave_quick_view("select-project");
@@ -571,7 +576,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.editors.now = editor_host::epoch_ms();
     state.sync_drafts(now);
     state.sync_editors();
-    state.sync_explorer();
+    let next_explorer = state.sync_explorer();
     let next_git = state.git_tick();
     changed |= state.github_reap_owner();
     let next_github = state.github_tick();
@@ -609,6 +614,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         state.next_find_refresh(),
         state.next_draft_sync(),
         next_git,
+        next_explorer,
         next_github,
         next_mcp,
         next_first_run,

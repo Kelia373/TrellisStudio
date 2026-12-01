@@ -194,6 +194,9 @@ impl State {
     /// Takes the link and asks for everything the shell shows.
     pub(crate) fn connect(&mut self, host: Host) {
         self.chat.previews.borrow_mut().requeue_inflight();
+        if self.host.is_some() {
+            self.new_project_link_replaced();
+        }
         self.host = Some(host);
         self.begin();
         self.link_previews_tick();
@@ -386,7 +389,7 @@ impl State {
                 crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
                 crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
-                tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_)) => self.explorer_fetched(tag, result),
+                tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
                 crate::host::Fetch::Github(task) => self.github_replied(task, result),
                 crate::host::Fetch::History(tag) => self.history_replied(tag, result),

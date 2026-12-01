@@ -67,7 +67,7 @@ export const MENU_SHORTCUT_CLASS = 'ml-auto pl-4 text-2xs text-muted-foreground'
  * from {@link menuOptionRowClass} or the call site.
  */
 export const MENU_OPTION_ROW_CLASS =
-  'flex w-full items-start gap-2 rounded-lg px-2 text-left text-xs text-foreground hover:bg-foreground/[0.06]'
+  'flex w-full items-start gap-2 rounded-lg px-2 text-left text-xs text-foreground hover:bg-foreground/[0.06] active:bg-foreground/10'
 
 /**
  * Index-driven highlight on a picker option, for listboxes that keep focus in

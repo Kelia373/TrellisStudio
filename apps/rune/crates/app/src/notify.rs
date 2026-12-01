@@ -39,7 +39,7 @@ pub struct NotifyUi {
     /// Whether the window is on screen, as the last poll saw it.
     pub(crate) visible: bool,
     /// A terminal a click asked for, shown once its project's workspace is: (project, terminal).
-    pending_terminal: Option<(String, String)>,
+    pub(crate) pending_terminal: Option<(String, String)>,
     /// Clicks the browser's notifications reported, waiting for the next poll.
     pub(crate) clicks: Rc<RefCell<VecDeque<String>>>,
     /// Every notice posted, for the tests.
@@ -230,6 +230,11 @@ impl State {
     /// did.
     fn show_pending_terminal(&mut self) -> bool {
         let Some((project, terminal_id)) = &self.notify.pending_terminal else { return false };
+        // The user went to another project before this one showed: the click is spent.
+        if self.active_project().map(|p| p.id.as_str()) != Some(project.as_str()) {
+            self.notify.pending_terminal = None;
+            return false;
+        }
         if self.workspace.project() != Some(project.as_str()) || !self.workspace.ready {
             return false;
         }
@@ -245,6 +250,18 @@ impl State {
         self.terms.focused = Some(terminal_id);
         true
     }
+}
+
+/// The request in `slot`, else a new one from `ask` kept there: every notice posted while the
+/// browser's permission prompt is open waits on that one prompt instead of asking again.
+pub(crate) fn shared_request<T: Clone>(slot: &RefCell<Option<T>>, ask: impl FnOnce() -> Option<T>) -> Option<T> {
+    let mut slot = slot.borrow_mut();
+    if let Some(asking) = slot.as_ref() {
+        return Some(asking.clone());
+    }
+    let asking = ask()?;
+    *slot = Some(asking.clone());
+    Some(asking)
 }
 
 /// The browser's half of `sendDesktopNotification`: permission is asked on the first notice
@@ -264,6 +281,11 @@ mod web {
 
     type Clicks = Rc<RefCell<VecDeque<String>>>;
 
+    thread_local! {
+        /// The permission prompt in flight, shared by every notice posted while it is open.
+        static ASKING: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
+    }
+
     pub(super) fn post(notice: &Notice, clicks: Clicks, wake: Option<Waker>) {
         let Some(window) = web_sys::window() else { return };
         // `typeof Notification === 'undefined'`: an insecure context or an old browser.
@@ -275,10 +297,13 @@ mod web {
             NotificationPermission::Granted => show(&notice, clicks, wake),
             NotificationPermission::Denied => {}
             _ => {
-                let Ok(asked) = Notification::request_permission() else { return };
+                let asked = ASKING.with(|slot| super::shared_request(slot, || Notification::request_permission().ok()));
+                let Some(asked) = asked else { return };
                 wasm_bindgen_futures::spawn_local(async move {
-                    let granted = wasm_bindgen_futures::JsFuture::from(asked)
-                        .await
+                    let answer = wasm_bindgen_futures::JsFuture::from(asked).await;
+                    // Answered: a later notice asks again only if the answer was not final.
+                    ASKING.with(|slot| slot.borrow_mut().take());
+                    let granted = answer
                         .ok()
                         .and_then(|answer| answer.as_string())
                         .is_some_and(|answer| answer == "granted");

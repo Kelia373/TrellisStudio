@@ -126,7 +126,13 @@ impl State {
         // The chat opens as a tab: the quick chat view covering the panes closes
         // (`useMobileTabActions.selectTab`).
         self.leave_quick_view("open-chat");
-        let project = self.chats.get(session_id).and_then(|c| c.project_id.clone());
+        // The host's chat list, else the live chat's own project (`sessionProjectId`): a chat
+        // the list has not caught up with yet still opens in its project.
+        let project = self
+            .chats
+            .get(session_id)
+            .and_then(|c| c.project_id.clone())
+            .or_else(|| self.chat.acp.session_project_id(session_id).map(str::to_owned));
         match project {
             Some(project) if self.workspace.project() != Some(project.as_str()) => {
                 self.chat.open_when_shown = Some((project.clone(), session_id.to_owned()));
@@ -353,8 +359,9 @@ impl State {
                         notice.rejected = true;
                     }
                 }
-                Effect::ActionRejected { message } if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) || self.resume_rejected() => {}
-                Effect::ActionRejected { message } => {
+                Effect::ActionRejected { message, request }
+                    if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) || self.resume_rejected(request) => {}
+                Effect::ActionRejected { message, .. } => {
                     self.composer.rejected = true;
                     self.toast_error("Could not send your message", &message);
                 }
