@@ -199,14 +199,16 @@ fn prose_run<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks
     if hooks.link_chips.is_some() {
         style = style.link_icons(14.0, 4.0);
     }
+    // Selectable as one selection with the rest of the transcript (`SelectionContextLayer`).
     markdown(t, src, streaming, hooks)
+        .selectable(true)
         .code_frame(move |card, frame| {
             if frame.language == Some(PLAN_LANGUAGE) {
                 return el().a11y_hidden();
             }
-            code_card::<S>(t, card, frame.language.unwrap_or(""), frame.source.to_owned(), frame.open)
+            code_card::<S>(t, card, frame.index, frame.language.unwrap_or(""), frame.source.to_owned(), frame.open)
         })
-        .diagram_frame(move |card, frame| code_card::<S>(t, card, "mermaid", frame.source.to_owned(), frame.open))
+        .diagram_frame(move |card, frame| code_card::<S>(t, card, frame.index, "mermaid", frame.source.to_owned(), frame.open))
         .render(&style)
 }
 
@@ -220,6 +222,7 @@ pub(crate) fn copies<S: 'static>(text: String) -> impl Fn(&mut S, &mut rune::Tx)
 fn code_card<S: 'static>(
     t: &'static Tokens,
     code: El,
+    index: usize,
     language: &str,
     source: String,
     open: bool,
@@ -257,5 +260,42 @@ fn code_card<S: 'static>(
                 .child(icon_action_group(t, false, buttons)),
         )
         .child(el().h(8.0))
-        .child(col().w_full().radius(6.0).fill(c.background).border(1.0, c.border).clip_rounded(6.0).child(code))
+        .child(col().key(code_key(index, language)).w_full().radius(6.0).fill(c.background).border(1.0, c.border).clip_rounded(6.0).child(code))
+}
+
+/// The key of a code block's inset panel: its place and its language, so a text selection
+/// inside one block can tell its language from its path ([`code_language`]).
+fn code_key(index: usize, language: &str) -> String {
+    let language: String = language.chars().filter(|c| c.is_ascii_alphanumeric() || "_+#.-".contains(*c)).collect();
+    format!("{CODE_KEY}{index}~{language}")
+}
+
+const CODE_KEY: &str = "code-";
+
+/// The language of the one code block holding every path, or None when a path sits outside
+/// code blocks or the paths span two blocks (`readMessageSelection`'s code body check).
+pub fn code_language<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut found: Option<(&str, &str)> = None;
+    for path in paths {
+        let block = code_block_of(path)?;
+        match found {
+            None => found = Some(block),
+            Some((prefix, _)) if prefix == block.0 => {}
+            Some(_) => return None,
+        }
+    }
+    found.map(|(_, language)| language.to_owned())
+}
+
+/// The path up to a code block's panel and its language.
+fn code_block_of(path: &str) -> Option<(&str, &str)> {
+    let mut at = 0;
+    for segment in path.split('/') {
+        let end = at + segment.len();
+        if let Some((_, language)) = segment.strip_prefix(CODE_KEY).and_then(|rest| rest.split_once('~')) {
+            return Some((&path[..end], language));
+        }
+        at = end + 1;
+    }
+    None
 }

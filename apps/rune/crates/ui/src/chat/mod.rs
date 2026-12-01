@@ -11,6 +11,7 @@
 
 pub mod approvals;
 pub mod background;
+pub mod changes;
 pub mod consent;
 pub mod diff;
 pub mod elicitation;
@@ -18,6 +19,7 @@ pub mod lifecycle;
 pub mod notice;
 pub mod plan;
 mod rows;
+pub mod selection;
 pub mod subagents;
 mod switch;
 pub mod thought;
@@ -283,6 +285,26 @@ pub struct Lenses<S> {
     pub retry: fn(&mut S, &str),
     /// The worktree creation card of a chat launched into a new worktree, if it has one.
     pub worktree_card: fn(&S, &'static Tokens, &str) -> Option<El>,
+    /// The transcript's text selection changed (`SelectionContextLayer`): the session and
+    /// what it would add to the composer, None once it clears or holds nothing to add.
+    pub select: fn(&mut S, &str, Option<Selected>),
+}
+
+/// A transcript selection that can become a selection context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub context: crate::composer::Context,
+    /// A press is still making it: the "Add to context" button waits for the release.
+    pub dragging: bool,
+}
+
+/// `readMessageSelection`'s context: the selected text, keeping the language when the whole
+/// selection sits inside one code block.
+#[must_use]
+pub fn selection_context(selection: &rune::TextSelection) -> Option<crate::composer::Context> {
+    let paths = selection.texts().iter().filter(|t| t.is_selected()).map(rune::SelectedText::path);
+    let language = crate::markdown::code_language(paths);
+    crate::composer::create_context(selection.text(), language.as_deref())
 }
 
 impl<S> Clone for Lenses<S> {
@@ -346,8 +368,15 @@ pub fn transcript<S: 'static>(
     let away = (lenses.reader)(state).is_away(session_id);
     let ctx = Rc::new(Ctx { t, session: session_id.to_owned(), rows, lenses, hooks });
     let (keys, build, visible) = (ctx.clone(), ctx.clone(), ctx.clone());
+    let selecting = session_id.to_owned();
     let list = col()
         .key(format!("chat-rows-{session_id}"))
+        // The messages' text is one selection, as a web page's paragraphs are.
+        .selection_group(true)
+        .on_selection_change(move |s: &mut S, change: &rune::SelectionChange, _tx: &mut rune::Tx| {
+            let selected = change.selection().and_then(selection_context).map(|context| Selected { context, dragging: change.dragging() });
+            (lenses.select)(s, &selecting, selected);
+        })
         .w_full()
         .max_w(COLUMN_MAX_W)
         .self_center()

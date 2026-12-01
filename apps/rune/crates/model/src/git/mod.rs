@@ -154,6 +154,8 @@ struct Book {
     next_task: TaskId,
     /// Bumped whenever `diffs` changes, so a reader rebuilds only then.
     diff_revision: u64,
+    /// Bumped whenever a status list, a diff stat or a read error is stored.
+    status_revision: u64,
 }
 
 pub type TaskId = u64;
@@ -564,7 +566,20 @@ impl State {
         self.book.tasks.contains_key(&task)
     }
 
+    /// Changes whenever a status list, a diff stat or a read error is stored, so a reader of
+    /// [`State::statuses`], [`State::diff_stat`] and [`State::errors`] rebuilds only then.
+    #[must_use]
+    pub fn status_revision(&self) -> u64 {
+        self.book.status_revision
+    }
+
+    /// Records a change to the statuses, diff stats or errors.
+    pub fn bump_status_revision(&mut self) {
+        self.book.status_revision += 1;
+    }
+
     fn patch_error(&mut self, key: &str, field: ErrorField, message: Option<String>) {
+        self.book.status_revision += 1;
         let mut errors = self.errors.remove(key).unwrap_or_default();
         *errors.slot(field) = message;
         if !errors.is_empty() {

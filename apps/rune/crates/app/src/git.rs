@@ -48,6 +48,8 @@ enum Then {
     Commit { amend: bool },
     Push,
     Discard { paths: Vec<String> },
+    /// A chat's Changes panel's Discard all.
+    ChatDiscard { session: String, cwd: String, root: String },
     /// The diff read for this key ended.
     Diff(String),
     /// `handleExecuteSwitchBranch('stash')`: stash, then switch, then pop.
@@ -334,6 +336,7 @@ impl State {
                     }
                 }
             }
+            Then::ChatDiscard { session, cwd, root } => self.chat_discard_settled(session, cwd, root, failed),
             Then::Diff(key) => {
                 self.git.reading.remove(&key);
             }
@@ -604,6 +607,11 @@ impl State {
         log::info!("[git] unstage hunk write started");
         self.git.mutating = true;
         self.git_action(Event::UnstageHunk(cwd, path, hunk_patch), Then::Toast { ok: None, fail: "Failed to unstage hunk" });
+    }
+
+    /// Discards `paths` (relative to `root`) for a chat's Changes panel.
+    pub(crate) fn git_chat_discard(&mut self, session: String, cwd: String, root: String, paths: Vec<String>) {
+        self.git_action(Event::DiscardFiles(root.clone(), paths), Then::ChatDiscard { session, cwd, root });
     }
 
     /// `requestDiscard`: the confirm names the paths.

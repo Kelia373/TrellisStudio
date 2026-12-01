@@ -100,8 +100,37 @@ pub fn rail<S: 'static>(
     on_open: impl Fn(&mut S, bool) + Clone + 'static,
     on_row: impl Fn(&mut S, &mut Tx, String) + Clone + 'static,
 ) -> El {
-    let c = &t.colors;
     let mut layer = Vec::new();
+    let (key, phone) = (spec.key.clone(), spec.phone);
+    let chip = segment(t, spec, on_open, on_row, &mut layer);
+    frame(t, &key, phone, vec![chip], layer)
+}
+
+/// The status rail (`StatusRail`): its segments top to bottom in one rounded column, with the
+/// popovers' layer elements after them.
+pub fn frame(t: &'static Tokens, key: &str, phone: bool, segments: Vec<El>, layer: Vec<El>) -> El {
+    col()
+        .key(key.to_owned())
+        .role("group")
+        .label("Session status")
+        .w(if phone { 72.0 } else { 60.0 })
+        .padding(2.0)
+        .gap(2.0)
+        .radius(16.0)
+        .fill(t.colors.rail_fill)
+        .children(segments)
+        .children(layer)
+}
+
+/// The Background segment and its popover; the popover's layer elements go into `layer`.
+pub fn segment<S: 'static>(
+    t: &'static Tokens,
+    spec: Spec<'_>,
+    on_open: impl Fn(&mut S, bool) + Clone + 'static,
+    on_row: impl Fn(&mut S, &mut Tx, String) + Clone + 'static,
+    layer: &mut Vec<El>,
+) -> El {
+    let c = &t.colors;
     let running = spec.commands.iter().filter(|c| c.running).count();
     let summary = summary(spec.commands);
     let (font, line) = if spec.phone { (15.0, 20.0) } else { (12.0, 16.0) };
@@ -149,7 +178,7 @@ pub fn rail<S: 'static>(
         );
     }
     let close = on_open.clone();
-    let chip = Popover::new(format!("{}-popover", spec.key), segment)
+    Popover::new(format!("{}-popover", spec.key), segment)
         .label("Background")
         .child(panel)
         .open(spec.open)
@@ -157,17 +186,7 @@ pub fn rail<S: 'static>(
         .width(if spec.phone { 340.0 } else { 360.0 })
         .padding(8.0)
         .on_close(move |s: &mut S| close(s, false))
-        .build(t, &mut layer);
-    col()
-        .key(spec.key.clone())
-        .role("group")
-        .label("Session status")
-        .w(if spec.phone { 72.0 } else { 60.0 })
-        .padding(2.0)
-        .radius(16.0)
-        .fill(c.rail_fill)
-        .child(chip)
-        .children(layer)
+        .build(t, layer)
 }
 
 /// `BackgroundCommandRow`: terminal glyph with its status dot, title and command line, state

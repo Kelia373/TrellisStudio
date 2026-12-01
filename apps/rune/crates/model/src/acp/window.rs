@@ -322,7 +322,7 @@ pub(super) fn diff_stat(call: &Object, kind: &str) -> Option<Value> {
 
 /// `toolCallChangedPaths`: the call's path, each location, each diff item's
 /// path; trimmed, deduped, in that order.
-fn changed_paths(call: &Object) -> Vec<String> {
+pub(super) fn changed_paths(call: &Object) -> Vec<String> {
     let locations = call.get("locations").and_then(Value::as_array);
     let location_paths = locations
         .into_iter()

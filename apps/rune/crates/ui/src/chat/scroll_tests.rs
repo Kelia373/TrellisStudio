@@ -28,6 +28,8 @@ struct S {
     can_retry: bool,
     /// The chat was launched into a new worktree: its creation card shows.
     worktree: bool,
+    /// What the transcript's selection would add, by session.
+    selected: Option<(String, super::Selected)>,
 }
 
 fn view(s: &S, _cx: &mut Cx<S>) -> El {
@@ -51,6 +53,7 @@ fn view(s: &S, _cx: &mut Cx<S>) -> El {
         can_retry: |s: &S, _| s.can_retry,
         retry: |s: &mut S, _| s.retried += 1,
         worktree_card: |s: &S, _, _| s.worktree.then(|| rune::el().key("worktree-card").w_full().h(28.0)),
+        select: |s: &mut S, session, selected| s.selected = selected.map(|x| (session.to_owned(), x)),
     };
     transcript(theme::tokens("termul", true), s, "c1", lenses, Hooks::default())
 }
@@ -303,4 +306,37 @@ fn a_worktree_launch_shows_its_card_after_the_first_user_message() {
     if let (Some(first), Some(second)) = (first, second) {
         assert!(first < card && card < second, "between the first user message and the reply");
     }
+}
+
+/// `SelectionContextLayer`: a word double-clicked in a reply is what "Add to context" would
+/// add, and a press elsewhere clears it.
+#[test]
+fn a_selection_in_the_messages_reaches_the_app_as_a_context() {
+    let mut rt = chat(1);
+    let (x, y) = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with("Message 1,")))
+        .map(|e| (e.rect[0] + 20.0, e.rect[1] + e.rect[3] / 2.0))
+        .expect("the reply shows");
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    let (session, selected) = rt.state.selected.clone().expect("the selection reached the lens");
+    assert_eq!(session, "c1");
+    assert!(!selected.dragging);
+    assert_eq!(selected.context.language, None, "prose stays prose");
+    assert!("Message 1, a line of prose".contains(selected.context.text.as_str()), "{:?}", selected.context.text);
+}
+
+#[test]
+fn a_selection_inside_one_code_block_keeps_its_language() {
+    assert_eq!(crate::markdown::code_language(["chat-rows-c1/r1/md-m1/seg0/#0/code-0~rust/#0"]), Some("rust".into()));
+    assert_eq!(crate::markdown::code_language(["a/code-0~ts/x", "a/code-0~ts/y"]), Some("ts".into()));
+    assert_eq!(crate::markdown::code_language(["a/code-0~ts/x", "a/code-1~ts/y"]), None, "two blocks");
+    assert_eq!(crate::markdown::code_language(["a/code-0~ts/x", "a/p/#1"]), None, "prose too");
+    assert_eq!(crate::markdown::code_language(["a/code-2~/x"]), Some(String::new()), "a block with no language");
 }
