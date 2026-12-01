@@ -512,7 +512,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.read_agents();
     state.subagents_tick();
     changed |= state.flush_chat();
+    state.note_composer_focus(tx.focused());
     changed |= state.drain_attachments();
+    state.attach_tick();
     state.prune_thumbs();
     let (notified, next_notify) = state.notify_tick(now, tx.window_visible());
     changed |= notified;

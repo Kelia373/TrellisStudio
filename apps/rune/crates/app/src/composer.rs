@@ -573,6 +573,9 @@ impl State {
         if std::mem::take(&mut self.composer.rejected) {
             let draft = self.draft_mut(host);
             (draft.edit, draft.attachments) = kept;
+        } else {
+            // The agent reads them during the turn: they go when the session closes.
+            self.register_sent_temps(session, &kept.1);
         }
     }
 

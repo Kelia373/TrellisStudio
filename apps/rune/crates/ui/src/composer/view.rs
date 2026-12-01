@@ -489,7 +489,7 @@ fn attachments<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, la
     let phone = spec.place == Place::Phone;
     let chips: Vec<El> = spec.attachments.iter().enumerate().map(|(n, a)| {
         let thumb = spec.thumbs.get(n).cloned().flatten();
-        let has_picture = a.preview_url().is_some();
+        let has_picture = a.has_preview();
         let name = a.chip_name();
         let label = super::attach::aria_label(a.name());
         let lead = if has_picture {

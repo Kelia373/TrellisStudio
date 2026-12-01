@@ -108,6 +108,10 @@ fn tile(t: &Tokens, glyph: &'static rune::Icon, label: &'static str, kind: PickK
         .child(text(label).font(sans(15.0, 400.0, 20.0)).color(c.foreground))
         .focusable(enabled)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            // A disabled tile (`canPick` / `canPickImages` false) does nothing.
+            if !enabled {
+                return;
+            }
             s.close(ADD_SHEET);
             if let Some(host) = s.composer.sheet_host.clone() {
                 s.composer_pick_files(&host, kind, tx);

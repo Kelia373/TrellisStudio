@@ -9,13 +9,18 @@ use std::rc::Rc;
 use rune::Waker;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{DragEvent, File, FileList, HtmlInputElement};
+use web_sys::{DragEvent, Event, File, FileList, HtmlInputElement};
 
 use crate::composer::Host;
 use crate::composer_attach::{Arrival, PickKind, ReadFile};
-use ui::composer::attach::MAX_IMAGE_BYTES;
+use ui::composer::attach::read_limit;
 
 type Inbox = Rc<RefCell<Vec<Arrival>>>;
+type Listener = Rc<RefCell<Option<Closure<dyn FnMut(Event)>>>>;
+
+/// The picker's hidden input, one at a time: a picker the browser never answered is removed
+/// by the next.
+const PICK_INPUT_ID: &str = "troupe-attach-input";
 
 thread_local! {
     /// Page drops, for whichever state the app runs now (a reload builds a new one).
@@ -29,13 +34,19 @@ pub fn take_drops() -> Vec<Arrival> {
     DROPS.with(|d| std::mem::take(&mut *d.borrow_mut()))
 }
 
-/// Opens the browser's file picker for `host`; false when no input could be made.
+/// Opens the browser's file picker for `host`; false when no input could be made. One
+/// listener hears both `change` and `cancel`; whichever comes first removes the input and the
+/// listener, so neither outlives the pick.
 pub fn pick(host: Host, kind: PickKind, inbox: Inbox, wake: Waker) -> bool {
     let Some(document) = web_sys::window().and_then(|w| w.document()) else { return false };
     let Some(body) = document.body() else { return false };
+    if let Some(stale) = document.get_element_by_id(PICK_INPUT_ID) {
+        stale.remove();
+    }
     let Some(input) = document.create_element("input").ok().and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) else {
         return false;
     };
+    input.set_id(PICK_INPUT_ID);
     input.set_type("file");
     input.set_multiple(kind != PickKind::Camera);
     if kind != PickKind::Files {
@@ -48,18 +59,32 @@ pub fn pick(host: Host, kind: PickKind, inbox: Inbox, wake: Waker) -> bool {
     if body.append_child(&input).is_err() {
         return false;
     }
+    let listener: Listener = Rc::default();
     let picked = input.clone();
-    let on_change = Closure::once_into_js(move || {
-        let files = picked.files();
+    let own = listener.clone();
+    let mut answer = Some((host, inbox, wake));
+    let on_answer = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+        let Some((host, inbox, wake)) = answer.take() else { return };
+        let files = (event.type_() == "change").then(|| picked.files()).flatten();
+        if let Some(callback) = own.borrow().as_ref() {
+            let f = callback.as_ref().unchecked_ref();
+            let _ = picked.remove_event_listener_with_callback("change", f);
+            let _ = picked.remove_event_listener_with_callback("cancel", f);
+        }
         picked.remove();
+        // The closure is running: it is dropped once this call has returned.
+        let own = own.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            own.borrow_mut().take();
+        });
         if let Some(files) = files {
             read_into(Some(host), list(&files), inbox, wake);
         }
     });
-    let gone = input.clone();
-    let on_cancel = Closure::once_into_js(move || gone.remove());
-    let _ = input.add_event_listener_with_callback("change", on_change.unchecked_ref());
-    let _ = input.add_event_listener_with_callback("cancel", on_cancel.unchecked_ref());
+    let f = on_answer.as_ref().unchecked_ref();
+    let _ = input.add_event_listener_with_callback("change", f);
+    let _ = input.add_event_listener_with_callback("cancel", f);
+    *listener.borrow_mut() = Some(on_answer);
     input.click();
     true
 }
@@ -103,7 +128,8 @@ fn list(files: &FileList) -> Vec<File> {
     (0..files.length()).filter_map(|n| files.get(n)).collect()
 }
 
-/// Reads each file's bytes (none for a file past any inline limit), then hands them over.
+/// Reads each file's bytes up to its kind's limit (none past it, none of a type the rule
+/// refuses), then hands them over.
 fn read_into(host: Option<Host>, files: Vec<File>, inbox: Inbox, wake: Waker) {
     if files.is_empty() {
         return;
@@ -113,7 +139,9 @@ fn read_into(host: Option<Host>, files: Vec<File>, inbox: Inbox, wake: Waker) {
         let mut failed = 0;
         for file in files {
             let size = file.size() as usize;
-            let bytes = if size <= MAX_IMAGE_BYTES {
+            let mime = Some(file.type_()).filter(|m| !m.is_empty());
+            let limit = read_limit(&file.name(), mime.as_deref());
+            let bytes = if limit > 0 && size <= limit {
                 match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
                     Ok(buffer) => js_sys::Uint8Array::new(&buffer).to_vec(),
                     Err(_) => {
@@ -125,7 +153,6 @@ fn read_into(host: Option<Host>, files: Vec<File>, inbox: Inbox, wake: Waker) {
             } else {
                 Vec::new()
             };
-            let mime = Some(file.type_()).filter(|m| !m.is_empty());
             read.push(ReadFile { name: file.name(), mime, size, bytes });
         }
         inbox.borrow_mut().push(Arrival { host, files: read, failed });

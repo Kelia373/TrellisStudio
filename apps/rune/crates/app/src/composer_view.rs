@@ -12,6 +12,7 @@ use crate::composer::Host;
 /// The composer of `host`.
 pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El {
     let draft = s.draft(host).unwrap_or(&s.composer.empty);
+    s.composer.attach.shown.borrow_mut().push(host.clone());
     let busy = match host {
         Host::Chat(id) => s
             .chat

@@ -34,11 +34,11 @@ fn mention_labels(s: &mut crate::State, host: &Host) -> Vec<String> {
 }
 
 #[test]
-fn a_pasted_image_over_10_mb_is_refused_as_too_large() {
+fn a_pasted_image_over_10_mb_is_refused_as_an_image_too_large() {
     let (mut s, host) = chat();
     assert!(s.composer_paste(&host, &png(MAX_IMAGE_BYTES + 1)));
     assert!(s.draft(&host).is_none_or(|d| d.attachments.is_empty()));
-    assert_eq!(toasts(&s), ["File too large"]);
+    assert_eq!(toasts(&s), ["Image too large (max 10 MB)"], "`handlePaste`'s own toast");
     assert!(s.composer_paste(&host, &png(MAX_IMAGE_BYTES)));
     assert_eq!(s.draft(&host).map(|d| d.attachments.len()), Some(1), "10 MB itself is allowed");
 }

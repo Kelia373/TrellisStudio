@@ -126,8 +126,12 @@ fn a_linked_image_keeps_its_thumbnail_and_a_temp_file_its_owner() {
         serde_json::json!({ "type": "resource_link", "uri": "file:///tmp/faizui-1-pasted-image.png", "name": "pasted-image.png", "mimeType": "image/png" })
     );
     let image = Attachment::Image { id: "b".into(), name: "x.png".into(), mime_type: "image/png".into(), base64: "AAAA".into() };
-    assert_eq!(image.preview_url().as_deref(), Some("data:image/png;base64,AAAA"));
+    assert!(image.has_preview() && linked.has_preview());
     assert_eq!(image.owned_temp(), None);
+    let embed = Attachment::FileEmbed { id: "c".into(), name: "a.md".into(), mime_type: "text/markdown".into(), text: "hi".into(), size: 2 };
+    let unthumbed = Attachment::FileRef { id: "d".into(), name: "big.png".into(), mime_type: "image/png".into(), path: "/big.png".into(), preview_url: None, app_owned_temp: false };
+    assert!(!embed.has_preview() && !unthumbed.has_preview(), "no picture: a file glyph and the real name");
+    assert_eq!(unthumbed.chip_name(), "big.png");
 }
 
 #[test]
@@ -143,4 +147,25 @@ fn react_attachments_still_read_with_their_extra_fields() {
     }))
     .expect("a file-embed");
     assert_eq!(embed.name(), "a.md");
+}
+
+#[test]
+fn base64_decodes_what_it_encodes() {
+    for len in 0..8 {
+        let bytes: Vec<u8> = (0..len).map(|n| (n * 37 + 200) as u8).collect();
+        assert_eq!(crate::composer::base64_decode(&crate::composer::base64(&bytes)).as_deref(), Some(&bytes[..]));
+    }
+    assert_eq!(crate::composer::base64_decode("AQID"), Some(vec![1, 2, 3]));
+    assert_eq!(crate::composer::base64_decode("A*=="), None);
+}
+
+#[test]
+fn the_web_reads_each_file_only_up_to_its_kinds_limit() {
+    assert_eq!(read_limit("shot.png", Some("image/png")), MAX_IMAGE_BYTES);
+    assert_eq!(read_limit("shot.webp", None), MAX_IMAGE_BYTES, "the type guessed from the name");
+    assert_eq!(read_limit("notes.md", None), MAX_EMBED_BYTES);
+    assert_eq!(read_limit("data", Some("application/json")), MAX_EMBED_BYTES);
+    assert_eq!(read_limit("Makefile", None), MAX_EMBED_BYTES);
+    assert_eq!(read_limit("movie.mp4", Some("video/mp4")), 0, "refused by type: never read");
+    assert_eq!(read_limit("a.zip", None), 0);
 }

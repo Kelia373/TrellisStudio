@@ -179,6 +179,25 @@ impl State {
             Err(e) => log::warn!("[launch] unreadable spawn reply for {agent_id}: {e}"),
         }
         let takes = |name: &str| reply.pointer(&format!("/capabilities/promptCapabilities/{name}")).and_then(Value::as_bool) == Some(true);
+        let mut launch = launch;
+        if sends_block(&launch.send, "image") && !takes("image") {
+            // The desktop links the images by path, as `addFiles` stages them for this agent.
+            match self.relink_launch_images(&launch) {
+                Ok(Some(send)) => {
+                    launch.send = send.clone();
+                    if let Some(l) = self.composer.launching.as_mut() {
+                        l.send = send;
+                    }
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    self.acp_step(Event::KillAgent(agent_id));
+                    self.launch_ended();
+                    self.toast_error(ui::composer::attach::READ_FAILED, "");
+                    return;
+                }
+            }
+        }
         let refusal = if sends_block(&launch.send, "image") && !takes("image") {
             Some(crate::composer_agents::NO_IMAGES)
         } else if sends_block(&launch.send, "resource") && !takes("embeddedContext") {
@@ -271,7 +290,8 @@ impl State {
         let host = Host::Launcher(launch.project_id.clone());
         let draft = self.draft_mut(&host);
         draft.edit.clear();
-        draft.attachments.clear();
+        let sent = std::mem::take(&mut draft.attachments);
+        self.register_sent_temps(&session_id, &sent);
         if self.workspace.project() == Some(launch.project_id.as_str()) {
             self.workspace
                 .step(model::workspace::Event::AddAgentChatTab(session_id.clone(), launch.pane.clone()));
@@ -285,7 +305,8 @@ impl State {
     fn quick_launched(&mut self, session_id: String, launch: Launch) {
         let draft = self.draft_mut(&Host::Launcher(QUICK.to_owned()));
         draft.edit.clear();
-        draft.attachments.clear();
+        let sent = std::mem::take(&mut draft.attachments);
+        self.register_sent_temps(&session_id, &sent);
         if self.new_chat.quick == Some(QuickView::Starting) {
             self.new_chat.quick = Some(QuickView::Chat(session_id.clone()));
         } else {
@@ -326,6 +347,18 @@ impl State {
     /// Whether `request` is a launch hold's.
     pub(crate) fn is_launch_hold(&self, request: u64) -> bool {
         self.composer.launch_holds.contains_key(&request)
+    }
+
+    /// The launch's send again, after the launcher's images were linked by path: None where
+    /// nothing changed (the web), Err when a temp file could not be written.
+    fn relink_launch_images(&mut self, launch: &Launch) -> Result<Option<Send>, ()> {
+        let host = Host::Launcher(launch.project_id.clone());
+        if !self.link_launcher_images(&host)? {
+            return Ok(None);
+        }
+        let Some(draft) = self.draft(&host) else { return Ok(None) };
+        let doc = field::doc_of(&draft.edit);
+        Ok(ui::composer::compose(&doc, &[], None, &draft.attachments).ok().flatten())
     }
 
     fn dispatch_launch(&mut self, session_id: String, send: Send) {

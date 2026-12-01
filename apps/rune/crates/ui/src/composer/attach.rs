@@ -19,6 +19,8 @@ pub const READ_FAILED: &str = "Failed to read attachment";
 pub const LINKED_INSTEAD: &str = "Could not read image inline — linked by path instead";
 pub const PICKER_FAILED: &str = "Failed to open file picker";
 pub const PASTE_FAILED: &str = "Failed to attach pasted image";
+/// A file dropped on the web page while no composer is on screen.
+pub const NO_COMPOSER: &str = "Open a chat to attach files";
 
 /// Extension-less names that are still plain text (`TEXT_BASENAMES`).
 const TEXT_BASENAMES: &[&str] = &[
@@ -159,6 +161,21 @@ pub fn plan_path(path: &str, image_capable: bool) -> PathPlan {
     PathPlan::Unsupported
 }
 
+/// How many bytes the web reads of a picked or dropped file before `addFiles`' rule runs: an
+/// image up to the inline limit, a text file up to the embed limit, nothing of anything else
+/// (the rule refuses it by its type, or by its size past the limit).
+pub fn read_limit(name: &str, mime: Option<&str>) -> usize {
+    let given = mime.filter(|m| !m.is_empty());
+    let guessed = given.unwrap_or_else(|| guess_mime_type(name));
+    if is_image_mime(guessed) {
+        MAX_IMAGE_BYTES
+    } else if is_text_like(name, given) {
+        MAX_EMBED_BYTES
+    } else {
+        0
+    }
+}
+
 /// The refusals of one batch, each toast once, in `addFiles`' order.
 pub fn refusal_toasts(refusals: &[&'static str]) -> Vec<&'static str> {
     [TOO_LARGE, NO_EMBED, NO_IMAGES, UNSUPPORTED]
@@ -272,19 +289,19 @@ impl Attachment {
         }
     }
 
-    /// The picture a chip and the viewer show: an image's own bytes, or a linked image's
-    /// thumbnail (`previewUrl`), as a `data:` URL.
-    pub fn preview_url(&self) -> Option<String> {
+    /// Whether a chip and the viewer have a picture to show: an image's own bytes, or a linked
+    /// image's thumbnail (`previewUrl`). The host draws the decoded thumb, never a `data:` URL.
+    pub fn has_preview(&self) -> bool {
         match self {
-            Attachment::Image { mime_type, base64, .. } => Some(format!("data:{mime_type};base64,{base64}")),
-            Attachment::FileRef { preview_url, .. } => preview_url.clone(),
-            Attachment::FileEmbed { .. } => None,
+            Attachment::Image { .. } => true,
+            Attachment::FileRef { preview_url, .. } => preview_url.is_some(),
+            Attachment::FileEmbed { .. } => false,
         }
     }
 
     /// `pendingToAttachmentData`'s name: opaque names hidden on pictures, real names kept.
     pub fn chip_name(&self) -> String {
-        if self.preview_url().is_some() {
+        if self.has_preview() {
             humanize_name(self.name())
         } else {
             self.name().to_owned()

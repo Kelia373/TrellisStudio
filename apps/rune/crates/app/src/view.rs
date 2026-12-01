@@ -19,6 +19,8 @@ const RAIL_TOGGLE: &str = "Expand or collapse projects";
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
+    // The composers this frame draws record themselves: a page drop lands only in one of them.
+    s.composer.attach.shown.borrow_mut().clear();
     s.zoom.apply(cx);
     ui::overlay::history::sync(s.overlays.depth());
     let size = cx.layout_size(ROOT);

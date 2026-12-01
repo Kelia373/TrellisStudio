@@ -112,13 +112,7 @@ impl State {
             return true;
         }
         log::info!("[composer] pasted an image ({} bytes) into {}", bytes.len(), host.key());
-        let file = crate::composer_attach::ReadFile {
-            name: "pasted-image.png".into(),
-            mime: Some("image/png".into()),
-            size: bytes.len(),
-            bytes: bytes.to_vec(),
-        };
-        self.attach_files(host, vec![file]);
+        self.attach_pasted(host, bytes);
         true
     }
 

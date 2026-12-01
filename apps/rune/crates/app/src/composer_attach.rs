@@ -5,7 +5,7 @@
 //! the chips' pictures and draws the phone's image viewer.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -59,8 +59,14 @@ pub struct AttachUi {
     pub thumbs: BTreeMap<String, rune::Image>,
     /// The composer the phone's viewer shows an attachment of, and which.
     pub viewer: Option<(Host, usize)>,
-    /// The composer last typed in, pasted into or picked for: a page drop on the web lands here.
+    /// The composer last focused, typed in, pasted into or picked for: a page drop on the web
+    /// lands here while it is on screen.
     pub last_host: Option<Host>,
+    /// The composers the last frame drew, in drawing order: a page drop only lands in one.
+    pub shown: RefCell<Vec<Host>>,
+    /// The temp files each chat's sent prompts link (`registerSessionTempFiles`): the agent
+    /// reads them during the turn, so they are deleted when the session closes.
+    pub session_temps: BTreeMap<String, BTreeSet<String>>,
     pub inbox: Rc<RefCell<Vec<Arrival>>>,
     /// Tests stage as the web does: no temp files.
     pub no_temp_files: bool,
@@ -158,6 +164,27 @@ impl State {
                 let id = self.attachment_id();
                 Ok(Attachment::FileEmbed { id, name, mime_type: mime, text: String::from_utf8_lossy(&bytes).into_owned(), size: file.size })
             }
+        }
+    }
+
+    /// `handlePaste`'s clipboard image: inline when the agent takes images (10 MB at most),
+    /// else a temp file linked by path on the desktop; the web refuses it.
+    pub(crate) fn attach_pasted(&mut self, host: &Host, bytes: &[u8]) {
+        if self.composer_locked(host) {
+            return;
+        }
+        let caps = self.attach_caps(host);
+        if caps.image && bytes.len() > attach::MAX_IMAGE_BYTES {
+            log::warn!("[composer] pasted image refused: {} bytes", bytes.len());
+            self.toast_error(attach::IMAGE_TOO_LARGE, "");
+            return;
+        }
+        let file = Incoming { name: "pasted-image.png".into(), mime: Some("image/png".into()), size: bytes.len(), path: None };
+        let mut once = Some(bytes.to_vec());
+        match self.stage(caps, &file, &mut || once.take()) {
+            Ok(a) => self.push_attachments(host, vec![a]),
+            Err(why) if why == attach::READ_FAILED => self.toast_error(attach::PASTE_FAILED, ""),
+            Err(why) => self.toast_error(why, ""),
         }
     }
 
@@ -312,6 +339,7 @@ impl State {
         for arrival in arrivals {
             let Some(host) = arrival.host.or_else(|| self.drop_host()) else {
                 log::info!("[composer] a dropped file found no composer");
+                self.toast_error(attach::NO_COMPOSER, "");
                 continue;
             };
             if arrival.failed > 0 {
@@ -323,15 +351,107 @@ impl State {
         any
     }
 
-    /// Where a drop on the web page lands: the composer last used, while it is still shown,
-    /// else the active chat's.
+    /// Where a drop on the web page lands, among the composers on screen: the one last used,
+    /// else the active chat's, else the launcher's, else the first drawn. None when no
+    /// composer is drawn: a hidden chat's draft never takes a drop.
     fn drop_host(&self) -> Option<Host> {
+        let shown = self.composer.attach.shown.borrow();
         if let Some(host) = &self.composer.attach.last_host
-            && self.composer.drafts.contains_key(host)
+            && shown.contains(host)
         {
             return Some(host.clone());
         }
-        crate::view::active_chat_session(self).map(Host::Chat)
+        if let Some(active) = crate::view::active_chat_session(self).map(Host::Chat)
+            && shown.contains(&active)
+        {
+            return Some(active);
+        }
+        shown.iter().find(|h| matches!(h, Host::Launcher(_))).or_else(|| shown.first()).cloned()
+    }
+
+    /// The composer whose field has focus becomes the one last used (`tx.focused()`).
+    pub(crate) fn note_composer_focus(&mut self, focused: Option<&str>) {
+        let Some(focused) = focused else { return };
+        let hit = self.composer.attach.shown.borrow().iter().find(|h| focused == format!("{}-field", h.key())).cloned();
+        if let Some(host) = hit {
+            self.composer.attach.last_host = Some(host);
+        }
+    }
+
+    /// A frame's bookkeeping: a locked composer shows no drop target, and the viewer closes
+    /// once its attachment is gone.
+    pub(crate) fn attach_tick(&mut self) {
+        let locked: Vec<Host> =
+            self.composer.drafts.iter().filter(|(h, d)| d.drop_active && self.composer_locked(h)).map(|(h, _)| h.clone()).collect();
+        for host in locked {
+            self.draft_mut(&host).drop_active = false;
+        }
+        if let Some((host, n)) = self.composer.attach.viewer.clone()
+            && !self.draft(&host).and_then(|d| d.attachments.get(n)).is_some_and(Attachment::has_preview)
+        {
+            log::info!("[composer] the viewed attachment is gone; the viewer closes");
+            self.close_viewer();
+        }
+    }
+
+    /// `registerSessionTempFiles`: the app's temp files a prompt sent to `session` links.
+    pub(crate) fn register_sent_temps(&mut self, session: &str, sent: &[Attachment]) {
+        let paths: Vec<String> = sent.iter().filter_map(Attachment::owned_temp).map(str::to_owned).collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.composer.attach.session_temps.entry(session.to_owned()).or_default().extend(paths);
+    }
+
+    /// `deleteSessionTempFiles`: the session closed, so the files its prompts linked go.
+    pub(crate) fn delete_session_temps(&mut self, session: &str) {
+        let Some(paths) = self.composer.attach.session_temps.remove(session) else { return };
+        log::info!("[composer] deleting {} sent temp file(s) of a closed session", paths.len());
+        for path in &paths {
+            delete_temp(path);
+        }
+    }
+
+    /// `moveSessionTempFiles`: a chat's tab moved to another session, which keeps reading them.
+    pub(crate) fn move_session_temps(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        if let Some(paths) = self.composer.attach.session_temps.remove(from) {
+            self.composer.attach.session_temps.entry(to.to_owned()).or_default().extend(paths);
+        }
+    }
+
+    /// The launcher's agent turned out to take no images: on the desktop, its inline images
+    /// become temp files linked by path, as `addFiles` stages them for such an agent. Ok(false)
+    /// where this client writes no temp files; Err when a write failed (the draft is kept).
+    pub(crate) fn link_launcher_images(&mut self, host: &Host) -> Result<bool, ()> {
+        if !self.attach_caps(host).temp_files {
+            return Ok(false);
+        }
+        let Some(draft) = self.draft(host) else { return Ok(false) };
+        let mut linked = Vec::with_capacity(draft.attachments.len());
+        let mut written = Vec::new();
+        for a in &draft.attachments {
+            let Attachment::Image { id, name, mime_type, base64 } = a else {
+                linked.push(a.clone());
+                continue;
+            };
+            let path = ui::composer::base64_decode(base64).and_then(|bytes| write_temp(&bytes, &attach::safe_temp_name(name)));
+            let Some(path) = path else {
+                written.iter().for_each(|p: &String| delete_temp(p));
+                return Err(());
+            };
+            written.push(path.clone());
+            let preview_url = Some(format!("data:{mime_type};base64,{base64}"));
+            linked.push(Attachment::FileRef { id: id.clone(), name: name.clone(), mime_type: mime_type.clone(), path, preview_url, app_owned_temp: true });
+        }
+        if written.is_empty() {
+            return Ok(false);
+        }
+        log::info!("[composer] linked {} launcher image(s) by path for an agent without images", written.len());
+        self.draft_mut(host).attachments = linked;
+        Ok(true)
     }
 
     /// Drops the pictures of attachments no draft holds any more.
@@ -357,7 +477,7 @@ impl State {
                 }
             }
             AttachAct::View(n) => {
-                if self.draft(host).and_then(|d| d.attachments.get(n)).is_some_and(|a| a.preview_url().is_some()) {
+                if self.draft(host).and_then(|d| d.attachments.get(n)).is_some_and(Attachment::has_preview) {
                     self.composer.attach.viewer = Some((host.clone(), n));
                     self.overlays.open(VIEWER);
                 }
@@ -390,7 +510,7 @@ impl State {
         self.composer.attach.thumbs.remove(removed.id());
     }
 
-    fn close_viewer(&mut self) {
+    pub(crate) fn close_viewer(&mut self) {
         self.composer.attach.viewer = None;
         self.close(VIEWER);
     }
