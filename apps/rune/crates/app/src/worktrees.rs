@@ -114,7 +114,7 @@ fn reason(error: &HttpError) -> String {
     }
 }
 
-fn code(error: &HttpError) -> &str {
+pub(crate) fn error_code(error: &HttpError) -> &str {
     match error {
         HttpError::Refused { code, .. } => code,
         HttpError::Network(_) => "NETWORK_ERROR",
@@ -303,7 +303,7 @@ impl State {
         let created = match created {
             Ok(created) => created,
             Err(e) => {
-                log::warn!("[worktree] create failed code={}", code(&e));
+                log::warn!("[worktree] create failed code={}", error_code(&e));
                 let why = reason(&e);
                 d.error = Some(why.clone());
                 self.toast_error("Failed to create worktree", &why);
@@ -381,7 +381,7 @@ impl State {
         let listed = match result.and_then(|v| client::http::decode::<Vec<Listed>>(v)) {
             Ok(listed) => listed,
             Err(e) => {
-                let c = code(&e);
+                let c = error_code(&e);
                 if (c == "NOT_A_GIT_REPO" || c == "GIT_NOT_FOUND") && p.client.is_git_repo != Some(false) {
                     self.update_client(project, ClientFields { is_git_repo: Some(false), ..ClientFields::default() });
                 }

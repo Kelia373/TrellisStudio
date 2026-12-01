@@ -196,7 +196,7 @@ impl State {
         let info = match result.and_then(|v| client::http::decode::<BaseInfo>(v)) {
             Ok(info) => info,
             Err(e) => {
-                log::warn!("[launcher] resolveBaseBranch failed: {e}");
+                log::warn!("[launcher] resolveBaseBranch failed code={}", crate::worktrees::error_code(&e));
                 return;
             }
         };
@@ -346,7 +346,7 @@ impl State {
 
     pub(crate) fn launch_include_copied(&mut self, progress: &str, result: Result<Value, HttpError>) {
         if let Err(e) = result {
-            log::warn!("[launch] copyIncludeFiles failed: {e}");
+            log::warn!("[launch] copyIncludeFiles failed code={}", crate::worktrees::error_code(&e));
         }
         let Some(c) = self.worktrees.launch.take().filter(|c| c.progress == progress) else { return };
         let Some(path) = c.path.clone() else { return };
