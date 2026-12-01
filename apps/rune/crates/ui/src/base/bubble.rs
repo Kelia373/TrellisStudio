@@ -59,6 +59,7 @@ pub struct Bubble {
     align: BubbleAlign,
     max_w: f32,
     reactions: Option<El>,
+    selectable: bool,
 }
 
 impl Bubble {
@@ -71,6 +72,7 @@ impl Bubble {
             align: BubbleAlign::Start,
             max_w: f32::INFINITY,
             reactions: None,
+            selectable: false,
         }
     }
     pub fn variant(mut self, v: BubbleVariant) -> Self {
@@ -94,6 +96,11 @@ impl Bubble {
     /// Link-chip ranges and icons in the body.
     pub fn links(mut self, links: Vec<BubbleLink>) -> Self {
         self.links = links;
+        self
+    }
+    /// Lets people select the body's text (`El::selectable`).
+    pub fn selectable(mut self, on: bool) -> Self {
+        self.selectable = on;
         self
     }
     /// A [`bubble_reactions`] pill hung over the bubble's bottom edge.
@@ -123,7 +130,7 @@ impl Bubble {
             BubbleVariant::Destructive => (Some(c.destructive_fill), c.destructive_foreground),
         };
         let words = if self.spans.is_empty() { text(self.body) } else { rune::rich(self.body, self.spans) };
-        let mut words = words.font(BUBBLE_TEXT).color(ink).wrap();
+        let mut words = words.font(BUBBLE_TEXT).color(ink).wrap().selectable(self.selectable);
         for chip in self.links {
             let (icon, size) = match chip.icon {
                 Some(pixels) => (InlineIcon::image(pixels).radius(2.0), 14.0),

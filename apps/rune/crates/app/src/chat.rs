@@ -49,6 +49,10 @@ pub struct ChatUi {
     pub(crate) next_file_link: u64,
     /// The chat whose Background status panel is open.
     pub background_open: Option<String>,
+    /// The Changes panels: which is open, Discard all, the seen dots.
+    pub changes: crate::chat_changes::ChatChanges,
+    /// The transcript's selection that "Add to context" would add.
+    pub selection: crate::chat_changes::ChatSelection,
     /// Resumes, the reload confirm and the reconnect graces.
     pub lifecycle: crate::chat_lifecycle::Lifecycle,
     /// What the user typed into each agent MCP install card, by request.

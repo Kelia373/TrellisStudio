@@ -126,14 +126,17 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(key.key, Key::Escape) {
         return false;
     }
-    let Some(chord) = chord(key, s.shortcuts.platform) else {
-        return false;
-    };
-    let Some(id) = shortcuts::find_match(&s.shortcuts, &chord).map(|sc| sc.id.clone()) else {
-        return false;
-    };
-    s.fire(&id, tx);
-    true
+    let id = chord(key, s.shortcuts.platform).and_then(|chord| shortcuts::find_match(&s.shortcuts, &chord).map(|sc| sc.id.clone()));
+    if let Some(id) = id {
+        s.fire(&id, tx);
+        return true;
+    }
+    // Cmd+L (Ctrl+L) adds a transcript selection to the chat's composer, when no app
+    // shortcut has the key (`SelectionContextLayer`).
+    if ui::chat::selection::is_add_shortcut(key, s.shortcuts.platform.mac) && s.can_add_selection() {
+        return s.add_selection_context(tx);
+    }
+    false
 }
 
 fn record(s: &mut State, key: &KeyEvent) {

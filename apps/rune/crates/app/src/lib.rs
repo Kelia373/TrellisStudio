@@ -53,6 +53,7 @@ mod canvas_web;
 #[cfg(test)]
 mod cards_tests;
 mod chat;
+mod chat_changes;
 mod chat_images;
 mod chat_lifecycle;
 #[cfg(test)]
@@ -584,6 +585,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.sync_editors();
     let next_explorer = state.sync_explorer();
     let next_git = state.git_tick();
+    let next_changes = state.chat_changes_tick();
     changed |= state.github_reap_owner();
     let next_github = state.github_tick();
     let next_mcp = state.mcp_tick(now);
@@ -617,6 +619,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         state.next_find_refresh(),
         state.next_draft_sync(),
         next_git,
+        next_changes,
         next_explorer,
         next_github,
         next_mcp,
