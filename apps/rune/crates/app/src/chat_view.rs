@@ -236,8 +236,8 @@ fn changes_segment(s: &State, t: &'static Tokens, session_id: &str, phone: bool,
         error: error.as_deref(),
         phase: if open { s.chat.changes.phase } else { ui::chat::changes::Phase::Idle },
         turn_active: ui::chat::turn_active(&s.chat.acp, session_id),
-        // The host refuses git writes it does not admit itself; Rune has no remote-write gate yet.
-        writable: true,
+        // `useServerAdmitsRemoteWrites`: a read-only server hides Discard all.
+        writable: s.writes_admitted(),
     };
     let id = |s: &str| s.to_owned();
     let (a, b, c, d) = (id(session_id), id(session_id), id(session_id), id(session_id));
