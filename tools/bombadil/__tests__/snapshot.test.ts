@@ -56,7 +56,6 @@ describe('snapshotUi', () => {
         ctrl('button', 'Expand or collapse projects', { selected: true }),
         ctrl('button', 'Explorer'),
         ctrl('button', 'GitHub'),
-        ctrl('button', 'Got it'),
         ctrl('button', 'Hide chats in alpha', { expanded: true }),
         ctrl('button', 'How does the web client decide which routes rend…', { selected: true }),
         ctrl('button', 'More actions for How does the web client decide which routes rend…'),
