@@ -280,6 +280,12 @@ def explore_cell(cell: dict[str, Any]) -> dict[str, Any]:
     run_index = int(cell["run_index"])
     port = 8190 + (run_index % 10)
 
+    runs_volume.reload()
+    volume_out = Path(RUNS_MOUNT) / run_id / cell_id
+    if volume_out.exists():
+        shutil.rmtree(volume_out)
+        runs_volume.commit()
+
     inputs_volume.reload()
     inputs_dir = Path(INPUTS_MOUNT) / sha
     server_src = inputs_dir / "troupe-server"
@@ -329,11 +335,6 @@ def explore_cell(cell: dict[str, Any]) -> dict[str, Any]:
             "--out",
             str(local_out),
         ]
-
-        volume_out = Path(RUNS_MOUNT) / run_id / cell_id
-        if volume_out.exists():
-            shutil.rmtree(volume_out)
-            runs_volume.commit()
 
         print(
             f"[modal] starting cell {cell_id}: client={client} "

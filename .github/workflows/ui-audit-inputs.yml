@@ -110,12 +110,10 @@ jobs:
             echo "Invalid resolved commit SHA." >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$TARGET_SHA" HEAD 2>/dev/null; then
-            git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-            if ! git branch -r --contains "$TARGET_SHA" | grep -q 'origin/'; then
-              echo "Refusing commit not reachable from a repository branch." >&2
-              exit 1
-            fi
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          if ! git branch -r --contains "$TARGET_SHA" | grep -q 'origin/'; then
+            echo "Refusing commit not reachable from a repository branch." >&2
+            exit 1
           fi
           git checkout --detach "$TARGET_SHA"
 
@@ -240,12 +238,10 @@ jobs:
             echo "Invalid resolved commit SHA." >&2
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$TARGET_SHA" HEAD 2>/dev/null; then
-            git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-            if ! git branch -r --contains "$TARGET_SHA" | grep -q 'origin/'; then
-              echo "Refusing commit not reachable from a repository branch." >&2
-              exit 1
-            fi
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          if ! git branch -r --contains "$TARGET_SHA" | grep -q 'origin/'; then
+            echo "Refusing commit not reachable from a repository branch." >&2
+            exit 1
           fi
           git checkout --detach "$TARGET_SHA"
 
