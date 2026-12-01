@@ -311,7 +311,7 @@ async function stopPid(pid: number, label: string): Promise<void> {
     }
     await Bun.sleep(100)
   }
-  console.error(`[bombadil] ${label} pid ${pid} did not exit on SIGTERM; sending SIGKILL`)
+  console.error(`[bombadil] ${label} did not exit on SIGTERM; sending SIGKILL`)
   try {
     process.kill(pid, 'SIGKILL')
   } catch {
@@ -330,7 +330,7 @@ function dumpTraceJsonl(
     stderr: 'pipe'
   })
   if (proc.exitCode !== 0 && proc.stdout.byteLength === 0) {
-    console.error(`[bombadil] trace dump failed: ${proc.stderr.toString().trim()}`)
+    console.error('[bombadil] trace dump failed')
     return false
   }
   writeFileSync(traceJsonlPath, proc.stdout)
@@ -414,9 +414,7 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
   })
   closeSync(logFd)
   const serverPid = serverProc.pid
-  console.error(
-    `[bombadil] started troupe-server pid ${serverPid} on port ${port} (state ${stateDir})`
-  )
+  console.error(`[bombadil] started troupe-server on port ${port}`)
 
   let bombadilProc: ReturnType<typeof Bun.spawn> | null = null
   let interruptedSignal: NodeJS.Signals | null = null
@@ -445,7 +443,7 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
   const onSignal = (sig: NodeJS.Signals) => {
     if (interruptedSignal) return
     interruptedSignal = sig
-    console.error(`[bombadil] received ${sig}, stopping explorer and server pid ${serverPid}`)
+    console.error(`[bombadil] received ${sig}, stopping explorer and server`)
     if (bombadilProc && bombadilProc.exitCode === null) {
       try {
         process.kill(bombadilProc.pid, 'SIGINT')
@@ -518,8 +516,8 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     bombadilProc = Bun.spawn([bombadilBin, ...bombadilArgs], {
       cwd: REPO_DIR,
       env: bombadilEnv,
-      stdout: 'inherit',
-      stderr: 'inherit'
+      stdout: 'ignore',
+      stderr: 'ignore'
     })
 
     const exitCode = await bombadilProc.exited
