@@ -65,7 +65,9 @@ impl State {
             return KeyDisposition::Forward;
         }
         let agent_controlled = self.browser_read_only(tab_id);
-        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled {
+        // An HTML preview pane draws no find bar, so the page keeps its own Find shortcut.
+        let embedded = self.browser.panes.get(tab_id).is_some_and(|rt| rt.embedded);
+        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded {
             self.browser_open_find(tab_id);
             return KeyDisposition::Handled;
         }

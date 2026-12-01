@@ -22,6 +22,9 @@ pub struct EditorImages {
     wanted: RefCell<BTreeSet<String>>,
     /// Paths whose read is on its way.
     reading: RefCell<BTreeSet<String>>,
+    /// Reads on their way whose file changed since they started: their bytes may be the
+    /// old ones, so they are dropped and the path is read again.
+    stale: RefCell<BTreeSet<String>>,
     /// The active project's folder; local images must sit inside it.
     root: RefCell<Option<String>>,
 }
@@ -33,6 +36,7 @@ impl EditorImages {
             seen: RefCell::default(),
             wanted: RefCell::default(),
             reading: RefCell::default(),
+            stale: RefCell::default(),
             root: RefCell::default(),
         })
     }
@@ -75,6 +79,9 @@ impl EditorImages {
         if !self.reading.borrow_mut().remove(path) {
             return false;
         }
+        if self.stale.borrow_mut().remove(path) {
+            return true;
+        }
         let image = bytes.map(|b| self.cache.load(b));
         self.seen.borrow_mut().insert(path.to_owned(), image);
         true
@@ -84,8 +91,13 @@ impl EditorImages {
     /// refused read, so the preview reads them again: React fetches with `no-store`, so a
     /// picture saved, replaced or created since shows its new bytes.
     pub fn forget(&self, path: &str) {
-        let under = |p: &str| p == path || p.strip_prefix(path).is_some_and(|rest| rest.starts_with(['/', '\\']));
+        // The keys are canonical (`/` separators): an explorer path on Windows uses `\\`.
+        let path = model::workspace::canonical_path(path);
+        let path = path.trim_end_matches('/');
+        let under = |p: &str| p == path || p.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'));
         self.seen.borrow_mut().retain(|key, image| image.is_some() && !under(key));
+        let reading = self.reading.borrow();
+        self.stale.borrow_mut().extend(reading.iter().filter(|p| under(p)).cloned());
     }
 
     fn set_root(&self, root: Option<String>) {

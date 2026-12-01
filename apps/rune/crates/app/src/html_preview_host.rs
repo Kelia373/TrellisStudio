@@ -29,7 +29,9 @@ use crate::host::Fetch;
 /// What an `/html-preview/*` reply answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HtmlFetch {
-    Open { path: String, generation: u64 },
+    /// `tab` names the preview instance (its pane), so a reply for a preview that closed
+    /// and was shown again does not land on the new one.
+    Open { path: String, tab: String, generation: u64 },
     Update { path: String, token: String },
     Close,
 }
@@ -45,6 +47,9 @@ pub struct HtmlPreviews {
     previews: BTreeMap<String, Preview>,
     /// The files whose preview pane the latest `view` pass drew.
     pub(crate) shown_now: RefCell<BTreeSet<String>>,
+    /// Drawn files with no session yet that already woke the window once, so a newly
+    /// drawn pane opens at once without waking every frame.
+    woke: RefCell<BTreeSet<String>>,
     next: u64,
 }
 
@@ -82,6 +87,7 @@ impl State {
     /// pauses. Returns when the next pending edit is due (`State::now` seconds).
     pub(crate) fn pump_html_previews(&mut self, now: f64) -> Option<f64> {
         let shown = self.html_previews.shown_now.borrow().clone();
+        self.html_previews.woke.borrow_mut().retain(|p| shown.contains(p));
         let gone: Vec<String> = self.html_previews.previews.keys().filter(|p| !shown.contains(*p) || self.html_buffer(p).is_none()).cloned().collect();
         for path in gone {
             if let Some(preview) = self.html_previews.previews.remove(&path) {
@@ -123,7 +129,8 @@ impl State {
         for effect in effects {
             match effect {
                 Effect::Open { generation } => {
-                    let tag = Fetch::HtmlPreview(HtmlFetch::Open { path: path.to_owned(), generation });
+                    let tab = self.html_previews.previews.get(path).map(|p| p.tab.clone()).unwrap_or_default();
+                    let tag = Fetch::HtmlPreview(HtmlFetch::Open { path: path.to_owned(), tab, generation });
                     self.html_request(post("/html-preview/open", json!({ "path": path })), tag);
                 }
                 Effect::Update { token, content } => {
@@ -165,7 +172,7 @@ impl State {
                 }
                 return;
             }
-            HtmlFetch::Open { path, generation } => {
+            HtmlFetch::Open { path, tab, generation } => {
                 let reply = result.map_err(|e| refusal_code(&e)).and_then(|v| {
                     let token = v.get("token").and_then(Value::as_str).ok_or("INVALID_REPLY")?;
                     let entry = v.get("entry").and_then(Value::as_str).ok_or("INVALID_REPLY")?;
@@ -173,7 +180,7 @@ impl State {
                 });
                 let reply = reply.map_err(|e: String| e);
                 let buffer = self.html_buffer(&path);
-                match (self.html_previews.previews.get_mut(&path), buffer) {
+                match (self.html_previews.previews.get_mut(&path).filter(|p| p.tab == tab), buffer) {
                     (Some(preview), Some((v, content))) => (path, preview.session.opened(generation, reply, v, content)),
                     // The preview went away while it opened: close what the host opened.
                     _ => match reply {
@@ -205,6 +212,13 @@ impl State {
         self.html_previews.shown_now.borrow_mut().insert(path.to_owned());
         let c = &t.colors;
         let preview = self.html_previews.previews.get(path);
+        if preview.is_none()
+            && self.html_previews.woke.borrow_mut().insert(path.to_owned())
+            && let Some(wake) = &self.waker
+        {
+            // The poll that opens the session ran before this pane was drawn.
+            wake();
+        }
         let shown = preview.map_or(Shown::Opening, |p| p.session.shown());
         let reload_path = path.to_owned();
         let mut reload = ui::shell::rail_button(t, &theme::icons::ROTATE_CW, "Reload preview", if phone { 44.0 } else { 24.0 }, 14.0, false)

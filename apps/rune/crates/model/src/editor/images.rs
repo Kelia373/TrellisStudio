@@ -65,7 +65,7 @@ fn folder(file: &str) -> &str {
 
 /// The absolute path a local image destination names, or None (`resolveLocalImagePath`).
 fn local_path(url: &str, file: &str) -> Option<String> {
-    if url.len() >= 7 && url[..7].eq_ignore_ascii_case("file://") {
+    if url.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://")) {
         let rest = percent_decode(&url[7..])?;
         // An authority (`file://server/share`) is a remote share, not a local read.
         if !rest.starts_with('/') {

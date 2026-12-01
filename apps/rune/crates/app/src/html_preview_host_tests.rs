@@ -62,8 +62,32 @@ fn a_preview_with_no_project_or_no_loaded_file_opens_nothing() {
 #[test]
 fn a_late_open_reply_for_a_preview_that_went_away_is_dropped() {
     let mut s = opened();
-    let tag = HtmlFetch::Open { path: PATH.into(), generation: 0 };
+    let tag = HtmlFetch::Open { path: PATH.into(), tab: "html-preview-0".into(), generation: 0 };
     s.html_preview_replied(tag, Ok(json!({ "token": "t", "entry": "index.html" })));
     assert!(s.html_previews.previews.is_empty());
     s.html_preview_replied(HtmlFetch::Close, Ok(Value::Null));
+}
+
+#[test]
+fn an_open_reply_for_an_earlier_instance_of_the_preview_does_not_fail_the_new_one() {
+    let mut s = opened();
+    s.host = None;
+    shown(&s, &[PATH]);
+    // Without a server the first open fails at once; reopen through Reload to get an
+    // instance waiting in Opening.
+    s.pump_html_previews(0.0);
+    let first = s.html_previews.previews.get(PATH).map(|p| p.tab.clone()).expect("preview");
+    shown(&s, &[]);
+    s.pump_html_previews(1.0);
+    shown(&s, &[PATH]);
+    s.pump_html_previews(2.0);
+    let second = s.html_previews.previews.get(PATH).map(|p| p.tab.clone()).expect("preview");
+    assert_ne!(first, second);
+    let before = s.html_previews.previews[PATH].session.shown();
+    // The old instance's late failure is not this preview's.
+    s.html_preview_replied(
+        HtmlFetch::Open { path: PATH.into(), tab: first, generation: 0 },
+        Err(client::http::HttpError::Network("gone".into())),
+    );
+    assert_eq!(s.html_previews.previews[PATH].session.shown(), before);
 }

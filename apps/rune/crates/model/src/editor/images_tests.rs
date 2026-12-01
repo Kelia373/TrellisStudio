@@ -63,3 +63,9 @@ fn inside_compares_whole_segments() {
     assert!(!inside("/root/gamex", "/root/game"));
     assert!(inside("/anything", "/"));
 }
+
+#[test]
+fn a_short_non_ascii_name_does_not_split_a_character() {
+    assert_eq!(resolve("图片示例.png", FILE, ROOT), file("/root/game/docs/图片示例.png"));
+    assert_eq!(resolve("été.png", FILE, ROOT), file("/root/game/docs/été.png"));
+}

@@ -83,3 +83,27 @@ fn a_saved_or_changed_file_and_every_refused_read_are_read_again() {
     store.get(FILE, "img/c.png");
     assert_eq!(store.take_wanted(), vec!["/root/game/docs/img/c.png".to_owned()]);
 }
+
+#[test]
+fn a_read_that_was_on_its_way_when_the_file_changed_is_dropped_and_read_again() {
+    let store = store();
+    store.get(FILE, "a.png");
+    assert_eq!(store.take_wanted(), vec!["/root/game/docs/a.png".to_owned()]);
+    store.forget("/root/game/docs/a.png");
+    assert!(store.loaded("/root/game/docs/a.png", Some(vec![1])), "still this store's read");
+    assert!(store.get(FILE, "a.png").is_none(), "the old bytes were not kept");
+    assert_eq!(store.take_wanted(), vec!["/root/game/docs/a.png".to_owned()]);
+    assert!(store.loaded("/root/game/docs/a.png", Some(vec![2])));
+    assert!(store.get(FILE, "a.png").is_some());
+}
+
+#[test]
+fn forgetting_a_path_with_backslashes_matches_the_canonical_keys() {
+    let store = store();
+    store.get(FILE, "img/c.png");
+    store.take_wanted();
+    assert!(store.loaded("/root/game/docs/img/c.png", Some(vec![3])));
+    store.forget("\\root\\game\\docs\\img");
+    store.get(FILE, "img/c.png");
+    assert_eq!(store.take_wanted(), vec!["/root/game/docs/img/c.png".to_owned()]);
+}
