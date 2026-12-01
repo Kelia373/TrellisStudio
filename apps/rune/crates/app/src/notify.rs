@@ -116,8 +116,8 @@ impl State {
             self.notify_setting("notifyOnAgentChatNeedsYou"),
         );
         let step = self.notify.chat.step(snapshot, now);
-        for session_id in step.deferred {
-            log::info!("[notify] chat finished ping deferred: background command running, sessionId={session_id}");
+        if !step.deferred.is_empty() {
+            log::info!("[notify] {} chat finished ping(s) deferred: a background command runs", step.deferred.len());
         }
         for event in step.send {
             let session_id = event.session_id();
@@ -175,7 +175,12 @@ impl State {
     }
 
     fn post_notice(&mut self, notice: Notice) {
-        log::info!("[notify] {}", notice.body);
+        let kind = match &notice.target {
+            Some(Target::Chat(_)) => "chat",
+            Some(Target::Terminal(_)) => "terminal",
+            None => "app",
+        };
+        log::info!("[notify] posting a {kind} notification");
         #[cfg(test)]
         self.notify.sent.push(notice.clone());
         match NOTIFIER.get() {
@@ -192,14 +197,14 @@ impl State {
     pub fn notification_clicked(&mut self, target: &str) {
         match Target::decode(target) {
             Some(Target::Chat(session_id)) => {
-                log::info!("[notify] click opens chat {session_id}");
+                log::info!("[notify] a click opens its chat");
                 self.open_chat(&session_id);
             }
             Some(Target::Terminal(terminal_id)) => {
                 let Some(project) = self.terms.sessions.get(&terminal_id).map(|s| s.project_id.clone()) else {
                     return;
                 };
-                log::info!("[notify] click shows terminal {terminal_id}");
+                log::info!("[notify] a click shows its terminal");
                 if self.workspace.project() != Some(project.as_str()) {
                     self.select_project(&project);
                 } else {
