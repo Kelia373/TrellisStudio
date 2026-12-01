@@ -10,6 +10,7 @@
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { type ClickFingerprint, fingerprintControl } from './snapshot'
 import { fingerprint, isUiState, type UiState } from './ui-state'
 
 export type StateRecord = UiState & {
@@ -33,32 +34,13 @@ const KEY_NAMES: Record<number, string> = {
   46: 'Delete'
 }
 
-interface RawFingerprint {
-  role?: string | null
-  tag?: string | null
-  accessible_name?: string | null
-  accessibleName?: string | null
-  text_content?: string | null
-  textContent?: string | null
-  placeholder?: string | null
-}
-
 function formatClickLike(kind: string, payload: unknown): string {
   if (typeof payload !== 'object' || payload === null) return kind
-  const obj = payload as { fingerprint?: RawFingerprint; point?: { x?: number; y?: number } }
-  const fp = obj.fingerprint
-  const role = fp?.role || fp?.tag || 'element'
-  const name = (
-    fp?.accessible_name ??
-    fp?.accessibleName ??
-    fp?.text_content ??
-    fp?.textContent ??
-    fp?.placeholder ??
-    ''
-  )
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (name) return `${kind}(${role}, ${JSON.stringify(name)})`
+  const obj = payload as { fingerprint?: ClickFingerprint; point?: { x?: number; y?: number } }
+  if (obj.fingerprint) {
+    const { role, name } = fingerprintControl(obj.fingerprint)
+    if (name) return `${kind}(${role}, ${JSON.stringify(name)})`
+  }
   if (obj.point && typeof obj.point.x === 'number' && typeof obj.point.y === 'number') {
     return `${kind}(${Math.round(obj.point.x)}, ${Math.round(obj.point.y)})`
   }
@@ -131,7 +113,16 @@ function formatViolation(entry: unknown): string {
   return JSON.stringify(entry)
 }
 
-// Match only the pre-existing messages documented in README.md.
+const KNOWN_CONSOLE_MESSAGES: readonly RegExp[] = [
+  /^Failed to load terminal layout: Key not found: terminals\/[^\s]+$/,
+  /^Failed to fetch (branches|stashes): Error: fatal: not a git repository \(or any of the parent directories\): \.git$/
+]
+
+/**
+ * Match only the pre-existing messages documented in README.md. Every captured
+ * console entry must carry a string message that matches; an entry of any
+ * other shape makes the whole violation unknown.
+ */
 export function isKnownConsoleViolation(entry: unknown): boolean {
   if (
     !entry ||
@@ -140,6 +131,7 @@ export function isKnownConsoleViolation(entry: unknown): boolean {
   )
     return false
   const messages: string[] = []
+  let malformed = false
   const visit = (value: unknown): void => {
     if (!value || typeof value !== 'object') return
     if (Array.isArray(value)) {
@@ -147,24 +139,80 @@ export function isKnownConsoleViolation(entry: unknown): boolean {
       return
     }
     const obj = value as Record<string, unknown>
-    if (obj.name === 'consoleErrors' && Array.isArray(obj.value)) {
-      for (const error of obj.value) {
-        if (typeof error?.message === 'string') messages.push(error.message)
+    if (obj.name === 'consoleErrors') {
+      if (!Array.isArray(obj.value)) {
+        malformed = true
+        return
       }
+      for (const error of obj.value as unknown[]) {
+        const message = (error as { message?: unknown } | null)?.message
+        if (typeof message === 'string') messages.push(message)
+        else malformed = true
+      }
+      return
     }
     Object.values(obj).forEach(visit)
   }
   visit(entry)
   return (
+    !malformed &&
     messages.length > 0 &&
-    messages.every(
-      (message) =>
-        /^Failed to load terminal layout: Key not found: terminals\/[^\s]+$/.test(message) ||
-        /^Failed to fetch (branches|stashes): Error: fatal: not a git repository \(or any of the parent directories\): \.git$/.test(
-          message
-        )
-    )
+    messages.every((message) => KNOWN_CONSOLE_MESSAGES.some((known) => known.test(message)))
   )
+}
+
+/** Dialogs whose Escape gap is a documented known violation (README "Known violations"). */
+export const KNOWN_ESCAPE_GAP_DIALOGS: ReadonlySet<string> = new Set(['Agent launcher'])
+
+function escapeAntecedentTime(entry: unknown): number | null {
+  let found: number | null = null
+  const visit = (value: unknown): void => {
+    if (found !== null || !value || typeof value !== 'object') return
+    if (Array.isArray(value)) {
+      value.forEach(visit)
+      return
+    }
+    const obj = value as Record<string, unknown>
+    if (Array.isArray(obj.antecedent_snapshots)) {
+      for (const snap of obj.antecedent_snapshots as Array<Record<string, unknown>>) {
+        if (snap?.name === 'pressedEscape' && typeof snap.time === 'number') {
+          found = snap.time
+          return
+        }
+      }
+    }
+    Object.values(obj).forEach(visit)
+  }
+  visit(entry)
+  return found
+}
+
+interface TimelineState {
+  timestamp: number | null
+  dialog: string | null
+}
+
+/**
+ * An `escapeClosesDialog` violation is known only when the dialog that was open
+ * right before the Escape is a documented gap (`Agent launcher`). The Escape
+ * state is found by the antecedent snapshot time; anything unresolved is unknown.
+ */
+export function isKnownEscapeViolation(
+  entry: unknown,
+  timeline: readonly TimelineState[]
+): boolean {
+  if (!entry || typeof entry !== 'object') return false
+  if ((entry as { name?: string }).name !== 'escapeClosesDialog') return false
+  const time = escapeAntecedentTime(entry)
+  if (time === null) return false
+  const at = timeline.findIndex((state) => state.timestamp === time)
+  if (at <= 0) return false
+  const before = timeline[at - 1]!.dialog
+  return before !== null && KNOWN_ESCAPE_GAP_DIALOGS.has(before)
+}
+
+export function isKnownViolation(entry: unknown, timeline: readonly TimelineState[]): boolean {
+  return isKnownConsoleViolation(entry) || isKnownEscapeViolation(entry, timeline)
 }
 
 interface RawTraceLine {
@@ -207,20 +255,23 @@ export function parseTraceLine(line: string): StateRecord | null {
   }
 }
 
+export type ViolationTally = { total: number; known: number }
+
 export interface ConvertResult {
   written: number
   skipped: number
   violations: number
-  knownConsoleErrors: number
+  known: number
+  unknown: number
+  byKind: Record<string, ViolationTally>
   records: StateRecord[]
 }
 
 export function convertTraceJsonl(text: string, sourceLabel = '<input>'): ConvertResult {
   const lines = text.split(/\r?\n/)
   const records: StateRecord[] = []
+  const rawViolations: unknown[][] = []
   let skipped = 0
-  let violations = 0
-  let knownConsoleErrors = 0
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]?.trim()
@@ -232,16 +283,51 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
         continue
       }
       const row = JSON.parse(raw) as RawTraceLine
-      knownConsoleErrors += row.metadata?.violations?.filter(isKnownConsoleViolation).length ?? 0
       records.push(parsed)
-      violations += parsed.violations.length
+      rawViolations.push(Array.isArray(row.metadata?.violations) ? row.metadata.violations : [])
     } catch {
       skipped++
       console.error(`[bombadil:states] skipping malformed line ${i + 1} in ${sourceLabel}`)
     }
   }
 
-  return { written: records.length, skipped, violations, knownConsoleErrors, records }
+  const byKind: Record<string, ViolationTally> = {}
+  let violations = 0
+  let known = 0
+  for (const entries of rawViolations) {
+    for (const entry of entries) {
+      const kind = formatViolation(entry)
+      const tally = byKind[kind] ?? { total: 0, known: 0 }
+      byKind[kind] = tally
+      tally.total++
+      violations++
+      if (isKnownViolation(entry, records)) {
+        tally.known++
+        known++
+      }
+    }
+  }
+
+  return {
+    written: records.length,
+    skipped,
+    violations,
+    known,
+    unknown: violations - known,
+    byKind,
+    records
+  }
+}
+
+/** `K violations (J known, U unknown; kind known/total, ...)` for run summaries. */
+export function formatViolationSummary(
+  result: Pick<ConvertResult, 'violations' | 'known' | 'unknown' | 'byKind'>
+): string {
+  const kinds = Object.keys(result.byKind)
+    .sort()
+    .map((kind) => `${kind} ${result.byKind[kind]!.known}/${result.byKind[kind]!.total} known`)
+  const detail = kinds.length > 0 ? `; ${kinds.join(', ')}` : ''
+  return `${result.violations} violations (${result.known} known, ${result.unknown} unknown${detail})`
 }
 
 export function convertTraceJsonlFile(inputPath: string, outputPath: string | '-'): ConvertResult {
@@ -321,7 +407,7 @@ if (import.meta.main) {
     const res = convertTraceJsonlFile(inputPath, outputPath)
     if (outputPath !== '-') {
       console.log(
-        `wrote ${res.written} states (${res.skipped} skipped, ${res.violations} violations) -> ${outputPath}`
+        `wrote ${res.written} states (${res.skipped} skipped, ${formatViolationSummary(res)}) -> ${outputPath}`
       )
     }
   } catch (error) {

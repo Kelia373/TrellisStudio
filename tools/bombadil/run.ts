@@ -30,7 +30,7 @@ import {
   VIEWPORT_PROFILES,
   type ViewportProfile
 } from './seed'
-import { convertTraceJsonlFile } from './states'
+import { convertTraceJsonlFile, formatViolationSummary } from './states'
 import type { UiClient } from './ui-state'
 
 export { validatePort } from './ports'
@@ -54,22 +54,108 @@ export interface RunOptions {
   keepState: boolean
 }
 
-export function checkGhAuthIsolated(env: Record<string, string | undefined>): void {
-  if (!env.GH_CONFIG_DIR || existsSync(path.join(env.GH_CONFIG_DIR, 'hosts.yml'))) {
-    throw new Error('refusing GitHub configuration containing hosts.yml')
+export const GH_CHECK_TIMEOUT_MS = 5_000
+
+const GH_BLANK_ENV = {
+  GH_TOKEN: '',
+  GITHUB_TOKEN: '',
+  GH_ENTERPRISE_TOKEN: '',
+  GITHUB_ENTERPRISE_TOKEN: ''
+} as const
+
+/**
+ * Offline check that the server environment has no GitHub login: refuses when
+ * GH_CONFIG_DIR is unset or holds `hosts.yml`, when gh is missing (the check
+ * cannot be proven without it), when `gh auth token` exits 0, and when it does
+ * not finish within the timeout.
+ */
+export function checkGhAuthIsolated(
+  env: Record<string, string | undefined>,
+  timeoutMs = GH_CHECK_TIMEOUT_MS
+): void {
+  if (!env.GH_CONFIG_DIR) {
+    throw new Error('refusing to start: GH_CONFIG_DIR must point at a fresh empty directory')
   }
-  if (!Bun.which('gh', { PATH: env.PATH })) throw new Error('refusing to start: gh is missing')
+  if (existsSync(path.join(env.GH_CONFIG_DIR, 'hosts.yml'))) {
+    throw new Error('refusing to start: GH_CONFIG_DIR contains hosts.yml')
+  }
+  if (!Bun.which('gh', { PATH: env.PATH ?? '' })) {
+    throw new Error('refusing to start: gh is missing, so the offline login check cannot run')
+  }
   const proc = Bun.spawnSync(['gh', 'auth', 'token'], {
     env,
-    timeout: 5_000,
+    timeout: timeoutMs,
     stdout: 'pipe',
     stderr: 'pipe'
   })
   if (proc.exitCode === 0) {
     throw new Error(
-      'refusing to start: `gh auth token` succeeded under the server environment; unset GH_CONFIG_DIR/GH_TOKEN or point GH_CONFIG_DIR at an empty directory'
+      'refusing to start: `gh auth token` succeeded under the server environment; unset GH_TOKEN and GH_CONFIG_DIR'
     )
   }
+  if (proc.exitCode === null) {
+    throw new Error(
+      `refusing to start: \`gh auth token\` did not finish within ${timeoutMs} ms under the server environment`
+    )
+  }
+}
+
+/**
+ * Give the server a fresh empty GH_CONFIG_DIR. A caller-set GH_CONFIG_DIR is a
+ * reason to refuse, never passed through. Returns the new directory; the caller
+ * removes it.
+ */
+export function isolateGitHub(
+  parentEnv: Record<string, string | undefined>,
+  timeoutMs = GH_CHECK_TIMEOUT_MS
+): string {
+  if (parentEnv.GH_CONFIG_DIR?.trim()) {
+    throw new Error(
+      'refusing to start: GH_CONFIG_DIR is set by the caller; unset it (run.ts always uses a fresh empty one)'
+    )
+  }
+  const ghConfigDir = mkdtempSync(path.join(os.tmpdir(), 'bombadil-gh-'))
+  try {
+    checkGhAuthIsolated({ ...parentEnv, ...GH_BLANK_ENV, GH_CONFIG_DIR: ghConfigDir }, timeoutMs)
+  } catch (error) {
+    rmSync(ghConfigDir, { recursive: true, force: true })
+    throw error
+  }
+  return ghConfigDir
+}
+
+/**
+ * Server environment: the parent's environment minus every inherited
+ * `TROUPE_*` / `TERMUL_*` variable and GitHub credential, plus the isolated
+ * home, the fresh GH_CONFIG_DIR and the run token.
+ */
+export function buildServerEnv(
+  parentEnv: Record<string, string | undefined>,
+  opts: { homeDir: string; ghConfigDir: string; token: string }
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {}
+  for (const [key, value] of Object.entries(parentEnv)) {
+    if (/^(TROUPE|TERMUL)_/.test(key) || key === 'GH_HOST') continue
+    env[key] = value
+  }
+  return {
+    ...env,
+    ...GH_BLANK_ENV,
+    HOME: opts.homeDir,
+    XDG_CONFIG_HOME: path.join(opts.homeDir, '.config'),
+    XDG_DATA_HOME: path.join(opts.homeDir, '.local/share'),
+    XDG_STATE_HOME: path.join(opts.homeDir, '.local/state'),
+    XDG_CACHE_HOME: path.join(opts.homeDir, '.cache'),
+    GH_CONFIG_DIR: opts.ghConfigDir,
+    TROUPE_WEB_AUTH_TOKEN: opts.token,
+    RUST_LOG: 'termul_manager_lib=info'
+  }
+}
+
+/** Exit code for a finished run: Bombadil failures pass through; unknown violations give 2. */
+export function runExitCode(bombadilExit: number, unknownViolations: number): number {
+  if (bombadilExit !== 0 && bombadilExit !== 2) return bombadilExit
+  return unknownViolations > 0 ? 2 : 0
 }
 
 function resolveGitCommonRoot(): string | null {
@@ -292,27 +378,21 @@ function parseCliArgs(argv: string[]): RunOptions {
   }
 }
 
-async function stopPid(pid: number, label: string): Promise<void> {
-  try {
-    process.kill(pid, 'SIGTERM')
-  } catch {
-    return
-  }
-  const deadline = Date.now() + 3_000
-  while (Date.now() < deadline) {
-    try {
-      process.kill(pid, 0)
-    } catch {
-      return
-    }
-    await Bun.sleep(100)
-  }
+type ChildProcess = ReturnType<typeof Bun.spawn>
+
+function hasExited(proc: ChildProcess): boolean {
+  return proc.exitCode !== null || proc.signalCode !== null
+}
+
+/** Stop a child we spawned by its PID, never signalling a PID that was already reaped. */
+async function stopProcess(proc: ChildProcess, label: string): Promise<void> {
+  if (hasExited(proc)) return
+  proc.kill('SIGTERM')
+  await Promise.race([proc.exited, Bun.sleep(3_000)])
+  if (hasExited(proc)) return
   console.error(`[bombadil] ${label} did not exit on SIGTERM; sending SIGKILL`)
-  try {
-    process.kill(pid, 'SIGKILL')
-  } catch {
-    // already exited
-  }
+  proc.kill('SIGKILL')
+  await Promise.race([proc.exited, Bun.sleep(1_000)])
 }
 
 function dumpTraceJsonl(
@@ -333,46 +413,37 @@ function dumpTraceJsonl(
   return true
 }
 
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+type StopSignal = (typeof STOP_SIGNALS)[number]
+const SIGNAL_EXIT: Record<StopSignal, number> = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }
+
 export async function runBombadil(opts: RunOptions): Promise<number> {
   if (opts.port !== undefined) {
     validatePort(opts.port)
   }
 
-  // Guard 1: Check gh auth BEFORE starting any server.
-  // If caller explicitly passed GH_CONFIG_DIR or GH_TOKEN/GITHUB_TOKEN, test that env so
-  // pointing GH_CONFIG_DIR at a real gh login fails fast before spawning a server.
-  // Otherwise, isolate with a fresh empty temp dir and empty tokens, then still verify.
-  let createdGhDir: string | null = null
-  if (process.env.GH_CONFIG_DIR?.trim()) {
-    throw new Error('refusing caller-set GH_CONFIG_DIR; an empty fresh directory is required')
-  }
-  createdGhDir = mkdtempSync(path.join(os.tmpdir(), 'bombadil-gh-'))
-  const ghConfigDir = createdGhDir
-  const ghCheckEnv: Record<string, string | undefined> = {
-    ...process.env,
-    GH_CONFIG_DIR: ghConfigDir,
-    GH_TOKEN: '',
-    GITHUB_TOKEN: ''
-  }
+  // Guard 1: fresh empty GH_CONFIG_DIR and an offline no-login check, before any server starts.
+  const ghConfigDir = isolateGitHub(process.env)
+
+  let port: number
+  let serverBin: string
+  let runeWebDir: string | undefined
+  let bombadilBin: string
   try {
-    checkGhAuthIsolated(ghCheckEnv)
+    // Guard 2: port strictly inside 8190-8199, then binaries.
+    port = await pickPort(opts.port)
+    validatePort(port)
+    serverBin = resolveServerBinary(opts.serverBin)
+    runeWebDir = opts.client === 'rune' ? resolveRuneWebDir(opts.runeWebDir) : undefined
+    bombadilBin = resolveBombadilBinary()
+    mkdirSync(opts.outDir, { recursive: true, mode: 0o700 })
   } catch (error) {
-    if (createdGhDir) rmSync(createdGhDir, { recursive: true, force: true })
+    rmSync(ghConfigDir, { recursive: true, force: true })
     throw error
   }
 
-  // Guard 2: Resolve port strictly inside 8190-8199 and resolve binaries.
-  const port = await pickPort(opts.port)
-  validatePort(port)
-  const serverBin = resolveServerBinary(opts.serverBin)
-  const runeWebDir = opts.client === 'rune' ? resolveRuneWebDir(opts.runeWebDir) : undefined
-  const bombadilBin = resolveBombadilBinary()
-
-  mkdirSync(opts.outDir, { recursive: true, mode: 0o700 })
   const stateDir = mkdtempSync(path.join(os.tmpdir(), `bombadil-state-${port}-`))
   const homeDir = path.join(stateDir, 'home')
-  mkdirSync(homeDir, { recursive: true })
-
   const stateLogPath = path.join(stateDir, 'server.log')
   const outLogPath = path.join(opts.outDir, 'server.log')
   const traceBinPath = path.join(opts.outDir, 'trace.bin')
@@ -383,40 +454,17 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
   if (runeWebDir) {
     serverArgs.push('--experimental-rune-client', '--rune-web-dir', runeWebDir)
   }
+  const serverEnv = buildServerEnv(process.env, { homeDir, ghConfigDir, token: opts.token })
 
-  const serverEnv: Record<string, string | undefined> = {
-    ...process.env,
-    HOME: homeDir,
-    XDG_CONFIG_HOME: path.join(homeDir, '.config'),
-    XDG_DATA_HOME: path.join(homeDir, '.local/share'),
-    XDG_STATE_HOME: path.join(homeDir, '.local/state'),
-    XDG_CACHE_HOME: path.join(homeDir, '.cache'),
-    GH_CONFIG_DIR: ghConfigDir,
-    GH_TOKEN: '',
-    GITHUB_TOKEN: '',
-    TROUPE_WEB_AUTH_TOKEN: opts.token,
-    RUST_LOG: 'termul_manager_lib=info'
-  }
-
-  const logFd = openSync(stateLogPath, 'wx', 0o600)
-  const serverProc = Bun.spawn([serverBin, ...serverArgs], {
-    env: serverEnv,
-    stdout: logFd,
-    stderr: logFd
-  })
-  closeSync(logFd)
-  const serverPid = serverProc.pid
-  console.error(`[bombadil] started troupe-server on port ${port}`)
-
-  let bombadilProc: ReturnType<typeof Bun.spawn> | null = null
-  let interruptedSignal: NodeJS.Signals | null = null
+  let serverProc: ChildProcess | null = null
+  let bombadilProc: ChildProcess | null = null
+  let interruptedSignal: StopSignal | null = null
   let cleanedUp = false
 
   const cleanup = async (): Promise<void> => {
     if (cleanedUp) return
     cleanedUp = true
-    await stopPid(serverPid, 'troupe-server')
-    await Promise.race([serverProc.exited, Bun.sleep(1_000)])
+    if (serverProc) await stopProcess(serverProc, 'troupe-server')
     if (existsSync(stateLogPath)) {
       try {
         copyFileSync(stateLogPath, outLogPath)
@@ -427,27 +475,37 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     if (!opts.keepState) {
       rmSync(stateDir, { recursive: true, force: true })
     }
-    if (createdGhDir) {
-      rmSync(createdGhDir, { recursive: true, force: true })
-    }
+    rmSync(ghConfigDir, { recursive: true, force: true })
   }
 
-  const onSignal = (sig: NodeJS.Signals) => {
-    if (interruptedSignal) return
+  const onSignal = (sig: StopSignal) => {
+    if (interruptedSignal) {
+      console.error(`[bombadil] received a second signal (${sig}), killing explorer and server`)
+      if (bombadilProc && !hasExited(bombadilProc)) bombadilProc.kill('SIGKILL')
+      void cleanup().finally(() => process.exit(SIGNAL_EXIT[interruptedSignal ?? sig]))
+      return
+    }
     interruptedSignal = sig
     console.error(`[bombadil] received ${sig}, stopping explorer and server`)
-    if (bombadilProc && bombadilProc.exitCode === null) {
-      try {
-        process.kill(bombadilProc.pid, 'SIGINT')
-      } catch {
-        // already gone
-      }
-    }
+    if (bombadilProc && !hasExited(bombadilProc)) bombadilProc.kill('SIGINT')
   }
-  process.on('SIGINT', onSignal)
-  process.on('SIGTERM', onSignal)
+  const handlers = STOP_SIGNALS.map((sig) => [sig, () => onSignal(sig)] as const)
+  for (const [sig, handler] of handlers) process.on(sig, handler)
 
   try {
+    mkdirSync(homeDir, { recursive: true })
+    const logFd = openSync(stateLogPath, 'wx', 0o600)
+    const server = Bun.spawn([serverBin, ...serverArgs], {
+      env: serverEnv,
+      stdout: logFd,
+      stderr: logFd
+    })
+    serverProc = server
+    closeSync(logFd)
+    console.error(`[bombadil] started troupe-server on port ${port}`)
+    const serverExitCode = (): number | null =>
+      server.exitCode ?? (server.signalCode !== null ? -1 : null)
+
     await seedServer({
       port,
       token: opts.token,
@@ -455,14 +513,10 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
       home: homeDir,
       deviceId: DEFAULT_DEVICE_ID,
       zoom: opts.zoom,
-      profile: opts.profile
+      profile: opts.profile,
+      serverExitCode
     })
     console.error(`[bombadil] seeded port ${port} (zoom=${opts.zoom}, profile=${opts.profile})`)
-
-    if (interruptedSignal) {
-      await cleanup()
-      return interruptedSignal === 'SIGINT' ? 130 : 143
-    }
 
     const viewport = VIEWPORT_PROFILES[opts.profile]
     const width = opts.width ?? viewport.width
@@ -497,12 +551,20 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     const chromePath = await resolveChromeExecutable()
     const bombadilEnv: Record<string, string | undefined> = {
       ...process.env,
-      GH_CONFIG_DIR: ghConfigDir,
-      GH_TOKEN: '',
-      GITHUB_TOKEN: ''
+      ...GH_BLANK_ENV,
+      GH_CONFIG_DIR: ghConfigDir
     }
     if (chromePath) {
       bombadilEnv.CHROME = chromePath
+    }
+
+    // Last interrupt check right before the explorer starts.
+    if (interruptedSignal) {
+      await cleanup()
+      return SIGNAL_EXIT[interruptedSignal]
+    }
+    if (serverExitCode() !== null) {
+      throw new Error(`troupe-server exited (code ${serverExitCode()}) before exploration started`)
     }
 
     bombadilProc = Bun.spawn([bombadilBin, ...bombadilArgs], {
@@ -516,29 +578,25 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     await cleanup()
 
     let stateCount = 0
-    let violationCount = 0
-    let knownConsoleErrors = 0
+    let summary = '0 violations (0 known, 0 unknown)'
+    let unknown = 0
     if (dumpTraceJsonl(bombadilBin, traceBinPath, traceJsonlPath)) {
       const converted = convertTraceJsonlFile(traceJsonlPath, statesJsonlPath)
       stateCount = converted.written
-      violationCount = converted.violations
-      knownConsoleErrors = converted.knownConsoleErrors
+      summary = formatViolationSummary(converted)
+      unknown = converted.unknown
     }
 
-    console.log(
-      `${opts.client}: ${stateCount} states, ${violationCount} violations (${knownConsoleErrors} known console errors), trace ${traceBinPath}`
-    )
+    console.log(`${opts.client}: ${stateCount} states, ${summary}, trace ${traceBinPath}`)
     if (interruptedSignal) {
-      return interruptedSignal === 'SIGINT' ? 130 : 143
+      return SIGNAL_EXIT[interruptedSignal]
     }
-    // Bombadil exits 0 (no violations) or 2 (violations recorded in trace); both are completed runs.
-    return exitCode === 0 || exitCode === 2 ? 0 : exitCode
+    return runExitCode(exitCode, unknown)
   } catch (error) {
     await cleanup()
     throw error
   } finally {
-    process.off('SIGINT', onSignal)
-    process.off('SIGTERM', onSignal)
+    for (const [sig, handler] of handlers) process.off(sig, handler)
   }
 }
 

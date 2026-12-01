@@ -114,15 +114,29 @@ export function normalizeControlName(raw: string): { name: string; activeFromNam
 }
 
 export function resolveRole(el: Element): string | null {
-  const explicit = el.getAttribute('role')?.trim().toLowerCase()
+  return roleFromParts(
+    el.getAttribute('role'),
+    el.tagName,
+    el.getAttribute('type'),
+    el.hasAttribute('href')
+  )
+}
+
+function roleFromParts(
+  explicitRole: string | null | undefined,
+  tagName: string,
+  inputType: string | null | undefined,
+  hasHref: boolean
+): string | null {
+  const explicit = explicitRole?.trim().toLowerCase()
   if (explicit) return explicit
-  const tag = el.tagName.toLowerCase()
+  const tag = tagName.toLowerCase()
   if (tag === 'button') return 'button'
-  if (tag === 'a' && el.hasAttribute('href')) return 'link'
+  if (tag === 'a' && hasHref) return 'link'
   if (tag === 'textarea') return 'textbox'
   if (tag === 'select') return 'combobox'
   if (tag === 'input') {
-    const type = (el.getAttribute('type') ?? 'text').toLowerCase()
+    const type = (inputType ?? 'text').toLowerCase()
     if (type === 'hidden') return null
     if (type === 'checkbox') return 'checkbox'
     if (type === 'radio') return 'radio'
@@ -335,10 +349,12 @@ function collectControlEntries(
   return { client, dialog, dialogEl, entries }
 }
 
+/** The focused element's role when it is a control (`INTERACTIVE_ROLES`), otherwise null. */
 function resolveFocusRole(document: Document): string | null {
   const active = document.activeElement
   if (!active || active === document.body || active === document.documentElement) return null
-  return resolveRole(active)
+  const role = resolveRole(active)
+  return role && INTERACTIVE_ROLES.has(role) ? role : null
 }
 
 /**
@@ -449,4 +465,161 @@ export function excludedSubmitRects(
     }
   }
   return rects
+}
+
+/** The fields of a Bombadil click fingerprint that identify a control (camelCase or trace snake_case). */
+export type ClickFingerprint = {
+  role?: string | null
+  tag?: string | null
+  inputType?: string | null
+  input_type?: string | null
+  href?: string | null
+  accessibleName?: string | null
+  accessible_name?: string | null
+  textContent?: string | null
+  text_content?: string | null
+  placeholder?: string | null
+}
+
+/**
+ * Map a recorded click fingerprint to the same `{ role, name }` key a `UiState`
+ * control carries, so a recorded `Click(button, "Project: alpha")` names the
+ * control exactly as the snapshot does.
+ */
+export function fingerprintControl(fp: ClickFingerprint): { role: string; name: string } {
+  const tag = fp.tag ?? ''
+  const role =
+    roleFromParts(fp.role, tag, fp.inputType ?? fp.input_type, Boolean(fp.href)) ||
+    tag.toLowerCase() ||
+    'element'
+  const raw =
+    fp.accessibleName ||
+    fp.accessible_name ||
+    fp.textContent ||
+    fp.text_content ||
+    fp.placeholder ||
+    ''
+  return { role, name: normalizeControlName(raw).name }
+}
+
+const COMPOSER_CONTROL_NAMES: ReadonlySet<string> = new Set([
+  'Send message',
+  'Queue message',
+  'Cancel turn',
+  'Add to chat'
+])
+
+/** True when a visible chat composer (editor or one of its controls) is on screen. */
+export function hasVisibleComposer(document: Document, window: Window): boolean {
+  const { client, entries } = collectControlEntries(document, window)
+  if (entries.some((entry) => COMPOSER_CONTROL_NAMES.has(entry.control.name))) return true
+  if (client === 'rune') return false
+  const hasLayout = documentHasLayout(document)
+  for (const editor of document.querySelectorAll('[data-composer-editor="true"]')) {
+    if (isElementVisible(editor, window, hasLayout, false)) return true
+  }
+  return false
+}
+
+const NON_CHAT_TAB = /^(Terminal\b|Automations$|Git History$|Settings$|Browser$|.*\.figcraft$)/i
+
+/** True when a visible non-chat surface (settings page, terminal, editor, canvas tab) covers the chat pane. */
+export function nonChatSurfaceActive(document: Document, window: Window): boolean {
+  const { client, entries } = collectControlEntries(document, window)
+  for (const { control } of entries) {
+    if (control.role === 'button' && control.name === 'Back to app') return true
+    if (control.role === 'tab' && control.state.selected && NON_CHAT_TAB.test(control.name)) {
+      return true
+    }
+  }
+  if (client === 'rune') return false
+  const hasLayout = documentHasLayout(document)
+  for (const el of document.querySelectorAll('.xterm, canvas[data-figcraft], .cm-editor')) {
+    if (isElementVisible(el, window, hasLayout, false)) return true
+  }
+  return false
+}
+
+/** Number of visible dialogs (`role=dialog|alertdialog`) on screen. */
+export function countOpenDialogs(document: Document, window: Window): number {
+  const { client, roots } = collectRoots(document, window)
+  const isMirror = client === 'rune'
+  const hasLayout = documentHasLayout(document)
+  let count = 0
+  for (const root of roots) {
+    for (const el of root.querySelectorAll(DIALOG_SELECTOR)) {
+      if (isElementVisible(el, window, hasLayout, isMirror)) count++
+    }
+  }
+  return count
+}
+
+const MENU_ITEM_ROLES: ReadonlySet<string> = new Set([
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio'
+])
+
+/**
+ * True when an overlay inside the open dialog owns Escape: an expanded
+ * combobox (such as the command palette over Preferences), an open menu, or a
+ * second dialog.
+ */
+export function hasInnerOverlay(state: Pick<UiState, 'controls'>, openDialogs: number): boolean {
+  if (openDialogs > 1) return true
+  return state.controls.some(
+    (c) => (c.role === 'combobox' && c.state.expanded === true) || MENU_ITEM_ROLES.has(c.role)
+  )
+}
+
+/** `escapeClosesDialog` applies only when a dialog is open and no inner overlay would take the Escape. */
+export function escapeMustCloseDialog(
+  state: Pick<UiState, 'dialog' | 'controls'>,
+  openDialogs: number
+): boolean {
+  return state.dialog !== null && !hasInnerOverlay(state, openDialogs)
+}
+
+export type Coord = number | [number, number]
+
+function coordOverlaps(coord: Coord, min: number, max: number): boolean {
+  if (typeof coord === 'number') return coord >= min && coord <= max
+  const [lo, hi] = coord
+  return hi >= min && lo <= max
+}
+
+/** A Bombadil default action, reduced to what the Report a bug guard needs. */
+export type DefaultActionView =
+  | { kind: 'click'; fingerprint: ClickFingerprint; x: Coord; y: Coord }
+  | { kind: 'key'; code: number }
+  | { kind: 'other' }
+
+export type Rect = { left: number; top: number; right: number; bottom: number }
+
+/**
+ * Guard for Bombadil's default clicks and keys. On Rune every default click is
+ * dropped while the Report a bug dialog is open, because mirror bounds and the
+ * drawn canvas disagree at zoom other than 1.0; named presses still exercise
+ * the dialog. On both clients clicks on Submit (by name or within 2 px of its
+ * box) and Enter inside the dialog are dropped.
+ */
+export function isDefaultActionAllowed(
+  action: DefaultActionView,
+  state: Pick<UiState, 'client' | 'dialog'>,
+  blockedRects: readonly Rect[]
+): boolean {
+  const reportOpen = state.dialog !== null && /report a bug/i.test(state.dialog)
+  if (action.kind === 'click') {
+    if (state.client === 'rune' && reportOpen) return false
+    if (isExcludedBugReportSubmit(fingerprintControl(action.fingerprint).name, state.dialog)) {
+      return false
+    }
+    return !blockedRects.some(
+      (rect) =>
+        coordOverlaps(action.x, rect.left - 2, rect.right + 2) &&
+        coordOverlaps(action.y, rect.top - 2, rect.bottom + 2)
+    )
+  }
+  if (action.kind === 'key') return !(reportOpen && action.code === 13)
+  return true
 }

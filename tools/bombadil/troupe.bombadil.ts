@@ -1,5 +1,5 @@
 import { always, eventually, next, now, weighted } from '@antithesishq/bombadil'
-import { isAction, type Range } from '@antithesishq/bombadil/actions'
+import { isAction } from '@antithesishq/bombadil/actions'
 import {
   type ActionTemplate,
   actions,
@@ -14,9 +14,15 @@ import {
 import { clicks, inputs, scroll, waitOnce } from '@antithesishq/bombadil/browser/defaults/actions'
 import {
   activeDialogControlKeys,
+  countOpenDialogs,
+  type DefaultActionView,
+  escapeMustCloseDialog,
   excludedSubmitRects,
   findControlElement,
+  hasVisibleComposer,
+  isDefaultActionAllowed,
   isExcludedBugReportSubmit,
+  nonChatSurfaceActive,
   PRESSABLE_ROLES,
   RUNE_MIRROR_SELECTOR,
   snapshotUi
@@ -36,14 +42,6 @@ function parseFirstActionSpec(raw: string | null): { role: string; name: string 
   const name = raw.slice(sep + 1).trim()
   if (!role || !name) return null
   return { role, name }
-}
-
-function rangeOverlaps(coord: Range, min: number, max: number): boolean {
-  if (typeof coord === 'number') {
-    return coord >= min && coord <= max
-  }
-  const [lo, hi] = coord
-  return hi >= min && lo <= max
 }
 
 const uiState = extract((state) => snapshotUi(state.document, state.window))
@@ -100,39 +98,11 @@ const blockedSubmitRects = extract((state) => excludedSubmitRects(state.document
 
 const dialogControlKeys = extract((state) => activeDialogControlKeys(state.document, state.window))
 
-const composerControl = extract((state) => {
-  const doc = state.document
-  if (doc.querySelector('[data-composer-editor="true"]')) return true
-  const composerNames = ['Send message', 'Queue message', 'Cancel turn', 'Add to chat']
-  for (const el of doc.querySelectorAll('button, [role="button"]')) {
-    const name = `${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`
-      .replace(/\s+/g, ' ')
-      .trim()
-    if (composerNames.some((wanted) => name.includes(wanted))) return true
-  }
-  return false
-})
+const composerControl = extract((state) => hasVisibleComposer(state.document, state.window))
 
-const nonChatTabActive = extract((state) => {
-  const doc = state.document
-  for (const el of doc.querySelectorAll('button, [role="button"]')) {
-    const label = `${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`
-      .replace(/\s+/g, ' ')
-      .trim()
-    if (label === 'Back to app') return true
-  }
-  const activeTab = doc.querySelector('[role="tab"][aria-selected="true"]')
-  if (activeTab) {
-    const name = `${activeTab.getAttribute('aria-label') ?? ''} ${activeTab.textContent ?? ''}`
-      .replace(/\s+/g, ' ')
-      .trim()
-    if (/^(Terminal\b|Automations$|Git History$|Settings$|Browser$|.*\.figcraft$)/i.test(name)) {
-      return true
-    }
-  }
-  if (doc.querySelector('.xterm, canvas[data-figcraft], .cm-editor')) return true
-  return false
-})
+const nonChatTabActive = extract((state) => nonChatSurfaceActive(state.document, state.window))
+
+const openDialogCount = extract((state) => countOpenDialogs(state.document, state.window))
 
 const pressedEscape = extract((state) => {
   const action = state.lastAction
@@ -231,27 +201,25 @@ const pressEscapeOnDialog = actions(() =>
   uiState.current.dialog !== null ? [{ PressKey: { code: 27 } }] : []
 )
 
+function toDefaultActionView(action: ActionTemplate): DefaultActionView {
+  if (isAction(action, 'Click')) {
+    const { fingerprint, point } = action.Click
+    return { kind: 'click', fingerprint, x: point.x, y: point.y }
+  }
+  if (isAction(action, 'DoubleClick')) {
+    const { fingerprint, point } = action.DoubleClick
+    return { kind: 'click', fingerprint, x: point.x, y: point.y }
+  }
+  if (isAction(action, 'PressKey')) return { kind: 'key', code: action.PressKey.code }
+  return { kind: 'other' }
+}
+
 function isAllowedDefaultAction(action: ActionTemplate): boolean {
-  const dialog = uiState.current.dialog
-  if (isAction(action, 'Click') || isAction(action, 'DoubleClick')) {
-    if (uiState.current.client === 'rune' && dialog && /report a bug/i.test(dialog)) return false
-    const payload = isAction(action, 'Click') ? action.Click : action.DoubleClick
-    const fp = payload.fingerprint
-    const name = fp.accessibleName || fp.textContent || ''
-    if (isExcludedBugReportSubmit(name, dialog)) return false
-    for (const rect of blockedSubmitRects.current) {
-      if (
-        rangeOverlaps(payload.point.x, rect.left - 2, rect.right + 2) &&
-        rangeOverlaps(payload.point.y, rect.top - 2, rect.bottom + 2)
-      ) {
-        return false
-      }
-    }
-  }
-  if (isAction(action, 'PressKey') && dialog && /report a bug/i.test(dialog)) {
-    if (action.PressKey.code === 13) return false
-  }
-  return true
+  return isDefaultActionAllowed(
+    toDefaultActionView(action),
+    uiState.current,
+    blockedSubmitRects.current
+  )
 }
 
 const safeClicks = clicks.filter(isAllowedDefaultAction)
@@ -294,7 +262,7 @@ export const chatRouteHasComposer = always(
 export const escapeClosesDialog = always(
   now(() => {
     const before = uiState.current.dialog
-    if (before === null) return true
+    if (!escapeMustCloseDialog(uiState.current, openDialogCount.current)) return true
     return next(
       now(() => pressedEscape.current).implies(
         eventually(() => uiState.current.dialog !== before).within(2, 'seconds')

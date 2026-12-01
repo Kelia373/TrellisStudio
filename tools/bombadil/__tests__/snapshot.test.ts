@@ -163,10 +163,98 @@ describe('snapshotUi', () => {
     expect(isUiState(state)).toBe(true)
   })
 
-  test('React and Rune mirror fixtures of the same screen share one fingerprint once normalized', () => {
-    const reactState = loadFixture('react-alpha-shared.dom', 'http://127.0.0.1:8196/#/c/chat-999-a')
+  test('pins the literal cross-client diff of the real alpha-chat captures', () => {
+    const reactState = loadFixture(
+      'react-alpha-chat.dom',
+      'http://127.0.0.1:8196/#/c/chat-2647487-1'
+    )
     const runeState = loadFixture(
-      'rune-alpha-shared.dom',
+      'rune-alpha-chat.dom',
+      'http://127.0.0.1:8196/rune/#/c/chat-2647487-1'
+    )
+    const key = (c: Pick<UiControl, 'role' | 'name'>) => `${c.role}|${c.name}`
+    const reactKeys = new Set(reactState.controls.map(key))
+    const runeKeys = new Set(runeState.controls.map(key))
+
+    const reactOnly = [...reactKeys].filter((k) => !runeKeys.has(k))
+    const runeOnly = [...runeKeys].filter((k) => !reactKeys.has(k))
+    expect(reactOnly).toEqual([
+      'button|Connected',
+      'button|Copy Code',
+      'button|Download diagram',
+      'button|Hide chats in alpha',
+      'button|How does the web client decide which routes rend…',
+      'button|More actions for How does the web client decide which routes rend…',
+      'button|More actions for alpha',
+      'button|More actions for beta',
+      'button|More actions for delta',
+      'button|More actions for gamma',
+      'button|New chat in beta',
+      'button|New chat in delta',
+      'button|New chat in gamma',
+      'button|Open automations',
+      'button|Project: alpha',
+      'button|Settings for alpha',
+      'button|Settings for beta',
+      'button|Settings for delta',
+      'button|Settings for gamma',
+      'button|Show server QR code',
+      'button|Switch agent. Currently Chat Scenario Agent',
+      'link|createHashRouter',
+      'textbox|Ask anything… (/ for commands, @ for files and chats)'
+    ])
+    expect(runeOnly).toEqual([
+      'button|Agent and model. Currently Chat Scenario Agent',
+      'button|Automations',
+      'button|Download',
+      'button|Message',
+      'button|Resume chat'
+    ])
+
+    // Shared pairs that appear a different number of times on each client.
+    const counts = (state: UiState) => {
+      const m = new Map<string, number>()
+      for (const c of state.controls) m.set(key(c), (m.get(key(c)) ?? 0) + 1)
+      return m
+    }
+    const reactCounts = counts(reactState)
+    const runeCounts = counts(runeState)
+    const countDiff = [...reactCounts]
+      .filter(([k, n]) => runeCounts.has(k) && runeCounts.get(k) !== n)
+      .map(([k, n]) => [k, n, runeCounts.get(k)])
+    expect(countDiff).toEqual([
+      ['button|Copy', 2, 3],
+      ['button|New chat', 1, 2],
+      ['button|View fullscreen', 2, 1]
+    ])
+
+    expect(fingerprint(reactState)).toBe('78f6ae68787480dc')
+    expect(fingerprint(runeState)).toBe('254e7257d00c1a80')
+
+    // The fingerprints differ for exactly those pairs: drop them and de-duplicate, and they match.
+    const diff = new Set([...reactOnly, ...runeOnly])
+    const sharedOnly = (state: UiState): UiState => {
+      const seen = new Set<string>()
+      return {
+        ...state,
+        controls: state.controls.filter((c) => {
+          const k = key(c)
+          if (diff.has(k) || seen.has(k)) return false
+          seen.add(k)
+          return true
+        })
+      }
+    }
+    expect(fingerprint(sharedOnly(reactState))).toBe(fingerprint(sharedOnly(runeState)))
+  })
+
+  test('normalization unit case: hand-minimized (not captured) React and Rune DOMs share one fingerprint', () => {
+    const reactState = loadFixture(
+      'react-normalization-minimal.dom',
+      'http://127.0.0.1:8196/#/c/chat-999-a'
+    )
+    const runeState = loadFixture(
+      'rune-normalization-minimal.dom',
       'http://127.0.0.1:8196/rune/#/c/chat-111-b'
     )
 

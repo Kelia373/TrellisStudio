@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- Hand-minimized normalization fixture, not a capture. Real captures: *-alpha-chat.dom. -->
 <html lang="en">
   <body>
     <canvas></canvas>

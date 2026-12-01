@@ -1,4 +1,3 @@
-import { validatePort } from './ports'
 /**
  * Seed a running `troupe-server` for Bombadil exploration using the parity
  * world definitions (`tools/parity/world.ts`) from this checkout.
@@ -13,6 +12,7 @@ import { scopedKey } from '../../src/shared/types/persistence.types'
 import { SCRIPT_PROMPTS } from '../parity/agent/script'
 import { AGENT, PROJECTS, type ProjectKey, TOKEN } from '../parity/world'
 import { commandId, connectWs, type WsClient } from '../parity/ws'
+import { validatePort } from './ports'
 
 export const DEFAULT_DEVICE_ID = 'bombadil-device'
 
@@ -38,6 +38,8 @@ export interface SeedOptions {
   deviceId?: string
   zoom?: number
   profile?: ViewportProfile
+  /** Exit code of the server run.ts spawned, or null while it runs; seeding fails once it is non-null. */
+  serverExitCode?: () => number | null
 }
 
 export interface SeedResult {
@@ -118,14 +120,39 @@ function seedAlphaRepo(dir: string): void {
   writeFile(dir, 'notes.txt', 'untracked notes\n')
 }
 
-async function waitForHealth(baseUrl: string): Promise<void> {
-  const deadline = Date.now() + HEALTH_TIMEOUT_MS
+/**
+ * Poll `/health` until it answers. When the caller owns the server process,
+ * fail as soon as it exits, even if some other server on the port answers.
+ */
+export async function waitForHealth(
+  baseUrl: string,
+  opts: {
+    serverExitCode?: () => number | null
+    timeoutMs?: number
+    probe?: (url: string) => Promise<boolean>
+  } = {}
+): Promise<void> {
+  const probe =
+    opts.probe ??
+    (async (url: string) => {
+      try {
+        return (await fetch(url)).ok
+      } catch {
+        return false
+      }
+    })
+  const exited = () => {
+    const code = opts.serverExitCode?.() ?? null
+    if (code !== null) {
+      throw new Error(`troupe-server exited (code ${code}) before /health answered`)
+    }
+  }
+  const deadline = Date.now() + (opts.timeoutMs ?? HEALTH_TIMEOUT_MS)
   while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${baseUrl}/health`)
-      if (res.ok) return
-    } catch {
-      // server still starting
+    exited()
+    if (await probe(`${baseUrl}/health`)) {
+      exited()
+      return
     }
     await Bun.sleep(200)
   }
@@ -177,7 +204,7 @@ export async function seedServer(opts: SeedOptions): Promise<SeedResult> {
     throw new Error(`invalid zoom level ${zoom} (expected 0.5..2.5)`)
   }
   const baseUrl = `http://127.0.0.1:${port}`
-  await waitForHealth(baseUrl)
+  await waitForHealth(baseUrl, { serverExitCode: opts.serverExitCode })
 
   const projectsRoot = path.join(opts.root, 'projects')
   rmSync(projectsRoot, { recursive: true, force: true })
@@ -277,7 +304,7 @@ export async function seedServer(opts: SeedOptions): Promise<SeedResult> {
   }
 }
 
-function parseCliArgs(argv: string[]): SeedOptions {
+export function parseSeedArgs(argv: string[]): SeedOptions {
   let port: number | undefined
   let token: string | undefined
   let root: string | undefined
@@ -327,9 +354,10 @@ function parseCliArgs(argv: string[]): SeedOptions {
     }
   }
 
-  if (port === undefined || !Number.isInteger(port)) {
+  if (port === undefined) {
     throw new Error('--port <8190-8199> is required')
   }
+  validatePort(port)
   return {
     port,
     token,
@@ -343,7 +371,7 @@ function parseCliArgs(argv: string[]): SeedOptions {
 
 if (import.meta.main) {
   try {
-    const opts = parseCliArgs(process.argv.slice(2))
+    const opts = parseSeedArgs(process.argv.slice(2))
     await seedServer(opts)
     console.log('seeded')
   } catch (error) {
