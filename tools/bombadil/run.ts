@@ -333,7 +333,7 @@ function dumpTraceJsonl(
     console.error('[bombadil] trace dump failed')
     return false
   }
-  writeFileSync(traceJsonlPath, proc.stdout)
+  writeFileSync(traceJsonlPath, proc.stdout, { flag: 'wx', mode: 0o600 })
   return true
 }
 
