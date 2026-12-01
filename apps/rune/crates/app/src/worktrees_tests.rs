@@ -170,7 +170,7 @@ fn the_advanced_branch_list_filters_and_picks() {
     let request = rt.state.worktrees.branch_reads;
     reply(
         &mut rt,
-        WorktreeFetch::Branches { project: "p-a".into(), request },
+        WorktreeFetch::Branches { project: "p-a".into(), request, root: "/w/alpha".into() },
         Ok(json!([{"name": "dev", "isRemote": false, "isCurrent": true, "hasOtherWorktree": false}, {"name": "origin/feat/a", "isRemote": true, "isCurrent": false, "hasOtherWorktree": false}])),
     );
     tap(&mut rt, "advanced");
@@ -215,13 +215,13 @@ fn a_failed_branch_read_offers_retry_and_a_stale_read_is_ignored() {
     let mut rt = desktop();
     open(&mut rt);
     let first = rt.state.worktrees.branch_reads;
-    reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request: first }, Err(HttpError::Network("down".into())));
+    reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request: first, root: "/w/alpha".into() }, Err(HttpError::Network("down".into())));
     assert!(rt.state.worktrees.dialog.as_ref().is_some_and(|d| d.branches_failed));
     rt.update_if(|s, _| {
         s.fetch_dialog_branches();
         true
     });
-    reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request: first }, Ok(json!([{ "name": "old" }])));
+    reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request: first, root: "/w/alpha".into() }, Ok(json!([{ "name": "old" }])));
     assert!(rt.state.worktrees.dialog.as_ref().is_some_and(|d| d.branches.is_empty() && d.branches_loading), "the stale reply is dropped");
 }
 
@@ -235,4 +235,13 @@ fn reopening_during_a_create_keeps_its_pending_result() {
     rt.update_if(|s, _| s.close_top());
     open(&mut rt);
     assert_eq!(rt.state.worktrees.dialog.as_ref().and_then(|d| d.creating.clone()), Some(id));
+}
+
+#[test]
+fn a_branch_list_from_an_old_folder_is_dropped() {
+    let mut rt = desktop();
+    open(&mut rt);
+    let request = rt.state.worktrees.branch_reads;
+    reply(&mut rt, WorktreeFetch::Branches { project: "p-a".into(), request, root: "/old".into() }, Ok(json!([{ "name": "x" }])));
+    assert!(rt.state.worktrees.dialog.as_ref().is_some_and(|d| d.branches.is_empty()));
 }

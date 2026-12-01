@@ -29,7 +29,7 @@ pub const NEW_WORKTREE: &str = "new-worktree";
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorktreeFetch {
     /// `GET /worktree/branches` for one opening of the dialog.
-    Branches { project: String, request: u64 },
+    Branches { project: String, request: u64, root: String },
     /// The streamed `POST /worktree/create` of a progress op.
     Create { progress: String },
     /// `POST /worktree/create-symlinks` after the dialog's create; the terminal opens after it.
@@ -179,7 +179,7 @@ impl State {
         d.branches_failed = false;
         let project = d.project.clone();
         let http = HttpRequest::get(&format!("/worktree/branches?projectPath={}", ui::composer::encode_query(&path)));
-        self.worktree_request(http, WorktreeFetch::Branches { project, request });
+        self.worktree_request(http, WorktreeFetch::Branches { project, request, root: path });
     }
 
     /// The `worktreeCreate` key: the dialog for the active project when it is a git repo.
@@ -303,7 +303,12 @@ impl State {
 
     pub(crate) fn worktree_replied(&mut self, tag: WorktreeFetch, result: Result<Value, HttpError>) {
         match tag {
-            WorktreeFetch::Branches { project, request } => self.worktree_branches(&project, request, result),
+            WorktreeFetch::Branches { project, request, root } => {
+                // A reply for a folder the project no longer has is dropped.
+                if self.project_by_id(&project).and_then(|p| p.path.as_deref()) == Some(root.as_str()) {
+                    self.worktree_branches(&project, request, result);
+                }
+            }
             WorktreeFetch::Create { progress } => self.worktree_created(&progress, result),
             WorktreeFetch::Symlinks { name, branch, project, path } => {
                 self.worktree_symlinked(&name, &branch, result);
