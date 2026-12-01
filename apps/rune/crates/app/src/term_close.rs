@@ -64,9 +64,19 @@ impl State {
     /// the record says `false`, as its default is `true`).
     pub(crate) fn sync_terminal_close_setting(&mut self) {
         self.workspace.confirm_terminal_close = self.settings.get("confirmTerminalClose") != &Value::Bool(false);
-        // A confirm that went away unanswered (a project switch) takes its box with it.
-        if self.workspace.confirm_terminal.is_none() {
+        // The confirm is an overlay, so the phone's Back (`close_top`) and the back stack
+        // cancel it; a confirm that went away unanswered (a project switch) takes its box
+        // and its overlay with it.
+        let open = self.overlays.is_open(KEY);
+        if self.workspace.confirm_terminal.is_some() {
+            if !open {
+                self.overlays.open(KEY);
+            }
+        } else {
             self.terms.close_remember = false;
+            if open {
+                self.close(KEY);
+            }
         }
     }
 
@@ -77,10 +87,12 @@ impl State {
         }
         log::info!("[term] closing a terminal after its confirm");
         self.workspace.close_terminal_confirmed();
+        self.close(KEY);
     }
 
     pub(crate) fn cancel_terminal_close(&mut self) {
         self.terms.close_remember = false;
         self.workspace.cancel_terminal_close();
+        self.close(KEY);
     }
 }

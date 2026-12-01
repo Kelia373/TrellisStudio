@@ -111,6 +111,11 @@ impl State {
         match key {
             // A rename still open when the drawer goes is kept, as React's field does on blur.
             crate::DRAWER => self.drawer_end_rename(true),
+            // Back, or the stack closing under it, cancels "Close Terminal".
+            crate::term_close::KEY => {
+                self.terms.close_remember = false;
+                self.workspace.cancel_terminal_close();
+            }
             crate::ssh::EDITOR => {
                 self.ssh.form.password = TextEdit::default();
                 self.ssh.form.passphrase = TextEdit::default();

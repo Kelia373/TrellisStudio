@@ -285,3 +285,28 @@ fn a_row_leaves_snapshots_to_show_its_terminal() {
     rt.state.drawer_select_terminal(&first.pane, &first.tab);
     assert_eq!(rt.state.route, crate::Route::Workspace);
 }
+
+#[test]
+fn back_cancels_close_terminal_and_a_row_leaves_another_panes_fullscreen() {
+    let mut rt = drawer(&["pty-1", "pty-2"]);
+    let first = rows(&rt.state).remove(0);
+    tap(&mut rt, &format!("drawer-terminal-close-{}", first.tab));
+    rt.frame(0.3);
+    assert!(rt.state.overlays.is_open(CLOSE_KEY), "the confirm is on the back stack");
+    rt.update_if(|s, _| s.close_top());
+    rt.frame(0.4);
+    assert!(rt.state.workspace.confirm_terminal.is_none(), "Back cancelled it");
+    assert_eq!(rows(&rt.state).len(), 2);
+
+    use model::workspace::{Event, Position};
+    let (main, _) = active(&rt.state);
+    let tabs = rows(&rt.state);
+    rt.update_if(|s, _| {
+        s.workspace.step(Event::MoveTabToNewSplit(tabs[0].tab.clone(), main.clone(), main.clone(), Position::Right));
+        s.workspace.step(Event::TogglePaneFullscreen(main.clone()));
+        true
+    });
+    let other = rows(&rt.state).into_iter().find(|r| r.terminal == "pty-1").expect("pty-1");
+    rt.state.drawer_select_terminal(&other.pane, &other.tab);
+    assert_eq!(active(&rt.state), (other.pane.clone(), Some(other.tab.clone())), "the picked terminal shows");
+}

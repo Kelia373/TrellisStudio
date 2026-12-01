@@ -168,6 +168,10 @@ impl State {
         self.leave_quick_view("drawer-terminal");
         // Snapshots over the workspace would keep hiding it too.
         self.route = crate::Route::Workspace;
+        // A fullscreen pane would keep the active pane on itself.
+        if self.workspace.tree().fullscreen_pane_id.as_deref().is_some_and(|full| full != pane) {
+            self.workspace.step(model::workspace::Event::ClearFullscreenPane);
+        }
         self.workspace.select(pane, tab);
         self.close(DRAWER);
     }
@@ -181,8 +185,11 @@ impl State {
         self.sync_terminal_close_setting();
         self.workspace.close(tab);
         if self.workspace.confirm_terminal.is_some() {
+            // Before the confirm takes its place on the stack: closing the drawer closes what
+            // opened above it.
             self.close(DRAWER);
         }
+        self.sync_terminal_close_setting();
     }
 
     /// The drawer's section tabs: a rename still open is kept, as on blur.

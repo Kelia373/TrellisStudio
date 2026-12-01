@@ -163,6 +163,8 @@ impl State {
         if let Reply::Tab(Some(tab)) = model::workspace::query(&self.workspace.store, Query::GetActiveTab) {
             self.sync_terminal_close_setting();
             self.workspace.close(tab.id());
+            // A terminal's confirm goes on the overlay stack now, not at the next poll.
+            self.sync_terminal_close_setting();
         }
     }
 
