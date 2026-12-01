@@ -42,6 +42,8 @@ pub struct Run {
     pub waiting: Option<Call>,
     pub project_id: Option<String>,
     toast: u64,
+    /// The request made while no server link existed; sent once one does.
+    pub(crate) held: Option<HttpRequest>,
 }
 
 #[derive(Debug, Default)]
@@ -188,7 +190,7 @@ impl State {
         let id = self.new_project.next_run;
         log::info!("[new-project] run {id}: {}", creation.template().id);
         let next = creation.start();
-        self.new_project.runs.push(Run { id, creation, waiting: None, project_id: None, toast });
+        self.new_project.runs.push(Run { id, creation, waiting: None, project_id: None, toast, held: None });
         self.close(NEW_PROJECT);
         self.advance_run(id, next);
     }
@@ -215,7 +217,10 @@ impl State {
                 self.new_project.runs[at].waiting = Some(call);
                 match &mut self.host {
                     Some(host) => host.request(request, Fetch::NewProject(id)),
-                    None => log::warn!("[new-project] run {id}: no server link"),
+                    None => {
+                        log::info!("[new-project] run {id}: held until the server link exists");
+                        self.new_project.runs[at].held = Some(request);
+                    }
                 }
             }
             Next::Register => {
@@ -259,6 +264,17 @@ impl State {
                 log::warn!("[new-project] run {id} failed");
                 self.toasts.dismiss(run.toast);
                 self.toast_error(&format!("Setup failed: {message}"), "");
+            }
+        }
+    }
+
+    /// Sends the calls runs held while there was no server link (Create before the setup or
+    /// token screen connected).
+    pub(crate) fn new_project_flush(&mut self) {
+        let Some(host) = &mut self.host else { return };
+        for run in &mut self.new_project.runs {
+            if let Some(request) = run.held.take() {
+                host.request(request, Fetch::NewProject(run.id));
             }
         }
     }

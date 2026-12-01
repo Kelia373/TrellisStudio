@@ -316,6 +316,6 @@ fn picker(s: &State, t: &'static Tokens, phone: bool, window_h: f32, layer: &mut
     let list = col().key("picker-listing").w_full().min_h(200.0).max_h(listing_max(window_h)).scroll(rune::ScrollSpec { stick_bottom: false }).child(listing);
     let cancel = Button::new("Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).build(t).key("picker-cancel").on_press(|s: &mut State| s.close(PICKER));
     let select = Button::new("Select Current Folder").size(ButtonSize::Sm).disabled(p.current.is_empty()).build(t).key("picker-select").on_press(|s: &mut State| s.folder_picker_select());
-    let modal = Modal::new(PICKER, "Select Project Folder").width(560.0).child(col().w_full().gap(8.0).child(bar).child(list));
+    let modal = Modal::new(PICKER, "Select Project Folder").width(560.0).max_height(window_h).child(col().w_full().gap(8.0).child(bar).child(list));
     footer(modal, phone, cancel, select).open(true).on_close(|s: &mut State| s.close(PICKER)).build(t, layer);
 }

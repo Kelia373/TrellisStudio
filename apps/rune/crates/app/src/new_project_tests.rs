@@ -63,6 +63,16 @@ fn waiting(rt: &Runtime<State>) -> Option<Call> {
     rt.state.new_project.runs.first().and_then(|r| r.waiting.clone())
 }
 
+#[test]
+fn a_run_made_before_the_link_holds_its_call_until_one_exists() {
+    let mut rt = opened((1280.0, 800.0));
+    typed(&mut rt, "/w/late");
+    tap(&mut rt, "create");
+    assert!(rt.state.new_project.runs[0].held.is_some(), "no link: the mkdir is held, not dropped");
+    rt.state.new_project_flush();
+    assert!(rt.state.new_project.runs[0].held.is_some(), "still no link");
+}
+
 fn answer(rt: &mut Runtime<State>, value: Result<Value, &str>) {
     let id = rt.state.new_project.runs[0].id;
     rt.state.answer_run(id, value.map_err(str::to_owned));

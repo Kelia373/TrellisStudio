@@ -527,6 +527,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.note_composer_focus(tx.focused());
     changed |= state.drain_attachments();
     changed |= state.new_project_tick();
+    state.new_project_flush();
     let next_picker = state.folder_picker_tick(now);
     state.attach_tick();
     state.prune_thumbs();
