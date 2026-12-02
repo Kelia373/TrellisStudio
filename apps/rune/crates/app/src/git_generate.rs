@@ -88,8 +88,10 @@ impl State {
     }
 
     /// Whether a commit box on `cwd` is on screen: the panel's, or a Git tab's.
-    fn git_shows_box(&self, cwd: &str) -> bool {
-        self.git_cwd().as_deref() == Some(cwd) || self.git_other_cwds().iter().any(|c| c == cwd)
+    pub(crate) fn git_shows_box(&self, cwd: &str) -> bool {
+        let key = model::workspace::normalize_path(cwd);
+        let same = |c: &String| model::workspace::normalize_path(c) == key;
+        self.git_cwd().as_ref().is_some_and(same) || self.git_other_cwds().iter().any(same)
     }
 
     /// The staged paths of `cwd`, each once, in status order.

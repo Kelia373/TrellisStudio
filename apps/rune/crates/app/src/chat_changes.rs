@@ -165,7 +165,6 @@ impl State {
     fn time_first_read(&mut self, session: &str) -> Option<f64> {
         let first = self.chat_changes(session).is_some_and(|v| v.first_read);
         let ui = &mut self.chat.changes;
-        ui.first_read_since.retain(|s, _| s == session);
         if !first {
             ui.first_read_since.remove(session);
             return None;
@@ -196,15 +195,22 @@ impl State {
             self.chat.selection.drop_held();
         }
         self.release_closed_watches();
+        // Only the visible chat's first read is timed: a chat shown no more drops its timer.
+        self.chat.changes.first_read_since.retain(|s, _| visible.as_ref() == Some(s));
         if self.status != client::link::Status::Live {
+            self.chat.changes.first_read_since.clear();
             return None;
         }
         let session = visible?;
         // A closed chat's agent changes nothing more: no reads, no watch.
         if self.chat.acp.sessions.get(&session).is_none_or(|s| s.status == SessionStatus::Closed) {
+            self.chat.changes.first_read_since.clear();
             return None;
         }
-        let cwd = self.chat_cwd(&session)?;
+        let Some(cwd) = self.chat_cwd(&session) else {
+            self.chat.changes.first_read_since.clear();
+            return None;
+        };
         let skeleton = self.time_first_read(&session);
         let tools = self.chat.acp.tool_calls.get(&session).map_or(&[][..], Vec::as_slice);
         let trigger = (tools.len(), settled(tools), ui::chat::turn_active(&self.chat.acp, &session));
@@ -313,11 +319,13 @@ impl State {
     /// (`GitPanel cwd={tab.cwd}`) and in the Git sheet on the phone (`openGitSheet(session.cwd)`).
     pub(crate) fn open_git_changes(&mut self, session: &str, phone: bool) {
         self.chat.changes.open = None;
-        let Some(cwd) = self.chat_cwd(session) else { return };
+        let cwd = self.chat_cwd(session);
         if phone {
-            self.open_git_sheet(Some(cwd));
+            // A chat with no folder of its own: the project's sheet.
+            self.open_git_sheet(cwd);
             return;
         }
+        let Some(cwd) = cwd else { return };
         log::info!("[chat-changes] open the Git tab for the chat's folder");
         self.workspace.step(model::workspace::Event::AddGitTab(cwd, None));
     }

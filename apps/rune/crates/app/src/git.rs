@@ -10,7 +10,7 @@ use client::http::{HttpError, HttpRequest, Method};
 use model::git::{self, Effect, Event, Failure, Outcome, TaskId};
 use model::prefs::ClientFields;
 use model::projects::{Event as ProjectEvent, ProjectUpdates};
-use model::workspace::Tab;
+use model::workspace::{Tab, normalize_path};
 use rune::TextEdit;
 use rune_kit::diff::{Annotation, DiffState};
 use ui::git::hunk::{self, HunkAction};
@@ -141,7 +141,7 @@ pub struct GitUi {
     /// Per diff tab: the diff text its view was built from, the view, and its hunk actions.
     pub diff_views: HashMap<String, WorkingDiffView>,
     /// The commit boxes of the Git tabs on other working copies than the panel's (a
-    /// worktree), by working copy: each Git tab keeps its own message (`useGitActions` per
+    /// worktree), by normalized working copy path: each Git tab keeps its own message (`useGitActions` per
     /// `GitPanel`). The panel's box is `summary`, `description` and `amend`.
     pub(crate) others: HashMap<String, CommitDraft>,
     /// What an unknown working copy's box shows.
@@ -232,7 +232,7 @@ impl State {
 
     /// Whether `cwd`'s commit box is the panel's (`summary`, `description`, `amend`).
     fn panel_draft(&self, cwd: &str) -> bool {
-        self.git_cwd().as_deref() == Some(cwd)
+        self.git_cwd().is_some_and(|panel| normalize_path(&panel) == normalize_path(cwd))
     }
 
     /// `cwd`'s commit summary.
@@ -240,7 +240,7 @@ impl State {
         if self.panel_draft(cwd) {
             return &self.git.summary;
         }
-        self.git.others.get(cwd).map_or(&self.git.blank, |d| &d.summary)
+        self.git.others.get(&normalize_path(cwd)).map_or(&self.git.blank, |d| &d.summary)
     }
 
     /// `cwd`'s commit description.
@@ -248,12 +248,12 @@ impl State {
         if self.panel_draft(cwd) {
             return &self.git.description;
         }
-        self.git.others.get(cwd).map_or(&self.git.blank, |d| &d.description)
+        self.git.others.get(&normalize_path(cwd)).map_or(&self.git.blank, |d| &d.description)
     }
 
     /// Whether `cwd`'s commit box amends.
     pub(crate) fn git_amend(&self, cwd: &str) -> bool {
-        if self.panel_draft(cwd) { self.git.amend } else { self.git.others.get(cwd).is_some_and(|d| d.amend) }
+        if self.panel_draft(cwd) { self.git.amend } else { self.git.others.get(&normalize_path(cwd)).is_some_and(|d| d.amend) }
     }
 
     /// `cwd`'s commit box to edit: summary, description and amend.
@@ -262,7 +262,7 @@ impl State {
             let g = &mut self.git;
             return (&mut g.summary, &mut g.description, &mut g.amend);
         }
-        let d = self.git.others.entry(cwd.to_owned()).or_default();
+        let d = self.git.others.entry(normalize_path(cwd)).or_default();
         (&mut d.summary, &mut d.description, &mut d.amend)
     }
 
@@ -294,6 +294,24 @@ impl State {
         log::info!("[git] Git sheet opened");
         self.git.sheet = Some((cwd, project));
         self.overlays.open(GIT_SHEET);
+    }
+
+    /// The sheet's folder is a snapshot: the sheet closes when another project becomes active
+    /// or the active project has no path (`useTabOpeners`' close effect); a closed sheet
+    /// forgets its folder.
+    fn git_sheet_tick(&mut self) {
+        if !self.overlays.is_open(GIT_SHEET) {
+            self.git.sheet = None;
+            return;
+        }
+        let active = self.active_project().map(|p| (p.id.clone(), p.path.as_deref().is_some_and(|path| !path.trim().is_empty())));
+        let moved = self.git.sheet.as_ref().is_some_and(|(_, project)| active.as_ref().map(|(id, _)| id) != Some(project));
+        let no_path = !active.is_some_and(|(_, has_path)| has_path);
+        if moved || no_path {
+            log::info!("[git] Git sheet closed: its project is no longer the active one");
+            self.close(GIT_SHEET);
+            self.git.sheet = None;
+        }
     }
 
     /// The working copies shown apart from the panel's: the Git tabs', and the phone sheet's
@@ -472,6 +490,8 @@ impl State {
     /// Each frame: the poll, trailing diff-stat reads, diffs the open diff tabs need, and the
     /// project's branch. Returns the next time it wants to run.
     pub(crate) fn git_tick(&mut self) -> Option<f64> {
+        // Before the link check: a project switch closes the sheet even while offline.
+        self.git_sheet_tick();
         if self.status != client::link::Status::Live {
             return None;
         }
@@ -483,17 +503,6 @@ impl State {
         };
         for cwd in due {
             self.git_step(Event::DiffStatDue(cwd));
-        }
-        // The sheet's folder is a snapshot: it closes when another project becomes active.
-        match &self.git.sheet {
-            Some((_, project)) if self.overlays.is_open(GIT_SHEET) => {
-                if self.active_project().map(|p| p.id.as_str()) != Some(project.as_str()) {
-                    self.close(GIT_SHEET);
-                    self.git.sheet = None;
-                }
-            }
-            Some(_) => self.git.sheet = None,
-            None => {}
         }
         let cwd = self.git_cwd()?;
         let fresh = matches!(&self.git.read, Some((read, at)) if *read == cwd && self.now - at < POLL_SECS);
@@ -539,7 +548,8 @@ impl State {
         let cwds: Vec<String> = self.git_other_cwds().into_iter().filter(|c| c != panel).collect();
         self.git.tab_reads.retain(|cwd, _| cwds.contains(cwd));
         // A closed Git tab's message goes with it, as its `GitPanel` unmounts.
-        self.git.others.retain(|cwd, _| cwds.contains(cwd));
+        let shown: HashSet<String> = cwds.iter().map(|c| normalize_path(c)).collect();
+        self.git.others.retain(|cwd, _| shown.contains(cwd));
         for cwd in &cwds {
             let read = self.git.tab_reads.get(cwd).copied();
             if read.is_some_and(|at| self.now - at < POLL_SECS) {
@@ -831,6 +841,13 @@ impl State {
     /// The amend confirm's Amend: the commit it asked about.
     pub(crate) fn git_confirm_amend(&mut self) {
         match self.git.amend_cwd.clone() {
+            // Its Git tab or sheet closed meanwhile: nothing is committed there.
+            Some(cwd) if !self.git_shows_box(&cwd) => {
+                log::info!("[git] amend confirm closed: its working copy is no longer shown");
+                self.git.amend_cwd = None;
+                self.close(AMEND_CONFIRM);
+                self.toast_error("This working copy is no longer open", "Open it again to amend the commit.");
+            }
             Some(cwd) => self.git_commit_in(&cwd, true),
             None => self.git_commit(true),
         }

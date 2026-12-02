@@ -56,18 +56,23 @@ fn spawned(s: &mut crate::State, call: u64, id: &str) {
     });
 }
 
-/// The terminal layouts written so far, oldest first.
-fn layout_writes(s: &crate::State) -> Vec<serde_json::Value> {
+/// The terminal layout calls sent since the hydration read (call 8), oldest first: (call,
+/// written value or None for a read).
+fn layout_calls(s: &crate::State) -> Vec<(u64, Option<serde_json::Value>)> {
     s.sync
         .sent
         .iter()
         .filter_map(|c| match c {
-            client::ws::Command::Call { payload, .. } if payload["key"].as_str().is_some_and(|k| k.ends_with("/terminals/p-a")) && payload.get("value").is_some() => {
-                Some(payload["value"]["data"].clone())
+            client::ws::Command::Call { call, payload, .. } if *call > 8 && payload["key"].as_str().is_some_and(|k| k.ends_with("/terminals/p-a")) => {
+                Some((*call, payload.get("value").map(|v| v["data"].clone())))
             }
             _ => None,
         })
         .collect()
+}
+
+fn layout_writes(s: &crate::State) -> Vec<serde_json::Value> {
+    layout_calls(s).into_iter().filter_map(|(_, v)| v).collect()
 }
 
 /// Alpha on screen with its workspace record and terminal layout read (`saved` terminals).
@@ -75,30 +80,146 @@ fn alpha_with_layout(saved: serde_json::Value) -> crate::State {
     let mut s = crate::tests::showing_alpha();
     s.apply(crate::tests::read_reply(7, serde_json::Value::Null));
     s.apply(crate::tests::read_reply(8, saved));
-    s.persist_workspace();
+    s.terminal_layout_tick();
     s
+}
+
+/// Lets the debounce run out and answers the re-read with `fresh`; returns the value written,
+/// its write left unanswered.
+fn save(s: &mut crate::State, fresh: serde_json::Value) -> Option<serde_json::Value> {
+    let before = layout_calls(s).len();
+    let due = s.terminal_layout_tick()?;
+    s.now = due;
+    s.terminal_layout_tick();
+    let calls = layout_calls(s);
+    let (read, value) = calls.get(before).cloned().expect("the key is read again first");
+    assert!(value.is_none(), "a read, not a write");
+    s.apply(crate::tests::read_reply(read, fresh));
+    layout_calls(s).get(before + 1).and_then(|(_, v)| v.clone())
+}
+
+/// Answers the last layout write.
+fn answer_write(s: &mut crate::State, result: Result<Option<serde_json::Value>, troupe_protocol::ws::WsError>) {
+    let (call, _) = layout_calls(s).into_iter().rev().find(|(_, v)| v.is_some()).expect("a write");
+    s.apply(client::ws::Output::Reply { call, result });
+}
+
+fn tab_of(s: &crate::State, id: &str) -> (String, String) {
+    model::workspace::leaves(s.workspace.root())
+        .into_iter()
+        .find_map(|leaf| {
+            let tab = leaf.tabs.iter().find(|t| matches!(t, model::workspace::Tab::Terminal { terminal_id, .. } if terminal_id == id))?;
+            Some((leaf.id.clone(), tab.id().to_owned()))
+        })
+        .expect("the terminal's tab")
 }
 
 #[test]
 fn terminal_names_are_saved_in_the_projects_terminal_layout() {
     let mut s = alpha_with_layout(serde_json::Value::Null);
-    assert!(layout_writes(&s).is_empty(), "nothing changed since the read");
+    assert!(layout_calls(&s).is_empty(), "nothing changed since the read");
     spawned(&mut s, 41, "pty-1");
     // The attach names it; a test state has no terminal link to attach with.
     s.terms.names.insert("pty-1".into(), "Terminal 1".into());
-    s.persist_workspace();
-    let writes = layout_writes(&s);
-    let last = writes.last().expect("the new terminal is saved");
-    assert_eq!(last["terminals"][0]["id"], "pty-1");
-    assert_eq!(last["terminals"][0]["name"], "Terminal 1");
-    assert_eq!(last["terminals"][0]["cwd"], "/a");
-    assert_eq!(last["activeTerminalId"], "pty-1");
-    s.persist_workspace();
-    assert_eq!(layout_writes(&s).len(), writes.len(), "an unchanged layout is not written again");
+    let due = s.terminal_layout_tick().expect("a debounced save");
+    assert!(layout_calls(&s).is_empty(), "nothing goes before the debounce");
+    assert!((due - s.now - 0.5).abs() < 1e-9);
+    let written = save(&mut s, serde_json::Value::Null).expect("the new terminal is saved");
+    assert_eq!(written["terminals"][0]["id"], "pty-1");
+    assert_eq!(written["terminals"][0]["name"], "Terminal 1");
+    assert_eq!(written["terminals"][0]["cwd"], "/a");
+    assert_eq!(written["activeTerminalId"], "pty-1");
+    answer_write(&mut s, Ok(None));
+    assert_eq!(s.terminal_layout_tick(), None, "an unchanged layout is not saved again");
     s.phone.rename = Some(("pty-1".into(), rune::TextEdit::new("server")));
     s.drawer_end_rename(true);
-    s.persist_workspace();
-    assert_eq!(layout_writes(&s).last().expect("the rename is saved")["terminals"][0]["name"], "server");
+    let written = save(&mut s, json!({ "terminals": [written["terminals"][0].clone()] })).expect("the rename is saved");
+    assert_eq!(written["terminals"][0]["name"], "server");
+}
+
+#[test]
+fn an_entry_react_added_after_runes_read_survives_runes_write() {
+    let mut s = alpha_with_layout(serde_json::Value::Null);
+    spawned(&mut s, 41, "pty-1");
+    s.terms.names.insert("pty-1".into(), "Terminal 1".into());
+    let react = json!({ "id": "react-9", "name": "dev server", "shell": "zsh", "transcript": "ready\n" });
+    let fresh = json!({ "activeTerminalId": "react-9", "terminals": [react.clone()] });
+    let written = save(&mut s, fresh).expect("a write");
+    let ids: Vec<&str> = written["terminals"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+    assert_eq!(ids, ["react-9", "pty-1"]);
+    assert_eq!(written["terminals"][0], react, "React's entry and its transcript are kept");
+    assert_eq!(written["activeTerminalId"], "pty-1", "Rune's active terminal is its change");
+}
+
+#[test]
+fn a_closed_terminal_is_dropped_and_others_are_kept() {
+    let saved = json!({ "terminals": [{ "id": "pty-1", "name": "a", "shell": "bash" }, { "id": "old", "name": "b", "shell": "bash" }] });
+    let mut s = alpha_with_layout(saved.clone());
+    spawned(&mut s, 41, "pty-1");
+    let first = save(&mut s, saved.clone()).expect("the attach is saved");
+    answer_write(&mut s, Ok(None));
+    s.reap_closed_tabs();
+    let (pane, tab) = tab_of(&s, "pty-1");
+    s.workspace.step(model::workspace::Event::CloseTab(pane, tab));
+    s.reap_closed_tabs();
+    let written = save(&mut s, first).expect("the close is saved");
+    let ids: Vec<&str> = written["terminals"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+    assert_eq!(ids, ["old"], "only the terminal closed here goes");
+}
+
+#[test]
+fn an_active_terminal_change_is_debounced_and_failures_retry_only_when_transient() {
+    let mut s = alpha_with_layout(serde_json::Value::Null);
+    spawned(&mut s, 41, "pty-1");
+    spawned(&mut s, 42, "pty-2");
+    let written = save(&mut s, serde_json::Value::Null).expect("saved");
+    assert_eq!(written["activeTerminalId"], "pty-2");
+    answer_write(&mut s, Ok(None));
+    let (pane, tab) = tab_of(&s, "pty-1");
+    s.workspace.step(model::workspace::Event::SetActiveTab(pane.clone(), tab));
+    s.terminal_layout_tick();
+    s.now += 0.2;
+    let (_, back) = tab_of(&s, "pty-2");
+    s.workspace.step(model::workspace::Event::SetActiveTab(pane, back));
+    assert_eq!(s.terminal_layout_tick(), None, "clicking back before the debounce saves nothing");
+    let before = layout_calls(&s).len();
+    s.now += 1.0;
+    s.terminal_layout_tick();
+    assert_eq!(layout_calls(&s).len(), before);
+    let err = |code: &str| troupe_protocol::ws::WsError { code: code.into(), message: String::new(), details: None };
+    let (pane, tab) = tab_of(&s, "pty-1");
+    s.workspace.step(model::workspace::Event::SetActiveTab(pane, tab));
+    assert_eq!(save(&mut s, written.clone()).expect("saved")["activeTerminalId"], "pty-1");
+    answer_write(&mut s, Err(err("STORE_UNAVAILABLE")));
+    let due = s.terminal_layout_tick().expect("a transient failure is tried again");
+    s.now = due;
+    s.terminal_layout_tick();
+    let read = layout_calls(&s).last().cloned().expect("read again");
+    s.apply(crate::tests::read_reply(read.0, written.clone()));
+    answer_write(&mut s, Err(err("STORE_VALUE_TOO_LARGE")));
+    let writes = layout_writes(&s).len();
+    s.now += 60.0;
+    assert_eq!(s.terminal_layout_tick(), None, "a size refusal is not tried again");
+    assert_eq!(layout_writes(&s).len(), writes);
+}
+
+#[test]
+fn transient_failures_stop_after_the_cap() {
+    let mut s = alpha_with_layout(serde_json::Value::Null);
+    spawned(&mut s, 41, "pty-1");
+    save(&mut s, serde_json::Value::Null).expect("saved");
+    let err = troupe_protocol::ws::WsError { code: "closed".into(), message: String::new(), details: None };
+    answer_write(&mut s, Err(err.clone()));
+    for _ in 0..3 {
+        let due = s.terminal_layout_tick().expect("tried again");
+        s.now = due;
+        s.terminal_layout_tick();
+        let read = layout_calls(&s).last().cloned().expect("read again");
+        s.apply(crate::tests::read_reply(read.0, serde_json::Value::Null));
+        answer_write(&mut s, Err(err.clone()));
+    }
+    s.now += 600.0;
+    assert_eq!(s.terminal_layout_tick(), None, "three retries, then it waits for the next change");
 }
 
 #[test]
@@ -111,47 +232,6 @@ fn a_restored_terminal_takes_its_saved_name() {
     assert_eq!(s.terms.names.get("pty-1").map(String::as_str), Some("server"), "the name it had before the restart");
 }
 
-/// The call of the last terminal layout write.
-fn last_layout_call(s: &crate::State) -> u64 {
-    s.sync
-        .sent
-        .iter()
-        .rev()
-        .find_map(|c| match c {
-            client::ws::Command::Call { call, payload, .. } if payload["key"].as_str().is_some_and(|k| k.ends_with("/terminals/p-a")) && payload.get("value").is_some() => Some(*call),
-            _ => None,
-        })
-        .expect("a layout write")
-}
-
-#[test]
-fn a_new_active_terminal_and_a_failed_write_are_saved_again() {
-    let mut s = alpha_with_layout(serde_json::Value::Null);
-    spawned(&mut s, 41, "pty-1");
-    spawned(&mut s, 42, "pty-2");
-    s.persist_workspace();
-    assert_eq!(layout_writes(&s).last().expect("saved")["activeTerminalId"], "pty-2");
-    let pane = s.workspace.tree().active_pane_id.clone();
-    let tab = model::workspace::leaves(s.workspace.root())
-        .into_iter()
-        .flat_map(|leaf| leaf.tabs.iter())
-        .find(|t| matches!(t, model::workspace::Tab::Terminal { terminal_id, .. } if terminal_id == "pty-1"))
-        .map(|t| t.id().to_owned())
-        .expect("pty-1's tab");
-    s.workspace.step(model::workspace::Event::SetActiveTab(pane, tab));
-    s.persist_workspace();
-    assert_eq!(layout_writes(&s).last().expect("saved")["activeTerminalId"], "pty-1", "picking another terminal is saved");
-    let writes = layout_writes(&s).len();
-    let call = last_layout_call(&s);
-    s.apply(client::ws::Output::Reply { call, result: Err(troupe_protocol::ws::WsError { code: "STORE".into(), message: "disk".into(), details: None }) });
-    s.now += 1.0;
-    s.persist_workspace();
-    assert_eq!(layout_writes(&s).len(), writes, "a failed write waits before it is tried again");
-    s.now += 5.0;
-    s.persist_workspace();
-    assert_eq!(layout_writes(&s).len(), writes + 1, "then the layout is written again");
-}
-
 #[test]
 fn a_restore_reply_after_a_project_switch_names_from_its_own_project() {
     let mut s = alpha_with_layout(serde_json::Value::Null);
@@ -160,4 +240,23 @@ fn a_restore_reply_after_a_project_switch_names_from_its_own_project() {
     let reply = json!({ "projectId": "p-b", "terminals": [{ "id": "pty-7", "shell": "bash", "cwd": "/b", "pid": 8, "cols": 80, "rows": 24, "claim": "c2" }] });
     s.terminal_restored(91, Ok(reply));
     assert_eq!(s.terms.names.get("pty-7").map(String::as_str), Some("beta logs"));
+}
+
+#[test]
+fn a_new_terminal_in_a_project_with_no_path_uses_the_hosts_default_folder() {
+    let mut s = alpha_with_layout(serde_json::Value::Null);
+    let active = s.projects.store.active_project_id.clone();
+    s.projects.store.projects.iter_mut().filter(|p| p.id == active).for_each(|p| p.path = None);
+    s.new_terminal(None);
+    let spawn = s
+        .terms
+        .sent
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            client::terminal::Command::Call { kind: troupe_protocol::terminal::WebTerminalRequestType::Spawn, payload, .. } => Some(payload.clone()),
+            _ => None,
+        })
+        .expect("a terminal is still opened");
+    assert!(spawn.get("cwd").is_none_or(serde_json::Value::is_null), "no cwd: the host picks: {spawn}");
 }

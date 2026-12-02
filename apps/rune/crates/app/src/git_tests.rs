@@ -481,3 +481,45 @@ fn the_phone_sheet_on_a_worktree_ignores_another_working_copys_selected_file() {
     assert_eq!(s.git_sheet_cwd().as_deref(), Some("/w/alpha-wt"));
     assert!(s.sheet_diff().is_none(), "alpha's selected file is not the worktree sheet's");
 }
+
+#[test]
+fn the_sheet_closes_on_a_project_switch_even_offline_and_without_a_project_path() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    s.status = client::link::Status::Connecting;
+    s.git.sheet = Some(("/w/alpha-wt".into(), "another-project".into()));
+    s.git_tick();
+    assert!(!s.overlays.is_open(GIT_SHEET), "another project is active: the sheet closes while offline");
+    assert!(s.git.sheet.is_none());
+    s.status = client::link::Status::Live;
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    assert!(s.overlays.is_open(GIT_SHEET));
+    let active = s.projects.store.active_project_id.clone();
+    s.projects.store.projects.iter_mut().filter(|p| p.id == active).for_each(|p| p.path = None);
+    s.git_tick();
+    assert!(!s.overlays.is_open(GIT_SHEET), "a project with no path has no sheet");
+}
+
+#[test]
+fn the_amend_confirm_closes_with_a_toast_when_its_working_copy_is_gone() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.git.amend_cwd = Some("/w/closed-worktree".into());
+    s.overlays.open(AMEND_CONFIRM);
+    s.git_confirm_amend();
+    assert!(!s.overlays.is_open(AMEND_CONFIRM));
+    assert!(s.git.unsent.iter().all(|(_, r)| r.path != "/git/commit"), "nothing is committed");
+    assert!(s.toasts.visible().iter().any(|t| t.title == "This working copy is no longer open"));
+}
+
+#[test]
+fn drafts_match_working_copies_by_normalized_path() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.workspace.step(model::workspace::Event::AddGitTab("/w/alpha-wt".into(), None));
+    *s.git_draft_mut("/w/alpha-wt/").0 = rune::TextEdit::new("typed");
+    assert_eq!(s.git_summary("/w/alpha-wt").text, "typed", "a trailing slash is the same working copy");
+    *s.git_draft_mut("/w/alpha/").0 = rune::TextEdit::new("panel");
+    assert_eq!(s.git.summary.text, "panel", "the panel's folder, however it is written");
+}

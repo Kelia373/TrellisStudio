@@ -64,6 +64,8 @@ pub(crate) enum Pending {
     Write(String),
     /// A project's terminal layout (`terminals/<id>`): a failed write is tried again.
     WriteTerminalLayout(String),
+    /// The terminal layout read again just before a write, to merge into what it holds now.
+    RefreshTerminalLayout(String),
     WritePrefs(String),
     /// A host command; a refusal shows as a toast with this text.
     Host(&'static str),
@@ -723,6 +725,7 @@ impl State {
                 self.workspace_read(&project_id, record, terminals);
             }
             Pending::WriteTerminalLayout(project_id) => self.terminal_layout_written(&project_id, result.map(|_| ())),
+            Pending::RefreshTerminalLayout(project_id) => self.terminal_layout_refreshed(&project_id, result.map(stored_value)),
             Pending::Write(key) => {
                 if let Err(e) = result {
                     log::warn!("[app] writing {key} failed: {}: {}", e.code, e.message);
@@ -922,7 +925,6 @@ impl State {
         self.run(logs);
         // A request a handler made after this frame's poll began.
         self.run_workspace_requests();
-        self.persist_terminal_layout();
         if self.workspace.revision == self.sync.persisted_revision {
             return;
         }

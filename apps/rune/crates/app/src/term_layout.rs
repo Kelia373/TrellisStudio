@@ -1,26 +1,64 @@
 //! Saving the visible project's terminal layout (`terminals/<projectId>`,
 //! `useTerminalAutoSave`): the terminals its tabs show, under their names, so a restart
-//! brings each one back as it was named. Written when a terminal opens, closes or is renamed.
+//! brings each one back as it was named.
+//!
+//! A change (a terminal opened, closed or renamed, another one made active) is saved
+//! [`DEBOUNCE_SECS`] after the last one, as `writeDebounced` does. Rune web shares its device
+//! id with React web, so the key is read again first and Rune's changes are merged into what
+//! it holds then (`terminal_layout::merge`), trimmed under the host's cap, and written. A
+//! write that failed for a transient reason is tried again, at most [`MAX_RETRIES`] times.
 
-use model::persistence::terminal_layout::{self, Shown};
+use std::collections::BTreeSet;
+
+use model::persistence::terminal_layout::{self, STORE_VALUE_MAX_BYTES, Shown};
 use model::workspace::Tab;
-use serde_json::Value;
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsError, WsRequestType};
 
 use crate::State;
 use crate::sync::Pending;
 
+/// `DEBOUNCE_MS`: how long a change waits for more before it is saved.
+const DEBOUNCE_SECS: f64 = 0.5;
+/// The first pause before a failed save is tried again; it doubles each time.
+const RETRY_SECS: f64 = 2.0;
+/// How many times a transiently failed save is tried again.
+const MAX_RETRIES: u32 = 3;
+
+/// What a save compares: the terminals shown with what Rune knows of each, the active one,
+/// and the terminals Rune closed.
+type Snapshot = (Vec<Shown>, Option<String>, BTreeSet<String>);
+
+/// Where saving one project's terminal layout stands.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LayoutSync {
+    /// The terminals the user closed here, until a write without them lands.
+    pub removed: BTreeSet<String>,
+    /// What the key held at the last read or successful write.
+    saved: Option<Snapshot>,
+    /// What the visible project showed last frame, and when it last changed.
+    seen: Option<(Snapshot, f64)>,
+    /// The save in flight (its re-read, then its write), with what it saves.
+    in_flight: Option<Snapshot>,
+    /// A failed save's next try, and how many tries were made.
+    retry: Option<(f64, u32)>,
+}
+
 impl State {
-    /// The layout read with the project's workspace record: the list the next write merges
-    /// into. The first list worked out from it is taken as written.
+    /// The layout read with the project's workspace record: what the key holds, which is the
+    /// saved state from now on.
     pub(crate) fn terminal_layout_read(&mut self, project_id: &str, list: Option<&Value>) {
         let list = list.and_then(Value::as_array).cloned().unwrap_or_default();
         self.terms.layouts.insert(project_id.to_owned(), list);
-        self.terms.layout_written.remove(project_id);
+        let sync = self.terms.layout_sync.entry(project_id.to_owned()).or_default();
+        sync.saved = None;
+        sync.seen = None;
+        sync.retry = None;
     }
 
     /// The visible project's terminal tabs, in tab order, with what this client knows of each.
     fn shown_terminals(&self) -> Vec<Shown> {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         model::workspace::leaves(self.workspace.root())
             .into_iter()
             .flat_map(|leaf| leaf.tabs.iter())
@@ -53,40 +91,113 @@ impl State {
             })
     }
 
-    /// Writes the visible project's terminal layout when its list or its active terminal
-    /// changed since the last write, or a failed write's pause is over. Nothing is written
-    /// before the layout was read, so React's entries are kept.
-    pub(crate) fn persist_terminal_layout(&mut self) {
-        let Some(project) = self.workspace.project().map(str::to_owned) else { return };
-        let Some(saved) = self.terms.layouts.get(&project) else { return };
-        let list = terminal_layout::terminals(saved, &self.shown_terminals());
-        let active = self.layout_active_terminal().filter(|id| list.iter().any(|t| t["id"].as_str() == Some(id)));
-        let now = (list, active);
-        let Some(written) = self.terms.layout_written.get(&project) else {
-            self.terms.layout_written.insert(project, now);
-            return;
-        };
-        let retry = self.terms.layout_failed.get(&project).map(|at| self.now - at >= LAYOUT_RETRY_SECS);
-        if retry == Some(false) || (*written == now && retry.is_none()) {
-            return;
-        }
-        self.terms.layout_failed.remove(&project);
-        let (list, active) = now;
-        log::info!("[term] saving a terminal layout ({} terminals)", list.len());
-        let value = terminal_layout::layout(list.clone(), active.as_deref(), model::snapshots::iso(crate::editor_host::epoch_ms()));
-        self.terms.layouts.insert(project.clone(), list.clone());
-        self.terms.layout_written.insert(project.clone(), (list, active));
-        self.write(&terminal_layout::key(&project), value, Pending::WriteTerminalLayout(project));
+    fn layout_snapshot(&self, project: &str) -> Snapshot {
+        let removed = self.terms.layout_sync.get(project).map(|s| s.removed.clone()).unwrap_or_default();
+        (self.shown_terminals(), self.layout_active_terminal(), removed)
     }
 
-    /// A layout write settled: a failed one is written again after [`LAYOUT_RETRY_SECS`].
-    pub(crate) fn terminal_layout_written(&mut self, project: &str, result: Result<(), troupe_protocol::ws::WsError>) {
-        if let Err(e) = result {
-            log::warn!("[term] saving a terminal layout failed: {}", e.code);
-            self.terms.layout_failed.insert(project.to_owned(), self.now);
+    /// Each frame: starts saving the visible project's layout once a change has settled for
+    /// [`DEBOUNCE_SECS`], or a failed save's pause is over. Nothing is saved before the layout
+    /// was read. Returns when it wants to run next.
+    pub(crate) fn terminal_layout_tick(&mut self) -> Option<f64> {
+        let project = self.workspace.project().map(str::to_owned)?;
+        if !self.terms.layouts.contains_key(&project) || self.status != client::link::Status::Live {
+            return None;
         }
+        let now = self.layout_snapshot(&project);
+        let at = self.now;
+        let sync = self.terms.layout_sync.entry(project.clone()).or_default();
+        let Some(saved) = &sync.saved else {
+            sync.saved = Some(now.clone());
+            sync.seen = Some((now, at));
+            return None;
+        };
+        let changed_at = match &sync.seen {
+            Some((seen, since)) if *seen == now => *since,
+            _ => {
+                sync.seen = Some((now.clone(), at));
+                at
+            }
+        };
+        if sync.in_flight.is_some() {
+            return None;
+        }
+        let due = match sync.retry {
+            Some((retry_at, _)) => retry_at,
+            None if *saved == now => return None,
+            None => changed_at + DEBOUNCE_SECS,
+        };
+        if at < due {
+            return Some(due);
+        }
+        sync.in_flight = Some(now);
+        let key = self.device_key(&terminal_layout::key(&project));
+        self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::RefreshTerminalLayout(project));
+        None
+    }
+
+    /// The key read again: merge Rune's changes into what it holds now, trim, and write.
+    pub(crate) fn terminal_layout_refreshed(&mut self, project: &str, result: Result<Option<Value>, WsError>) {
+        let fresh = match result {
+            Ok(value) => value,
+            Err(e) => return self.terminal_layout_failed(project, &e),
+        };
+        let Some(snapshot) = self.terms.layout_sync.get(project).and_then(|s| s.in_flight.clone()) else { return };
+        let (shown, active, removed) = &snapshot;
+        let fresh_list = fresh.as_ref().and_then(|v| v["terminals"].as_array()).cloned().unwrap_or_default();
+        let fresh_active = fresh.as_ref().and_then(|v| v["activeTerminalId"].as_str()).map(str::to_owned);
+        let known = self.terms.layouts.get(project).cloned().unwrap_or_default();
+        let list = terminal_layout::merge(&fresh_list, &known, shown, removed);
+        let active = terminal_layout::active(&list, active.as_deref(), fresh_active.as_deref());
+        let value = terminal_layout::layout(list, active.as_deref(), model::snapshots::iso(crate::editor_host::epoch_ms()));
+        let value = terminal_layout::trim(value, STORE_VALUE_MAX_BYTES);
+        if terminal_layout::stored_value_bytes(&value) > STORE_VALUE_MAX_BYTES {
+            log::warn!("[term] a terminal layout does not fit the store even without output; not saved");
+            return self.terminal_layout_settled(project, false);
+        }
+        let list = value["terminals"].as_array().cloned().unwrap_or_default();
+        log::info!("[term] saving a terminal layout ({} terminals)", list.len());
+        self.terms.layouts.insert(project.to_owned(), list);
+        self.write(&terminal_layout::key(project), value, Pending::WriteTerminalLayout(project.to_owned()));
+    }
+
+    /// A layout write settled.
+    pub(crate) fn terminal_layout_written(&mut self, project: &str, result: Result<(), WsError>) {
+        match result {
+            Ok(()) => self.terminal_layout_settled(project, true),
+            Err(e) => self.terminal_layout_failed(project, &e),
+        }
+    }
+
+    /// A save failed: a transient failure is tried again after a pause that doubles, up to
+    /// [`MAX_RETRIES`] times; anything else (a size or key refusal) waits for the next change.
+    fn terminal_layout_failed(&mut self, project: &str, e: &WsError) {
+        let tries = self.terms.layout_sync.get(project).and_then(|s| s.retry).map_or(0, |(_, n)| n);
+        if terminal_layout::transient(&e.code) && tries < MAX_RETRIES {
+            log::warn!("[term] saving a terminal layout failed ({}); trying again", e.code);
+            let at = self.now + RETRY_SECS * f64::from(1 << tries);
+            if let Some(sync) = self.terms.layout_sync.get_mut(project) {
+                sync.in_flight = None;
+                sync.retry = Some((at, tries + 1));
+            }
+            return;
+        }
+        log::warn!("[term] saving a terminal layout failed ({}); left until the next change", e.code);
+        self.terminal_layout_settled(project, false);
+    }
+
+    /// The save in flight ended. Written or given up, its state counts as saved, so only a
+    /// later change saves again; a landed write forgets the closed terminals it dropped.
+    fn terminal_layout_settled(&mut self, project: &str, written: bool) {
+        let Some(sync) = self.terms.layout_sync.get_mut(project) else { return };
+        let Some(snapshot) = sync.in_flight.take() else { return };
+        let mut snapshot = snapshot;
+        if written {
+            // The closed terminals it dropped are gone from the key: no later save needs them.
+            sync.removed.retain(|id| !snapshot.2.contains(id));
+            snapshot.2.clear();
+        }
+        sync.retry = None;
+        sync.saved = Some(snapshot);
     }
 }
-
-/// How long a failed layout write waits before it is tried again.
-const LAYOUT_RETRY_SECS: f64 = 5.0;

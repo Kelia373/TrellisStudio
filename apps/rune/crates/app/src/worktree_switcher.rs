@@ -67,7 +67,11 @@ impl State {
     fn tab_path(&self, tab: &Tab) -> Option<String> {
         let path = match tab {
             Tab::AgentChat { session_id, .. } => self.chats.get(session_id).and_then(|c| c.cwd.clone()),
-            Tab::Terminal { terminal_id, .. } => self.terms.sessions.get(terminal_id).map(|t| t.cwd.clone()),
+            // A restored terminal not attached yet: the cwd its saved layout entry names.
+            Tab::Terminal { terminal_id, .. } => self.terms.sessions.get(terminal_id).map(|t| t.cwd.clone()).or_else(|| {
+                let saved = self.terms.layouts.get(self.workspace.project()?)?;
+                model::persistence::terminal_layout::saved_cwd(saved, terminal_id)
+            }),
             Tab::Editor { file_path, .. } => Some(file_path.clone()),
             Tab::Diff { cwd, path, .. } | Tab::CommitDiff { cwd, path, .. } if !cwd.trim().is_empty() && !path.is_empty() => {
                 Some(format!("{}/{path}", cwd.trim_end_matches(['/', '\\'])))
@@ -100,17 +104,18 @@ impl State {
         wc::active_working_copy(project, tab.flatten().as_deref(), self.worktree_pick(&project.id))
     }
 
-    /// `resolveWorkingCopyCwd`: the active working copy's folder, or None with the refusal
-    /// toast when it is a worktree no longer listed.
-    pub(crate) fn working_copy_cwd(&mut self, action: &str) -> Option<String> {
+    /// `resolveWorkingCopyCwd`: the active working copy's folder; `Ok(None)` when the project
+    /// has no path (the caller uses its default, `getDefaultCwdForProject`), and `Err` with the
+    /// refusal toast when it is a worktree no longer listed.
+    pub(crate) fn working_copy_cwd(&mut self, action: &str) -> Result<Option<String>, ()> {
         match self.active_working_copy() {
-            Some(wc::ActiveCopy::Resolved(path)) => Some(path),
+            Some(wc::ActiveCopy::Resolved(path)) => Ok(Some(path)),
             Some(wc::ActiveCopy::Unresolved) => {
                 log::warn!("[worktrees] {action} refused: the working copy is no longer listed");
                 self.toast_error("This worktree is no longer available", &format!("{action} is blocked while Troupe refreshes the worktree list."));
-                None
+                Err(())
             }
-            None => self.active_project().and_then(|p| p.path.clone()),
+            None => Ok(None),
         }
     }
 

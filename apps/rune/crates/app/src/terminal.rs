@@ -48,11 +48,8 @@ pub struct TerminalUi {
     pub names: BTreeMap<String, String>,
     /// Per project, the terminal layout's list as last read or written (`terminals/<id>`).
     pub(crate) layouts: BTreeMap<String, Vec<Value>>,
-    /// Per project, the list and active terminal last written, or taken as written right
-    /// after the read.
-    pub(crate) layout_written: BTreeMap<String, (Vec<Value>, Option<String>)>,
-    /// Per project, when its last layout write failed: it is written again after a pause.
-    pub(crate) layout_failed: BTreeMap<String, f64>,
+    /// Per project, where saving its terminal layout stands.
+    pub(crate) layout_sync: BTreeMap<String, crate::term_layout::LayoutSync>,
     /// Terminals opened so far, which numbers the next tab's name.
     opened: usize,
     next_call: CallId,
@@ -127,8 +124,9 @@ impl State {
     /// (`handleCreateTerminalInPane`): a login shell in the active working copy (the active
     /// tab's worktree, else the switcher pick, else the project folder).
     pub(crate) fn new_terminal(&mut self, pane: Option<String>) {
-        let Some(cwd) = self.working_copy_cwd("Opening a terminal") else { return };
-        self.spawn_terminal_in(pane, Some(cwd));
+        // No working copy path: the spawn's own default folder, as `getDefaultCwdForProject`.
+        let Ok(cwd) = self.working_copy_cwd("Opening a terminal") else { return };
+        self.spawn_terminal_in(pane, cwd);
     }
 
     /// Asks the host for a shell in the visible project's folder; the spawn's call, when a
@@ -340,6 +338,10 @@ impl State {
             Some((shown_project, before)) if *shown_project == project => before.difference(&now).cloned().collect(),
             _ => Vec::new(),
         };
+        // The user closed these here: the next layout write drops them.
+        if !closed.is_empty() {
+            self.terms.layout_sync.entry(project.clone()).or_default().removed.extend(closed.iter().cloned());
+        }
         if self.terms.host.is_some() {
             for id in now.iter().filter(|id| self.terms.sessions.should_restore(id)).cloned().collect::<Vec<_>>() {
                 let call = self.terms.request(WebTerminalRequestType::ListPreserved, json!({ "projectId": project, "terminalId": id }), false);
