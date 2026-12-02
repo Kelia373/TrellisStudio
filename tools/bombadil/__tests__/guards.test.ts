@@ -590,6 +590,17 @@ describe('escapeClosesDialog decision, literal cases from the saved traces', () 
     expect(isKnownEscapeGap('rune', probe(onCanvas, [[onCanvas, onCanvas, 2_003]]))).toBe(false)
   })
 
+  test('final-rune 106/109: Rune Preferences on Keyboard shortcuts, recorder state not mirrored (known)', () => {
+    // Triage rune-prefs-recorder: pressing a shortcut row records ("Press keys…" on screen),
+    // the first Escape cancels it and the second closes Preferences; the mirror is identical.
+    const start = obs('Preferences', 1, ['back Back to app'])
+    const record = probe(start, [[start, start, 2_004]])
+    const page = [{ role: 'button', name: 'Reset all shortcuts' }]
+    expect(isKnownEscapeGap('rune', record, page)).toBe(true)
+    expect(isKnownEscapeGap('react', record, page)).toBe(false)
+    expect(isKnownEscapeGap('rune', record, [{ role: 'button', name: 'About' }])).toBe(false)
+  })
+
   test('a close slower than 2 s fails; no dialog is skipped; a dropped count closes', () => {
     const open = obs('Preferences', 1)
     expect(escapeProbeVerdict(probe(open, [[open, obs(null, 0), 2_400]]))).toBe('failed')

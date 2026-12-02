@@ -117,9 +117,13 @@ export function isKnownEscapeGap(
         !failed.layers.some((layer) => layer.startsWith('recorder '))
       )
     case 'Preferences':
+      if (client !== 'rune') return false
       // Rune: opening Preferences leaves keyboard focus in the text field behind it, which
       // takes the Escape.
-      return client === 'rune' && failed.focusTag === 'textarea' && !failed.focusInside
+      if (failed.focusTag === 'textarea' && !failed.focusInside) return true
+      // Rune, Keyboard shortcuts page: a recorder may be recording and takes the Escape, but
+      // Rune's mirror does not say so (React marks it data-recording).
+      return controls.some((c) => c.role === 'button' && c.name === 'Reset all shortcuts')
     default:
       return false
   }

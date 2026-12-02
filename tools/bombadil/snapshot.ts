@@ -625,14 +625,14 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
     }
     // Rune edits its focused text field in a hidden field outside the mirror, named after the
     // field and placed at its caret. It belongs to the dialog when the caret is inside the
-    // dialog and no mirrored control outside the dialog has its name (a composer behind).
+    // dialog's rows (a long query runs the caret past its right edge) and no mirrored control
+    // outside the dialog has its name (a composer behind).
     if (active && isMirror && !top.contains(active) && textFieldValue(active)) {
       const field = nameOf(active)
       const caret = active.getBoundingClientRect()
       const box = top.getBoundingClientRect()
-      const x = caret.left + caret.width / 2
       const y = caret.top + caret.height / 2
-      const caretInside = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+      const caretInside = caret.left >= box.left && y >= box.top && y <= box.bottom
       const nameOutside = roots.some((root) =>
         [...root.querySelectorAll(CONTROL_SELECTOR)].some(
           (el) => !top.contains(el) && visible(el) && nameOf(el) === field
