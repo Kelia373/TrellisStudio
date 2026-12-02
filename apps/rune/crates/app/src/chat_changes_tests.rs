@@ -66,6 +66,23 @@ fn the_segment_lists_only_the_files_the_chat_changed() {
     assert_eq!(rt.state.chat.changes.open, None, "a row closes the panel to open its file");
 }
 
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no {key}")).rect
+}
+
+#[test]
+fn the_rail_sits_at_the_chats_top_right_and_opens_its_panel_to_the_left() {
+    let mut rt = changed_chat();
+    let [cx, cy, cw, _] = rect(&rt, &format!("chat-status-{CHAT}"));
+    let [rx, ry, rw, _] = rect(&rt, &format!("chat-status-rail-{CHAT}"));
+    assert_eq!((cx + cw - (rx + rw), ry - cy), (12.0, 12.0), "12 points in from the chat's top right (`right-3 top-3`)");
+    tap(&mut rt, &format!("{KEY}-segment"));
+    let [sx, sy, _, _] = rect(&rt, &format!("{KEY}-popover-trigger"));
+    let [px, py, pw, _] = rect(&rt, &format!("{KEY}-popover-content"));
+    assert!(px + pw <= sx, "the panel opens to the segment's left");
+    assert_eq!(py, sy, "aligned to the segment's top");
+}
+
 #[test]
 fn discard_all_runs_on_the_git_driver_with_repository_paths() {
     let mut rt = changed_chat();

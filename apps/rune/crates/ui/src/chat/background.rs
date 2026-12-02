@@ -182,7 +182,7 @@ pub fn segment<S: 'static>(
         .label("Background")
         .child(panel)
         .open(spec.open)
-        .placement(Placement::BottomEnd)
+        .placement(if spec.phone { Placement::BottomEnd } else { Placement::LeftStart })
         .width(if spec.phone { 340.0 } else { 360.0 })
         .padding(8.0)
         .on_close(move |s: &mut S| close(s, false))

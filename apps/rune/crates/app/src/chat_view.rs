@@ -143,7 +143,7 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
             .grow(1.0)
             .min_h(0.0)
             .child(body)
-            .child(rail.pin(Some(12.0), Some(12.0), None, None)),
+            .child(rail.pin(None, Some(12.0), Some(12.0), None)),
         None => body,
     };
     let body = match s.transport_pill_shown() {

@@ -27,6 +27,7 @@ pub enum Placement {
     BottomStart,
     BottomEnd,
     Left,
+    LeftStart,
     Right,
     RightStart,
 }
@@ -41,6 +42,7 @@ impl Placement {
             Placement::BottomStart => (Side::Bottom, Align::Start),
             Placement::BottomEnd => (Side::Bottom, Align::End),
             Placement::Left => (Side::Left, Align::Center),
+            Placement::LeftStart => (Side::Left, Align::Start),
             Placement::Right => (Side::Right, Align::Center),
             Placement::RightStart => (Side::Right, Align::Start),
         }

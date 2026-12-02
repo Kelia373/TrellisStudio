@@ -384,7 +384,7 @@ pub fn segment<S: 'static>(t: &'static Tokens, spec: &Spec<'_>, actions: &Action
         .label("Changed files")
         .child(panel(t, spec, actions))
         .open(open)
-        .placement(Placement::BottomEnd)
+        .placement(if spec.phone { Placement::BottomEnd } else { Placement::LeftStart })
         .width(if spec.phone { 340.0 } else { 360.0 })
         .padding(4.0)
         .on_close(move |s: &mut S| match phase {
