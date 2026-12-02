@@ -2220,7 +2220,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       const msgs = get().messages[sessionId] ?? []
       let lastUserBlocks: ContentBlock[] | null = null
       for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === 'user') {
+        if (msgs[i].role === 'user' && !msgs[i].subagentUpdate) {
           lastUserBlocks = msgs[i].blocks
           break
         }

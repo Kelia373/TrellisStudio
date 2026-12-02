@@ -280,7 +280,7 @@ export function SettingsLayout({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         <aside className="flex flex-shrink-0 flex-col border-b border-border bg-sidebar md:w-60 md:border-b-0">
           {/* Narrow: a title bar with Close. Desktop: the window's drag row. */}
-          <div className="flex min-h-12 items-center gap-2 pl-4 pr-2.5 pt-[env(safe-area-inset-top)] md:hidden">
+          <div className="flex min-h-12 items-center gap-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(0.625rem,env(safe-area-inset-right,0px))] pt-[env(safe-area-inset-top,0px)] md:hidden">
             <div className="min-w-0 flex-1 py-2">
               <h2 className="truncate text-sm font-semibold text-foreground">{title}</h2>
               {subtitle && <p className="truncate text-xs text-muted-foreground">{subtitle}</p>}
@@ -320,7 +320,7 @@ export function SettingsLayout({
             )}
           </div>
 
-          <div className="px-3 pb-2 md:pt-1">
+          <div className="pb-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] md:px-3 md:pt-1">
             <div className="relative">
               <Search size={13} aria-hidden className={PANEL_FIELD_ICON_CLASS} />
               <input
@@ -358,7 +358,7 @@ export function SettingsLayout({
           <nav
             ref={navRef}
             aria-label="Settings pages"
-            className="flex flex-1 gap-px overflow-x-auto px-3 pb-2 md:flex-col md:overflow-y-auto md:pb-3"
+            className="scrollbar-hide flex flex-1 gap-px overflow-x-auto overscroll-x-contain touch-pan-x pb-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] md:flex-col md:overflow-y-auto md:overscroll-y-contain md:touch-auto md:px-3 md:pb-3"
           >
             {isSearching ? (
               results.length === 0 ? (
@@ -458,7 +458,7 @@ export function SettingsLayout({
           )}
           <div
             ref={bodyRef}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-20 pt-6 md:px-10 md:pt-5"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-6 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:px-10 md:pt-5"
           >
             <div className={SETTINGS_COLUMN_CLASS}>
               {active && !activeIsSubpage && (

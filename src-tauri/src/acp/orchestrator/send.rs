@@ -10,10 +10,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::config::{AgentConfig, AgentId, SessionId};
 use crate::acp::manager::ChildOrigin;
-use crate::acp::orchestrator::engine::{
-    OrchestratorEngine, Reservation, MAX_TASK_CHARS, SPAWN_BOUND,
-};
-use crate::acp::orchestrator::lifecycle::ChildLease;
+use crate::acp::orchestrator::engine::{OrchestratorEngine, MAX_TASK_CHARS, SPAWN_BOUND};
+use crate::acp::orchestrator::lifecycle::{ChildLease, Reservation};
 use crate::acp::orchestrator::profiles::{self, SubagentApprovals, SubagentProfile};
 use crate::acp::orchestrator::run::{
     bounded, CallerRef, QueuedPrompt, RunBody, RunCapture, RunEnd, RunId, RunState, SendError,
@@ -364,6 +362,7 @@ impl OrchestratorEngine {
                 cancel: cancel.clone(),
             },
         );
+        ledger.touch_parent(&meta.parent_agent);
         Ok(Reservation {
             engine: self.clone(),
             run: run.clone(),

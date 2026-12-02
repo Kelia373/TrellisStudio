@@ -92,7 +92,7 @@ pub async fn install(
             sessions: root.join("sessions"),
         }),
         Arc::new(ChromiumEngine::new(tabs)),
-        sinks,
+        sinks.clone(),
         HostServices {
             permissions: tickets,
             policy: policy_service,

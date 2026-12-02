@@ -46,6 +46,9 @@ pub struct Session {
     pub claim: String,
     pub status: Status,
     pub title: String,
+    /// The exit code of the last command the shell reported (`exit_code_changed`), the
+    /// `lastExitCode` terminal assist sends.
+    pub last_exit_code: Option<i32>,
 }
 
 /// A `spawn` in flight, keyed by its call.
@@ -109,6 +112,7 @@ impl Terminals {
             claim: spawned.claim,
             status: Status::Live,
             title: String::new(),
+            last_exit_code: None,
         };
         self.sessions.insert(id.clone(), session);
         self.sessions.get(&id).map(|s| (s, pane))
@@ -168,6 +172,13 @@ impl Terminals {
     pub fn cwd_changed(&mut self, id: &str, cwd: &str) {
         if let Some(s) = self.sessions.get_mut(id) {
             s.cwd = cwd.to_owned();
+        }
+    }
+
+    /// The shell reported the exit code of its last command.
+    pub fn exit_code_changed(&mut self, id: &str, code: i32) {
+        if let Some(s) = self.sessions.get_mut(id) {
+            s.last_exit_code = Some(code);
         }
     }
 

@@ -1,5 +1,5 @@
 //! The app's log: every `log` line, with a UTC time, level and target, appended to
-//! `troupe-preview.log` in the Tauri app's log directory (`app_log_dir`), beside its
+//! `troupe-rune.log` in the Tauri app's log directory (`app_log_dir`), beside its
 //! `termul.log`. A file past 5 MB at launch moves to `.prev`, as the Tauri app keeps one old
 //! file. Debug builds also print to stderr. `RUST_LOG` sets the level (`info` by default: the
 //! GPU and socket crates' debug lines fill megabytes a minute). Panics land in the file.
@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use log::{LevelFilter, Log, Metadata, Record};
 
-pub const FILE_NAME: &str = "troupe-preview.log";
+pub const FILE_NAME: &str = "troupe-rune.log";
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 
 struct FileLog {

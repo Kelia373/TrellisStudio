@@ -9,13 +9,20 @@
 //! server (the app logs and drops them) and the idle window is read from the host after boot.
 
 mod normalize;
+pub mod account_chip;
+pub mod agents;
 pub mod accounts;
+pub mod limits;
+pub mod browser;
+pub mod comu;
 pub mod mcp;
 pub mod mcp_catalog;
 pub mod mcp_install;
 pub mod mcp_json;
 pub mod palette;
+pub mod policy;
 pub mod profiles;
+pub mod project_accounts;
 pub mod project;
 pub mod routes;
 pub mod subagents;

@@ -5,7 +5,9 @@
 //! - `browser_tab_attach {tabId, sessionId?, projectId?}` → `{}`, to attach or
 //!   re-attach after reconnect to a tab this chat owns (including an agent's);
 //! - `browser_tab_close {tabId, sessionId?, projectId?}`,
-//!   `browser_tab_navigate {tabId, url, sessionId?, projectId?}`,
+//!   `browser_tab_navigate {tabId, url | preview: {token, reload?}, sessionId?, projectId?}`
+//!   (`preview` loads an open HTML preview session's page from this host's
+//!   own loopback listener; the server builds that URL),
 //!   `browser_tab_resize {tabId, width, height, mobile?, sessionId?, projectId?}`;
 //! - `browser_tab_input {tabId, event, sessionId?, projectId?}`, one pointer,
 //!   wheel, key, text, IME or touch event (`browser_host::input::PaneInput`).
@@ -23,7 +25,11 @@
 use super::*;
 
 #[cfg(unix)]
-use crate::browser_host::{self, input::PaneInput, BrowserHost, TabOwner};
+#[path = "browser_pane_controls.rs"]
+mod controls;
+
+#[cfg(unix)]
+use crate::browser_host::{self, input::PaneInput, is_write_auth_class, BrowserHost, TabOwner};
 
 const NO_HOST: &str = "capability_unavailable";
 
@@ -32,7 +38,8 @@ const NO_HOST: &str = "capability_unavailable";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OpenPayload {
     project_id: String,
-    session_id: String,
+    #[serde(default)]
+    session_id: Option<String>,
     url: String,
     #[serde(default)]
     width: Option<f64>,
@@ -56,11 +63,35 @@ struct TabPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NavigatePayload {
     tab_id: String,
-    url: String,
+    #[serde(default)]
+    url: Option<String>,
+    /// An HTML preview session to show instead of `url`: the server builds
+    /// the loopback page URL from the token itself
+    /// (`html_preview::Registry::loopback_url`), so a client never names an
+    /// own-port URL.
+    #[serde(default)]
+    preview: Option<PreviewTarget>,
     #[serde(default)]
     session_id: Option<String>,
     #[serde(default)]
     project_id: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewTarget {
+    token: String,
+    #[serde(default)]
+    reload: u64,
+}
+
+// No `Debug`: the preview token must never reach a log line.
+#[cfg(unix)]
+impl std::fmt::Debug for PreviewTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewTarget").finish_non_exhaustive()
+    }
 }
 
 #[cfg(unix)]
@@ -103,6 +134,13 @@ pub(super) fn is_pane_request(type_: &str) -> bool {
             | "browser_tab_navigate"
             | "browser_tab_resize"
             | "browser_tab_input"
+            | "browser_tab_history"
+            | "browser_tab_zoom"
+            | "browser_tab_find"
+            | "browser_tab_clipboard"
+            | "browser_tab_dialog"
+            | "browser_tab_file_chooser"
+            | "browser_tab_screenshot"
     )
 }
 
@@ -147,6 +185,13 @@ async fn handle_with_host(
         "browser_tab_navigate" => navigate(host, parse(payload), env).await,
         "browser_tab_resize" => resize(host, parse(payload), env).await,
         "browser_tab_input" => input(host, parse(payload), env).await,
+        "browser_tab_history"
+        | "browser_tab_zoom"
+        | "browser_tab_find"
+        | "browser_tab_clipboard"
+        | "browser_tab_dialog"
+        | "browser_tab_file_chooser"
+        | "browser_tab_screenshot" => controls::dispatch(host, type_, payload, env).await,
         _ => Err((
             WsErrorCode::Unsupported,
             "unknown browser pane request".to_string(),
@@ -222,23 +267,28 @@ fn authorize_tab(
             "tab belongs to another chat".to_string(),
         ));
     };
-    if persisted_session_project(env, &owner.session_id)
-        .is_some_and(|persisted_project| persisted_project != owner.project_id)
+    if !owner.project_only
+        && persisted_session_project(env, &owner.session_id)
+            .is_some_and(|persisted_project| persisted_project != owner.project_id)
     {
         return Err((
             WsErrorCode::Forbidden,
             "tab belongs to another project".to_string(),
         ));
     }
-    if caller_principal(env).as_deref() == Some("remote-read-only")
-        || caller_principal(env).is_none()
-    {
+    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
         ));
     }
-    let subscribed = !env.subscriptions.clients_for(&owner.session_id).is_empty();
+    if owner.project_only && env.registry.canonical_root(&owner.project_id).is_none() {
+        return Err((
+            WsErrorCode::Forbidden,
+            "tab belongs to another project".to_string(),
+        ));
+    }
+    let subscribed = !owner.project_only && !env.subscriptions.clients_for(&owner.session_id).is_empty();
     let principal = caller_principal(env);
     if !owner.allows(
         subscribed,
@@ -252,6 +302,40 @@ fn authorize_tab(
         ));
     }
     Ok(())
+}
+
+/// Refuse a request that would drive `tab_id` while an agent controls it.
+/// React shows a read-only agent toolbar until the user presses Stop
+/// (`BrowserControls`: `agentControlled && !agentStopped`), and only then
+/// lets the user navigate, type or answer the page; the server enforces
+/// the same rule so a client cannot skip it.
+#[cfg(unix)]
+fn refuse_agent_drive(host: &BrowserHost, tab_id: &str) -> Result<(), (WsErrorCode, String)> {
+    if host.tab_owner(tab_id).is_some() {
+        return Ok(());
+    }
+    match crate::browser_automation::agent_tab_owner(tab_id) {
+        Some((session_id, _)) if !crate::browser_automation::session_stopped(&session_id) => Err((
+            WsErrorCode::Forbidden,
+            "an agent is driving this tab; stop it to take over".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`known_tab`] for requests that drive the page (navigation, input,
+/// history, zoom, find, editing clipboard actions, dialogs, uploads).
+#[cfg(unix)]
+fn drivable_tab(
+    host: &BrowserHost,
+    tab_id: &str,
+    claimed_session: Option<&str>,
+    claimed_project: Option<&str>,
+    env: &HandlerEnv,
+) -> Result<Arc<crate::browser_automation::engine::chromium::Tabs>, (WsErrorCode, String)> {
+    authorize_tab(host, tab_id, claimed_session, claimed_project, env)?;
+    refuse_agent_drive(host, tab_id)?;
+    known_tab(host, tab_id, claimed_session, claimed_project, env)
 }
 
 #[cfg(unix)]
@@ -279,42 +363,46 @@ async fn open(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    if !matches!(
-        caller_principal(env).as_deref(),
-        Some("host-token" | "host-local" | "host-ungated")
-    ) {
+    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
         ));
     }
-    if payload.session_id.is_empty() {
-        return Err((
-            WsErrorCode::Unsupported,
-            "sessionId is required".to_string(),
-        ));
-    }
-    if env.registry.canonical_root(&payload.project_id).is_none() {
-        return Err((WsErrorCode::NotFound, "project not found".to_string()));
-    }
-    if env
-        .subscriptions
-        .clients_for(&payload.session_id)
-        .is_empty()
-    {
-        return Err((
-            WsErrorCode::Forbidden,
-            "subscribe to the session before opening a browser tab".to_string(),
-        ));
-    }
-    if persisted_session_project(env, &payload.session_id)
-        .is_some_and(|persisted_project| persisted_project != payload.project_id)
-    {
-        return Err((
-            WsErrorCode::Forbidden,
-            "session belongs to another project".to_string(),
-        ));
-    }
+    let owner = match payload.session_id {
+        Some(session_id) => {
+            if session_id.is_empty() {
+                return Err((
+                    WsErrorCode::Unsupported,
+                    "sessionId is required".to_string(),
+                ));
+            }
+            if env.registry.canonical_root(&payload.project_id).is_none() {
+                return Err((WsErrorCode::NotFound, "project not found".to_string()));
+            }
+            if env.subscriptions.clients_for(&session_id).is_empty() {
+                return Err((
+                    WsErrorCode::Forbidden,
+                    "subscribe to the session before opening a browser tab".to_string(),
+                ));
+            }
+            if persisted_session_project(env, &session_id)
+                .is_some_and(|persisted_project| persisted_project != payload.project_id)
+            {
+                return Err((
+                    WsErrorCode::Forbidden,
+                    "session belongs to another project".to_string(),
+                ));
+            }
+            TabOwner::new(session_id, payload.project_id, caller_principal(env))
+        }
+        None => {
+            if env.registry.canonical_root(&payload.project_id).is_none() {
+                return Err((WsErrorCode::NotFound, "project not found".to_string()));
+            }
+            TabOwner::project_only(payload.project_id, caller_principal(env))
+        }
+    };
     let label = format!("tab-{}", uuid::Uuid::new_v4());
     let side = |value: Option<f64>, default: f64| {
         value
@@ -328,11 +416,6 @@ async fn open(
         width: side(payload.width, 1280.0),
         height: side(payload.height, 800.0),
     };
-    let owner = TabOwner::new(
-        payload.session_id,
-        payload.project_id,
-        caller_principal(env),
-    );
     host.claim_user_tab(&label, owner);
     let view = match crate::browser_automation::create_tab(&label, &payload.url, bounds).await {
         Ok(view) => view,
@@ -367,7 +450,14 @@ fn attach(
         return Err((WsErrorCode::NotFound, "tab not found".to_string()));
     }
     host.grant(&payload.tab_id, &env.out_tx);
-    Ok(json!({}))
+    // The tab as it stands, so a pane that re-attaches shows a dialog the
+    // page opened while it was away.
+    let tab = crate::browser_automation::tab_view(&payload.tab_id)
+        .and_then(|view| serde_json::to_value(view).ok());
+    Ok(match tab {
+        Some(tab) => json!({ "tab": tab }),
+        None => json!({}),
+    })
 }
 
 #[cfg(unix)]
@@ -398,14 +488,29 @@ async fn navigate(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
         payload.project_id.as_deref(),
         env,
     )?;
-    tabs.navigate(&payload.tab_id, &payload.url)
+    let url = match (payload.url, payload.preview) {
+        (Some(url), None) => url,
+        (None, Some(preview)) => crate::html_preview::registry()
+            .loopback_url(&preview.token, preview.reload)
+            .ok_or((
+                WsErrorCode::NotFound,
+                "the preview session is closed".to_string(),
+            ))?,
+        _ => {
+            return Err((
+                WsErrorCode::Unsupported,
+                "give url or preview".to_string(),
+            ))
+        }
+    };
+    tabs.navigate(&payload.tab_id, &url)
         .await
         .map_err(|e| (WsErrorCode::Unsupported, e))?;
     Ok(json!({}))
@@ -447,7 +552,7 @@ async fn input(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    let tabs = known_tab(
+    let tabs = drivable_tab(
         host,
         &payload.tab_id,
         payload.session_id.as_deref(),
@@ -501,7 +606,15 @@ fn screencast_watch_allowed_with_host(
             "open or attach the tab before watching it",
         )));
     }
-    if let Err((code, message)) = authorize_tab(&host, scope, None, None, env) {
+    // The grant proves an earlier open/attach on this channel carried the
+    // project claim; re-check the owner's project and auth class now.
+    let project_claim = host
+        .tab_owner(scope)
+        .filter(|owner| owner.project_only)
+        .map(|owner| owner.project_id);
+    if let Err((code, message)) =
+        authorize_tab(&host, scope, None, project_claim.as_deref(), env)
+    {
         return Err(Box::new(WsReply::err(id, code, message)));
     }
     Ok(host)

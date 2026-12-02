@@ -172,3 +172,86 @@ fn a_reloaded_file_is_split_again() {
     assert_eq!(first.len(), 2, "a heading and a paragraph");
     assert_eq!(e.panes[path].blocks(&e.docs.docs[path]).len(), 1, "same revision 0 and length, new text: one paragraph");
 }
+
+fn keys(rt: &Runtime<Editors>) -> Vec<String> {
+    rt.elements().iter().filter(|e| !e.exiting).filter_map(|e| e.key.clone()).collect()
+}
+
+fn html_view(s: &Editors, _cx: &mut rune::Cx<Editors>, phone: bool) -> El {
+    let t = theme::tokens("termul", true);
+    let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
+    let pane = |_: &Editors, p: &str| rune::el().key(format!("app-preview-{p}"));
+    let host = super::PreviewHost { phone, html: &pane };
+    super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
+}
+
+fn open_html(phone: bool) -> Runtime<Editors> {
+    let path = "/p/site/index.html";
+    let mut e = Editors::default();
+    e.open(path, None);
+    let read = Read { content: "<p>hi</p>".into(), modified_at: 1.0, content_hash: Some(sha256_hex("<p>hi</p>")) };
+    e.step(Event::Loaded { path: path.to_owned(), result: Ok(read) });
+    let view: fn(&Editors, &mut rune::Cx<Editors>) -> El = if phone { |s, cx| html_view(s, cx, true) } else { |s, cx| html_view(s, cx, false) };
+    let mut rt = Runtime::new(e, view, (1000.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    rt
+}
+
+#[test]
+fn an_html_file_opens_split_with_source_beside_the_preview_and_switches_modes() {
+    let path = "/p/site/index.html";
+    let mut rt = open_html(false);
+    let shown = keys(&rt);
+    let mode = |i: usize| format!("editor-view-mode-{path}/{i}");
+    assert!(shown.contains(&mode(2)), "Preview, Split and Source");
+    assert!(shown.contains(&format!("editor-split-{path}")));
+    assert!(shown.contains(&super::surface_key(path)), "the source half");
+    assert!(shown.contains(&format!("app-preview-{path}")), "the app's preview half");
+    rt.update(|e, _| e.set_html_mode(path, super::HtmlMode::Preview));
+    rt.frame(0.032);
+    let shown = keys(&rt);
+    assert!(shown.contains(&format!("app-preview-{path}")));
+    assert!(!shown.contains(&super::surface_key(path)), "no source in Preview");
+    rt.update(|e, _| e.set_html_mode(path, super::HtmlMode::Source));
+    rt.frame(0.048);
+    let shown = keys(&rt);
+    assert!(shown.contains(&super::surface_key(path)));
+    assert!(!shown.contains(&format!("app-preview-{path}")), "no preview in Source");
+}
+
+#[test]
+fn a_phone_shows_a_split_html_file_as_its_preview_without_the_split_segment() {
+    let path = "/p/site/index.html";
+    let rt = open_html(true);
+    let shown = keys(&rt);
+    assert!(shown.contains(&format!("editor-view-mode-{path}/1")));
+    assert!(!shown.contains(&format!("editor-view-mode-{path}/2")), "Preview and Source only");
+    assert!(shown.contains(&format!("app-preview-{path}")));
+    assert!(!shown.contains(&super::surface_key(path)));
+    assert_eq!(rt.state.html_mode(path), Some(super::HtmlMode::Split), "the file keeps its split for a wider window");
+}
+
+#[test]
+fn a_markdown_preview_asks_the_apps_store_for_its_images_by_file() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let asked: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
+    let path = "/p/docs/guide.md";
+    let mut e = Editors::default();
+    let log = asked.clone();
+    e.images = Some(Rc::new(move |file: &str, src: &str| {
+        log.borrow_mut().push((file.to_owned(), src.to_owned()));
+        None
+    }));
+    e.open(path, None);
+    let disk = "# Guide\n\n![Turntable](assets/turntable.png)\n";
+    let read = Read { content: disk.into(), modified_at: 1.0, content_hash: Some(sha256_hex(disk)) };
+    e.step(Event::Loaded { path: path.to_owned(), result: Ok(read) });
+    let mut rt = Runtime::new(e, view, (1000.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert!(asked.borrow().contains(&(path.to_owned(), "assets/turntable.png".to_owned())));
+    let broken = rt.elements().iter().any(|e| e.label.as_deref() == Some("Turntable"));
+    assert!(broken, "without a picture the image shows its alt text");
+}

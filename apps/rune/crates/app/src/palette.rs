@@ -65,7 +65,7 @@ fn command(id: impl Into<String>, category: Category, label: impl Into<String>, 
 
 impl State {
     /// `getShortcutLabel`: the binding as the Settings page shows it, or None when unbound.
-    fn shortcut_label(&self, id: &str) -> Option<String> {
+    pub(crate) fn shortcut_label(&self, id: &str) -> Option<String> {
         let shortcut = self.shortcuts.shortcuts.get(id)?;
         let key = shortcut.custom_key.as_deref().unwrap_or(&shortcut.default_key);
         Some(format_key_for_display(key, self.shortcuts.platform)).filter(|l| !l.is_empty())
@@ -100,6 +100,9 @@ pub(crate) fn rows(s: &State, phone: bool) -> Vec<Row> {
     if !phone {
         out.push(command("open-canvas", Workspace, "Open Canvas", "Open the project's .figcraft design document as a canvas tab", &["canvas", "figcraft", "design", "drawing", "vector"]));
     }
+    let mut browser = command("new-browser-tab", Workspace, "New Browser Tab", "Open a browser tab in the active pane", &["browser", "web", "preview", "url", "tab"]);
+    browser.shortcut = s.shortcut_label("newBrowserTab");
+    out.push(browser);
     out.push(command("open-project-settings", Navigation, "Project Settings", "Configure the active project workspace", &["settings", "project", "configure", "config"]));
     out.push(command("open-app-preferences", Navigation, "App Preferences", "Open global application preferences", &["preferences", "prefs", "settings", "app", "global"]));
     for (index, p) in s.projects.store.projects.iter().enumerate() {
@@ -206,9 +209,11 @@ fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
 fn glyph(id: &str) -> &'static rune::Icon {
     let name = match id {
         "new-project" => "FolderPlus",
-        "new-chat" | "new-quick-chat" | "launch-agent" => "Bot",
+        "new-chat" | "new-quick-chat" => "MessageSquare",
+        "launch-agent" => "Terminal",
         "save-snapshot" => "Save",
         "open-canvas" => "Canvas",
+        "new-browser-tab" => "Globe",
         "open-project-settings" => "Settings",
         "open-app-preferences" => "SlidersHorizontal",
         "open-command-history" => "History",
@@ -224,12 +229,15 @@ fn item(s: &State, t: &'static Tokens, heading: Heading, r: &Row, index: usize, 
     let c = &t.colors;
     let pinned = s.palette.lists.pinned_command_ids.contains(&r.id);
     let project = r.id.strip_prefix("project-").and_then(|id| s.projects.store.projects.iter().find(|p| p.id == id));
-    let badge = match project {
-        Some(p) => ui::shell::project_badge(t, &p.name, &p.color),
-        None => icon(glyph(&r.id), 16.0).color(if lit { c.foreground } else { c.muted_foreground }),
+    let agent_command = matches!(r.id.as_str(), "new-chat" | "new-quick-chat" | "launch-agent");
+    let first_agent = agent_command.then(|| s.composer.agents.first()).flatten();
+    let badge = match (project, first_agent) {
+        (Some(p), _) => crate::project_icons::view(s, t, p, 16.0),
+        (None, Some(agent)) => crate::agent_icons::view(s, t, &crate::agent_icons::config_data(agent), 16.0),
+        (None, None) => icon(glyph(&r.id), 16.0).color(if lit { c.foreground } else { c.muted_foreground }),
     };
     if matches!(heading, Heading::Chats | Heading::QuickChats) {
-        return chat_item(t, r, index, lit);
+        return chat_item(s, t, r, index, lit);
     }
     let mut words = col().min_w(0.0).shrink().child(text(r.label.clone()).font(sans(12.0, 500.0, 20.0)).color(c.foreground).truncate());
     if let Some(d) = &r.description {
@@ -297,9 +305,11 @@ fn item(s: &State, t: &'static Tokens, heading: Heading, r: &Row, index: usize, 
 
 /// A chat row: the agent glyph in its box, the title, and the branch or "Quick chat" under it.
 /// Picking it opens the chat; it is not a command, so it has no pin and no recent entry.
-fn chat_item(t: &'static Tokens, r: &Row, index: usize, lit: bool) -> El {
+fn chat_item(s: &State, t: &'static Tokens, r: &Row, index: usize, lit: bool) -> El {
     let c = &t.colors;
-    let bot = theme::icons::named("Bot").expect("bundled icon");
+    let session = r.id.strip_prefix(CHAT).or_else(|| r.id.strip_prefix(QUICK_CHAT)).unwrap_or_default();
+    let data = crate::agent_icons::chat_data(s, session);
+    let agent = crate::agent_icons::view(s, t, &data, 14.0);
     let mut words = col().min_w(0.0).shrink().child(text(r.label.clone()).font(sans(12.0, 500.0, 20.0)).color(c.foreground).truncate());
     if let Some(d) = &r.description {
         words = words.child(text(d.clone()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).truncate());
@@ -316,7 +326,7 @@ fn chat_item(t: &'static Tokens, r: &Row, index: usize, lit: bool) -> El {
         .gap(10.0)
         .items_center()
         .radius(8.0)
-        .child(row().size(28.0, 28.0).center().radius(6.0).border(1.0, c.border).fill(c.foreground.alpha(0.03)).a11y_hidden().child(icon(bot, 14.0).color(c.muted_foreground)))
+        .child(row().size(28.0, 28.0).center().radius(6.0).border(1.0, c.border).fill(c.foreground.alpha(0.03)).a11y_hidden().child(agent))
         .child(words)
         .on_hover_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
             if on {
@@ -498,6 +508,8 @@ impl State {
         let later = |s: &mut State, what: &str| s.toast_later(what);
         match id {
             "new-terminal" => self.new_terminal(None),
+            "new-chat" => self.open_new_chat(None, None, "command-palette"),
+            "new-quick-chat" => self.open_new_quick_chat("command-palette-quick"),
             "new-project" => self.overlays.open(crate::rail::NEW_PROJECT),
             "open-app-preferences" => self.open_settings(None),
             "open-project-settings" => self.open_project_settings(None, None),
@@ -506,6 +518,7 @@ impl State {
             "open-shortcut-menu" => self.overlays.open(crate::keys::MENU),
             "save-snapshot" => self.open_create_snapshot(),
             "open-canvas" => self.open_project_canvas(),
+            "new-browser-tab" => self.open_browser_tab(None, None),
             "report-bug" => self.open_bug_report(),
             _ => {
                 if let Some(project) = id.strip_prefix("project-") {

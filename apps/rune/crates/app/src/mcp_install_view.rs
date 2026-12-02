@@ -52,7 +52,7 @@ fn pending(t: &Tokens, key: &str, words: &str) -> El {
 }
 
 /// `McpConsentReview`: the warnings, the launch, the folders, the values and the source.
-fn review(t: &'static Tokens, view: &Value, digest: &str) -> El {
+pub(crate) fn review(t: &'static Tokens, view: &Value, digest: &str) -> El {
     let strs = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
     let mut out = col().key("consent-review").w_full().gap(16.0).items_stretch();
     let warnings = strs(&view["warnings"]);
@@ -136,8 +136,15 @@ fn review(t: &'static Tokens, view: &Value, digest: &str) -> El {
     out
 }
 
+/// Which install form a field belongs to: the catalog dialog's, or an agent request's card.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FormKey {
+    Catalog,
+    Card(String),
+}
+
 /// `InstallField`.
-fn field(s: &State, t: &'static Tokens, f: &Field, value: &str, error: Option<&String>, disabled: bool, menus: &mut Vec<El>) -> El {
+fn field(s: &State, t: &'static Tokens, form: &FormKey, f: &Field, value: &str, error: Option<&String>, disabled: bool, menus: &mut Vec<El>) -> El {
     let c = &t.colors;
     let id = f.id.clone();
     let mut title = row().key("label").gap(2.0).child(text(f.label.clone()).font(sans(12.0, 500.0, 16.0)).color(c.foreground));
@@ -147,48 +154,69 @@ fn field(s: &State, t: &'static Tokens, f: &Field, value: &str, error: Option<&S
     let control = match f.control() {
         Control::Boolean => {
             let on = value == "true";
-            Switch::new(on).label(f.label.clone()).disabled(disabled).build(t).key("switch").on_press(move |s: &mut State| s.install_pick(&id, if on { "false" } else { "true" }))
+            let key = form.clone();
+            Switch::new(on).label(f.label.clone()).disabled(disabled).build(t).key("switch").on_press(move |s: &mut State| s.form_pick(&key, &id, if on { "false" } else { "true" }))
         }
         Control::Choice => {
             let choices = f.choices.clone().unwrap_or_default();
             let options: Vec<&str> = choices.iter().map(String::as_str).collect();
             let (open_id, pick_id) = (id.clone(), id.clone());
+            let (open_key, pick_key, close_key) = (form.clone(), form.clone(), form.clone());
             Select::new(format!("choice-{}", f.id), &options)
                 .value(choices.iter().position(|v| v == value))
                 .placeholder(f.placeholder.clone().unwrap_or_else(|| "Choose a value".into()))
                 .label(f.label.clone())
                 .width(460.0)
                 .disabled(disabled)
-                .open(s.mcp_ui.install.choice_open.as_deref() == Some(f.id.as_str()))
-                .on_open(move |s: &mut State| s.mcp_ui.install.choice_open = Some(open_id.clone()))
+                .open(s.form_choice_open(form) == Some(f.id.as_str()))
+                .on_open(move |s: &mut State| s.form_choice(&open_key, Some(open_id.clone())))
                 .on_pick(move |s: &mut State, i| {
-                    s.mcp_ui.install.choice_open = None;
+                    s.form_choice(&pick_key, None);
                     if let Some(v) = choices.get(i) {
-                        s.install_pick(&pick_id, v);
+                        s.form_pick(&pick_key, &pick_id, v);
                     }
                 })
-                .on_close(|s: &mut State| s.mcp_ui.install.choice_open = None)
+                .on_close(move |s: &mut State| s.form_choice(&close_key, None))
                 .build(t, menus)
         }
         kind => {
-            let edit = s.mcp_ui.install.edits.get(&f.id).cloned().unwrap_or_default();
+            let edit = s.form_edit_ref(form, &f.id).cloned().unwrap_or_default();
             let (edit_id, typed_id) = (id.clone(), id.clone());
+            let (edit_key, typed_key) = (form.clone(), form.clone());
             let input = Input::new(&edit).placeholder(f.placeholder.clone().unwrap_or_default()).label(f.label.clone()).invalid(error.is_some()).disabled(disabled).build(t);
             let input = if kind == Control::Secret { input.secure() } else { input };
             input
                 .key("input")
                 .grow(1.0)
                 .min_w(0.0)
-                .on_edit(move |s: &mut State| s.mcp_ui.install.edits.entry(edit_id.clone()).or_default())
-                .on_input_change(move |s: &mut State, _| s.install_typed(&typed_id))
+                .on_edit(move |s: &mut State| s.form_edit(&edit_key, &edit_id))
+                .on_input_change(move |s: &mut State, _| s.form_typed(&typed_key, &typed_id))
         }
     };
     let mut out = col().key(format!("field-{}", f.id)).w_full().gap(6.0).items_stretch().child(title).child(control);
     if let Some(d) = &f.description {
-        out = out.child(text(d.clone()).font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).wrap());
+        out = out.child(text(d.clone()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap());
     }
     if let Some(e) = error {
         out = out.child(text(e.clone()).font(sans(12.0, 400.0, 16.0)).color(c.destructive).key("error"));
+    }
+    out
+}
+
+/// `McpInstallForm`: the fields in their groups (Environment, Headers, Arguments, URL).
+pub(crate) fn install_form(s: &State, t: &'static Tokens, form: &FormKey, fields: &[Field], values: &std::collections::BTreeMap<String, String>, errors: &std::collections::BTreeMap<String, String>, disabled: bool, menus: &mut Vec<El>) -> El {
+    let mut out = col().key("mcp-install-form").w_full().gap(20.0).items_stretch();
+    for (kind, heading) in rules::FIELD_GROUPS {
+        let group: Vec<&Field> = fields.iter().filter(|f| f.target.kind == kind).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let mut set = col().key(heading.to_lowercase()).role("group").label(heading).w_full().gap(12.0).items_stretch().child(text(heading).font(sans(12.0, 500.0, 17.0)).color(t.colors.muted_foreground));
+        for f in group {
+            let value = values.get(&f.id).map_or("", String::as_str);
+            set = set.child(field(s, t, form, f, value, errors.get(&f.id), disabled, menus));
+        }
+        out = out.child(set);
     }
     out
 }
@@ -250,19 +278,7 @@ pub fn install_dialog(s: &State, t: &'static Tokens, _phone: bool, height: f32, 
                 _ => (None, Default::default()),
             };
             let mut menus = Vec::new();
-            let mut form = col().key("mcp-install-form").w_full().gap(20.0).items_stretch();
-            for (kind, heading) in rules::FIELD_GROUPS {
-                let group: Vec<&Field> = filling.fields.iter().filter(|f| f.target.kind == kind).collect();
-                if group.is_empty() {
-                    continue;
-                }
-                let mut set = col().key(heading.to_lowercase()).role("group").label(heading).w_full().gap(12.0).items_stretch().child(text(heading).font(sans(12.0, 500.0, 17.0)).color(t.colors.muted_foreground));
-                for f in group {
-                    let value = filling.values.get(&f.id).map_or("", String::as_str);
-                    set = set.child(field(s, t, f, value, errors.get(&f.id), planning, &mut menus));
-                }
-                form = form.child(set);
-            }
+            let form = install_form(s, t, &FormKey::Catalog, &filling.fields, &filling.values, &errors, planning, &mut menus);
             let mut body = vec![describe(t, "Fill in what this server needs. Next, you review exactly what will run."), form];
             if let Some(e) = error {
                 body.push(toned_notice(t, "form-error", Tone::Danger, &e));

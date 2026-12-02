@@ -28,7 +28,8 @@ use troupe_editor::{Command, Selection};
 
 pub use keys::Outcome;
 pub use markdown::is_markdown;
-pub use view::{LINE, surface_key, view};
+pub use model::editor::html_preview::Mode as HtmlMode;
+pub use view::{LINE, PreviewHost, surface_key, view, view_with};
 pub(crate) use view::unavailable;
 
 /// The find widget over the editor's top right (`FindPanel` in `codemirror-find.tsx`).
@@ -111,6 +112,10 @@ pub struct Pane {
     pub markdown: bool,
     /// Drawn as a document (`markdown`), not as source.
     pub preview: bool,
+    /// An HTML file: it has the toolbar's Preview / Split / Source switch.
+    pub html: bool,
+    /// The HTML file's view.
+    pub html_mode: HtmlMode,
     /// The Markdown blocks, and the buffer version they were split at.
     blocks: BlockCache,
 }
@@ -127,6 +132,8 @@ impl Pane {
             reveal: false,
             markdown: is_markdown(path),
             preview: is_markdown(path),
+            html: model::editor::html_preview::is_html(path),
+            html_mode: HtmlMode::default(),
             blocks: RefCell::new(None),
         }
     }
@@ -159,12 +166,48 @@ pub struct Editors {
     pub now: f64,
     /// A field for handlers whose file closed under them.
     pub spare: TextEdit,
+    /// Lines to put the caret on once their file has loaded (an explorer search match).
+    pub lines: BTreeMap<String, usize>,
+    /// The app's picture for a Markdown image, by file path and source as written.
+    pub images: Option<Images>,
 }
+
+/// The app's picture for an image `src` of the Markdown file `path`, if it has one yet.
+pub type Images = std::rc::Rc<dyn Fn(&str, &str) -> Option<rune::Image>>;
 
 impl Editors {
     pub fn step(&mut self, event: Event) {
         let fx = store::step(&mut self.docs, event, self.now);
         self.effects.extend(fx);
+        let waiting: Vec<String> = self.lines.keys().cloned().collect();
+        for path in waiting {
+            self.settle_line(&path);
+        }
+    }
+
+    /// Puts the caret at the start of `line` (1-based) and scrolls to it, now or once the file
+    /// has loaded (`updateCursorPosition` with the `termul:reveal-line` event).
+    pub fn reveal_line(&mut self, path: &str, line: usize) {
+        self.lines.insert(path.to_owned(), line.max(1));
+        self.settle_line(path);
+    }
+
+    fn settle_line(&mut self, path: &str) {
+        let Some(&line) = self.lines.get(path) else { return };
+        let Some(doc) = self.docs.docs.get(path) else { return };
+        match doc.load {
+            store::Load::Loading => return,
+            store::Load::Ready => {
+                if let Some(at) = find::go_to_line(&doc.editor, &line.to_string()) {
+                    self.apply(path, Command::Select(Selection::caret(at)));
+                }
+            }
+            store::Load::Unavailable(_) => {}
+        }
+        self.lines.remove(path);
+        if let Some(pane) = self.panes.get_mut(path) {
+            pane.reveal = true;
+        }
     }
 
     /// Opens `path` (an editor tab mounted), with the draft the record kept for it.
@@ -175,6 +218,7 @@ impl Editors {
 
     pub fn close(&mut self, path: &str) {
         self.panes.remove(path);
+        self.lines.remove(path);
         if self.focused.as_deref() == Some(path) {
             self.focused = None;
         }

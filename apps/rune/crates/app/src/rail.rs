@@ -9,6 +9,9 @@ use crate::State;
 
 /// The project row's context menu (`ProjectContextMenuContent`).
 pub const PROJECT_MENU: &str = "project-menu";
+/// The key `Menu` anchors the project menu's dropdown to: the row's "More actions" button
+/// wears it while that menu, or the colour picker it opened, is up.
+pub const PROJECT_MENU_TRIGGER: &str = "project-menu-trigger";
 /// Its "Move to group" submenu.
 pub const MOVE_MENU: &str = "project-move-menu";
 /// Its "Default shell" submenu; the detected shells list ports with the terminal (R7).
@@ -67,9 +70,23 @@ pub struct RailUi {
     pub group_for: Option<String>,
     /// The chat row under the pointer: it shows its "More actions" button.
     pub hovered_chat: Option<String>,
+    /// The project row under the pointer: its chevron and row actions show.
+    pub hovered_project: Option<String>,
+    /// The chat lists opened past their first rows ("Show N more"), by list key.
+    pub shown_all: std::collections::BTreeSet<String>,
+    /// The project logos asked for this session (`project_icons`).
+    pub icon_attempts: crate::project_icons::Attempts,
 }
 
 impl State {
+    /// Folds or unfolds a project's chat list under its row (`setProjectChatsHidden`); each
+    /// project keeps its own state across switches and restarts.
+    pub fn toggle_project_chats(&mut self, project: &str) {
+        let hidden = self.layout.record.chats_hidden_by_project.get(project) == Some(&true);
+        log::info!("[rail] {} chats {project}", if hidden { "expand" } else { "collapse" });
+        self.layout_step(model::shell_layout::Event::SetProjectChatsHidden(project.to_owned(), serde_json::Value::Bool(!hidden)));
+    }
+
     /// Closes `key` and what opened above it, and drops what the closed overlays held.
     pub fn close(&mut self, key: &str) {
         for closed in self.overlays.close(key) {
@@ -93,6 +110,17 @@ impl State {
             self.overlays.open(crate::project_settings::LEAVE);
             return true;
         }
+        // Back on the busy dialog is Keep project; a resend in flight holds it, and the next
+        // waiting request keeps the dialog up.
+        if self.overlays.top() == Some(crate::project_busy::PROJECT_BUSY) {
+            self.dismiss_project_busy();
+            return true;
+        }
+        // Back on a running import stops it instead of hiding it.
+        if self.overlays.top() == Some(crate::import_chats::IMPORT_CHATS) && self.import_ui.chats.importing {
+            self.import_stop();
+            return true;
+        }
         let Some(top) = self.overlays.pop() else {
             return false;
         };
@@ -103,23 +131,34 @@ impl State {
     fn forget(&mut self, key: &str) {
         let r = &mut self.rail;
         match key {
+            // A rename still open when the drawer goes is kept, as React's field does on blur.
+            crate::DRAWER => self.drawer_end_rename(true),
+            // Back, or the stack closing under it, cancels "Close Terminal".
+            crate::term_close::KEY => {
+                self.terms.close_remember = false;
+                self.workspace.cancel_terminal_close();
+            }
             crate::ssh::EDITOR => {
                 self.ssh.form.password = TextEdit::default();
                 self.ssh.form.passphrase = TextEdit::default();
             }
             PROJECT_MENU | MOVE_MENU | SHELL_MENU => r.at = r.at.filter(|_| self.overlays.is_open(COLOUR)),
             COLOUR => r.paint = None,
-            NEW_PROJECT => {
-                r.project_path = TextEdit::new("");
-                r.project_name = TextEdit::new("");
-                r.project_colour = None;
-            }
+            NEW_PROJECT => self.new_project_reset(),
+            crate::new_project::PICKER => self.folder_picker_closed(),
             NEW_GROUP => {
                 r.group_name = TextEdit::new("");
                 r.group_for = None;
             }
             GROUP_MENU | DELETE_GROUP => r.group = None,
+            // A create in flight keeps its dialog, so reopening shows it; it settles either way.
+            crate::worktrees::NEW_WORKTREE => {
+                if self.worktrees.dialog.as_ref().is_none_or(|d| d.creating.is_none()) {
+                    self.worktrees.dialog = None;
+                }
+            }
             CHAT_MENU | DELETE_CHAT => r.chat = None,
+            crate::import_chats::IMPORT_CHATS => self.import_closed(),
             // A closed sheet drops the pick a busy chat held, as the desktop menu does.
             crate::model_sheet::MODEL_SHEET => {
                 if let Some(host) = self.composer.sheet_host.clone() {
@@ -133,6 +172,11 @@ impl State {
             crate::snapshots::CREATE | crate::snapshots::RESTORE | crate::snapshots::DELETE => self.snapshot_dialog_closed(key),
             crate::settings_mcp_dialog::DIALOG => self.mcp_ui.dialog = None,
             crate::mcp_install::INSTALL => self.install_closed(),
+            crate::chat_lifecycle::RELOAD_CONFIRM => {
+                if let Some(request) = self.chat.lifecycle.reload_confirm.take() {
+                    log::info!("[acp.reloadChat] Reload cancelled: {} background agents and {} background commands running", request.agents, request.commands);
+                }
+            }
             crate::settings_mcp_dialog::PASTE => {
                 if let Some(id) = self.mcp_ui.paste.flow.as_ref().map(|(id, _)| id.clone()) {
                     self.acp_step(model::acp::Event::CancelMcpOAuth(id));

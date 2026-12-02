@@ -90,7 +90,9 @@ impl State {
 
     /// Opens the snapshots page (`navigate('/snapshots')`).
     pub(crate) fn open_snapshots(&mut self) {
-        self.overlays.close(crate::DRAWER);
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
+        self.close_drawer_raw();
         self.route = Route::Snapshots;
         self.snapshots.loaded = None;
         self.load_snapshots();

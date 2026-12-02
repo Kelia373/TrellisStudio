@@ -52,6 +52,17 @@ impl State {
                 }
             }
         }
+        // A line waiting for a file with no text tab (closed, or shown by a viewer) waits no more.
+        let orphaned: Vec<String> = self
+            .editors
+            .lines
+            .keys()
+            .filter(|p| ui::viewers::viewer_for_path(p).is_some() || (!shown.contains(*p) && !self.editors.docs.docs.contains_key(*p)))
+            .cloned()
+            .collect();
+        for path in orphaned {
+            self.editors.lines.remove(&path);
+        }
         if self.workspace.record().is_none() {
             return;
         }
@@ -134,6 +145,7 @@ impl State {
                     }
                 }
                 Effect::Saved { path, clean } => {
+                    self.editor_images_forget(&path);
                     let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
                     self.toasts.push(self.now, ToastKind::Success, format!("{name} saved"), None);
                     if !clean {
@@ -158,6 +170,7 @@ impl State {
                     self.editor_host.closing.remove(&path);
                 }
                 Effect::ExternalChange { path } => {
+                    self.editor_images_forget(&path);
                     let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
                     self.toasts.push(self.now, ToastKind::Error, "File changed externally", Some(&name));
                     self.editor_host.closing.remove(&path);
@@ -310,6 +323,9 @@ pub(crate) fn on_ime(s: &mut State, ime: &rune::Ime, tx: &mut rune::Tx) -> bool 
         return s.command_editor_ime(&id, ime);
     }
     if s.canvas_ime(ime, tx) {
+        return true;
+    }
+    if s.browser_ime(ime, tx) {
         return true;
     }
     s.editors.ime(ime)

@@ -40,6 +40,12 @@ pub struct SettingsUi {
     pub skills: crate::settings_profiles::SkillsUi,
     /// The shells `/shells` detected; empty while the read is out.
     pub shells: Option<Vec<crate::settings_profiles::ShellInfo>>,
+    /// The `/shells` read is out.
+    pub shells_loading: bool,
+    /// The last `/shells` read failed; the next ask reads again.
+    pub shells_failed: bool,
+    /// The shell `/shells` named the default, by path.
+    pub shells_default: Option<String>,
     /// The undo toast on screen and what its Undo puts back.
     pub undo: Option<(u64, crate::settings_profiles::Undo)>,
 }
@@ -94,7 +100,10 @@ impl State {
                 self.keys.recording = None;
                 self.settings_page_opened();
             }
-            Window::Project => self.project_ui.page = Some(id),
+            Window::Project => {
+                self.project_ui.page = Some(id);
+                self.project_policy_page_opened();
+            }
         }
     }
 
@@ -113,7 +122,9 @@ impl State {
         self.settings_ui.shortcut_filter = TextEdit::new("");
         log::info!("[settings] open {}", self.settings_ui.page.unwrap_or("preferences"));
         self.settings_page_opened();
-        self.overlays.close(crate::DRAWER);
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
+        self.close_drawer_raw();
         if !self.overlays.is_open(APP) {
             self.overlays.open(APP);
         }
@@ -127,8 +138,17 @@ impl State {
         if self.settings_page().id == crate::settings_accounts::PAGE {
             self.accounts_opened();
         }
+        if self.settings_page().id == crate::settings_browser::PAGE {
+            self.browser_page_opened();
+        }
+        if self.settings_page().id == crate::settings_comu::PAGE {
+            self.comu_page_opened();
+        }
         if self.settings_page().id == crate::settings_subagents::PAGE {
             self.subagents_opened();
+        }
+        if self.settings_page().id == model::settings::agents::PAGE {
+            self.agents_page_opened();
         }
         if self.settings_page().id == "skills" {
             let root = self.active_project().and_then(|p| p.path.clone()).unwrap_or_default();
@@ -392,7 +412,7 @@ fn page_body(s: &State, t: &'static Tokens, w: Window, phone: bool, window_w: f3
     )
 }
 
-pub fn build(s: &State, t: &'static Tokens, phone: bool, (width, height): (f32, f32), layer: &mut Vec<El>) {
+pub fn build(s: &State, t: &'static Tokens, phone: bool, (width, height): (f32, f32), titlebar: bool, layer: &mut Vec<El>) {
     let Some(w) = s.settings_window() else {
         return;
     };
@@ -406,12 +426,20 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, (width, height): (f32, 
         .items_stretch();
     let mut inner = Vec::new();
     let body = page_body(s, t, w, phone, width, &mut inner);
-    let mut main = col().key("settings-main").grow(1.0).items_stretch().child(col().key("settings-body").grow(1.0).min_h(0.0).child(body));
+    // Where the view is the window's titlebar, the band moves the window under this full-window
+    // page and keeps the caption buttons off its controls.
+    let band = || titlebar.then(crate::view::titlebar_band);
+    let mut main = col()
+        .key("settings-main")
+        .grow(1.0)
+        .items_stretch()
+        .children(if phone { None } else { band() })
+        .child(col().key("settings-body").grow(1.0).min_h(0.0).child(body));
     if w == Window::Project && s.project_dirty() {
         main = main.child(crate::project_settings_view::footer(t, phone));
     }
     frame = if phone {
-        frame.child(phone_bar(s, t, w)).child(main.min_h(0.0))
+        frame.children(band()).child(phone_bar(s, t, w)).child(main.min_h(0.0))
     } else {
         frame.child(rail(s, t, w)).child(main.min_w(0.0).h_full())
     };
@@ -433,6 +461,7 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, (width, height): (f32, 
     crate::settings_mcp_dialog::server_dialog(s, t, phone, height, layer);
     crate::settings_mcp_dialog::paste_dialog(s, t, layer);
     crate::mcp_install_view::install_dialog(s, t, phone, height, layer);
+    crate::settings_browser::clear_confirm(s, t, layer);
     ConfirmDialog::new(
         RESET_ALL,
         "Reset all settings?",

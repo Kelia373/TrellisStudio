@@ -228,6 +228,35 @@ fn an_item_overlay_opens_for_its_own_tab_only() {
 }
 
 #[test]
+fn closing_an_item_tab_closes_the_overlay_it_left_open() {
+    let mut s = on_alpha();
+    s.github_tick();
+    answer_all(&mut s);
+    s.github_tick();
+    answer_all(&mut s);
+    let row = s.github.cache.list("/w/alpha").data.unwrap().items[0].clone();
+    for overlay in [ITEM_MENU, STATE_BUTTON_MENU, MERGE_METHOD, MERGE_CONFIRM] {
+        s.github_open_item("/w/alpha", &row);
+        s.github_open_for(overlay, &pr());
+        assert!(s.overlays.is_open(overlay));
+        assert!(!s.github_reap_owner(), "{overlay} stays while its tab is open");
+        let (pane, tab) = model::workspace::leaves(s.workspace.root())
+            .into_iter()
+            .find_map(|leaf| {
+                leaf.tabs
+                    .iter()
+                    .find(|t| matches!(t, model::workspace::Tab::GithubItem { .. }))
+                    .map(|t| (leaf.id.clone(), t.id().to_owned()))
+            })
+            .expect("the item tab is open");
+        s.workspace.step(model::workspace::Event::CloseTab(pane, tab));
+        assert!(s.github_reap_owner(), "the overlay's tab is gone");
+        assert!(!s.overlays.is_open(overlay), "{overlay} closes with its tab");
+        assert!(!s.github_is_open_for(overlay, &pr()), "a reopened tab must not draw {overlay}");
+    }
+}
+
+#[test]
 fn a_created_label_joins_only_the_picker_it_was_created_in() {
     let mut s = on_alpha();
     s.github_open_picker(PickerFor::Labels(issue(1)), Vec::new());

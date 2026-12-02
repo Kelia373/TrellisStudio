@@ -72,6 +72,8 @@ pub struct ProjectSettingsUi {
     pub syncing: bool,
     /// The project whose empty list `.gitignore` already filled once.
     pub autofilled: Option<String>,
+    /// The Accounts page's choices, saved with the footer Save.
+    pub accounts: crate::project_accounts::ProjectAccountsUi,
 }
 
 impl State {
@@ -82,7 +84,9 @@ impl State {
         ui.target = project.map(str::to_owned);
         ui.page = page.and_then(|id| ui::settings::pages::PROJECT_PAGES.iter().find(|p| p.id == id)).map(|p| p.id);
         self.settings_ui.search = TextEdit::new("");
-        self.overlays.close(crate::DRAWER);
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
+        self.close_drawer_raw();
         let Some(p) = self.settings_project().cloned() else {
             log::warn!("[project-settings] no project to open settings for");
             return;
@@ -93,8 +97,19 @@ impl State {
         }
         self.fetch_shells();
         self.autofill_symlinks(&p);
+        self.accounts_opened();
+        self.project_policy_page_opened();
         if !self.overlays.is_open(PROJECT) {
             self.overlays.open(PROJECT);
+        }
+    }
+
+    /// The Browser or Computer Use page of the project window showed: read its rules.
+    pub(crate) fn project_policy_page_opened(&mut self) {
+        match self.project_ui.page {
+            Some(crate::settings_browser::PAGE) => self.browser_project_opened(),
+            Some(crate::settings_comu::PAGE) => self.comu_project_opened(),
+            _ => {}
         }
     }
 
@@ -109,6 +124,7 @@ impl State {
     /// `resetForm`: every field back to the saved project; a pending `.env` read is dropped.
     fn reset_project_form(&mut self, p: &Project) {
         let draft = Draft::of(p);
+        self.project_accounts_reset();
         let ui = &mut self.project_ui;
         ui.inited = Some(p.id.clone());
         ui.name = TextEdit::new(&draft.name);
@@ -137,7 +153,7 @@ impl State {
     }
 
     pub(crate) fn project_dirty(&self) -> bool {
-        self.project_ui.inited.is_some() && self.project_draft() != self.project_ui.base
+        self.project_ui.inited.is_some() && (self.project_draft() != self.project_ui.base || self.project_accounts_dirty())
     }
 
     /// The project the form's fields were loaded from, while it is listed and not archived.
@@ -158,7 +174,8 @@ impl State {
         self.project_ui.env = env.iter().map(EnvRow::of).collect();
         self.project_ui.dirs = dirs.iter().map(TextEdit::new).collect();
         self.project_ui.base = self.project_draft();
-        self.projects_step(ProjectEvent::UpdateProject(id, updates));
+        self.projects_step(ProjectEvent::UpdateProject(id.clone(), updates));
+        self.save_project_accounts(&id);
     }
 
     /// `handleDiscard`.
@@ -208,6 +225,7 @@ impl State {
                 self.select_close();
                 self.reset_project_form(&p);
                 self.autofill_symlinks(&p);
+                self.project_policy_page_opened();
                 return;
             }
             _ => {}

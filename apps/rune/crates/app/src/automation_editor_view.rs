@@ -43,7 +43,7 @@ fn flow_event(s: &mut State, event: FlowEvent, _: &mut Tx) {
     s.automation_flow_event(event);
 }
 
-pub fn editor(_s: &State, t: &'static Tokens, ed: &EditorUi, phone: bool) -> El {
+pub fn editor(s: &State, t: &'static Tokens, ed: &EditorUi, phone: bool) -> El {
     let c = &t.colors;
     let draft = &ed.draft;
     let a = &draft.base;
@@ -158,6 +158,7 @@ pub fn editor(_s: &State, t: &'static Tokens, ed: &EditorUi, phone: bool) -> El 
         offset_min: crate::automations_view::offset_min(),
     };
     let (cards, wires) = cards_and_wires(
+        s,
         t,
         &draft.doc.graph,
         &draft.doc.trigger,

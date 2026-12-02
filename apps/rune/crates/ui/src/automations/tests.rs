@@ -9,6 +9,7 @@ fn view(_: &S, _: &mut Cx<S>) -> El {
     let t = theme::tokens("termul", true);
     let face = Face {
         icon: kind_icon(NodeKind::Agent),
+        visual: None,
         title: "Extract".into(),
         subtitle: "Agent · claude".into(),
         problem: false,

@@ -73,8 +73,8 @@ fn a_tool_call_opens_to_its_output_and_an_edit_shows_its_diff() {
 
     let old: String = (1..=12).map(|n| format!("l{n}\n")).collect();
     let new = old.replace("l8\n", "eight\n");
-    tool(&mut rt, json!({ "toolCallId": "edit-1", "title": "Edit a.ts", "kind": "edit", "status": "completed", "locations": [{ "path": "/repo/a.ts" }],
-        "content": [{ "type": "diff", "path": "/repo/a.ts", "oldText": old, "newText": new }] }));
+    tool(&mut rt, json!({ "toolCallId": "edit-1", "title": "Edit a.ts", "kind": "edit", "status": "completed", "locations": [{ "path": "/w/alpha/a.ts" }],
+        "content": [{ "type": "diff", "path": "/w/alpha/a.ts", "oldText": old, "newText": new }] }));
     assert!(present(&rt, "tool-edit-1-diff-0"), "an edit draws its diff inline");
     assert!(!present(&rt, "tool-edit-1-toggle"), "a diff-only edit has no row");
     assert!(!rt.state.chat.reader.is_diff_open("tool-edit-1-diff-0"));
@@ -83,8 +83,11 @@ fn a_tool_call_opens_to_its_output_and_an_edit_shows_its_diff() {
     assert!(rt.state.chat.reader.is_diff_open("tool-edit-1-diff-0"), "a press on the rows shows the whole diff");
     settle(&mut rt);
     tap(&mut rt, "tool-edit-1-diff-0-head");
-    let active = model::workspace::query(&rt.state.workspace.store, model::workspace::Query::GetActiveTab);
-    assert!(matches!(active, model::workspace::Reply::Tab(Some(model::workspace::Tab::Editor { .. }))), "the header opens the file");
+    // The header asks to open the file; it opens only once the host confirms it under the
+    // chat's folders (`file_link_tests`). This bare chat has no folder, so it says so.
+    let toasts: Vec<String> = rt.state.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert_eq!(toasts.len(), 1, "the header asks to open the file");
+    assert!(toasts[0].ends_with("/w/alpha/a.ts"));
 }
 
 #[test]

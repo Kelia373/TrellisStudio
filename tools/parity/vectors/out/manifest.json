@@ -206,7 +206,7 @@
       "sources": {
         "src/renderer/stores/recent-commands-store.ts": "8cb3a560de957bd4eab9ed77aa764fdbefc3c49f",
         "src/renderer/stores/pinned-commands-store.ts": "ee65cf14413418dd352e14a4f39a6fc8baf4f763",
-        "src/renderer/components/CommandPalette.tsx": "80ce4da417b268d63d2d06738102ce64477ce189",
+        "src/renderer/components/CommandPalette.tsx": "73cb0190853b838aca83bfa89be3b91fe68cbc37",
         "src/renderer/components/CommandPaletteChats.tsx": "eeaa880ed8adb4b900e539e3ac002c68ef1deb85",
         "src/renderer/components/CommandPaletteQuickChats.tsx": "ec72d6b31d2162d9a558068bc85b361c874cd80e",
         "src/renderer/components/shell/chat-cards.ts": "8b689bf01b05b6b7bd6e8014f78d4cd402137532"
@@ -295,7 +295,7 @@
     },
     "setup": {
       "sources": {
-        "src/renderer/components/setup/ServerSetupWizard.tsx": "7f14e767f4142adf39fd6dd7b682f52965b26c15",
+        "src/renderer/components/setup/ServerSetupWizard.tsx": "6e76ba4db44e26224f77ff55f91b369897dd3ba6",
         "src/renderer/components/setup/RestartingScreen.tsx": "c29ea8d317062a740a68918ada4172b3b9221258",
         "src/renderer/components/onboarding/onboarding-gate.ts": "7440f31af72b763d5e4de10e8cdec6aa4d297ba9",
         "src/renderer/components/onboarding/land-onboarding.ts": "c85cf73b73c42056b73daaaebc30f7bce1fea5b9"
@@ -399,6 +399,39 @@
       "vectors": [
         "usage_words",
         "claude_rows_say_their_state"
+      ]
+    },
+    "browser-session": {
+      "sources": {
+        "src/renderer/stores/browser-session-store.ts": "406226534498245c2bd3547ee4af7d3750216822",
+        "src/renderer/lib/browser-url.ts": "a8cf7cad62dde36032adf1ac6036739497b74bd1"
+      },
+      "vectors": [
+        "tab_lifecycle_zoom_and_viewport",
+        "url_and_viewport_helpers"
+      ]
+    },
+    "browser-control": {
+      "sources": {
+        "src/renderer/stores/browser-control-store.ts": "449a0608d06d5aa17a652aeee11d1ba9aee186f6"
+      },
+      "vectors": [
+        "track_stop_and_forget_sessions"
+      ]
+    },
+    "selector": {
+      "sources": {
+        "src/renderer/components/chat/agent-model-selector/selector-model.ts": "8db12afbbee65c1a8c6f93e88ada02aeb3848e42",
+        "src/renderer/components/chat/agent-model-selector/favorite-models.ts": "9f815c56c05a8cd93c0ad659e34b496542954306",
+        "src/renderer/components/chat/agent-model-selector/provider-setup.ts": "b15fa687b14b1cab42215a401b4b5aa0b09a2295",
+        "src/renderer/components/chat/chat-input-bar-config.ts": "59774f5aa55f2b02b967f069902679af61beda1d",
+        "src/renderer/components/chat/agent-model-selector/SelectorFooter.tsx": "e6123514b3f92227331c1041745b7cf78c778158"
+      },
+      "vectors": [
+        "names_tooltips_and_capabilities",
+        "catalogs_and_option_controls",
+        "agent_tabs_groups_and_capacity",
+        "favorites_and_setup_phase"
       ]
     }
   }

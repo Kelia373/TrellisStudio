@@ -64,22 +64,32 @@ impl State {
         if self.settings_ui.shells.is_some() {
             return;
         }
+        let Some(host) = &mut self.host else {
+            return;
+        };
         self.settings_ui.shells = Some(Vec::new());
-        if let Some(host) = &mut self.host {
-            host.fetch("/shells".into(), crate::host::Fetch::Shells);
-        }
+        self.settings_ui.shells_loading = true;
+        host.fetch("/shells".into(), crate::host::Fetch::Shells);
     }
 
     pub(crate) fn shells_listed(&mut self, result: Result<Value, client::http::HttpError>) {
         let listed = result.map_err(|e| e.to_string()).and_then(|v| {
-            serde_json::from_value::<Vec<ShellInfo>>(v.get("available").cloned().unwrap_or_default()).map_err(|e| e.to_string())
+            let list = serde_json::from_value::<Vec<ShellInfo>>(v.get("available").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
+            let default = v.pointer("/default/path").and_then(Value::as_str).map(str::to_owned);
+            Ok((list, default))
         });
+        self.settings_ui.shells_loading = false;
         match listed {
-            Ok(list) => {
+            Ok((list, default)) => {
                 log::info!("[settings] {} shells detected", list.len());
                 self.settings_ui.shells = Some(list);
+                self.settings_ui.shells_default = default;
+                self.settings_ui.shells_failed = false;
             }
-            Err(e) => log::warn!("[settings] listing shells failed: {e}"),
+            Err(e) => {
+                log::warn!("[settings] listing shells failed: {e}");
+                self.settings_ui.shells_failed = true;
+            }
         }
     }
 

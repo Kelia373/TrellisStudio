@@ -36,12 +36,39 @@ impl State {
                 (WsRequestType::CreateSession, payload)
             }
             Effect::KillAgent { agent_id, .. } => (WsRequestType::KillAgent, json!({ "agentId": agent_id })),
+            Effect::RespondElicitation { agent_id, request_id, action } => (
+                WsRequestType::RespondElicitation,
+                json!({ "agentId": agent_id, "requestId": request_id, "action": action }),
+            ),
             Effect::Authenticate { agent_id, method_id, input, .. } => {
                 let mut payload = json!({ "agentId": agent_id, "methodId": method_id });
                 for (key, value) in input.as_ref().and_then(Value::as_object).into_iter().flatten() {
                     payload[key] = value.clone();
                 }
                 (WsRequestType::AuthenticateAgent, payload)
+            }
+            Effect::CloseAgentSession { agent_id, session_id } => {
+                // `acpCloseSession`: the chat's session on its agent; the answer closes it here.
+                let payload = json!({ "agentId": agent_id, "sessionId": session_id });
+                self.command(WsRequestType::CloseSession, payload, Pending::SessionCommand(Box::new(effect)));
+                return None;
+            }
+            // `acpListSessions`: a read, outside the ledger.
+            Effect::ListSessions { agent_id, cwd, cursor, project_id, .. } => {
+                let payload = json!({ "agentId": agent_id, "cwd": cwd, "cursor": cursor, "projectId": project_id });
+                self.call(WsRequestType::ListSessions, payload, Pending::Agent(Box::new(effect)));
+                return None;
+            }
+            // `acpImportAgentSession`: the host captures the replayed history; `duplicate`
+            // when the chat history has it.
+            Effect::ImportAgentSession { agent_id, session_id, cwd, title, updated_at, project_id, .. } => {
+                let mut payload = json!({ "agentId": agent_id, "sessionId": session_id, "cwd": cwd });
+                for (key, value) in [("title", title.clone()), ("updatedAt", updated_at.map(|at| json!(at))), ("projectId", project_id.as_ref().map(|p| json!(p)))] {
+                    if let Some(value) = value {
+                        payload[key] = value;
+                    }
+                }
+                (WsRequestType::ImportAgentSession, payload)
             }
             Effect::PromoteSession { agent_id, session_id } => {
                 (WsRequestType::PromoteSession, json!({ "agentId": agent_id, "sessionId": session_id }))
@@ -63,7 +90,15 @@ impl State {
             }
             Effect::RemapChatTab { from, to } => {
                 log::info!("[chat] the tab of {from} now shows {to}");
+                self.move_session_temps(from, to);
+                self.move_session_card(from, to);
                 self.workspace.step(model::workspace::Event::RemapAgentChatSession(from.clone(), to.clone(), None));
+                return None;
+            }
+            Effect::DeleteSessionTempFiles { session_id } => {
+                self.delete_session_temps(session_id);
+                // The chat closed: its worktree card and finished progress go with it.
+                self.forget_session_card(session_id);
                 return None;
             }
             Effect::RevealChatTab { session_id } => {
@@ -90,8 +125,37 @@ impl State {
         None
     }
 
+    /// The host's answer to a session close: the model finishes the close either way.
+    pub(crate) fn session_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        match result {
+            Ok(reply) => self.acp_step(Event::SessionCommandDone(effect, reply.unwrap_or(Value::Null))),
+            Err(e) => {
+                log::warn!("[chat] a session close was refused: {}", e.code);
+                self.acp_step(Event::SessionCommandFailed(effect, e.message));
+            }
+        }
+    }
+
     /// The host's answer to an agent, session or switch command.
     pub(crate) fn agent_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
+        if let Effect::DisposeEphemeralSession { session_id, .. } = &effect {
+            self.forget_oneshot_session(session_id);
+        }
+        let authenticate = matches!(effect, Effect::Authenticate { .. });
+        let sign_in_response = match &effect {
+            Effect::RespondElicitation { agent_id, request_id, action } => Some((agent_id.clone(), request_id.clone(), action.clone())),
+            _ => None,
+        };
+        let account_sign_in = if let Effect::Authenticate { agent_id, .. } = &effect {
+            let outcome = result.as_ref().map(|_| ()).map_err(|e| e.message.clone());
+            // An account dialog's sign-in, else the picker's; each settles only its own.
+            self.accounts_agent_auth_settled(agent_id, outcome.clone()) || {
+                self.selector_sign_in_settled(agent_id, outcome);
+                false
+            }
+        } else {
+            false
+        };
         match result {
             Ok(reply) => {
                 let reply = reply.unwrap_or(Value::Null);
@@ -99,8 +163,28 @@ impl State {
                 self.acp_step(Event::AgentCommandDone(effect, reply));
             }
             Err(e) => {
-                log::warn!("[chat] an agent command was refused: {}: {}", e.code, e.message);
+                if authenticate {
+                    log::warn!("[chat] an agent authenticate was refused: {}", e.code);
+                } else {
+                    log::warn!("[chat] an agent command was refused: {}: {}", e.code, e.message);
+                }
+                if let Some((agent_id, request_id, action)) = sign_in_response {
+                    if action == "accept" {
+                        self.agent_auth_forget_accept(&agent_id, &request_id);
+                    }
+                    let name = self.agent_auth_name(&agent_id);
+                    let toast = if action == "accept" {
+                        format!("{name} did not get the sign-in confirmation. Try signing in again.")
+                    } else {
+                        format!("Could not cancel the {name} sign-in.")
+                    };
+                    self.toasts.push(self.now, ui::overlay::ToastKind::Error, toast, None);
+                    self.agent_auth.response_rejection = true;
+                }
+                self.accounts_ui.auth_rejection = account_sign_in;
                 self.acp_step(Event::AgentCommandFailed(effect, e.message, Some(e.code)));
+                self.accounts_ui.auth_rejection = false;
+                self.agent_auth.response_rejection = false;
             }
         }
     }

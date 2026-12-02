@@ -1,7 +1,9 @@
 //! The window: 1200x800 by default, 800x600 at least, hidden until its first frame is ready,
-//! the overlay title bar with the traffic lights at (22, 24) on macOS, and the frame saved on
-//! close and quit and restored at the next launch (`window.json`, physical pixels). Wayland
-//! hides window placement, so nothing is saved there.
+//! the overlay title bar with the traffic lights at (22, 24) on macOS, no native title bar on
+//! Windows (the shell's top row is the titlebar, with the caption buttons over the tool strip's
+//! top, `App::titlebar` in `main.rs`), and the frame saved on close and quit and restored at the
+//! next launch (`window.json`, physical pixels). Wayland hides window placement, so nothing is
+//! saved there.
 
 use std::path::Path;
 use std::sync::Mutex;

@@ -21,12 +21,15 @@ pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Ve
         "shell" => shell(s, t, phone, layer),
         "env-vars" => env_vars(s, t, phone),
         "symlinks" => symlinks(s, t),
+        crate::project_accounts::PAGE => crate::project_accounts::page(s, t, phone, layer),
+        crate::settings_browser::PAGE => crate::settings_browser::project_page(s, t, phone, layer),
+        crate::settings_comu::PAGE => crate::settings_comu::project_page(s, t, phone),
         _ => Vec::new(),
     }
 }
 
 /// `PANEL_FIELD_CLASS` at 32 px (44 px on touch), `font-mono` where the text is a path or a key.
-fn field(t: &Tokens, edit: &TextEdit, label: String, placeholder: &str, code: bool, coarse: bool) -> El {
+pub(crate) fn field(t: &Tokens, edit: &TextEdit, label: String, placeholder: &str, code: bool, coarse: bool) -> El {
     let c = &t.colors;
     let font = match (code, coarse) {
         (true, true) => mono(16.0, 400.0, 24.0),
@@ -64,7 +67,7 @@ fn general(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
         .build(t)
         .key("browse")
         .h(if phone { 44.0 } else { 32.0 })
-        .on_press(|s: &mut State| s.toast_later("Browsing the server's folders"));
+        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.browse_folder(crate::new_project::PickFor::ProjectSettings, tx));
     let colours = crate::settings_pages::swatches(t, "Project color", &ui.color, phone, |s, colour| s.project_ui.color = colour.to_owned());
     vec![described(
         t,

@@ -34,6 +34,38 @@ pub struct Group {
     pub error: Option<String>,
     pub refreshing: bool,
     pub saving_auto: bool,
+    /// How many list reads went out.
+    pub list_asked: u64,
+    /// Chat picks the host applied, as (list reads out at the ack, chat, Account or `None`
+    /// for the project): a list asked for before the ack is older than the pick and gets
+    /// the pick laid over it.
+    pub(crate) acked_chats: Vec<(u64, String, Option<String>)>,
+}
+
+impl Group {
+    /// Records a chat pick the host applied in the snapshot (`chatAccounts`), now and over
+    /// every list reply asked for before it.
+    pub(crate) fn ack_chat(&mut self, session: &str, account: Option<String>) {
+        self.acked_chats.retain(|(_, s, _)| s != session);
+        self.acked_chats.push((self.list_asked, session.to_owned(), account));
+        self.lay_acked_chats();
+    }
+
+    fn lay_acked_chats(&mut self) {
+        let Some(snapshot) = self.snapshot.as_mut().and_then(Value::as_object_mut) else { return };
+        let chats = snapshot.entry("chatAccounts").or_insert_with(|| json!({}));
+        let Some(chats) = chats.as_object_mut() else { return };
+        for (_, session, account) in &self.acked_chats {
+            match account {
+                Some(id) => {
+                    chats.insert(session.clone(), json!(id));
+                }
+                None => {
+                    chats.remove(session);
+                }
+            }
+        }
+    }
 }
 
 /// The account a row action is for.
@@ -58,22 +90,56 @@ pub struct AccountsUi {
     /// The provider whose automatic switching waits for the risk warning.
     pub risk: Option<Provider>,
     pub add: Option<crate::settings_accounts_dialogs::AddFlow>,
+    /// A Codex or Antigravity row's own sign-in dialog.
+    pub sign_in: Option<AgentSignIn>,
+    /// True only while the model settles a failed account sign-in: its refusal
+    /// belongs in the sign-in dialog, not the composer's send-failure toast.
+    pub auth_rejection: bool,
     next_usage: Option<f64>,
+}
+
+/// A Codex or Antigravity sign-in as the user moves through it (`CodexSignInRun`
+/// and `AntigravitySignInRun`): the method pick, then the host round-trip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentSignIn {
+    pub target: Target,
+    /// The method running; `None` while the user picks one.
+    pub method: Option<String>,
+    /// The sign-in agent the host spawned, while authenticate runs.
+    pub agent_id: Option<String>,
+    /// Why the last attempt failed, back at the method pick.
+    pub error: Option<String>,
+}
+
+impl AgentSignIn {
+    pub fn new(target: Target) -> Self {
+        Self { target, method: None, agent_id: None, error: None }
+    }
+
+    pub fn running(&self) -> bool {
+        self.method.is_some()
+    }
 }
 
 /// What an accounts reply is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountsCall {
-    List(Provider),
+    /// The provider and the read's number (`Group::list_asked`).
+    List(Provider, u64),
     Usage(Provider),
     Default(Target),
     AutoSwitch(Provider),
     Rename(Target),
     Remove(Target),
     Add(Provider),
+    /// `start_*_account_login` for the target and picked method.
+    LoginStart(Target, String),
     LinkStart(String),
     LinkFinish(String),
     Cancel(String),
+    /// `set_project_*_account` from the project window's Save, for the project and the pick's
+    /// revision (`ProjectAccountsUi::revision`).
+    ProjectChoice(Provider, String, u64),
 }
 
 fn index(p: Provider) -> usize {
@@ -123,12 +189,37 @@ pub(crate) fn kind(p: Provider, act: Act) -> WsRequestType {
     }
 }
 
+/// `CODEX_SIGN_IN_METHODS` and `ANTIGRAVITY_SIGN_IN_METHODS`.
+pub(crate) fn sign_in_methods(p: Provider) -> &'static [(&'static str, &'static str)] {
+    match p {
+        Provider::Codex => &[("chat-gpt", "Sign in with ChatGPT"), ("chat-gpt-device-code", "Use a device code")],
+        Provider::Antigravity => &[("oauth-personal", "Log in with Google"), ("oauth-business", "Log in with Gemini Enterprise")],
+        Provider::Claude => &[],
+    }
+}
+
+pub(crate) fn sign_in_start(p: Provider) -> Option<WsRequestType> {
+    match p {
+        Provider::Codex => Some(WsRequestType::StartCodexAccountLogin),
+        Provider::Antigravity => Some(WsRequestType::StartAntigravityAccountLogin),
+        Provider::Claude => None,
+    }
+}
+
+pub(crate) fn sign_in_config_id(p: Provider) -> &'static str {
+    match p {
+        Provider::Codex => "acp-registry:codex-acp",
+        Provider::Antigravity => "acp-registry:antigravity-acp",
+        Provider::Claude => "",
+    }
+}
+
 impl State {
     pub(crate) fn account_group(&self, p: Provider) -> &Group {
         &self.accounts_ui.groups[index(p)]
     }
 
-    fn account_group_mut(&mut self, p: Provider) -> &mut Group {
+    pub(crate) fn account_group_mut(&mut self, p: Provider) -> &mut Group {
         &mut self.accounts_ui.groups[index(p)]
     }
 
@@ -144,7 +235,10 @@ impl State {
     }
 
     pub(crate) fn accounts_reload(&mut self, p: Provider) {
-        self.call(kind(p, Act::List), json!({}), Pending::Accounts(AccountsCall::List(p)));
+        let g = self.account_group_mut(p);
+        g.list_asked += 1;
+        let seq = g.list_asked;
+        self.call(kind(p, Act::List), json!({}), Pending::Accounts(AccountsCall::List(p, seq)));
     }
 
     pub(crate) fn accounts_usage(&mut self, p: Provider, force: bool) {
@@ -234,13 +328,23 @@ impl State {
 
     pub(crate) fn accounts_answered(&mut self, call: AccountsCall, result: Result<Option<Value>, WsError>) {
         match call {
-            AccountsCall::List(p) => {
+            AccountsCall::List(p, seq) => {
                 let g = self.account_group_mut(p);
                 g.loading = false;
                 match result {
                     Ok(Some(snapshot)) => {
                         g.snapshot = Some(snapshot);
+                        // A read asked for after a pick's ack already holds it.
+                        g.acked_chats.retain(|(asked, _, _)| *asked >= seq);
+                        g.lay_acked_chats();
                         g.error = None;
+                        // A followed host switch takes its key first, so the sync below finds
+                        // the chat's agent keyed to it.
+                        self.limit_listed(p, seq);
+                        // A chat's own Account keys its next agent to it.
+                        self.sync_own_account_chats();
+                        // Only a list that arrived settles a saved pick; a failed read keeps it.
+                        self.project_accounts_listed(p, seq);
                     }
                     Ok(None) => g.error = Some("The host sent no account list".into()),
                     Err(e) => {
@@ -295,6 +399,7 @@ impl State {
                     }
                 }
             }
+            AccountsCall::ProjectChoice(p, project, revision) => self.project_account_saved_reply(p, &project, revision, result),
             other => self.accounts_add_answered(other, result),
         }
     }
@@ -312,11 +417,11 @@ impl State {
     }
 }
 
-fn glyph(name: &str) -> &'static rune::Icon {
+pub(crate) fn glyph(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).expect("bundled icon")
 }
 
-fn dot(t: &Tokens, tone: AccountTone) -> El {
+pub(crate) fn dot(t: &Tokens, tone: AccountTone) -> El {
     let c = &t.colors;
     let fill = match tone {
         AccountTone::Ok => c.success,
@@ -327,8 +432,25 @@ fn dot(t: &Tokens, tone: AccountTone) -> El {
     rune::el().key("dot").w(6.0).h(6.0).radius(3.0).fill(fill).a11y_hidden()
 }
 
+
+pub(crate) fn provider_data(p: Provider) -> ui::agent_icon::AgentIconData {
+    let template = match p {
+        Provider::Claude => "claude-acp",
+        Provider::Codex => "codex-acp",
+        Provider::Antigravity => "antigravity-acp",
+    };
+    ui::agent_icon::AgentIconData {
+        agent_id: None,
+        template_id: Some(template.to_owned()),
+        name: Some(p.name().to_owned()),
+        icon: None,
+        definition_icon: None,
+    }
+}
+
 /// `AccountAvatar`.
-fn avatar(t: &Tokens, name: &str) -> El {
+
+pub(crate) fn avatar(t: &Tokens, name: &str) -> El {
     let c = &t.colors;
     let letter: String = name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
     row()
@@ -344,7 +466,7 @@ fn avatar(t: &Tokens, name: &str) -> El {
         .a11y_hidden()
 }
 
-fn percent_color(t: &Tokens, tone: UsageTone) -> rune::Color {
+pub(crate) fn percent_color(t: &Tokens, tone: UsageTone) -> rune::Color {
     match tone {
         UsageTone::Normal => t.colors.foreground,
         UsageTone::Warning => t.colors.warning,
@@ -353,7 +475,7 @@ fn percent_color(t: &Tokens, tone: UsageTone) -> rune::Color {
 }
 
 /// `UsageBar`: a 4 px track; any use above zero shows a sliver.
-fn bar(t: &Tokens, m: &Meter) -> El {
+pub(crate) fn bar(t: &Tokens, m: &Meter) -> El {
     let c = &t.colors;
     let fill = if m.percent > 0.0 { m.percent.clamp(1.5, 100.0) } else { 0.0 };
     let ink = match rules::usage_tone(m.percent) {
@@ -542,7 +664,14 @@ fn provider_group(s: &State, t: &'static Tokens, p: Provider, layer: &mut Vec<El
     let g = s.account_group(p);
     let failed = !g.loading && (g.error.is_some() || g.snapshot.is_none());
     let accounts: Vec<Value> = g.snapshot.as_ref().and_then(|snap| snap["accounts"].as_array().cloned()).unwrap_or_default();
-    let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().flex_wrap().child(text(p.heading()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).role("heading"));
+    let logo = row()
+        .size(20.0, 20.0)
+        .center()
+        .radius(6.0)
+        .fill(c.foreground.alpha(0.06))
+        .a11y_hidden()
+        .child(crate::agent_icons::view(s, t, &provider_data(p), 14.0));
+    let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().flex_wrap().child(logo).child(text(p.heading()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).role("heading"));
     if g.snapshot.is_some() && !failed {
         head = head.child(text(rules::count_text(accounts.len())).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).key("count"));
     }

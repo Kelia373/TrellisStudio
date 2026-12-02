@@ -11,6 +11,7 @@ use ui::mobile::{self, TOUCH};
 use ui::overlay::{MobileSheet, SheetDrag};
 use ui::type_::sans;
 
+use crate::phone_terminals::Section;
 use crate::{DRAWER, State, ids, rail, rail_menus};
 
 /// The header's ⋯ sheet.
@@ -29,6 +30,10 @@ pub struct PhoneUi {
     pub chat: Option<String>,
     /// The file a Files row's ⋯ sheet acts on.
     pub file: Option<String>,
+    /// What the drawer's list shows.
+    pub section: crate::phone_terminals::Section,
+    /// The terminal the drawer renames, and its field.
+    pub rename: Option<(String, TextEdit)>,
 }
 
 fn glyph(name: &str) -> &'static rune::Icon {
@@ -67,24 +72,19 @@ pub fn frame(s: &State, t: &'static Tokens, main: El) -> El {
         .child(
             mobile::icon_button(t, glyph("Menu"), "Open menu")
                 .key("phone-menu")
-                .on_press(|s: &mut State| s.overlays.open(DRAWER)),
+                .on_press(|s: &mut State| s.open_drawer()),
         )
         .child(mobile::header_title(
             t,
             &header_title(s),
-            mobile::header_subtitle(
-                t,
-                &project_line(s),
-                &format!("{}, switch project", project_line(s)),
-            )
+            {
+                let (line, label) = header_subtitle(s);
+                mobile::header_subtitle(t, &line, &label)
+            }
             .key("phone-project-line")
             .on_press(|s: &mut State| s.overlays.open(PROJECTS)),
         ))
-        .child(
-            mobile::icon_button(t, glyph("MessageSquarePlus"), "New chat")
-                .key("phone-new-chat")
-                .on_press(|s: &mut State| s.toast_later("New chat")),
-        )
+        .child(new_button(s, t))
         .child(
             mobile::icon_button(t, glyph("MoreHorizontal"), "More")
                 .key("phone-more-button")
@@ -97,9 +97,42 @@ pub fn frame(s: &State, t: &'static Tokens, main: El) -> El {
     frame
 }
 
+/// The header's subtitle and its label: the project line, or "Quick chat" while the quick
+/// chat view (a chat with no project, or its launcher) covers the panes.
+fn header_subtitle(s: &State) -> (String, String) {
+    if s.new_chat.quick.is_some() {
+        return ("Quick chat".to_owned(), "Quick chat, no project, switch project".to_owned());
+    }
+    (project_line(s), format!("{}, switch project", project_line(s)))
+}
+
+/// The header's new button (`MobileShellHeader`): New terminal over a terminal, else New chat,
+/// which opens the launcher over the active pane.
+fn new_button(s: &State, t: &'static Tokens) -> El {
+    let on_terminal = matches!(
+        model::workspace::query(&s.workspace.store, model::workspace::Query::GetActiveTab),
+        model::workspace::Reply::Tab(Some(model::workspace::Tab::Terminal { .. }))
+    ) && s.new_chat.quick.is_none()
+        && s.workspace.tree().agent_launcher_pane_id.is_none();
+    if on_terminal {
+        return mobile::icon_button(t, glyph("MessageSquarePlus"), "New terminal")
+            .key("phone-new-chat")
+            .on_press(|s: &mut State| s.new_terminal(None));
+    }
+    mobile::icon_button(t, glyph("MessageSquarePlus"), "New chat")
+        .key("phone-new-chat")
+        .on_press(|s: &mut State| s.open_new_chat(None, None, "menu"))
+}
+
 /// `MobileChatShell`'s `headerTitle`: a chat shows its own title ("Agent Chat" before it has
 /// one), a file its name; everything else still reads "Troupe".
 fn header_title(s: &State) -> String {
+    if let Some(tab) = s.quick_chat_tab() {
+        return crate::chat_view::tab_title(s, &tab).unwrap_or_else(|| "Agent Chat".to_owned());
+    }
+    if s.new_chat.quick.is_some() {
+        return "New chat".to_owned();
+    }
     let active = model::workspace::query(&s.workspace.store, model::workspace::Query::GetActiveTab);
     match active {
         model::workspace::Reply::Tab(Some(tab @ model::workspace::Tab::AgentChat { .. })) => {
@@ -118,6 +151,21 @@ fn header_title(s: &State) -> String {
     }
 }
 
+/// The agent chat the phone header shows, if it shows one.
+fn header_chat(s: &State) -> Option<String> {
+    let tab = match s.quick_chat_tab() {
+        Some(tab) => tab,
+        None => match model::workspace::query(&s.workspace.store, model::workspace::Query::GetActiveTab) {
+            model::workspace::Reply::Tab(Some(tab)) => tab,
+            _ => return None,
+        },
+    };
+    match tab {
+        model::workspace::Tab::AgentChat { session_id, .. } => Some(session_id),
+        _ => None,
+    }
+}
+
 /// The full-screen drawer.
 fn drawer(s: &State, t: &'static Tokens) -> El {
     let c = &t.colors;
@@ -125,9 +173,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     let name = project
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Troupe".to_owned());
-    let badge = project.map_or_else(el, |p| {
-        ui::shell::project_badge(t, &p.name, &p.color).size(20.0, 20.0)
-    });
+    let badge = project.map_or_else(el, |p| crate::project_icons::view(s, t, p, 20.0));
     let branch = project.map_or("main", branch);
     let head = row()
         .key("drawer-head")
@@ -167,6 +213,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
                 .key("drawer-close")
                 .on_press(|s: &mut State| s.close(DRAWER)),
         );
+    let terminals = s.phone.section == Section::Terminals;
     let tab = |name: &str, label: &str, on: bool| {
         let mut e = row()
             .role("tab")
@@ -190,11 +237,8 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         .padding(4.0)
         .radius(26.0)
         .fill(c.secondary)
-        .child(tab("MessageSquare", "Chats", true))
-        .child(
-            tab("TerminalSquare", "Terminals", false)
-                .on_press(|s: &mut State| s.toast_later("Terminals")),
-        )
+        .child(tab("MessageSquare", "Chats", !terminals).key("drawer-tab-chats").on_press(|s: &mut State| s.drawer_section(Section::Chats)))
+        .child(tab("TerminalSquare", "Terminals", terminals).key("drawer-tab-terminals").on_press(|s: &mut State| s.drawer_section(Section::Terminals)))
         .child(tab("FileCode", "Files", false).on_press(|s: &mut State| {
             s.close(DRAWER);
             s.open_files();
@@ -241,20 +285,23 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     if spaced {
         list = list.child(mobile::section(t, "Today", None));
         for chat in recents {
-            list = list.child(recents_row(t, chat));
+            list = list.child(recents_row(s, t, chat));
         }
     }
     let new_quick = mobile::icon_button(t, glyph("Plus"), "New quick chat")
         .key("drawer-new-quick")
-        .on_press(|s: &mut State| s.toast_later("New quick chat"));
+        .on_press(|s: &mut State| s.open_new_quick_chat("mobile-drawer-quick"));
     list = list.child(
         mobile::section(t, "Quick chats", Some(new_quick)).mt(if spaced { 12.0 } else { 0.0 }),
     );
     for chat in s.chats.quick().filter(hit) {
-        list = list.child(recents_row(t, chat));
+        list = list.child(recents_row(s, t, chat));
     }
-    list = list.child(
-        row()
+    // `ImportChatsButton`: none without a working copy; a read-only server shows it off,
+    // with the reason.
+    if s.import_target().is_some() {
+        let admitted = s.writes_admitted();
+        let button = row()
             .key("drawer-import")
             .role("button")
             .label("Import chats")
@@ -263,26 +310,26 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
             .px(28.0)
             .gap(16.0)
             .items_center()
-            .child(
-                icon(glyph("Download"), 16.0)
-                    .color(c.foreground)
-                    .a11y_hidden(),
-            )
-            .child(
-                text("Import chats")
-                    .font(sans(16.0, 500.0, 24.0))
-                    .color(c.foreground),
-            )
-            .on_press(|s: &mut State| s.toast_later("Import chats")),
-    );
+            .child(icon(glyph("Download"), 16.0).color(c.foreground).a11y_hidden())
+            .child(text("Import chats").font(sans(16.0, 500.0, 24.0)).color(c.foreground));
+        let button = if admitted {
+            // The drawer goes first, so the dialog never sits over it.
+            button.on_press(|s: &mut State| {
+                s.close(crate::DRAWER);
+                s.open_import_chats();
+            })
+        } else {
+            button.disabled(true).opacity(0.5)
+        };
+        list = list.child(ui::write_gate(t, !admitted, button).w_full());
+    }
     let foot = |name: &str, label: &str, what: &'static str| {
         mobile::icon_button(t, glyph(name), label)
             .on_press(move |s: &mut State| s.toast_later(what))
     };
+    // The section's primary pill: New chat, or New terminal on the Terminals list.
+    let (pill_key, pill_label) = if terminals { ("drawer-new-terminal", "New terminal") } else { ("drawer-new-chat", "New chat") };
     let new_chat = row()
-        .key("drawer-new-chat")
-        .role("button")
-        .label("New chat")
         .h(36.0)
         .px(14.0)
         .gap(8.0)
@@ -295,11 +342,21 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text("New chat")
+            text(pill_label)
                 .font(sans(16.0, 500.0, 24.0))
                 .color(c.primary_foreground),
-        )
-        .on_press(|s: &mut State| s.toast_later("New chat"));
+        );
+    // The pill draws at 36 px; its press area is the 44 px touch floor (React's `::after`
+    // hit-slop).
+    let new_chat = row().key(pill_key).role("button").label(pill_label).h(TOUCH).items_center().child(new_chat);
+    let new_chat = if !terminals {
+        new_chat.on_press(|s: &mut State| s.open_new_chat(None, None, "menu"))
+    } else if project.is_some() {
+        new_chat.on_press(|s: &mut State| s.drawer_new_terminal())
+    } else {
+        new_chat.disabled(true).opacity(0.5)
+    };
+    let list = if terminals { crate::phone_terminals::list(s, t) } else { list };
     let footer = row()
         .key("drawer-footer")
         .w_full()
@@ -332,7 +389,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         .fill(c.background)
         .child(head)
         .child(tabs)
-        .child(search)
+        .child(if terminals { el() } else { search })
         .child(
             col()
                 .w_full()
@@ -348,7 +405,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
 }
 
 /// A recents row (`MobileRecentsList`): the bot glyph, the title, the time, and ⋯.
-fn recents_row(t: &'static Tokens, chat: &Chat) -> El {
+fn recents_row(s: &State, t: &'static Tokens, chat: &Chat) -> El {
     let c = &t.colors;
     let id = chat.session_id.clone();
     let open = chat.session_id.clone();
@@ -360,11 +417,7 @@ fn recents_row(t: &'static Tokens, chat: &Chat) -> El {
         .pr(8.0)
         .gap(12.0)
         .items_center()
-        .child(
-            icon(glyph("Bot"), 14.0)
-                .color(c.muted_foreground)
-                .a11y_hidden(),
-        )
+        .child(crate::agent_icons::view(s, t, &crate::agent_icons::chat_data(s, &chat.session_id), 14.0))
         .child(
             text(chat.label().to_owned())
                 .font(sans(16.0, 400.0, 24.0))
@@ -449,38 +502,57 @@ pub(crate) fn sheet(key: &'static str, title: String, s: &State) -> MobileSheet 
 }
 
 fn more_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<El>) {
-    sheet(MORE, "Troupe".to_owned(), s)
-        .child(stack(
-            vec![
-                mobile::sheet_subtitle(t, &project_line(s)),
-                mobile::sheet_row(t, glyph("GitBranch"), "Git changes", false).key("more-git").on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.overlays.open(crate::git::GIT_SHEET);
-                }),
-                mobile::sheet_row(t, glyph("FolderOpen"), "Files", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_files();
-                }),
-                mobile::sheet_row(t, glyph("Search"), "Command palette", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_palette(true);
-                }),
-                mobile::sheet_row(t, glyph("TerminalSquare"), "New terminal", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.new_terminal(None);
-                }),
-                mobile::sheet_row(t, glyph("Settings"), "Project settings", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_project_settings(None, None);
-                }),
-                mobile::sheet_row(t, glyph("Bug"), "Report a bug", false).on_press(|s: &mut State| {
-                    s.close(MORE);
-                    s.open_bug_report();
-                }),
-            ],
-            0.0,
-        ))
-        .build(t, window, layer);
+    // A quick chat has no project: no Git, Files, terminal or project settings.
+    let project = s.new_chat.quick.is_none();
+    let mut rows = vec![mobile::sheet_subtitle(t, &header_subtitle(s).0)];
+    if project {
+        rows.push(mobile::sheet_row(t, glyph("GitBranch"), "Git changes", false).key("more-git").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.open_git_sheet(None);
+        }));
+        rows.push(mobile::sheet_row(t, glyph("FolderOpen"), "Files", false).key("more-files").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.open_files();
+        }));
+    }
+    rows.push(mobile::sheet_row(t, glyph("Search"), "Command palette", false).on_press(|s: &mut State| {
+        s.close(MORE);
+        s.open_palette(true);
+    }));
+    if project {
+        rows.push(mobile::sheet_row(t, glyph("TerminalSquare"), "New terminal", false).key("more-terminal").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.new_terminal(None);
+        }));
+        rows.push(mobile::sheet_row(t, glyph("Settings"), "Project settings", false).key("more-project-settings").on_press(|s: &mut State| {
+            s.close(MORE);
+            s.open_project_settings(None, None);
+        }));
+    }
+    if let Some(session) = header_chat(s) {
+        // `MobileHeaderMoreSheet`'s Reload: a touch has no hover, so a disabled row says why
+        // under its label.
+        let blocked = s.chat.acp.reload_blocked_reason(&session);
+        let mut reload = mobile::sheet_row(t, glyph("RefreshCw"), "Reload this chat", false).key("more-reload-chat");
+        reload = match blocked {
+            Some(reason) => rune::col()
+                .key("more-reload-chat-row")
+                .w_full()
+                .opacity(0.7)
+                .child(reload.disabled(true))
+                .child(rune::text(reason).font(ui::type_::sans(13.0, 400.0, 18.0)).color(t.colors.muted_foreground).wrap().px(36.0).pb(8.0)),
+            None => reload.on_press(move |s: &mut State| {
+                s.close(MORE);
+                s.reload_chat(&session);
+            }),
+        };
+        rows.push(reload);
+    }
+    rows.push(mobile::sheet_row(t, glyph("Bug"), "Report a bug", false).on_press(|s: &mut State| {
+        s.close(MORE);
+        s.open_bug_report();
+    }));
+    sheet(MORE, "Troupe".to_owned(), s).child(stack(rows, 0.0)).build(t, window, layer);
 }
 
 fn projects_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<El>) {
@@ -507,7 +579,7 @@ fn projects_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut
             .gap(10.0)
             .items_center()
             .radius(10.0)
-            .child(ui::shell::project_badge(t, &project.name, &project.color))
+            .child(crate::project_icons::view(s, t, project, 16.0))
             .child(
                 text(project.name.clone())
                     .font(sans(16.0, 400.0, 24.0))
@@ -540,28 +612,34 @@ fn projects_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut
             s.close(PROJECTS);
             s.select_project(&id);
         });
-        let (glyph_name, label) = if current {
-            ("Settings", "Project settings")
-        } else {
-            ("Home", "Make default")
-        };
-        let target = project.id.clone();
-        let action = mobile::icon_button(t, glyph(glyph_name), label).on_press(move |s: &mut State| {
-            if current {
-                s.close(PROJECTS);
-                s.open_project_settings(Some(&target), None);
+        let mut actions = row().gap(4.0).items_center();
+        // Project settings act on the active project only, so the gear sits on its row.
+        if current {
+            let target = project.id.clone();
+            actions = actions.child(
+                mobile::icon_button(t, glyph("Settings"), &format!("\"{}\" project settings", project.name)).on_press(move |s: &mut State| {
+                    s.close(PROJECTS);
+                    s.open_project_settings(Some(&target), None);
+                }),
+            );
+        }
+        // Set as host default: hidden on the default and on a project with no folder (the
+        // host would refuse it).
+        if !default && project.path.as_deref().is_some_and(|p| !p.is_empty()) {
+            let target = project.id.clone();
+            let busy = s.sync.defaulting.is_some();
+            let setting = s.sync.defaulting.as_deref() == Some(project.id.as_str());
+            let mut button = mobile::icon_button(t, glyph("Home"), &format!("Set \"{}\" as host default", project.name));
+            if setting {
+                button = button.disabled(true).description("Setting as host default…");
+            } else if busy {
+                button = button.disabled(true).opacity(0.5);
             } else {
-                s.toast_later(label);
+                button = button.on_press(move |s: &mut State| s.set_default_project(&target));
             }
-        });
-        rows.push(
-            row()
-                .w_full()
-                .gap(4.0)
-                .items_center()
-                .child(line)
-                .child(action),
-        );
+            actions = actions.child(button);
+        }
+        rows.push(row().w_full().gap(4.0).items_center().child(line).child(actions));
     }
     sheet(PROJECTS, "Projects".to_owned(), s)
         .child(stack(rows, 2.0))

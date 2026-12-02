@@ -73,6 +73,7 @@ pub mod origin;
 pub mod parent_watch;
 #[cfg(test)]
 mod parent_watch_tests;
+pub(crate) mod plugin_store_file;
 pub mod permissions;
 pub mod presence;
 pub mod project_icon_api;
@@ -109,7 +110,6 @@ pub use ws::{AppState, HistoryMode, ReliabilityTier, RuntimePolicy, SequencedEve
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -209,6 +209,7 @@ pub async fn serve(
                 store: Arc::clone(&store),
                 state_dir: cfg.service_account_state_dir(),
                 allow_remote_writes: cfg.allow_remote_writes,
+                rune_client: cfg.rune_client.clone(),
             },
         ))));
     }
@@ -367,10 +368,19 @@ pub async fn serve(
     }
 }
 
-/// Startup record of the experimental Rune web client setting (plan R5).
-fn log_rune_web_client(bundle_dir: Option<&Path>) {
-    let Some(dir) = bundle_dir else {
-        return;
+/// Startup record of the experimental Rune web client setting.
+fn log_rune_web_client(client: &assets::rune::RuneClient) {
+    let dir = match client {
+        assets::rune::RuneClient::Off => return,
+        assets::rune::RuneClient::Embedded => {
+            info!(
+                target: "termul::web::rune",
+                "experimental Rune web client served at {} from the embedded bundle",
+                assets::rune::MOUNT
+            );
+            return;
+        }
+        assets::rune::RuneClient::Dir(dir) => dir,
     };
     if dir.join("index.html").is_file() {
         info!(
@@ -450,6 +460,9 @@ pub async fn serve_router(
     let listener = TcpListener::bind(bind_addr).await?;
     let addr = listener.local_addr()?;
     let owned_port = crate::host_perimeter::OwnedPort::claim(addr.port());
+    // The router serves `/preview/<token>/`; the browser host may load those
+    // pages (and nothing else) from this own port (`perimeter::Policy`).
+    let preview_port = crate::html_preview::ServingPort::claim(addr.port());
     info!("ACP web server listening on http://{}", addr);
 
     // Only warn when NEITHER the on-disk `dist-web/` (dev) NOR the embedded
@@ -499,7 +512,7 @@ pub async fn serve_router(
     // Every change of a project's terminal set reaches its `terminals` watchers.
     crate::web::watch::attach_terminal_set_observer(&pty, &ws_relay);
     let socket_shutdown = connections.shutdown.clone();
-    log_rune_web_client(cfg.rune_web_dir.as_deref());
+    log_rune_web_client(&cfg.rune_client);
     let app = router::router(
         Arc::clone(&acp),
         pty,
@@ -521,7 +534,7 @@ pub async fn serve_router(
         host_allow,
         connections,
         server_admin,
-        cfg.rune_web_dir.clone(),
+        cfg.rune_client.clone(),
     )
     .layer(axum::middleware::from_fn_with_state(
         socket_shutdown.stop_token(),
@@ -533,6 +546,7 @@ pub async fn serve_router(
     let store_gc = store::spawn_gc_task(store_for_gc, Arc::clone(ws_relay.presence()));
     let handle = tokio::spawn(async move {
         let _owned_port = owned_port;
+        let _preview_port = preview_port;
         // Patch D: `into_make_service_with_connect_info::<SocketAddr>()` so
         // the fs WRITE routes can extract `ConnectInfo<SocketAddr>` for the
         // localhost-only guard. Read routes and `/ws` are unaffected.

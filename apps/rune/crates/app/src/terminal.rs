@@ -46,6 +46,10 @@ pub struct TerminalUi {
     pub views: BTreeMap<String, TermView>,
     /// The tab names (`Terminal <n>`), by terminal id.
     pub names: BTreeMap<String, String>,
+    /// Per project, the terminal layout's list as last read or written (`terminals/<id>`).
+    pub(crate) layouts: BTreeMap<String, Vec<Value>>,
+    /// Per project, where saving its terminal layout stands.
+    pub(crate) layout_sync: BTreeMap<String, crate::term_layout::LayoutSync>,
     /// Terminals opened so far, which numbers the next tab's name.
     opened: usize,
     next_call: CallId,
@@ -63,6 +67,10 @@ pub struct TerminalUi {
     pub menu: Option<(String, rune::PointerPress)>,
     /// The assist card, over the terminal it names.
     pub assist: Option<crate::term_menu::Assist>,
+    /// "Close Terminal"'s "Don't ask again" box.
+    pub close_remember: bool,
+    /// Assist runs asked for so far, which numbers the next one's request.
+    pub(crate) assist_seq: u64,
     /// Restarts waiting for their new PTY: the spawn call and the terminal it replaces.
     pub restarts: BTreeMap<CallId, String>,
     pub history: crate::command_history::HistoryUi,
@@ -112,9 +120,13 @@ impl TerminalUi {
 }
 
 impl State {
-    /// The `+` menu's "New terminal": a login shell in the visible project's folder.
+    /// The `+` menu's "New terminal" and the `worktreeOpenTerminal` key
+    /// (`handleCreateTerminalInPane`): a login shell in the active working copy (the active
+    /// tab's worktree, else the switcher pick, else the project folder).
     pub(crate) fn new_terminal(&mut self, pane: Option<String>) {
-        self.spawn_terminal(pane);
+        // No working copy path: the spawn's own default folder, as `getDefaultCwdForProject`.
+        let Ok(cwd) = self.working_copy_cwd("Opening a terminal") else { return };
+        self.spawn_terminal_in(pane, cwd);
     }
 
     /// Asks the host for a shell in the visible project's folder; the spawn's call, when a
@@ -169,6 +181,7 @@ impl State {
                         self.terms.blink_from = now;
                     }
                     self.command_editor_screen(&id);
+                    self.notify_terminal_output(&id, now);
                     redrawn.push(id)
                 }
                 TermEvent::Link(output) => self.terminal_output(output),
@@ -216,9 +229,13 @@ impl State {
             Output::Event(event) => match event {
                 WebTerminalEventPayload::Exit { terminal_id, exit_code, .. } => {
                     log::info!("[term] {terminal_id} exited ({exit_code:?})");
+                    self.notify_terminal_exit(&terminal_id, exit_code);
                     self.terms.sessions.exited(&terminal_id, exit_code);
                 }
                 WebTerminalEventPayload::CwdChanged { terminal_id, cwd } => self.terms.sessions.cwd_changed(&terminal_id, &cwd),
+                WebTerminalEventPayload::ExitCodeChanged { terminal_id, exit_code } => {
+                    self.terms.sessions.exit_code_changed(&terminal_id, exit_code);
+                }
                 _ => {}
             },
         }
@@ -293,8 +310,15 @@ impl State {
             return;
         };
         let (id, claim, cols, rows, pid) = (session.id.clone(), session.claim.clone(), session.cols, session.rows, session.pid);
+        let project = session.project_id.clone();
         log::info!("[term] re-attaching restored terminal {id} (pid {pid})");
         self.terminal_attach(&id, &claim, cols, rows);
+        // The name it had before the restart (`PersistedTerminal.name`), from its own
+        // project's layout: the reply can land after a project switch.
+        let saved = self.terms.layouts.get(&project).and_then(|l| model::persistence::terminal_layout::saved_name(l, &id));
+        if let Some(name) = saved {
+            self.terms.names.insert(id, name);
+        }
     }
 
     /// A closed terminal tab kills its PTY, when this client holds it. A tab that went because
@@ -314,6 +338,10 @@ impl State {
             Some((shown_project, before)) if *shown_project == project => before.difference(&now).cloned().collect(),
             _ => Vec::new(),
         };
+        // The user closed these here: the next layout write drops them.
+        if !closed.is_empty() {
+            self.terms.layout_sync.entry(project.clone()).or_default().removed.extend(closed.iter().cloned());
+        }
         if self.terms.host.is_some() {
             for id in now.iter().filter(|id| self.terms.sessions.should_restore(id)).cloned().collect::<Vec<_>>() {
                 let call = self.terms.request(WebTerminalRequestType::ListPreserved, json!({ "projectId": project, "terminalId": id }), false);

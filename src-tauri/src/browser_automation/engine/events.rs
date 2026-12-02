@@ -103,6 +103,12 @@ pub enum TabEvent {
         message: String,
         default_text: Option<String>,
     },
+    /// The engine closed held dialog `id` itself (the page navigated,
+    /// reloaded or went back), without an answer from the core.
+    #[cfg_attr(not(unix), allow(dead_code, reason = "only the hosted Chromium engine reports it"))]
+    DialogClosed {
+        id: u64,
+    },
     /// The page asked for a new window. The engine refused it; the core
     /// decides whether `url` opens as an owned popup tab.
     NewWindowRequested {
