@@ -601,6 +601,9 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
   // Containers (menus, listboxes) are named by label only: their text is every row.
   const labelOf = (el: Element) =>
     cleanText(el.getAttribute('aria-label')) || resolveLabelledBy(document, el)
+  // Text fields are named without their text, so a probe record never holds what was typed.
+  const fieldOf = (el: Element) =>
+    labelOf(el) || cleanText(el.getAttribute('placeholder')) || cleanText(el.getAttribute('title'))
   const layers = new Set<string>()
 
   if (top) {
@@ -615,7 +618,7 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
       if (visible(el)) layers.add(`recorder ${nameOf(el)}`)
     }
     for (const el of top.querySelectorAll('input, textarea')) {
-      if (visible(el) && textFieldValue(el)) layers.add(`query ${nameOf(el)}`.trim())
+      if (visible(el) && textFieldValue(el)) layers.add(`query ${fieldOf(el)}`.trim())
     }
     for (const el of top.querySelectorAll(CONTROL_SELECTOR)) {
       // A sub-view (agent setup) that Escape leaves before it closes the dialog.
@@ -628,7 +631,7 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
     // dialog's rows (a long query runs the caret past its right edge) and no mirrored control
     // outside the dialog has its name (a composer behind).
     if (active && isMirror && !top.contains(active) && textFieldValue(active)) {
-      const field = nameOf(active)
+      const field = fieldOf(active)
       const caret = active.getBoundingClientRect()
       const box = top.getBoundingClientRect()
       const y = caret.top + caret.height / 2
@@ -661,7 +664,9 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
     focusInside: Boolean(top && active && top.contains(active)),
     focusRole: resolveFocusRole(document),
     focusTag: (rawActive ?? document.body)?.tagName.toLowerCase() ?? 'none',
-    focusName: active ? nameOf(active).slice(0, 120) || null : null
+    focusName: active
+      ? (textFieldValue(active) !== null ? fieldOf(active) : nameOf(active)).slice(0, 120) || null
+      : null
   }
 }
 

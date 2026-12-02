@@ -709,6 +709,17 @@ describe('Escape layers come from the topmost dialog or keyboard focus only', ()
     ])
   })
 
+  test('text fields are named without their text', () => {
+    const page = dom(
+      '<div role="dialog" aria-label="Report a bug"><textarea placeholder="What happened?">secret draft</textarea></div>'
+    )
+    const field = page.document.querySelector('textarea') as HTMLTextAreaElement
+    field.value = 'typed text'
+    field.focus()
+    const seen = observeEscapeLayers(page.document, page.window)
+    expect([seen.layers, seen.focusName]).toEqual([['query What happened?'], 'What happened?'])
+  })
+
   test('the topmost dialog is the last open one, and every open dialog is counted', () => {
     const page = dom(
       '<div role="dialog" aria-label="Preferences"></div><div role="alertdialog" aria-label="Discard changes?"></div><div role="dialog" hidden></div>'
