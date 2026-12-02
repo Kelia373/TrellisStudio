@@ -208,6 +208,7 @@ describe('server environment and exit code', () => {
       GITHUB_TOKEN: '',
       GH_ENTERPRISE_TOKEN: '',
       GITHUB_ENTERPRISE_TOKEN: '',
+      SHELL: '/bin/bash',
       HOME: '/tmp/s/home',
       XDG_CONFIG_HOME: '/tmp/s/home/.config',
       XDG_DATA_HOME: '/tmp/s/home/.local/share',
@@ -217,6 +218,12 @@ describe('server environment and exit code', () => {
       TROUPE_WEB_AUTH_TOKEN: 'run-token',
       RUST_LOG: 'termul_manager_lib=info'
     })
+  })
+
+  test('keeps the caller SHELL and sets one when unset, so the server can spawn agents', () => {
+    const opts = { homeDir: '/tmp/s/home', ghConfigDir: '/tmp/gh', token: 't' }
+    expect(buildServerEnv({ SHELL: '/usr/bin/zsh' }, opts).SHELL).toBe('/usr/bin/zsh')
+    expect(buildServerEnv({}, opts).SHELL).toBe('/bin/bash')
   })
 
   test('exits 2 on unknown violations, and on a violation exit unless every parsed violation is known', () => {

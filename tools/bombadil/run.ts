@@ -146,6 +146,9 @@ export function buildServerEnv(
   return {
     ...env,
     ...GH_BLANK_ENV,
+    // The server resolves agent commands through a login shell; with SHELL unset (a bare
+    // container) spawning the scripted agent fails with ENOENT (measured on Modal).
+    SHELL: env.SHELL || (existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'),
     HOME: opts.homeDir,
     XDG_CONFIG_HOME: path.join(opts.homeDir, '.config'),
     XDG_DATA_HOME: path.join(opts.homeDir, '.local/share'),
