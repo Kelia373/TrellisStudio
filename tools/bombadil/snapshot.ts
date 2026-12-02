@@ -50,7 +50,7 @@ export const PRESSABLE_ROLES: ReadonlySet<string> = new Set([
   'treeitem'
 ])
 
-const CONTROL_SELECTOR = [
+export const CONTROL_SELECTOR = [
   'button',
   'a[href]',
   'input',
@@ -79,7 +79,7 @@ const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]'
 const BIDI_MARKS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 const ACTIVE_SUFFIX = /\s*\(active\)\s*$/i
 
-function cleanText(raw: string | null | undefined): string {
+export function cleanText(raw: string | null | undefined): string {
   if (!raw) return ''
   return raw.replace(BIDI_MARKS, '').replace(/\s+/g, ' ').trim()
 }
@@ -149,7 +149,7 @@ function roleFromParts(
   return null
 }
 
-function resolveLabelledBy(document: Document, el: Element): string {
+export function resolveLabelledBy(document: Document, el: Element): string {
   const ids = el.getAttribute('aria-labelledby')?.trim()
   if (!ids) return ''
   const parts: string[] = []
@@ -161,7 +161,7 @@ function resolveLabelledBy(document: Document, el: Element): string {
   return parts.join(' ')
 }
 
-function rawAccessibleName(document: Document, el: Element): string {
+export function rawAccessibleName(document: Document, el: Element): string {
   const ariaLabel = cleanText(el.getAttribute('aria-label'))
   if (ariaLabel) return ariaLabel
   const labelledBy = resolveLabelledBy(document, el)
@@ -190,7 +190,7 @@ function isHiddenByAttributes(el: Element): boolean {
   return false
 }
 
-function documentHasLayout(document: Document): boolean {
+export function documentHasLayout(document: Document): boolean {
   const docEl = document.documentElement
   if (docEl && docEl.getBoundingClientRect().width > 0) return true
   const body = document.body
@@ -198,7 +198,7 @@ function documentHasLayout(document: Document): boolean {
   return false
 }
 
-function isElementVisible(
+export function isElementVisible(
   el: Element,
   window: Window,
   hasLayout: boolean,
@@ -232,7 +232,7 @@ function isElementVisible(
   return true
 }
 
-function resolveDialogName(document: Document, dialog: Element): string {
+export function resolveDialogName(document: Document, dialog: Element): string {
   const ariaLabel = cleanText(dialog.getAttribute('aria-label'))
   if (ariaLabel) return ariaLabel
   const labelledBy = resolveLabelledBy(document, dialog)
@@ -243,7 +243,10 @@ function resolveDialogName(document: Document, dialog: Element): string {
   return 'Dialog'
 }
 
-function collectRoots(document: Document, window: Window): { client: UiClient; roots: Element[] } {
+export function collectRoots(
+  document: Document,
+  window: Window
+): { client: UiClient; roots: Element[] } {
   const mirror = document.querySelector(RUNE_MIRROR_SELECTOR)
   if (mirror) {
     const roots: Element[] = [mirror]
@@ -258,7 +261,7 @@ function collectRoots(document: Document, window: Window): { client: UiClient; r
   return { client: 'react', roots: document.body ? [document.body] : [] }
 }
 
-function visibleDialogs(
+export function visibleDialogs(
   roots: Element[],
   window: Window,
   hasLayout: boolean,
@@ -358,7 +361,7 @@ function collectControlEntries(
 }
 
 /** The focused element's role when it is a control (`INTERACTIVE_ROLES`), otherwise null. */
-function resolveFocusRole(document: Document): string | null {
+export function resolveFocusRole(document: Document): string | null {
   const active = document.activeElement
   if (!active || active === document.body || active === document.documentElement) return null
   const role = resolveRole(active)
@@ -446,9 +449,53 @@ export function activeDialogControlKeys(document: Document, window: Window): str
     if (!name) continue
     const state = resolveControlState(el, activeFromName)
     if (state.disabled) continue
-    keys.push(`${role}\u0000${name}`)
+    keys.push(controlKey(role, name))
   }
   return keys
+}
+
+/** Join a `(role, name)` pair into the key the scope helpers return. */
+export function controlKey(role: string, name: string): string {
+  return `${role}\u0000${name}`
+}
+
+/** Split a `controlKey` back into its role and name. */
+export function splitControlKey(key: string): { role: string; name: string } {
+  const sep = key.indexOf('\u0000')
+  return { role: key.slice(0, sep), name: key.slice(sep + 1) }
+}
+
+/**
+ * The `controlKey`s a named press may choose. With a popup menu open, only
+ * that menu's items, first those not pressed yet in the run; otherwise, with
+ * a dialog open, only the dialog's controls; otherwise every enabled
+ * pressable control. Report a bug Submit is never one of them.
+ */
+export function namedPressKeys(
+  state: Pick<UiState, 'controls' | 'dialog'>,
+  scope: {
+    menu: readonly string[] | null
+    dialog: readonly string[] | null
+    pressedMenuItems: readonly string[]
+  }
+): string[] {
+  const allowed = (key: string) =>
+    !isExcludedBugReportSubmit(splitControlKey(key).name, state.dialog)
+  if (scope.menu) {
+    const items = [...new Set(scope.menu)].filter(allowed)
+    const pressed = new Set(scope.pressedMenuItems)
+    const fresh = items.filter((key) => !pressed.has(key))
+    return fresh.length > 0 ? fresh : items
+  }
+  const inDialog = scope.dialog && scope.dialog.length > 0 ? new Set(scope.dialog) : null
+  const keys = new Set<string>()
+  for (const control of state.controls) {
+    if (control.state.disabled || !PRESSABLE_ROLES.has(control.role)) continue
+    const key = controlKey(control.role, control.name)
+    if (!allowed(key) || (inDialog && !inDialog.has(key))) continue
+    keys.add(key)
+  }
+  return [...keys]
 }
 
 /** Bounding boxes of excluded Report a bug Submit controls, so coordinate clicks never hit them. */
@@ -548,126 +595,81 @@ export function nonChatSurfaceActive(document: Document, window: Window): boolea
   return false
 }
 
-const TEXT_INPUT_TYPES: ReadonlySet<string> = new Set([
-  'text',
-  'search',
-  'email',
-  'url',
-  'tel',
-  'password'
-])
+const MENU_SELECTOR = '[role="menu"]'
 
-function textFieldValue(el: Element): string | null {
-  const tag = el.tagName.toLowerCase()
-  if (tag === 'textarea') return (el as HTMLTextAreaElement).value
-  if (tag !== 'input') return null
-  const type = (el.getAttribute('type') ?? 'text').toLowerCase()
-  return TEXT_INPUT_TYPES.has(type) ? (el as HTMLInputElement).value : null
-}
-
-/**
- * What the Escape probe sees before and after each press: the topmost open
- * dialog, how many dialogs are open, and the inner layers that own an Escape
- * before the dialog does. A layer counts only inside the topmost dialog, or
- * when it holds keyboard focus (an expanded combobox or a menu the key goes
- * to), or as a Rune popup menu, which takes keys before the app. Background
- * controls never count.
- */
-export type EscapeObservation = {
-  dialog: string | null
-  count: number
-  layers: string[]
-  focusInside: boolean
-  focusRole: string | null
-  /** Tag of the element keys go to (`canvas`, `textarea`, `body`, `iframe`, ...). */
-  focusTag: string
-  /** Accessible name of the focused element, or null. */
-  focusName: string | null
-}
-
-export function observeEscapeLayers(document: Document, window: Window): EscapeObservation {
+function visibleMenus(document: Document, window: Window): Element[] {
   const { client, roots } = collectRoots(document, window)
   const isMirror = client === 'rune'
   const hasLayout = documentHasLayout(document)
-  const dialogs = visibleDialogs(roots, window, hasLayout, isMirror)
-  const top = dialogs.at(-1) ?? null
-  const rawActive = document.activeElement
-  const active =
-    rawActive && rawActive !== document.body && rawActive !== document.documentElement
-      ? rawActive
-      : null
-  const visible = (el: Element) => isElementVisible(el, window, hasLayout, isMirror)
-  const nameOf = (el: Element) => normalizeControlName(rawAccessibleName(document, el)).name
-  // Containers (menus, listboxes) are named by label only: their text is every row.
-  const labelOf = (el: Element) =>
-    cleanText(el.getAttribute('aria-label')) || resolveLabelledBy(document, el)
-  // Text fields are named without their text, so a probe record never holds what was typed.
-  const fieldOf = (el: Element) =>
-    labelOf(el) || cleanText(el.getAttribute('placeholder')) || cleanText(el.getAttribute('title'))
-  const layers = new Set<string>()
+  const menus: Element[] = []
+  for (const root of roots) {
+    const candidates = root.matches(MENU_SELECTOR)
+      ? [root, ...root.querySelectorAll(MENU_SELECTOR)]
+      : [...root.querySelectorAll(MENU_SELECTOR)]
+    for (const el of candidates) {
+      if (isElementVisible(el, window, hasLayout, isMirror)) menus.push(el)
+    }
+  }
+  return menus
+}
 
-  if (top) {
-    for (const el of top.querySelectorAll('[aria-expanded="true"]')) {
-      if (visible(el))
-        layers.add(`expanded ${resolveRole(el) ?? el.tagName.toLowerCase()} ${nameOf(el)}`)
-    }
-    for (const el of top.querySelectorAll('[role="menu"], [role="listbox"]')) {
-      if (visible(el)) layers.add(`${el.getAttribute('role')} ${labelOf(el)}`.trim())
-    }
-    for (const el of top.querySelectorAll('[data-recording="true"]')) {
-      if (visible(el)) layers.add(`recorder ${nameOf(el)}`)
-    }
-    for (const el of top.querySelectorAll('input, textarea')) {
-      if (visible(el) && textFieldValue(el)) layers.add(`query ${fieldOf(el)}`.trim())
-    }
-    for (const el of top.querySelectorAll(CONTROL_SELECTOR)) {
-      // A sub-view (agent setup) that Escape leaves before it closes the dialog.
-      if (resolveRole(el) === 'button' && visible(el) && /^Back to\b/.test(nameOf(el))) {
-        layers.add(`back ${nameOf(el)}`)
-      }
-    }
-    // Rune edits its focused text field in a hidden field outside the mirror, named after the
-    // field and placed at its caret. It belongs to the dialog when the caret is inside the
-    // dialog's rows (a long query runs the caret past its right edge) and no mirrored control
-    // outside the dialog has its name (a composer behind).
-    if (active && isMirror && !top.contains(active) && textFieldValue(active)) {
-      const field = fieldOf(active)
-      const caret = active.getBoundingClientRect()
-      const box = top.getBoundingClientRect()
-      const y = caret.top + caret.height / 2
-      const caretInside = caret.left >= box.left && y >= box.top && y <= box.bottom
-      const nameOutside = roots.some((root) =>
-        [...root.querySelectorAll(CONTROL_SELECTOR)].some(
-          (el) => !top.contains(el) && visible(el) && nameOf(el) === field
-        )
-      )
-      if (caretInside && !nameOutside) layers.add(`query ${field}`)
-    }
+/**
+ * `"role\0name"` keys of the enabled pressable controls in the topmost open
+ * popup menu, or null when no menu with such a control is open.
+ */
+export function openMenuControlKeys(document: Document, window: Window): string[] | null {
+  const menu = visibleMenus(document, window).at(-1)
+  if (!menu) return null
+  const { client } = collectRoots(document, window)
+  const hasLayout = documentHasLayout(document)
+  const keys: string[] = []
+  for (const el of menu.querySelectorAll(CONTROL_SELECTOR)) {
+    if (!isElementVisible(el, window, hasLayout, client === 'rune')) continue
+    const role = resolveRole(el)
+    if (!role || !PRESSABLE_ROLES.has(role)) continue
+    const { name, activeFromName } = normalizeControlName(rawAccessibleName(document, el))
+    if (!name || resolveControlState(el, activeFromName).disabled) continue
+    keys.push(controlKey(role, name))
   }
-  if (active && top && !top.contains(active)) {
-    const role = resolveRole(active)
-    if (role === 'combobox' && active.getAttribute('aria-expanded') === 'true') {
-      layers.add(`focused combobox ${nameOf(active)}`)
-    }
-    const menu = active.closest('[role="menu"], [role="listbox"]')
-    if (menu && visible(menu))
-      layers.add(`focused ${menu.getAttribute('role')} ${labelOf(menu)}`.trim())
-  }
-  for (const menu of document.querySelectorAll(RUNE_MENU_SELECTOR)) {
-    if (visible(menu)) layers.add('rune menu')
-  }
+  return keys.length > 0 ? keys : null
+}
 
-  return {
-    dialog: top ? resolveDialogName(document, top) : null,
-    count: dialogs.length,
-    layers: [...layers].sort(),
-    focusInside: Boolean(top && active && top.contains(active)),
-    focusRole: resolveFocusRole(document),
-    focusTag: (rawActive ?? document.body)?.tagName.toLowerCase() ?? 'none',
-    focusName: active
-      ? (textFieldValue(active) !== null ? fieldOf(active) : nameOf(active)).slice(0, 120) || null
-      : null
+/**
+ * A popup menu is open and the React composer is in the page but under an
+ * `aria-hidden="true"` subtree: a modal Radix menu hides the rest of the page
+ * from the accessibility tree, so the snapshot cannot see the composer.
+ */
+export function composerHiddenByMenu(document: Document, window: Window): boolean {
+  if (visibleMenus(document, window).length === 0) return false
+  for (const editor of document.querySelectorAll('[data-composer-editor="true"]')) {
+    if (editor.closest('[aria-hidden="true"]')) return true
   }
+  return false
+}
+
+/** A whole text line that is a loading notice: `Loading…`, `Connecting…`, `Starting Codex…`. */
+const LOADING_LINE =
+  /(?:^|\n)[^\S\n]*(?:loading|connecting|starting [^\n…]{1,60}…)(?:\.\.\.|…)?[^\S\n]*(?:\n|$)/i
+
+/**
+ * A loading indicator is on screen: a visible status or busy node naming
+ * loading, or a text line that is a loading notice, such as React's agent
+ * startup overlay (`Starting <agent>…`, PaneContent) or Rune's canvas notice
+ * (`Starting canvas…`), which the Rune mirror carries as text.
+ */
+export function loadingIndicatorVisible(document: Document): boolean {
+  const hasLayout = documentHasLayout(document)
+  for (const el of document.querySelectorAll('[role="status"], [aria-busy="true"]')) {
+    if (hasLayout) {
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1) continue
+    }
+    if (/loading/i.test(`${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`)) {
+      return true
+    }
+  }
+  const body = document.body as (HTMLElement & { innerText?: string }) | null
+  return LOADING_LINE.test(body?.innerText ?? body?.textContent ?? '')
 }
 
 export type Coord = number | [number, number]
@@ -691,7 +693,7 @@ export type Rect = { left: number; top: number; right: number; bottom: number }
  * dropped while the Report a bug dialog is open, because mirror bounds and the
  * drawn canvas disagree at zoom other than 1.0; named presses still exercise
  * the dialog. On both clients clicks on Submit (by name or within 2 px of its
- * box) and Enter inside the dialog are dropped.
+ * box) and Enter or Space inside the dialog are dropped.
  */
 export function isDefaultActionAllowed(
   action: DefaultActionView,
@@ -710,6 +712,7 @@ export function isDefaultActionAllowed(
         coordOverlaps(action.y, rect.top - 2, rect.bottom + 2)
     )
   }
-  if (action.kind === 'key') return !(reportOpen && action.code === 13)
+  // Enter or Space on a focused Submit would submit the report.
+  if (action.kind === 'key') return !(reportOpen && (action.code === 13 || action.code === 32))
   return true
 }

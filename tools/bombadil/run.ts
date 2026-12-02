@@ -11,6 +11,7 @@ import {
   closeSync,
   copyFileSync,
   existsSync,
+  constants as fsConstants,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -30,7 +31,12 @@ import {
   VIEWPORT_PROFILES,
   type ViewportProfile
 } from './seed'
-import { convertTraceJsonlFile, formatViolationSummary } from './states'
+import {
+  convertTraceJsonlFile,
+  escapeObservationsPath,
+  formatEscapeSummary,
+  formatViolationSummary
+} from './states'
 import type { UiClient } from './ui-state'
 
 export { validatePort } from './ports'
@@ -65,6 +71,9 @@ const GH_BLANK_ENV = {
 
 export const GH_MISSING_MESSAGE = 'gh not on PATH: server cannot file issues'
 
+/** Where execvp looks when PATH is unset (glibc and musl `_PATH_DEFPATH`). */
+export const EXECVP_DEFAULT_PATH = '/bin:/usr/bin'
+
 /**
  * Offline check that the server environment has no GitHub login: refuses when
  * GH_CONFIG_DIR is unset or holds `hosts.yml`, when `gh auth token` exits 0,
@@ -82,9 +91,13 @@ export function checkGhAuthIsolated(
   if (existsSync(path.join(env.GH_CONFIG_DIR, 'hosts.yml'))) {
     throw new Error('refusing to start: GH_CONFIG_DIR contains hosts.yml')
   }
-  if (!Bun.which('gh', { PATH: env.PATH ?? '' })) return 'no-gh'
-  const proc = Bun.spawnSync(['gh', 'auth', 'token'], {
-    env,
+  // The server spawns `gh` by name: with PATH unset, execvp still finds it on its default path.
+  const gh = Bun.which('gh', { PATH: env.PATH ?? EXECVP_DEFAULT_PATH })
+  if (!gh) return 'no-gh'
+  // The server never sees GH_HOST (buildServerEnv strips it), so neither does the check.
+  const { GH_HOST: _host, ...checkEnv } = env
+  const proc = Bun.spawnSync([gh, 'auth', 'token'], {
+    env: checkEnv,
     timeout: timeoutMs,
     stdout: 'pipe',
     stderr: 'pipe'
@@ -443,7 +456,13 @@ async function stopProcess(proc: ChildProcess, label: string): Promise<void> {
   await Promise.race([proc.exited, Bun.sleep(1_000)])
 }
 
-function dumpTraceJsonl(
+/**
+ * Dump trace.bin to trace.jsonl. Only an exit 0 counts as dumped: a dump that
+ * failed part way may still have printed complete lines, and those would hide
+ * every violation after them. The partial output is kept as trace.jsonl for
+ * inspection, but the trace counts as unread.
+ */
+export function dumpTraceJsonl(
   bombadilBin: string,
   traceBinPath: string,
   traceJsonlPath: string
@@ -453,12 +472,24 @@ function dumpTraceJsonl(
     stdout: 'pipe',
     stderr: 'pipe'
   })
-  if (proc.exitCode !== 0 && proc.stdout.byteLength === 0) {
-    console.error('[bombadil] trace dump failed')
+  writeFileSync(traceJsonlPath, proc.stdout, { flag: 'wx', mode: 0o600 })
+  if (proc.exitCode !== 0) {
+    console.error(`[bombadil] trace dump failed (exit ${proc.exitCode ?? proc.signalCode})`)
     return false
   }
-  writeFileSync(traceJsonlPath, proc.stdout, { flag: 'wx', mode: 0o600 })
   return true
+}
+
+/** Files a run writes into --out; a run refuses an --out that already holds any of them. */
+export function runOutputFiles(outDir: string): string[] {
+  const states = path.join(outDir, 'states.jsonl')
+  return [
+    path.join(outDir, 'trace.bin'),
+    path.join(outDir, 'trace.jsonl'),
+    states,
+    escapeObservationsPath(states),
+    path.join(outDir, 'server.log')
+  ]
 }
 
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
@@ -484,6 +515,12 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     serverBin = resolveServerBinary(opts.serverBin)
     runeWebDir = opts.client === 'rune' ? resolveRuneWebDir(opts.runeWebDir) : undefined
     bombadilBin = resolveBombadilBinary()
+    const taken = runOutputFiles(opts.outDir).filter((file) => existsSync(file))
+    if (taken.length > 0) {
+      throw new Error(
+        `refusing to overwrite ${taken.map((f) => path.basename(f)).join(', ')} in --out`
+      )
+    }
     mkdirSync(opts.outDir, { recursive: true, mode: 0o700 })
   } catch (error) {
     rmSync(ghConfigDir, { recursive: true, force: true })
@@ -518,7 +555,7 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     if (serverProc) await stopProcess(serverProc, 'troupe-server')
     if (existsSync(stateLogPath)) {
       try {
-        copyFileSync(stateLogPath, outLogPath)
+        copyFileSync(stateLogPath, outLogPath, fsConstants.COPYFILE_EXCL)
       } catch {
         // best-effort copy
       }
@@ -540,6 +577,8 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     interruptedSignal = sig
     console.error(`[bombadil] received ${sig}, stopping explorer and server`)
     if (bombadilProc && !hasExited(bombadilProc)) bombadilProc.kill('SIGINT')
+    // Still seeding: stopping the server makes seeding fail at once instead of finishing.
+    else if (serverProc && !hasExited(serverProc)) serverProc.kill('SIGTERM')
   }
   const handlers = STOP_SIGNALS.map((sig) => [sig, () => onSignal(sig)] as const)
   for (const [sig, handler] of handlers) process.on(sig, handler)
@@ -632,12 +671,12 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     await cleanup()
 
     let stateCount = 0
-    let summary = '0 violations (0 known, 0 unknown)'
+    let summary = '0 violations (0 known, 0 unknown), escape: no probes'
     const trace: TraceOutcome = { dumped: false, violations: 0, unknown: 0, malformed: 0 }
     if (dumpTraceJsonl(bombadilBin, traceBinPath, traceJsonlPath)) {
       const converted = convertTraceJsonlFile(traceJsonlPath, statesJsonlPath)
       stateCount = converted.written
-      summary = formatViolationSummary(converted)
+      summary = `${formatViolationSummary(converted)}, ${formatEscapeSummary(converted.escape)}`
       Object.assign(trace, {
         dumped: true,
         violations: converted.violations,
@@ -655,6 +694,10 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     return runExitCode(exitCode, trace)
   } catch (error) {
     await cleanup()
+    if (interruptedSignal) {
+      console.error(`[bombadil] ${error instanceof Error ? error.message : String(error)}`)
+      return SIGNAL_EXIT[interruptedSignal]
+    }
     throw error
   } finally {
     for (const [sig, handler] of handlers) process.off(sig, handler)

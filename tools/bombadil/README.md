@@ -40,11 +40,12 @@ bunx bombadil browser test --reproduce /tmp/bombadil-rune/trace.bin \
 
 ## Outputs
 
-Each `run.ts` invocation writes four files into `--out`:
+Each `run.ts` invocation writes five files into `--out`, and refuses an `--out` that already holds any of them:
 
 - `trace.bin` — raw Bombadil binary trace with embedded screenshots.
 - `trace.jsonl` — JSON-lines dump from `bombadil trace --json trace.bin`.
-- `states.jsonl` — one normalized `UiState` record per line with `index`, `timestamp`, `fingerprint`, `action`, and `violations`.
+- `states.jsonl` — one normalized `UiState` record per line with `index`, `timestamp`, `fingerprint`, `action`, and `violations`, plus `escapeProbe` on the state an Escape probe produced.
+- `escape-observations.jsonl` — one line per Escape probe: `client`, `dialog`, `outcome` (`closed`, `open`, `unrecorded`), `reason` for unrecorded, `presses`, `focusTag`, `focusRole`, `focusName`, `elapsedMs` and `removed` per press.
 - `server.log` — `troupe-server` stdout/stderr captured for the run.
 
 ## Architecture
@@ -54,52 +55,64 @@ Each `run.ts` invocation writes four files into `--out`:
 - `troupe.bombadil.ts` — Bombadil specification:
   - Seeds `termul.deviceId` and `termul.webAuthToken` directly on `/` (React) or `/rune/` (Rune) before exploration.
   - Mixes named mirror/DOM activations (`pressByName(role, name)`) with Bombadil's default coordinate clicks, typing, scrolling, and the Escape probe. When keyboard focus is in an embedded frame (the FigCraft canvas iframe), `pressByName` moves it the way a pointer press would: to Rune's canvas, or to the pressed React control.
+  - Named presses are scoped: with a popup menu open (`role="menu"`), only that menu's items, first the ones not pressed yet in the run; otherwise, with a dialog open, only the dialog's controls. On Rune, default clicks, typing and scrolling pause while a menu is open, because mirror bounds and the drawn canvas disagree at zoom other than 1.0 and a coordinate click meant for an item dismisses the menu.
   - Records `snapshotUi` on every state as the `uiState` extractor.
   - Excludes the Report a bug dialog's Submit button from every action (see Safety guards).
-  - Properties: `loadingNeverStuck` (20 s), `chatRouteHasComposer` (only on `#/c/:chat` with no dialog or popup menu open and no non-chat tab active; a modal Radix menu marks the rest of the page `aria-hidden`), `escapeClosesDialog` (a dialog is gone within 2 s of an Escape key, measured by the Escape probe below), plus Bombadil's `noConsoleErrors`, `noUncaughtExceptions`, and `noUnhandledPromiseRejections`.
-- `escape-probe.ts` — the Escape probe action, its pure decision function (`escapeProbeVerdict`) and the known-gap classifier (`isKnownEscapeGap`).
+  - Properties: `loadingNeverStuck` (a loading notice is gone within 20 s: a status or busy node naming loading, a `Loading…` or `Connecting…` line, React's agent startup overlay `Starting <agent>…` or Rune's `Starting canvas…`), `chatRouteHasComposer` (only on `#/c/:chat` with no dialog and no non-chat tab active; exempt while a popup menu is open only when the composer is in the page under `aria-hidden="true"`, as a modal Radix menu leaves it), plus Bombadil's `noConsoleErrors`, `noUncaughtExceptions`, and `noUnhandledPromiseRejections`.
+- `escape-probe.ts` and `escape-dom.ts` — the Escape probe action, what it reads from the page, and its outcome (`escapeProbeOutcome`). Escape is an observation, not a property; see below.
 - `seed.ts` — seeds a running `troupe-server` using `tools/parity/world.ts` from this checkout (four projects, git repo changes in `alpha`, scripted agent chat, `--zoom`, `--profile`).
 - `run.ts` — single local entrypoint managing server startup, guards, seeding, Bombadil execution, trace export, and cleanup.
-- `states.ts` — converts `trace.jsonl` into `states.jsonl`, skipping truncated lines cleanly.
+- `states.ts` — converts `trace.jsonl` into `states.jsonl` and `escape-observations.jsonl`, skipping truncated lines cleanly.
 
 ## The Escape probe
 
-With a dialog open, every Escape goes through one custom action, `escapeProbe`. It records the topmost dialog, the dialog count and where keyboard focus is, presses Escape on the focused element, and waits inside the action until the dialog is gone or 2 s pass. Bombadil's own Escape key presses are dropped while a dialog is open, so no other action can close or replace the dialog in between. The outcome goes to `window.__bombadilEscapeProbe` and the `escapeProbe` extractor reads it; `states.jsonl` carries it as `escapeProbe` on the state the probe produced.
+Whether a dialog closes on Escape is a product fact the audit reports and compares across clients. It is not a pass/fail property: no Escape outcome is a violation, and none changes the exit code.
 
-- A press closed the dialog when the dialog on top is a different one or the dialog count dropped. It failed when the same dialog is on top and the count did not drop.
-- A press may first peel an inner layer of that dialog: an expanded control, a menu or listbox, a recording shortcut recorder, a text field with a query, a `Back to …` sub-view (agent setup), Rune's hidden text field when its caret is inside the dialog's rows and no control outside the dialog has its name, a focused expanded combobox or menu over the dialog, or a Rune popup menu. Layers come only from the topmost dialog or keyboard focus, never from background controls. After a peel the probe presses again, at most three presses, each within 2 s.
-- Bombadil 0.8.0 takes the next state 5 s after a custom action starts, even while it still runs (measured with a custom action that sleeps 8 s). The probe therefore ends within a 4 s budget, publishes its record after each press, and a state taken while it still ran counts as a failure. After a failure it keeps watching within that budget only to record `lateCloseMs`.
+With a dialog open, every Escape goes through one custom action, `escapeProbe`; Bombadil's own Escape key presses are dropped while a dialog is open. The probe records raw facts only: the ordered dialog stack (names) and count before and after each press, where keyboard focus is (`focusTag`, `focusRole`, `focusName`), elapsed milliseconds, the layers a press removed, and a `seq` that counts up per probe in the tab (kept in session storage, so it survives reloads). The record goes to `window.__bombadilEscapeProbe`, rides on every state as the `escapeProbe` snapshot, and `states.ts` turns each probe into a line of `escape-observations.jsonl`. Run summaries print per-dialog counts:
+
+```
+rune: 135 states, 0 violations (0 known, 0 unknown), escape: Preferences 2 closed/1 open/0 unrecorded; Shortcut Menu 2 closed/0 open/0 unrecorded, trace /tmp/.../trace.bin
+```
+
+- The probe presses Escape once and watches 2 s. It presses again, at most three presses, only when the press visibly removed a layer of the topmost dialog and left that dialog on top: a text field's value went from non-empty to empty (a field that only lost focus keeps its value), an expanded combobox, menu or listbox inside the dialog collapsed or disappeared (or one portaled out of it that held keyboard focus, or a Rune popup menu), or a `data-recording="true"` recorder stopped. Rune edits its focused field in a hidden textarea outside the mirror; it counts as the dialog's field when no mirrored control outside the dialog has its name.
+- `closed` only when the target dialog (the topmost before the first press) is absent from the stack after the last press and the count dropped. A swap, a dialog opened on top, or a lower dialog closing is `open`.
+- `unrecorded` when there is no record, a record from an earlier probe (`seq` not above the last one seen), a record the state caught mid-probe, a press the 4 s budget cut, or a key that could not be delivered (focus in a cross-origin frame). Never `closed`.
+- Bombadil 0.8.0 takes the next state 5 s after a custom action starts, even while it still runs (measured with a custom action that sleeps 8 s), so the probe ends within a 4 s budget. A newer probe supersedes an older one still running: the older stops pressing and publishing.
+- A focused element is named only by `aria-label` or `aria-labelledby`, and only when it is a control. Text fields, editable content (the React composer) and non-control containers are recorded with `focusName: null`, so a record never holds typed text. A same-origin frame with focus gets the key inside it, as a real key would.
+
+### Product Escape findings
+
+Rounds 1-3 of this harness found these Escape behaviours. They are candidate issues for the operator (Q6), not classified by any code. Receipts are under `~/.claude/orchestrate/troupe-rune/receipts/`.
+
+1. React `Agent launcher` with keyboard focus outside it stays open: the launcher (`src/renderer/components/workspace/PaneContent.tsx:651-668`) closes only on an Escape that starts inside it, and opening it from an outside button such as `New chat in gamma` leaves focus on that button (`q2-fix3/r1-react` probes 34 and 197; `v3-2285/local/out/c-react5` state 244, focus on body; `q2-fix4/live1-react` state 91).
+2. React `Shortcut Menu` with focus on a shortcut recorder that is not recording stays open: its Escape handler returns whenever focus is inside any recorder (`src/renderer/components/TitleBarShortcutsPopover.tsx:102-110`), and cancelling a recording with Escape leaves focus there (`q2-fix3/r3-react` probes 119, 120, 163, 216; `v3-2285/local/out/c-react5` state 556; `q2-fix4/live1-react` states 79, 135, 355).
+3. Rune `Preferences` with focus on the Rune canvas stays open, where it usually closes (seen 4x in round 3: `v3-2285/local/out/lane1-q2` states 95 and 177, `v3-2285/modal/runs/lane3` state 79, `v3-2285/modal/runs/lane4` state 302; again in `q2-fix4/live1-rune` state 101).
+4. Rune `Preferences` with focus in a Rune text field (the composer behind it, which keeps focus when Preferences opens, or its own search field): the first Escape only blurs the field (`q2-fix3/superseded/f48b7fc10-final-rune` probe 166; triage `q2-fix3/triage/rune-prefs-composer` against `react-prefs-composer`, where React's settings window takes focus and closes on the first Escape).
+5. Rune `Agent launcher` with focus in its Message field ignores Escape; with focus on the canvas it closes (`q2-fix3/r3-rune` probe 180; `q2-fix3/r4-rune` probes 61, 70, 116).
+6. Rune with DOM focus on the page body ignores Escape where React closes (triage `q2-fix3/triage/rune-selector-body-focus`).
+7. Rune with the canvas tab open: the FigCraft iframe stays over the Agent launcher and the Agent and model selector instead of moving offscreen (`apps/rune/crates/app/src/canvas_web.rs:1-8` says it should), hides them and keeps focus, so Escape goes into the iframe (triage `q2-fix3/triage/rune-canvas-iframe`, screenshot `3-selector.png`).
+8. Rune `Preferences`, Keyboard shortcuts page: pressing a shortcut row starts recording (`Press keys…` on screen) and the first Escape cancels it, as in React, but Rune's mirror keeps the row unchanged, so the recorder layer is not visible to the probe (triage `q2-fix3/triage/rune-prefs-recorder`).
+9. `Report a bug` refuses to close while a draft or a submission is in flight (`src/renderer/components/bug-report/ReportBugDialog.tsx:89,331`). Intended (`q2-fix3/r3-react` probes 435 and 441).
 
 ## Safety guards
 
 - **Port range**: `run.ts` and the `seed.ts` CLI share one validator (`ports.ts`) and refuse any port outside `8190–8199`, so neither can reach a live server on port `8080`.
-- **No GitHub credentials**: `run.ts` always gives the server a fresh empty `GH_CONFIG_DIR` and blank `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN`. A caller-set `GH_CONFIG_DIR` is refused, never passed through. Before any server starts it runs an offline check and refuses when `hosts.yml` exists in that directory, when `gh auth token` exits 0, or when `gh auth token` does not finish within 5 s. When `gh` is not on the `PATH` the server gets, the server cannot file issues (it files bug reports only through `gh`), so `run.ts` proceeds and logs `gh not on PATH: server cannot file issues`.
+- **No GitHub credentials**: `run.ts` always gives the server a fresh empty `GH_CONFIG_DIR` and blank `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN`. A caller-set `GH_CONFIG_DIR` is refused, never passed through. Before any server starts it runs an offline check and refuses when `hosts.yml` exists in that directory, when `gh auth token` exits 0, or when `gh auth token` does not finish within 5 s. The check runs `gh` as the server would: found on the server's `PATH`, or on execvp's default `/bin:/usr/bin` when `PATH` is unset, and without `GH_HOST`, which the server never gets. When `gh` is not found, the server cannot file issues (it files bug reports only through `gh`), so `run.ts` proceeds and logs `gh not on PATH: server cannot file issues`.
 - **Clean server environment**: inherited `TROUPE_*` / `TERMUL_*` variables and `GH_HOST` are stripped; only the ones `run.ts` sets reach the server. The server runs from its temporary state dir, so agents it spawns never write into the checkout, and it gets the caller's `SHELL` or `/bin/bash`: with no `SHELL` (a bare container) it cannot spawn the scripted agent.
 - **Own server only**: each run uses a random web token, and seeding fails as soon as the spawned server exits, so a run that lost a port race cannot seed another lane's server.
-- **Report a bug Submit exclusion**: named presses never press `Submit report` / `Submitting…` (or any `Submit` inside the Report a bug dialog). On Rune every Bombadil default click is dropped while the Report a bug dialog is open, because the mirror bounds and the drawn canvas disagree at zoom other than 1.0; named presses still exercise the dialog. On React default clicks on Submit (by name or within 2 px of its box) are dropped. Enter is never sent inside the dialog.
-- **PID-only cleanup**: `run.ts` stops only the `troupe-server` it spawned, by PID, and checks it has not already exited before signalling it. On `SIGINT`, `SIGTERM` or `SIGHUP` it stops Bombadil and then the server and removes the temporary state; a second signal SIGKILLs Bombadil and cleans up at once.
+- **Report a bug Submit exclusion**: named presses never press `Submit report` / `Submitting…` (or any `Submit` inside the Report a bug dialog). On Rune every Bombadil default click is dropped while the Report a bug dialog is open, because the mirror bounds and the drawn canvas disagree at zoom other than 1.0; named presses still exercise the dialog. On React default clicks on Submit (by name or within 2 px of its box) are dropped. Enter and Space are never sent inside the dialog.
+- **PID-only cleanup**: `run.ts` stops only the `troupe-server` it spawned, by PID, and checks it has not already exited before signalling it. On `SIGINT`, `SIGTERM` or `SIGHUP` it stops Bombadil and then the server and removes the temporary state (during seeding it stops the server at once, so seeding fails fast); a second signal SIGKILLs Bombadil and cleans up at once.
+- **Trace read in full**: a `bombadil trace --json` dump that exits non-zero counts as not dumped, even when it printed complete lines first; its partial output stays in `trace.jsonl` for inspection.
 
 ## Known violations
 
-A violation is known only when it matches one of these entries exactly. Every other violation is unknown, and `run.ts` exits 2 when any unknown violation remains. When Bombadil reports a violation (its exit 2), `run.ts` exits 0 only if the trace was read in full, violations were parsed, and every one is known; a failed trace dump, a trace line that is not JSON, or a violation on a row without a `UiState` keeps exit 2. Run summaries print counts for every kind:
+A violation is known only when it is one of the console errors below. Every other violation is unknown, and `run.ts` exits 2 when any unknown violation remains. When Bombadil reports a violation (its exit 2), `run.ts` exits 0 only if the trace was read in full, violations were parsed, and every one is known; a failed trace dump, a trace line that is not JSON, or a violation on a row without a `UiState` keeps exit 2. Run summaries print counts for every kind:
 
 ```
-react: 129 states, 6 violations (5 known, 1 unknown; escapeClosesDialog 1/2 known, noConsoleErrors 4/4 known), trace /tmp/.../trace.bin
+react: 383 states, 9 violations (9 known, 0 unknown; noConsoleErrors 9/9 known), escape: Agent launcher 1 closed/1 open/0 unrecorded; ..., trace /tmp/.../trace.bin
 ```
 
 Lane 2 passes when the unknown count is 0.
-
-### `escapeClosesDialog`
-
-An Escape failure is known only when the probe record and the state match one of these. Receipts are under `~/.claude/orchestrate/troupe-rune/receipts/q2-fix3/`.
-
-1. React `Agent launcher` with keyboard focus outside it. The launcher (`src/renderer/components/workspace/PaneContent.tsx:651-668`) closes on Escape only when the key event starts inside it; opened from an outside button such as `New chat in gamma`, focus stays on that button (lane 2 state 93; r1-react probes 34 and 197, `focusInside: false`). With focus inside, the launcher closes (r1-react probe 222) and a failure there is unknown.
-2. Rune `Agent launcher`, by dialog name. It ignores Escape while focus is in its Message field (lane 4 states 43, 46, 77; r3-rune probe 180, `focusTag: textarea`); with focus on the Rune canvas it closes (r4-rune probes 61, 70, 116).
-3. `Report a bug` while a draft or a submission is in flight (a `Drafting…` or `Submitting…` button on screen right before or after the probe). The dialog refuses to close while busy (`src/renderer/components/bug-report/ReportBugDialog.tsx:89,331`), which is intended (r3-react probes 435 and 441; r4-react probe 464, where drafting ended during the probe).
-4. React `Shortcut Menu` while focus is on a shortcut recorder that is not recording. The menu's Escape handler returns whenever focus is inside any recorder (`src/renderer/components/TitleBarShortcutsPopover.tsx:102-110`), and cancelling a recording with Escape leaves focus there, so the next Escape does nothing (r3-react probes 119, 163, 216 second press, and 120).
-5. Rune `Preferences` while keyboard focus is in a Rune text field (`focusTag: textarea`): the composer behind it, which keeps focus when Preferences opens, or Preferences' own search field. The first Escape only blurs the field and the second closes Preferences (`superseded/f48b7fc10-final-rune` probe 166, focus in `Search settings...`). React's settings window takes focus when it opens and closes on the first Escape (triage `rune-prefs-composer` and `react-prefs-composer`; Q2 round-2 lane 5 states 68-71).
-6. Rune `Preferences` on the Keyboard shortcuts page (a `Reset all shortcuts` button on screen right before or after the probe). Pressing a shortcut row starts recording (`Press keys…` on screen) and the first Escape cancels it, as in React, but Rune's mirror keeps the row unchanged, so the probe cannot see the recorder layer (triage `rune-prefs-recorder`; final-rune probes 106 and 109).
-7. Rune, any dialog, while DOM focus is on the page body or in the FigCraft canvas iframe. Rune takes keys only on its canvas and hidden text fields. With focus on body it ignores Escape where React closes (triage `rune-selector-body-focus`; final-react probes with `focusTag: body` close). With the canvas tab open, the FigCraft iframe stays over the Agent launcher and the Agent and model selector instead of moving offscreen (`apps/rune/crates/app/src/canvas_web.rs:1-8` says it should), hides them and keeps focus, so Escape goes into the iframe (triage `rune-canvas-iframe`, screenshot `3-selector.png`).
 
 ### Known React web client console errors
 
@@ -113,6 +126,6 @@ A `noConsoleErrors` violation is known only when every captured console entry ha
 
 ## Unit fixtures
 
-- `react-alpha-chat.dom` and `rune-alpha-chat.dom` are real captures of the seeded alpha chat route. The tests assert their literal `UiState` and pin the literal cross-client diff: 23 React-only and 5 Rune-only `{role, name}` pairs, three shared pairs with different counts, and different fingerprints (`78f6ae68787480dc` and `254e7257d00c1a80`). That diff is the audit signal; a change to normalization in `snapshot.ts` changes it.
+- `react-alpha-chat.dom` and `rune-alpha-chat.dom` are real captures of the seeded alpha chat route. The tests assert their literal `UiState` and pin the literal cross-client diff: 23 React-only and 5 Rune-only `{role, name}` pairs, three shared pairs with different counts, and different fingerprints (`78f6ae68787480dc` and `254e7257d00c1a80`). That diff is the audit signal; a change to normalization in `snapshot.ts` changes it. The React capture also checks that the composer with typed text is recorded without a name, and, with a menu added, the `chatRouteHasComposer` menu exemption.
 - `react-normalization-minimal.dom` and `rune-normalization-minimal.dom` are hand-minimized, not captures. They only check that normalization lines both clients up.
-- `react-lane2-escape.trace.jsonl`, `rune-lane4-escape.trace.jsonl` and `react5-masked-escape.trace.jsonl` are trimmed rows of the Q2 verdict lane 2 and lane 4 traces and of the round-2 React run (states 209-212, where an unrelated press hid a still-open Agent launcher from the old formula). The tests check that the literal probe cases for `escapeProbeVerdict` start from these states.
+- `react-escape-probes.trace.jsonl` and `rune-escape-probes.trace.jsonl` are trimmed rows (`uiState` and `escapeProbe` snapshots only) of the round-4 live runs (`receipts/q2-fix4/live1-react` states 15-16, 78-79, 90-91, 329-330; `live1-rune` states 5-6, 100-101). The tests assert literal outcomes from these real probe records, and build the swap, stack-growth and stale cases from them.

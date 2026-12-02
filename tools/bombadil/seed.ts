@@ -6,7 +6,8 @@
  *   bun tools/bombadil/seed.ts --port 8196 [--zoom 1.1] [--profile desktop|compact|phone]
  */
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { scopedKey } from '../../src/shared/types/persistence.types'
 import { SCRIPT_PROMPTS } from '../parity/agent/script'
@@ -304,7 +305,8 @@ export async function seedServer(opts: SeedOptions): Promise<SeedResult> {
   }
 }
 
-export function parseSeedArgs(argv: string[]): SeedOptions {
+/** CLI options; with no `--root` the CLI seeds into a fresh private temporary directory. */
+export function parseSeedArgs(argv: string[]): Omit<SeedOptions, 'root'> & { root?: string } {
   let port: number | undefined
   let token: string | undefined
   let root: string | undefined
@@ -361,7 +363,7 @@ export function parseSeedArgs(argv: string[]): SeedOptions {
   return {
     port,
     token,
-    root: root ?? `/tmp/troupe-bombadil-seed-${port}`,
+    root,
     home,
     deviceId,
     zoom,
@@ -371,8 +373,11 @@ export function parseSeedArgs(argv: string[]): SeedOptions {
 
 if (import.meta.main) {
   try {
-    const opts = parseSeedArgs(process.argv.slice(2))
-    await seedServer(opts)
+    const args = parseSeedArgs(process.argv.slice(2))
+    const root =
+      args.root ?? mkdtempSync(path.join(os.tmpdir(), `troupe-bombadil-seed-${args.port}-`))
+    await seedServer({ ...args, root })
+    console.error(`[bombadil:seed] seeded into ${root}`)
     console.log('seeded')
   } catch (error) {
     console.error(`[bombadil:seed] ${error instanceof Error ? error.message : String(error)}`)

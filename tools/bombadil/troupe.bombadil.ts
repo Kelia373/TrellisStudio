@@ -12,25 +12,24 @@ import {
   noUnhandledPromiseRejections
 } from '@antithesishq/bombadil/browser/defaults'
 import { clicks, inputs, scroll, waitOnce } from '@antithesishq/bombadil/browser/defaults/actions'
-import {
-  ESCAPE_PROBE_KEY,
-  type EscapeProbeRecord,
-  escapeProbeVerdict,
-  runEscapeProbe
-} from './escape-probe.ts'
+import { ESCAPE_PROBE_KEY, type EscapeProbeRecord, runEscapeProbe } from './escape-probe.ts'
 import {
   activeDialogControlKeys,
+  composerHiddenByMenu,
+  controlKey,
   type DefaultActionView,
   excludedSubmitRects,
   findControlElement,
   hasVisibleComposer,
   isDefaultActionAllowed,
-  isExcludedBugReportSubmit,
+  loadingIndicatorVisible,
+  namedPressKeys,
   nonChatSurfaceActive,
-  PRESSABLE_ROLES,
+  openMenuControlKeys,
   RUNE_MENU_SELECTOR,
   RUNE_MIRROR_SELECTOR,
-  snapshotUi
+  snapshotUi,
+  splitControlKey
 } from './snapshot.ts'
 
 export { noConsoleErrors, noUncaughtExceptions, noUnhandledPromiseRejections }
@@ -38,6 +37,7 @@ export { noConsoleErrors, noUncaughtExceptions, noUnhandledPromiseRejections }
 const BOMBADIL_DEVICE_ID = 'bombadil-device'
 const FIRST_ACTION_KEY = 'bombadil.firstAction'
 const FIRST_ACTION_DONE_KEY = 'bombadil.firstActionDone'
+const PRESSED_MENU_ITEMS_KEY = 'bombadil.pressedMenuItems'
 
 function parseFirstActionSpec(raw: string | null): { role: string; name: string } | null {
   if (!raw) return null
@@ -61,20 +61,7 @@ const needsDeviceSeed = extract((state) => {
 
 const RUNE_MIRROR_READY_SELECTOR = `${RUNE_MIRROR_SELECTOR} *`
 
-const loadingVisible = extract((state) => {
-  const doc = state.document
-  const statusLoading = [...doc.querySelectorAll('[role="status"], [aria-busy="true"]')].some(
-    (el) => {
-      const r = el.getBoundingClientRect()
-      if (r.width < 1 || r.height < 1) return false
-      const name = `${el.getAttribute('aria-label') ?? ''} ${el.textContent ?? ''}`
-      return /loading/i.test(name)
-    }
-  )
-  const text = doc.body?.innerText ?? ''
-  const loadingText = /(?:^|\n)\s*(?:loading|connecting)(?:\.\.\.|…)?\s*(?:\n|$)/i.test(text)
-  return statusLoading || loadingText
-})
+const loadingVisible = extract((state) => loadingIndicatorVisible(state.document))
 
 const readyToExplore = extract((state) => {
   const storage = state.window.localStorage
@@ -105,25 +92,36 @@ const dialogControlKeys = extract((state) => activeDialogControlKeys(state.docum
 
 const composerControl = extract((state) => hasVisibleComposer(state.document, state.window))
 
+const composerUnderMenu = extract((state) => composerHiddenByMenu(state.document, state.window))
+
+const menuControlKeys = extract((state) => openMenuControlKeys(state.document, state.window))
+
+function readPressedMenuItems(storage: Storage): string[] {
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(PRESSED_MENU_ITEMS_KEY) ?? '[]')
+    return Array.isArray(parsed) ? parsed.filter((key) => typeof key === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const pressedMenuItems = extract((state) => readPressedMenuItems(state.window.sessionStorage))
+
 const nonChatTabActive = extract((state) => nonChatSurfaceActive(state.document, state.window))
 
 type ProbeWindow = Window & { [ESCAPE_PROBE_KEY]?: EscapeProbeRecord }
 
-const escapeProbe = extract(
-  (state): EscapeProbeRecord | null => (state.window as ProbeWindow)[ESCAPE_PROBE_KEY] ?? null
-)
-
-const ESCAPE_PROBE_ACTION = 'escapeProbe'
-
-const lastActionWasEscapeProbe = extract((state) => {
-  const action = state.lastAction
-  return (
-    typeof action === 'object' &&
-    action !== null &&
-    'Custom' in action &&
-    action.Custom.name === ESCAPE_PROBE_ACTION
-  )
-})
+/**
+ * The last Escape probe record rides on every state as the `escapeProbe`
+ * snapshot; `states.ts` reads it from the trace and no property does. Named
+ * explicitly because Bombadil rejects an exported extractor and a const that
+ * nothing reads fails the typecheck.
+ */
+;(
+  extract(
+    (state): EscapeProbeRecord | null => (state.window as ProbeWindow)[ESCAPE_PROBE_KEY] ?? null
+  ) as ReturnType<typeof extract> & { named(name: string): unknown }
+).named('escapeProbe')
 
 const seedDevice = registerCustomAction('seedBombadilDevice', async (_document, window) => {
   window.localStorage.setItem('termul.deviceId', BOMBADIL_DEVICE_ID)
@@ -150,7 +148,7 @@ const waitForBoot = registerCustomAction('waitForTroupeBoot', async () => {
   await new Promise((resolve) => setTimeout(resolve, 2_000))
 })
 
-const pressEscapeAndWait = registerCustomAction(ESCAPE_PROBE_ACTION, async (document, window) => {
+const pressEscapeAndWait = registerCustomAction('escapeProbe', async (document, window) => {
   await runEscapeProbe(document, window)
 })
 
@@ -160,6 +158,11 @@ const pressByName = registerCustomAction(
     const first = parseFirstActionSpec(window.sessionStorage.getItem(FIRST_ACTION_KEY))
     if (first && first.role === role && first.name === name) {
       window.sessionStorage.setItem(FIRST_ACTION_DONE_KEY, '1')
+    }
+    if (role.startsWith('menuitem')) {
+      const pressed = new Set(readPressedMenuItems(window.sessionStorage))
+      pressed.add(controlKey(role, name))
+      window.sessionStorage.setItem(PRESSED_MENU_ITEMS_KEY, JSON.stringify([...pressed]))
     }
     const el = findControlElement(document, window, role, name)
     if (!el) return
@@ -205,24 +208,17 @@ export const forcedFirstAction = actions(() => {
   return present ? [pressByName(forced.role, forced.name)] : []
 })
 
-const pressNamedControls = actions(() => {
-  const state = uiState.current
-  const inDialog = dialogControlKeys.current
-  const allowedInDialog = inDialog && inDialog.length > 0 ? new Set(inDialog) : null
-  const seen = new Set<string>()
-  const result: ActionTemplate[] = []
-  for (const control of state.controls) {
-    if (control.state.disabled) continue
-    if (!PRESSABLE_ROLES.has(control.role)) continue
-    if (isExcludedBugReportSubmit(control.name, state.dialog)) continue
-    const key = `${control.role}\u0000${control.name}`
-    if (allowedInDialog && !allowedInDialog.has(key)) continue
-    if (seen.has(key)) continue
-    seen.add(key)
-    result.push(pressByName(control.role, control.name))
-  }
-  return result
-})
+/** Named presses, scoped to an open popup menu or dialog (see `namedPressKeys`). */
+const pressNamedControls = actions(() =>
+  namedPressKeys(uiState.current, {
+    menu: menuControlKeys.current,
+    dialog: dialogControlKeys.current,
+    pressedMenuItems: pressedMenuItems.current
+  }).map((key) => {
+    const { role, name } = splitControlKey(key)
+    return pressByName(role, name)
+  })
+)
 
 const probeEscapeOnDialog = actions(() =>
   uiState.current.dialog !== null ? [pressEscapeAndWait()] : []
@@ -257,14 +253,22 @@ function isAllowedDefaultAction(action: ActionTemplate): boolean {
   )
 }
 
-const safeClicks = clicks.filter(isAllowedDefaultAction)
-const safeInputs = inputs.filter(isAllowedDefaultAction)
+/**
+ * A Rune popup menu is open. Rune mirror bounds and the drawn canvas disagree
+ * at zoom other than 1.0, so a coordinate click meant for a menu item lands
+ * elsewhere and dismisses the menu; named presses pick its items instead.
+ */
+const runeMenuOpen = () => uiState.current.client === 'rune' && menuControlKeys.current !== null
+
+const safeClicks = clicks.filter(isAllowedDefaultAction).when(() => !runeMenuOpen())
+const safeInputs = inputs.filter(isAllowedDefaultAction).when(() => !runeMenuOpen())
+const safeScroll = scroll.when(() => !runeMenuOpen())
 
 export const explore = weighted([
   [5, pressNamedControls],
   [4, safeClicks],
   [1, safeInputs],
-  [1, scroll],
+  [1, safeScroll],
   [1, probeEscapeOnDialog],
   [1, waitOnce]
 ]).when(() => readyToExplore.current && !hasPendingForcedAction())
@@ -275,11 +279,11 @@ export const loadingNeverStuck = always(
   )
 )
 
-/** A popup menu is open; a modal menu hides the rest of the page from the snapshot. */
-function menuOpen(): boolean {
-  return uiState.current.controls.some((c) => c.role.startsWith('menuitem'))
-}
-
+/**
+ * On a chat route with no dialog, no non-chat tab, and the composer not hidden
+ * under a modal menu, a composer is on screen within 5 s. A menu alone does not
+ * exempt the route: only a composer that is in the page under `aria-hidden`.
+ */
 export const chatRouteHasComposer = always(
   now(
     () =>
@@ -287,7 +291,7 @@ export const chatRouteHasComposer = always(
       !loadingVisible.current &&
       uiState.current.route === '#/c/:chat' &&
       uiState.current.dialog === null &&
-      !menuOpen() &&
+      !composerUnderMenu.current &&
       !nonChatTabActive.current
   ).implies(
     eventually(
@@ -295,21 +299,8 @@ export const chatRouteHasComposer = always(
         composerControl.current ||
         uiState.current.route !== '#/c/:chat' ||
         uiState.current.dialog !== null ||
-        menuOpen() ||
+        composerUnderMenu.current ||
         nonChatTabActive.current
     ).within(5, 'seconds')
-  )
-)
-
-/**
- * A dialog is gone within 2 seconds of an Escape key. The probe action presses
- * Escape and waits inside the action, so nothing else can close the dialog in
- * between; an Escape that peels an inner layer of the same dialog (query,
- * flyout, menu, expanded combobox, recorder) may be followed by another, up to
- * three presses, each within 2 seconds.
- */
-export const escapeClosesDialog = always(
-  now(
-    () => !lastActionWasEscapeProbe.current || escapeProbeVerdict(escapeProbe.current) !== 'failed'
   )
 )

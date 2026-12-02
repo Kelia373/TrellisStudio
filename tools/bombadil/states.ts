@@ -10,9 +10,15 @@
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { type EscapeProbeRecord, isEscapeProbeRecord, isKnownEscapeGap } from './escape-probe'
+import {
+  type EscapeOutcome,
+  type EscapeProbeRecord,
+  escapeProbeOutcome,
+  isEscapeProbeRecord,
+  type UnrecordedReason
+} from './escape-probe'
 import { type ClickFingerprint, fingerprintControl } from './snapshot'
-import { fingerprint, isUiState, type UiState } from './ui-state'
+import { fingerprint, isUiState, type UiClient, type UiState } from './ui-state'
 
 export type StateRecord = UiState & {
   index: number
@@ -20,7 +26,7 @@ export type StateRecord = UiState & {
   fingerprint: string
   action: string | null
   violations: string[]
-  /** The Escape probe outcome, on the state the probe action produced. */
+  /** The Escape probe record, on the state the probe action produced, when it is this probe's. */
   escapeProbe?: EscapeProbeRecord
 }
 
@@ -164,32 +170,26 @@ export function isKnownConsoleViolation(entry: unknown): boolean {
   )
 }
 
-type ClassifiedState = Pick<StateRecord, 'client' | 'controls' | 'escapeProbe'>
-
-/**
- * An `escapeClosesDialog` violation is known only when the probe record on the
- * violating state is a documented gap (README "Known violations"). The state
- * before the probe counts for controls on screen when Escape was pressed. A
- * violation without a probe record is unknown.
- */
-export function isKnownEscapeViolation(
-  entry: unknown,
-  state: ClassifiedState | null,
-  previous: Pick<StateRecord, 'controls'> | null = null
-): boolean {
-  if (!entry || typeof entry !== 'object') return false
-  if ((entry as { name?: string }).name !== 'escapeClosesDialog') return false
-  if (!state?.escapeProbe) return false
-  const controls = [...(previous?.controls ?? []), ...state.controls]
-  return isKnownEscapeGap(state.client, state.escapeProbe, controls)
+/** Only console errors can be known; every other violation is unknown. */
+export function isKnownViolation(entry: unknown): boolean {
+  return isKnownConsoleViolation(entry)
 }
 
-export function isKnownViolation(
-  entry: unknown,
-  state: ClassifiedState | null,
-  previous: Pick<StateRecord, 'controls'> | null = null
-): boolean {
-  return isKnownConsoleViolation(entry) || isKnownEscapeViolation(entry, state, previous)
+/** One line of `escape-observations.jsonl`: what one Escape probe saw. */
+export type EscapeObservation = {
+  index: number
+  seq: number | null
+  client: UiClient | null
+  /** The target dialog: the record's, or for an unrecorded probe the dialog on the state before it. */
+  dialog: string | null
+  outcome: EscapeOutcome
+  reason: UnrecordedReason | null
+  presses: number
+  focusTag: string | null
+  focusRole: string | null
+  focusName: string | null
+  elapsedMs: number[]
+  removed: string[][]
 }
 
 interface RawTraceLine {
@@ -258,11 +258,14 @@ export interface ConvertResult {
   unknown: number
   byKind: Record<string, ViolationTally>
   records: StateRecord[]
+  escape: EscapeObservation[]
 }
 
 export function convertTraceJsonl(text: string, sourceLabel = '<input>'): ConvertResult {
   const lines = text.split(/\r?\n/)
   const records: StateRecord[] = []
+  const observations: EscapeObservation[] = []
+  let lastSeq = 0
   const byKind: Record<string, ViolationTally> = {}
   let skipped = 0
   let malformed = 0
@@ -285,6 +288,29 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
     const previous = records.at(-1) ?? null
     if (record) records.push(record)
     else skipped++
+    if (isEscapeProbeAction(row.metadata?.action)) {
+      const probe = record?.escapeProbe ?? null
+      const { outcome, reason } = escapeProbeOutcome(probe, lastSeq)
+      const fresh = probe !== null && reason !== 'stale'
+      if (fresh) lastSeq = probe.seq
+      // A record left from an earlier probe never rides on this state.
+      else if (record) delete record.escapeProbe
+      const first = fresh ? probe.presses[0]?.before : undefined
+      observations.push({
+        index: typeof row.index === 'number' ? row.index : i,
+        seq: fresh ? probe.seq : null,
+        client: record?.client ?? previous?.client ?? null,
+        dialog: fresh ? probe.dialog : (previous?.dialog ?? null),
+        outcome,
+        reason,
+        presses: fresh ? probe.presses.length : 0,
+        focusTag: first?.focusTag ?? null,
+        focusRole: first?.focusRole ?? null,
+        focusName: first?.focusName ?? null,
+        elapsedMs: fresh ? probe.presses.map((press) => press.elapsedMs) : [],
+        removed: fresh ? probe.presses.map((press) => press.removed) : []
+      })
+    }
     // A violation on a row without a UiState is still counted, as unknown.
     const entries = Array.isArray(row.metadata?.violations) ? row.metadata.violations : []
     for (const entry of entries) {
@@ -293,7 +319,7 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
       byKind[kind] = tally
       tally.total++
       violations++
-      if (record && isKnownViolation(entry, record, previous)) {
+      if (record && isKnownViolation(entry)) {
         tally.known++
         known++
       }
@@ -308,7 +334,8 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
     known,
     unknown: violations - known,
     byKind,
-    records
+    records,
+    escape: observations
   }
 }
 
@@ -323,16 +350,49 @@ export function formatViolationSummary(
   return `${result.violations} violations (${result.known} known, ${result.unknown} unknown${detail})`
 }
 
+/**
+ * `escape: <dialog> C closed/O open/U unrecorded; ...` per target dialog, for
+ * run summaries. Escape outcomes are observations, not violations.
+ */
+export function formatEscapeSummary(observations: readonly EscapeObservation[]): string {
+  if (observations.length === 0) return 'escape: no probes'
+  const byDialog = new Map<string, Record<EscapeOutcome, number>>()
+  for (const line of observations) {
+    const key = line.dialog ?? '(no dialog)'
+    const tally = byDialog.get(key) ?? { closed: 0, open: 0, unrecorded: 0 }
+    tally[line.outcome]++
+    byDialog.set(key, tally)
+  }
+  const parts = [...byDialog.keys()].sort().map((key) => {
+    const t = byDialog.get(key)!
+    return `${key} ${t.closed} closed/${t.open} open/${t.unrecorded} unrecorded`
+  })
+  return `escape: ${parts.join('; ')}`
+}
+
+/** `states.jsonl` -> `escape-observations.jsonl`, `react.states.jsonl` -> `react.escape-observations.jsonl`. */
+export function escapeObservationsPath(statesPath: string): string {
+  const base = path.basename(statesPath)
+  const stem = base === 'states.jsonl' ? '' : base.replace(/(\.states)?\.jsonl$/, '.')
+  return path.join(path.dirname(statesPath), `${stem}escape-observations.jsonl`)
+}
+
+function jsonLines(rows: readonly unknown[]): string {
+  return rows.map((row) => `${JSON.stringify(row)}\n`).join('')
+}
+
 export function convertTraceJsonlFile(inputPath: string, outputPath: string | '-'): ConvertResult {
   const text = readFileSync(inputPath, 'utf8')
   const result = convertTraceJsonl(text, inputPath)
-  const output = result.records.map((r) => JSON.stringify(r)).join('\n')
-  const content = output ? `${output}\n` : ''
+  const content = jsonLines(result.records)
   if (outputPath === '-') {
     process.stdout.write(content)
   } else {
     mkdirSync(path.dirname(outputPath), { recursive: true })
-    writeFileSync(outputPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    const write = (file: string, body: string) =>
+      writeFileSync(file, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    write(outputPath, content)
+    write(escapeObservationsPath(outputPath), jsonLines(result.escape))
   }
   return result
 }
@@ -400,7 +460,7 @@ if (import.meta.main) {
     const res = convertTraceJsonlFile(inputPath, outputPath)
     if (outputPath !== '-') {
       console.log(
-        `wrote ${res.written} states (${res.skipped} skipped, ${formatViolationSummary(res)}) -> ${outputPath}`
+        `wrote ${res.written} states (${res.skipped} skipped, ${formatViolationSummary(res)}; ${formatEscapeSummary(res.escape)}) -> ${outputPath}`
       )
     }
   } catch (error) {
