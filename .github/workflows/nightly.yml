@@ -223,12 +223,8 @@ jobs:
           toolchain: 1.99.1
           targets: wasm32-unknown-unknown
 
-      - name: Cache Rust
-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: apps/rune
-          cache-on-failure: true
-
+      # No Rust cache: this job checks out the commit `prepare` picked, and a
+      # cache restored into that checkout fails CodeQL's cache-poisoning check.
       # web-build.sh requires a wasm-bindgen CLI whose version equals the one in
       # the apps/rune Cargo.lock.
       - name: Install wasm-bindgen-cli (Cargo.lock version)
