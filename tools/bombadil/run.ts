@@ -544,7 +544,9 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
   try {
     mkdirSync(homeDir, { recursive: true })
     const logFd = openSync(stateLogPath, 'wx', 0o600)
+    // The state dir as cwd: agents the server spawns write there, not into this checkout.
     const server = Bun.spawn([serverBin, ...serverArgs], {
+      cwd: stateDir,
       env: serverEnv,
       stdout: logFd,
       stderr: logFd
