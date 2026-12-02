@@ -821,6 +821,10 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     .child(start)
     .child(end);
     let mut card = col().key(format!("{}-card", spec.key)).w_full();
+    // `ComposerBeamShell`: the light runs round the phone's card, or the desktop tray below.
+    if spec.busy && spec.place == Place::Phone {
+        card = card.child(super::beam::beam(t, &spec.key, 20.0, c.popover));
+    }
     if let Some(queue) = queue_panel(t, &spec, hooks) {
         card = card.child(queue);
     }
@@ -875,6 +879,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             .fill(c.card)
             .px(6.0)
             .pt(6.0)
+            .children(spec.busy.then(|| super::beam::beam(t, &spec.key, 20.0, c.card)))
             .child(card)
             .child(foot)
     };
