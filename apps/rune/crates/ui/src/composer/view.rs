@@ -104,6 +104,8 @@ pub struct Hooks<S> {
     pub control: super::controls::OnControl<S>,
     /// The launcher's Workspace strip (Current checkout, Existing or New worktree).
     pub workspace: OnWorkspace<S>,
+    /// The foot row's Connectors menu.
+    pub connectors: super::connectors::OnConnectors<S>,
 }
 
 impl<S> Clone for Hooks<S> {
@@ -131,6 +133,7 @@ impl<S> Clone for Hooks<S> {
             queue: self.queue.clone(),
             control: self.control.clone(),
             workspace: self.workspace.clone(),
+            connectors: self.connectors.clone(),
         }
     }
 }
@@ -198,6 +201,8 @@ pub struct Spec<'a> {
     pub accounts: Vec<super::account_chip::AccountChipView>,
     /// The working copy under the card.
     pub foot: Foot,
+    /// The desktop foot row's Connectors menu.
+    pub connectors: super::connectors::Connectors,
     pub attachments: &'a [Attachment],
     /// Each attachment's picture, when it has one and it has decoded.
     pub thumbs: Vec<Option<rune::Image>>,
@@ -889,22 +894,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             .items_center()
             .justify_between()
             .child(worktree(t, &spec.key, &spec.foot, &hooks.workspace, layer))
-            .child(
-                row()
-                    .key("connectors")
-                    .h(28.0)
-                    .px(6.0)
-                    .gap(6.0)
-                    .items_center()
-                    .role("button")
-                    .label("Connectors, 0 on")
-                    .child(
-                        text("Connectors")
-                            .font(sans(12.0, 400.0, 16.0))
-                            .color(c.muted_foreground),
-                    )
-                    .child(icon(&i::CHEVRON_DOWN, 12.0).color(c.muted_foreground)),
-            );
+            .child(super::connectors::button(t, &spec.key, &spec.connectors, &hooks.connectors, layer));
         col()
             .key(format!("{}-tray", spec.key))
             .w_full()

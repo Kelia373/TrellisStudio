@@ -7,6 +7,7 @@ pub mod account_chip;
 pub mod agent_menu;
 pub mod attach;
 mod beam;
+pub mod connectors;
 pub mod controls;
 mod doc;
 pub mod field;

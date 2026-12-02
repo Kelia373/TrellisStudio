@@ -27,6 +27,7 @@ pub struct MenuItem {
     leading: Option<El>,
     shortcut: Option<String>,
     checked: Option<bool>,
+    switch: Option<bool>,
     destructive: bool,
     disabled: bool,
     submenu: Option<Box<Menu>>,
@@ -42,6 +43,7 @@ impl MenuItem {
             leading: None,
             shortcut: None,
             checked: None,
+            switch: None,
             destructive: false,
             disabled: false,
             submenu: None,
@@ -73,6 +75,11 @@ impl MenuItem {
         self.checked = Some(on);
         self
     }
+    /// A checkbox row drawn as an on/off switch at the row end (`SwitchMark`), with no tick lane.
+    pub fn switch(mut self, on: bool) -> Self {
+        self.switch = Some(on);
+        self
+    }
     /// Deletes or discards something for good: the last row, after a separator.
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
@@ -100,7 +107,7 @@ impl MenuItem {
     fn build(self, t: &Tokens, key: String, layer: &mut Vec<El>) -> El {
         let c = &t.colors;
         let ink = if self.destructive { c.destructive } else { c.foreground };
-        let role = if self.checked.is_some() { "menuitemcheckbox" } else { "menuitem" };
+        let role = if self.checked.is_some() || self.switch.is_some() { "menuitemcheckbox" } else { "menuitem" };
         let lane = self.checked.is_some();
         let mut e = row()
             .key(key.clone())
@@ -135,6 +142,10 @@ impl MenuItem {
             e = e.child(icon(glyph, 14.0).key("icon").mr(8.0).color(ink).a11y_hidden());
         }
         e = e.child(text(self.label).key("label").font(sans(12.0, 400.0, 16.0)).color(ink).truncate().shrink().grow(1.0));
+        if let Some(on) = self.switch {
+            let mark = crate::base::Switch::new(on).size(crate::base::SwitchSize::Sm).build(t).focusable(false);
+            e = e.checked(on).child(row().key("switch").pl(16.0).a11y_hidden().child(mark));
+        }
         if let Some(s) = self.shortcut {
             e = e.child(text(s).key("shortcut").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).pl(16.0).a11y_hidden());
         }

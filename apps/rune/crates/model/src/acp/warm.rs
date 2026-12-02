@@ -483,16 +483,22 @@ impl State {
         if !self.runs_current_launch(&session.agent_id, config_id, cwd, project_id) {
             return false;
         }
-        let Some(recorded) = self.book.registry_mcp.get(session_id) else {
-            return true;
-        };
+        self.registry_mcp_current(session_id).unwrap_or(true)
+    }
+
+    /// `registryMcpServersMatch`: whether a chat started from the MCP registry still runs
+    /// the servers the registry would give it now. None for a chat with no recorded list
+    /// (reopened from history, or not started from the registry).
+    pub fn registry_mcp_current(&self, session_id: &str) -> Option<bool> {
+        let session = self.sessions.get(session_id)?;
+        let recorded = self.book.registry_mcp.get(session_id)?;
         let capabilities = self
             .agents
             .get(&session.agent_id)
             .and_then(|agent| agent.get("capabilities"))
             .filter(|caps| !caps.is_null());
         let (servers, _) = super::create::select_mcp_servers(&self.mcp_servers, capabilities);
-        mcp_fingerprint(&servers) == *recorded
+        Some(mcp_fingerprint(&servers) == *recorded)
     }
 
     /// `reapOrphanPreparedSession`: dispose a warm session nobody claimed,
