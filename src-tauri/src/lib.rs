@@ -213,6 +213,7 @@ pub use acp::claude_admin;
 pub use acp::claude_limit;
 pub use acp::codex_admin;
 pub use acp::codex_limit;
+pub use acp::thread_control;
 pub use acp::worker_chats;
 // Codex Account store (PR1). The desktop and `troupe-server` reach it through
 // `AcpManager`; this re-export keeps the secret-free types part of the host
@@ -1828,6 +1829,11 @@ pub fn run() {
                 tauri::async_runtime::handle().inner(),
             );
             acp::worker_chats::install(
+                &acp_manager,
+                &ws_relay,
+                tauri::async_runtime::handle().inner(),
+            );
+            acp::thread_control::install(
                 &acp_manager,
                 &ws_relay,
                 tauri::async_runtime::handle().inner(),
