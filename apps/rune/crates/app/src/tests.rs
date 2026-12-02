@@ -180,6 +180,7 @@ fn the_tool_strip_opens_switches_and_closes_the_side_panel() {
     let mut rt = runtime();
     assert!(!present(&rt, "side-panel"));
     tap(&mut rt, "tool-strip-changes");
+    settle_from(&mut rt, 2.0);
     assert!(present(&rt, "side-panel-changes"));
     tap(&mut rt, "tool-strip-github");
     assert!(present(&rt, "side-panel-github"));
@@ -302,8 +303,14 @@ fn windows_caption(rt: &mut Runtime<State>) {
     insets.trailing = 138.0;
     insets.height = 44.0;
     rt.set_chrome_insets(insets);
-    rt.frame(0.048);
-    rt.frame(0.064);
+    settle_from(rt, 0.05);
+}
+
+/// Frames for a second from `start`, so layout springs come to rest.
+fn settle_from(rt: &mut Runtime<State>, start: f64) {
+    for n in 0..20 {
+        rt.frame(start + f64::from(n) * 0.05);
+    }
 }
 
 fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
@@ -336,6 +343,7 @@ fn windows_caption_buttons_sit_over_the_tool_strip_and_cover_no_control() {
     assert_eq!(rect(&rt, "tool-strip-explorer")[1], 50.0, "6 below the top row's 44");
     assert_eq!(under_caption(&rt), Vec::<String>::new(), "main area top row");
     tap(&mut rt, "tool-strip-changes");
+    settle_from(&mut rt, 2.0);
     assert!(present(&rt, "side-panel-changes"));
     assert_eq!(under_caption(&rt), Vec::<String>::new(), "side panel header");
 }
