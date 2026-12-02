@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isMac } from '@/lib/platform'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
-import { SelectionContextLayer } from './SelectionContextLayer'
+import { clampBarCentre, SelectionContextLayer, selectionBarDensity } from './SelectionContextLayer'
 
 function renderLayer(onAdd = vi.fn(), onSaveNote?: ReturnType<typeof vi.fn>) {
   render(
@@ -90,8 +90,9 @@ describe('SelectionContextLayer', () => {
     select('prose')
     const button = screen.getByRole('button', { name: 'Add to context' })
     expect(button.parentElement).toHaveClass('bg-popover')
+    // Hover chrome is for a mouse only: a tap never leaves it stuck on.
     expect(button).toHaveClass(
-      'hover:bg-[color-mix(in_oklab,oklch(var(--popover)),oklch(var(--foreground))_6%)]'
+      'pointer-fine:hover:bg-[color-mix(in_oklab,oklch(var(--popover)),oklch(var(--foreground))_6%)]'
     )
     expect(button.className).not.toMatch(/hover:bg-[a-z-]+\/|hover:bg-transparent|hover:opacity-/)
   })
@@ -250,5 +251,23 @@ describe('SelectionContextLayer', () => {
     renderLayer()
     select('prose')
     expect(screen.queryByRole('button', { name: 'Save to Notes' })).toBeNull()
+  })
+
+  it('keeps the whole bar inside narrow lists and compacts it', () => {
+    // A 324px bar in a 400px list stays 8px clear of both edges.
+    expect(clampBarCentre(390, 400, 324)).toBe(400 - 170)
+    expect(clampBarCentre(5, 400, 324)).toBe(170)
+    // Narrower than the bar: centred, never pushed past an edge.
+    expect(clampBarCentre(300, 300, 324)).toBe(150)
+    expect(selectionBarDensity(400)).toBe('full')
+    expect(selectionBarDensity(320)).toBe('labels')
+    expect(selectionBarDensity(220)).toBe('icons')
+  })
+
+  it('draws the bar with a 0.5px hairline', () => {
+    renderLayer(vi.fn(), vi.fn())
+    select('prose')
+    const bar = screen.getByRole('button', { name: 'Save to Notes' }).parentElement
+    expect(bar).toHaveClass('border-[0.5px]')
   })
 })

@@ -60,17 +60,27 @@ function rowIcon(row: MentionRow): TermulIcon {
   }
 }
 
+/** A note row leads with its hue dot (Paper artboard 05), not an icon. */
+function rowLeading(row: MentionRow): React.ReactNode {
+  if (row.kind !== 'note') return undefined
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="note-mention-dot"
+      className={cn('size-1.5 rounded-full', NOTE_HUE[row.note.color].dot)}
+    />
+  )
+}
+
 function rowMeta(row: MentionRow): React.ReactNode {
   if (row.kind === 'note') {
-    const { author, createdAt, color } = row.note
+    const { author, createdAt, kindLabel } = row.note
     const time = formatRelativeTimeFromMs(createdAt)
     return (
       <>
-        <span
-          aria-hidden="true"
-          className={cn('size-1.5 shrink-0 rounded-full', NOTE_HUE[color].dot)}
-        />
-        <span>{author ? `${author} · ${time}` : time}</span>
+        <span>{kindLabel}</span>
+        <span aria-hidden="true">·</span>
+        <span className="tabular-nums">{author ? `${author} · ${time}` : time}</span>
       </>
     )
   }
@@ -93,8 +103,10 @@ function toComposerItem(item: MentionItem): ComposerMenuItem {
   return {
     key: item.key,
     label: item.label,
-    description: item.description,
+    // A note's kind sits with its author and time on the right.
+    description: row.kind === 'note' ? null : item.description,
     trailing: rowMeta(row),
+    leading: rowLeading(row),
     icon: rowIcon(row),
     iconTile: row.kind === 'category',
     drill: row.kind === 'category' || row.kind === 'dir',

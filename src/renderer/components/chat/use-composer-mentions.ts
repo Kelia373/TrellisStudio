@@ -560,7 +560,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions): ComposerM
   })
   const view: MentionMenuView = {
     panelKey: panelKey(depth, panel),
-    header: mentionPanelHeader(panel, root),
+    header: mentionPanelHeader(panel, root, notes.length),
     enter: panels.enter,
     sections,
     emptyLabel: mentionEmptyLabel(panel, filter, loading)

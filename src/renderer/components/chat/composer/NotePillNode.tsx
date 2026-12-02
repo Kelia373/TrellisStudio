@@ -1,6 +1,7 @@
 import { type Editor, mergeAttributes, Node } from '@tiptap/core'
 import { NodeViewWrapper, type ReactNodeViewProps, ReactNodeViewRenderer } from '@tiptap/react'
 import { type MutableRefObject, useEffect } from 'react'
+import { toast } from 'sonner'
 import { X } from '@/components/icons'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { NOTE_PILL_NODE } from '@/lib/composer/doc-to-prompt'
@@ -88,11 +89,65 @@ function NotePillNodeView({ node, selected, deleteNode }: ReactNodeViewProps): R
 }
 
 const LOG_SOURCE = 'note-mention-insert'
+/** Tries before a mention gives up on an editor that is not ready (about 1s). */
+export const NOTE_MENTION_ATTEMPTS = 10
+const RETRY_MS = 100
+
+type MentionRequest = { chatId: string; noteId: string; nonce: number }
+
+/**
+ * One attempt at the Notes panel's mention request. Inserts the pill and
+ * settles the request when the editor is ready; drops a request for a deleted
+ * note. Returns `'retry'` while the editor is not mounted or editable and
+ * attempts remain; on the last one it settles the request (with a toast) so
+ * it never stays pending.
+ */
+export function attemptNoteMention(
+  editor: Editor | null,
+  request: MentionRequest,
+  attempt: number
+): 'done' | 'retry' | 'stale' {
+  const store = useThreadNotesStore.getState()
+  if (store.mentionRequest?.nonce !== request.nonce) return 'stale'
+  const note = findThreadNote(request.noteId)
+  if (!note) {
+    store.settleRequest('mention', request.nonce)
+    return 'done'
+  }
+  if (!editor || editor.isDestroyed || !editor.isEditable) {
+    if (attempt + 1 < NOTE_MENTION_ATTEMPTS) return 'retry'
+    store.settleRequest('mention', request.nonce)
+    toast.error('Could not mention that note. Try again.')
+    void logFrontendError({
+      level: 'warn',
+      source: LOG_SOURCE,
+      message: 'Could not mention a note: the composer editor is unavailable'
+    })
+    return 'done'
+  }
+  try {
+    insertPillAtCaret(editor, NOTE_PILL_NODE, {
+      label: noteLabelText(noteTitle(note)),
+      noteId: note.id
+    })
+  } catch (err) {
+    toast.error('Could not mention that note. Try again.')
+    void logFrontendError({
+      level: 'warn',
+      source: LOG_SOURCE,
+      message: `Could not mention a note: ${err instanceof Error ? err.name : 'unknown error'}`
+    })
+  }
+  store.settleRequest('mention', request.nonce)
+  return 'done'
+}
 
 /**
  * Insert a note pill at this chat's composer caret when the Notes panel asks
  * (the card's `@` action). A request that arrives while the composer is
- * disabled waits until it is enabled; one for a deleted note is dropped.
+ * disabled waits until it is enabled; one for a deleted note is dropped. An
+ * editor that is not ready yet gets a few retries, then the request settles
+ * either way.
  */
 export function useNoteMentionInsert(
   editorRef: MutableRefObject<Editor | null>,
@@ -104,36 +159,18 @@ export function useNoteMentionInsert(
   )
   useEffect(() => {
     if (!request || disabled) return
-    queueMicrotask(() => {
-      const store = useThreadNotesStore.getState()
-      if (store.mentionRequest?.nonce !== request.nonce) return
-      const note = findThreadNote(request.noteId)
-      const editor = editorRef.current
-      if (!note) {
-        store.settleRequest('mention', request.nonce)
-        return
+    let cancelled = false
+    let timer = 0
+    const run = (attempt: number): void => {
+      if (cancelled) return
+      if (attemptNoteMention(editorRef.current, request, attempt) === 'retry') {
+        timer = window.setTimeout(() => run(attempt + 1), RETRY_MS)
       }
-      if (!editor || editor.isDestroyed || !editor.isEditable) {
-        void logFrontendError({
-          level: 'warn',
-          source: LOG_SOURCE,
-          message: 'Could not mention a note: the composer editor is unavailable'
-        })
-        return
-      }
-      try {
-        insertPillAtCaret(editor, NOTE_PILL_NODE, {
-          label: noteLabelText(noteTitle(note)),
-          noteId: note.id
-        })
-        store.settleRequest('mention', request.nonce)
-      } catch (err) {
-        void logFrontendError({
-          level: 'warn',
-          source: LOG_SOURCE,
-          message: `Could not mention a note: ${err instanceof Error ? err.name : 'unknown error'}`
-        })
-      }
-    })
+    }
+    queueMicrotask(() => run(0))
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
   }, [request, disabled, editorRef])
 }

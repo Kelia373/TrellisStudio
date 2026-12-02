@@ -493,6 +493,13 @@ describe('note mentions', () => {
       [undefined, ['Retry backs off']]
     ])
     expect(labels({ filter: 'ship' })).toEqual([['Notes', ['Ship list']]])
-    expect(mentionPanelHeader({ kind: 'notes' }, '/w/app')).toEqual({ title: 'Notes', crumb: '' })
+    expect(mentionPanelHeader({ kind: 'notes' }, '/w/app', 3)).toEqual({
+      title: 'Notes',
+      crumb: '· 3 notes'
+    })
+    expect(mentionPanelHeader({ kind: 'notes' }, '/w/app', 1)).toEqual({
+      title: 'Notes',
+      crumb: '· 1 note'
+    })
   })
 })

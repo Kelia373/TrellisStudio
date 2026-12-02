@@ -5,13 +5,17 @@
  */
 import type { Virtualizer } from '@tanstack/react-virtual'
 import { useReducedMotion } from 'framer-motion'
-import { useCallback, useEffect, useId, useRef } from 'react'
+import { createContext, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { NOTE_HUE } from '@/components/chat/NoteChip'
 import { openNotesTab } from '@/components/shell/column-tab-focus'
 import { useAgentDisplayName } from '@/hooks/use-agent-display-name'
 import { logFrontendError } from '@/lib/log-api'
-import { type ExcerptPayload, findExcerptRange } from '@/lib/thread-notes/excerpt-dom'
+import {
+  type ExcerptPayload,
+  findExcerptRange,
+  messageBubbleSelector
+} from '@/lib/thread-notes/excerpt-dom'
 import type { NoteColor, NoteSourceState, ThreadNote } from '@/lib/thread-notes/note-model'
 import { useAcpStore } from '@/stores/acp-store'
 import { findThreadNote, useThreadNotesStore } from '@/stores/thread-notes-store'
@@ -29,14 +33,16 @@ export function timelineIndexOfMessage(
   return items.findIndex(holds)
 }
 
-/** `[data-chat-message-id="…"]` for one message, escaped. */
-function bubbleSelector(messageId: string): string {
-  const escaped =
-    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-      ? CSS.escape(messageId)
-      : messageId.replace(/["\\]/g, '\\$&')
-  return `[data-chat-message-id="${escaped}"]`
-}
+const bubbleSelector = messageBubbleSelector
+
+/**
+ * The chat's "Save to Notes" for its messages, so a message's touch actions
+ * (the actions sheet, select-text mode) can save without a pointer
+ * selection. Undefined where the chat cannot keep notes.
+ */
+export const NoteSaveContext = createContext<((payload: ExcerptPayload) => void) | undefined>(
+  undefined
+)
 
 /**
  * In-chat note highlights. Each mounted chat list registers the ranges of the
@@ -100,46 +106,55 @@ const PULSE_MS = 600
 /** Reduced motion: a static ring held long enough to be found. */
 const STATIC_PULSE_MS = 1200
 
+/** One box of a jump pulse, in the timeline content's coordinates. */
+export interface NotePulseBox {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
 /**
- * Pulse an excerpt: line-box rects over `range` inside the message's
- * positioned row, else a ring round `bubble`. Removes itself.
+ * The one jump pulse on screen: tints over the excerpt's line boxes, or (when
+ * the text cannot be placed) a ring round the whole bubble. `key` changes per
+ * pulse so a repeat restarts the animation.
  */
-function pulseExcerpt(
+export interface NotePulse {
+  key: number
+  hueVar: string
+  mode: 'text' | 'ring'
+  boxes: NotePulseBox[]
+}
+
+let pulseKey = 0
+
+/**
+ * Where to draw the pulse for `range` in `bubble`, relative to `content` (the
+ * positioned timeline container the overlay is drawn in). Null when the
+ * bubble is not inside it.
+ */
+function measurePulse(
+  content: HTMLElement,
   bubble: HTMLElement,
   range: Range | null,
-  hueVar: string,
-  reduced: boolean
-): void {
-  const duration = reduced ? STATIC_PULSE_MS : PULSE_MS
-  const row = bubble.closest('[data-message-id]') as HTMLElement | null
-  const rects =
+  hueVar: string
+): NotePulse | null {
+  if (!content.contains(bubble)) return null
+  const base = content.getBoundingClientRect()
+  const toBox = (rect: DOMRect | DOMRectReadOnly, pad: number): NotePulseBox => ({
+    left: rect.left - base.left - pad,
+    top: rect.top - base.top,
+    width: rect.width + pad * 2,
+    height: rect.height
+  })
+  const rects = (
     range && typeof range.getClientRects === 'function' ? [...range.getClientRects()] : []
-  if (row && rects.length > 0 && getComputedStyle(row).position !== 'static') {
-    const base = row.getBoundingClientRect()
-    const layer = document.createElement('div')
-    layer.setAttribute('aria-hidden', 'true')
-    layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:1'
-    layer.style.setProperty('--note-hue', hueVar)
-    for (const rect of rects) {
-      if (rect.width === 0 || rect.height === 0) continue
-      const box = document.createElement('div')
-      box.className = 'note-pulse-rect'
-      box.style.left = `${rect.left - base.left - 1}px`
-      box.style.top = `${rect.top - base.top}px`
-      box.style.width = `${rect.width + 2}px`
-      box.style.height = `${rect.height}px`
-      layer.appendChild(box)
-    }
-    row.appendChild(layer)
-    window.setTimeout(() => layer.remove(), duration)
-    return
+  ).filter((rect) => rect.width > 0 && rect.height > 0)
+  pulseKey += 1
+  if (rects.length > 0) {
+    return { key: pulseKey, hueVar, mode: 'text', boxes: rects.map((rect) => toBox(rect, 1)) }
   }
-  bubble.style.setProperty('--note-hue', hueVar)
-  bubble.removeAttribute('data-note-pulse')
-  // Restart the animation when the same bubble is pulsed twice in a row.
-  void bubble.offsetWidth
-  bubble.setAttribute('data-note-pulse', '')
-  window.setTimeout(() => bubble.removeAttribute('data-note-pulse'), duration)
+  return { key: pulseKey, hueVar, mode: 'ring', boxes: [toBox(bubble.getBoundingClientRect(), 0)] }
 }
 
 /**
@@ -202,30 +217,43 @@ const SMOOTH_SETTLE_MS = 320
  * message into view (through the virtualizer when its row is not mounted),
  * centre it, and pulse the excerpt. Reduced motion scrolls at once and holds a
  * static ring.
+ *
+ * Returns the pulse to draw. There is only ever one: a new jump cancels the
+ * pending scroll wait and timers of the last one and replaces its pulse. The
+ * pulse is React state, drawn by `NotePulseOverlay` beside the rows, so the
+ * rows' own DOM is never touched.
  */
 export function useNoteJump(
   sessionId: string,
   items: readonly TurnTimelineItem[],
   virtualizer: Virtualizer<HTMLDivElement, Element>,
   viewportEl: HTMLElement | null
-): void {
+): NotePulse | null {
   const reduced = useReducedMotion() ?? false
   const request = useThreadNotesStore((s) =>
     s.jumpRequest?.chatId === sessionId ? s.jumpRequest : null
   )
+  const [pulse, setPulse] = useState<NotePulse | null>(null)
   const itemsRef = useRef(items)
   itemsRef.current = items
   // Settling the request re-renders with no request; the scheduled frame and
-  // pulse must outlive that, so they live in refs cleared only on unmount.
+  // pulse timers must outlive that, so they live in refs, reset by the next
+  // jump and cleared on unmount.
   const frameRef = useRef(0)
-  const timerRef = useRef(0)
-  useEffect(
-    () => () => {
-      cancelAnimationFrame(frameRef.current)
-      window.clearTimeout(timerRef.current)
-    },
-    []
-  )
+  const settleTimerRef = useRef(0)
+  const clearTimerRef = useRef(0)
+  const cancelPending = useCallback((): void => {
+    cancelAnimationFrame(frameRef.current)
+    window.clearTimeout(settleTimerRef.current)
+    window.clearTimeout(clearTimerRef.current)
+  }, [])
+  useEffect(() => cancelPending, [cancelPending])
+  // A chat switch drops a pulse drawn for the last chat.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is the trigger
+  useEffect(() => {
+    cancelPending()
+    setPulse(null)
+  }, [sessionId, cancelPending])
 
   useEffect(() => {
     if (!request || !viewportEl) return
@@ -233,16 +261,35 @@ export function useNoteJump(
     const messageId = note?.sourceMessageId
     if (!note || !messageId) return
     useThreadNotesStore.getState().settleRequest('jump', request.nonce)
-    cancelAnimationFrame(frameRef.current)
-    window.clearTimeout(timerRef.current)
+    cancelPending()
+    setPulse(null)
     let frames = 0
     const behavior: ScrollBehavior = reduced ? 'auto' : 'smooth'
+    const duration = reduced ? STATIC_PULSE_MS : PULSE_MS
+    const hueVar = NOTE_HUE[note.color].hueVar
+    const play = (bubble: HTMLElement): void => {
+      const content = bubble.closest<HTMLElement>(PULSE_CONTENT_SELECTOR)
+      // Measured after the scroll settles, where the excerpt landed.
+      const range = note.excerpt ? findExcerptRange(bubble, note.excerpt, note.sourceOffset) : null
+      const next = content ? measurePulse(content, bubble, range, hueVar) : null
+      if (!next) return
+      setPulse(next)
+      clearTimerRef.current = window.setTimeout(() => {
+        setPulse((current) => (current?.key === next.key ? null : current))
+      }, duration)
+    }
     const land = (bubble: HTMLElement): void => {
       const range = note.excerpt ? findExcerptRange(bubble, note.excerpt, note.sourceOffset) : null
       const target = range?.startContainer.parentElement ?? bubble
       target.scrollIntoView({ block: 'center', behavior })
-      timerRef.current = window.setTimeout(
-        () => pulseExcerpt(bubble, range, NOTE_HUE[note.color].hueVar, reduced),
+      settleTimerRef.current = window.setTimeout(
+        () => {
+          if (bubble.isConnected) play(bubble)
+          else {
+            const again = find()
+            if (again) play(again)
+          }
+        },
         reduced ? 0 : SMOOTH_SETTLE_MS
       )
     }
@@ -268,8 +315,13 @@ export function useNoteJump(
       }
       frameRef.current = requestAnimationFrame(wait)
     }
-  }, [request, viewportEl, virtualizer, reduced])
+  }, [request, viewportEl, virtualizer, reduced, cancelPending])
+
+  return pulse
 }
+
+/** The timeline container the pulse overlay is positioned in. */
+const PULSE_CONTENT_SELECTOR = '[data-slot="message-scroller-content"]'
 
 /**
  * Save a chat selection as an excerpt note on this chat and show the Notes

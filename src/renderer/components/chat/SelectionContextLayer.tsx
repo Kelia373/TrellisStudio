@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BlockQuote, Note } from '@/components/icons'
 import { Kbd } from '@/components/ui/kbd'
 import { FOCUS_RING_OVERLAY_CLASS } from '@/components/ui/panel-styles'
@@ -22,16 +22,43 @@ const SHORTCUT_LABEL = isMac ? '⌘L' : 'Ctrl+L'
 const SAVE_SHORTCUT_LABEL = isMac ? '⌘⇧L' : 'Ctrl+Shift+L'
 const BUTTON_HEIGHT = 32
 const BUTTON_GAP = 6
-/** About half the bar width plus a margin: keeps the centred bar inside the list. */
-const EDGE_INSET = 90
-const BAR_EDGE_INSET = 170
+/** The bar's width before it is measured: one action, or both. */
+const EST_BAR_WIDTH = 164
+const EST_BOTH_BAR_WIDTH = 324
+/** The gap the bar keeps from the list's left and right edges. */
+const BAR_MARGIN = 8
+/** Below these list widths the bar drops its shortcut hints, then its labels. */
+const COMPACT_HINTS_BELOW = 360
+const ICONS_ONLY_BELOW = 260
+
+/** How much of each action the bar shows at a list width. */
+export type SelectionBarDensity = 'full' | 'labels' | 'icons'
+
+export function selectionBarDensity(layerWidth: number): SelectionBarDensity {
+  if (layerWidth < ICONS_ONLY_BELOW) return 'icons'
+  if (layerWidth < COMPACT_HINTS_BELOW) return 'labels'
+  return 'full'
+}
+
+/**
+ * The bar's horizontal centre in the layer: on the selection, but moved in so
+ * the whole bar (`barWidth`) keeps `BAR_MARGIN` from both edges. A layer too
+ * narrow for that centres it.
+ */
+export function clampBarCentre(centre: number, layerWidth: number, barWidth: number): number {
+  const half = barWidth / 2 + BAR_MARGIN
+  if (layerWidth <= half * 2) return layerWidth / 2
+  return Math.min(Math.max(centre, half), layerWidth - half)
+}
 
 interface MessageSelection {
   context: SelectionContext
   /** The same selection as a note excerpt, with the message it came from. */
   excerpt: ExcerptPayload
-  /** Button anchor, relative to the layer: the horizontal centre and the top of the selection. */
-  x: number
+  /** Button anchor, relative to the layer: the selection's horizontal centre, its top and bottom. */
+  centre: number
+  /** The layer's width when the selection was read. */
+  layerWidth: number
   top: number
   bottom: number
 }
@@ -45,7 +72,7 @@ function elementOf(node: Node): Element | null {
  * messages of `root`, else null. A selection inside one code block keeps the
  * block's language.
  */
-function readMessageSelection(root: HTMLElement, edgeInset = EDGE_INSET): MessageSelection | null {
+function readMessageSelection(root: HTMLElement): MessageSelection | null {
   const selection = document.getSelection()
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null
   const range = selection.getRangeAt(0)
@@ -81,13 +108,20 @@ function readMessageSelection(root: HTMLElement, edgeInset = EDGE_INSET): Messag
       isCode: context.language !== undefined,
       source: excerptSourceOf(range)
     },
-    x:
-      layer.width > edgeInset * 2
-        ? Math.min(Math.max(centre, edgeInset), layer.width - edgeInset)
-        : centre,
+    centre,
+    layerWidth: layer.width,
     top: rect.top - layer.top,
     bottom: rect.bottom - layer.top
   }
+}
+
+/**
+ * The current selection as a note excerpt when it lies inside chat messages
+ * of `root` (a bubble itself works), else null. Used by the touch path, where
+ * no floating bar shows.
+ */
+export function readSelectionExcerpt(root: HTMLElement): ExcerptPayload | null {
+  return readMessageSelection(root)?.excerpt ?? null
 }
 
 /** Cmd+L / Ctrl+L adds to context; with Shift it saves to Notes. */
@@ -136,7 +170,8 @@ export function SelectionContextLayer({
   const pointerRef = useRef<{ down: boolean; type: string }>({ down: false, type: 'mouse' })
   const enabled = onAdd !== undefined || onSaveNote !== undefined
   const both = onAdd !== undefined && onSaveNote !== undefined
-  const edgeInset = both ? BAR_EDGE_INSET : EDGE_INSET
+  const barRef = useRef<HTMLDivElement>(null)
+  const [barWidth, setBarWidth] = useState<number | null>(null)
 
   const refresh = useCallback(() => {
     const root = rootRef.current
@@ -145,8 +180,8 @@ export function SelectionContextLayer({
       setCurrent(null)
       return
     }
-    setCurrent(readMessageSelection(root, edgeInset))
-  }, [edgeInset])
+    setCurrent(readMessageSelection(root))
+  }, [])
 
   const add = useCallback(
     (selection: MessageSelection | null, via: 'button' | 'shortcut'): boolean => {
@@ -244,8 +279,24 @@ export function SelectionContextLayer({
     }
   }, [enabled, refresh, add, save, onSaveNote, noteDrag])
 
+  const density = current ? selectionBarDensity(current.layerWidth) : 'full'
+  // Measure the bar as drawn (its labels and density vary) so the clamp keeps
+  // all of it inside the list. offsetWidth ignores the pop-in scale.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection or density re-measures the bar
+  useLayoutEffect(() => {
+    const width = barRef.current?.offsetWidth
+    if (width && width !== barWidth) setBarWidth(width)
+  }, [current, density, barWidth])
+
   const pop = iconPop(reduced)
   const placeBelow = current !== null && current.top < BUTTON_HEIGHT + BUTTON_GAP
+  const x = current
+    ? clampBarCentre(
+        current.centre,
+        current.layerWidth,
+        barWidth ?? (both ? EST_BOTH_BAR_WIDTH : EST_BAR_WIDTH)
+      )
+    : 0
   return (
     <div ref={rootRef} className={className}>
       {children}
@@ -255,7 +306,7 @@ export function SelectionContextLayer({
             key="add-to-context"
             className="pointer-events-none absolute z-30"
             style={{
-              left: current.x,
+              left: x,
               x: '-50%',
               top: placeBelow
                 ? current.bottom + BUTTON_GAP
@@ -267,9 +318,11 @@ export function SelectionContextLayer({
             transition={pop.transition}
           >
             <div
+              ref={barRef}
               data-selection-context-add=""
+              data-density={density}
               className={cn(
-                'pointer-events-auto inline-flex h-8 items-stretch overflow-hidden rounded-lg border border-border',
+                'pointer-events-auto inline-flex h-8 items-stretch overflow-hidden rounded-lg border-[0.5px] border-border',
                 'bg-popover text-xs font-medium text-popover-foreground shadow-md'
               )}
             >
@@ -284,6 +337,7 @@ export function SelectionContextLayer({
                       aria-hidden="true"
                     />
                   }
+                  density={density}
                   onClick={() => add(current, 'button')}
                 />
               )}
@@ -295,6 +349,7 @@ export function SelectionContextLayer({
                   icon={
                     <Note size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                   }
+                  density={density}
                   onClick={() => save(current, 'button')}
                 />
               )}
@@ -310,11 +365,13 @@ function SelectionAction({
   label,
   shortcut,
   icon,
+  density,
   onClick
 }: {
   label: string
   shortcut: string
   icon: React.ReactNode
+  density: SelectionBarDensity
   onClick: () => void
 }): React.JSX.Element {
   return (
@@ -330,14 +387,14 @@ function SelectionAction({
         // The 6% foreground hover wash, flattened over the popover: a bare
         // `bg-foreground/[0.06]` replaces the solid fill and lets the
         // selected text show through the floating bar.
-        'transition-colors hover:bg-[color-mix(in_oklab,oklch(var(--popover)),oklch(var(--foreground))_6%)]',
+        'transition-colors pointer-fine:hover:bg-[color-mix(in_oklab,oklch(var(--popover)),oklch(var(--foreground))_6%)]',
         // The bar clips its children, so the ring is drawn inset.
         FOCUS_RING_OVERLAY_CLASS
       )}
     >
       {icon}
-      <span>{label}</span>
-      <Kbd className="px-1 py-px">{shortcut}</Kbd>
+      {density !== 'icons' && <span>{label}</span>}
+      {density === 'full' && <Kbd className="px-1 py-px">{shortcut}</Kbd>}
     </button>
   )
 }

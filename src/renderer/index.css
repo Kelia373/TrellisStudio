@@ -2303,7 +2303,8 @@ html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
 /* Thread notes: saved excerpts tinted in their source message (CSS Custom
    Highlight API, set by `use-chat-notes.ts`), and the jump pulse drawn over
    the excerpt's line boxes (`.note-pulse-rect`) or, when the text cannot be
-   placed, as a ring round the whole bubble (`[data-note-pulse]`). The pulse
+   placed, as a ring round the whole bubble (`.note-pulse-ring`). Both are
+   drawn by `NotePulseOverlay`, beside the rows, never inside them. The pulse
    peaks then fades in 600ms on --ease-out; reduced motion holds a static
    ring instead (the scroll is instant too). */
 ::highlight(troupe-note-amber) {
@@ -2328,7 +2329,9 @@ html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
   animation: note-pulse 600ms var(--ease-out) forwards;
 }
 
-[data-note-pulse] {
+.note-pulse-ring {
+  position: absolute;
+  pointer-events: none;
   border-radius: var(--radius);
   animation: note-pulse-ring 600ms var(--ease-out) forwards;
 }
@@ -2363,7 +2366,7 @@ html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
     opacity: 1;
   }
 
-  [data-note-pulse] {
+  .note-pulse-ring {
     animation: none;
     box-shadow: 0 0 0 1px oklch(var(--note-hue) / var(--note-pulse-ring-strength));
   }

@@ -466,13 +466,19 @@ export function buildMentionSections(input: MentionMenuInput): MentionSection[] 
   return [categorySection(root, conversations.length, input.canvasAvailable ?? false, notes.length)]
 }
 
+/** "1 note" / "3 notes". */
+export function noteCountLabel(count: number): string {
+  return count === 1 ? '1 note' : `${count} notes`
+}
+
 export function mentionPanelHeader(
   panel: MentionPanel,
-  root: string
+  root: string,
+  noteCount = 0
 ): { title: string; crumb: string } | null {
   if (panel.kind === 'root') return null
   if (panel.kind === 'conversations') return { title: 'Conversations', crumb: '' }
-  if (panel.kind === 'notes') return { title: 'Notes', crumb: '' }
+  if (panel.kind === 'notes') return { title: 'Notes', crumb: `· ${noteCountLabel(noteCount)}` }
   if (panel.kind === 'canvas') return { title: 'Canvas', crumb: '' }
   return { title: 'Explorer', crumb: relativeDir(root, panel.dir) }
 }

@@ -1,5 +1,6 @@
 import { motion, useReducedMotion } from 'framer-motion'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useContext, useEffect, useMemo, useState } from 'react'
+import { toast } from 'sonner'
 
 import { Attachment, AttachmentPreview, Attachments } from '@/components/ai-elements/attachments'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
@@ -29,6 +30,7 @@ import {
   sanitizeDisplayText
 } from '@/lib/skill-tokens'
 import { normalizePlanFenceBoundary, stripEmptyFences } from '@/lib/strip-empty-fences'
+import { messageExcerpt } from '@/lib/thread-notes/excerpt-dom'
 import { cn } from '@/lib/utils'
 import type { ChatMessage as ChatMessageType } from '@/stores/acp-store'
 import { CanvasChip } from './CanvasChip'
@@ -55,6 +57,7 @@ import { SelectionContextChip } from './SelectionContextChip'
 import { SubagentUpdateEvent } from './SubagentUpdateEvent'
 import { CommandChipLink, SkillChipLink } from './skill-file-links'
 import { ToolChip } from './ToolChip'
+import { NoteSaveContext } from './thread-notes/use-chat-notes'
 
 // The markdown renderer moved to `chat-agent-prose.tsx` to keep this file under
 // the ~800-line limit. Re-exported so existing importers keep their paths.
@@ -421,8 +424,18 @@ function ChatMessageComponent({
   const actionsMenuId = `message-actions-menu:${message.id}`
   const openSheet = mobileActions ? () => setSheetOpen(true) : undefined
   const startSelect = (): void => enterMessageSelectMode(message.id)
+  // Touch has no floating selection bar: the actions sheet saves the whole
+  // message, and select-text mode saves the part selected in it.
+  const saveNote = useContext(NoteSaveContext)
+  const saveMessageToNotes = saveNote
+    ? () => {
+        const excerpt = messageExcerpt(message.id)
+        if (excerpt) saveNote(excerpt)
+        else toast.error('Could not save this message to Notes.')
+      }
+    : undefined
   const selectHint = selecting ? (
-    <MessageSelectHint overlayId={message.id} onDone={exitSelect} />
+    <MessageSelectHint overlayId={message.id} onDone={exitSelect} onSaveSelection={saveNote} />
   ) : null
   useEffect(() => {
     if (actionsMode === 'visible-fallback') logLongPressFallbackOnce()
@@ -518,6 +531,7 @@ function ChatMessageComponent({
             text={copyTextForActions}
             onEdit={editForActions}
             onSelectText={startSelect}
+            onSaveToNotes={text.length > 0 ? saveMessageToNotes : undefined}
             title="Message"
             open={sheetOpen}
             onOpenChange={setSheetOpen}
@@ -628,6 +642,7 @@ function ChatMessageComponent({
           text={agentCopyText}
           onRetry={onRetry}
           onSelectText={startSelect}
+          onSaveToNotes={proseText.length > 0 ? saveMessageToNotes : undefined}
           title="Reply"
           open={sheetOpen}
           onOpenChange={setSheetOpen}

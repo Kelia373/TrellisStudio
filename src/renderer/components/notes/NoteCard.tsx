@@ -26,7 +26,19 @@ import { cn } from '@/lib/utils'
 import { useThreadNotesStore } from '@/stores/thread-notes-store'
 
 const SAVE_LABEL = isMac ? '⌘↵' : 'Ctrl+↵'
-const ACTION_CLASS = `${QUIET_ICON_BUTTON_CLASS} size-6 pointer-coarse:size-8`
+/**
+ * The card's icon actions: 24px on a mouse; on a touch screen a 32px glyph
+ * slot whose `::before` reaches 44px (the row's 12px gap keeps the hit areas
+ * from overlapping).
+ */
+const ACTION_CLASS = cn(
+  QUIET_ICON_BUTTON_CLASS,
+  'relative size-6 pointer-coarse:size-8',
+  'pointer-coarse:before:absolute pointer-coarse:before:-inset-1.5'
+)
+
+/** Clicks on these never jump: they are the card's own controls. */
+const CARD_CONTROL_SELECTOR = 'button, a, textarea, input, label, [data-note-check]'
 
 interface NoteCardProps {
   note: ThreadNote
@@ -57,7 +69,7 @@ export function NoteCard({ note, source, onJump, onDelete }: NoteCardProps): Rea
   const jumpFromCard = (event: React.MouseEvent<HTMLElement>): void => {
     if (!canJump || editing) return
     const target = event.target as Element
-    if (target.closest('button, a, textarea, input')) return
+    if (target.closest(CARD_CONTROL_SELECTOR)) return
     // A drag-select inside the card is not a click on it.
     if (!(document.getSelection()?.isCollapsed ?? true)) return
     onJump(note)
@@ -71,7 +83,7 @@ export function NoteCard({ note, source, onJump, onDelete }: NoteCardProps): Rea
       onClick={jumpFromCard}
       className={cn(
         'group/card flex flex-col gap-2 rounded-lg border-[0.5px] border-border bg-card p-2.5 transition-colors duration-150 ease-out',
-        canJump && !editing && 'cursor-pointer hover:border-field-border'
+        canJump && !editing && 'cursor-pointer pointer-fine:hover:border-field-border'
       )}
     >
       {note.kind === 'excerpt' && note.excerpt && (
@@ -102,8 +114,8 @@ export function NoteCard({ note, source, onJump, onDelete }: NoteCardProps): Rea
         {!editing && (
           <div
             className={cn(
-              'ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-out',
-              'group-hover/card:opacity-100 group-focus-within/card:opacity-100 pointer-coarse:opacity-100'
+              'ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-out pointer-coarse:gap-3',
+              'pointer-fine:group-hover/card:opacity-100 group-focus-within/card:opacity-100 pointer-coarse:opacity-100'
             )}
           >
             <button
@@ -315,21 +327,15 @@ function NoteMarkdown({ source, onToggleItem, className }: NoteMarkdownProps): R
           }
           case 'checklist':
             return (
-              <ul key={key} className="flex flex-col gap-1">
+              <ul key={key} className="flex flex-col gap-1 pointer-coarse:gap-0">
                 {block.items.map((item) => (
-                  <li key={item.line} className="flex items-start gap-2">
-                    <ChecklistBox
+                  <li key={item.line}>
+                    <ChecklistItem
                       checked={item.checked}
                       onToggle={onToggleItem ? () => onToggleItem(item.line) : undefined}
-                    />
-                    <span
-                      className={cn(
-                        'min-w-0',
-                        item.checked && 'text-muted-foreground line-through'
-                      )}
                     >
                       <Inline nodes={item.content} />
-                    </span>
+                    </ChecklistItem>
                   </li>
                 ))}
               </ul>
@@ -342,39 +348,56 @@ function NoteMarkdown({ source, onToggleItem, className }: NoteMarkdownProps): R
   )
 }
 
-/** Paper card `3LKW-0`: a 13px box, blue fill and a white check when done. */
-function ChecklistBox({
+/**
+ * One checklist row (Paper card `3LKW-0`): a 13px box, blue fill and a white
+ * check when done, then the item's text. The whole row is the box's label, so
+ * a click on the box, the gap or the text toggles the item, and the click
+ * stops here: it never reaches the card's jump to the source. On a touch
+ * screen the row grows to a 44px target (12px above and below one line); the
+ * box itself stays 13px.
+ */
+function ChecklistItem({
   checked,
-  onToggle
+  onToggle,
+  children
 }: {
   checked: boolean
   onToggle?: () => void
+  children: React.ReactNode
 }): React.JSX.Element {
   return (
-    // The 5.5px padding (cancelled by the margin) gives the 13px box a 24px
-    // hit area without moving the layout; `mt` then drops the box 3.5px to
-    // centre it on the first 20px line.
-    <label className="relative -m-[5.5px] mt-[-2px] flex shrink-0 p-[5.5px] has-enabled:cursor-pointer">
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={!onToggle}
-        aria-label={checked ? 'Mark as not done' : 'Mark as done'}
-        onClick={(event) => event.stopPropagation()}
-        onChange={() => onToggle?.()}
-        className={cn(
-          'peer size-[13px] appearance-none rounded-sm border-[0.5px] transition-colors duration-150 ease-out',
-          FOCUS_RING_CLASS,
-          'border-field-border bg-background enabled:hover:border-muted-foreground',
-          'checked:border-primary-fill checked:bg-primary-fill checked:enabled:hover:border-primary-fill'
-        )}
-      />
-      <Check
-        size={10}
-        strokeWidth={2.5}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 left-1/2 hidden -translate-x-1/2 -translate-y-1/2 text-primary-foreground peer-checked:block"
-      />
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the click only stops here; the nested checkbox is the keyboard path (Space)
+    <label
+      data-note-check=""
+      onClick={(event) => event.stopPropagation()}
+      className="flex items-start gap-2 has-enabled:cursor-pointer pointer-coarse:py-3"
+    >
+      {/* `mt` centres the 13px box on the first 20px line. */}
+      <span className="relative mt-[3.5px] flex size-[13px] shrink-0">
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={!onToggle}
+          aria-label={checked ? 'Mark as not done' : 'Mark as done'}
+          onClick={(event) => event.stopPropagation()}
+          onChange={() => onToggle?.()}
+          className={cn(
+            'peer size-[13px] appearance-none rounded-sm border-[0.5px] transition-colors duration-150 ease-out',
+            FOCUS_RING_CLASS,
+            'border-field-border bg-background pointer-fine:enabled:hover:border-muted-foreground',
+            'checked:border-primary-fill checked:bg-primary-fill pointer-fine:checked:enabled:hover:border-primary-fill'
+          )}
+        />
+        <Check
+          size={10}
+          strokeWidth={2.5}
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-1/2 hidden -translate-x-1/2 -translate-y-1/2 text-primary-foreground peer-checked:block"
+        />
+      </span>
+      <span className={cn('min-w-0', checked && 'text-muted-foreground line-through')}>
+        {children}
+      </span>
     </label>
   )
 }
@@ -412,7 +435,7 @@ function Inline({ nodes }: { nodes: NoteInline[] }): React.JSX.Element {
               <a
                 key={i}
                 href={node.href}
-                className="text-foreground underline decoration-muted-foreground/60 underline-offset-2 hover:decoration-foreground"
+                className="text-foreground underline decoration-muted-foreground/60 underline-offset-2 pointer-fine:hover:decoration-foreground"
                 onClick={(event) => {
                   event.preventDefault()
                   event.stopPropagation()

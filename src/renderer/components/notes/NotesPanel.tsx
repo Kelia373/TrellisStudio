@@ -95,6 +95,8 @@ export function NotesPanel({ projectId }: { projectId: string }): React.JSX.Elem
     const store = useThreadNotesStore.getState()
     const deleted = store.deleteNote(note.chatId, note.id)
     if (!deleted) return
+    // Sonner pauses this timer while the window is hidden, hovered or
+    // focused, so the 5s to Undo only runs while the toast can be seen.
     toast('Note deleted', {
       duration: UNDO_MS,
       action: { label: 'Undo', onClick: () => useThreadNotesStore.getState().restoreNote(deleted) }
@@ -203,13 +205,18 @@ function EmptyDropZone({ active }: { active: boolean }): React.JSX.Element {
  * Shift+Enter starts a new line, and a blank note is ignored. The checklist
  * button starts a `- [ ] ` item on the caret's line (or the next one).
  */
-function NoteQuickAdd({ onAdd }: { onAdd: (body: string) => void }): React.JSX.Element {
+export function NoteQuickAdd({ onAdd }: { onAdd: (body: string) => void }): React.JSX.Element {
   const [value, setValue] = useState('')
   const ref = useRef<HTMLTextAreaElement>(null)
   const pendingCaret = useRef<number | null>(null)
+  // Set by a submit, cleared once the emptied field has rendered: a second
+  // Enter that lands before that render (key repeat, a fast double press)
+  // still reads the old text, and must not add it again.
+  const submittedRef = useRef(false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text is the trigger; the effect re-measures the field after it changes
   useLayoutEffect(() => {
+    submittedRef.current = false
     const el = ref.current
     if (!el) return
     el.style.height = 'auto'
@@ -221,9 +228,11 @@ function NoteQuickAdd({ onAdd }: { onAdd: (body: string) => void }): React.JSX.E
   }, [value])
 
   const submit = (): void => {
-    if (!value.trim()) return
-    onAdd(value)
+    if (submittedRef.current || !value.trim()) return
+    submittedRef.current = true
+    const body = value
     setValue('')
+    onAdd(body)
   }
 
   const startChecklist = (): void => {
@@ -254,6 +263,8 @@ function NoteQuickAdd({ onAdd }: { onAdd: (body: string) => void }): React.JSX.E
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
             event.preventDefault()
+            // A held Enter adds one note, not one per repeat.
+            if (event.repeat) return
             submit()
           }}
           className={cn(
@@ -266,7 +277,12 @@ function NoteQuickAdd({ onAdd }: { onAdd: (body: string) => void }): React.JSX.E
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={startChecklist}
-          className={cn(QUIET_ICON_BUTTON_CLASS, 'size-6 shrink-0 pointer-coarse:size-8')}
+          className={cn(
+            QUIET_ICON_BUTTON_CLASS,
+            // 32px on a touch screen, with a 44px target from `::before`.
+            'relative size-6 shrink-0 pointer-coarse:size-8',
+            'pointer-coarse:before:absolute pointer-coarse:before:-inset-1.5'
+          )}
           aria-label="Add a checklist item"
           title="Add a checklist item"
         >

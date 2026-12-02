@@ -114,6 +114,39 @@ export interface ExcerptPayload {
   source: ExcerptSource | null
 }
 
+/** `[data-chat-message-id="…"]` for one message, escaped. */
+export function messageBubbleSelector(messageId: string): string {
+  const escaped =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(messageId)
+      : messageId.replace(/["\\]/g, '\\$&')
+  return `[data-chat-message-id="${escaped}"]`
+}
+
+/**
+ * A whole message as an excerpt: the touch path's "Save to Notes", where the
+ * message's actions sheet stands in for a pointer selection. Reads the
+ * rendered text (not the Markdown source), so the excerpt matches the bubble
+ * and tints in it like a selection would. Null when the message has no
+ * mounted bubble or no text.
+ */
+export function messageExcerpt(
+  messageId: string,
+  root: ParentNode = document
+): ExcerptPayload | null {
+  const bubble = root.querySelector<HTMLElement>(messageBubbleSelector(messageId))
+  if (!bubble) return null
+  const text = (bubble.innerText || bubble.textContent || '').replace(/\r\n?/g, '\n').trim()
+  if (!text) return null
+  const range = document.createRange()
+  range.selectNodeContents(bubble)
+  const only = bubble.querySelectorAll('[data-streamdown="code-block-body"]')
+  // A message that is one code block and nothing else saves as code.
+  const isCode =
+    only.length === 1 && (only[0]?.textContent ?? '').trim() === bubble.textContent?.trim()
+  return { text, isCode, source: excerptSourceOf(range) }
+}
+
 /** Payload of a selection dragged from the chat towards the Notes panel. */
 export interface DraggedExcerpt extends ExcerptPayload {
   chatId: string

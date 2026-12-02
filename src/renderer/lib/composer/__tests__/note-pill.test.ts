@@ -1,7 +1,11 @@
 import { getSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { NotePill } from '@/components/chat/composer/NotePillNode'
+import {
+  attemptNoteMention,
+  NOTE_MENTION_ATTEMPTS,
+  NotePill
+} from '@/components/chat/composer/NotePillNode'
 import { docToDisplayText, NOTE_PILL_NODE } from '@/lib/composer/doc-to-prompt'
 import { draftFromTokens } from '@/lib/composer/draft-from-tokens'
 import {
@@ -28,6 +32,7 @@ vi.mock('@/lib/api', () => ({
   }
 }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 
 const schema = getSchema([StarterKit, NotePill])
 const roundTrip = (value: string): string =>
@@ -121,5 +126,32 @@ describe('note pill on the wire', () => {
     const contexts = await resolveMentionContexts(value, null)
     expect(contexts?.liveNoteIds).toEqual(new Set([note.id]))
     expect(contexts?.blocks).toEqual(blocks)
+  })
+})
+
+describe('note mention request', () => {
+  const request = () => {
+    const note = useThreadNotesStore.getState().addFreeformNote('chat-1', 'Retry backs off')
+    if (!note) throw new Error('note not added')
+    useThreadNotesStore.getState().requestMention('chat-1', note.id)
+    const pending = useThreadNotesStore.getState().mentionRequest
+    if (!pending) throw new Error('no request')
+    return pending
+  }
+
+  it('retries while the editor is unavailable, then settles instead of staying stuck', () => {
+    const pending = request()
+    expect(attemptNoteMention(null, pending, 0)).toBe('retry')
+    expect(useThreadNotesStore.getState().mentionRequest).toEqual(pending)
+    expect(attemptNoteMention(null, pending, NOTE_MENTION_ATTEMPTS - 1)).toBe('done')
+    expect(useThreadNotesStore.getState().mentionRequest).toBeNull()
+  })
+
+  it('settles a request whose note was deleted, and skips a stale one', () => {
+    const pending = request()
+    useThreadNotesStore.getState().deleteNote('chat-1', pending.noteId)
+    expect(attemptNoteMention(null, pending, 0)).toBe('done')
+    expect(useThreadNotesStore.getState().mentionRequest).toBeNull()
+    expect(attemptNoteMention(null, pending, 0)).toBe('stale')
   })
 })
