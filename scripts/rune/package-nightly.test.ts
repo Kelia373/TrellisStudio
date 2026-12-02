@@ -43,6 +43,9 @@ describe('package-nightly.sh', () => {
     const modes = run('tar', ['-tvzf', r.out]).out
     expect(modes).toMatch(/^-rwxr-xr-x .* troupe-rune$/m)
     expect(modes).toMatch(/^-rwxr-xr-x .* troupe-server$/m)
+    const owners = run('tar', ['--numeric-owner', '-tvzf', r.out]).out
+    expect(owners).toMatch(/^-\S+ 0\/0 /m)
+    expect(owners).not.toMatch(/^-\S+ [1-9]\d*\//m)
   })
 
   test('a web archive holds the bundle and VERSION at its root', () => {

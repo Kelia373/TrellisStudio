@@ -23,6 +23,13 @@ check_version() {
   }
 }
 
+# Archive entries owned by root, not the build user.
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  owner=(--owner=0 --group=0 --numeric-owner)
+else
+  owner=(--uid 0 --gid 0)
+fi
+
 kind=${1:-}
 case "$kind" in
   desktop)
@@ -47,7 +54,7 @@ case "$kind" in
     printf '%s\n' "$version" > "$stage/VERSION"
     mkdir -p "$out"
     archive="$(cd "$out" && pwd)/troupe-rune-$version-$target.tar.gz"
-    tar -czf "$archive" -C "$stage" troupe-rune troupe-server VERSION
+    tar "${owner[@]}" -czf "$archive" -C "$stage" troupe-rune troupe-server VERSION
     ;;
   web)
     [[ $# -eq 4 ]] || usage
@@ -64,7 +71,7 @@ case "$kind" in
     mkdir -p "$out"
     archive="$(cd "$out" && pwd)/troupe-rune-web-$version.tar.gz"
     (cd "$stage" && find . -type f | LC_ALL=C sort | sed 's|^\./||' > "$stage.list")
-    tar -czf "$archive" -C "$stage" -T "$stage.list"
+    tar "${owner[@]}" -czf "$archive" -C "$stage" -T "$stage.list"
     rm -f "$stage.list"
     ;;
   *)
