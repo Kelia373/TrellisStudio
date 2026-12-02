@@ -76,6 +76,8 @@ type PlacedGuide = PopoverGuideRef
 const HOST_ID = 'termul-agentation-host'
 const PAUSE_STYLE_ID = 'troupe-annotate-pause-animations'
 export const GUIDE_POPOVER_REOPEN_DELAY_MS = 2000
+/** Wait before re-sending guides the host did not acknowledge. */
+export const GUIDE_SYNC_RETRY_MS = 1500
 
 class TroupeAnnotationOverlay {
   private host: HTMLDivElement
@@ -109,6 +111,12 @@ class TroupeAnnotationOverlay {
   private shiftHeld = false
   private draggingGuideId: string | null = null
   private guideReopenTimer: number | null = null
+  /** Identifies this overlay's guide snapshots; a new document starts a new stream. */
+  private readonly guideStream = `gs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  /** Monotonic revision of the guide snapshot, so the host ignores one overtaken in flight. */
+  private guideRevision = 0
+  private guideSyncRetryTimer: number | null = null
+  private destroyed = false
   private activeGuideDragCleanup: (() => void) | null = null
   private onWindowKeyDown: ((e: KeyboardEvent) => void) | null = null
   private onWindowKeyUp: ((e: KeyboardEvent) => void) | null = null
@@ -580,6 +588,13 @@ class TroupeAnnotationOverlay {
    * saved comment are flagged so the copy does not list them twice.
    */
   private syncGuides(): void {
+    if (this.destroyed) return
+    if (this.guideSyncRetryTimer !== null) {
+      window.clearTimeout(this.guideSyncRetryTimer)
+      this.guideSyncRetryTimer = null
+    }
+    this.guideRevision += 1
+    const revision = this.guideRevision
     const guides = this.guides.map((g) => ({
       id: g.id,
       axis: g.axis,
@@ -588,11 +603,22 @@ class TroupeAnnotationOverlay {
       targetSelector: g.targetSelector,
       commented: this.pins.some((p) => p.guideId === g.id)
     }))
-    void this.transport.postAction({
-      kind: 'guides_changed',
-      viewportHeight: window.innerHeight,
-      guides
-    })
+    void this.transport
+      .postAction({
+        kind: 'guides_changed',
+        stream: this.guideStream,
+        revision,
+        viewportHeight: window.innerHeight,
+        guides
+      })
+      .then((delivered) => {
+        // Retry the latest snapshot only; a newer sync supersedes this one.
+        if (delivered || this.destroyed || revision !== this.guideRevision) return
+        this.guideSyncRetryTimer = window.setTimeout(() => {
+          this.guideSyncRetryTimer = null
+          if (revision === this.guideRevision) this.syncGuides()
+        }, GUIDE_SYNC_RETRY_MS)
+      })
   }
 
   private startGuideDrag(
@@ -875,6 +901,11 @@ class TroupeAnnotationOverlay {
   }
 
   public destroy(): void {
+    this.destroyed = true
+    if (this.guideSyncRetryTimer !== null) {
+      window.clearTimeout(this.guideSyncRetryTimer)
+      this.guideSyncRetryTimer = null
+    }
     this.clearGuideReopenTimer()
     this.activeGuideDragCleanup?.()
     this.transport.destroy()

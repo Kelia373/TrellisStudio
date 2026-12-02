@@ -374,6 +374,32 @@ describe('BrowserPanel', () => {
       { id: 'g1', axis: 'vertical', positionPx: 24, commented: false },
       { id: 'g2', axis: 'vertical', positionPx: 64, deltaPx: 3, commented: false }
     ])
+
+    // An older snapshot of the same overlay stream arriving late is ignored.
+    const snapshot = (revision: number, positionPx: number) =>
+      act(() => {
+        actionListeners[0]?.({
+          tabId: 'tab-1',
+          output: JSON.stringify({
+            kind: 'guides_changed',
+            tabId: 'tab-1',
+            stream: 'gs-1',
+            revision,
+            guides: [{ id: 'g1', axis: 'vertical', positionPx, commented: false }]
+          })
+        })
+      })
+    snapshot(3, 30)
+    snapshot(2, 99)
+    expect(useBrowserSessionStore.getState().getTab('tab-1')?.rulerGuides?.[0].positionPx).toBe(30)
+    // Restore the two-guide set the rest of this test copies.
+    snapshot(4, 24)
+    act(() => {
+      useBrowserSessionStore.getState().setRulerGuides('tab-1', [
+        { id: 'g1', axis: 'vertical', positionPx: 24, commented: false },
+        { id: 'g2', axis: 'vertical', positionPx: 64, deltaPx: 3, commented: false }
+      ])
+    })
     expect(copyButton.disabled).toBe(false)
 
     fireEvent.click(copyButton)

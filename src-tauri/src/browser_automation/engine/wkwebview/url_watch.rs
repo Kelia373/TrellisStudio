@@ -3,10 +3,13 @@
 //! reports only new-document commits, so a single-page app that routes
 //! with the History API would leave the address bar on its first URL.
 //!
-//! The tab's `WKWebView` is observed for its `URL` key (KVO). Like
-//! WebKitGTK's `notify::uri`, a change while a load is in progress belongs
-//! to that load (its commit carries the URL), so only changes outside a
-//! load are reported as same-document commits.
+//! The tab's `WKWebView` is observed for its `URL` and `loading` keys
+//! (KVO). Like WebKitGTK's `notify::uri`, a change while a load is in
+//! progress is not reported on its own: the load's commit carries its URL.
+//! When the load ends the final URL is read again, so a `replaceState` made
+//! while subresources were still loading is not lost. A URL is reported
+//! only when it differs from the one the tab last published through either
+//! commit path ([`TabEvents::last_url`]).
 //!
 //! The observer retains the webview and unregisters itself when dropped,
 //! so it lives in a main-thread registry keyed by tab label and is dropped
@@ -20,13 +23,17 @@ use std::ptr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_foundation::{ns_string, NSString, NSURL};
+use objc2_foundation::{NSString, NSURL};
 use objc2_web_kit::WKWebView;
 
 use crate::browser_automation::engine::events::TabEvents;
 
 /// `NSKeyValueObservingOptionNew`.
 const OBSERVE_NEW: usize = 0x01;
+
+/// The observed key paths: the URL itself, and the load state so a change
+/// made during a load is reconciled once it ends.
+const KEY_PATHS: [&str; 2] = ["URL", "loading"];
 
 thread_local! {
     static WATCHES: RefCell<HashMap<String, Retained<UrlObserver>>> = RefCell::new(HashMap::new());
@@ -35,9 +42,6 @@ thread_local! {
 pub struct Ivars {
     webview: Retained<WKWebView>,
     events: TabEvents,
-    /// The last URL reported, so repeated notifications for one URL
-    /// publish once.
-    last: RefCell<Option<String>>,
 }
 
 define_class!(
@@ -78,21 +82,24 @@ impl UrlObserver {
         let Some(url) = url.and_then(|u| u.absoluteString()).map(|s| s.to_string()) else {
             return;
         };
-        if url.is_empty() || ivars.last.borrow().as_deref() == Some(url.as_str()) {
+        if url.is_empty() || ivars.events.last_url().as_deref() == Some(url.as_str()) {
             return;
         }
-        *ivars.last.borrow_mut() = Some(url.clone());
         ivars.events.same_document(&url);
     }
 }
 
 impl Drop for UrlObserver {
     fn drop(&mut self) {
-        // SAFETY: registered in `install` with this key path and observer;
-        // unregistering before the observer is freed is what KVO requires.
-        let _: () = unsafe {
-            msg_send![&*self.ivars().webview, removeObserver: &*self, forKeyPath: ns_string!("URL")]
-        };
+        for key in KEY_PATHS {
+            let key = NSString::from_str(key);
+            // SAFETY: registered in `install` with this key path and
+            // observer; unregistering before the observer is freed is what
+            // KVO requires.
+            let _: () = unsafe {
+                msg_send![&*self.ivars().webview, removeObserver: &*self, forKeyPath: &*key]
+            };
+        }
     }
 }
 
@@ -107,22 +114,24 @@ pub fn install(webview: &WKWebView, events: TabEvents, mtm: MainThreadMarker) ->
     let observer = mtm.alloc::<UrlObserver>().set_ivars(Ivars {
         webview: retained,
         events,
-        last: RefCell::new(None),
     });
     // SAFETY: NSObject's designated initializer.
     let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
     // SAFETY: main thread; the observer unregisters itself in `Drop`,
     // before it is freed, and a null context is fine because neither the
     // observer's superclass nor a subclass observes anything.
-    let _: () = unsafe {
-        msg_send![
-            webview,
-            addObserver: &*observer,
-            forKeyPath: ns_string!("URL"),
-            options: OBSERVE_NEW,
-            context: ptr::null_mut::<c_void>()
-        ]
-    };
+    for key in KEY_PATHS {
+        let key = NSString::from_str(key);
+        let _: () = unsafe {
+            msg_send![
+                webview,
+                addObserver: &*observer,
+                forKeyPath: &*key,
+                options: OBSERVE_NEW,
+                context: ptr::null_mut::<c_void>()
+            ]
+        };
+    }
     WATCHES.with(|w| {
         // A tab rebuilt under the same label replaces (and unregisters)
         // its old observer.

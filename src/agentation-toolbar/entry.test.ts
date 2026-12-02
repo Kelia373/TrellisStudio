@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { GUIDE_POPOVER_REOPEN_DELAY_MS, mountOverlay } from './entry'
+import { GUIDE_POPOVER_REOPEN_DELAY_MS, GUIDE_SYNC_RETRY_MS, mountOverlay } from './entry'
 import { OUTBOX_ATTR } from './overlay-transport'
 import { computeGuideBadgeLayout } from './ruler-layout'
 
@@ -435,6 +435,29 @@ describe('TroupeAnnotationOverlay', () => {
     expect(synced.guides).toEqual([
       expect.objectContaining({ axis: 'vertical', positionPx: 240, commented: false })
     ])
+  })
+
+  it('re-sends the latest guide snapshot with a newer revision when delivery fails', async () => {
+    const { overlay, host, layer } = setupOverlay()
+    overlay.dispatch({ type: 'set_tool', tool: 'ruler' })
+    dispatchPointer(layer, 'pointerdown', { clientX: 180, clientY: 120, button: 0 })
+
+    await vi.waitFor(() => {
+      expect(findAction(readOutbox(host), 'guides_changed')).toBeTruthy()
+    })
+    const first = actionOutput(findAction(readOutbox(host), 'guides_changed') as OutboxEntry)
+    expect(first.revision).toBe(1)
+    expect(typeof first.stream).toBe('string')
+
+    // The host never acknowledges: the bridge times out, then the overlay retries.
+    await vi.advanceTimersByTimeAsync(6000 + GUIDE_SYNC_RETRY_MS + 50)
+    await vi.waitFor(() => {
+      expect(findAction(readOutbox(host), 'guides_changed')).toBeTruthy()
+    })
+    const retried = actionOutput(findAction(readOutbox(host), 'guides_changed') as OutboxEntry)
+    expect(retried.revision).toBe(2)
+    expect(retried.stream).toBe(first.stream)
+    expect(retried.guides).toEqual(first.guides)
   })
 
   it('removes a guide named by a host clear command and reports the change', async () => {

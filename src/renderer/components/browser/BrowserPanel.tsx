@@ -103,6 +103,7 @@ export function BrowserPanel({ browserTabId, isVisible }: BrowserPanelProps): Re
   const stageRef = useRef<HTMLDivElement>(null)
   const gripCleanupRef = useRef<(() => void) | null>(null)
   const removedAnnotationIdsRef = useRef<Set<string>>(new Set())
+  const guideRevisionRef = useRef<{ stream: string; revision: number } | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [measuredViewport, setMeasuredViewport] = useState<{
     width: number
@@ -291,6 +292,8 @@ export function BrowserPanel({ browserTabId, isVisible }: BrowserPanelProps): Re
           tabId?: string
           ids?: unknown[]
           guides?: unknown
+          stream?: unknown
+          revision?: unknown
           rect?: { x: number; y: number; width: number; height: number }
           dpr?: number
           viewportWidth?: number
@@ -298,6 +301,17 @@ export function BrowserPanel({ browserTabId, isVisible }: BrowserPanelProps): Re
         if (parsed.tabId && parsed.tabId !== browserTabId) return
 
         if (parsed.kind === 'guides_changed') {
+          // Snapshots can overtake each other in flight: within one overlay
+          // stream, apply only revisions newer than the last applied one.
+          const stream = typeof parsed.stream === 'string' ? parsed.stream : ''
+          const revision = typeof parsed.revision === 'number' ? parsed.revision : null
+          const seen = guideRevisionRef.current
+          if (revision !== null && stream && seen?.stream === stream && revision <= seen.revision) {
+            return
+          }
+          if (revision !== null && stream) {
+            guideRevisionRef.current = { stream, revision }
+          }
           setRulerGuides(browserTabId, parseRulerGuides(parsed.guides))
           return
         }
