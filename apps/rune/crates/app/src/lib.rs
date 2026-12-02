@@ -126,6 +126,8 @@ mod ids;
 mod keys;
 mod link_previews;
 mod launch;
+#[cfg(test)]
+mod launch_claim_tests;
 mod limits;
 mod new_chat;
 #[cfg(test)]
