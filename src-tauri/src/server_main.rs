@@ -1191,12 +1191,16 @@ OPTIONS:
     --browser-host-no-sandbox     Run Chromium without its sandbox, which it
                                   needs when the server runs as root.
     --experimental-rune-client    Serve the Rune web client preview at /rune/
-                                  and redirect /?ui=rune there. Needs
-                                  --rune-web-dir; off by default, when /rune/
-                                  answers 404 and /?ui=rune is the React client.
-                                  [env: TROUPE_EXPERIMENTAL_RUNE_CLIENT=true|1]
+                                  even when TROUPE_EXPERIMENTAL_RUNE_CLIENT is
+                                  false. The client is on whenever a bundle
+                                  exists (--rune-web-dir, or the one a nightly
+                                  build embeds); /?ui=rune then switches this
+                                  device to it and /?ui=react switches back.
+                                  [env: TROUPE_EXPERIMENTAL_RUNE_CLIENT=true|1,
+                                  false|0 turns the client off]
     --rune-web-dir <DIR>          The built Rune web bundle (index.html, *.js,
-                                  *_bg.wasm, fonts) to serve at /rune/.
+                                  *_bg.wasm, fonts) to serve at /rune/, in
+                                  place of an embedded one.
                                   [env: TROUPE_RUNE_WEB_DIR]
 
   Desktop app:
@@ -1286,7 +1290,8 @@ ENVIRONMENT:
     TROUPE_SERVER_ALLOW_REMOTE_WRITES  true|1 enables --allow-remote-writes
     TROUPE_WEB_AUTH_TOKEN         Fallback for --web-auth-token
     TROUPE_ALLOWED_ORIGINS        Fallback for --allowed-origins (comma-separated)
-    TROUPE_EXPERIMENTAL_RUNE_CLIENT  true|1 enables --experimental-rune-client
+    TROUPE_EXPERIMENTAL_RUNE_CLIENT  true|1 enables --experimental-rune-client,
+                                  false|0 turns the Rune web client off
     TROUPE_RUNE_WEB_DIR           Fallback for --rune-web-dir
     TROUPE_SERVER_UPDATE_ENABLED  true gates the periodic self-update loop
     TROUPE_SERVER_UPDATE_CHANNEL  stable|nightly (required for periodic loop)

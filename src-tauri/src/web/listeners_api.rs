@@ -66,6 +66,8 @@ pub struct ListenerParts {
     pub state_dir: PathBuf,
     /// `--allow-remote-writes`.
     pub allow_remote_writes: bool,
+    /// The host's Rune web client, served on the LAN listener too.
+    pub rune_client: crate::web::assets::rune::RuneClient,
 }
 
 struct Lan {
@@ -449,6 +451,6 @@ fn lan_config(port: u16, parts: &ListenerParts) -> ServerConfig {
         state_dir: None,
         explicit_config: true,
         host_explicit: true,
-        rune_web_dir: None,
+        rune_client: parts.rune_client.clone(),
     }
 }

@@ -8922,6 +8922,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "parking_lot",
+ "percent-encoding",
  "portable-pty",
  "qrcode",
  "raw-window-handle",

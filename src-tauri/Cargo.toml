@@ -45,6 +45,11 @@ default = []
 # "default `cargo build` / `tauri build` do NOT bundle the standalone server
 # binary" invariant.
 standalone-server = []
+# Embeds the Rune web bundle (apps/rune/target/web-troupe/, built by the pinned
+# Rune checkout's scripts/web-build.sh) and serves it at /rune/. Nightly builds
+# turn it on; stable builds leave it off. A release build with the feature
+# and no bundle fails in build.rs.
+rune-web = []
 # Forwards to `tauri/custom-protocol`, which makes the Tauri build script
 # embed `frontendDist` instead of loading `devUrl`. The Tauri CLI (`tauri
 # build`) enables it itself; raw `cargo build --release` packagers must pass
@@ -235,6 +240,8 @@ async-trait = "0.1"
 # green when the bundle is absent; the release build fails clearly via
 # build.rs when it is missing.
 rust-embed = { version = "8.12", features = ["mime-guess"] }
+# Decodes `/rune/<file>` URL segments (already in the tree through `url`).
+percent-encoding = "2"
 
 # Standalone `troupe-server` self-update (opt-in, default off): verifies
 # downloaded binary signatures against the same minisign keypair the desktop

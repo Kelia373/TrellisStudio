@@ -110,7 +110,6 @@ pub use ws::{AppState, HistoryMode, ReliabilityTier, RuntimePolicy, SequencedEve
 
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -210,6 +209,7 @@ pub async fn serve(
                 store: Arc::clone(&store),
                 state_dir: cfg.service_account_state_dir(),
                 allow_remote_writes: cfg.allow_remote_writes,
+                rune_client: cfg.rune_client.clone(),
             },
         ))));
     }
@@ -368,10 +368,19 @@ pub async fn serve(
     }
 }
 
-/// Startup record of the experimental Rune web client setting (plan R5).
-fn log_rune_web_client(bundle_dir: Option<&Path>) {
-    let Some(dir) = bundle_dir else {
-        return;
+/// Startup record of the experimental Rune web client setting.
+fn log_rune_web_client(client: &assets::rune::RuneClient) {
+    let dir = match client {
+        assets::rune::RuneClient::Off => return,
+        assets::rune::RuneClient::Embedded => {
+            info!(
+                target: "termul::web::rune",
+                "experimental Rune web client served at {} from the embedded bundle",
+                assets::rune::MOUNT
+            );
+            return;
+        }
+        assets::rune::RuneClient::Dir(dir) => dir,
     };
     if dir.join("index.html").is_file() {
         info!(
@@ -503,7 +512,7 @@ pub async fn serve_router(
     // Every change of a project's terminal set reaches its `terminals` watchers.
     crate::web::watch::attach_terminal_set_observer(&pty, &ws_relay);
     let socket_shutdown = connections.shutdown.clone();
-    log_rune_web_client(cfg.rune_web_dir.as_deref());
+    log_rune_web_client(&cfg.rune_client);
     let app = router::router(
         Arc::clone(&acp),
         pty,
@@ -525,7 +534,7 @@ pub async fn serve_router(
         host_allow,
         connections,
         server_admin,
-        cfg.rune_web_dir.clone(),
+        cfg.rune_client.clone(),
     )
     .layer(axum::middleware::from_fn_with_state(
         socket_shutdown.stop_token(),

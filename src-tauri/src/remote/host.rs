@@ -516,8 +516,9 @@ impl RemoteServerState {
             // provenance flags only drive the standalone setup-mode gate.
             explicit_config: true,
             host_explicit: true,
-            // The Rune web client preview is a `troupe-server` setting only.
-            rune_web_dir: None,
+            // The Rune web client the build embeds, so phones on remote
+            // access can open `/rune/`, under the same environment off switch.
+            rune_client: crate::web::config::rune_client_from_env(),
         };
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
