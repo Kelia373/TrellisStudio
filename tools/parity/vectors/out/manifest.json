@@ -94,7 +94,7 @@
     "shell-layout": {
       "sources": {
         "src/renderer/stores/shell-layout-store.ts": "b3b21628023f847158ed5958d57d8af006b5644d",
-        "src/renderer/lib/shell-layout-record.ts": "cacd65f45ea3524dedc6ce87550a06e99e623e2f",
+        "src/renderer/lib/shell-layout-record.ts": "94edc3c7032e9d469e3507a5eb71850f7bcb8004",
         "src/renderer/lib/shell-layout-migration.ts": "b4206d6a3565e40b7fec7e4b328225cbe8eea610"
       },
       "vectors": [
