@@ -131,6 +131,8 @@ mod link_previews;
 mod launch;
 #[cfg(test)]
 mod launch_claim_tests;
+#[cfg(test)]
+mod launch_tests;
 mod limits;
 mod new_chat;
 #[cfg(test)]

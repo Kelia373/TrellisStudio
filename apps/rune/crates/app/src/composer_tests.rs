@@ -146,8 +146,8 @@ fn a_second_command_is_refused() {
 fn return_in_the_launcher_starts_a_chat() {
     use rune::{Key, KeyEvent, Mods};
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.state
@@ -239,11 +239,11 @@ fn send_waits_for_the_chat_to_load_and_keeps_the_draft() {
 fn a_phone_shows_the_chat_the_launcher_started() {
     let mut s = crate::tests::showing_alpha();
     s.apply(client::ws::Output::Reply {
-        call: 7,
+        call: 8,
         result: Ok(None),
     });
     s.apply(client::ws::Output::Reply {
-        call: 8,
+        call: 9,
         result: Ok(None),
     });
     assert!(s.workspace.record().is_some(), "alpha's workspace shows");
@@ -415,8 +415,8 @@ fn the_explorer_lists_a_folder_and_a_file_pick_sends_a_resource_link() {
 #[test]
 fn the_phone_plus_opens_the_add_sheet_and_mention_puts_an_at_sign() {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     crate::tests::tap(&mut rt, "composer-launcher-p-a-add");
@@ -444,8 +444,8 @@ fn a_refused_send_puts_the_draft_back() {
 #[test]
 fn the_launcher_waits_for_the_saved_agent_before_it_starts() {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     assert_eq!(s.workspace.project(), Some("p-a"));
     s.agents_loaded(Some(json!([{ "id": "cfg", "name": "A" }])));
     let host = Host::Launcher("p-a".into());
@@ -510,7 +510,7 @@ fn a_launched_chat_keeps_naming_its_own_agent() {
         config_id: "cfg-b".into(),
         send: ui::composer::Send::Text { text: "go".into() },
     });
-    s.launch_created("agent-9".into(), Ok(Some(json!({ "sessionId": "chat-9" }))));
+    s.launch_created("agent-9".into(), Vec::new(), Ok(Some(json!({ "sessionId": "chat-9" }))));
     let launcher = Host::Launcher("p-a".into());
     s.composer_pick_agent(&launcher, "cfg-a", &mut rune::Tx::default());
     assert_eq!(s.agent_label(&Host::Chat("chat-9".into())).as_deref(), Some("B"));
@@ -548,8 +548,8 @@ fn agent_reads_a_dropped_socket_lost_are_asked_again() {
 #[test]
 fn a_phone_chat_opens_the_add_sheet() {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.update_if(|s, _| {
@@ -582,8 +582,8 @@ fn a_composer_foot_names_its_project_branch_only_when_read() {
 #[test]
 fn the_phone_launcher_shows_the_worktree_strip_and_a_phone_chat_does_not() {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     let project = s.projects.store.projects.iter_mut().find(|p| p.id == "p-a").expect("alpha");
     project.client.git_branch = Some("main".into());
     project.client.is_git_repo = Some(true);
@@ -628,8 +628,8 @@ fn chat_tabs(s: &crate::State) -> Vec<String> {
 #[test]
 fn a_launch_opens_its_chat_in_its_own_project_after_a_switch() {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     s.select_project("p-b");
     for _ in 0..2 {
         let read = s.sync.sent.iter().rev().find_map(|c| match c {
@@ -643,7 +643,7 @@ fn a_launch_opens_its_chat_in_its_own_project_after_a_switch() {
     launching_in_alpha(&mut s);
     s.select_project("p-b");
     assert_eq!(s.workspace.project(), Some("p-b"));
-    s.launch_created("agent-9".into(), Ok(Some(json!({ "sessionId": "chat-9" }))));
+    s.launch_created("agent-9".into(), Vec::new(), Ok(Some(json!({ "sessionId": "chat-9" }))));
     assert_eq!(s.workspace.project(), Some("p-a"), "the chat's project comes back on screen");
     assert_eq!(chat_tabs(&s), ["chat-9"]);
 }
@@ -651,10 +651,10 @@ fn a_launch_opens_its_chat_in_its_own_project_after_a_switch() {
 #[test]
 fn a_launched_chat_reads_its_project_before_the_chat_list_names_it() {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     launching_in_alpha(&mut s);
-    s.launch_created("agent-9".into(), Ok(Some(json!({ "sessionId": "chat-9" }))));
+    s.launch_created("agent-9".into(), Vec::new(), Ok(Some(json!({ "sessionId": "chat-9" }))));
     let chat = Host::Chat("chat-9".into());
     assert_eq!(s.root_of(&chat), s.root_of(&Host::Launcher("p-a".into())));
     assert!(s.root_of(&chat).is_some());
@@ -680,8 +680,8 @@ fn edit_resets_the_menu_as_if_the_text_were_typed() {
 #[test]
 fn the_launcher_composer_flies_down_into_the_new_chat() {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.5);

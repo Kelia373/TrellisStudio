@@ -21,8 +21,8 @@ fn spawned(s: &mut State, call: u64, id: &str) {
 /// A phone showing project `p-a` with the drawer open on its Terminals section.
 fn drawer(terminals: &[&str]) -> Runtime<State> {
     let mut s = crate::tests::showing_alpha();
-    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
     s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 9, result: Ok(None) });
     for (i, id) in terminals.iter().enumerate() {
         spawned(&mut s, 41 + i as u64, id);
     }
