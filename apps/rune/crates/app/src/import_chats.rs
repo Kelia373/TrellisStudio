@@ -244,8 +244,8 @@ impl State {
                 if done.imported > 0 {
                     self.toasts.push(self.now, ui::overlay::ToastKind::Success, rules::imported_toast(done.imported), None);
                 }
-                for (session_id, message) in &done.failures {
-                    log::warn!("[import] importing agent session {session_id} failed: {message}");
+                for (_, message) in &done.failures {
+                    log::warn!("[import] importing an agent session failed: {message}");
                 }
                 if done.close {
                     self.close(IMPORT_CHATS);
