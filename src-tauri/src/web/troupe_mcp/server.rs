@@ -11,11 +11,17 @@ use std::net::SocketAddr;
 use axum::extract::ConnectInfo;
 use axum::http::request::Parts;
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::handler::server::tool::Extension;
+use rmcp::handler::server::tool::{Extension, ToolCallContext};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::{tool, tool_handler, tool_router, ServerHandler};
+use rmcp::model::{
+    CacheScope, CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams,
+    ProtocolVersion, ResultType,
+};
+use rmcp::service::RequestContext;
+use rmcp::{tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler};
 use serde::{Deserialize, Serialize};
 
+use super::clients::{self, Caller, Transport};
 use crate::acp::thread_control::{StartThread, ThreadControl, ThreadControlError, MAX_STATUS_WAIT};
 use crate::web::capabilities::{write_decision, WriteFlags};
 
@@ -356,8 +362,73 @@ impl TroupeMcpServer {
     }
 }
 
+impl TroupeMcpServer {
+    /// Who sent this request, for the connected-apps list.
+    fn caller(&self, context: &RequestContext<RoleServer>) -> Caller {
+        let info = context.client_info();
+        Caller {
+            name: info.as_ref().map(|info| info.name.clone()),
+            version: info.map(|info| info.version),
+            transport: if self.writes.is_some() {
+                Transport::Remote
+            } else {
+                Transport::Local
+            },
+            address: context
+                .extensions
+                .get::<Parts>()
+                .and_then(|parts| parts.extensions.get::<ConnectInfo<SocketAddr>>())
+                .map(|ConnectInfo(peer)| peer.ip()),
+        }
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for TroupeMcpServer {
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let caller = self.caller(&context);
+        let tool = request.name.to_string();
+        let thread_id = request
+            .arguments
+            .as_ref()
+            .and_then(|arguments| arguments.get("thread_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let response = self
+            .tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await;
+        let ok = matches!(
+            &response,
+            Ok(CallToolResponse::Complete(result)) if result.is_error != Some(true)
+        );
+        clients::registry().called(&caller, &tool, thread_id, ok);
+        response
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        clients::registry().seen(&self.caller(&context));
+        let cache_hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools: self.tool_router.list_all(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: cache_hints.then_some(0),
+            cache_scope: cache_hints.then_some(CacheScope::Public),
+        })
+    }
+
     fn get_info(&self) -> rmcp::model::ServerConfig {
         rmcp::model::ServerConfig::new(
             rmcp::model::ServerCapabilities::builder()

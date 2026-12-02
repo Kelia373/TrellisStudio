@@ -476,3 +476,66 @@ async fn approvals_are_answered_only_when_the_user_allowed_it() {
     assert!(!text(&result).contains("answer it in Troupe"), "{result}");
     settings::set_approvals_for_test(false);
 }
+
+#[tokio::test]
+async fn every_tool_call_shows_up_in_the_connected_list() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let app = app(Some(TOKEN));
+    let authorized = || post().header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+    let init = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "registry-probe", "version": "0.1"}
+        }
+    });
+    let (_, headers, _) = send(
+        &app,
+        authorized().body(Body::from(init.to_string())).unwrap(),
+    )
+    .await;
+    let session = headers
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .expect("a session-based client gets a session");
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    send(
+        &app,
+        authorized()
+            .header("mcp-session-id", &session)
+            .body(Body::from(initialized.to_string()))
+            .unwrap(),
+    )
+    .await;
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "get_thread_status", "arguments": {"thread_id": "missing"}}});
+    send(
+        &app,
+        authorized()
+            .header("mcp-session-id", &session)
+            .body(Body::from(call.to_string()))
+            .unwrap(),
+    )
+    .await;
+
+    let registry = super::clients::registry();
+    let probe = registry
+        .clients()
+        .into_iter()
+        .find(|client| client.name == "registry-probe")
+        .expect("the app is listed under the name it sent");
+    assert_eq!(probe.version.as_deref(), Some("0.1"));
+    assert_eq!(probe.transport, super::clients::Transport::Local);
+    assert_eq!(probe.last_tool.as_deref(), Some("get_thread_status"));
+    let entry = registry
+        .activity()
+        .into_iter()
+        .find(|entry| entry.client_id == probe.id)
+        .expect("the call is in the activity log");
+    assert_eq!(entry.thread_id.as_deref(), Some("missing"));
+    assert!(!entry.ok, "a refused call is marked as failed");
+    registry.forget(&probe.id);
+}

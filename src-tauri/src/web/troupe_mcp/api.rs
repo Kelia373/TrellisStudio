@@ -1,0 +1,146 @@
+//! Settings → Troupe MCP over HTTP: the twins of the `troupe_mcp_*` Tauri
+//! commands. Both call [`control`], so the desktop and a browser get the same
+//! body (`IpcBody`, HTTP 200 for app-level refusals).
+//!
+//! - `GET  /host/troupe-mcp`: settings, the local listener, connected apps and
+//!   recent activity.
+//! - `POST /host/troupe-mcp/settings` `{enabled?, allowApprovals?, port?}`
+//! - `POST /host/troupe-mcp/clients/forget` `{clientId}`
+//!
+//! The `/host/` prefix is bearer-gated whenever the host runs a token gate;
+//! without one only loopback peers are served. The `POST` routes change host
+//! state and take the shared remote-write guard: a non-loopback peer needs
+//! `--allow-remote-writes`, and the desktop shared-live host refuses them, so
+//! a leaked shared-live link cannot turn Troupe MCP on or let AI answer
+//! permission requests.
+
+use std::net::SocketAddr;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, State};
+use axum::http::request::Parts;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+
+use super::control::{self, ControlError, McpStatus, SettingsChange};
+use crate::web::auth::BearerVerified;
+use crate::web::capabilities::WriteFlags;
+use crate::web::fs_api::{check_local_only, IpcBody};
+
+pub const STATUS_ROUTE: &str = "/host/troupe-mcp";
+pub const SETTINGS_ROUTE: &str = "/host/troupe-mcp/settings";
+pub const FORGET_ROUTE: &str = "/host/troupe-mcp/clients/forget";
+
+#[derive(Clone, Copy)]
+pub struct McpRouteState {
+    /// Whether the host runs a bearer-token gate. Without one only loopback
+    /// peers are served.
+    pub token_gated: bool,
+    /// Deployment flags for the remote-write guard on the `POST` routes.
+    pub write_flags: WriteFlags,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetBody {
+    pub client_id: String,
+}
+
+pub fn troupe_mcp_settings_router<S>(state: McpRouteState) -> Router<S> {
+    Router::new()
+        .route(STATUS_ROUTE, get(get_status))
+        .route(SETTINGS_ROUTE, post(update_settings))
+        .route(FORGET_ROUTE, post(forget_client))
+        .with_state(state)
+}
+
+pub(crate) fn body(result: Result<McpStatus, ControlError>) -> IpcBody<McpStatus> {
+    match result {
+        Ok(status) => IpcBody::ok(status),
+        Err(error) => IpcBody::err(error.message(), error.code()),
+    }
+}
+
+/// The refusal for a caller that is not admitted, `None` once it is.
+/// `write_route` names a `POST` route, which also has to pass the
+/// remote-write guard.
+fn refusal(
+    state: McpRouteState,
+    parts: &Parts,
+    peer: SocketAddr,
+    write_route: Option<&str>,
+) -> Option<Json<IpcBody<McpStatus>>> {
+    let admitted = parts.extensions.get::<BearerVerified>().is_some()
+        || (!state.token_gated && peer.ip().is_loopback());
+    if !admitted {
+        tracing::warn!(
+            target: "termul::web::troupe_mcp",
+            peer = %peer,
+            "troupe MCP settings request refused: no verified bearer token"
+        );
+        return Some(Json(IpcBody::err(
+            "Troupe MCP settings need the host token",
+            "FORBIDDEN",
+        )));
+    }
+    if let Some(route) = write_route {
+        if let Some(forbidden) = check_local_only(
+            peer,
+            state.write_flags.allow_remote_writes,
+            state.write_flags.shared_live_writes_denied,
+            route,
+        ) {
+            return Some(Json(forbidden));
+        }
+    }
+    None
+}
+
+async fn get_status(
+    State(state): State<McpRouteState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    parts: Parts,
+) -> Json<IpcBody<McpStatus>> {
+    if let Some(refused) = refusal(state, &parts, peer, None) {
+        return refused;
+    }
+    Json(body(control::status()))
+}
+
+async fn update_settings(
+    State(state): State<McpRouteState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    parts: Parts,
+    request: Result<Json<SettingsChange>, JsonRejection>,
+) -> Json<IpcBody<McpStatus>> {
+    if let Some(refused) = refusal(state, &parts, peer, Some(SETTINGS_ROUTE)) {
+        return refused;
+    }
+    let Ok(Json(change)) = request else {
+        return Json(IpcBody::err(
+            "Send enabled, allowApprovals or port.",
+            "INVALID_REQUEST",
+        ));
+    };
+    Json(body(control::apply(change).await))
+}
+
+async fn forget_client(
+    State(state): State<McpRouteState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    parts: Parts,
+    request: Result<Json<ForgetBody>, JsonRejection>,
+) -> Json<IpcBody<McpStatus>> {
+    if let Some(refused) = refusal(state, &parts, peer, Some(FORGET_ROUTE)) {
+        return refused;
+    }
+    let Ok(Json(request)) = request else {
+        return Json(IpcBody::err("Send clientId.", "INVALID_REQUEST"));
+    };
+    Json(body(control::forget_client(&request.client_id)))
+}
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;

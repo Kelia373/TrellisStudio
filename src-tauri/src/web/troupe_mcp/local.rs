@@ -179,18 +179,3 @@ static LOCAL: std::sync::OnceLock<LocalListener> = std::sync::OnceLock::new();
 pub fn listener() -> &'static LocalListener {
     LOCAL.get_or_init(LocalListener::default)
 }
-
-/// Start or stop the desktop's listener to match the saved settings.
-pub async fn sync(state_dir: &Path) -> Result<Option<Listening>, LocalError> {
-    let settings = super::settings::current();
-    if settings.enabled {
-        let listening = listener().start(state_dir, settings.port).await?;
-        if let Err(error) = super::shim::install_launcher(&super::discovery::path(state_dir)) {
-            log::warn!("[troupe-mcp] the helper was not installed: {error}");
-        }
-        Ok(Some(listening))
-    } else {
-        listener().stop();
-        Ok(None)
-    }
-}

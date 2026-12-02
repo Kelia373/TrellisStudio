@@ -1838,18 +1838,8 @@ pub fn run() {
                 &ws_relay,
                 tauri::async_runtime::handle().inner(),
             );
-            web::troupe_mcp::settings::install(&app_data_dir);
-            {
-                let state_dir = app_data_dir.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = web::troupe_mcp::local::sync(&state_dir).await {
-                        log::warn!(
-                            "[troupe-mcp] the local listener did not start: {}",
-                            error.message()
-                        );
-                    }
-                });
-            }
+            web::troupe_mcp::control::install(&app_data_dir, true);
+            tauri::async_runtime::spawn(web::troupe_mcp::control::sync());
             // Attach the permission and question rendezvous: every `/ws` client
             // (the desktop renderer's channel, a phone, a browser) answers
             // `acp:permission_request` and structured questions through them.
@@ -2246,6 +2236,9 @@ pub fn run() {
             commands::browser_policy_get_app,
             commands::browser_policy_apply_project,
             commands::browser_policy_apply_app,
+            commands::troupe_mcp_get_status,
+            commands::troupe_mcp_update_settings,
+            commands::troupe_mcp_forget_client,
             // Troupe Comu (local Computer Use, main webview only)
             commands::comu_policy_get_app,
             commands::comu_policy_apply_app,

@@ -41,12 +41,16 @@ impl Default for McpSettings {
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static APPROVALS: AtomicBool = AtomicBool::new(false);
-static STORE: OnceLock<SettingsStore> = OnceLock::new();
-
-struct SettingsStore {
-    path: PathBuf,
-    current: Mutex<McpSettings>,
-}
+/// The settings in effect. Starts as the defaults; [`install`] loads the
+/// saved ones.
+static CURRENT: Mutex<McpSettings> = Mutex::new(McpSettings {
+    enabled: false,
+    port: DEFAULT_PORT,
+    allow_approvals: false,
+});
+/// Where the settings are saved; unset until [`install`], when changes are
+/// kept in memory only.
+static PATH: OnceLock<PathBuf> = OnceLock::new();
 
 /// Load the saved settings from `state_dir` and make them the host's. Both
 /// binaries call this once at startup; a missing or unreadable file reads as
@@ -54,16 +58,11 @@ struct SettingsStore {
 pub fn install(state_dir: &Path) -> McpSettings {
     let path = state_dir.join(SETTINGS_FILE);
     let settings = load(&path);
-    publish(&settings);
-    if STORE
-        .set(SettingsStore {
-            path,
-            current: Mutex::new(settings),
-        })
-        .is_err()
-    {
+    if PATH.set(path).is_err() {
         log::warn!("[troupe-mcp] settings were already installed");
     }
+    *CURRENT.lock() = settings;
+    publish(&settings);
     log::info!(
         "[troupe-mcp] {} (local port {})",
         if settings.enabled { "on" } else { "off" },
@@ -89,44 +88,33 @@ fn publish(settings: &McpSettings) {
     APPROVALS.store(settings.allow_approvals, Ordering::SeqCst);
 }
 
-/// The current settings; the defaults when none were installed.
+/// The settings in effect.
 #[must_use]
 pub fn current() -> McpSettings {
-    STORE
-        .get()
-        .map(|store| *store.current.lock())
-        .unwrap_or_default()
+    *CURRENT.lock()
 }
 
-/// Change and save the settings. The switch takes effect at once, even when
+/// Change and save the settings. The change takes effect at once, even when
 /// the file cannot be written.
 ///
 /// # Errors
 /// The settings file could not be written.
 pub fn update(change: impl FnOnce(&mut McpSettings)) -> Result<McpSettings, String> {
-    let Some(store) = STORE.get() else {
-        let mut settings = McpSettings {
-            enabled: is_enabled(),
-            allow_approvals: approvals_allowed(),
-            ..McpSettings::default()
-        };
-        change(&mut settings);
-        publish(&settings);
-        return Ok(settings);
-    };
     let settings = {
-        let mut current = store.current.lock();
+        let mut current = CURRENT.lock();
         change(&mut current);
+        publish(&current);
         *current
     };
-    publish(&settings);
-    save(&store.path, &settings)?;
     log::info!(
-        "[troupe-mcp] turned {} (local port {})",
+        "[troupe-mcp] settings changed: {} (local port {})",
         if settings.enabled { "on" } else { "off" },
         settings.port
     );
-    Ok(settings)
+    match PATH.get() {
+        Some(path) => save(path, &settings).map(|()| settings),
+        None => Ok(settings),
+    }
 }
 
 fn load(path: &Path) -> McpSettings {
@@ -158,11 +146,13 @@ fn save(path: &Path, settings: &McpSettings) -> Result<(), String> {
 
 #[cfg(test)]
 pub(crate) fn set_approvals_for_test(allow: bool) {
+    CURRENT.lock().allow_approvals = allow;
     APPROVALS.store(allow, Ordering::SeqCst);
 }
 
 #[cfg(test)]
 pub(crate) fn set_enabled_for_test(enabled: bool) {
+    CURRENT.lock().enabled = enabled;
     ENABLED.store(enabled, Ordering::SeqCst);
 }
 

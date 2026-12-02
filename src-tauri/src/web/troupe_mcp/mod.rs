@@ -16,6 +16,9 @@
 //! page, so a browser origin is a DNS-rebinding or cross-site attempt. The
 //! token is never logged.
 
+pub mod api;
+pub mod clients;
+pub mod control;
 pub mod discovery;
 pub mod local;
 pub mod server;

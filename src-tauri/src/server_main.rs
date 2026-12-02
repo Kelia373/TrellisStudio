@@ -547,19 +547,13 @@ fn main() -> ExitCode {
             &ws_relay,
             &tokio::runtime::Handle::current(),
         );
-        termul_manager_lib::web::troupe_mcp::settings::install(&cfg.service_account_state_dir());
         // Rune desktop (`--desktop`) is a desktop host: like the Tauri app it
         // serves Troupe MCP on its own fixed loopback port when it is on.
-        if launch.desktop {
-            let state_dir = cfg.service_account_state_dir();
-            tokio::spawn(async move {
-                if let Err(error) =
-                    termul_manager_lib::web::troupe_mcp::local::sync(&state_dir).await
-                {
-                    tracing::warn!(error = %error.message(), "troupe MCP local listener did not start");
-                }
-            });
-        }
+        termul_manager_lib::web::troupe_mcp::control::install(
+            &cfg.service_account_state_dir(),
+            launch.desktop,
+        );
+        tokio::spawn(termul_manager_lib::web::troupe_mcp::control::sync());
         // Attach the permission and question rendezvous. The relay snapshots
         // `acp:permission_request` and `acp:question_request` events into them
         // (at-most-one per session, first-response-wins, TOCTOU). A ticket has
