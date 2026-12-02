@@ -203,13 +203,15 @@ pub enum Event {
     #[serde(rename = "discoverSessions")]
     DiscoverSessions(String, String),
     /// Answered by `actionResolved` with `{ status, agentId?, sessions? }`
-    /// and the trailing request id.
+    /// and the trailing request id. The last field names sessions the caller
+    /// already has that the chat index may not hold yet; they are not offered.
     #[serde(rename = "listImportableSessions")]
     ListImportableSessions(
         String,
         String,
         #[serde(default)] Option<String>,
         #[serde(default)] import::RequestId,
+        #[serde(default)] Vec<String>,
     ),
     /// Each session's outcome is an `importProgress`; the outcomes are
     /// answered once the reloaded index arrives.

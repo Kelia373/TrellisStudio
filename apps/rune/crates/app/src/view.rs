@@ -47,6 +47,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root.children(desktop_frame(s, t, cx, &mut layer))
     };
     crate::rail_menus::build(s, t, &mut layer);
+    crate::import_chats_view::build(s, t, phone, &mut layer);
     crate::rail_forms::build(s, t, phone, window.1, &mut layer);
     crate::worktrees_view::build(s, t, phone, &mut layer);
     crate::phone::sheets(s, t, window, &mut layer);

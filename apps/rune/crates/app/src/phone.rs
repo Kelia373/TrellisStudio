@@ -299,8 +299,11 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     for chat in s.chats.quick().filter(hit) {
         list = list.child(recents_row(s, t, chat));
     }
-    list = list.child(
-        row()
+    // `ImportChatsButton`: none without a working copy; a read-only server shows it off,
+    // with the reason.
+    if s.import_target().is_some() {
+        let admitted = s.writes_admitted();
+        let button = row()
             .key("drawer-import")
             .role("button")
             .label("Import chats")
@@ -309,18 +312,19 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
             .px(28.0)
             .gap(16.0)
             .items_center()
-            .child(
-                icon(glyph("Download"), 16.0)
-                    .color(c.foreground)
-                    .a11y_hidden(),
-            )
-            .child(
-                text("Import chats")
-                    .font(sans(16.0, 500.0, 24.0))
-                    .color(c.foreground),
-            )
-            .on_press(|s: &mut State| s.toast_later("Import chats")),
-    );
+            .child(icon(glyph("Download"), 16.0).color(c.foreground).a11y_hidden())
+            .child(text("Import chats").font(sans(16.0, 500.0, 24.0)).color(c.foreground));
+        let button = if admitted {
+            // The drawer goes first, so the dialog never sits over it.
+            button.on_press(|s: &mut State| {
+                s.close(crate::DRAWER);
+                s.open_import_chats();
+            })
+        } else {
+            button.disabled(true).opacity(0.5)
+        };
+        list = list.child(ui::write_gate(t, !admitted, button).w_full());
+    }
     let foot = |name: &str, label: &str, what: &'static str| {
         mobile::icon_button(t, glyph(name), label)
             .on_press(move |s: &mut State| s.toast_later(what))

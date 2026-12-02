@@ -99,6 +99,11 @@ impl State {
             self.dismiss_project_busy();
             return true;
         }
+        // Back on a running import stops it instead of hiding it.
+        if self.overlays.top() == Some(crate::import_chats::IMPORT_CHATS) && self.import_ui.chats.importing {
+            self.import_stop();
+            return true;
+        }
         let Some(top) = self.overlays.pop() else {
             return false;
         };
@@ -136,6 +141,7 @@ impl State {
                 }
             }
             CHAT_MENU | DELETE_CHAT => r.chat = None,
+            crate::import_chats::IMPORT_CHATS => self.import_closed(),
             // A closed sheet drops the pick a busy chat held, as the desktop menu does.
             crate::model_sheet::MODEL_SHEET => {
                 if let Some(host) = self.composer.sheet_host.clone() {

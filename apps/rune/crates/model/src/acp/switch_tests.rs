@@ -1,8 +1,9 @@
 //! What the recorder cannot show. The chain edges a history open heals
 //! (`healChainEdges`): a payload with switch markers or a continuation runs
-//! the switch redirect and re-splice, which are not ported. An arm on a chat
-//! with no folder: the TypeScript fails with the engine's `TypeError` text.
-//! The live-switch links (`liveSwitchSources`), which no vector state shows.
+//! the switch redirect and re-splice (`reopen_switch.rs`, `splice.rs`), which
+//! the vectors do not record. An arm on a chat with no folder: the TypeScript
+//! fails with the engine's `TypeError` text. The live-switch links
+//! (`liveSwitchSources`), which no vector state shows.
 
 use serde_json::{Value, json};
 

@@ -18,6 +18,7 @@ pub mod explorer;
 pub mod file_links;
 pub mod git;
 pub mod github;
+pub mod import_chats;
 pub mod link_previews;
 pub mod new_project;
 pub mod notify;
