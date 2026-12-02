@@ -140,6 +140,28 @@ impl State {
         self.selector_setup_prepare(host, &target, false);
     }
 
+    /// `AgentLauncher`'s warm: a launcher on screen starts its saved agent silently in the
+    /// project folder, so the agent's whole option list (effort, modes) shows before the first
+    /// send. A saved model list alone has no effort. A key already preparing, prepared or
+    /// failed is left alone, so this can run every poll.
+    pub(crate) fn launcher_warm(&mut self) {
+        let shown: Vec<Host> = self.composer.attach.shown.borrow().iter().filter(|h| matches!(h, Host::Launcher(_))).cloned().collect();
+        for host in shown {
+            let Host::Launcher(project) = &host else { continue };
+            if !self.launcher_ready(project) || self.composer.launching.is_some() {
+                continue;
+            }
+            let Some(config_id) = self.shown_agent_id(&host).filter(|id| self.composer.agents.iter().any(|a| &a.id == id)) else { continue };
+            let cwd = self.selector_ctx(&host).cwd;
+            let status = self.chat.acp.prepare_status(&config_id, &cwd);
+            if cwd.is_empty() || status.preparing || status.prepared || status.error.is_some() {
+                continue;
+            }
+            log::info!("[composer] warming the launcher's agent for its options");
+            self.selector_setup_prepare(&host, &config_id, false);
+        }
+    }
+
     /// The open panels, for a reply that may unblock their lists.
     fn open_selector_hosts(&self) -> Vec<Host> {
         self.composer.drafts.iter().filter(|(_, d)| d.agent_open).map(|(h, _)| h.clone()).collect()
@@ -505,6 +527,7 @@ impl State {
         if let Some(option) = &option {
             patch["configValues"] = json!({ option: model_id });
         }
+        let options = self.selector_ctx(host).options;
         let entry = self.composer.selector.launcher_picks.entry(host.clone()).or_insert_with(|| (config_id.to_owned(), json!({})));
         if entry.0 != config_id {
             *entry = (config_id.to_owned(), json!({}));
@@ -512,8 +535,7 @@ impl State {
         // `pendingWithModel`: the last model's scoped values do not carry over; mode-category
         // values stay.
         let prev = entry.1.get("configValues").and_then(Value::as_object).cloned().unwrap_or_default();
-        let options = self.chat.acp.agent_options_cache.get(config_id).and_then(|c| c.get("configOptions")).and_then(Value::as_array);
-        let mut merged = model::acp::agent_wide_values(prev, options.map_or(&[][..], Vec::as_slice));
+        let mut merged = model::acp::agent_wide_values(prev, &options);
         merged.extend(config_values);
         entry.1["modelId"] = json!(model_id);
         if merged.is_empty() {

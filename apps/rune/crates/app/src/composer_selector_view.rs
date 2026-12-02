@@ -176,7 +176,21 @@ impl State {
     }
 
     /// Options known for a config without a live chat: warm session, cache, then saved catalog.
+    /// The warm session's own list comes first and whole (`draftSession?.configOptions ??
+    /// cachedOptions`): effort and the other options live there, not in the saved catalog.
     fn known_options(&self, config_id: &str, cwd: &str) -> (Vec<Value>, Option<Value>) {
+        let acp = &self.chat.acp;
+        let prepared = (!cwd.is_empty())
+            .then(|| acp.prepared_sessions.get(&model::acp::State::prepare_key(config_id, cwd)))
+            .flatten()
+            .and_then(|sid| acp.sessions.get(sid));
+        if let Some(session) = prepared {
+            let options = session.rest.get("configOptions").and_then(Value::as_array).cloned().unwrap_or_default();
+            let models = session.rest.get("models").filter(|v| !v.is_null()).cloned();
+            if !options.is_empty() || models.is_some() {
+                return (options, models);
+            }
+        }
         let (options, models) = self.cached_options(config_id);
         if !options.is_empty() || models.is_some() {
             return (options, models);

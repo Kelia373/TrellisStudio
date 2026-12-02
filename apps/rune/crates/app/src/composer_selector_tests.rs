@@ -657,3 +657,39 @@ fn clearing_a_search_starts_the_model_load_the_search_held_back() {
     assert!(!store_calls_of(&s, WsRequestType::SpawnAgent).is_empty(), "clearing the search starts the agent");
     assert!(matches!(launcher_view(&s, &host), model::selector::PanelView::Loading { .. }));
 }
+
+#[test]
+fn the_launcher_shows_the_warm_sessions_effort_with_no_cached_options() {
+    let (mut s, host) = with_catalog();
+    s.open_new_chat(None, None, "test");
+    let cwd = s.selector_ctx(&host).cwd;
+    assert!(!cwd.is_empty(), "the launcher has a project folder");
+    s.install_new_chat("warm-a", "agent-a");
+    let effort = json!({ "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "high",
+        "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] });
+    let session = s.chat.acp.sessions.get_mut("warm-a").expect("the warm session");
+    session.rest.insert("configOptions".into(), json!([effort]));
+    s.chat.acp.prepared_sessions.insert(model::acp::State::prepare_key("agent-1", &cwd), "warm-a".into());
+    assert!(s.chat.acp.agent_options_cache.get("agent-1").is_none(), "nothing cached for the agent");
+
+    let ids: Vec<String> = s.selector_ctx(&host).options.iter().filter_map(|o| o["id"].as_str().map(str::to_owned)).collect();
+    assert_eq!(ids, ["effort"], "the warm session's own options, not the saved model list");
+}
+
+#[test]
+fn a_launcher_on_screen_starts_its_saved_agent_without_opening_the_picker() {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    s.call(WsRequestType::StoreRead, json!({ "key": "shared/lww/acp/agents" }), crate::sync::Pending::ReadAgents);
+    read_agents(&mut s, serde_json::from_str(SAVED).unwrap());
+    s.last_agent_loaded(Some(json!({ "agentId": "agent-1" })));
+    let host = Host::Launcher("p-a".into());
+    s.composer.attach.shown.borrow_mut().push(host.clone());
+    s.launcher_warm();
+    let spawns = store_calls_of(&s, WsRequestType::SpawnAgent);
+    assert_eq!(spawns.len(), 1, "the launcher's agent starts silently");
+    assert_eq!(spawns[0].1["config"]["configId"], "agent-1");
+    s.launcher_warm();
+    assert_eq!(store_calls_of(&s, WsRequestType::SpawnAgent).len(), 1, "a key already preparing is left alone");
+}

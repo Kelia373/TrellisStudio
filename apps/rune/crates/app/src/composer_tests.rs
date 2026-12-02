@@ -676,3 +676,28 @@ fn edit_resets_the_menu_as_if_the_text_were_typed() {
     assert_eq!(draft.panel, ui::composer::menu::Panel::Root, "the drilled panel closes");
     assert_eq!(draft.dismissed, None, "an earlier Escape does not keep a new @ closed");
 }
+
+#[test]
+fn the_launcher_composer_flies_down_into_the_new_chat() {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(client::ws::Output::Reply { call: 7, result: Ok(None) });
+    s.apply(client::ws::Output::Reply { call: 8, result: Ok(None) });
+    let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.5);
+    let (launcher, _) = rt.presented("composer-launcher-p-a-tray").expect("the launcher's composer shows");
+    rt.update_if(|s, _| {
+        s.install_new_chat("chat-1", "agent-1");
+        s.composer.morphed.insert("chat-1".into(), "p-a".into());
+        s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+        true
+    });
+    rt.frame(1.0 / 120.0);
+    let (start, _) = rt.presented("composer-chat-chat-1-tray").expect("the chat's composer shows");
+    let moving = rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-chat-chat-1-tray") && e.moving);
+    assert!(moving, "the chat's composer is in flight");
+    rt.frame(2.0);
+    let (rest, _) = rt.presented("composer-chat-chat-1-tray").expect("the chat's composer rests");
+    assert!(rest[1] > launcher[1] + 100.0, "the chat's composer rests below the launcher's: {rest:?} vs {launcher:?}");
+    assert!((start[1] - launcher[1]).abs() < (rest[1] - launcher[1]).abs() / 2.0, "it starts from the launcher's place: start {start:?}, launcher {launcher:?}, rest {rest:?}");
+}
