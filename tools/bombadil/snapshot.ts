@@ -579,8 +579,10 @@ export type EscapeObservation = {
   layers: string[]
   focusInside: boolean
   focusRole: string | null
-  /** Tag of the element keys go to (`canvas`, `textarea`, `body`, ...). */
+  /** Tag of the element keys go to (`canvas`, `textarea`, `body`, `iframe`, ...). */
   focusTag: string
+  /** Accessible name of the focused element, or null. */
+  focusName: string | null
 }
 
 export function observeEscapeLayers(document: Document, window: Window): EscapeObservation {
@@ -658,7 +660,8 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
     layers: [...layers].sort(),
     focusInside: Boolean(top && active && top.contains(active)),
     focusRole: resolveFocusRole(document),
-    focusTag: (rawActive ?? document.body)?.tagName.toLowerCase() ?? 'none'
+    focusTag: (rawActive ?? document.body)?.tagName.toLowerCase() ?? 'none',
+    focusName: active ? nameOf(active).slice(0, 120) || null : null
   }
 }
 

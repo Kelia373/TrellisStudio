@@ -444,7 +444,15 @@ const obs = (
   layers: string[] = [],
   focusInside = false,
   focusRole: string | null = null
-): EscapeObservation => ({ dialog, count, layers, focusInside, focusRole, focusTag: 'body' })
+): EscapeObservation => ({
+  dialog,
+  count,
+  layers,
+  focusInside,
+  focusRole,
+  focusTag: 'body',
+  focusName: null
+})
 
 function probe(
   start: EscapeObservation,
@@ -544,6 +552,44 @@ describe('escapeClosesDialog decision, literal cases from the saved traces', () 
     expect(isKnownEscapeGap('rune', record)).toBe(true)
   })
 
+  test('receipts q2-fix3 r3-react 435/441: Report a bug ignores Escape while Drafting… (known)', () => {
+    const start = obs('Report a bug', 1, ['query Short summary of the bug'], false, null)
+    const record = probe(start, [[start, start, 2_052]])
+    const drafting = [{ role: 'button', name: 'Drafting…' }]
+    expect(isKnownEscapeGap('react', record, drafting)).toBe(true)
+    expect(isKnownEscapeGap('rune', record, drafting)).toBe(true)
+    expect(isKnownEscapeGap('react', record, [{ role: 'button', name: 'Draft with AI' }])).toBe(
+      false
+    )
+  })
+
+  test('receipts q2-fix3 r3-react 119/120: the React Shortcut Menu ignores Escape while focus is on an idle recorder (known)', () => {
+    // ShortcutRecorder.tsx names the focused recorder "Record <label> shortcut".
+    const recording = {
+      ...obs('Shortcut Menu', 1, ['recorder Record Command palette shortcut'], true, 'button'),
+      focusName: 'Record Command palette shortcut'
+    }
+    const idle = { ...recording, layers: [] }
+    const record = probe(recording, [
+      [recording, idle, 110],
+      [idle, idle, 2_027]
+    ])
+    expect(escapeProbeVerdict(record)).toBe('failed')
+    expect(isKnownEscapeGap('react', record)).toBe(true)
+    expect(isKnownEscapeGap('rune', record)).toBe(false)
+    // Still recording when it failed: the recorder never let go of the Escape, unknown.
+    expect(isKnownEscapeGap('react', probe(recording, [[recording, recording, 2_001]]))).toBe(false)
+  })
+
+  test('triage rune-prefs-composer: Rune Preferences leaves focus in the composer behind it (known)', () => {
+    const behind = { ...obs('Preferences', 1, ['back Back to app']), focusTag: 'textarea' }
+    const record = probe(behind, [[behind, { ...behind, focusTag: 'canvas' }, 2_003]])
+    expect(isKnownEscapeGap('rune', record)).toBe(true)
+    expect(isKnownEscapeGap('react', record)).toBe(false)
+    const onCanvas = { ...behind, focusTag: 'canvas' }
+    expect(isKnownEscapeGap('rune', probe(onCanvas, [[onCanvas, onCanvas, 2_003]]))).toBe(false)
+  })
+
   test('a close slower than 2 s fails; no dialog is skipped; a dropped count closes', () => {
     const open = obs('Preferences', 1)
     expect(escapeProbeVerdict(probe(open, [[open, obs(null, 0), 2_400]]))).toBe('failed')
@@ -585,7 +631,8 @@ describe('Escape layers come from the topmost dialog or keyboard focus only', ()
       layers: [],
       focusInside: false,
       focusRole: null,
-      focusTag: 'body'
+      focusTag: 'body',
+      focusName: null
     })
   })
 

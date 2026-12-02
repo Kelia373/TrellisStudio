@@ -28,6 +28,7 @@ import {
   isExcludedBugReportSubmit,
   nonChatSurfaceActive,
   PRESSABLE_ROLES,
+  RUNE_MENU_SELECTOR,
   RUNE_MIRROR_SELECTOR,
   snapshotUi
 } from './snapshot.ts'
@@ -161,7 +162,15 @@ const pressByName = registerCustomAction(
       window.sessionStorage.setItem(FIRST_ACTION_DONE_KEY, '1')
     }
     const el = findControlElement(document, window, role, name)
-    if (el) el.click()
+    if (!el) return
+    // A pointer press takes keyboard focus out of an embedded frame (the FigCraft canvas
+    // iframe): Rune's canvas or the pressed React control gets it. el.click() alone does not.
+    if (document.activeElement?.tagName === 'IFRAME') {
+      const rune = el.closest(`${RUNE_MIRROR_SELECTOR}, ${RUNE_MENU_SELECTOR}`)
+      const target = rune ? document.querySelector('canvas') : el
+      target?.focus({ preventScroll: true })
+    }
+    el.click()
   }
 )
 

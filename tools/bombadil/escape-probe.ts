@@ -13,7 +13,7 @@
  */
 
 import { type EscapeObservation, observeEscapeLayers } from './snapshot.ts'
-import type { UiClient } from './ui-state.ts'
+import type { UiClient, UiControl } from './ui-state.ts'
 
 /** Each press must close the dialog, or peel an inner layer, within this time. */
 export const ESCAPE_PRESS_LIMIT_MS = 2_000
@@ -87,12 +87,42 @@ export function escapeProbeVerdict(record: EscapeProbeRecord | null): EscapeVerd
   return 'failed'
 }
 
-/** Documented Escape gaps (README "Known violations"); every other failure is unknown. */
-export function isKnownEscapeGap(client: UiClient, record: EscapeProbeRecord | null): boolean {
+const BUSY_REPORT_CONTROLS: ReadonlySet<string> = new Set(['Drafting…', 'Submitting…'])
+
+/**
+ * Documented Escape gaps (README "Known violations"); every other failure is
+ * unknown. `controls` are the controls of the state the probe produced.
+ */
+export function isKnownEscapeGap(
+  client: UiClient,
+  record: EscapeProbeRecord | null,
+  controls: ReadonlyArray<Pick<UiControl, 'role' | 'name'>> = []
+): boolean {
   if (escapeProbeVerdict(record) !== 'failed' || !record) return false
-  if (!record.complete || record.truncated || record.dialog !== 'Agent launcher') return false
-  // React closes the launcher only on an Escape that starts inside it.
-  return client === 'rune' || !record.focusInside
+  if (!record.complete || record.truncated) return false
+  const failed = record.presses.at(-1)?.before
+  if (!failed) return false
+  switch (record.dialog) {
+    case 'Agent launcher':
+      // React closes the launcher only on an Escape that starts inside it; Rune ignores it.
+      return client === 'rune' || !record.focusInside
+    case 'Report a bug':
+      // Both clients refuse to close while a draft or a submission is in flight.
+      return controls.some((c) => c.role === 'button' && BUSY_REPORT_CONTROLS.has(c.name))
+    case 'Shortcut Menu':
+      // React: the menu ignores Escape while focus is on a recorder, even one not recording.
+      return (
+        client === 'react' &&
+        /^Record .+ shortcut$/.test(failed.focusName ?? '') &&
+        !failed.layers.some((layer) => layer.startsWith('recorder '))
+      )
+    case 'Preferences':
+      // Rune: opening Preferences leaves keyboard focus in the text field behind it, which
+      // takes the Escape.
+      return client === 'rune' && failed.focusTag === 'textarea' && !failed.focusInside
+    default:
+      return false
+  }
 }
 
 /** Escape as a keyboard press on the focused element, as a real key goes. */
@@ -198,7 +228,8 @@ function isObservation(value: unknown): value is EscapeObservation {
     v.layers.every((layer) => typeof layer === 'string') &&
     typeof v.focusInside === 'boolean' &&
     (v.focusRole === null || typeof v.focusRole === 'string') &&
-    typeof v.focusTag === 'string'
+    typeof v.focusTag === 'string' &&
+    (v.focusName === null || typeof v.focusName === 'string')
   )
 }
 

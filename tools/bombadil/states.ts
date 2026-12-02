@@ -171,16 +171,18 @@ export function isKnownConsoleViolation(entry: unknown): boolean {
  */
 export function isKnownEscapeViolation(
   entry: unknown,
-  state: Pick<StateRecord, 'client' | 'escapeProbe'> | null
+  state: Pick<StateRecord, 'client' | 'controls' | 'escapeProbe'> | null
 ): boolean {
   if (!entry || typeof entry !== 'object') return false
   if ((entry as { name?: string }).name !== 'escapeClosesDialog') return false
-  return Boolean(state?.escapeProbe && isKnownEscapeGap(state.client, state.escapeProbe))
+  return Boolean(
+    state?.escapeProbe && isKnownEscapeGap(state.client, state.escapeProbe, state.controls)
+  )
 }
 
 export function isKnownViolation(
   entry: unknown,
-  state: Pick<StateRecord, 'client' | 'escapeProbe'> | null
+  state: Pick<StateRecord, 'client' | 'controls' | 'escapeProbe'> | null
 ): boolean {
   return isKnownConsoleViolation(entry) || isKnownEscapeViolation(entry, state)
 }
