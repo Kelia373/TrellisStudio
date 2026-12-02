@@ -150,9 +150,7 @@ const waitForBoot = registerCustomAction('waitForTroupeBoot', async () => {
 })
 
 const pressEscapeAndWait = registerCustomAction(ESCAPE_PROBE_ACTION, async (document, window) => {
-  const probeWindow = window as ProbeWindow
-  const seq = (probeWindow[ESCAPE_PROBE_KEY]?.seq ?? 0) + 1
-  probeWindow[ESCAPE_PROBE_KEY] = await runEscapeProbe(document, window, seq)
+  await runEscapeProbe(document, window)
 })
 
 const pressByName = registerCustomAction(

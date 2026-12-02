@@ -579,6 +579,8 @@ export type EscapeObservation = {
   layers: string[]
   focusInside: boolean
   focusRole: string | null
+  /** Tag of the element keys go to (`canvas`, `textarea`, `body`, ...). */
+  focusTag: string
 }
 
 export function observeEscapeLayers(document: Document, window: Window): EscapeObservation {
@@ -594,6 +596,9 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
       : null
   const visible = (el: Element) => isElementVisible(el, window, hasLayout, isMirror)
   const nameOf = (el: Element) => normalizeControlName(rawAccessibleName(document, el)).name
+  // Containers (menus, listboxes) are named by label only: their text is every row.
+  const labelOf = (el: Element) =>
+    cleanText(el.getAttribute('aria-label')) || resolveLabelledBy(document, el)
   const layers = new Set<string>()
 
   if (top) {
@@ -602,7 +607,7 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
         layers.add(`expanded ${resolveRole(el) ?? el.tagName.toLowerCase()} ${nameOf(el)}`)
     }
     for (const el of top.querySelectorAll('[role="menu"], [role="listbox"]')) {
-      if (visible(el)) layers.add(`${el.getAttribute('role')} ${nameOf(el)}`)
+      if (visible(el)) layers.add(`${el.getAttribute('role')} ${labelOf(el)}`.trim())
     }
     for (const el of top.querySelectorAll('[data-recording="true"]')) {
       if (visible(el)) layers.add(`recorder ${nameOf(el)}`)
@@ -610,13 +615,28 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
     for (const el of top.querySelectorAll('input, textarea')) {
       if (visible(el) && textFieldValue(el)) layers.add(`query ${nameOf(el)}`)
     }
-    // A Rune text field is edited in a hidden field outside the mirror, named after it.
+    for (const el of top.querySelectorAll(CONTROL_SELECTOR)) {
+      // A sub-view (agent setup) that Escape leaves before it closes the dialog.
+      if (resolveRole(el) === 'button' && visible(el) && /^Back to\b/.test(nameOf(el))) {
+        layers.add(`back ${nameOf(el)}`)
+      }
+    }
+    // Rune edits its focused text field in a hidden field outside the mirror, named after the
+    // field and placed at its caret. It belongs to the dialog when the caret is inside the
+    // dialog and no mirrored control outside the dialog has its name (a composer behind).
     if (active && isMirror && !top.contains(active) && textFieldValue(active)) {
       const field = nameOf(active)
-      const inDialog = [...top.querySelectorAll(CONTROL_SELECTOR)].some(
-        (el) => visible(el) && nameOf(el) === field
+      const caret = active.getBoundingClientRect()
+      const box = top.getBoundingClientRect()
+      const x = caret.left + caret.width / 2
+      const y = caret.top + caret.height / 2
+      const caretInside = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+      const nameOutside = roots.some((root) =>
+        [...root.querySelectorAll(CONTROL_SELECTOR)].some(
+          (el) => !top.contains(el) && visible(el) && nameOf(el) === field
+        )
       )
-      if (inDialog) layers.add(`query ${field}`)
+      if (caretInside && !nameOutside) layers.add(`query ${field}`)
     }
   }
   if (active && top && !top.contains(active)) {
@@ -625,7 +645,8 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
       layers.add(`focused combobox ${nameOf(active)}`)
     }
     const menu = active.closest('[role="menu"], [role="listbox"]')
-    if (menu && visible(menu)) layers.add(`focused ${menu.getAttribute('role')} ${nameOf(menu)}`)
+    if (menu && visible(menu))
+      layers.add(`focused ${menu.getAttribute('role')} ${labelOf(menu)}`.trim())
   }
   for (const menu of document.querySelectorAll(RUNE_MENU_SELECTOR)) {
     if (visible(menu)) layers.add('rune menu')
@@ -636,7 +657,8 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
     count: dialogs.length,
     layers: [...layers].sort(),
     focusInside: Boolean(top && active && top.contains(active)),
-    focusRole: resolveFocusRole(document)
+    focusRole: resolveFocusRole(document),
+    focusTag: (rawActive ?? document.body)?.tagName.toLowerCase() ?? 'none'
   }
 }
 

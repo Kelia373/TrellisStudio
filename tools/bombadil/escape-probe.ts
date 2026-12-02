@@ -4,6 +4,10 @@
  * replace the dialog in between. The outcome is written to page state and
  * read back by the `escapeProbe` extractor.
  *
+ * Bombadil 0.8.0 takes the next state 5 s after a custom action starts, even
+ * while the action still runs (measured), so the probe ends within a 4 s
+ * budget and publishes its record as it goes.
+ *
  * Keep this module browser-safe (no Node/Bun-only imports): the Bombadil spec
  * bundles it into the page.
  */
@@ -15,8 +19,10 @@ import type { UiClient } from './ui-state.ts'
 export const ESCAPE_PRESS_LIMIT_MS = 2_000
 /** Presses allowed when earlier presses each peel an inner layer of the same dialog. */
 export const ESCAPE_MAX_PRESSES = 3
-/** After a failure the probe keeps watching this long, only to record a late close. */
-export const ESCAPE_LATE_WATCH_MS = 3_000
+/** After a failure the probe keeps watching, only to record a late close, within its budget. */
+export const ESCAPE_LATE_WATCH_MS = 2_000
+/** The whole probe ends within this, under Bombadil's 5 s custom-action window. */
+export const ESCAPE_PROBE_BUDGET_MS = 4_000
 const POLL_MS = 50
 
 export const ESCAPE_PROBE_KEY = '__bombadilEscapeProbe'
@@ -38,6 +44,10 @@ export type EscapeProbeRecord = {
   presses: EscapePress[]
   /** Milliseconds from the last press to a close seen after the limit, or null. */
   lateCloseMs: number | null
+  /** The probe finished; false when the state was taken while it still ran. */
+  complete: boolean
+  /** A press was cut short by the budget before its 2 s were up. */
+  truncated: boolean
 }
 
 export type PressOutcome = 'closed' | 'peeled' | 'open'
@@ -65,7 +75,8 @@ export type EscapeVerdict = 'closed' | 'failed' | 'skipped'
  * `skipped` when no dialog was open. Anything else failed.
  */
 export function escapeProbeVerdict(record: EscapeProbeRecord | null): EscapeVerdict {
-  if (!record || record.dialog === null || record.presses.length === 0) return 'skipped'
+  if (!record || record.dialog === null) return 'skipped'
+  if (!record.complete) return 'failed'
   for (let i = 0; i < record.presses.length && i < ESCAPE_MAX_PRESSES; i++) {
     const press = record.presses[i]!
     if (press.elapsedMs > ESCAPE_PRESS_LIMIT_MS) return 'failed'
@@ -79,7 +90,7 @@ export function escapeProbeVerdict(record: EscapeProbeRecord | null): EscapeVerd
 /** Documented Escape gaps (README "Known violations"); every other failure is unknown. */
 export function isKnownEscapeGap(client: UiClient, record: EscapeProbeRecord | null): boolean {
   if (escapeProbeVerdict(record) !== 'failed' || !record) return false
-  if (record.dialog !== 'Agent launcher') return false
+  if (!record.complete || record.truncated || record.dialog !== 'Agent launcher') return false
   // React closes the launcher only on an Escape that starts inside it.
   return client === 'rune' || !record.focusInside
 }
@@ -108,45 +119,62 @@ function sleep(window: Window, ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
 }
 
-/** Press Escape on the topmost dialog and wait for it to close, peeling at most two inner layers. */
+/**
+ * Press Escape on the topmost dialog and wait for it to close, peeling at most
+ * two inner layers. The record is published on `window` as it goes.
+ */
 export async function runEscapeProbe(
   document: Document,
   window: Window,
-  seq: number,
-  lateWatchMs = ESCAPE_LATE_WATCH_MS
+  budgetMs = ESCAPE_PROBE_BUDGET_MS
 ): Promise<EscapeProbeRecord> {
+  const probeWindow = window as Window & { [ESCAPE_PROBE_KEY]?: EscapeProbeRecord }
   const observe = () => observeEscapeLayers(document, window)
   const now = () => window.performance.now()
+  const startedAt = now()
   const start = observe()
   const record: EscapeProbeRecord = {
-    seq,
+    seq: (probeWindow[ESCAPE_PROBE_KEY]?.seq ?? 0) + 1,
     dialog: start.dialog,
     count: start.count,
     focusInside: start.focusInside,
     focusRole: start.focusRole,
     presses: [],
-    lateCloseMs: null
+    lateCloseMs: null,
+    complete: false,
+    truncated: false
   }
-  if (start.dialog === null) return record
+  const publish = () => {
+    probeWindow[ESCAPE_PROBE_KEY] = structuredClone(record)
+  }
+  publish()
 
   let before = start
-  for (let press = 0; press < ESCAPE_MAX_PRESSES; press++) {
+  for (let press = 0; record.dialog !== null && press < ESCAPE_MAX_PRESSES; press++) {
     const pressedAt = now()
+    const waitUntil = Math.min(pressedAt + ESCAPE_PRESS_LIMIT_MS, startedAt + budgetMs)
     dispatchEscape(document, window)
     let after = observe()
     let outcome = pressOutcome(record, before, after)
-    while (outcome === 'open' && now() - pressedAt < ESCAPE_PRESS_LIMIT_MS) {
+    while (outcome === 'open' && now() < waitUntil) {
       await sleep(window, POLL_MS)
       after = observe()
       outcome = pressOutcome(record, before, after)
     }
-    record.presses.push({ before, after, elapsedMs: Math.round(now() - pressedAt) })
+    const elapsedMs = Math.round(now() - pressedAt)
+    record.presses.push({ before, after, elapsedMs })
+    if (outcome === 'open' && elapsedMs < ESCAPE_PRESS_LIMIT_MS) record.truncated = true
+    publish()
     if (outcome === 'closed') break
     if (outcome === 'peeled' && press + 1 < ESCAPE_MAX_PRESSES) {
       before = after
       continue
     }
-    while (now() - pressedAt < ESCAPE_PRESS_LIMIT_MS + lateWatchMs) {
+    const watchUntil = Math.min(
+      pressedAt + ESCAPE_PRESS_LIMIT_MS + ESCAPE_LATE_WATCH_MS,
+      startedAt + budgetMs
+    )
+    while (now() < watchUntil) {
       await sleep(window, POLL_MS)
       if (pressOutcome(record, before, observe()) === 'closed') {
         record.lateCloseMs = Math.round(now() - pressedAt)
@@ -155,6 +183,8 @@ export async function runEscapeProbe(
     }
     break
   }
+  record.complete = true
+  publish()
   return record
 }
 
@@ -167,7 +197,8 @@ function isObservation(value: unknown): value is EscapeObservation {
     Array.isArray(v.layers) &&
     v.layers.every((layer) => typeof layer === 'string') &&
     typeof v.focusInside === 'boolean' &&
-    (v.focusRole === null || typeof v.focusRole === 'string')
+    (v.focusRole === null || typeof v.focusRole === 'string') &&
+    typeof v.focusTag === 'string'
   )
 }
 
@@ -182,6 +213,8 @@ export function isEscapeProbeRecord(value: unknown): value is EscapeProbeRecord 
     typeof v.focusInside === 'boolean' &&
     (v.focusRole === null || typeof v.focusRole === 'string') &&
     (v.lateCloseMs === null || typeof v.lateCloseMs === 'number') &&
+    typeof v.complete === 'boolean' &&
+    typeof v.truncated === 'boolean' &&
     Array.isArray(v.presses) &&
     v.presses.every((press: unknown) => {
       if (typeof press !== 'object' || press === null) return false

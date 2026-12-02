@@ -13,6 +13,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { JSDOM } from 'jsdom'
 import {
+  ESCAPE_PROBE_BUDGET_MS,
+  ESCAPE_PROBE_KEY,
   type EscapeProbeRecord,
   escapeProbeVerdict,
   isKnownEscapeGap,
@@ -442,7 +444,7 @@ const obs = (
   layers: string[] = [],
   focusInside = false,
   focusRole: string | null = null
-): EscapeObservation => ({ dialog, count, layers, focusInside, focusRole })
+): EscapeObservation => ({ dialog, count, layers, focusInside, focusRole, focusTag: 'body' })
 
 function probe(
   start: EscapeObservation,
@@ -455,7 +457,9 @@ function probe(
     focusInside: start.focusInside,
     focusRole: start.focusRole,
     presses: presses.map(([before, after, elapsedMs]) => ({ before, after, elapsedMs })),
-    lateCloseMs: null
+    lateCloseMs: null,
+    complete: true,
+    truncated: false
   }
 }
 
@@ -545,6 +549,10 @@ describe('escapeClosesDialog decision, literal cases from the saved traces', () 
     expect(escapeProbeVerdict(probe(open, [[open, obs(null, 0), 2_400]]))).toBe('failed')
     expect(escapeProbeVerdict(probe(obs(null, 0), []))).toBe('skipped')
     expect(escapeProbeVerdict(null)).toBe('skipped')
+    // A state taken while the probe still ran is a failure, never a known gap.
+    const running = { ...probe(obs('Agent launcher', 1), []), complete: false }
+    expect(escapeProbeVerdict(running)).toBe('failed')
+    expect(isKnownEscapeGap('rune', running)).toBe(false)
     const stacked = obs('Confirm', 2)
     expect(escapeProbeVerdict(probe(stacked, [[stacked, obs('Preferences', 1), 90]]))).toBe(
       'closed'
@@ -576,7 +584,8 @@ describe('Escape layers come from the topmost dialog or keyboard focus only', ()
       count: 1,
       layers: [],
       focusInside: false,
-      focusRole: null
+      focusRole: null,
+      focusTag: 'body'
     })
   })
 
@@ -592,6 +601,32 @@ describe('Escape layers come from the topmost dialog or keyboard focus only', ()
       'focused combobox Search commands',
       'query Filter shortcuts',
       'recorder Record Zoom out shortcut'
+    ])
+  })
+
+  test('Rune: the hidden field holding the selector query is a layer, a composer behind Preferences is not', () => {
+    // Shapes from the triage captures (receipts/q2-fix3/triage): Rune mirrors no search field,
+    // and edits the focused field in a hidden textarea named after it, outside the mirror.
+    const rune = (dialog: string, outside: string, field: string, value: string) => {
+      const page = dom(
+        `<div data-rune-a11y="">${outside}<div role="dialog" aria-label="${dialog}"><button>Back to agents</button></div></div>` +
+          `<textarea aria-label="${field}"></textarea>`,
+        'http://127.0.0.1:8197/rune/#/'
+      )
+      const field_ = page.document.querySelector('textarea') as HTMLTextAreaElement
+      field_.value = value
+      field_.focus()
+      return observeEscapeLayers(page.document, page.window)
+    }
+    expect(rune('Agent and model selector', '', 'Search models and agents', 'zzq').layers).toEqual([
+      'back Back to agents',
+      'query Search models and agents'
+    ])
+    const prefs = rune('Preferences', '<button>Message</button>', 'Message', 'hello')
+    expect(prefs.layers).toEqual(['back Back to agents'])
+    expect([prefs.focusInside, prefs.focusTag]).toEqual([false, 'textarea'])
+    expect(rune('Agent and model selector', '', 'Search models and agents', '').layers).toEqual([
+      'back Back to agents'
     ])
   })
 
@@ -620,8 +655,10 @@ describe('runEscapeProbe presses Escape and waits inside one action', () => {
       '<div role="dialog" aria-label="Preferences"><button>Done</button></div>',
       () => true
     )
-    const record = await runEscapeProbe(p.document, p.window, 7, 0)
-    expect(record.seq).toBe(7)
+    const record = await runEscapeProbe(p.document, p.window)
+    expect(record.seq).toBe(1)
+    expect(record.complete).toBe(true)
+    expect((p.window as unknown as Record<string, unknown>)[ESCAPE_PROBE_KEY]).toEqual(record)
     expect(record.presses).toHaveLength(1)
     expect(record.presses[0]!.after.dialog).toBe(null)
     expect(record.presses[0]!.elapsedMs).toBeLessThan(2_000)
@@ -638,7 +675,7 @@ describe('runEscapeProbe presses Escape and waits inside one action', () => {
         return false
       }
     )
-    const record = await runEscapeProbe(p.document, p.window, 1, 0)
+    const record = await runEscapeProbe(p.document, p.window)
     expect(record.presses.map((press) => press.before.layers)).toEqual([
       ['query Search agents'],
       []
@@ -653,7 +690,7 @@ describe('runEscapeProbe presses Escape and waits inside one action', () => {
       Boolean(doc.querySelector('[role="dialog"]')?.contains(event.target as Node))
     const outside = page(html, accept)
     ;(outside.document.getElementById('outside') as HTMLElement).focus()
-    const missed = await runEscapeProbe(outside.document, outside.window, 1, 0)
+    const missed = await runEscapeProbe(outside.document, outside.window, 2_100)
     expect(missed.focusInside).toBe(false)
     expect(missed.presses).toHaveLength(1)
     expect(missed.presses[0]!.after.dialog).toBe('Agent launcher')
@@ -663,7 +700,7 @@ describe('runEscapeProbe presses Escape and waits inside one action', () => {
 
     const inside = page(html, accept)
     ;(inside.document.querySelector('textarea') as HTMLElement).focus()
-    const record = await runEscapeProbe(inside.document, inside.window, 1, 0)
+    const record = await runEscapeProbe(inside.document, inside.window)
     expect(record.focusInside).toBe(true)
     expect(escapeProbeVerdict(record)).toBe('closed')
   }, 10_000)
@@ -673,10 +710,27 @@ describe('runEscapeProbe presses Escape and waits inside one action', () => {
       '<div role="menu"><div role="menuitem">Rename</div></div><div role="dialog" aria-label="Preferences"></div>'
     )
     setTimeout(() => p.document.querySelector('[role="dialog"]')?.remove(), 2_300)
-    const record = await runEscapeProbe(p.document, p.window, 1, 1_000)
+    const record = await runEscapeProbe(p.document, p.window)
     expect(record.presses).toHaveLength(1)
     expect(escapeProbeVerdict(record)).toBe('failed')
     expect(record.lateCloseMs).toBeGreaterThanOrEqual(2_000)
+    // A second probe on the same page counts up.
+    expect((await runEscapeProbe(p.document, p.window)).seq).toBe(2)
+  }, 10_000)
+
+  test('the probe ends within its budget, under the 5 s Bombadil action window', async () => {
+    const p = dom('<div role="dialog" aria-label="Preferences"></div>')
+    const started = Date.now()
+    const record = await runEscapeProbe(p.document, p.window)
+    expect(Date.now() - started).toBeLessThan(ESCAPE_PROBE_BUDGET_MS + 300)
+    expect([record.complete, record.truncated, record.presses[0]!.elapsedMs >= 2_000]).toEqual([
+      true,
+      false,
+      true
+    ])
+    // A press the budget cut before its 2 s were up is reported, and is never a known gap.
+    const cut = await runEscapeProbe(p.document, p.window, 500)
+    expect([cut.truncated, escapeProbeVerdict(cut)]).toEqual([true, 'failed'])
   }, 10_000)
 })
 
