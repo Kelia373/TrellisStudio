@@ -25,7 +25,7 @@ use serde::Deserialize;
 
 use super::control::{self, ControlError, McpStatus, SettingsChange};
 use crate::web::auth::BearerVerified;
-use crate::web::capabilities::WriteFlags;
+use crate::web::capabilities::{write_decision, WriteFlags};
 use crate::web::fs_api::{check_local_only, IpcBody};
 
 pub const STATUS_ROUTE: &str = "/host/troupe-mcp";
@@ -105,7 +105,13 @@ async fn get_status(
     if let Some(refused) = refusal(state, &parts, peer, None) {
         return refused;
     }
-    Json(body(control::status()))
+    let can_change = write_decision(peer, state.write_flags)
+        .refusal_message(peer)
+        .is_none();
+    Json(body(control::status().map(|status| McpStatus {
+        can_change,
+        ..status
+    })))
 }
 
 async fn update_settings(

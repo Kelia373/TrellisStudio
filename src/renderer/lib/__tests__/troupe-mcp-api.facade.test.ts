@@ -47,7 +47,8 @@ class FakeHost {
         lastTool: 'list_threads'
       }
     ],
-    activity: []
+    activity: [],
+    canChange: true
   }
 
   dispatch(op: string, args: Record<string, unknown>): IpcResult<TroupeMcpStatus> {

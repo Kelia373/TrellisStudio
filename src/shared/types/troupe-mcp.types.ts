@@ -57,6 +57,8 @@ export interface TroupeMcpStatus {
   clients: TroupeMcpClient[]
   /** Recent tool calls, newest first. */
   activity: TroupeMcpActivity[]
+  /** Whether this device may change the settings; `false` for a view-only remote viewer. */
+  canChange: boolean
 }
 
 /** Fields left out stay as they are. */

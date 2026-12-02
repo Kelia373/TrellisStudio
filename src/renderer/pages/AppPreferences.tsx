@@ -36,6 +36,7 @@ import { SkillsSection } from './app-preferences/skills-section'
 import { SubagentsSection } from './app-preferences/subagents-section'
 import { TerminalProfilesSection } from './app-preferences/terminal-profiles-section'
 import { TerminalSection } from './app-preferences/terminal-section'
+import { TroupeMcpSection } from './app-preferences/troupe-mcp-section'
 
 export function AppPreferencesModal(): React.JSX.Element {
   const isOpen = useSettingsModalStore((state) => state.view === 'app')
@@ -167,6 +168,7 @@ export function AppPreferencesModal(): React.JSX.Element {
           <McpServersSection />
           <BrowserSection />
           <ComuSection />
+          <TroupeMcpSection />
           <ShortcutsSection
             shortcuts={shortcuts}
             updateShortcut={updateShortcut}

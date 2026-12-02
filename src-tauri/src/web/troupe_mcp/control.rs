@@ -51,6 +51,9 @@ pub struct McpStatus {
     pub local: Option<LocalStatus>,
     pub clients: Vec<ConnectedClient>,
     pub activity: Vec<ActivityEntry>,
+    /// Whether the caller may change these settings: `false` for a remote
+    /// viewer the host lets read only.
+    pub can_change: bool,
 }
 
 /// A change from the settings page; fields left out stay as they are.
@@ -206,6 +209,7 @@ fn status_of(host: &Host, settings: McpSettings) -> McpStatus {
         local,
         clients: registry.clients(),
         activity: registry.activity(),
+        can_change: true,
     }
 }
 
