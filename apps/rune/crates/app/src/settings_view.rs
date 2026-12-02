@@ -124,7 +124,7 @@ impl State {
         self.settings_page_opened();
         // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
         self.drawer_end_rename(true);
-        self.overlays.close(crate::DRAWER);
+        self.close_drawer_raw();
         if !self.overlays.is_open(APP) {
             self.overlays.open(APP);
         }

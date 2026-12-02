@@ -96,6 +96,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
         root.children(desktop_frame(s, t, cx, caption.width, layer))
     };
     crate::rail_menus::build(s, t, layer);
+    crate::import_chats_view::build(s, t, phone, layer);
     crate::rail_forms::build(s, t, phone, window.1, layer);
     crate::worktrees_view::build(s, t, phone, layer);
     crate::phone::sheets(s, t, window, layer);
