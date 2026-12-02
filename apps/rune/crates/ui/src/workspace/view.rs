@@ -440,15 +440,7 @@ fn tab_bar<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, leading: Vec<El>, layer: &
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
-                .child(
-                    row()
-                        .key(format!("tab-scroll-{}", leaf.id))
-                        .shrink()
-                        .min_w(0.0)
-                        .h_full()
-                        .scroll_x()
-                        .child(list),
-                )
+                .child(super::tab_scroll::tab_scroll::<S>(format!("tab-scroll-{}", leaf.id), list))
                 .child(el().grow(1.0).h_full().window_drag()),
         )
         .child(actions)
@@ -590,6 +582,13 @@ fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab) -> El {
     }
     let (select_pane, select_tab) = (leaf.id.clone(), tab_id.clone());
     chrome = chrome.on_press(move |s: &mut S| lens(s).select(&select_pane, &select_tab));
+    // `handleTabAuxClick`: a middle click closes the tab through the close button's path.
+    let (middle_pane, middle_tab) = (leaf.id.clone(), tab_id.clone());
+    chrome = chrome.on_middle_press(move |s: &mut S, _: &mut Tx| {
+        let ws = lens(s);
+        ws.focus_pane(&middle_pane);
+        ws.close(&middle_tab);
+    });
     let pane_id = leaf.id.clone();
     let geometry = Rc::clone(&ctx.geometry);
     chrome.on_drag(move |s: &mut S, d: &mut Drag, _: &mut Tx| {

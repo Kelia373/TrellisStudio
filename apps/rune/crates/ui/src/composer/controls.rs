@@ -89,8 +89,9 @@ fn group_label(risk: Risk, agent: Option<&str>) -> String {
 }
 
 /// `ModeChip` with `ModeMenuList`: the current mode's glyph and label; the menu groups the
-/// modes by risk, each with its glyph, name and description, the picked one tinted.
-pub fn mode_chip<S: 'static>(t: &'static Tokens, key: &str, view: &ModeView, on: &OnControl<S>, layer: &mut Vec<El>) -> El {
+/// modes by risk, each with its glyph, name and description, the picked one tinted. `compact`
+/// (the composer at rest) draws a square with the glyph only; the name stays its label and help.
+pub fn mode_chip<S: 'static>(t: &'static Tokens, key: &str, view: &ModeView, compact: bool, on: &OnControl<S>, layer: &mut Vec<El>) -> El {
     let c = &t.colors;
     let current = view.modes.iter().find(|m| m.id == view.current);
     let (risk, glyph) = mode_kind(&view.current);
@@ -98,19 +99,25 @@ pub fn mode_chip<S: 'static>(t: &'static Tokens, key: &str, view: &ModeView, on:
     let danger = risk == Risk::Danger;
     let toggle = on.clone();
     let open = view.open;
+    let ink = if danger { c.warning } else { c.muted_foreground };
+    // `ComposerPill`: 32 points tall; the warning pill 28.
+    let side = if danger { 28.0 } else { 32.0 };
     let mut chip = row()
         .key(format!("{key}-mode"))
         .role("button")
         .label(label.clone())
-        .h(28.0)
-        .px(if danger { 10.0 } else { 6.0 })
+        .h(side)
         .gap(6.0)
         .items_center()
         .radius(8.0)
         .hover(c.foreground.alpha(0.06))
-        .child(icon(glyph, 14.0).color(if danger { c.warning } else { c.muted_foreground }))
-        .child(text(label).font(sans(12.0, 400.0, 16.0)).color(if danger { c.warning } else { c.muted_foreground }))
+        .child(icon(glyph, 14.0).color(ink))
         .on_press(move |s: &mut S| toggle(s, ControlAct::ModeMenu(!open)));
+    chip = if compact {
+        chip.w(side).justify_center().help(label)
+    } else {
+        chip.px(if danger { 10.0 } else { 6.0 }).child(text(label).font(sans(12.0, 400.0, 16.0)).color(ink))
+    };
     if danger {
         chip = chip.fill(c.warning.alpha(0.12));
     }

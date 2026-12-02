@@ -75,6 +75,8 @@ pub enum Fetch {
     NewProject(u64),
     /// An `/html-preview/*` call of an HTML file's preview.
     HtmlPreview(crate::html_preview_host::HtmlFetch),
+    /// `POST /project/icon` for a project's logo, with the path it was asked for.
+    ProjectIcon { project: String, path: String },
 }
 
 pub type Fetched = (Fetch, Result<Value, HttpError>);

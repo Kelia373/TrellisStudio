@@ -71,7 +71,7 @@ impl State {
         let agent_id = self.chat.acp.sessions.get(session).map(|s| s.agent_id.clone()).unwrap_or_default();
         log::info!("[chat] browser consent {option_id} for {request_id}");
         let payload = json!({ "agentId": agent_id, "requestId": request_id, "optionId": option_id });
-        self.call(WsRequestType::RespondPermission, payload, Pending::BrowserConsent(Box::new(ticket)));
+        self.command(WsRequestType::RespondPermission, payload, Pending::BrowserConsent(Box::new(ticket)));
     }
 
     /// The host's reply to a consent answer (`classify`): a stale ticket stays gone, a too-early

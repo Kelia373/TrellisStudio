@@ -42,41 +42,72 @@ fn contains_key(parent: &str, key: &str) -> bool {
     key == parent || key.starts_with(&if parent.ends_with('/') { parent.to_owned() } else { format!("{parent}/") })
 }
 
-/// `workingCopyOf`, resolved only: the key of the deepest working copy (the project folder or
-/// a listed worktree) holding `path`. A path inside an unlisted managed worktree folder
-/// resolves to none, not to the project folder.
+/// `WorkingCopy`: the folder an action runs in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActiveCopy {
+    /// The stored, display-case path of the project folder or a listed worktree.
+    Resolved(String),
+    /// A path inside a managed worktree folder no listed worktree holds: actions refuse it.
+    Unresolved,
+}
+
+/// `workingCopyOf`: the deepest working copy (the project folder or a listed worktree)
+/// holding `path`. A path inside an unlisted managed worktree folder is unresolved, never the
+/// project folder.
 #[must_use]
-pub fn working_copy_key(path: &str, project: &Project) -> Option<String> {
+pub fn working_copy_of(path: &str, project: &Project) -> Option<ActiveCopy> {
     let key = normalize_path(path);
     if key.is_empty() {
         return None;
     }
-    let root = project.path.as_deref().map(normalize_path).filter(|k| !k.is_empty());
-    let mut best: Option<(String, RowKind)> = None;
-    let candidates = root.iter().map(|k| (k.clone(), RowKind::Project)).chain(
+    let root = project.path.as_deref().map(|p| (normalize_path(p), p.to_owned())).filter(|(k, _)| !k.is_empty());
+    let mut best: Option<(String, String, RowKind)> = None;
+    let candidates = root.iter().map(|(k, p)| (k.clone(), p.clone(), RowKind::Project)).chain(
         project
             .client
             .worktrees
             .iter()
             .flatten()
-            .map(|w| (normalize_path(&w.path), RowKind::Worktree))
-            .filter(|(k, _)| !k.is_empty()),
+            .map(|w| (normalize_path(&w.path), w.path.clone(), RowKind::Worktree))
+            .filter(|(k, _, _)| !k.is_empty()),
     );
-    for (candidate, kind) in candidates {
-        if contains_key(&candidate, &key) && best.as_ref().is_none_or(|(b, _)| candidate.len() > b.len()) {
-            best = Some((candidate, kind));
+    for (candidate, path, kind) in candidates {
+        if contains_key(&candidate, &key) && best.as_ref().is_none_or(|(b, _, _)| candidate.len() > b.len()) {
+            best = Some((candidate, path, kind));
         }
     }
-    if let Some((k, RowKind::Worktree)) = best {
-        return Some(k);
+    if let Some((_, path, RowKind::Worktree)) = best {
+        return Some(ActiveCopy::Resolved(path));
     }
-    if let Some(root) = &root {
+    if let Some((root, _)) = &root {
         let prefix = format!("{}/{MANAGED_SEGMENTS}/", root.trim_end_matches('/'));
         if key.starts_with(&prefix) && key.len() > prefix.len() {
-            return None;
+            return Some(ActiveCopy::Unresolved);
         }
     }
-    best.map(|(k, _)| k)
+    best.map(|(_, path, _)| ActiveCopy::Resolved(path))
+}
+
+/// `workingCopyOf`, resolved only: the key of the deepest working copy holding `path`.
+#[must_use]
+pub fn working_copy_key(path: &str, project: &Project) -> Option<String> {
+    match working_copy_of(path, project)? {
+        ActiveCopy::Resolved(path) => Some(normalize_path(&path)),
+        ActiveCopy::Unresolved => None,
+    }
+}
+
+/// `resolveActiveWorkingCopy`: the working copy the active tab's path (`tabPath`) is in, else
+/// the switcher pick's listed, usable worktree, else the project folder.
+#[must_use]
+pub fn active_working_copy(project: &Project, tab_path: Option<&str>, pick: Option<&str>) -> Option<ActiveCopy> {
+    if let Some(copy) = tab_path.filter(|p| !p.trim().is_empty()).and_then(|p| working_copy_of(p, project)) {
+        return Some(copy);
+    }
+    if let Some(w) = crate::worktrees::active_worktree(project, pick) {
+        return Some(ActiveCopy::Resolved(w.path.clone()));
+    }
+    project.path.clone().filter(|p| !normalize_path(p).is_empty()).map(ActiveCopy::Resolved)
 }
 
 /// `projectFolderLabel`: the folder's branch, else `Workspace`.

@@ -25,6 +25,8 @@ mod composer_selector_tests;
 #[cfg(test)]
 mod composer_accounts_tests;
 #[cfg(test)]
+mod composer_fold_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -65,6 +67,7 @@ mod command_history;
 mod composer;
 mod composer_agents;
 mod composer_attach;
+mod composer_fold;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -146,6 +149,7 @@ mod mcp_install;
 mod mcp_install_view;
 mod mcp_host;
 mod project_busy;
+mod project_icons;
 mod project_settings;
 mod project_settings_view;
 mod project_accounts;
@@ -187,6 +191,7 @@ mod term_host;
 mod term_input;
 mod term_keys;
 mod term_close;
+mod term_layout;
 mod term_menu;
 mod term_select;
 mod terminal;
@@ -596,10 +601,13 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.sync_new_chat(tx);
     state.launcher_warm();
     state.link_previews_tick();
+    state.project_icons_tick();
     state.read_agents();
     state.subagents_tick();
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());
+    let focused = tx.focused().map(str::to_owned);
+    changed |= state.composer_fold_tick(focused.as_deref(), tx);
     changed |= state.drain_attachments();
     changed |= state.new_project_tick();
     state.new_project_flush();
@@ -646,7 +654,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_browsers(tx);
     state.pump_editor_images();
     let next_html_preview = state.pump_html_previews(now);
+    let next_terminal_layout = state.terminal_layout_tick();
     let waits = [
+        next_terminal_layout,
         next_html_preview,
         state.toasts.next_expiry(),
         next_retry,

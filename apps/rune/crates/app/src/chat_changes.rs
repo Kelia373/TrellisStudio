@@ -53,7 +53,13 @@ pub struct ChatChanges {
     watched: BTreeMap<String, String>,
     /// Each chat's last built view.
     cache: RefCell<BTreeMap<String, (CacheKey, Rc<ChangesView>)>>,
+    /// The visible chat's first Git read, and when it began: its skeleton waits
+    /// [`SKELETON_DELAY`] (`useDelayedFlag(firstRead, SKELETON_DELAY_MS)`).
+    first_read_since: BTreeMap<String, f64>,
 }
+
+/// `SKELETON_DELAY_MS`: a first Git read must take this long before the skeleton shows.
+pub(crate) const SKELETON_DELAY: f64 = 0.4;
 
 impl ChatChanges {
     /// "Discard all" in `session`'s panel.
@@ -150,6 +156,23 @@ impl State {
         Some(view)
     }
 
+    /// Whether `session`'s first Git read has run [`SKELETON_DELAY`], so its skeleton shows.
+    pub(crate) fn changes_skeleton_shown(&self, session: &str) -> bool {
+        self.chat.changes.first_read_since.get(session).is_some_and(|since| self.now >= since + SKELETON_DELAY)
+    }
+
+    /// Times the visible chat's first Git read; returns when its skeleton is due to show.
+    fn time_first_read(&mut self, session: &str) -> Option<f64> {
+        let first = self.chat_changes(session).is_some_and(|v| v.first_read);
+        let ui = &mut self.chat.changes;
+        if !first {
+            ui.first_read_since.remove(session);
+            return None;
+        }
+        let since = *ui.first_read_since.entry(session.to_owned()).or_insert(self.now);
+        Some(since + SKELETON_DELAY).filter(|due| *due > self.now)
+    }
+
     /// The segment's blue dot: changed files not looked at yet.
     pub(crate) fn chat_changes_new(&self, session: &str, changes: &ChatChangedFiles) -> bool {
         !changes.files.is_empty() && self.chat.changes.seen.get(session).map(String::as_str) != Some(changed_files::fingerprint(&changes.files).as_str())
@@ -172,15 +195,23 @@ impl State {
             self.chat.selection.drop_held();
         }
         self.release_closed_watches();
+        // Only the visible chat's first read is timed: a chat shown no more drops its timer.
+        self.chat.changes.first_read_since.retain(|s, _| visible.as_ref() == Some(s));
         if self.status != client::link::Status::Live {
+            self.chat.changes.first_read_since.clear();
             return None;
         }
         let session = visible?;
         // A closed chat's agent changes nothing more: no reads, no watch.
         if self.chat.acp.sessions.get(&session).is_none_or(|s| s.status == SessionStatus::Closed) {
+            self.chat.changes.first_read_since.clear();
             return None;
         }
-        let cwd = self.chat_cwd(&session)?;
+        let Some(cwd) = self.chat_cwd(&session) else {
+            self.chat.changes.first_read_since.clear();
+            return None;
+        };
+        let skeleton = self.time_first_read(&session);
         let tools = self.chat.acp.tool_calls.get(&session).map_or(&[][..], Vec::as_slice);
         let trigger = (tools.len(), settled(tools), ui::chat::turn_active(&self.chat.acp, &session));
         let now = self.now;
@@ -189,7 +220,7 @@ impl State {
             Some(r) if r.cwd == cwd => {
                 let due = now + REFRESH_DEBOUNCE;
                 self.chat.changes.refreshed.insert(session.clone(), Refresh { cwd: cwd.clone(), trigger, due: Some(due) });
-                return Some(due);
+                return [Some(due), skeleton].into_iter().flatten().reduce(f64::min);
             }
             _ => true,
         };
@@ -200,7 +231,8 @@ impl State {
         if self.git_view_shows(&cwd) && self.chat_changes(&session).is_some_and(|v| self.chat_changes_new(&session, &v.changes)) {
             self.mark_changes_seen(&session);
         }
-        self.chat.changes.refreshed.get(&session).and_then(|r| r.due)
+        let due = self.chat.changes.refreshed.get(&session).and_then(|r| r.due);
+        [due, skeleton].into_iter().flatten().reduce(f64::min)
     }
 
     fn refresh_chat_folder(&mut self, session: &str, cwd: &str) {
@@ -253,11 +285,14 @@ impl State {
             return true;
         }
         let Some(project) = self.active_project() else { return false };
+        let sheet = self.overlays.is_open(crate::git::GIT_SHEET) && self.git_sheet_cwd().is_some_and(|c| normalize_path(&c) == key);
+        if sheet {
+            return true;
+        }
         if self.git_cwd().is_none_or(|g| normalize_path(&g) != key) {
             return false;
         }
-        let panel = self.layout.record.side_panel_visible && self.layout.tab(&project.id) == model::shell_layout::Tab::Changes;
-        panel || self.overlays.is_open(crate::git::GIT_SHEET)
+        self.layout.record.side_panel_visible && self.layout.tab(&project.id) == model::shell_layout::Tab::Changes
     }
 
     /// Opens or closes a chat's Changes panel; opening counts its changes as seen.
@@ -280,15 +315,17 @@ impl State {
         }
     }
 
-    /// "Open in Git": on the desktop, the Git tab of the chat's own folder (its worktree), as
-    /// `GitPanel cwd={tab.cwd}`; on the phone the Git sheet, which shows the project's folder.
+    /// "Open in Git": the chat's own folder (its worktree), in a Git tab on the desktop
+    /// (`GitPanel cwd={tab.cwd}`) and in the Git sheet on the phone (`openGitSheet(session.cwd)`).
     pub(crate) fn open_git_changes(&mut self, session: &str, phone: bool) {
         self.chat.changes.open = None;
+        let cwd = self.chat_cwd(session);
         if phone {
-            self.overlays.open(crate::git::GIT_SHEET);
+            // A chat with no folder of its own: the project's sheet.
+            self.open_git_sheet(cwd);
             return;
         }
-        let Some(cwd) = self.chat_cwd(session) else { return };
+        let Some(cwd) = cwd else { return };
         log::info!("[chat-changes] open the Git tab for the chat's folder");
         self.workspace.step(model::workspace::Event::AddGitTab(cwd, None));
     }

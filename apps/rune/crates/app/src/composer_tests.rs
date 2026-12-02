@@ -701,3 +701,15 @@ fn the_launcher_composer_flies_down_into_the_new_chat() {
     assert!(rest[1] > launcher[1] + 100.0, "the chat's composer rests below the launcher's: {rest:?} vs {launcher:?}");
     assert!((start[1] - launcher[1]).abs() < (rest[1] - launcher[1]).abs() / 2.0, "it starts from the launcher's place: start {start:?}, launcher {launcher:?}, rest {rest:?}");
 }
+
+#[test]
+fn a_send_while_another_launch_runs_says_so_and_keeps_that_launch() {
+    let mut s = crate::tests::showing_alpha();
+    launching_in_alpha(&mut s);
+    let sent = s.sync.sent.len();
+    s.launch_from(&Host::Launcher("p-b".into()));
+    let titles: Vec<String> = s.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert!(titles.contains(&"A chat is still starting".to_owned()), "{titles:?}");
+    assert_eq!(s.composer.launching.as_ref().map(|l| l.project_id.as_str()), Some("p-a"), "alpha's launch goes on");
+    assert_eq!(s.sync.sent.len(), sent, "nothing is spawned");
+}

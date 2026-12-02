@@ -64,6 +64,12 @@ pub(crate) enum Pending {
     /// An index reload the ACP store asked for (`RefreshSessionIndex`).
     IndexReload(Box<model::acp::Effect>),
     Write(String),
+    /// A project's terminal layout (`terminals/<id>`): a failed write is tried again.
+    WriteTerminalLayout(String),
+    /// The terminal layout read again just before a write, to merge into what it holds now.
+    RefreshTerminalLayout(String),
+    /// The terminal layout read again after the first read failed.
+    RereadTerminalLayout(String),
     WritePrefs(String),
     /// A host command; a refusal shows as a toast with this text.
     Host(&'static str),
@@ -412,6 +418,7 @@ impl State {
                 crate::host::Fetch::Skills(root) => self.skills_listed(root, result),
                 crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
                 crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
+                crate::host::Fetch::ProjectIcon { project, path } => self.project_icon_fetched(project, path, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
@@ -714,16 +721,32 @@ impl State {
             },
             Pending::ReadTerminals { project_id, record } => {
                 let terminals = match result {
-                    Ok(reply) => stored_value(reply)
-                        .and_then(|layout| layout.get("terminals").cloned())
-                        .and_then(|list| serde_json::from_value(list).ok()),
+                    Ok(reply) => {
+                        let list = stored_value(reply).and_then(|layout| layout.get("terminals").cloned());
+                        self.terminal_layout_read(&project_id, list.as_ref());
+                        list.and_then(|list| serde_json::from_value(list).ok())
+                    }
                     Err(e) => {
-                        log::warn!("[app] reading the terminal layout of {project_id} failed: {}", e.code);
+                        log::warn!("[app] reading a terminal layout failed: {}", e.code);
+                        // Read again later: no layout save runs until it is read.
+                        self.terminal_layout_unread(&project_id);
                         None
                     }
                 };
                 self.workspace_read(&project_id, record, terminals);
             }
+            Pending::WriteTerminalLayout(project_id) => self.terminal_layout_written(&project_id, result.map(|_| ())),
+            Pending::RefreshTerminalLayout(project_id) => self.terminal_layout_refreshed(&project_id, result.map(stored_value)),
+            Pending::RereadTerminalLayout(project_id) => match result.map(stored_value) {
+                Ok(layout) => {
+                    let list = layout.and_then(|layout| layout.get("terminals").cloned());
+                    self.terminal_layout_read(&project_id, list.as_ref());
+                }
+                Err(e) => {
+                    log::warn!("[app] reading a terminal layout again failed: {}", e.code);
+                    self.terminal_layout_unread(&project_id);
+                }
+            },
             Pending::Write(key) => {
                 if let Err(e) = result {
                     log::warn!("[app] writing {key} failed: {}: {}", e.code, e.message);
@@ -1142,3 +1165,7 @@ fn parse_chat_list(value: Value) -> Result<(Vec<Chat>, Vec<(String, String)>), &
 #[cfg(test)]
 #[path = "sync_chat_tests.rs"]
 mod sync_chat_tests;
+
+#[cfg(test)]
+#[path = "sync_ledger_tests.rs"]
+mod sync_ledger_tests;

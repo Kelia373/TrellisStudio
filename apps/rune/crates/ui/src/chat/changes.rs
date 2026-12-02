@@ -43,8 +43,10 @@ pub struct Spec<'a> {
     pub open: bool,
     pub phone: bool,
     pub mark: Option<Mark>,
-    /// The first Git read for the folder is still out: the skeleton shows.
+    /// The first Git read for the folder is still out: no empty state shows.
     pub first_read: bool,
+    /// That read has taken `SKELETON_DELAY_MS` (400 ms): the skeleton shows.
+    pub skeleton: bool,
     /// The discard's error, else Git status's.
     pub error: Option<&'a str>,
     pub phase: Phase,
@@ -231,7 +233,7 @@ pub fn panel<S: 'static>(t: &'static Tokens, spec: &Spec<'_>, actions: &Actions<
     }
     let mut body = col().key(format!("{}-panel", spec.key)).w_full().child(title);
 
-    if spec.first_read && is_git && count == 0 && spec.error.is_none() {
+    if spec.first_read && spec.skeleton && is_git && count == 0 && spec.error.is_none() {
         body = body.child(skeleton(t));
     }
 
@@ -384,7 +386,7 @@ pub fn segment<S: 'static>(t: &'static Tokens, spec: &Spec<'_>, actions: &Action
         .label("Changed files")
         .child(panel(t, spec, actions))
         .open(open)
-        .placement(Placement::BottomEnd)
+        .placement(if spec.phone { Placement::BottomEnd } else { Placement::LeftStart })
         .width(if spec.phone { 340.0 } else { 360.0 })
         .padding(4.0)
         .on_close(move |s: &mut S| match phase {

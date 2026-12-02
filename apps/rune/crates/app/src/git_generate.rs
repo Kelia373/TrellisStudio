@@ -70,12 +70,28 @@ impl State {
     }
 
     pub fn git_staged_count(&self) -> usize {
-        self.git_cwd().and_then(|cwd| self.git.cache.commit_context(&cwd).map(|c| c.staged_count as usize)).unwrap_or(0)
+        self.git_cwd().map_or(0, |cwd| self.git_staged_count_in(&cwd))
+    }
+
+    pub fn git_staged_count_in(&self, cwd: &str) -> usize {
+        self.git.cache.commit_context(cwd).map_or(0, |c| c.staged_count as usize)
+    }
+
+    /// `canGenerate` on the panel's working copy.
+    pub fn git_can_generate(&self) -> bool {
+        self.git_cwd().is_some_and(|cwd| self.git_can_generate_in(&cwd))
     }
 
     /// `canGenerate`.
-    pub fn git_can_generate(&self) -> bool {
-        self.git_staged_count() > 0 && !self.git.generating && !self.git.committing && !self.git.pushing && !self.git.mutating
+    pub fn git_can_generate_in(&self, cwd: &str) -> bool {
+        self.git_staged_count_in(cwd) > 0 && !self.git.generating && !self.git.committing && !self.git.pushing && !self.git.mutating
+    }
+
+    /// Whether a commit box on `cwd` is on screen: the panel's, or a Git tab's.
+    pub(crate) fn git_shows_box(&self, cwd: &str) -> bool {
+        let key = model::workspace::normalize_path(cwd);
+        let same = |c: &String| model::workspace::normalize_path(c) == key;
+        self.git_cwd().as_ref().is_some_and(same) || self.git_other_cwds().iter().any(same)
     }
 
     /// The staged paths of `cwd`, each once, in status order.
@@ -89,17 +105,25 @@ impl State {
         paths
     }
 
-    /// `handleGenerateMessage`.
+    /// `handleGenerateMessage` on the panel's working copy.
+    #[cfg(test)]
     pub(crate) fn git_generate_message(&mut self) {
+        if let Some(cwd) = self.git_cwd() {
+            self.git_generate_message_in(&cwd);
+        }
+    }
+
+    /// `handleGenerateMessage` for `cwd`'s commit box (the panel's or a Git tab's).
+    pub(crate) fn git_generate_message_in(&mut self, cwd: &str) {
         if self.git.generating || self.git.committing || self.git.pushing || self.git.mutating {
             return;
         }
-        let Some(cwd) = self.git_cwd() else { return };
+        let cwd = cwd.to_owned();
         if !self.git_has_usable_agent() {
             self.toast_error("Configure and select an ACP agent before generating a commit message", "");
             return;
         }
-        let staged = self.git_staged_count();
+        let staged = self.git_staged_count_in(&cwd);
         if staged == 0 {
             self.toast_error("Stage files before generating a commit message", "");
             return;
@@ -155,7 +179,7 @@ impl State {
         let mut asked = run.paths.clone();
         latest.sort();
         asked.sort();
-        if self.git_cwd().as_deref() != Some(run.cwd.as_str()) || self.git.generation_token != run.token || latest != asked {
+        if !self.git_shows_box(&run.cwd) || self.git.generation_token != run.token || latest != asked {
             return self.git_generation_failed(CHANGED);
         }
         let diff = staged_diff(&sections);
@@ -187,13 +211,14 @@ impl State {
     pub(crate) fn git_generation_resolved(&mut self, value: &Value) {
         let Some(run) = self.git.generation.take() else { return };
         self.git.generating = false;
-        if self.git_cwd().as_deref() != Some(run.cwd.as_str()) || self.git.generation_token != run.token {
+        if !self.git_shows_box(&run.cwd) || self.git.generation_token != run.token {
             self.toast_error("Repository changed during generation. Generated message was discarded", "");
             return;
         }
         let field = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-        self.git.summary = TextEdit::new(field("summary"));
-        self.git.description = TextEdit::new(field("description"));
+        let (summary, description, _) = self.git_draft_mut(&run.cwd);
+        *summary = TextEdit::new(field("summary"));
+        *description = TextEdit::new(field("description"));
         log::info!("[git] commit message generated");
         self.toasts.push(self.now, ToastKind::Success, "Commit message generated", None);
     }

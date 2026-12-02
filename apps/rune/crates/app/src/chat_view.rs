@@ -143,7 +143,7 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
             .grow(1.0)
             .min_h(0.0)
             .child(body)
-            .child(rail.pin(Some(12.0), Some(12.0), None, None)),
+            .child(rail.pin(None, Some(12.0), Some(12.0), None)),
         None => body,
     };
     let body = match s.transport_pill_shown() {
@@ -233,6 +233,7 @@ fn changes_segment(s: &State, t: &'static Tokens, session_id: &str, phone: bool,
         phone,
         mark,
         first_read: view.first_read,
+        skeleton: s.changes_skeleton_shown(session_id),
         error: error.as_deref(),
         phase: if open { s.chat.changes.phase(session_id) } else { ui::chat::changes::Phase::Idle },
         turn_active: ui::chat::turn_active(&s.chat.acp, session_id),

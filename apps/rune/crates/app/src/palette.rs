@@ -232,7 +232,7 @@ fn item(s: &State, t: &'static Tokens, heading: Heading, r: &Row, index: usize, 
     let agent_command = matches!(r.id.as_str(), "new-chat" | "new-quick-chat" | "launch-agent");
     let first_agent = agent_command.then(|| s.composer.agents.first()).flatten();
     let badge = match (project, first_agent) {
-        (Some(p), _) => ui::shell::project_badge(t, &p.name, &p.color),
+        (Some(p), _) => crate::project_icons::view(s, t, p, 16.0),
         (None, Some(agent)) => crate::agent_icons::view(s, t, &crate::agent_icons::config_data(agent), 16.0),
         (None, None) => icon(glyph(&r.id), 16.0).color(if lit { c.foreground } else { c.muted_foreground }),
     };

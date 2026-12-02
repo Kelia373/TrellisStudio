@@ -66,6 +66,23 @@ fn the_segment_lists_only_the_files_the_chat_changed() {
     assert_eq!(rt.state.chat.changes.open, None, "a row closes the panel to open its file");
 }
 
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no {key}")).rect
+}
+
+#[test]
+fn the_rail_sits_at_the_chats_top_right_and_opens_its_panel_to_the_left() {
+    let mut rt = changed_chat();
+    let [cx, cy, cw, _] = rect(&rt, &format!("chat-status-{CHAT}"));
+    let [rx, ry, rw, _] = rect(&rt, &format!("chat-status-rail-{CHAT}"));
+    assert_eq!((cx + cw - (rx + rw), ry - cy), (12.0, 12.0), "12 points in from the chat's top right (`right-3 top-3`)");
+    tap(&mut rt, &format!("{KEY}-segment"));
+    let [sx, sy, _, _] = rect(&rt, &format!("{KEY}-popover-trigger"));
+    let [px, py, pw, _] = rect(&rt, &format!("{KEY}-popover-content"));
+    assert!(px + pw <= sx, "the panel opens to the segment's left");
+    assert_eq!(py, sy, "aligned to the segment's top");
+}
+
 #[test]
 fn discard_all_runs_on_the_git_driver_with_repository_paths() {
     let mut rt = changed_chat();
@@ -244,4 +261,40 @@ fn discard_is_for_git_folders_only_and_ends_its_own_chats_phase() {
     rt.state.chat_discard_settled("chat-2".into(), "/w2".into(), "/w2".into(), Some("boom".into()));
     assert_eq!(rt.state.chat.changes.phase(CHAT), ui::chat::changes::Phase::Confirm);
     assert!(!rt.state.chat.changes.errors.contains_key(CHAT));
+}
+
+#[test]
+fn open_in_git_on_the_phone_shows_the_chats_own_folder() {
+    let mut rt = changed_chat();
+    rt.state.open_git_changes(CHAT, true);
+    assert!(rt.state.overlays.is_open(crate::git::GIT_SHEET));
+    assert_eq!(rt.state.git_sheet_cwd().as_deref(), Some("/work"), "the sheet is on the chat's folder");
+    assert!(rt.state.git_other_cwds().contains(&"/work".to_owned()) || rt.state.git_cwd().as_deref() == Some("/work"), "the sheet's folder is read");
+    assert!(rt.state.git_view_shows("/work"), "the open sheet counts as looking");
+    assert!(!rt.state.git_view_shows("/elsewhere"));
+    rt.state.close(crate::git::GIT_SHEET);
+    rt.state.status = client::link::Status::Live;
+    rt.state.git_tick();
+    assert!(rt.state.git.sheet.is_none(), "a closed sheet forgets its folder");
+}
+
+#[test]
+fn the_changes_skeleton_waits_400_ms_into_the_first_read() {
+    let mut rt = changed_chat();
+    rt.state.status = client::link::Status::Live;
+    let key = model::workspace::normalize_path("/work");
+    rt.state.git.cache.statuses.remove(&key);
+    rt.state.git.cache.diff_stats.remove(&key);
+    rt.state.git.cache.bump_status_revision();
+    assert!(rt.state.chat_changes(CHAT).expect("a view").first_read);
+    rt.state.now = 10.0;
+    let due = rt.state.chat_changes_tick().expect("a wake for the skeleton");
+    assert!((due - 10.4).abs() < 1e-9, "due {due}");
+    assert!(!rt.state.changes_skeleton_shown(CHAT), "no skeleton before 400 ms");
+    rt.state.now = 10.39;
+    rt.state.chat_changes_tick();
+    assert!(!rt.state.changes_skeleton_shown(CHAT));
+    rt.state.now = 10.4;
+    rt.state.chat_changes_tick();
+    assert!(rt.state.changes_skeleton_shown(CHAT), "the skeleton shows after 400 ms");
 }
