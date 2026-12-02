@@ -96,8 +96,9 @@ fn stop_server() {
 fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<State> {
     let saved = window::load(&paths.window_file());
     window::track(&paths.window_file());
-    if paths::Os::CURRENT != paths::Os::Mac {
-        troupe_app::set_shell_bar(menu::bar);
+    let titlebar = paths::Os::CURRENT != paths::Os::Mac;
+    if titlebar {
+        troupe_app::set_shell_bar(troupe_app::ShellBar { height: menu::HEIGHT, build: menu::bar });
     }
     troupe_app::set_notifier(services::notify_notice);
     troupe_app::set_explorer_openers(troupe_app::ExplorerOpeners { open_external: services::open_external, reveal: services::reveal_path });
@@ -131,6 +132,9 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
     // File > Quit and the tray's Quit end the app. Windows closes for good.
     if !cfg!(target_os = "windows") {
         app = app.keep_running();
+    }
+    if titlebar {
+        app = app.titlebar(rune::Titlebar::new(menu::HEIGHT));
     }
     if paths::Os::CURRENT == paths::Os::Mac {
         app = app.standard_menus();

@@ -246,9 +246,15 @@ pub struct Launch {
     pub route: Route,
 }
 
-/// A bar the desktop shell draws above the frame (the in-window app menu on Linux and
-/// Windows). It may push its open menus onto the overlay layer.
-pub type ShellBar = fn(&State, &'static Tokens, &mut Vec<rune::El>) -> rune::El;
+/// A bar the desktop shell draws above every screen (the in-window app menu on Linux and
+/// Windows), which the shell makes the window's titlebar. `build` may push its open menus onto
+/// the overlay layer.
+#[derive(Clone, Copy)]
+pub struct ShellBar {
+    /// The bar's height in view points, its bottom rule included.
+    pub height: f32,
+    pub build: fn(&State, &'static Tokens, &mut Vec<rune::El>) -> rune::El,
+}
 
 static SHELL_BAR: OnceLock<ShellBar> = OnceLock::new();
 

@@ -19,6 +19,18 @@ const RAIL_TOGGLE: &str = "Expand or collapse projects";
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
+    let mut layer = Vec::new();
+    let root = screen(s, t, cx, &mut layer);
+    let Some(bar) = crate::shell_bar() else { return ui::overlay::root(root, layer) };
+    // Rune takes the height in window points and the bar lays out in zoomed ones.
+    cx.titlebar_height(bar.height * s.zoom.factor());
+    cx.caption_color(t.colors.foreground);
+    let bar = (bar.build)(s, t, &mut layer);
+    ui::overlay::root(col().w_full().h_full().child(bar).child(root.grow(1.0).min_h(0.0)), layer)
+}
+
+/// The screen under the shell's bar, keyed `ROOT`; its overlays go onto `layer`.
+fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, layer: &mut Vec<El>) -> El {
     // The composers this frame draws record themselves: a page drop lands only in one of them.
     s.composer.attach.shown.borrow_mut().clear();
     // The HTML preview panes this frame draws record themselves; one not drawn closes.
@@ -30,48 +42,47 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let phone = size.is_some_and(|[w, _]| w <= PHONE_MAX_WIDTH);
     let window = size.map_or((1280.0, 800.0), |[w, h]| (w, h));
     let root = row().key(ROOT).w_full().h_full().fill(t.colors.background);
-    let mut layer = Vec::new();
-    if let Some(screen) = crate::first_run_view::screen(s, t, phone, &mut layer) {
+    if let Some(screen) = crate::first_run_view::screen(s, t, phone, layer) {
         // Onboarding's project step opens the new project modal over its screen.
-        crate::rail_forms::build(s, t, phone, window.1, &mut layer);
-        crate::new_project_view::build_picker(s, t, phone, window.1, &mut layer);
-        return ui::overlay::root(root.child(screen), layer);
+        crate::rail_forms::build(s, t, phone, window.1, layer);
+        crate::new_project_view::build_picker(s, t, phone, window.1, layer);
+        return root.child(screen);
     }
     if let Route::NotFound(path) = &s.route {
         return root.child(not_found(t, path));
     }
     let root = if phone {
-        let main = if s.route == Route::Snapshots { crate::snapshots_view::page(s, t, true) } else { workspace_main(s, t, &mut layer) };
+        let main = if s.route == Route::Snapshots { crate::snapshots_view::page(s, t, true) } else { workspace_main(s, t, layer) };
         root.child(crate::phone::frame(s, t, main))
     } else {
-        root.children(desktop_frame(s, t, cx, &mut layer))
+        root.children(desktop_frame(s, t, cx, layer))
     };
-    crate::rail_menus::build(s, t, &mut layer);
-    crate::rail_forms::build(s, t, phone, window.1, &mut layer);
-    crate::worktrees_view::build(s, t, phone, &mut layer);
-    crate::phone::sheets(s, t, window, &mut layer);
-    crate::theme_picker::build(s, t, phone, &mut layer);
-    crate::palette::build(s, t, phone, window, &mut layer);
-    crate::chat_view::layer(s, t, &mut layer);
-    crate::chat_view::selection_layer(s, t, cx, phone, &mut layer);
-    crate::composer_attach::layer(s, t, window, &mut layer);
-    crate::keys::build(s, t, window.1, &mut layer);
-    crate::term_menu::build(s, t, &mut layer);
-    crate::term_close::build(s, t, phone, &mut layer);
-    crate::command_history::build(s, t, phone, window.1, &mut layer);
-    crate::git_view::dialogs(s, t, &mut layer);
-    crate::automations_view::dialogs(s, t, &mut layer);
-    crate::automation_editor_view::dialogs(s, t, &mut layer);
-    crate::settings_view::build(s, t, phone, window, &mut layer);
+    crate::rail_menus::build(s, t, layer);
+    crate::rail_forms::build(s, t, phone, window.1, layer);
+    crate::worktrees_view::build(s, t, phone, layer);
+    crate::phone::sheets(s, t, window, layer);
+    crate::theme_picker::build(s, t, phone, layer);
+    crate::palette::build(s, t, phone, window, layer);
+    crate::chat_view::layer(s, t, layer);
+    crate::chat_view::selection_layer(s, t, cx, phone, layer);
+    crate::composer_attach::layer(s, t, window, layer);
+    crate::keys::build(s, t, window.1, layer);
+    crate::term_menu::build(s, t, layer);
+    crate::term_close::build(s, t, phone, layer);
+    crate::command_history::build(s, t, phone, window.1, layer);
+    crate::git_view::dialogs(s, t, layer);
+    crate::automations_view::dialogs(s, t, layer);
+    crate::automation_editor_view::dialogs(s, t, layer);
+    crate::settings_view::build(s, t, phone, window, layer);
     // Above Project settings: a folder change saved there can come back busy.
-    crate::project_busy::layer(s, t, &mut layer);
-    crate::new_project_view::build_picker(s, t, phone, window.1, &mut layer);
-    crate::agent_auth::dialog(s, t, &mut layer);
-    crate::snapshots_view::dialogs(s, t, phone, &mut layer);
-    crate::ssh_view::dialogs(s, t, &mut layer);
-    crate::bug_report::build(s, t, phone, &mut layer);
-    s.browser_layer(t, &mut layer);
-    ui::canvas::view::unmount_confirms(s, |s: &State| &s.canvases, |s: &mut State| &mut s.canvases, t, &mut layer);
+    crate::project_busy::layer(s, t, layer);
+    crate::new_project_view::build_picker(s, t, phone, window.1, layer);
+    crate::agent_auth::dialog(s, t, layer);
+    crate::snapshots_view::dialogs(s, t, phone, layer);
+    crate::ssh_view::dialogs(s, t, layer);
+    crate::bug_report::build(s, t, phone, layer);
+    s.browser_layer(t, layer);
+    ui::canvas::view::unmount_confirms(s, |s: &State| &s.canvases, |s: &mut State| &mut s.canvases, t, layer);
     s.sync_canvas_slots(cx, phone, !layer.is_empty());
     s.sync_browser_panes(cx, phone);
     layer.push(
@@ -89,13 +100,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 },
             )),
     );
-    match crate::shell_bar().filter(|_| !phone) {
-        Some(bar) => {
-            let bar = bar(s, t, &mut layer);
-            ui::overlay::root(col().w_full().h_full().child(bar).child(root.grow(1.0).min_h(0.0)), layer)
-        }
-        None => ui::overlay::root(root, layer),
-    }
+    root
 }
 
 fn workspace(s: &mut State) -> &mut ui::workspace::Workspace {

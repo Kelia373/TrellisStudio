@@ -1,7 +1,8 @@
 //! The app menu: File, Edit, View, Window and Help, item for item as the Tauri app builds it
 //! (`build_app_menu` in `src-tauri/src/lib.rs`, with its ids). macOS gets it in the native
 //! menu bar (Rune's standard menus add Edit and Minimize); Linux and Windows draw it in the
-//! window, above the shell. Toggle DevTools has no Rune equivalent and is gone.
+//! window, above every screen, where it is also Windows' titlebar. Toggle DevTools has no Rune
+//! equivalent and is gone.
 //!
 //! One table (`menus`) and one dispatch (`run`) serve both bars.
 
@@ -170,11 +171,16 @@ fn key(title: &str) -> String {
     format!("app-menu-{}", title.to_ascii_lowercase())
 }
 
-/// The in-window menu bar (Linux, Windows): a 28 px row of the five menus over the shell. A
-/// submenu opens on a press; with one open, hovering another title opens that one instead.
+/// The in-window menu bar's height, its 1 point bottom rule included.
+pub const HEIGHT: f32 = 28.0;
+
+/// The in-window menu bar (Linux, Windows): a [`HEIGHT`] row of the five menus over every
+/// screen, and on Windows the window's titlebar, its free end dragging the window under the
+/// caption buttons Rune draws there. A submenu opens on a press; with one open, hovering
+/// another title opens that one instead.
 pub fn bar(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
     let c = &t.colors;
-    let mut bar = row().key("app-menu-bar").role("menubar").w_full().h(27.0).px(4.0).items_center();
+    let mut bar = row().key("app-menu-bar").role("menubar").w_full().h(HEIGHT - 1.0).px(4.0).items_center();
     let any_open = menus(Os::CURRENT).iter().any(|m| s.overlays.is_open(&key(m.title)));
     for menu in menus(Os::CURRENT) {
         let overlay = key(menu.title);
