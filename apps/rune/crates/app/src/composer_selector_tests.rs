@@ -362,6 +362,53 @@ fn the_launchers_model_pick_is_applied_to_its_new_chat() {
     assert!(s.composer.launch_holds.is_empty());
 }
 
+/// A launch from alpha's launcher with the agent's saved record: the new session lists sonnet
+/// (current) and opus. Returns the state and the `set_model` calls.
+fn launch_with_saved(saved: Value, pick: Option<SelectorAct>) -> (crate::State, Vec<(u64, Value)>) {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(crate::tests::read_reply(7, Value::Null));
+    s.apply(crate::tests::read_reply(8, Value::Null));
+    s.agents_loaded(Some(serde_json::from_str(SAVED).unwrap()));
+    s.last_agent_loaded(Some(json!({ "agentId": "agent-1", "mode": "acp" })));
+    s.chat.saved_picks.insert("agent-1".into(), crate::controls::SavedPicks::Read(saved));
+    s.open_new_chat(None, None, "test");
+    let host = Host::Launcher("p-a".into());
+    if let Some(act) = pick {
+        s.selector_act(&host, act, &mut rune::Tx::default());
+    }
+    s.draft_mut(&host).edit.insert("go");
+    s.composer_send(&host);
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-9" }))));
+    let models = json!({ "currentModelId": "sonnet", "availableModels": [
+        { "modelId": "sonnet", "name": "Sonnet" }, { "modelId": "opus", "name": "Opus" }
+    ]});
+    s.launch_created("agent-9".into(), Ok(Some(json!({ "sessionId": "chat-9", "models": models }))));
+    s.flush_chat();
+    let set = store_calls_of(&s, WsRequestType::SetModel);
+    (s, set)
+}
+
+#[test]
+fn a_new_chat_starts_on_the_saved_model_the_launcher_shows() {
+    let (s, set) = launch_with_saved(json!({ "modelId": "opus" }), None);
+    assert_eq!(set.last().map(|(_, p)| (p["sessionId"].clone(), p["modelId"].clone())), Some((json!("chat-9"), json!("opus"))));
+    assert!(store_calls_of(&s, WsRequestType::SendPrompt).is_empty(), "the first prompt waits for the saved model");
+}
+
+#[test]
+fn a_saved_model_the_new_session_does_not_list_is_dropped() {
+    let (s, set) = launch_with_saved(json!({ "modelId": "gone" }), None);
+    assert!(set.is_empty(), "no set_model for a model the session does not list");
+    assert_eq!(store_calls_of(&s, WsRequestType::SendPrompt).len(), 1, "the prompt goes on the agent's model");
+}
+
+#[test]
+fn an_option_picked_in_the_launcher_keeps_the_saved_model() {
+    let act = SelectorAct::SetOption { option_id: "effort".into(), value: "high".into() };
+    let (_, set) = launch_with_saved(json!({ "modelId": "opus" }), Some(act));
+    assert_eq!(set.last().map(|(_, p)| p["modelId"].clone()), Some(json!("opus")), "the saved model still applies");
+}
+
 #[test]
 fn a_launch_prompt_held_for_picks_that_never_settle_goes_after_the_timeout() {
     let mut s = crate::tests::showing_alpha();
