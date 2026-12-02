@@ -206,26 +206,32 @@ async fn a_client_with_the_token_initializes_lists_the_read_tools_and_calls_one(
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let tools = message(&body);
-    let mut names: Vec<&str> = tools["result"]["tools"]
+    let read_only: std::collections::BTreeMap<&str, bool> = tools["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|tool| tool["name"].as_str())
+        .map(|tool| {
+            (
+                tool["name"].as_str().unwrap(),
+                tool["annotations"]["readOnlyHint"] == true,
+            )
+        })
         .collect();
-    names.sort_unstable();
     assert_eq!(
-        names,
-        [
-            "get_thread_status",
-            "list_agents",
-            "list_projects",
-            "list_threads",
-            "read_thread"
-        ]
+        read_only,
+        std::collections::BTreeMap::from([
+            ("cancel_thread", false),
+            ("get_thread_status", true),
+            ("list_agents", true),
+            ("list_pending_approvals", true),
+            ("list_projects", true),
+            ("list_threads", true),
+            ("read_thread", true),
+            ("respond_approval", false),
+            ("send_to_thread", false),
+            ("start_thread", false),
+        ])
     );
-    for tool in tools["result"]["tools"].as_array().unwrap() {
-        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
-    }
 
     let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "list_projects", "arguments": {}}});
@@ -270,7 +276,8 @@ fn settings_read_as_off_when_missing_or_unreadable() {
         settings::load_for_test(&path),
         McpSettings {
             enabled: true,
-            port: DEFAULT_PORT
+            port: DEFAULT_PORT,
+            allow_approvals: false,
         }
     );
 }
@@ -327,4 +334,145 @@ async fn the_local_listener_falls_back_past_a_taken_port_asks_for_the_token_and_
     }
     assert!(refused, "a stopped listener refuses new connections");
     drop(taken);
+}
+
+/// Initialize a client on `app` and return a function that calls one tool and
+/// gives back its `result`.
+async fn call_tool(app: &axum::Router, name: &str, arguments: Value, peer: Option<&str>) -> Value {
+    let authorized = || {
+        let mut builder = post().header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        if let Some(peer) = peer {
+            builder = builder.extension(axum::extract::ConnectInfo(
+                peer.parse::<std::net::SocketAddr>().unwrap(),
+            ));
+        }
+        builder
+    };
+    let (_, headers, _) = send(
+        app,
+        authorized()
+            .body(Body::from(initialize().to_string()))
+            .unwrap(),
+    )
+    .await;
+    let session = headers
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let with_session = |builder: axum::http::request::Builder| match &session {
+        Some(id) => builder.header("mcp-session-id", id),
+        None => builder,
+    };
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    send(
+        app,
+        with_session(authorized())
+            .body(Body::from(initialized.to_string()))
+            .unwrap(),
+    )
+    .await;
+    let call = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}});
+    let (_, _, body) = send(
+        app,
+        with_session(authorized())
+            .body(Body::from(call.to_string()))
+            .unwrap(),
+    )
+    .await;
+    message(&body)["result"].clone()
+}
+
+fn shared_app(flags: crate::web::capabilities::WriteFlags) -> axum::Router {
+    let control = control();
+    router_with(
+        Some(Arc::new(WebAuth::new(WebAuthToken::new(TOKEN).unwrap()))),
+        Exposure::Shared(flags),
+        Arc::new(move || Some(Arc::clone(&control))),
+    )
+}
+
+fn text(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn write_tools_follow_the_hosts_remote_write_rules() {
+    use crate::web::capabilities::WriteFlags;
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let start = json!({"project_id": "nope", "prompt": "hello"});
+    let view_only = WriteFlags {
+        allow_remote_writes: false,
+        shared_live_writes_denied: false,
+    };
+
+    // A remote caller on a host without --allow-remote-writes only reads.
+    let shared = shared_app(view_only);
+    let result = call_tool(
+        &shared,
+        "start_thread",
+        start.clone(),
+        Some("203.0.113.24:5000"),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert!(text(&result).contains("read but not change"), "{result}");
+
+    // A caller whose address the host cannot tell is refused too.
+    let result = call_tool(&shared, "cancel_thread", json!({"thread_id": "t"}), None).await;
+    assert!(text(&result).contains("read but not change"), "{result}");
+
+    // A loopback caller reaches thread control, which names the bad project.
+    let result = call_tool(
+        &shared,
+        "start_thread",
+        start.clone(),
+        Some("127.0.0.1:5000"),
+    )
+    .await;
+    assert!(
+        text(&result).contains("No project with ID nope"),
+        "{result}"
+    );
+
+    // Shared-live in view-only mode refuses even loopback.
+    let denied = shared_app(WriteFlags {
+        allow_remote_writes: true,
+        shared_live_writes_denied: true,
+    });
+    let result = call_tool(
+        &denied,
+        "send_to_thread",
+        json!({"thread_id": "t", "text": "hi"}),
+        Some("127.0.0.1:5000"),
+    )
+    .await;
+    assert!(text(&result).contains("read but not change"), "{result}");
+
+    // The desktop's own listener lets its caller write.
+    let local = app(Some(TOKEN));
+    let result = call_tool(&local, "start_thread", start, None).await;
+    assert!(
+        text(&result).contains("No project with ID nope"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn approvals_are_answered_only_when_the_user_allowed_it() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    settings::set_approvals_for_test(false);
+    let local = app(Some(TOKEN));
+    let answer = json!({"request_id": "perm-1", "option_id": "allow"});
+    let result = call_tool(&local, "respond_approval", answer.clone(), None).await;
+    assert_eq!(result["isError"], true);
+    assert!(text(&result).contains("answer it in Troupe"), "{result}");
+
+    settings::set_approvals_for_test(true);
+    let result = call_tool(&local, "respond_approval", answer, None).await;
+    assert_eq!(result["isError"], true, "no such request: {result}");
+    assert!(!text(&result).contains("answer it in Troupe"), "{result}");
+    settings::set_approvals_for_test(false);
 }

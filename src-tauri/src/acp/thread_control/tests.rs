@@ -120,6 +120,9 @@ fn every_error_has_a_stable_code_and_a_next_step() {
         ThreadControlError::UnknownThread("t".into()),
         ThreadControlError::Busy("t".into()),
         ThreadControlError::Stopped("t".into()),
+        ThreadControlError::UnknownApproval("r".into()),
+        ThreadControlError::ApprovalOption("o".into()),
+        ThreadControlError::AnswerInTroupe("r".into()),
         ThreadControlError::Failed("boom".into()),
     ];
     let codes: HashSet<_> = errors.iter().map(ThreadControlError::code).collect();
@@ -197,13 +200,58 @@ fn concurrent_starts_cannot_pass_the_running_cap_and_free_their_place_when_done(
     runtime.block_on(async {
         let mut held = Vec::new();
         for _ in 0..MAX_RUNNING_THREADS {
-            held.push(control.reserve_running(&acp).await.expect("a place is free"));
+            held.push(
+                control
+                    .reserve_running(&acp)
+                    .await
+                    .expect("a place is free"),
+            );
         }
         assert!(matches!(
             control.reserve_running(&acp).await,
             Err(ThreadControlError::TooManyRunning)
         ));
         held.pop();
-        assert!(control.reserve_running(&acp).await.is_ok(), "a finished start frees its place");
+        assert!(
+            control.reserve_running(&acp).await.is_ok(),
+            "a finished start frees its place"
+        );
     });
+}
+
+#[test]
+fn an_approval_carries_its_title_and_options_from_the_request() {
+    let request = serde_json::json!({
+        "requestId": "perm-1",
+        "sessionId": "s",
+        "toolCall": {"title": "Run bun test", "kind": "execute"},
+        "options": [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+            {"name": "no id"}
+        ]
+    });
+    assert_eq!(
+        approval_from_request(&request),
+        Some(Approval {
+            request_id: "perm-1".into(),
+            title: Some("Run bun test".into()),
+            options: vec![
+                ApprovalOption {
+                    option_id: "allow".into(),
+                    name: "Allow".into(),
+                    kind: Some("allow_once".into()),
+                },
+                ApprovalOption {
+                    option_id: "deny".into(),
+                    name: "Deny".into(),
+                    kind: Some("reject_once".into()),
+                },
+            ],
+        })
+    );
+    assert_eq!(
+        approval_from_request(&serde_json::json!({"options": []})),
+        None
+    );
 }

@@ -6,12 +6,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
+use axum::http::request::Parts;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use serde::{Deserialize, Serialize};
 
-use crate::acp::thread_control::{ThreadControl, ThreadControlError, MAX_STATUS_WAIT};
+use crate::acp::thread_control::{StartThread, ThreadControl, ThreadControlError, MAX_STATUS_WAIT};
+use crate::web::capabilities::{write_decision, WriteFlags};
 
 /// What a connecting AI reads first: how the tools fit together.
 pub const INSTRUCTIONS: &str = "Troupe runs AI coding agents in chats grouped by project. \
@@ -19,8 +25,12 @@ Use list_projects to find a project and list_threads to see its chats. \
 get_thread_status tells you whether a chat is working, needs the user (a permission request \
 or question waiting in Troupe), idle, or stopped, plus the start of its newest reply; pass \
 wait_seconds to wait for a working chat to settle instead of calling it in a loop. \
-read_thread returns the whole transcript in pages. Keep answers to the user short: summarize \
-the newest reply rather than reading whole transcripts aloud.";
+read_thread returns the whole transcript in pages. start_thread starts a chat in a project and \
+sends its first message; send_to_thread sends a follow-up once the chat is idle; cancel_thread \
+stops the current turn. When a chat needs the user, list_pending_approvals shows what it asks; \
+respond_approval answers only when the user turned that on in Troupe, otherwise tell the user to \
+answer in Troupe. Keep answers to the user short: summarize the newest reply rather than reading \
+whole transcripts aloud.";
 
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct ListThreadsInput {
@@ -43,6 +53,43 @@ pub struct ThreadStatusInput {
 }
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct StartThreadInput {
+    /// The project to start the chat in (a projectId from list_projects).
+    pub project_id: String,
+    /// The first message to the agent.
+    pub prompt: String,
+    /// The agent to run (an agentId from list_agents). Leave it out to use
+    /// the agent of the project's newest chat.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// A short title for the chat list.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct SendToThreadInput {
+    /// The chat's threadId.
+    pub thread_id: String,
+    /// The message to send.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct ThreadInput {
+    /// The chat's threadId.
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+pub struct RespondApprovalInput {
+    /// The requestId from list_pending_approvals.
+    pub request_id: String,
+    /// The optionId to choose, from the same request.
+    pub option_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct ReadThreadInput {
     /// The chat's threadId.
     pub thread_id: String,
@@ -59,6 +106,9 @@ pub struct ReadThreadInput {
 #[derive(Clone)]
 pub struct TroupeMcpServer {
     control: Arc<ThreadControl>,
+    /// `None` on the desktop's own listener, where every caller is this
+    /// computer's user; the shared router's write flags otherwise.
+    writes: Option<WriteFlags>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -74,11 +124,33 @@ fn refusal(tool: &str, error: &ThreadControlError) -> String {
 #[tool_router]
 impl TroupeMcpServer {
     #[must_use]
-    pub fn new(control: Arc<ThreadControl>) -> Self {
+    pub fn new(control: Arc<ThreadControl>, writes: Option<WriteFlags>) -> Self {
         Self {
             control,
+            writes,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Why this caller may not change anything, or `None` when it may. A
+    /// shared-router call with no known peer address is refused.
+    fn write_refusal(&self, tool: &str, parts: &Parts) -> Option<String> {
+        let flags = self.writes?;
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(peer)| *peer);
+        let refusal = match peer {
+            Some(peer) => write_decision(peer, flags).refusal_message(peer),
+            None => Some("this host could not tell where the request came from".to_string()),
+        };
+        refusal.map(|reason| {
+            log::info!("[troupe-mcp] {tool} refused: this caller may only read");
+            format!(
+                "This Troupe host lets connected AI read but not change anything ({reason}). \
+                 Ask the host owner to allow remote writes."
+            )
+        })
     }
 
     #[tool(
@@ -132,6 +204,139 @@ impl TroupeMcpServer {
             .await
             .map(|report| json(&report))
             .map_err(|error| refusal("get_thread_status", &error))
+    }
+
+    #[tool(
+        name = "start_thread",
+        description = "Start a chat in a project and send it its first message. Returns the threadId. The chat shows up in Troupe at once and the user can take over. Follow it with get_thread_status.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn start_thread(
+        &self,
+        Parameters(input): Parameters<StartThreadInput>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        if let Some(refusal) = self.write_refusal("start_thread", &parts) {
+            return Err(refusal);
+        }
+        self.control
+            .start(StartThread {
+                project_id: input.project_id,
+                agent_id: input.agent_id,
+                prompt: input.prompt,
+                title: input.title,
+            })
+            .await
+            .map(|started| json(&started))
+            .map_err(|error| refusal("start_thread", &error))
+    }
+
+    #[tool(
+        name = "send_to_thread",
+        description = "Send a follow-up message to a chat that is idle. A chat that is still working refuses it: wait with get_thread_status first.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn send_to_thread(
+        &self,
+        Parameters(input): Parameters<SendToThreadInput>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        if let Some(refusal) = self.write_refusal("send_to_thread", &parts) {
+            return Err(refusal);
+        }
+        self.control
+            .send(input.thread_id.clone(), input.text)
+            .await
+            .map(|()| json(&serde_json::json!({ "threadId": input.thread_id, "sent": true })))
+            .map_err(|error| refusal("send_to_thread", &error))
+    }
+
+    #[tool(
+        name = "cancel_thread",
+        description = "Stop the turn a chat is working on. The chat stays open for new messages.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn cancel_thread(
+        &self,
+        Parameters(input): Parameters<ThreadInput>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        if let Some(refusal) = self.write_refusal("cancel_thread", &parts) {
+            return Err(refusal);
+        }
+        self.control
+            .cancel(input.thread_id.clone())
+            .await
+            .map(|()| json(&serde_json::json!({ "threadId": input.thread_id, "cancelled": true })))
+            .map_err(|error| refusal("cancel_thread", &error))
+    }
+
+    #[tool(
+        name = "list_pending_approvals",
+        description = "List the permission requests a chat waits on: requestId, what the agent wants to do, and the options to answer with.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_pending_approvals(
+        &self,
+        Parameters(input): Parameters<ThreadInput>,
+    ) -> Result<String, String> {
+        self.control
+            .pending_approvals(&input.thread_id)
+            .map(|approvals| {
+                json(&serde_json::json!({
+                    "approvals": approvals,
+                    "canAnswer": super::settings::approvals_allowed(),
+                }))
+            })
+            .map_err(|error| refusal("list_pending_approvals", &error))
+    }
+
+    #[tool(
+        name = "respond_approval",
+        description = "Answer a permission request with one of its options. Works only when the user turned on 'Let connected AI answer permission requests' in Troupe; otherwise tell the user to answer in Troupe.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn respond_approval(
+        &self,
+        Parameters(input): Parameters<RespondApprovalInput>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<String, String> {
+        if !super::settings::approvals_allowed() {
+            log::info!("[troupe-mcp] respond_approval refused: approvals are off");
+            return Err(
+                "The user has not let connected AI answer permission requests. Tell the \
+                        user to answer it in Troupe."
+                    .to_string(),
+            );
+        }
+        if let Some(refusal) = self.write_refusal("respond_approval", &parts) {
+            return Err(refusal);
+        }
+        self.control
+            .respond_approval(input.request_id.clone(), input.option_id)
+            .await
+            .map(|()| json(&serde_json::json!({ "requestId": input.request_id, "answered": true })))
+            .map_err(|error| refusal("respond_approval", &error))
     }
 
     #[tool(

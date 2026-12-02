@@ -20,6 +20,9 @@ pub struct McpSettings {
     pub enabled: bool,
     #[serde(default = "default_port")]
     pub port: u16,
+    /// Connected AI may answer permission requests. Off by default.
+    #[serde(default)]
+    pub allow_approvals: bool,
 }
 
 fn default_port() -> u16 {
@@ -31,11 +34,13 @@ impl Default for McpSettings {
         Self {
             enabled: false,
             port: DEFAULT_PORT,
+            allow_approvals: false,
         }
     }
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static APPROVALS: AtomicBool = AtomicBool::new(false);
 static STORE: OnceLock<SettingsStore> = OnceLock::new();
 
 struct SettingsStore {
@@ -49,7 +54,7 @@ struct SettingsStore {
 pub fn install(state_dir: &Path) -> McpSettings {
     let path = state_dir.join(SETTINGS_FILE);
     let settings = load(&path);
-    ENABLED.store(settings.enabled, Ordering::SeqCst);
+    publish(&settings);
     if STORE
         .set(SettingsStore {
             path,
@@ -73,6 +78,17 @@ pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
 }
 
+/// Whether connected AI may answer permission requests now.
+#[must_use]
+pub fn approvals_allowed() -> bool {
+    APPROVALS.load(Ordering::SeqCst)
+}
+
+fn publish(settings: &McpSettings) {
+    ENABLED.store(settings.enabled, Ordering::SeqCst);
+    APPROVALS.store(settings.allow_approvals, Ordering::SeqCst);
+}
+
 /// The current settings; the defaults when none were installed.
 #[must_use]
 pub fn current() -> McpSettings {
@@ -91,10 +107,11 @@ pub fn update(change: impl FnOnce(&mut McpSettings)) -> Result<McpSettings, Stri
     let Some(store) = STORE.get() else {
         let mut settings = McpSettings {
             enabled: is_enabled(),
+            allow_approvals: approvals_allowed(),
             ..McpSettings::default()
         };
         change(&mut settings);
-        ENABLED.store(settings.enabled, Ordering::SeqCst);
+        publish(&settings);
         return Ok(settings);
     };
     let settings = {
@@ -102,7 +119,7 @@ pub fn update(change: impl FnOnce(&mut McpSettings)) -> Result<McpSettings, Stri
         change(&mut current);
         *current
     };
-    ENABLED.store(settings.enabled, Ordering::SeqCst);
+    publish(&settings);
     save(&store.path, &settings)?;
     log::info!(
         "[troupe-mcp] turned {} (local port {})",
@@ -137,6 +154,11 @@ fn save(path: &Path, settings: &McpSettings) -> Result<(), String> {
             log::warn!("[troupe-mcp] the settings were not saved: {error}");
             format!("The Troupe MCP settings were not saved: {error}")
         })
+}
+
+#[cfg(test)]
+pub(crate) fn set_approvals_for_test(allow: bool) {
+    APPROVALS.store(allow, Ordering::SeqCst);
 }
 
 #[cfg(test)]

@@ -99,6 +99,27 @@ pub struct ThreadPage {
     pub total: usize,
 }
 
+/// A permission request waiting for an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    pub request_id: String,
+    /// What the agent wants to do, e.g. `Run bun test`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub options: Vec<ApprovalOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalOption {
+    pub option_id: String,
+    pub name: String,
+    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct StartThread {
     pub project_id: String,
@@ -128,6 +149,9 @@ pub enum ThreadControlError {
     UnknownThread(String),
     Busy(String),
     Stopped(String),
+    UnknownApproval(String),
+    ApprovalOption(String),
+    AnswerInTroupe(String),
     Failed(String),
 }
 
@@ -146,6 +170,9 @@ impl ThreadControlError {
             Self::UnknownThread(_) => "unknown_thread",
             Self::Busy(_) => "busy",
             Self::Stopped(_) => "stopped",
+            Self::UnknownApproval(_) => "unknown_approval",
+            Self::ApprovalOption(_) => "invalid_option",
+            Self::AnswerInTroupe(_) => "answer_in_troupe",
             Self::Failed(_) => "failed",
         }
     }
@@ -182,6 +209,17 @@ impl ThreadControlError {
             Self::Stopped(id) => format!(
                 "Chat {id} is not running: its agent stopped. Ask the user to reopen it in \
                  Troupe, or start a new chat."
+            ),
+            Self::UnknownApproval(id) => format!(
+                "Request {id} is not waiting for an answer: it was answered or it ended. \
+                 Call list_pending_approvals for the current ones."
+            ),
+            Self::ApprovalOption(id) => format!(
+                "Option {id} is not one of the request's options. Pass an optionId from \
+                 list_pending_approvals."
+            ),
+            Self::AnswerInTroupe(id) => format!(
+                "Request {id} is answered only in Troupe itself. Ask the user to answer it there."
             ),
             Self::Failed(reason) => reason.clone(),
         }
@@ -505,6 +543,56 @@ impl ThreadControl {
         .await
     }
 
+    /// The permission requests `thread_id` waits on, the one shown first.
+    pub fn pending_approvals(&self, thread_id: &str) -> Result<Vec<Approval>, ThreadControlError> {
+        let acp = self.acp()?;
+        self.known_thread(&acp, thread_id)?;
+        let Some(rendezvous) = self.relay.rendezvous() else {
+            return Ok(Vec::new());
+        };
+        Ok(rendezvous
+            .pending_requests(thread_id)
+            .iter()
+            .filter_map(approval_from_request)
+            .collect())
+    }
+
+    /// Answer the permission request `request_id` with `option_id`.
+    pub async fn respond_approval(
+        self: &Arc<Self>,
+        request_id: String,
+        option_id: String,
+    ) -> Result<(), ThreadControlError> {
+        use crate::web::permissions::{PermissionRendezvous, RespondError};
+        let this = Arc::clone(self);
+        self.on_host("answering the request", async move {
+            let rendezvous = this
+                .relay
+                .rendezvous()
+                .ok_or(ThreadControlError::Unavailable)?;
+            if PermissionRendezvous::is_host_ticket(&request_id) {
+                return Err(ThreadControlError::AnswerInTroupe(request_id));
+            }
+            match rendezvous
+                .try_respond(mcp_client_id(), &request_id, Some(&option_id))
+                .await
+            {
+                Ok(_) => {
+                    log::info!("[thread-control] answered a permission request");
+                    Ok(())
+                }
+                Err(RespondError::InvalidOption) => {
+                    Err(ThreadControlError::ApprovalOption(option_id))
+                }
+                Err(error) => {
+                    log::info!("[thread-control] a permission answer was refused ({error:?})");
+                    Err(ThreadControlError::UnknownApproval(request_id))
+                }
+            }
+        })
+        .await
+    }
+
     fn known_thread(
         &self,
         acp: &AcpManager,
@@ -539,7 +627,6 @@ impl ThreadControl {
             return Err(ThreadControlError::EmptyPrompt);
         }
         let acp = self.acp()?;
-        let persistence = acp.persistence().ok_or(ThreadControlError::Unavailable)?;
         let registry = self.registry().ok_or(ThreadControlError::Unavailable)?;
         let project_id = request.project_id.clone();
         let context = registry
@@ -548,6 +635,7 @@ impl ThreadControl {
         if registry.is_removing(&project_id) {
             return Err(ThreadControlError::ProjectBusy(project_id));
         }
+        let persistence = acp.persistence().ok_or(ThreadControlError::Unavailable)?;
         let agent_key = match request.agent_id.clone() {
             Some(agent) => agent,
             None => default_agent(&persistence.list_sessions(), &project_id)
@@ -700,6 +788,50 @@ impl ThreadControl {
     }
 }
 
+/// The client id answers from Troupe MCP carry, so the rendezvous treats them
+/// as one client.
+fn mcp_client_id() -> crate::web::sink::ClientId {
+    static ID: OnceLock<crate::web::sink::ClientId> = OnceLock::new();
+    *ID.get_or_init(crate::web::sink::ClientId::new)
+}
+
+/// An approval from an `acp:permission_request` payload.
+pub(crate) fn approval_from_request(request: &serde_json::Value) -> Option<Approval> {
+    let request_id = request.get("requestId")?.as_str()?.to_string();
+    let title = request
+        .pointer("/toolCall/title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let options = request
+        .get("options")
+        .and_then(serde_json::Value::as_array)
+        .map(|options| {
+            options
+                .iter()
+                .filter_map(|option| {
+                    Some(ApprovalOption {
+                        option_id: option.get("optionId")?.as_str()?.to_string(),
+                        name: option
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        kind: option
+                            .get("kind")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Approval {
+        request_id,
+        title,
+        options,
+    })
+}
+
 /// One start's place in the running cap, released when dropped.
 struct Starting(Arc<AtomicUsize>);
 
@@ -714,7 +846,9 @@ impl Drop for Starting {
 /// them again when the session opens.
 fn host_mcp_servers(project_id: &str) -> Vec<agent_client_protocol::schema::v1::McpServer> {
     let Some(service) = crate::automation::service::installed() else {
-        log::warn!("[thread-control] no MCP server list on this host; the chat starts without MCP servers");
+        log::warn!(
+            "[thread-control] no MCP server list on this host; the chat starts without MCP servers"
+        );
         return Vec::new();
     };
     service

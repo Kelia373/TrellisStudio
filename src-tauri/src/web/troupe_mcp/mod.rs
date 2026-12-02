@@ -34,6 +34,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 
 use crate::acp::thread_control::ThreadControl;
 use crate::web::auth::WebAuth;
+use crate::web::capabilities::WriteFlags;
 use server::TroupeMcpServer;
 
 /// The path Troupe MCP is served at.
@@ -48,10 +49,11 @@ pub type ControlSource = Arc<dyn Fn() -> Option<Arc<ThreadControl>> + Send + Syn
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exposure {
     /// The desktop's own loopback listener: rmcp also checks that `Host` is a
-    /// loopback name.
+    /// loopback name, and every caller may use the write tools.
     LocalOnly,
     /// The shared web router, whose host allowlist already checked `Host`.
-    Shared,
+    /// The write tools follow the host's remote-write rules per caller.
+    Shared(WriteFlags),
 }
 
 /// `/mcp` with the gate, for `auth` (the host's access token, if it has one).
@@ -78,13 +80,17 @@ where
     let mut config = StreamableHttpServerConfig::default()
         .enforce_origin_validation()
         .with_max_request_body_bytes(MAX_REQUEST_BYTES);
-    if exposure == Exposure::Shared {
-        config = config.disable_allowed_hosts();
-    }
+    let writes = match exposure {
+        Exposure::LocalOnly => None,
+        Exposure::Shared(flags) => {
+            config = config.disable_allowed_hosts();
+            Some(flags)
+        }
+    };
     let service = StreamableHttpService::new(
         move || {
             control()
-                .map(TroupeMcpServer::new)
+                .map(|control| TroupeMcpServer::new(control, writes))
                 .ok_or_else(|| std::io::Error::other("chats are not available on this Troupe host"))
         },
         Arc::new(LocalSessionManager::default()),

@@ -433,7 +433,10 @@ pub fn router(
         // even where the API gate is off, and refuses while MCP is off.
         .merge(crate::web::troupe_mcp::router(
             web_auth.clone(),
-            crate::web::troupe_mcp::Exposure::Shared,
+            crate::web::troupe_mcp::Exposure::Shared(crate::web::capabilities::WriteFlags {
+                allow_remote_writes,
+                shared_live_writes_denied,
+            }),
         ))
         // Canvas web routes: open/close/persistence (IpcBody) and the
         // same-origin /canvas/<id>/* bundle. Merged BEFORE the static fallback
@@ -659,7 +662,10 @@ pub fn router_with_static(
         .merge(crate::web::html_preview_api::html_preview_router())
         .merge(crate::web::troupe_mcp::router(
             web_auth.clone(),
-            crate::web::troupe_mcp::Exposure::Shared,
+            crate::web::troupe_mcp::Exposure::Shared(crate::web::capabilities::WriteFlags {
+                allow_remote_writes,
+                shared_live_writes_denied,
+            }),
         ))
         .merge(crate::web::browser_policy_api::browser_policy_router(
             crate::web::browser_policy_api::PolicyRouteState {
