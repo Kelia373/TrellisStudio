@@ -1,7 +1,7 @@
 //! `troupe-preview`: the Rune desktop app. One process per data dir (a second launch focuses
 //! the first), a supervised local `troupe-server` on loopback (`launcher`), and the workspace
 //! shell in a native window that opens hidden and shows on its first frame (`window`), with
-//! the app menu (`menu`), the tray, notifications and the log actions (`services`).
+//! the macOS app menu (`menu`), the tray, notifications and the log actions (`services`).
 //!
 //! It opens the Tauri app's data (`paths`), so it refuses to start while the Tauri app runs
 //! (`data_lock`). `TROUPE_SERVER_URL` attaches to a server instead of managing one,
@@ -96,9 +96,6 @@ fn stop_server() {
 fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<State> {
     let saved = window::load(&paths.window_file());
     window::track(&paths.window_file());
-    if paths::Os::CURRENT != paths::Os::Mac {
-        troupe_app::set_shell_bar(menu::bar);
-    }
     troupe_app::set_notifier(services::notify_notice);
     troupe_app::set_explorer_openers(troupe_app::ExplorerOpeners { open_external: services::open_external, reveal: services::reveal_path });
     let mut spec = troupe_app::spec(launch);
@@ -128,7 +125,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
             true
         });
     // Close hides the window on Linux and macOS, as the Tauri app hides to its tray there;
-    // File > Quit and the tray's Quit end the app. Windows closes for good.
+    // the tray's Quit, or the app menu's on macOS, ends the app. Windows closes for good.
     if !cfg!(target_os = "windows") {
         app = app.keep_running();
     }
@@ -137,6 +134,9 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
         for item in menu::native_items() {
             app = app.menu_item(item);
         }
+    } else {
+        // The shell's top row is the titlebar; only Windows replaces its native one at this pin.
+        app = app.titlebar(rune::Titlebar::new(ui::shell::TOP_ROW));
     }
     services::route_clicks(app.handle());
     if let Some(control) = control {

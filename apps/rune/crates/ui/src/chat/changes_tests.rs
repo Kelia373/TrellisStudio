@@ -43,6 +43,7 @@ fn view(s: &S, _cx: &mut Cx<S>) -> El {
         phone: false,
         mark: Some(Mark::New),
         first_read: false,
+        skeleton: false,
         error: s.error.as_deref(),
         phase: s.phase,
         turn_active: s.turn_active,

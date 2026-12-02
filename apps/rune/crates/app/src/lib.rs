@@ -2,7 +2,9 @@
 //! (`troupe-dev`). It connects to a Troupe server over `/ws`, authenticates, watches the
 //! project registry, reads this device's shell layout and active project from the host store,
 //! and draws the workspace shell: the rail with the server's projects, the main area's top row,
-//! the side panel frame and the tool strip.
+//! the side panel frame and the tool strip. Where the desktop window has no native titlebar
+//! (Windows), the top row is the titlebar and the caption buttons sit over the tool strip's top
+//! (`view`).
 //!
 //! The model crate owns the state rules (`projects`, `shell_layout`, `shortcuts`, `chats`); this
 //! crate carries their effects to the host and draws. The rail's overlays live in `rail_menus`
@@ -26,6 +28,8 @@ mod composer_selector_tests;
 mod composer_accounts_tests;
 #[cfg(test)]
 mod composer_connectors_tests;
+#[cfg(test)]
+mod composer_fold_tests;
 #[cfg(test)]
 mod limits_tests;
 mod answers;
@@ -67,6 +71,7 @@ mod command_history;
 mod composer;
 mod composer_agents;
 mod composer_attach;
+mod composer_fold;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -149,6 +154,7 @@ mod mcp_install;
 mod mcp_install_view;
 mod mcp_host;
 mod project_busy;
+mod project_icons;
 mod project_settings;
 mod project_settings_view;
 mod project_accounts;
@@ -190,6 +196,7 @@ mod term_host;
 mod term_input;
 mod term_keys;
 mod term_close;
+mod term_layout;
 mod term_menu;
 mod term_select;
 mod terminal;
@@ -249,17 +256,6 @@ impl Route {
 pub struct Launch {
     pub config: Option<Config>,
     pub route: Route,
-}
-
-/// A bar the desktop shell draws above the frame (the in-window app menu on Linux and
-/// Windows). It may push its open menus onto the overlay layer.
-pub type ShellBar = fn(&State, &'static Tokens, &mut Vec<rune::El>) -> rune::El;
-
-static SHELL_BAR: OnceLock<ShellBar> = OnceLock::new();
-
-/// Sets the shell's bar; call before the app runs.
-pub fn set_shell_bar(bar: ShellBar) {
-    let _ = SHELL_BAR.set(bar);
 }
 
 static LAUNCH: OnceLock<Launch> = OnceLock::new();
@@ -551,11 +547,6 @@ pub fn reload(state: &mut State) {
     setup(state, wake);
 }
 
-/// The shell's bar above the frame, if the entry has one.
-pub(crate) fn shell_bar() -> Option<ShellBar> {
-    SHELL_BAR.get().copied()
-}
-
 fn setup(state: &mut State, wake: Waker) {
     state.waker = Some(wake.clone());
     ui::overlay::history::install(wake.clone());
@@ -598,10 +589,13 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.run_workspace_requests();
     state.sync_new_chat(tx);
     state.link_previews_tick();
+    state.project_icons_tick();
     state.read_agents();
     state.subagents_tick();
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());
+    let focused = tx.focused().map(str::to_owned);
+    changed |= state.composer_fold_tick(focused.as_deref(), tx);
     changed |= state.drain_attachments();
     changed |= state.new_project_tick();
     state.new_project_flush();
@@ -648,7 +642,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_browsers(tx);
     state.pump_editor_images();
     let next_html_preview = state.pump_html_previews(now);
+    let next_terminal_layout = state.terminal_layout_tick();
     let waits = [
+        next_terminal_layout,
         next_html_preview,
         state.toasts.next_expiry(),
         next_retry,

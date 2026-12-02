@@ -426,3 +426,125 @@ fn a_git_tab_on_a_worktree_reads_and_writes_its_own_working_copy() {
     let stage = s.git.unsent.iter().find(|(_, r)| r.path == "/git/stage").map(|(_, r)| format!("{:?}", r.body)).expect("a stage call");
     assert!(stage.contains("/w/alpha-wt"), "the stage goes to the tab's working copy");
 }
+
+#[test]
+fn a_git_tab_on_a_worktree_commits_and_amends_with_its_own_message() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.workspace.step(model::workspace::Event::AddGitTab("/w/alpha-wt".into(), None));
+    s.git_tick();
+    answer_all(&mut s, host);
+    s.git.summary = rune::TextEdit::new("panel message");
+    *s.git_draft_mut("/w/alpha-wt").0 = rune::TextEdit::new("fix: in the worktree");
+    assert_eq!(s.git_summary("/w/alpha").text, "panel message", "the panel keeps its own message");
+    assert_eq!(s.git_summary("/w/alpha-wt").text, "fix: in the worktree");
+    assert!(s.git_can_commit_in("/w/alpha-wt"));
+    s.git_commit_in("/w/alpha-wt", false);
+    let (_, route) = s.git.unsent.first().cloned().expect("a commit call");
+    assert_eq!(route.path, "/git/commit");
+    let body = route.body.expect("a body");
+    assert_eq!(body["cwd"], "/w/alpha-wt");
+    assert_eq!(body["summary"], "fix: in the worktree");
+    answer_all(&mut s, host);
+    assert!(s.git_summary("/w/alpha-wt").text.is_empty(), "the tab's box clears");
+    assert_eq!(s.git.summary.text, "panel message", "the panel's box is left alone");
+    s.git_toggle_amend_in("/w/alpha-wt");
+    assert!(s.git_amend("/w/alpha-wt"));
+    assert!(!s.git.amend, "amend is the tab's only");
+    let (pane, tab) = git_tab(&s);
+    s.workspace.step(model::workspace::Event::CloseTab(pane, tab));
+    s.now = 2.0;
+    s.git_tick();
+    assert!(s.git.others.is_empty(), "a closed Git tab's message goes with it");
+}
+
+/// The pane and id of the Git tab.
+fn git_tab(s: &State) -> (String, String) {
+    model::workspace::leaves(s.workspace.root())
+        .into_iter()
+        .find_map(|leaf| {
+            let tab = leaf.tabs.iter().find(|t| matches!(t, model::workspace::Tab::Git { .. }))?;
+            Some((leaf.id.clone(), tab.id().to_owned()))
+        })
+        .expect("a Git tab")
+}
+
+#[test]
+fn the_phone_sheet_on_a_worktree_ignores_another_working_copys_selected_file() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.git_step(model::git::Event::SetSelectedFile(Some("src/a.rs".into())));
+    s.git.selected_cwd = Some("/w/alpha".into());
+    s.open_git_sheet(Some("/w/alpha".into()));
+    assert!(s.sheet_diff().is_some(), "the project's own selection shows in its sheet");
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    assert_eq!(s.git_sheet_cwd().as_deref(), Some("/w/alpha-wt"));
+    assert!(s.sheet_diff().is_none(), "alpha's selected file is not the worktree sheet's");
+}
+
+#[test]
+fn the_sheet_closes_on_a_project_switch_even_offline_and_without_a_project_path() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    s.status = client::link::Status::Connecting;
+    s.git.sheet = Some(("/w/alpha-wt".into(), "another-project".into()));
+    s.git_tick();
+    assert!(!s.overlays.is_open(GIT_SHEET), "another project is active: the sheet closes while offline");
+    assert!(s.git.sheet.is_none());
+    s.status = client::link::Status::Live;
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    assert!(s.overlays.is_open(GIT_SHEET));
+    let active = s.projects.store.active_project_id.clone();
+    s.projects.store.projects.iter_mut().filter(|p| p.id == active).for_each(|p| p.path = None);
+    s.git_tick();
+    assert!(!s.overlays.is_open(GIT_SHEET), "a project with no path has no sheet");
+}
+
+#[test]
+fn the_amend_confirm_closes_with_a_toast_when_its_working_copy_is_gone() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.git.amend_cwd = Some("/w/closed-worktree".into());
+    s.overlays.open(AMEND_CONFIRM);
+    s.git_confirm_amend();
+    assert!(!s.overlays.is_open(AMEND_CONFIRM));
+    assert!(s.git.unsent.iter().all(|(_, r)| r.path != "/git/commit"), "nothing is committed");
+    assert!(s.toasts.visible().iter().any(|t| t.title == "This working copy is no longer open"));
+}
+
+#[test]
+fn drafts_match_working_copies_by_normalized_path() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.workspace.step(model::workspace::Event::AddGitTab("/w/alpha-wt".into(), None));
+    *s.git_draft_mut("/w/alpha-wt/").0 = rune::TextEdit::new("typed");
+    assert_eq!(s.git_summary("/w/alpha-wt").text, "typed", "a trailing slash is the same working copy");
+    *s.git_draft_mut("/w/alpha/").0 = rune::TextEdit::new("panel");
+    assert_eq!(s.git.summary.text, "panel", "the panel's folder, however it is written");
+}
+
+#[test]
+fn a_closed_sheet_drops_its_diff_view() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.open_git_sheet(Some("/w/alpha".into()));
+    s.git.diff_views.insert(GIT_SHEET.into(), WorkingDiffView::empty());
+    s.close(GIT_SHEET);
+    s.git_tick();
+    assert!(!s.git.diff_views.contains_key(GIT_SHEET), "a closed sheet's diff goes with it");
+    s.git.diff_views.insert(GIT_SHEET.into(), WorkingDiffView::empty());
+    s.git.sheet = None;
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    assert!(!s.git.diff_views.contains_key(GIT_SHEET), "reopening on a folder starts with no diff");
+}
+
+#[test]
+fn a_commit_from_a_slash_spelled_panel_folder_is_not_taken_as_stale() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.git.summary = rune::TextEdit::new("fix");
+    s.git_commit_in("/w/alpha/", false);
+    assert!(s.git.unsent.iter().any(|(_, r)| r.path == "/git/commit"), "the panel's draft commits");
+    assert_eq!(s.git.summary.text, "fix");
+}

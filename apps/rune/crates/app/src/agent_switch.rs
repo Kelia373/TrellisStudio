@@ -114,7 +114,7 @@ impl State {
 
     fn close_agent_menu(&mut self, host: &Host, tx: &mut Tx) {
         self.composer_agent_menu(host, false);
-        tx.focus(format!("{}-field", host.key()), false);
+        self.refocus_field_quietly(host, tx);
     }
 
     fn arm_switch(&mut self, session: &str, config: &str) {

@@ -70,6 +70,9 @@ pub struct QueueRow {
 pub struct Hooks<S> {
     pub edit: Edit<S>,
     pub send: Act<S>,
+    /// A press around the field or on the one-line body's empty area: the composer opens and the
+    /// field takes focus (`useComposerFold`'s `onMouseDown`).
+    pub open: Act<S>,
     pub cancel: Act<S>,
     /// The field changed: the host reads the trigger again.
     pub changed: Act<S>,
@@ -110,6 +113,7 @@ impl<S> Clone for Hooks<S> {
         Hooks {
             edit: self.edit.clone(),
             send: self.send.clone(),
+            open: self.open.clone(),
             cancel: self.cancel.clone(),
             changed: self.changed.clone(),
             key: self.key.clone(),
@@ -152,6 +156,16 @@ pub enum Place {
     Phone,
 }
 
+/// The docked chat composer opens on focus (`useComposerFold`): one line at rest (`+`, the
+/// mode glyph, the field, the model name, the ring and Send), two rows while its field has
+/// focus or it holds a draft. Off for the launcher and the phone, which always show two rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    Off,
+    Rest,
+    Open,
+}
+
 /// A row of the agent chip's menu.
 pub struct AgentChoice {
     pub id: String,
@@ -166,6 +180,7 @@ pub struct Spec<'a> {
     pub key: String,
     pub edit: &'a TextEdit,
     pub place: Place,
+    pub fold: Fold,
     pub busy: bool,
     pub disabled: bool,
     pub placeholder: String,
@@ -251,10 +266,12 @@ fn field<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) -> El {
     let c = &t.colors;
     // The editor's min and max height (`CHAT_START_INPUT_*`, 26 to 78 in a chat,
     // `COMPOSER_PHONE_INPUT_*`); 14 px text on 1.625 lines, 16 px on the phone.
-    let (min_h, max_h, font) = match spec.place {
-        Place::Start => (40.0, 160.0, sans(14.0, 400.0, 22.75)),
-        Place::Chat => (26.0, 78.0, sans(14.0, 400.0, 22.75)),
-        Place::Phone => (24.0, 120.0, sans(16.0, 400.0, 24.0)),
+    // Opens on focus: up to six lines (`COMPOSER_FOLD_MAX_HEIGHT`).
+    let (min_h, max_h, font) = match (spec.place, spec.fold) {
+        (Place::Start, _) => (40.0, 160.0, sans(14.0, 400.0, 22.75)),
+        (Place::Chat, Fold::Off) => (26.0, 78.0, sans(14.0, 400.0, 22.75)),
+        (Place::Chat, _) => (26.0, 22.75 * 6.0, sans(14.0, 400.0, 22.75)),
+        (Place::Phone, _) => (24.0, 120.0, sans(16.0, 400.0, 24.0)),
     };
     let (edit, change, key, paste, submit) = (
         hooks.edit.clone(),
@@ -753,21 +770,30 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     let layer = &mut layer;
     let c = &t.colors;
     let can_send = !spec.disabled && (!super::doc::js_trim(&spec.edit.text).is_empty() || !spec.attachments.is_empty());
-    let (row_pad, toolbar_pad) = match spec.place {
-        Place::Start => ([12.0, 8.0, 4.0, 14.0], [0.0, 8.0, 8.0, 8.0]),
-        Place::Chat => ([16.0, 10.0, 10.0, 18.0], [0.0, 8.0, 8.0, 8.0]),
-        Place::Phone => ([11.0, 14.0, 2.0, 16.0], [0.0, 6.0, 6.0, 4.0]),
+    let rest = spec.fold == Fold::Rest;
+    // Opens on focus, open: 16 above the field, 18 left, 14 right, 10 above the toolbar.
+    let (row_pad, toolbar_pad) = match (spec.place, spec.fold) {
+        (Place::Start, _) => ([12.0, 8.0, 4.0, 14.0], [0.0, 8.0, 8.0, 8.0]),
+        (Place::Chat, Fold::Off) => ([16.0, 10.0, 10.0, 18.0], [0.0, 8.0, 8.0, 8.0]),
+        (Place::Chat, Fold::Open) => ([16.0, 14.0, 10.0, 18.0], [0.0, 8.0, 8.0, 8.0]),
+        (Place::Chat, Fold::Rest) => ([0.0; 4], [8.0; 4]),
+        (Place::Phone, _) => ([11.0, 14.0, 2.0, 16.0], [0.0, 6.0, 6.0, 4.0]),
     };
-    let field_key = format!("{}-field", spec.key);
-    let input_row = pad(
-        row().key(format!("{}-row", spec.key)).w_full().gap(4.0).items_start(),
-        row_pad,
-    )
-    .child(col().grow(1.0).min_w(0.0).child(field(t, &spec, hooks)))
-    .on_press_tx(move |_: &mut S, tx| tx.focus(field_key.clone(), false));
+    let input_row = pad(row().key(format!("{}-row", spec.key)).gap(4.0).items_start(), row_pad)
+        .child(col().grow(1.0).min_w(0.0).child(field(t, &spec, hooks)));
+    // At rest the row is the toolbar's middle, between its two groups.
+    let input_row = if rest { input_row.grow(1.0).min_w(0.0) } else { input_row.w_full() };
+    let input_row = if spec.fold == Fold::Off {
+        let field_key = format!("{}-field", spec.key);
+        input_row.on_press_tx(move |_: &mut S, tx| tx.focus(field_key.clone(), false))
+    } else {
+        let open = hooks.open.clone();
+        input_row.on_press_tx(move |s: &mut S, tx| open(s, tx))
+    };
     let ring = spec.usage.filter(|u| u.shown()).map(|u| super::controls::context_ring(t, &spec.key, &u, &hooks.control, layer));
-    let (input_row, phone_ring) = match ring {
-        Some(ring) if spec.place != Place::Phone => (input_row.child(ring.mr(-8.0).my(-3.0)), None),
+    // The ring sits on the field's first line; opens on focus (and the phone) put it by Send.
+    let (input_row, end_ring) = match ring {
+        Some(ring) if spec.place != Place::Phone && spec.fold == Fold::Off => (input_row.child(ring.mr(-8.0).my(-3.0)), None),
         ring => (input_row, ring),
     };
     let mut start = row()
@@ -776,7 +802,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
         .items_center()
         .child(add_button(t, &spec, hooks, layer));
     if let Some(mode) = spec.mode.as_ref().filter(|m| !m.modes.is_empty() && spec.place != Place::Phone) {
-        start = start.child(super::controls::mode_chip(t, &spec.key, mode, &hooks.control, layer));
+        start = start.child(super::controls::mode_chip(t, &spec.key, mode, rest, &hooks.control, layer));
     }
     let mut end = row()
         .key(format!("{}-tools-end", spec.key))
@@ -790,7 +816,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     }
     if let Some(selector) = &spec.selector {
         let close = hooks.agent.clone();
-        let chip = super::selector::selector_chip(t, selector, &hooks.selector, move |s: &mut S| close(s, false), layer);
+        let chip = super::selector::selector_chip(t, selector, rest, &hooks.selector, move |s: &mut S| close(s, false), layer);
         if spec.place == Place::Phone {
             start = start.child(chip);
         } else {
@@ -808,7 +834,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     for account in &spec.accounts {
         start = start.child(super::account_chip::account_chip(t, &spec.key, account, &hooks.account, layer));
     }
-    if let Some(ring) = phone_ring {
+    if let Some(ring) = end_ring {
         end = end.child(ring);
     }
     if let Some(cta) = phone_cta {
@@ -823,9 +849,21 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             .justify_between(),
         toolbar_pad,
     )
-    .child(start)
-    .child(end);
+    .child(start);
+    let (toolbar, input_row) = if rest {
+        // The body's empty area (between and around the groups) opens it too.
+        let open = hooks.open.clone();
+        let toolbar = toolbar.gap(6.0).child(input_row).on_press_tx(move |s: &mut S, tx| open(s, tx));
+        (toolbar, None)
+    } else {
+        (toolbar, Some(input_row))
+    };
+    let toolbar = toolbar.child(end);
     let mut card = col().key(format!("{}-card", spec.key)).w_full();
+    // `ComposerBeamShell`: the light runs round the phone's card, or the desktop tray below.
+    if spec.busy && spec.place == Place::Phone {
+        card = card.child(super::beam::beam(t, &spec.key, 20.0, c.popover));
+    }
     if let Some(queue) = queue_panel(t, &spec, hooks) {
         card = card.child(queue);
     }
@@ -835,7 +873,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
     if let Some(row) = attachments(t, &spec, hooks, layer) {
         card = card.child(row);
     }
-    card = card.child(input_row).child(toolbar);
+    card = card.children(input_row).child(toolbar);
     let tray = if spec.place == Place::Phone {
         let card = shadows(card.radius(20.0).fill(c.popover), &t.shadows.shadow_control);
         match &spec.foot {
@@ -865,6 +903,7 @@ pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>
             .fill(c.card)
             .px(6.0)
             .pt(6.0)
+            .children(spec.busy.then(|| super::beam::beam(t, &spec.key, 20.0, c.card)))
             .child(card)
             .child(foot)
     };

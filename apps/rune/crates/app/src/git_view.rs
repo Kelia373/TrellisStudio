@@ -168,14 +168,11 @@ fn change_list(s: &State, t: &'static Tokens, cwd: &str, touch: bool, tab: Optio
     list.child(section)
 }
 
-/// Why the commit controls are off in a Git tab on another working copy than the panel's.
-const ELSEWHERE: &str = "Open this working copy's project to commit here";
-
 /// The commit button's label.
-fn commit_label(s: &State, branch: Option<&str>) -> String {
+fn commit_label(s: &State, cwd: &str, branch: Option<&str>) -> String {
     if s.git.committing {
         "Committing...".to_owned()
-    } else if s.git.amend {
+    } else if s.git_amend(cwd) {
         "Amend commit".to_owned()
     } else {
         branch.map_or_else(|| "Commit".to_owned(), |b| format!("Commit to {b}"))
@@ -225,8 +222,8 @@ fn push_state(s: &State, cwd: &str) -> PushState {
     }
 }
 
-fn generate_help(s: &State) -> &'static str {
-    if s.git_staged_count() == 0 {
+fn generate_help(s: &State, cwd: &str) -> &'static str {
+    if s.git_staged_count_in(cwd) == 0 {
         "Stage files to generate a commit message"
     } else if !s.git_has_usable_agent() {
         "Configure and select an ACP agent"
@@ -235,10 +232,10 @@ fn generate_help(s: &State) -> &'static str {
     }
 }
 
-fn commit_help(s: &State) -> &'static str {
-    if s.git.amend {
+fn commit_help(s: &State, cwd: &str) -> &'static str {
+    if s.git_amend(cwd) {
         "Amend the last commit"
-    } else if s.git_staged_count() == 0 {
+    } else if s.git_staged_count_in(cwd) == 0 {
         "Stage files to commit"
     } else {
         "Commit staged changes"
@@ -246,21 +243,24 @@ fn commit_help(s: &State) -> &'static str {
 }
 
 /// The summary field, off while a commit or a generation runs.
-fn summary_field(s: &State, t: &'static Tokens, touch: bool, kp: &str, here: bool) -> El {
+fn summary_field(s: &State, t: &'static Tokens, touch: bool, kp: &str, cwd: &str) -> El {
     let g = &s.git;
-    let placeholder = if g.amend { "Update commit message" } else { "Summary (required)" };
-    let field = ui::base::panel_styles::panel_field(t, &g.summary, placeholder, touch).key(format!("{kp}summary")).label("Commit summary".to_owned());
-    if g.committing || g.generating || !here {
+    let placeholder = if s.git_amend(cwd) { "Update commit message" } else { "Summary (required)" };
+    let field = ui::base::panel_styles::panel_field(t, s.git_summary(cwd), placeholder, touch).key(format!("{kp}summary")).label("Commit summary".to_owned());
+    if g.committing || g.generating {
         field.disabled(true)
     } else {
-        field.on_edit(|s: &mut State| &mut s.git.summary).on_submit(|s: &mut State, _tx: &mut Tx| s.git_commit(false))
+        let (edit, submit) = (cwd.to_owned(), cwd.to_owned());
+        field
+            .on_edit(move |s: &mut State| s.git_draft_mut(&edit).0)
+            .on_submit(move |s: &mut State, _tx: &mut Tx| s.git_commit_in(&submit, false))
     }
 }
 
-fn description_field(s: &State, t: &'static Tokens, touch: bool, kp: &str, here: bool) -> El {
+fn description_field(s: &State, t: &'static Tokens, touch: bool, kp: &str, cwd: &str) -> El {
     let c = &t.colors;
     let font = if touch { sans(16.0, 400.0, 24.0) } else { sans(MICRO, 400.0, 16.0) };
-    let field = rune::text_input(&s.git.description, font)
+    let field = rune::text_input(s.git_description(cwd), font)
         .label("Commit description".to_owned())
         .placeholder("Description (optional)".to_owned(), c.muted_foreground)
         .color(c.foreground)
@@ -271,11 +271,16 @@ fn description_field(s: &State, t: &'static Tokens, touch: bool, kp: &str, here:
         .border(1.0, c.border.alpha(0.6))
         .focus_ring(2.0, -1.0, c.focus_ring);
     let field = if touch { field.h(64.0).px(12.0).py(8.0) } else { field.h(56.0).px(10.0).py(6.0) };
-    if s.git.committing || s.git.generating || !here { field.disabled(true) } else { field.on_edit(|s: &mut State| &mut s.git.description) }
+    if s.git.committing || s.git.generating {
+        field.disabled(true)
+    } else {
+        let cwd = cwd.to_owned();
+        field.on_edit(move |s: &mut State| s.git_draft_mut(&cwd).1)
+    }
 }
 
 /// "Amend last commit": off with no commit yet, or while a commit or a generation runs.
-fn amend_toggle(s: &State, t: &'static Tokens, has_head: bool, touch: bool, kp: &str, here: bool) -> El {
+fn amend_toggle(s: &State, t: &'static Tokens, has_head: bool, touch: bool, kp: &str, cwd: &str) -> El {
     let c = &t.colors;
     let g = &s.git;
     let ink = match (has_head, touch) {
@@ -284,21 +289,27 @@ fn amend_toggle(s: &State, t: &'static Tokens, has_head: bool, touch: bool, kp: 
         (false, true) => c.muted_foreground.alpha(0.75),
         (false, false) => c.muted_foreground,
     };
-    let usable = here && has_head && !g.committing && !g.generating;
+    let usable = has_head && !g.committing && !g.generating;
+    let on = s.git_amend(cwd);
     let amend = row()
         .key(format!("{kp}amend"))
         .role("checkbox")
         .label("Amend last commit")
-        .checked(g.amend)
+        .checked(on)
         .disabled(!usable)
         .help(if has_head { "Amend the last commit instead of creating a new one" } else { "No commit to amend yet" })
         .gap(if touch { 10.0 } else { 8.0 })
         .items_center()
         .min_w(0.0)
-        .child(parts::checkbox(t, g.amend, !usable))
+        .child(parts::checkbox(t, on, !usable))
         .child(text("Amend last commit").font(sans(if touch { 12.0 } else { MICRO }, 400.0, 16.0)).color(ink).single_line());
     let amend = if touch { amend.min_h(36.0) } else { amend };
-    if usable { amend.on_press(|s: &mut State| s.git_toggle_amend()) } else { amend }
+    if usable {
+        let cwd = cwd.to_owned();
+        amend.on_press(move |s: &mut State| s.git_toggle_amend_in(&cwd))
+    } else {
+        amend
+    }
 }
 
 /// `CommitComposer`'s panel look.
@@ -309,19 +320,17 @@ fn commit_box(s: &State, t: &'static Tokens, cwd: &str, touch: bool, footer: boo
     let g = &s.git;
     let context = g.cache.commit_context(cwd);
     let has_head = context.is_some_and(|c| c.has_head);
-    // The commit message, amend and generation belong to the panel's working copy; a Git tab
-    // on another one (a worktree) stages, stashes, switches and pushes there, but commits
-    // from that worktree's own project.
-    let here = s.git_cwd().as_deref() == Some(cwd);
+    // Each working copy has its own commit message: a Git tab on a worktree commits,
+    // amends and generates there.
     let field_h = if touch { 44.0 } else { 32.0 };
-    let summary = summary_field(s, t, touch, kp, here).w_full().h(field_h).py((field_h - 16.0) / 2.0);
-    let can_generate = here && s.git_can_generate();
+    let summary = summary_field(s, t, touch, kp, cwd).w_full().h(field_h).py((field_h - 16.0) / 2.0);
+    let can_generate = s.git_can_generate_in(cwd);
     let ink = c.secondary_foreground;
     let generate = row()
         .key(format!("{kp}generate"))
         .role("button")
         .label("Generate message")
-        .help(if here { generate_help(s) } else { ELSEWHERE })
+        .help(generate_help(s, cwd))
         .disabled(!can_generate)
         .h(26.0)
         .px(8.0)
@@ -331,21 +340,25 @@ fn commit_box(s: &State, t: &'static Tokens, cwd: &str, touch: bool, footer: boo
         .child(icon(glyph("Sparkles"), 12.0).color(if g.generating { c.primary } else { ink }))
         .child(text(if g.generating { "Generating..." } else { "Generate message" }).font(sans(MICRO, 500.0, 16.0)).color(ink).single_line());
     let generate = if can_generate {
-        generate.hover(c.foreground.alpha(0.05)).on_press(|s: &mut State| s.git_generate_message())
+        let cwd = cwd.to_owned();
+        generate.hover(c.foreground.alpha(0.05)).on_press(move |s: &mut State| s.git_generate_message_in(&cwd))
     } else {
         generate.opacity(0.4)
     };
-    let commit = Button::new(commit_label(s, context.and_then(|c| c.branch.as_deref())))
+    let commit = Button::new(commit_label(s, cwd, context.and_then(|c| c.branch.as_deref())))
         .size(ButtonSize::Xs)
         .icon(glyph("GitCommit"))
-        .disabled(!here || !s.git_can_commit())
+        .disabled(!s.git_can_commit_in(cwd))
         .build(t)
         .key(format!("{kp}commit"))
-        .help(if here { commit_help(s) } else { ELSEWHERE })
+        .help(commit_help(s, cwd))
         .h(30.0)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(|s: &mut State| s.git_commit(false));
+        .on_press({
+            let cwd = cwd.to_owned();
+            move |s: &mut State| s.git_commit_in(&cwd, false)
+        });
     let sync = push_state(s, cwd);
     let mut push = Button::new(sync.label)
         .variant(ButtonVariant::Secondary)
@@ -371,8 +384,8 @@ fn commit_box(s: &State, t: &'static Tokens, cwd: &str, touch: bool, footer: boo
     };
     boxed
         .child(summary)
-        .child(description_field(s, t, touch, kp, here))
-        .child(row().w_full().justify_between().items_center().gap(8.0).child(amend_toggle(s, t, has_head, false, kp, here)).child(generate))
+        .child(description_field(s, t, touch, kp, cwd))
+        .child(row().w_full().justify_between().items_center().gap(8.0).child(amend_toggle(s, t, has_head, false, kp, cwd)).child(generate))
         .child(row().w_full().gap(8.0).child(commit).child(push))
 }
 
@@ -383,13 +396,13 @@ fn phone_commit_box(s: &State, t: &'static Tokens, cwd: &str, layer: &mut Vec<El
     let g = &s.git;
     let context = g.cache.commit_context(cwd);
     let has_head = context.is_some_and(|c| c.has_head);
-    let summary = summary_field(s, t, true, "git-", true).w_full().h(44.0).py(14.0).pl(12.0).pr(48.0);
-    let can_generate = s.git_can_generate();
+    let summary = summary_field(s, t, true, "git-", cwd).w_full().h(44.0).py(14.0).pl(12.0).pr(48.0);
+    let can_generate = s.git_can_generate_in(cwd);
     let sparkle = row()
         .key("git-generate")
         .role("button")
         .label("Generate commit message")
-        .help(generate_help(s))
+        .help(generate_help(s, cwd))
         .disabled(!can_generate)
         .size(44.0, 44.0)
         .center()
@@ -401,19 +414,27 @@ fn phone_commit_box(s: &State, t: &'static Tokens, cwd: &str, layer: &mut Vec<El
                 .child(icon(glyph("Sparkles"), 15.0).color(if g.generating { c.primary } else { c.muted_foreground })),
         )
         .pin(None, Some(0.0), Some(0.0), None);
-    let sparkle = if can_generate { sparkle.on_press(|s: &mut State| s.git_generate_message()) } else { sparkle.opacity(0.4) };
-    let commit = Button::new(commit_label(s, context.and_then(|c| c.branch.as_deref())))
+    let sparkle = if can_generate {
+        let cwd = cwd.to_owned();
+        sparkle.on_press(move |s: &mut State| s.git_generate_message_in(&cwd))
+    } else {
+        sparkle.opacity(0.4)
+    };
+    let commit = Button::new(commit_label(s, cwd, context.and_then(|c| c.branch.as_deref())))
         .size(ButtonSize::Touch)
         .icon(glyph("GitCommit"))
-        .disabled(!s.git_can_commit())
+        .disabled(!s.git_can_commit_in(cwd))
         .build(t)
         .key("git-commit")
-        .help(commit_help(s))
+        .help(commit_help(s, cwd))
         .h(44.0)
         .px(12.0)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(|s: &mut State| s.git_commit(false));
+        .on_press({
+            let cwd = cwd.to_owned();
+            move |s: &mut State| s.git_commit_in(&cwd, false)
+        });
     let sync = push_state(s, cwd);
     let push = if sync.upstream {
         let mut push = Button::new(sync.label)
@@ -469,8 +490,8 @@ fn phone_commit_box(s: &State, t: &'static Tokens, cwd: &str, layer: &mut Vec<El
         .fill(c.card.alpha(0.6))
         .border_sides([0.5, 0.0, 0.0, 0.0], c.border.alpha(0.6))
         .child(row().w_full().child(summary).child(sparkle))
-        .child(description_field(s, t, true, "git-", true))
-        .child(amend_toggle(s, t, has_head, true, "git-", true))
+        .child(description_field(s, t, true, "git-", cwd))
+        .child(amend_toggle(s, t, has_head, true, "git-", cwd))
         .child(row().w_full().gap(8.0).items_center().min_w(0.0).child(commit).child(push))
 }
 
@@ -610,7 +631,7 @@ pub fn dialogs(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .loading(g.committing)
         .open(true)
         .on_cancel(|s: &mut State| s.close(AMEND_CONFIRM))
-        .on_confirm(|s: &mut State| s.git_commit(true))
+        .on_confirm(|s: &mut State| s.git_confirm_amend())
         .build(t, layer);
     }
     if s.overlays.is_open(CREATE_BRANCH) {
@@ -720,10 +741,12 @@ fn stash_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
 /// with a file selected, that file's diff and a back button.
 pub fn phone_panel(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<El>) -> El {
     let height = (window.1 * 0.9 - 72.0).max(320.0);
-    let Some(cwd) = s.git_cwd() else {
+    // The folder the sheet was opened on: a worktree chat's Open in Git shows its own.
+    let Some(cwd) = s.git_sheet_cwd() else {
         return parts::empty_changes(t, Some("not a git repository"));
     };
-    if let Some(file) = s.git.cache.selected_file.clone() {
+    // Only a file selected in this folder: another working copy's selection is not the sheet's.
+    if let Some(file) = s.git.cache.selected_file.clone().filter(|_| s.git.selected_cwd.as_deref() == Some(cwd.as_str())) {
         let c = &t.colors;
         let back = row()
             .key("git-sheet-back")
@@ -741,7 +764,7 @@ pub fn phone_panel(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mu
         let body = crate::git_diff::diff_body(s, t, GIT_SHEET, &cwd, &file, s.git.selected_staged);
         return col().key("git-sheet-diff").w_full().h(height).child(back).child(body);
     }
-    let mut actions = header_actions(s, t, layer);
+    let mut actions = surface_actions(s, t, layer, &cwd, false);
     let branch = actions.remove(0);
     let header = row()
         .key("git-sheet-header")

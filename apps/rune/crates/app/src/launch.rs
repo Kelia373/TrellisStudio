@@ -20,6 +20,13 @@ const LAUNCH_HOLD_BASE: u64 = 0x4C41_0000_0000;
 /// How long a first prompt waits on the launcher's picks before it goes anyway.
 const LAUNCH_HOLD_TIMEOUT_S: f64 = 30.0;
 
+/// The launcher's placeholder while its chat starts.
+pub(crate) const STARTING: &str = "Starting the chat…";
+/// The launcher's placeholder while another launcher's chat starts: one launch runs at a time.
+pub(crate) const STARTING_ELSEWHERE: &str = "Another chat is starting…";
+/// What a Send says while a launch runs.
+const STILL_STARTING: &str = "A chat is still starting";
+
 /// A new chat's first prompt, held until the launcher's model and option picks are applied
 /// (`AgentLauncher` awaits `applyPendingLauncherOptions` before it sends).
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +72,13 @@ impl Launch {
 impl State {
     pub(crate) fn launch_from(&mut self, host: &Host) {
         let Host::Launcher(project_id) = host else { return };
-        if self.composer.launching.is_some() || !self.launcher_ready(project_id) {
+        if self.composer.launching.is_some() {
+            // One launch at a time: say so instead of dropping the Send.
+            log::info!("[launch] a Send waits: another launch runs");
+            self.toasts.push(self.now, ui::overlay::ToastKind::Info, STILL_STARTING, Some("Send again once it opens."));
+            return;
+        }
+        if !self.launcher_ready(project_id) {
             return;
         }
         let Some(draft) = self.draft(host) else { return };

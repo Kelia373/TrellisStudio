@@ -4,7 +4,7 @@
 use rune::{Color, Cursor, El, Icon, col, el, icon, row, text};
 use theme::Tokens;
 
-use super::TOP_ROW;
+use super::{TOOL_STRIP, TOP_ROW};
 use crate::CountBadge;
 use crate::skeleton::skeleton;
 use crate::type_::sans;
@@ -30,6 +30,13 @@ pub fn top_row(t: &Tokens, start: Vec<El>, end: Vec<El>) -> El {
         .children(start)
         .child(el().grow(1.0).h_full().window_drag())
         .children(end)
+}
+
+/// The end of the top row left of the tool strip (`WindowControlsInset`): drag space as wide as
+/// the part of the caption buttons, `caption` points from the window's right edge, past the
+/// strip. None without buttons.
+pub fn controls_inset(caption: f32) -> Option<El> {
+    (caption > TOOL_STRIP).then(|| el().w(caption - TOOL_STRIP).h_full().window_drag())
 }
 
 /// The side panel's header (`SidePanelHeader`): the view's title in 12 px medium, its actions,

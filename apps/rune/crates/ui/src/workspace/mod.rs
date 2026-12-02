@@ -9,10 +9,13 @@
 //! [`view`] draws it for an app state `S` reached through a lens.
 
 mod dnd;
+mod tab_scroll;
 mod view;
 
 #[cfg(test)]
 mod dnd_tests;
+#[cfg(test)]
+mod tab_scroll_tests;
 
 use std::collections::BTreeMap;
 

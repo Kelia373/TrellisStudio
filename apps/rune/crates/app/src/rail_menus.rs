@@ -9,7 +9,7 @@ use rune::{El, Tx, col, el, row, text};
 use serde_json::json;
 use theme::Tokens;
 use troupe_protocol::ws::WsRequestType;
-use ui::overlay::{ConfirmDialog, ConfirmVariant, Dialog, DialogKind, Menu, MenuItem, at_point};
+use ui::overlay::{ConfirmDialog, ConfirmVariant, Dialog, DialogKind, Menu, MenuItem, at_anchor, at_point};
 use ui::type_::sans;
 use ui::{Button, ButtonVariant};
 
@@ -105,6 +105,9 @@ fn project_menu(s: &State, t: &Tokens, layer: &mut Vec<El>) {
         Menu::new(PROJECT_MENU)
             .width(224.0)
             .at(s.rail.at)
+            // Without a press point it is the row's "More actions" dropdown.
+            .placement(ui::overlay::Placement::BottomEnd)
+            .open(true)
             .item(MenuItem::new("Settings").icon(glyph("Settings")).on_select(
                 move |s: &mut State| {
                     s.close(PROJECT_MENU);
@@ -369,7 +372,7 @@ pub fn chat_reference(s: &State, session_id: &str) -> String {
 /// `ColorPickerPopover`: "Select Color" over nine 24 px swatches on a `card` panel, at the
 /// context menu's point; the current colour wears a 2 px ring.
 fn colour_picker(s: &State, t: &Tokens, layer: &mut Vec<El>) {
-    let (Some(paint), Some(at)) = (&s.rail.paint, s.rail.at) else {
+    let Some(paint) = &s.rail.paint else {
         return;
     };
     if !s.overlays.is_open(COLOUR) {
@@ -434,12 +437,12 @@ fn colour_picker(s: &State, t: &Tokens, layer: &mut Vec<El>) {
         )
         .child(row().gap(8.0).children(swatches))
         .modal(true, |s: &mut State| s.close(COLOUR));
-    at_point(
-        COLOUR,
-        at,
-        ui::paint::shadows(panel, &t.shadows.elevation_lg),
-        layer,
-    );
+    let panel = ui::paint::shadows(panel, &t.shadows.elevation_lg);
+    match s.rail.at {
+        Some(at) => at_point(COLOUR, at, panel, layer),
+        // Opened from the project row's "More actions" dropdown: under that button.
+        None => at_anchor(PROJECT_MENU_TRIGGER, ui::overlay::Placement::BottomEnd, 4.0, panel, layer),
+    }
 }
 
 fn confirms(s: &State, t: &Tokens, layer: &mut Vec<El>) {
@@ -594,6 +597,13 @@ impl State {
     pub fn open_project_menu(&mut self, id: &str, at: rune::PointerPress) {
         self.rail.project = Some(id.to_owned());
         self.rail.at = Some(at);
+        self.overlays.open(PROJECT_MENU);
+    }
+
+    /// Opens a project row's menu under its "More actions" button.
+    pub fn open_project_dropdown(&mut self, id: &str) {
+        self.rail.project = Some(id.to_owned());
+        self.rail.at = None;
         self.overlays.open(PROJECT_MENU);
     }
 

@@ -12,10 +12,12 @@ use crate::overlay::{Placement, Popover};
 use crate::type_::sans;
 
 /// The composer's agent/model trigger pill, its `SelectorPanelV2` popover (or phone sheet
-/// opener), and the cancel button when a mid-chat switch is armed.
+/// opener), and the cancel button when a mid-chat switch is armed. `compact` (the composer at
+/// rest) drops the effort and the chevron.
 pub fn selector_chip<S: 'static>(
     t: &'static Tokens,
     spec: &SelectorSpec<'_>,
+    compact: bool,
     hooks: &SelectorHooks<S>,
     on_close: impl Fn(&mut S) + Clone + 'static,
     layer: &mut Vec<El>,
@@ -100,6 +102,7 @@ pub fn selector_chip<S: 'static>(
                     .min_w(0.0),
             );
         if !spec.armed
+            && !compact
             && let Some(effort) = &spec.effort_name
         {
             pill = pill.child(
@@ -109,7 +112,7 @@ pub fn selector_chip<S: 'static>(
                     .single_line(),
             );
         }
-        if !spec.armed {
+        if !spec.armed && (!compact || spec.pending) {
             pill = pill.child(icon(&i::CHEVRON_DOWN, 12.0).color(c.muted_foreground).a11y_hidden());
         }
         if !spec.disabled {

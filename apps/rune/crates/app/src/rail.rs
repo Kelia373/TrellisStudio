@@ -9,6 +9,9 @@ use crate::State;
 
 /// The project row's context menu (`ProjectContextMenuContent`).
 pub const PROJECT_MENU: &str = "project-menu";
+/// The key `Menu` anchors the project menu's dropdown to: the row's "More actions" button
+/// wears it while that menu, or the colour picker it opened, is up.
+pub const PROJECT_MENU_TRIGGER: &str = "project-menu-trigger";
 /// Its "Move to group" submenu.
 pub const MOVE_MENU: &str = "project-move-menu";
 /// Its "Default shell" submenu; the detected shells list ports with the terminal (R7).
@@ -67,9 +70,23 @@ pub struct RailUi {
     pub group_for: Option<String>,
     /// The chat row under the pointer: it shows its "More actions" button.
     pub hovered_chat: Option<String>,
+    /// The project row under the pointer: its chevron and row actions show.
+    pub hovered_project: Option<String>,
+    /// The chat lists opened past their first rows ("Show N more"), by list key.
+    pub shown_all: std::collections::BTreeSet<String>,
+    /// The project logos asked for this session (`project_icons`).
+    pub icon_attempts: crate::project_icons::Attempts,
 }
 
 impl State {
+    /// Folds or unfolds a project's chat list under its row (`setProjectChatsHidden`); each
+    /// project keeps its own state across switches and restarts.
+    pub fn toggle_project_chats(&mut self, project: &str) {
+        let hidden = self.layout.record.chats_hidden_by_project.get(project) == Some(&true);
+        log::info!("[rail] {} chats {project}", if hidden { "expand" } else { "collapse" });
+        self.layout_step(model::shell_layout::Event::SetProjectChatsHidden(project.to_owned(), serde_json::Value::Bool(!hidden)));
+    }
+
     /// Closes `key` and what opened above it, and drops what the closed overlays held.
     pub fn close(&mut self, key: &str) {
         for closed in self.overlays.close(key) {
