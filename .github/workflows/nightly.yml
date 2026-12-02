@@ -1087,7 +1087,15 @@ jobs:
           while IFS= read -r -d '' asset; do
             assets+=("$asset")
           done < <(find rune-release -maxdepth 1 -type f -print0 | sort -z)
-          gh release upload nightly --repo "$GITHUB_REPOSITORY" "${assets[@]}" --clobber
+          # gh uploads in parallel: publish the archives and signatures first,
+          # and the manifest only once they all succeeded, so it never points
+          # at a missing archive.
+          archives=()
+          for asset in "${assets[@]}"; do
+            [[ "${asset##*/}" == rune-nightly.json ]] || archives+=("$asset")
+          done
+          gh release upload nightly --repo "$GITHUB_REPOSITORY" "${archives[@]}" --clobber
+          gh release upload nightly --repo "$GITHUB_REPOSITORY" rune-release/rune-nightly.json --clobber
           # Versioned names: drop every Rune asset this run did not upload, now
           # the manifest points at this version.
           current=$(printf '%s\n' "${assets[@]##*/}" | jq -R . | jq -s .)
