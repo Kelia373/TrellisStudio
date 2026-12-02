@@ -339,6 +339,23 @@ fn a_config_change_lists_again() {
 }
 
 #[test]
+fn removing_the_last_agent_drops_the_listing() {
+    let mut rt = listed(json!([{ "sessionId": "s-1" }]));
+    tap(&mut rt, "import-chat-s-1");
+    assert!(rt.state.import_ui.chats.can_import());
+    let token = rt.state.import_ui.chats.listing;
+    rt.update_if(|s, _| {
+        s.agents_loaded(Some(json!([])));
+        true
+    });
+    rt.frame(1.0);
+    let chats = &rt.state.import_ui.chats;
+    assert!(!chats.can_import(), "the removed agent's chats cannot be imported");
+    assert_ne!(chats.listing, token, "a late reply of the old listing is dropped");
+    assert!(present(&rt, "import-chats-no-agent"));
+}
+
+#[test]
 fn the_phone_agent_select_is_full_width_with_a_touch_trigger() {
     let mut rt = runtime_with(ready_state(), (390.0, 844.0));
     open(&mut rt);

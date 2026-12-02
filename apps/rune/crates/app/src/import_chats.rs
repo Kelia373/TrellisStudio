@@ -125,11 +125,11 @@ impl State {
         if now == self.import_ui.listed_config {
             return;
         }
+        // The old listing goes either way, so a late reply is dropped and the removed
+        // agent's chats can no longer be imported; with no agent left nothing lists.
         self.import_ui.listed_config = None;
-        if now.is_some() {
-            let token = self.import_ui.chats.begin_listing(true);
-            self.import_list(token);
-        }
+        let token = self.import_ui.chats.begin_listing(true);
+        self.import_list(token);
     }
 
     /// The Agent select picked the `index`-th agent.
