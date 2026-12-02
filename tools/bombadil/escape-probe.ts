@@ -123,8 +123,8 @@ export function isKnownEscapeGap(
       )
     case 'Preferences':
       if (client !== 'rune') return false
-      // Rune: opening Preferences leaves keyboard focus in the text field behind it, which
-      // takes the Escape.
+      // Rune: a focused text field (the composer behind, which keeps focus when Preferences
+      // opens, or its own search field) takes the first Escape and only blurs.
       if (failed.focusTag === 'textarea' && !failed.focusInside) return true
       // Rune, Keyboard shortcuts page: a recorder may be recording and takes the Escape, but
       // Rune's mirror does not say so (React marks it data-recording).

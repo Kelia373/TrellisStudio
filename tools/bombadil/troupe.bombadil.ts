@@ -275,6 +275,11 @@ export const loadingNeverStuck = always(
   )
 )
 
+/** A popup menu is open; a modal menu hides the rest of the page from the snapshot. */
+function menuOpen(): boolean {
+  return uiState.current.controls.some((c) => c.role.startsWith('menuitem'))
+}
+
 export const chatRouteHasComposer = always(
   now(
     () =>
@@ -282,6 +287,7 @@ export const chatRouteHasComposer = always(
       !loadingVisible.current &&
       uiState.current.route === '#/c/:chat' &&
       uiState.current.dialog === null &&
+      !menuOpen() &&
       !nonChatTabActive.current
   ).implies(
     eventually(
@@ -289,6 +295,7 @@ export const chatRouteHasComposer = always(
         composerControl.current ||
         uiState.current.route !== '#/c/:chat' ||
         uiState.current.dialog !== null ||
+        menuOpen() ||
         nonChatTabActive.current
     ).within(5, 'seconds')
   )
