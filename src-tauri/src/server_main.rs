@@ -93,6 +93,15 @@ fn main() -> ExitCode {
     if termul_manager_lib::host_mcp::is_child_invocation() {
         return ExitCode::from(termul_manager_lib::host_mcp::child::run() as u8);
     }
+    // `--troupe-mcp <file>`: the Troupe MCP helper Rune desktop's launcher
+    // runs; relays stdio MCP to this host's local `/mcp`.
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(discovery_file) = termul_manager_lib::web::troupe_mcp::shim::invocation(&args) {
+            let code = termul_manager_lib::web::troupe_mcp::shim::run(&discovery_file);
+            return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        }
+    }
 
     // `openapi`: prints the API spec. Needs no state dir or config, so
     // it runs before the server parser and before tracing starts.

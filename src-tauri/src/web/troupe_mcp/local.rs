@@ -49,6 +49,8 @@ impl LocalError {
 struct Running {
     /// The port asked for, which a fallback may differ from.
     preferred: u16,
+    /// Where the discovery file lives.
+    state_dir: std::path::PathBuf,
     listening: Listening,
     shutdown: oneshot::Sender<()>,
 }
@@ -141,8 +143,17 @@ impl LocalListener {
         } else {
             log::info!("[troupe-mcp] listening on 127.0.0.1:{port}");
         }
+        let endpoint = super::discovery::Endpoint {
+            port,
+            token: auth.token().as_str().to_string(),
+            pid: std::process::id(),
+        };
+        if let Err(error) = super::discovery::write(state_dir, &endpoint) {
+            log::warn!("[troupe-mcp] the helper will not find this listener: {error}");
+        }
         *self.running.lock() = Some(Running {
             preferred,
+            state_dir: state_dir.to_path_buf(),
             listening,
             shutdown,
         });
@@ -152,6 +163,7 @@ impl LocalListener {
     /// Stop serving. New connections are refused at once; open ones finish.
     pub fn stop(&self) {
         if let Some(running) = self.running.lock().take() {
+            super::discovery::remove(&running.state_dir);
             let _ = running.shutdown.send(());
             log::info!(
                 "[troupe-mcp] stopping the local listener on port {}",
@@ -172,7 +184,11 @@ pub fn listener() -> &'static LocalListener {
 pub async fn sync(state_dir: &Path) -> Result<Option<Listening>, LocalError> {
     let settings = super::settings::current();
     if settings.enabled {
-        listener().start(state_dir, settings.port).await.map(Some)
+        let listening = listener().start(state_dir, settings.port).await?;
+        if let Err(error) = super::shim::install_launcher(&super::discovery::path(state_dir)) {
+            log::warn!("[troupe-mcp] the helper was not installed: {error}");
+        }
+        Ok(Some(listening))
     } else {
         listener().stop();
         Ok(None)

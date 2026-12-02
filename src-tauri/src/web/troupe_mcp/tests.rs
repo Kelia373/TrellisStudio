@@ -16,7 +16,7 @@ use crate::web::WsRelaySink;
 const TOKEN: &str = "test-token-0123456789";
 
 /// The on/off switch is process-wide; tests that flip it run one at a time.
-static SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn control() -> Arc<ThreadControl> {
     let relay = Arc::new(WsRelaySink::new());

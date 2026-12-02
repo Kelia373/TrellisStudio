@@ -16,9 +16,11 @@
 //! page, so a browser origin is a DNS-rebinding or cross-site attempt. The
 //! token is never logged.
 
+pub mod discovery;
 pub mod local;
 pub mod server;
 pub mod settings;
+pub mod shim;
 
 use std::sync::Arc;
 
@@ -163,3 +165,7 @@ fn refuse(status: StatusCode, code: &str, message: &str) -> Response {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "shim_tests.rs"]
+mod shim_tests;
