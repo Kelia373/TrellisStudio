@@ -16,13 +16,15 @@ import { validatePort } from '../ports'
 import {
   buildServerEnv,
   checkGhAuthIsolated,
+  descendantPids,
   dumpTraceJsonl,
   EXECVP_DEFAULT_PATH,
   GH_MISSING_MESSAGE,
   isolateGitHub,
   resolveBombadilBinary,
   runExitCode,
-  runOutputFiles
+  runOutputFiles,
+  stopPids
 } from '../run'
 import { parseSeedArgs, seedServer, waitForHealth } from '../seed'
 import {
@@ -289,6 +291,30 @@ describe('trace dump and run outputs', () => {
     ])
   })
 })
+
+test.skipIf(process.platform !== 'linux')(
+  'agents a server spawned are found before it stops and stopped by PID after',
+  async () => {
+    // A stand-in server whose two children (agents) outlive it when it is killed.
+    const server = Bun.spawn(['sh', '-c', 'sleep 30 & sleep 30 & wait'])
+    await Bun.sleep(200)
+    const agents = descendantPids(server.pid)
+    expect(agents.length).toBe(2)
+    server.kill('SIGKILL')
+    await server.exited
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    expect(agents.every(alive)).toBe(true)
+    await stopPids(agents, 1_000)
+    expect(agents.some(alive)).toBe(false)
+  }
+)
 
 describe('health wait', () => {
   test('fails when the spawned server has exited, even if another server answers', async () => {

@@ -16,6 +16,7 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync
 } from 'node:fs'
@@ -457,6 +458,64 @@ async function stopProcess(proc: ChildProcess, label: string): Promise<void> {
 }
 
 /**
+ * PIDs of every live descendant of `pid`, read from Linux `/proc` (none
+ * elsewhere). Agents the server spawns (`npx <agent> --acp`) can outlive it
+ * and keep writing into its state dir, so they are collected before the
+ * server stops and stopped by PID after it.
+ */
+export function descendantPids(pid: number): number[] {
+  if (!existsSync('/proc/self/stat')) return []
+  const children = new Map<number, number[]>()
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue
+    let stat: string
+    try {
+      stat = readFileSync(`/proc/${entry}/stat`, 'utf8')
+    } catch {
+      continue
+    }
+    // After the parenthesised command name: state, then the parent PID.
+    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])
+    children.set(ppid, [...(children.get(ppid) ?? []), Number(entry)])
+  }
+  const found: number[] = []
+  const queue = [pid]
+  while (queue.length > 0) {
+    for (const child of children.get(queue.shift()!) ?? []) {
+      found.push(child)
+      queue.push(child)
+    }
+  }
+  return found
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** SIGTERM each PID still alive, then SIGKILL the ones left after `graceMs`. */
+export async function stopPids(pids: readonly number[], graceMs = 2_000): Promise<void> {
+  const signal = (sig: NodeJS.Signals) => {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, sig)
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+  signal('SIGTERM')
+  const deadline = Date.now() + graceMs
+  while (pids.some(pidAlive) && Date.now() < deadline) await Bun.sleep(100)
+  signal('SIGKILL')
+}
+
+/**
  * Dump trace.bin to trace.jsonl. Only an exit 0 counts as dumped: a dump that
  * failed part way may still have printed complete lines, and those would hide
  * every violation after them. The partial output is kept as trace.jsonl for
@@ -553,7 +612,11 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     return cleanupPromise
   }
   const removeRunState = async (): Promise<void> => {
-    if (serverProc) await stopProcess(serverProc, 'troupe-server')
+    if (serverProc) {
+      const spawned = hasExited(serverProc) ? [] : descendantPids(serverProc.pid)
+      await stopProcess(serverProc, 'troupe-server')
+      await stopPids(spawned)
+    }
     if (existsSync(stateLogPath)) {
       try {
         copyFileSync(stateLogPath, outLogPath, fsConstants.COPYFILE_EXCL)
