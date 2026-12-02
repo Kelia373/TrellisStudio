@@ -91,7 +91,7 @@ const BUSY_REPORT_CONTROLS: ReadonlySet<string> = new Set(['Drafting…', 'Submi
 
 /**
  * Documented Escape gaps (README "Known violations"); every other failure is
- * unknown. `controls` are the controls of the state the probe produced.
+ * unknown. `controls` are the controls on screen right before and after the probe.
  */
 export function isKnownEscapeGap(
   client: UiClient,

@@ -824,6 +824,50 @@ describe('known Escape classification reads the probe record on the violating st
     expect(result.records[0]!.escapeProbe?.dialog).toBe('Agent launcher')
   })
 
+  test('Report a bug busy right before the probe counts, as in r4-react states 463-464', () => {
+    const state = (index: number, controls: string[], record: EscapeProbeRecord | null) =>
+      JSON.stringify({
+        index,
+        metadata: {
+          timestamp: index,
+          action: record ? { Custom: { name: 'escapeProbe', arguments: [] } } : null,
+          snapshots: [
+            {
+              name: 'uiState',
+              value: {
+                client: 'react',
+                route: '#/',
+                dialog: 'Report a bug',
+                controls: controls.map((name) => ({
+                  role: 'button',
+                  name,
+                  state: { selected: false, expanded: null, checked: null, disabled: false }
+                })),
+                focus: 'textbox'
+              }
+            },
+            { name: 'escapeProbe', value: record }
+          ],
+          violations: record ? [violation] : []
+        }
+      })
+    // Drafting ended during the probe: the state it produced shows Draft with AI again.
+    const draftingThenDone = convertTraceJsonl(
+      [
+        state(463, ['Drafting…'], null),
+        state(464, ['Draft with AI'], failed('Report a bug', true))
+      ].join('\n')
+    )
+    expect(draftingThenDone.byKind).toEqual({ escapeClosesDialog: { total: 1, known: 1 } })
+    const neverBusy = convertTraceJsonl(
+      [
+        state(463, ['Draft with AI'], null),
+        state(464, ['Draft with AI'], failed('Report a bug', true))
+      ].join('\n')
+    )
+    expect(neverBusy.byKind).toEqual({ escapeClosesDialog: { total: 1, known: 0 } })
+  })
+
   test('a violation on a row without a UiState is counted as unknown', () => {
     const row = JSON.stringify({
       index: 1,

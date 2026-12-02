@@ -164,27 +164,32 @@ export function isKnownConsoleViolation(entry: unknown): boolean {
   )
 }
 
+type ClassifiedState = Pick<StateRecord, 'client' | 'controls' | 'escapeProbe'>
+
 /**
  * An `escapeClosesDialog` violation is known only when the probe record on the
- * violating state is a documented gap (README "Known violations"). A violation
- * without a probe record is unknown.
+ * violating state is a documented gap (README "Known violations"). The state
+ * before the probe counts for controls on screen when Escape was pressed. A
+ * violation without a probe record is unknown.
  */
 export function isKnownEscapeViolation(
   entry: unknown,
-  state: Pick<StateRecord, 'client' | 'controls' | 'escapeProbe'> | null
+  state: ClassifiedState | null,
+  previous: Pick<StateRecord, 'controls'> | null = null
 ): boolean {
   if (!entry || typeof entry !== 'object') return false
   if ((entry as { name?: string }).name !== 'escapeClosesDialog') return false
-  return Boolean(
-    state?.escapeProbe && isKnownEscapeGap(state.client, state.escapeProbe, state.controls)
-  )
+  if (!state?.escapeProbe) return false
+  const controls = [...(previous?.controls ?? []), ...state.controls]
+  return isKnownEscapeGap(state.client, state.escapeProbe, controls)
 }
 
 export function isKnownViolation(
   entry: unknown,
-  state: Pick<StateRecord, 'client' | 'controls' | 'escapeProbe'> | null
+  state: ClassifiedState | null,
+  previous: Pick<StateRecord, 'controls'> | null = null
 ): boolean {
-  return isKnownConsoleViolation(entry) || isKnownEscapeViolation(entry, state)
+  return isKnownConsoleViolation(entry) || isKnownEscapeViolation(entry, state, previous)
 }
 
 interface RawTraceLine {
@@ -277,6 +282,7 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
       continue
     }
     const record = parseTraceRow(row)
+    const previous = records.at(-1) ?? null
     if (record) records.push(record)
     else skipped++
     // A violation on a row without a UiState is still counted, as unknown.
@@ -287,7 +293,7 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
       byKind[kind] = tally
       tally.total++
       violations++
-      if (record && isKnownViolation(entry, record)) {
+      if (record && isKnownViolation(entry, record, previous)) {
         tally.known++
         known++
       }
