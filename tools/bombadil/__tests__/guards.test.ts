@@ -284,7 +284,8 @@ describe('trace dump and run outputs', () => {
       'trace.jsonl',
       'states.jsonl',
       'escape-observations.jsonl',
-      'server.log'
+      'server.log',
+      'bombadil.log'
     ])
   })
 })

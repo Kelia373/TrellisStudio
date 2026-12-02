@@ -488,7 +488,8 @@ export function runOutputFiles(outDir: string): string[] {
     path.join(outDir, 'trace.jsonl'),
     states,
     escapeObservationsPath(states),
-    path.join(outDir, 'server.log')
+    path.join(outDir, 'server.log'),
+    path.join(outDir, 'bombadil.log')
   ]
 }
 
@@ -660,12 +661,15 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
       throw new Error(`troupe-server exited (code ${serverExitCode()}) before exploration started`)
     }
 
+    // Bombadil's own log, so a run that ends early (exit 1) says why.
+    const bombadilLogFd = openSync(path.join(opts.outDir, 'bombadil.log'), 'wx', 0o600)
     bombadilProc = Bun.spawn([bombadilBin, ...bombadilArgs], {
       cwd: REPO_DIR,
       env: bombadilEnv,
-      stdout: 'ignore',
-      stderr: 'ignore'
+      stdout: bombadilLogFd,
+      stderr: bombadilLogFd
     })
+    closeSync(bombadilLogFd)
 
     const exitCode = await bombadilProc.exited
     await cleanup()

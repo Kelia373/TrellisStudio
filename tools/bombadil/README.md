@@ -40,13 +40,14 @@ bunx bombadil browser test --reproduce /tmp/bombadil-rune/trace.bin \
 
 ## Outputs
 
-Each `run.ts` invocation writes five files into `--out`, and refuses an `--out` that already holds any of them:
+Each `run.ts` invocation writes six files into `--out`, and refuses an `--out` that already holds any of them:
 
 - `trace.bin` — raw Bombadil binary trace with embedded screenshots.
 - `trace.jsonl` — JSON-lines dump from `bombadil trace --json trace.bin`.
 - `states.jsonl` — one normalized `UiState` record per line with `index`, `timestamp`, `fingerprint`, `action`, and `violations`, plus `escapeProbe` on the state an Escape probe produced.
 - `escape-observations.jsonl` — one line per Escape probe: `client`, `dialog`, `outcome` (`closed`, `open`, `unrecorded`), `reason` for unrecorded, `presses`, `focusTag`, `focusRole`, `focusName`, `elapsedMs` and `removed` per press.
 - `server.log` — `troupe-server` stdout/stderr captured for the run.
+- `bombadil.log` — Bombadil's own stdout/stderr, which says why a run ended early.
 
 ## Architecture
 
