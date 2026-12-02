@@ -66,6 +66,11 @@ pub struct Draft {
     pub selector_api_key: TextEdit,
     pub selector_gateway_url: TextEdit,
     pub selector_gateway_key: TextEdit,
+    /// A chat's docked composer opened on focus (`useComposerFold`): two rows until focus
+    /// leaves it empty or a send folds it.
+    pub opened: bool,
+    /// A menu is handing focus back to the field: it stays on one line.
+    pub(crate) quiet_focus: bool,
 }
 
 impl Default for Draft {
@@ -90,6 +95,8 @@ impl Default for Draft {
             selector_api_key: crate::composer_selector::fresh_search(),
             selector_gateway_url: crate::composer_selector::fresh_search(),
             selector_gateway_key: crate::composer_selector::fresh_search(),
+            opened: false,
+            quiet_focus: false,
         }
     }
 }
@@ -158,6 +165,8 @@ pub struct ComposerUi {
     pub limits: crate::limits::LimitsUi,
     /// The context card's Compact requests, by chat (`useCompactRequest` of the ring).
     pub(crate) compacts: BTreeMap<String, model::compact::CompactRequest>,
+    /// The focus the fold last saw (`composer_fold_tick`).
+    pub(crate) fold_focus: Option<String>,
 }
 
 pub const NO_DRAFT: &str = "";
@@ -580,6 +589,8 @@ impl State {
             let draft = self.draft_mut(host);
             (draft.edit, draft.attachments) = kept;
         } else {
+            // `foldAfterSend`: back to one line; focus stays in the field.
+            self.draft_mut(host).opened = false;
             // The agent reads them during the turn: they go when the session closes.
             self.register_sent_temps(session, &kept.1);
         }
@@ -647,6 +658,7 @@ impl State {
         Hooks {
             edit: Rc::new(move |s: &mut State| &mut s.draft_mut(&edit_host).edit),
             send: h(|s, host, _| s.composer_send(host)),
+            open: h(|s, host, tx| s.composer_open(host, tx)),
             cancel: h(|s, host, _| {
                 if let Host::Chat(id) = host {
                     s.acp_step(Event::CancelPrompt(id.clone()));

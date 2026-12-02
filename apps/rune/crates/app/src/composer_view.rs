@@ -46,6 +46,12 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         key: host.key(),
         edit: &draft.edit,
         place,
+        // The docked chat composer opens on focus; the launcher and the phone stay open.
+        fold: match (host, place) {
+            (Host::Chat(_), Place::Chat) if draft.expanded() => view::Fold::Open,
+            (Host::Chat(_), Place::Chat) => view::Fold::Rest,
+            _ => view::Fold::Off,
+        },
         busy,
         // A chat's draft waits for its transcript: the model refuses a prompt for a session it
         // has not installed, and Send clears the draft.

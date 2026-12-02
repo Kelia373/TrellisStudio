@@ -25,6 +25,8 @@ mod composer_selector_tests;
 #[cfg(test)]
 mod composer_accounts_tests;
 #[cfg(test)]
+mod composer_fold_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -65,6 +67,7 @@ mod command_history;
 mod composer;
 mod composer_agents;
 mod composer_attach;
+mod composer_fold;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -599,6 +602,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.subagents_tick();
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());
+    let focused = tx.focused().map(str::to_owned);
+    changed |= state.composer_fold_tick(focused.as_deref(), tx);
     changed |= state.drain_attachments();
     changed |= state.new_project_tick();
     state.new_project_flush();

@@ -280,7 +280,7 @@ impl State {
     fn selector_close(&mut self, host: &Host, tx: &mut Tx) {
         self.composer_agent_menu(host, false);
         self.draft_mut(host).selector.reset();
-        tx.focus(format!("{}-field", host.key()), false);
+        self.refocus_field_quietly(host, tx);
     }
 
     /// Escape, the arrows and Enter in the search field (`onSearchKeyDown`).
