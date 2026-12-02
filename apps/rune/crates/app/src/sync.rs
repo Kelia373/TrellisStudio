@@ -1142,3 +1142,7 @@ fn parse_chat_list(value: Value) -> Result<(Vec<Chat>, Vec<(String, String)>), &
 #[cfg(test)]
 #[path = "sync_chat_tests.rs"]
 mod sync_chat_tests;
+
+#[cfg(test)]
+#[path = "sync_ledger_tests.rs"]
+mod sync_ledger_tests;

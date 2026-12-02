@@ -218,7 +218,7 @@ impl State {
             }
             Step::ReadCatalog => self.refresh_acp_catalog(),
             Step::Install { config_id, agent_id } => {
-                self.call(WsRequestType::InstallAcpAgent, json!({ "agentId": agent_id }), Pending::Agents(AgentsCall::Install(config_id)));
+                self.command(WsRequestType::InstallAcpAgent, json!({ "agentId": agent_id }), Pending::Agents(AgentsCall::Install(config_id)));
             }
             Step::Save(patch) => {
                 // Onto the config as saved now: a change made while the run went stays, and a
@@ -240,9 +240,9 @@ impl State {
             }
             Step::Failed { config_id, name, message, origin } => {
                 if origin == Origin::Launcher {
-                    log::error!("[agentLauncher.updateSelectedAgent] Update failed for {config_id}");
+                    log::error!("[agentLauncher.updateSelectedAgent] Update failed for {config_id}: {message}");
                 } else {
-                    log::warn!("[agents] the update of {name} failed");
+                    log::warn!("[agents] the update of {name} failed: {message}");
                 }
                 self.toasts.push(self.now, ToastKind::Error, message, None);
             }
