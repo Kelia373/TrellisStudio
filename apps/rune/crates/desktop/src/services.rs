@@ -156,7 +156,7 @@ pub fn notify_notice(notice: &troupe_app::notifications::Notice) {
 
 /// Per click target, the id of the Linux notice on screen and waited on. Its newer ping replaces
 /// it in place (`replaces_id`), so one waiting thread and one D-Bus connection serve each target,
-/// as one `troupe-preview-{target}` notice does on macOS and Windows.
+/// as one `troupe-rune-{target}` notice does on macOS and Windows.
 #[cfg(all(unix, not(target_os = "macos")))]
 static SHOWN: Mutex<std::collections::BTreeMap<String, u32>> = Mutex::new(std::collections::BTreeMap::new());
 
@@ -226,13 +226,13 @@ fn post(title: &str, body: &str, target: Option<String>) -> bool {
         #[cfg(target_os = "windows")]
         {
             static REGISTERED: OnceLock<bool> = OnceLock::new();
-            let identity = rune_notify::Identity::new("com.termul-manager.preview", "Troupe Preview");
+            let identity = rune_notify::Identity::new("com.termul-manager.rune", "Troupe Rune");
             if !*REGISTERED.get_or_init(|| rune_notify::register(&identity).inspect_err(|e| log::warn!("[notify] {e}")).is_ok()) {
                 return false;
             }
         }
         // One notification per chat or terminal: its newer ping replaces the older one.
-        let id = target.as_deref().map_or_else(|| "troupe-preview".to_owned(), |t| format!("troupe-preview-{t}"));
+        let id = target.as_deref().map_or_else(|| "troupe-rune".to_owned(), |t| format!("troupe-rune-{t}"));
         let mut notification = rune_notify::Notification::new(id, title).body(body);
         if let Some(target) = target {
             notification = notification.info(TARGET_KEY, target);
@@ -258,7 +258,7 @@ fn icon() -> TrayIcon {
 /// The tray: a click or Show brings the window back, Quit ends the app and its server. None
 /// where the platform has no tray (macOS).
 pub fn tray(handle: AppHandle<State>) -> Option<Tray> {
-    let spec = TraySpec::new("troupe-preview", "Troupe", icon()).tooltip("Troupe").menu(vec![
+    let spec = TraySpec::new("troupe-rune", "Troupe", icon()).tooltip("Troupe").menu(vec![
         TrayItem::action("tray-show", "Show Troupe"),
         TrayItem::Separator,
         TrayItem::action("tray-quit", "Quit Troupe"),

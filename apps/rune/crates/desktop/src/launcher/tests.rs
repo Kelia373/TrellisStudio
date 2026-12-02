@@ -170,7 +170,7 @@ fn paths(name: &str) -> crate::paths::Paths {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let dir = dir.to_string_lossy().into_owned();
-    crate::paths::Paths::resolve(crate::paths::Os::Linux, |k| (k == "TROUPE_PREVIEW_DATA_DIR").then(|| dir.clone())).unwrap()
+    crate::paths::Paths::resolve(crate::paths::Os::Linux, |k| (k == "TROUPE_RUNE_DATA_DIR").then(|| dir.clone())).unwrap()
 }
 
 fn record_for(paths: &crate::paths::Paths, pid: u32, port: u16) {

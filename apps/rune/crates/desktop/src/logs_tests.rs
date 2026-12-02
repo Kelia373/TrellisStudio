@@ -47,13 +47,13 @@ fn an_export_to_the_default_folder_never_replaces_an_earlier_one() {
     std::fs::create_dir_all(&dir).unwrap();
     let log = dir.join("source.log");
     std::fs::write(&log, "line\n").unwrap();
-    let first = export_new(&log, &dir, "troupe-preview.log").unwrap();
-    assert_eq!(first, dir.join("troupe-preview.log"));
+    let first = export_new(&log, &dir, "troupe-rune.log").unwrap();
+    assert_eq!(first, dir.join("troupe-rune.log"));
     std::fs::write(&first, "a").unwrap();
-    let second = export_new(&log, &dir, "troupe-preview.log").unwrap();
-    assert_eq!(second, dir.join("troupe-preview (1).log"));
+    let second = export_new(&log, &dir, "troupe-rune.log").unwrap();
+    assert_eq!(second, dir.join("troupe-rune (1).log"));
     assert_eq!(std::fs::read_to_string(&second).unwrap(), "line\n");
-    assert_eq!(export_new(&log, &dir, "troupe-preview.log").unwrap(), dir.join("troupe-preview (2).log"));
+    assert_eq!(export_new(&log, &dir, "troupe-rune.log").unwrap(), dir.join("troupe-rune (2).log"));
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "a", "the earlier export is intact");
     assert_eq!(
         export_new(&dir.join("missing.log"), &dir, "x.log").unwrap_err(),
