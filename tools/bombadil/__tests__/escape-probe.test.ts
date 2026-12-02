@@ -43,9 +43,17 @@ const RUNE = 'rune-escape-probes.trace.jsonl'
 // Real records from receipts/q2-fix4/live1-react and live1-rune (head of this round).
 describe('Escape observations from real probe records', () => {
   test('React: literal outcomes, presses, focus and elapsed per probe', () => {
-    const { escape } = convertTraceJsonl(fixtureText(REACT), REACT)
+    const { observations } = convertTraceJsonl(fixtureText(REACT), REACT)
     expect(
-      escape.map((o) => [o.index, o.seq, o.dialog, o.outcome, o.reason, o.presses, o.focusTag])
+      observations.map((o) => [
+        o.index,
+        o.seq,
+        o.dialog,
+        o.outcome,
+        o.reason,
+        o.presses,
+        o.focusTag
+      ])
     ).toEqual([
       [16, 1, 'Color theme picker', 'closed', null, 1, 'input'],
       [79, 5, 'Shortcut Menu', 'open', null, 2, 'div'],
@@ -53,21 +61,21 @@ describe('Escape observations from real probe records', () => {
       [330, 17, null, 'unrecorded', 'no-dialog', 0, null]
     ])
     // The recorder stopped on the first press, so the probe pressed again; the menu stayed.
-    expect(escape[1]).toMatchObject({
+    expect(observations[1]).toMatchObject({
       focusRole: 'button',
       focusName: 'Record Show or hide side panel shortcut',
       elapsedMs: [64, 2210],
       removed: [['recorder Record Show or hide side panel shortcut'], []]
     })
-    expect(formatEscapeSummary(escape)).toBe(
+    expect(formatEscapeSummary(observations)).toBe(
       'escape: (no dialog) 0 closed/0 open/1 unrecorded; Agent launcher 0 closed/1 open/0 unrecorded; Color theme picker 1 closed/0 open/0 unrecorded; Shortcut Menu 0 closed/1 open/0 unrecorded'
     )
   })
 
   test('Rune: the Shortcut Menu closes, Preferences with canvas focus stays open', () => {
-    const { escape, records } = convertTraceJsonl(fixtureText(RUNE), RUNE)
+    const { observations, records } = convertTraceJsonl(fixtureText(RUNE), RUNE)
     expect(
-      escape.map((o) => [o.index, o.dialog, o.outcome, o.presses, o.focusTag, o.elapsedMs])
+      observations.map((o) => [o.index, o.dialog, o.outcome, o.presses, o.focusTag, o.elapsedMs])
     ).toEqual([
       [6, 'Shortcut Menu', 'closed', 1, 'canvas', [38]],
       [101, 'Preferences', 'open', 1, 'canvas', [2009]]
@@ -136,8 +144,8 @@ describe('Escape observations from real probe records', () => {
       (s: { name: string }) => (s.name === 'uiState' ? at(91).metadata.snapshots[0] : s)
     )
     const text = [at(78), at(79), at(90), stale].map((row) => JSON.stringify(row)).join('\n')
-    const { escape, records } = convertTraceJsonl(text)
-    expect(escape.map((o) => [o.index, o.seq, o.dialog, o.outcome, o.reason])).toEqual([
+    const { observations, records } = convertTraceJsonl(text)
+    expect(observations.map((o) => [o.index, o.seq, o.dialog, o.outcome, o.reason])).toEqual([
       [79, 5, 'Shortcut Menu', 'open', null],
       [91, null, 'Agent launcher', 'unrecorded', 'stale']
     ])
@@ -147,7 +155,9 @@ describe('Escape observations from real probe records', () => {
       (s: { name: string }) => s.name !== 'escapeProbe'
     )
     const lone = convertTraceJsonl([at(90), missing].map((row) => JSON.stringify(row)).join('\n'))
-    expect(lone.escape.map((o) => [o.dialog, o.reason])).toEqual([['Agent launcher', 'missing']])
+    expect(lone.observations.map((o) => [o.dialog, o.reason])).toEqual([
+      ['Agent launcher', 'missing']
+    ])
   })
 
   test('states.ts writes escape-observations.jsonl beside states.jsonl', () => {

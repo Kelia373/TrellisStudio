@@ -676,7 +676,7 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
     if (dumpTraceJsonl(bombadilBin, traceBinPath, traceJsonlPath)) {
       const converted = convertTraceJsonlFile(traceJsonlPath, statesJsonlPath)
       stateCount = converted.written
-      summary = `${formatViolationSummary(converted)}, ${formatEscapeSummary(converted.escape)}`
+      summary = `${formatViolationSummary(converted)}, ${formatEscapeSummary(converted.observations)}`
       Object.assign(trace, {
         dumped: true,
         violations: converted.violations,

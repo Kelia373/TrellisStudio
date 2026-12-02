@@ -258,7 +258,7 @@ export interface ConvertResult {
   unknown: number
   byKind: Record<string, ViolationTally>
   records: StateRecord[]
-  escape: EscapeObservation[]
+  observations: EscapeObservation[]
 }
 
 export function convertTraceJsonl(text: string, sourceLabel = '<input>'): ConvertResult {
@@ -335,7 +335,7 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
     unknown: violations - known,
     byKind,
     records,
-    escape: observations
+    observations
   }
 }
 
@@ -392,7 +392,7 @@ export function convertTraceJsonlFile(inputPath: string, outputPath: string | '-
     const write = (file: string, body: string) =>
       writeFileSync(file, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     write(outputPath, content)
-    write(escapeObservationsPath(outputPath), jsonLines(result.escape))
+    write(escapeObservationsPath(outputPath), jsonLines(result.observations))
   }
   return result
 }
@@ -460,7 +460,7 @@ if (import.meta.main) {
     const res = convertTraceJsonlFile(inputPath, outputPath)
     if (outputPath !== '-') {
       console.log(
-        `wrote ${res.written} states (${res.skipped} skipped, ${formatViolationSummary(res)}; ${formatEscapeSummary(res.escape)}) -> ${outputPath}`
+        `wrote ${res.written} states (${res.skipped} skipped, ${formatViolationSummary(res)}; ${formatEscapeSummary(res.observations)}) -> ${outputPath}`
       )
     }
   } catch (error) {
