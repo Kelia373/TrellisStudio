@@ -245,6 +245,16 @@ impl ThreadControl {
         }
     }
 
+    /// A service that is not the installed one, for tests.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        acp: &Arc<AcpManager>,
+        relay: &Arc<WsRelaySink>,
+        runtime: &tokio::runtime::Handle,
+    ) -> Arc<Self> {
+        Arc::new(Self::new(acp, relay, runtime))
+    }
+
     #[cfg(test)]
     pub(crate) fn set_registry_for_test(&self, registry: Arc<ProjectRegistry>) {
         let _ = self.registry.set(registry);

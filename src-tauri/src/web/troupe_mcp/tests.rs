@@ -1,0 +1,330 @@
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use super::settings::{self, McpSettings, DEFAULT_PORT};
+use super::{router_with, Exposure, MCP_PATH};
+use crate::acp::thread_control::ThreadControl;
+use crate::acp::AcpManager;
+use crate::web::auth::{WebAuth, WebAuthToken};
+use crate::web::project_registry::{ProjectRegistry, ProjectSummary};
+use crate::web::WsRelaySink;
+
+const TOKEN: &str = "test-token-0123456789";
+
+/// The on/off switch is process-wide; tests that flip it run one at a time.
+static SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn control() -> Arc<ThreadControl> {
+    let relay = Arc::new(WsRelaySink::new());
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let control = ThreadControl::for_test(&acp, &relay, &tokio::runtime::Handle::current());
+    let registry = Arc::new(ProjectRegistry::new());
+    registry.set(
+        vec![ProjectSummary {
+            id: "p1".into(),
+            name: "Troupe".into(),
+            color: "blue".into(),
+            path: Some("/work/troupe".into()),
+            is_archived: false,
+            is_default: true,
+        }],
+        Some("p1".into()),
+    );
+    control.set_registry_for_test(registry);
+    // The manager lives as long as the test needs it.
+    std::mem::forget(acp);
+    control
+}
+
+fn app(auth: Option<&str>) -> axum::Router {
+    let control = control();
+    router_with(
+        auth.map(|token| Arc::new(WebAuth::new(WebAuthToken::new(token).unwrap()))),
+        Exposure::LocalOnly,
+        Arc::new(move || Some(Arc::clone(&control))),
+    )
+}
+
+fn post() -> axum::http::request::Builder {
+    Request::builder()
+        .method("POST")
+        .uri(MCP_PATH)
+        .header(header::HOST, "127.0.0.1:47821")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+}
+
+fn initialize() -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "claude-code", "version": "2.4.1"}
+        }
+    })
+}
+
+async fn send(
+    app: &axum::Router,
+    request: Request<Body>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// The JSON-RPC message of an SSE or plain JSON body.
+fn message(body: &str) -> Value {
+    let data = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(str::trim)
+        .find(|data| data.starts_with('{'))
+        .unwrap_or(body.trim());
+    serde_json::from_str(data).unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn mcp_is_off_until_it_is_turned_on() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(false);
+    let app = app(Some(TOKEN));
+    let request = post()
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .body(Body::from(initialize().to_string()))
+        .unwrap();
+    let (status, _, body) = send(&app, request).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("MCP_OFF"), "{body}");
+}
+
+#[tokio::test]
+async fn a_host_without_a_token_never_serves_mcp_even_on_loopback() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let app = app(None);
+    let request = post().body(Body::from(initialize().to_string())).unwrap();
+    let (status, _, body) = send(&app, request).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("MCP_NO_TOKEN"), "{body}");
+}
+
+#[tokio::test]
+async fn a_missing_or_wrong_token_is_refused_with_a_bearer_challenge() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let app = app(Some(TOKEN));
+    for authorization in [None, Some("Bearer wrong-token"), Some("Basic abc")] {
+        let mut request = post();
+        if let Some(value) = authorization {
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        let (status, headers, _) = send(
+            &app,
+            request.body(Body::from(initialize().to_string())).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{authorization:?}");
+        assert_eq!(
+            headers.get(header::WWW_AUTHENTICATE).unwrap(),
+            "Bearer realm=\"troupe\""
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_browser_origin_is_refused_even_with_the_token() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let app = app(Some(TOKEN));
+    let request = post()
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::ORIGIN, "https://evil.example")
+        .body(Body::from(initialize().to_string()))
+        .unwrap();
+    let (status, _, _) = send(&app, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_client_with_the_token_initializes_lists_the_read_tools_and_calls_one() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let app = app(Some(TOKEN));
+    let authorized = || post().header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+
+    let (status, headers, body) = send(
+        &app,
+        authorized()
+            .body(Body::from(initialize().to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let init = message(&body);
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .is_some_and(|text| text.contains("list_projects")),
+        "{init}"
+    );
+    let session = headers
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+
+    let with_session = |builder: axum::http::request::Builder| match &session {
+        Some(id) => builder.header("mcp-session-id", id),
+        None => builder,
+    };
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let (status, _, _) = send(
+        &app,
+        with_session(authorized())
+            .body(Body::from(initialized.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert!(status.is_success(), "{status}");
+
+    let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}});
+    let (status, _, body) = send(
+        &app,
+        with_session(authorized())
+            .body(Body::from(list.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let tools = message(&body);
+    let mut names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "get_thread_status",
+            "list_agents",
+            "list_projects",
+            "list_threads",
+            "read_thread"
+        ]
+    );
+    for tool in tools["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+    }
+
+    let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "list_projects", "arguments": {}}});
+    let (status, _, body) = send(
+        &app,
+        with_session(authorized())
+            .body(Body::from(call.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let result = message(&body);
+    let text = result["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    let projects: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(projects["projects"][0]["projectId"], "p1");
+    assert_eq!(projects["projects"][0]["name"], "Troupe");
+
+    let unknown = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {"name": "get_thread_status", "arguments": {"thread_id": "missing"}}});
+    let (_, _, body) = send(
+        &app,
+        with_session(authorized())
+            .body(Body::from(unknown.to_string()))
+            .unwrap(),
+    )
+    .await;
+    let result = message(&body);
+    assert_eq!(result["result"]["isError"], true, "{result}");
+}
+
+#[test]
+fn settings_read_as_off_when_missing_or_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(settings::SETTINGS_FILE);
+    assert_eq!(settings::load_for_test(&path), McpSettings::default());
+    std::fs::write(&path, "not json").unwrap();
+    assert_eq!(settings::load_for_test(&path), McpSettings::default());
+    std::fs::write(&path, r#"{"enabled": true}"#).unwrap();
+    assert_eq!(
+        settings::load_for_test(&path),
+        McpSettings {
+            enabled: true,
+            port: DEFAULT_PORT
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_local_listener_falls_back_past_a_taken_port_asks_for_the_token_and_stops() {
+    let _switch = SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let dir = tempfile::tempdir().unwrap();
+    // Hold a free port so the listener has to move to the next one.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let preferred = taken.local_addr().unwrap().port();
+    if preferred > u16::MAX - super::local::PORT_FALLBACKS {
+        return;
+    }
+    let listener = super::local::LocalListener::default();
+    let listening = listener
+        .start(dir.path(), preferred)
+        .await
+        .expect("a fallback port is free");
+    assert!(listening.fell_back);
+    assert_ne!(listening.port, preferred);
+    assert!(
+        dir.path()
+            .join(crate::web::auth::WEB_AUTH_TOKEN_FILE)
+            .exists(),
+        "the desktop token is created on first use"
+    );
+    assert_eq!(
+        listener.start(dir.path(), preferred).await.unwrap(),
+        listening,
+        "a second start with the same port keeps the running listener"
+    );
+
+    let address = format!("127.0.0.1:{}", listening.port);
+    let reply = reqwest::Client::new()
+        .post(format!("http://{address}{MCP_PATH}"))
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .json(&initialize())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    listener.stop();
+    assert!(listener.listening().is_none());
+    let mut refused = false;
+    for _ in 0..50 {
+        if tokio::net::TcpStream::connect(&address).await.is_err() {
+            refused = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(refused, "a stopped listener refuses new connections");
+    drop(taken);
+}

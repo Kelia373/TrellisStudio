@@ -429,6 +429,12 @@ pub fn router(
         // HTML preview: open/update/close are bearer-gated ("/html-preview/");
         // /preview/<token>/* is authorized by the session token in the path.
         .merge(crate::web::html_preview_api::html_preview_router())
+        // Troupe MCP (`/mcp`): its own gate always asks for the access token,
+        // even where the API gate is off, and refuses while MCP is off.
+        .merge(crate::web::troupe_mcp::router(
+            web_auth.clone(),
+            crate::web::troupe_mcp::Exposure::Shared,
+        ))
         // Canvas web routes: open/close/persistence (IpcBody) and the
         // same-origin /canvas/<id>/* bundle. Merged BEFORE the static fallback
         // so the SPA mount cannot shadow them. The API routes are bearer-gated
@@ -651,6 +657,10 @@ pub fn router_with_static(
     // open's doc-path validation behavior matches production.
     let mut r = r
         .merge(crate::web::html_preview_api::html_preview_router())
+        .merge(crate::web::troupe_mcp::router(
+            web_auth.clone(),
+            crate::web::troupe_mcp::Exposure::Shared,
+        ))
         .merge(crate::web::browser_policy_api::browser_policy_router(
             crate::web::browser_policy_api::PolicyRouteState {
                 service: crate::acp::browser_policy::installed(),

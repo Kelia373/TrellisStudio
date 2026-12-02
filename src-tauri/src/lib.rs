@@ -1838,6 +1838,18 @@ pub fn run() {
                 &ws_relay,
                 tauri::async_runtime::handle().inner(),
             );
+            web::troupe_mcp::settings::install(&app_data_dir);
+            {
+                let state_dir = app_data_dir.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = web::troupe_mcp::local::sync(&state_dir).await {
+                        log::warn!(
+                            "[troupe-mcp] the local listener did not start: {}",
+                            error.message()
+                        );
+                    }
+                });
+            }
             // Attach the permission and question rendezvous: every `/ws` client
             // (the desktop renderer's channel, a phone, a browser) answers
             // `acp:permission_request` and structured questions through them.
