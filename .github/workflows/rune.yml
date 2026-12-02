@@ -658,6 +658,7 @@ jobs:
         run: |
           # The step shell runs with -e: record the status inside a conditional,
           # or a failing cargo would end the subshell before the status is written.
+          date +%s > "$RUNNER_TEMP/desktop-build.start"
           ( if cargo build --release -p troupe-desktop --target "$RUST_TARGET"; then
               echo 0 > "$RUNNER_TEMP/desktop-build.exit"
             else
@@ -709,12 +710,12 @@ jobs:
       - name: Wait for the troupe-rune build
         shell: bash
         run: |
-          # Bounded below the job timeout, so a build that never reports a status
-          # still prints its log instead of hanging the job.
-          deadline=$((SECONDS + 45 * 60))
+          # 80 minutes after the build started, inside the job's 90, so a build
+          # that never reports a status still prints its log before the job is killed.
+          deadline=$(( $(cat "$RUNNER_TEMP/desktop-build.start") + 80 * 60 ))
           while [[ ! -s "$RUNNER_TEMP/desktop-build.exit" ]]; do
-            if (( SECONDS >= deadline )); then
-              echo "::error::the troupe-rune build wrote no exit status within 45 minutes"
+            if (( $(date +%s) >= deadline )); then
+              echo "::error::the troupe-rune build wrote no exit status within 80 minutes"
               tail -n 80 "$RUNNER_TEMP/desktop-build.log" || true
               exit 1
             fi
