@@ -5,10 +5,12 @@ import {
 } from '@/components/chat/chat-attachments'
 import type { ContentBlock } from '@/lib/acp-api'
 import { resolveCanvasContexts } from '@/lib/canvas-mention'
+import { noteEnvelope } from '@/lib/composer/note-tokens'
 import {
   type ConversationContexts,
   resolveConversationContexts
 } from '@/lib/conversation-transcript'
+import { logFrontendError } from '@/lib/log-api'
 import {
   extractConversationRefs,
   isFolderTokenPath,
@@ -16,7 +18,10 @@ import {
   replaceCommandTokensInline
 } from '@/lib/skill-tokens'
 import type { FramedSkill } from '@/lib/skills-prompt'
+import type { ThreadNote } from '@/lib/thread-notes/note-model'
+import { findThreadNote } from '@/stores/thread-notes-store'
 import { extractCanvasRefs } from './canvas-tokens'
+import { extractNoteRefs } from './note-tokens'
 import { serializeSelectionContexts } from './selection-context'
 import { composerWireText } from './wire-text'
 
@@ -50,8 +55,9 @@ export function fileMentionBlocks(value: string): ContentBlock[] {
 
 /**
  * Resolve what a composer value's pills point at: each mentioned
- * conversation's transcript and each mentioned canvas layer's summary, read
- * now from `projectId`'s canvas. `null` when the value mentions neither.
+ * conversation's transcript, each mentioned canvas layer's summary, read now
+ * from `projectId`'s canvas, and each mentioned note, read now from the Notes
+ * store. `null` when the value mentions none of them.
  */
 export function resolveMentionContexts(
   tokenText: string,
@@ -59,16 +65,30 @@ export function resolveMentionContexts(
 ): Promise<ConversationContexts> | null {
   const conversationRefs = extractConversationRefs(tokenText)
   const canvasRefs = extractCanvasRefs(tokenText)
-  if (conversationRefs.length === 0 && canvasRefs.length === 0) return null
+  const noteRefs = extractNoteRefs(tokenText)
+  if (conversationRefs.length === 0 && canvasRefs.length === 0 && noteRefs.length === 0) {
+    return null
+  }
   return Promise.all([
     conversationRefs.length > 0
       ? resolveConversationContexts(conversationRefs)
       : { blocks: [], gaps: new Map() },
     canvasRefs.length > 0 ? resolveCanvasContexts(projectId, canvasRefs) : null
   ]).then(([conversations, canvas]) => ({
-    blocks: [...conversations.blocks, ...(canvas?.blocks ?? [])],
+    blocks: [
+      ...conversations.blocks,
+      ...(canvas?.blocks ?? []),
+      ...(noteRefs.length > 0 ? resolveNoteContexts(tokenText) : [])
+    ],
     gaps: conversations.gaps,
-    ...(canvas ? { canvasGaps: canvas.gaps } : {})
+    ...(canvas ? { canvasGaps: canvas.gaps } : {}),
+    ...(noteRefs.length > 0
+      ? {
+          liveNoteIds: new Set(
+            noteRefs.map((ref) => ref.noteId).filter((noteId) => noteExists(noteId))
+          )
+        }
+      : {})
   }))
 }
 
@@ -96,4 +116,69 @@ export async function retryWireBlocks(
   }
   blocks.push(...fileMentionBlocks(tokenText), ...(contexts?.blocks ?? []))
   return dedupeAttachmentBlocks(blocks)
+}
+
+/**
+ * What a send carries for each note pill: one `<troupe-note>` envelope block
+ * per mentioned note that still exists, read from the store at send time.
+ */
+
+/** Total note characters one send carries across all note pills. */
+const NOTE_CONTEXT_CHARS = 16_000
+
+export function noteExists(noteId: string): boolean {
+  return findThreadNote(noteId) !== null
+}
+
+/** The envelope body: the excerpt (fenced when it is code), its source, then the commentary. */
+function noteEnvelopeBody(note: ThreadNote): string {
+  const lines: string[] = []
+  if (note.kind === 'excerpt' && note.excerpt) {
+    lines.push(note.sourceAuthor ? `Excerpt (from ${note.sourceAuthor}):` : 'Excerpt:')
+    if (note.isCode) {
+      const longest = Math.max(2, ...(note.excerpt.match(/`+/g) ?? []).map((run) => run.length))
+      const fence = '`'.repeat(longest + 1)
+      lines.push(fence, note.excerpt, fence)
+    } else {
+      lines.push(...note.excerpt.split('\n').map((line) => `> ${line}`))
+    }
+  }
+  const comment = note.comment.trim()
+  if (comment) {
+    if (lines.length > 0) lines.push('', 'User note:')
+    lines.push(comment)
+  }
+  return lines.join('\n')
+}
+
+/** Envelope blocks for the note pills in a composer value, in pill order. Deleted notes are skipped. */
+export function resolveNoteContexts(tokenText: string): ContentBlock[] {
+  const refs = extractNoteRefs(tokenText)
+  if (refs.length === 0) return []
+  const blocks: ContentBlock[] = []
+  let chars = 0
+  let missing = 0
+  let omitted = 0
+  for (const ref of refs) {
+    const note = findThreadNote(ref.noteId)
+    if (!note) {
+      missing += 1
+      continue
+    }
+    const text = noteEnvelope(ref, noteEnvelopeBody(note))
+    if (chars + text.length > NOTE_CONTEXT_CHARS) {
+      omitted += 1
+      continue
+    }
+    chars += text.length
+    blocks.push({ type: 'text', text })
+  }
+  if (missing > 0 || omitted > 0) {
+    void logFrontendError({
+      level: 'info',
+      source: 'noteMention',
+      message: `note mentions: ${blocks.length} sent, ${missing} deleted, ${omitted} over the context limit`
+    })
+  }
+  return blocks
 }

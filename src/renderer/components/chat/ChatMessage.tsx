@@ -8,6 +8,7 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { ContentBlock } from '@/lib/acp-api'
 import { splitLinks } from '@/lib/chat-links'
 import { parseCanvasSegments } from '@/lib/composer/canvas-tokens'
+import { parseNoteSegments } from '@/lib/composer/note-tokens'
 import {
   parseSelectionContextSegments,
   type SelectionContext,
@@ -49,6 +50,7 @@ import {
 } from './MessageActions'
 import { MessageSelectHint } from './MessageSelectHint'
 import { enterMessageSelectMode, useMessageSelectMode } from './message-select-mode'
+import { MentionedNoteChip } from './NoteChip'
 import { SelectionContextChip } from './SelectionContextChip'
 import { SubagentUpdateEvent } from './SubagentUpdateEvent'
 import { CommandChipLink, SkillChipLink } from './skill-file-links'
@@ -78,6 +80,7 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
     | { kind: 'conversation'; title: string }
     | { kind: 'tool'; tool: TermulToolEntry }
     | { kind: 'canvas'; label: string; count: number }
+    | { kind: 'note'; label: string; noteId: string }
     | { kind: 'link'; url: string }
   const flat: FlatSeg[] = []
   let hasPills = false
@@ -95,15 +98,22 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
           hasPills = true
           continue
         }
-        for (const tseg of parseToolSegments(vseg.text)) {
-          if (tseg.kind === 'tool') {
-            flat.push(tseg)
+        for (const nseg of parseNoteSegments(vseg.text)) {
+          if (nseg.kind === 'note') {
+            flat.push({ kind: 'note', label: nseg.ref.label, noteId: nseg.ref.noteId })
             hasPills = true
             continue
           }
-          for (const lseg of splitLinks(tseg.text)) {
-            flat.push(lseg)
-            if (lseg.kind === 'link') hasPills = true
+          for (const tseg of parseToolSegments(nseg.text)) {
+            if (tseg.kind === 'tool') {
+              flat.push(tseg)
+              hasPills = true
+              continue
+            }
+            for (const lseg of splitLinks(tseg.text)) {
+              flat.push(lseg)
+              if (lseg.kind === 'link') hasPills = true
+            }
           }
         }
       }
@@ -179,6 +189,8 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
               <ToolChip key={`tool-${i}`} tool={seg.tool} />
             ) : seg.kind === 'canvas' ? (
               <CanvasChip key={`canvas-${i}`} label={seg.label} count={seg.count} />
+            ) : seg.kind === 'note' ? (
+              <MentionedNoteChip key={`note-${i}`} label={seg.label} noteId={seg.noteId} />
             ) : seg.kind === 'link' ? (
               <LinkChip key={`link-${i}`} url={seg.url} />
             ) : seg.kind === 'context' ? (
@@ -469,6 +481,8 @@ function ChatMessageComponent({
                 align="end"
                 className="max-w-full"
                 data-selection-context-source=""
+                data-chat-message-id={message.id}
+                data-chat-message-role="user"
               >
                 <UserMessageText text={text} />
               </Bubble>
@@ -541,7 +555,13 @@ function ChatMessageComponent({
             streaming caret still needs a bubble to live in while the turn is
             in progress, even before any text has arrived. */}
         {(proseText.length > 0 || streaming) && (
-          <Bubble variant="ghost" className="w-full" data-selection-context-source="">
+          <Bubble
+            variant="ghost"
+            className="w-full"
+            data-selection-context-source=""
+            data-chat-message-id={message.id}
+            data-chat-message-role="agent"
+          >
             <BubbleContent>
               <StaggerSection
                 delay={proseDelay}

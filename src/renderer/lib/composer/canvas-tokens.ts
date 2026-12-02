@@ -35,7 +35,7 @@ export type CanvasSegment = { kind: 'text'; text: string } | { kind: 'canvas'; r
 
 const ID_RE = /^\d{1,20}$/
 // Sentinels, the unit separator and brackets (they would end the wire label).
-const CONTROL_RE = new RegExp(`[\\uE000-\\uE00F${CANVAS_TOKEN_SEP}[\\]]`, 'g')
+const CONTROL_RE = new RegExp(`[\\uE000-\\uE011${CANVAS_TOKEN_SEP}[\\]]`, 'g')
 
 /** A pill-safe one-line label: no sentinels, brackets or line breaks, capped. */
 export function canvasLabelText(label: string): string {

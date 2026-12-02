@@ -1,4 +1,5 @@
 import { forwardRef, type RefObject } from 'react'
+import { NOTE_HUE } from '@/components/chat/NoteChip'
 import {
   Canvas,
   ChevronLeft,
@@ -7,10 +8,12 @@ import {
   Folder2,
   Layers,
   MessageSquare,
+  Note,
   type TermulIcon
 } from '@/components/icons'
 import { Spinner } from '@/components/ui/spinner'
 import { formatRelativeTimeFromMs } from '@/lib/relative-time'
+import { cn } from '@/lib/utils'
 import { ComposerMenu, type ComposerMenuItem, type ComposerMenuSection } from './composer-menu'
 import type { MentionItem, MentionMenuView, MentionRow } from './mention-menu-model'
 import { useTapSelect } from './use-tap-select'
@@ -40,11 +43,15 @@ function rowIcon(row: MentionRow): TermulIcon {
         ? MessageSquare
         : row.target === 'canvas'
           ? Canvas
-          : Folder2
+          : row.target === 'notes'
+            ? Note
+            : Folder2
     case 'canvas-layer':
       return Layers
     case 'conversation':
       return MessageSquare
+    case 'note':
+      return Note
     case 'file':
       return File
     case 'dir':
@@ -53,7 +60,20 @@ function rowIcon(row: MentionRow): TermulIcon {
   }
 }
 
-function conversationMeta(row: MentionRow): React.ReactNode {
+function rowMeta(row: MentionRow): React.ReactNode {
+  if (row.kind === 'note') {
+    const { author, createdAt, color } = row.note
+    const time = formatRelativeTimeFromMs(createdAt)
+    return (
+      <>
+        <span
+          aria-hidden="true"
+          className={cn('size-1.5 shrink-0 rounded-full', NOTE_HUE[color].dot)}
+        />
+        <span>{author ? `${author} · ${time}` : time}</span>
+      </>
+    )
+  }
   if (row.kind !== 'conversation') return undefined
   const { agentName, lastActivityAt, running } = row.conversation
   return (
@@ -74,7 +94,7 @@ function toComposerItem(item: MentionItem): ComposerMenuItem {
     key: item.key,
     label: item.label,
     description: item.description,
-    trailing: conversationMeta(row),
+    trailing: rowMeta(row),
     icon: rowIcon(row),
     iconTile: row.kind === 'category',
     drill: row.kind === 'category' || row.kind === 'dir',

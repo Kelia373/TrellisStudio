@@ -120,6 +120,13 @@ export default {
           'bar-orange': 'oklch(var(--status-bar-orange) / <alpha-value>)',
           'bar-gray': 'oklch(var(--status-bar-gray) / <alpha-value>)'
         },
+        note: {
+          amber: 'oklch(var(--note-amber) / <alpha-value>)',
+          violet: 'oklch(var(--note-violet) / <alpha-value>)',
+          blue: 'oklch(var(--note-blue) / <alpha-value>)',
+          emerald: 'oklch(var(--note-emerald) / <alpha-value>)',
+          neutral: 'oklch(var(--note-neutral) / <alpha-value>)'
+        },
         project: {
           blue: 'oklch(var(--project-blue) / <alpha-value>)',
           purple: 'oklch(var(--project-purple) / <alpha-value>)',

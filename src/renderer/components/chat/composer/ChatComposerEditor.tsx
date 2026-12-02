@@ -22,6 +22,7 @@ import { CanvasPill } from './CanvasPillNode'
 import { CommandPill } from './CommandPillNode'
 import { ConversationPill } from './ConversationPillNode'
 import { FilePill } from './FilePillNode'
+import { NotePill } from './NotePillNode'
 import { SelectionContextPill } from './SelectionContextPillNode'
 import { SkillPill } from './SkillPillNode'
 import { ToolPill } from './ToolPillNode'
@@ -300,6 +301,7 @@ export function ChatComposerEditor({
         ConversationPill,
         ToolPill,
         CanvasPill,
+        NotePill,
         createComposerKeymap(beforeKeyDownRef),
         Placeholder.configure({
           placeholder: () => placeholderRef.current,

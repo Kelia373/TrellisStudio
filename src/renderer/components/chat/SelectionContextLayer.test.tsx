@@ -4,11 +4,23 @@ import { isMac } from '@/lib/platform'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { SelectionContextLayer } from './SelectionContextLayer'
 
-function renderLayer(onAdd = vi.fn()) {
+function renderLayer(onAdd = vi.fn(), onSaveNote?: ReturnType<typeof vi.fn>) {
   render(
     <>
-      <SelectionContextLayer onAdd={onAdd}>
-        <div data-selection-context-source="">
+      <SelectionContextLayer
+        onAdd={onAdd}
+        onSaveNote={onSaveNote}
+        noteDrag={
+          onSaveNote
+            ? { chatId: 'chat-1', authorOf: (role) => (role === 'user' ? 'You' : 'Claude') }
+            : undefined
+        }
+      >
+        <div
+          data-selection-context-source=""
+          data-chat-message-id="m1"
+          data-chat-message-role="agent"
+        >
           <p data-testid="prose">The agent explains the bug.</p>
           <div data-streamdown="code-block-body" data-language="ts">
             <pre>
@@ -41,9 +53,10 @@ function select(testId: string): void {
   })
 }
 
-function pressShortcut(): KeyboardEvent {
+function pressShortcut(shiftKey = false): KeyboardEvent {
   const event = new KeyboardEvent('keydown', {
-    key: 'l',
+    key: shiftKey ? 'L' : 'l',
+    shiftKey,
     bubbles: true,
     cancelable: true,
     metaKey: isMac,
@@ -76,7 +89,7 @@ describe('SelectionContextLayer', () => {
     renderLayer()
     select('prose')
     const button = screen.getByRole('button', { name: 'Add to context' })
-    expect(button).toHaveClass('bg-popover')
+    expect(button.parentElement).toHaveClass('bg-popover')
     expect(button).toHaveClass(
       'hover:bg-[color-mix(in_oklab,oklch(var(--popover)),oklch(var(--foreground))_6%)]'
     )
@@ -114,7 +127,7 @@ describe('SelectionContextLayer', () => {
     select('prose')
     const button = screen.getByRole('button', { name: 'Add to context' })
     expect(button.className).toContain('whitespace-nowrap')
-    const left = Number.parseFloat((button.parentElement as HTMLElement).style.left)
+    const left = Number.parseFloat((button.closest('.absolute') as HTMLElement).style.left)
     expect(left).toBeLessThanOrEqual(400 - 90)
   })
 
@@ -192,12 +205,50 @@ describe('SelectionContextLayer', () => {
   it('renders children without listeners when adding is unavailable', () => {
     render(
       <SelectionContextLayer>
-        <div data-selection-context-source="">
+        <div
+          data-selection-context-source=""
+          data-chat-message-id="m1"
+          data-chat-message-role="agent"
+        >
           <p data-testid="prose">text</p>
         </div>
       </SelectionContextLayer>
     )
     select('prose')
     expect(screen.queryByRole('button', { name: 'Add to context' })).toBeNull()
+  })
+
+  it('shows Save to Notes beside Add to context and saves the excerpt with its message', () => {
+    const onAdd = vi.fn()
+    const onSave = vi.fn()
+    renderLayer(onAdd, onSave)
+    select('prose')
+    expect(screen.getByRole('button', { name: 'Add to context' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save to Notes' }))
+    expect(onAdd).not.toHaveBeenCalled()
+    expect(onSave).toHaveBeenCalledWith({
+      text: 'The agent explains the bug.',
+      isCode: false,
+      source: expect.objectContaining({ messageId: 'm1', role: 'agent' })
+    })
+  })
+
+  it('saves to Notes with Cmd/Ctrl+Shift+L', () => {
+    const onAdd = vi.fn()
+    const onSave = vi.fn()
+    renderLayer(onAdd, onSave)
+    select('code')
+    const event = pressShortcut(true)
+    expect(event.defaultPrevented).toBe(true)
+    expect(onAdd).not.toHaveBeenCalled()
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'const x = 1', isCode: true })
+    )
+  })
+
+  it('has no Save to Notes button without a save handler', () => {
+    renderLayer()
+    select('prose')
+    expect(screen.queryByRole('button', { name: 'Save to Notes' })).toBeNull()
   })
 })

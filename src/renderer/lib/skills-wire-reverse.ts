@@ -18,6 +18,7 @@
  */
 import { fileUrlToPath } from '@/components/chat/chat-attachments'
 import { isCanvasEnvelope, restoreCanvasLabels } from '@/lib/composer/canvas-tokens'
+import { isNoteEnvelope, restoreNoteLabels } from '@/lib/composer/note-tokens'
 import { selectionContextsToDisplay } from '@/lib/composer/selection-context'
 import { restoreToolTokens } from '@/lib/composer/tool-tokens'
 import { parseConversationEnvelope, restoreConversationLabels } from '@/lib/conversation-envelope'
@@ -207,7 +208,9 @@ export function wireBlocksToDisplay<T extends WireBlock>(blocks: T[] | null | un
     (block) =>
       block?.type !== 'text' ||
       typeof block.text !== 'string' ||
-      (parseConversationEnvelope(block.text) === null && !isCanvasEnvelope(block.text))
+      (parseConversationEnvelope(block.text) === null &&
+        !isCanvasEnvelope(block.text) &&
+        !isNoteEnvelope(block.text))
   )
   let changed = kept.length !== blocks.length
   const next = kept.map((block) => {
@@ -217,7 +220,10 @@ export function wireBlocksToDisplay<T extends WireBlock>(blocks: T[] | null | un
       .map((s) =>
         s.kind === 'conversation'
           ? conversationToken(s.title, s.sessionId)
-          : restoreFileTokens(restoreToolTokens(restoreCanvasLabels(s.text)), filePaths)
+          : restoreFileTokens(
+              restoreToolTokens(restoreNoteLabels(restoreCanvasLabels(s.text))),
+              filePaths
+            )
       )
       .join('')
     if (text === block.text) return block
