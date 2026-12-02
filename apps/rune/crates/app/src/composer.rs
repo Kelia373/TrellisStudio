@@ -51,6 +51,8 @@ pub struct Draft {
     dismissed: Option<usize>,
     pub add_open: bool,
     pub tools_open: bool,
+    /// The foot row's Connectors menu is open.
+    pub connectors_open: bool,
     pub agent_open: bool,
     /// The mode menu and the context card are open.
     pub mode_open: bool,
@@ -80,6 +82,7 @@ impl Default for Draft {
             dismissed: None,
             add_open: false,
             tools_open: false,
+            connectors_open: false,
             agent_open: false,
             mode_open: false,
             usage_open: false,
@@ -674,6 +677,10 @@ impl State {
             workspace: {
                 let host = host.clone();
                 Rc::new(move |s: &mut State, act| s.launch_workspace_act(&host, act))
+            },
+            connectors: {
+                let host = host.clone();
+                Rc::new(move |s: &mut State, act| s.composer_connectors_act(&host, act))
             },
             queue: Rc::new(move |s: &mut State, act: QueueAct, tx: &mut Tx| s.composer_queue(&queue_host, act, tx)),
             pick_agent: Rc::new(move |s: &mut State, id: &str, tx: &mut Tx| s.composer_pick_agent(&pick_agent_host, id, tx)),

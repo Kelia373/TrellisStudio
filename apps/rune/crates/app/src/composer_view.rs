@@ -64,6 +64,7 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         selector: s.selector_spec(host, place),
         accounts: s.account_chip_views(host, place),
         foot: s.foot(host),
+        connectors: s.connectors(host),
         attachments: &draft.attachments,
         thumbs: s.attachment_thumbs(&draft.attachments),
         attachment_hover: draft.attachment_hover,

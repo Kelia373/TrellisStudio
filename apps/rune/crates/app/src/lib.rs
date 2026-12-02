@@ -25,6 +25,8 @@ mod composer_selector_tests;
 #[cfg(test)]
 mod composer_accounts_tests;
 #[cfg(test)]
+mod composer_connectors_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -68,6 +70,7 @@ mod composer_attach;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
+mod composer_connectors;
 mod composer_selector;
 mod composer_selector_setup;
 mod composer_selector_view;

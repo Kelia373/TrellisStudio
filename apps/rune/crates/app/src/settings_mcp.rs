@@ -93,15 +93,15 @@ fn tone(t: Tone) -> StatusTone {
     }
 }
 
-fn id_of(server: &Object) -> &str {
+pub(crate) fn id_of(server: &Object) -> &str {
     server.get("id").and_then(Value::as_str).unwrap_or_default()
 }
 
-fn name_of(server: &Object) -> &str {
+pub(crate) fn name_of(server: &Object) -> &str {
     server.get("name").and_then(Value::as_str).unwrap_or_default()
 }
 
-fn enabled(server: &Object) -> bool {
+pub(crate) fn enabled(server: &Object) -> bool {
     server.get("enabled") != Some(&json!(false))
 }
 
@@ -210,7 +210,7 @@ impl State {
         self.mcp_write(Action::Restore, Event::SaveMcpServer(server));
     }
 
-    fn toggle_mcp_server(&mut self, id: &str, next: bool) {
+    pub(crate) fn toggle_mcp_server(&mut self, id: &str, next: bool) {
         log::info!("[settings.McpServersSettings] {} {id}", if next { "enable" } else { "disable" });
         self.mcp_write(Action::Toggle, Event::SetMcpServerEnabled(id.to_owned(), json!(next)));
     }
