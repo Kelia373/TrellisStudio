@@ -17,6 +17,8 @@ const WASM: &[u8] = b"\0asm\x01\0\0\0";
 /// A served root laid out like a real host: the React bundle, the Rune bundle
 /// beside it, and a secret one level above the Rune bundle.
 struct Fixture {
+    // Held for the tempdir's lifetime everywhere; read only by the unix symlink tests.
+    #[cfg_attr(not(unix), allow(dead_code))]
     root: tempfile::TempDir,
     react: PathBuf,
     rune: PathBuf,
