@@ -25,7 +25,6 @@ use termul_manager_lib::server_update::{
 use termul_manager_lib::web::auth::{resolve as resolve_web_auth, WebAuthResolution};
 use termul_manager_lib::web::config::{BindMode, ParseCliError};
 use termul_manager_lib::web::desktop_mode::{self, LaunchFlags};
-use termul_manager_lib::web::project_registry::RootCheck;
 use termul_manager_lib::web::server_config_file;
 use termul_manager_lib::web::setup;
 use termul_manager_lib::web::store::{legacy_manifests_dir, StorePolicy, WebStore};
@@ -548,11 +547,13 @@ fn main() -> ExitCode {
         // platform state dir is discoverable. A missing file is not fatal
         // (opens empty, so `/projects` returns empty and the first project
         // command creates the file); a corrupt/invalid/newer-schema file IS
-        // fatal (abort startup so a misconfigured VPS is obvious). Desktop
+        // fatal (abort startup so a misconfigured VPS is obvious). A project
+        // folder that cannot be resolved is fatal only without --desktop
+        // (`LaunchFlags::project_roots`). Desktop
         // shared-live never reaches here: it builds its own registry once at
         // desktop setup and calls `serve_router` directly.
         let registry = if let Some(ref projects_file) = cfg.projects_file {
-            match ProjectRegistry::open_durable(projects_file, RootCheck::Strict) {
+            match ProjectRegistry::open_durable(projects_file, launch.project_roots()) {
                 Ok(registry) => {
                     info!(
                         "loaded {} project(s) from '{}'",
