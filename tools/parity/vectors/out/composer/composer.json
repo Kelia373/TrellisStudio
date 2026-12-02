@@ -4,7 +4,7 @@
   "src/renderer/components/chat/composer-send-blocks.ts": "ec37c39eef905bc2ed89c1ae680768c77fbd0736",
   "src/renderer/components/chat/use-chat-composer.ts": "b60724813cf88c7a25e83231f60d06ec5688064f",
   "src/renderer/lib/composer/doc-to-prompt.ts": "987d6905fef83e6f0bf88abfd6e0a6a415d15411",
-  "src/renderer/lib/composer/retry-wire.ts": "fd093bd6a12554a80acc1b298ced34017869115a",
+  "src/renderer/lib/composer/retry-wire.ts": "06dd9aca3bce0e322ce505d49665465e2735882d",
   "src/renderer/lib/composer/selection-context.ts": "1f55628faeac07897216a51dfd7e9075e4329d24",
   "src/renderer/lib/composer/termul-tools.ts": "1de144a6a4210922aef435426c3263afcab95442",
   "src/renderer/lib/composer/tool-tokens.ts": "3119ea47b97e5b4e04825622d4de84d694bdfdf3",

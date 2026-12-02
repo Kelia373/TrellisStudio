@@ -10,18 +10,21 @@ import {
 } from '@/lib/thread-notes/note-model'
 import {
   type ChatMessage,
-  MAX_LIVE_WINDOW_MESSAGES,
+  type LoadOlderResult,
   useAcpMessages,
   useAcpStore
 } from '@/stores/acp-store'
+import { isHistoryHeadLoaded } from '@/stores/acp-store/history-head'
 import { useThreadNotesStore } from '@/stores/thread-notes-store'
 import { findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 
 /**
  * Where each note's source is in the chat's loaded messages. A note whose
  * stored id no longer matches but whose excerpt is found is re-anchored in
- * the store. A note is shown as gone only when the loaded window is the whole
- * chat, or a jump already proved it (`sourceGone`).
+ * the store. A note is shown as gone only when the loaded window provably
+ * starts at the chat's head (a whole-history reopen, or a scroll-back that
+ * found nothing older), or a jump already proved it (`sourceGone`). A short
+ * window is not proof: a reopen shows only the chat's tail.
  */
 export function useNoteSources(
   chatId: string | null,
@@ -29,11 +32,11 @@ export function useNoteSources(
 ): ReadonlyMap<string, NoteSourceState> {
   const messages = useAcpMessages(chatId)
   const sources = useMemo(() => {
-    const historyComplete = messages.length > 0 && messages.length < MAX_LIVE_WINDOW_MESSAGES
+    const historyComplete = chatId !== null && isHistoryHeadLoaded(chatId, messages)
     const out = new Map<string, NoteSourceState>()
     for (const note of notes) out.set(note.id, resolveNoteSource(note, messages, historyComplete))
     return out
-  }, [notes, messages])
+  }, [chatId, notes, messages])
 
   useEffect(() => {
     if (!chatId) return
@@ -56,8 +59,9 @@ const MAX_PAGES = 20
 
 /**
  * Scroll the chat to a note's excerpt. A source older than the loaded window
- * is looked for by loading older history; when the whole history is loaded
- * and it is still missing, the note is marked "Source gone".
+ * is looked for by loading older history. The note is marked "Source gone"
+ * only when the loader reports the chat's head was reached and the source is
+ * still missing; a load that could not run (a failed read) leaves it alone.
  */
 export async function jumpToNote(note: ThreadNote): Promise<void> {
   const notes = useThreadNotesStore.getState()
@@ -68,37 +72,40 @@ export async function jumpToNote(note: ThreadNote): Promise<void> {
     if (messageId !== note.sourceMessageId) notes.setNoteSource(note.chatId, note.id, { messageId })
     notes.requestJump(note.chatId, note.id)
   }
+  const gone = (): void => {
+    notes.setNoteSource(note.chatId, note.id, { gone: true })
+    void logFrontendError({
+      level: 'info',
+      source: 'threadNotes',
+      message: 'Note jump: the whole history is loaded and the source is not in it'
+    })
+    toast('The message this note came from is no longer in the chat.')
+  }
+  const couldNotLoad = (reason: string): void => {
+    void logFrontendError({
+      level: 'warn',
+      source: 'threadNotes',
+      message: `Note jump: loading older messages failed: ${reason}`
+    })
+    toast.error('Could not load older messages to find that excerpt.')
+  }
 
   let state = resolveNoteSource(note, messagesOf(), false)
   if (state.status === 'live') return land(state.messageId)
   if (state.status !== 'unloaded') return
+  if (isHistoryHeadLoaded(note.chatId, messagesOf())) return gone()
 
   for (let page = 0; page < MAX_PAGES; page++) {
-    const before = messagesOf().length
+    let result: LoadOlderResult
     try {
-      await useAcpStore.getState().loadOlderMessages(note.chatId, PAGE)
+      result = await useAcpStore.getState().loadOlderMessages(note.chatId, PAGE)
     } catch (err) {
-      void logFrontendError({
-        level: 'warn',
-        source: 'threadNotes',
-        message: `Note jump: loading older messages failed: ${err instanceof Error ? err.message : String(err)}`
-      })
-      toast.error('Could not load older messages to find that excerpt.')
-      return
+      return couldNotLoad(err instanceof Error ? err.message : String(err))
     }
-    const after = messagesOf().length
     state = resolveNoteSource(note, messagesOf(), false)
     if (state.status === 'live') return land(state.messageId)
-    if (after <= before) {
-      notes.setNoteSource(note.chatId, note.id, { gone: true })
-      void logFrontendError({
-        level: 'info',
-        source: 'threadNotes',
-        message: 'Note jump: the whole history is loaded and the source is not in it'
-      })
-      toast('The message this note came from is no longer in the chat.')
-      return
-    }
+    if (result === 'head') return gone()
+    if (result === 'failed') return couldNotLoad('the history could not be read')
   }
   toast('That excerpt is far back in the chat. Click again to keep looking.')
 }

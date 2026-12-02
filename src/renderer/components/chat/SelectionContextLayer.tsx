@@ -235,6 +235,14 @@ export function SelectionContextLayer({
       pointerRef.current = { down: false, type: event.pointerType || pointerRef.current.type }
       schedule()
     }
+    // A drag of the selection takes over the pointer: the browser fires
+    // `pointercancel` (and later `dragend`), never `pointerup`. Clear the
+    // press without scheduling so the bar stays hidden after the drag, and a
+    // later keyboard selection still shows it.
+    const onPointerCancel = (): void => {
+      if (!pointerRef.current.down) return
+      pointerRef.current = { ...pointerRef.current, down: false }
+    }
     const onSelectionChange = (): void => {
       if (pointerRef.current.down) return
       refresh()
@@ -264,6 +272,8 @@ export function SelectionContextLayer({
     }
     root.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('pointerup', onPointerUp)
+    document.addEventListener('pointercancel', onPointerCancel)
+    document.addEventListener('dragend', onPointerCancel)
     document.addEventListener('selectionchange', onSelectionChange)
     document.addEventListener('keydown', onKeyDown)
     root.addEventListener('dragstart', onDragStart)
@@ -273,6 +283,8 @@ export function SelectionContextLayer({
       cancelAnimationFrame(frame)
       root.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('pointerup', onPointerUp)
+      document.removeEventListener('pointercancel', onPointerCancel)
+      document.removeEventListener('dragend', onPointerCancel)
       document.removeEventListener('selectionchange', onSelectionChange)
       document.removeEventListener('keydown', onKeyDown)
       root.removeEventListener('scroll', schedule, true)

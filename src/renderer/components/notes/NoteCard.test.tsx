@@ -7,7 +7,7 @@ import {
   useThreadNotesStore
 } from '@/stores/thread-notes-store'
 import { NoteCard } from './NoteCard'
-import { NoteQuickAdd } from './NotesPanel'
+import { _resetQuickAddDraftsForTesting, NoteQuickAdd } from './NotesPanel'
 
 vi.mock('@/lib/api', () => ({
   persistenceApi: {
@@ -21,6 +21,7 @@ const notes = () => useThreadNotesStore.getState().byChat['chat-a'] ?? []
 
 beforeEach(async () => {
   _resetThreadNotesForTesting()
+  _resetQuickAddDraftsForTesting()
   await hydrateThreadNotes('chat-a')
 })
 
@@ -102,5 +103,34 @@ describe('NoteQuickAdd', () => {
     expect(onAdd).not.toHaveBeenCalled()
     fireEvent.keyDown(field, { key: 'Enter' })
     expect(onAdd).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps each chat its own draft, so a draft never saves into another chat', () => {
+    const added: Array<[string, string]> = []
+    const Host = ({ chatId }: { chatId: string }) => (
+      <NoteQuickAdd key={chatId} chatId={chatId} onAdd={(body) => added.push([chatId, body])} />
+    )
+    const { rerender } = render(<Host chatId="chat-a" />)
+    const fieldOf = () => screen.getByRole('textbox', { name: 'Add a note' })
+    fireEvent.change(fieldOf(), { target: { value: 'For chat A' } })
+
+    rerender(<Host chatId="chat-b" />)
+    expect(fieldOf()).toHaveValue('')
+    fireEvent.keyDown(fieldOf(), { key: 'Enter' })
+    expect(added).toEqual([])
+    fireEvent.change(fieldOf(), { target: { value: 'For chat B' } })
+    fireEvent.keyDown(fieldOf(), { key: 'Enter' })
+    expect(added).toEqual([['chat-b', 'For chat B']])
+
+    rerender(<Host chatId="chat-a" />)
+    expect(fieldOf()).toHaveValue('For chat A')
+    fireEvent.keyDown(fieldOf(), { key: 'Enter' })
+    expect(added).toEqual([
+      ['chat-b', 'For chat B'],
+      ['chat-a', 'For chat A']
+    ])
+    rerender(<Host chatId="chat-b" />)
+    rerender(<Host chatId="chat-a" />)
+    expect(fieldOf()).toHaveValue('')
   })
 })

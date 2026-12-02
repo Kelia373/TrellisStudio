@@ -153,6 +153,7 @@ export {
 } from '../acp-reuse-keys'
 export type { QueuedPrompt } from '../prompt-queue-orchestration'
 export * from './helpers'
+export { _resetHistoryHeadsForTesting, isHistoryHeadLoaded } from './history-head'
 export * from './live-turn'
 // Test + cross-module helpers living beside the slices (spec-04 PR B).
 export {

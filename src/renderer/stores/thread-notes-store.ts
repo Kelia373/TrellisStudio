@@ -8,9 +8,9 @@ import {
   type ExcerptNoteInput,
   MAX_COMMENT_CHARS,
   MAX_EXCERPT_CHARS,
-  MAX_NOTES_PER_CHAT,
   nextExcerptColor,
   type PersistedThreadNotes,
+  retainNewestNotes,
   sanitizeThreadNotes,
   type ThreadNote
 } from '@/lib/thread-notes/note-model'
@@ -87,7 +87,8 @@ export const useThreadNotesStore = create<ThreadNotesState>((set, get) => {
     const current = get().byChat[chatId] ?? []
     const next = fn(current)
     if (next === current) return
-    const capped = next.slice(0, MAX_NOTES_PER_CHAT)
+    // Over the cap, the oldest note goes, wherever the user has moved it.
+    const capped = retainNewestNotes(next)
     set((state) => ({ byChat: { ...state.byChat, [chatId]: capped } }))
     persist(chatId, capped)
   }
@@ -217,10 +218,7 @@ export function hydrateThreadNotes(chatId: string): Promise<boolean> {
       hydrated.add(chatId)
       const live = useThreadNotesStore.getState().byChat[chatId] ?? []
       const liveIds = new Set(live.map((n) => n.id))
-      const merged = [...live, ...persisted.filter((n) => !liveIds.has(n.id))].slice(
-        0,
-        MAX_NOTES_PER_CHAT
-      )
+      const merged = retainNewestNotes([...live, ...persisted.filter((n) => !liveIds.has(n.id))])
       useThreadNotesStore.setState((state) => ({ byChat: { ...state.byChat, [chatId]: merged } }))
       if (live.length > 0) persist(chatId, merged)
       return true

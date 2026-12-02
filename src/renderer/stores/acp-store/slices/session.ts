@@ -98,6 +98,7 @@ import {
   withSessionResumeError,
   withSwitchMarker
 } from '../helpers'
+import { noteHistoryHead } from '../history-head'
 import {
   forgetHostReports,
   hostReportAfter,
@@ -181,7 +182,14 @@ function installableTranscript(
   options: { headAnchored: boolean }
 ): { messages: ChatMessage[]; toolCalls: ToolCall[]; switches: AgentSwitchRecord[] } {
   noteHistoryWatermark(sessionId, payload)
-  return projectTranscript(payload, options)
+  const installed = projectTranscript(payload, options)
+  // A head-anchored payload with no earlier agent bands starts the chat: its
+  // first message is the history's head (Notes reads this to tell a missing
+  // source from one in older, unloaded history).
+  if (options.headAnchored && installed.switches.length === 0) {
+    noteHistoryHead(sessionId, installed.messages[0]?.id)
+  }
+  return installed
 }
 
 /** Restored tool calls with their subagent records lifted, as live ingest does. */

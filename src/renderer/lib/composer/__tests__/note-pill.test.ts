@@ -19,9 +19,14 @@ import {
   pruneNoteTokens,
   restoreNoteLabels
 } from '@/lib/composer/note-tokens'
-import { resolveMentionContexts, resolveNoteContexts } from '@/lib/composer/retry-wire'
+import {
+  fairShares,
+  NOTE_CONTEXT_CHARS,
+  resolveMentionContexts,
+  resolveNoteContexts
+} from '@/lib/composer/retry-wire'
 import { composerWireText } from '@/lib/composer/wire-text'
-import { sanitizeDisplayText } from '@/lib/skill-tokens'
+import { fileToken, sanitizeDisplayText } from '@/lib/skill-tokens'
 import { wireBlocksToDisplay } from '@/lib/skills-wire-reverse'
 import { _resetThreadNotesForTesting, useThreadNotesStore } from '@/stores/thread-notes-store'
 
@@ -126,6 +131,81 @@ describe('note pill on the wire', () => {
     const contexts = await resolveMentionContexts(value, null)
     expect(contexts?.liveNoteIds).toEqual(new Set([note.id]))
     expect(contexts?.blocks).toEqual(blocks)
+  })
+})
+
+describe('note context budget', () => {
+  const textOf = (block: { type: string; text?: string } | undefined): string =>
+    block?.type === 'text' ? (block.text ?? '') : ''
+
+  it('shares the room max-min fairly', () => {
+    expect(fairShares([10, 100, 100], 110)).toEqual([10, 50, 50])
+    expect(fairShares([10, 20], 100)).toEqual([10, 20])
+    expect(fairShares([30, 30, 30], 10)).toEqual([3, 3, 4])
+    expect(fairShares([5], -3)).toEqual([0])
+  })
+
+  it('shortens a note longer than the whole budget instead of dropping it', () => {
+    const body = `START ${'x'.repeat(19_000)} END`
+    const note = useThreadNotesStore.getState().addFreeformNote('chat', body)
+    if (!note) throw new Error('note not added')
+    const blocks = resolveNoteContexts(noteToken({ label: 'Long', noteId: note.id }))
+    expect(blocks).toHaveLength(1)
+    const text = textOf(blocks[0])
+    expect(text.length).toBeLessThanOrEqual(NOTE_CONTEXT_CHARS)
+    expect(text.length).toBeGreaterThan(NOTE_CONTEXT_CHARS - 200)
+    expect(text).toContain('START x')
+    expect(text).not.toContain('END')
+    expect(text).toMatch(/shortened to fit the message: \d+ characters left out/)
+    expect(isNoteEnvelope(text)).toBe(true)
+  })
+
+  it('sends every note when together they pass the budget, shortening only the long ones', () => {
+    const store = useThreadNotesStore.getState()
+    const small = store.addFreeformNote('chat', 'keep me whole')
+    const code = store.addExcerptNote({
+      chatId: 'chat',
+      excerpt: `function a() {\n${'  step()\n'.repeat(400)}}`,
+      isCode: true,
+      comment: 'y'.repeat(15_000)
+    })
+    const big = store.addFreeformNote('chat', 'z'.repeat(15_000))
+    if (!small || !code || !big) throw new Error('note not added')
+    const value = [small, code, big].map((n) => noteToken({ label: 'n', noteId: n.id })).join(' ')
+    const blocks = resolveNoteContexts(value)
+    expect(blocks).toHaveLength(3)
+    const [first, second, third] = blocks.map(textOf)
+    expect(first).toContain('keep me whole')
+    expect(first).not.toContain('shortened')
+    expect(second).toContain('shortened to fit')
+    expect(third).toContain('shortened to fit')
+    // The code fence still opens and closes.
+    expect(second.match(/^```$/gm)).toHaveLength(2)
+    expect(first.length + second.length + third.length).toBeLessThanOrEqual(NOTE_CONTEXT_CHARS)
+  })
+
+  it('leaves notes that fit untouched', () => {
+    const note = useThreadNotesStore.getState().addFreeformNote('chat', 'short')
+    if (!note) throw new Error('note not added')
+    const text = textOf(resolveNoteContexts(noteToken({ label: 'n', noteId: note.id }))[0])
+    expect(text).toContain('short')
+    expect(text).not.toContain('shortened')
+  })
+})
+
+describe('note labels on restore', () => {
+  it('keeps a file name inside a note label as label text', () => {
+    const labelled = { label: 'Review (README.md)', noteId: 'note-9' }
+    const restored = wireBlocksToDisplay([
+      { type: 'text', text: `${noteWireLabel(labelled)} and (README.md)` },
+      { type: 'resource_link', uri: 'file:///w/README.md', name: 'README.md' }
+    ])
+    expect(restored[0]).toEqual({
+      type: 'text',
+      text: `${noteToken(labelled)} and ${fileToken('README.md', '/w/README.md')}`
+    })
+    const text = restored[0]?.type === 'text' ? String(restored[0].text) : ''
+    expect(extractNoteRefs(text)).toEqual([labelled])
   })
 })
 

@@ -118,66 +118,129 @@ export async function retryWireBlocks(
   return dedupeAttachmentBlocks(blocks)
 }
 
-/**
- * What a send carries for each note pill: one `<troupe-note>` envelope block
- * per mentioned note that still exists, read from the store at send time.
- */
-
-/** Total note characters one send carries across all note pills. */
-const NOTE_CONTEXT_CHARS = 16_000
+/** Total note characters one send carries across all note pills (a soft cap: see below). */
+export const NOTE_CONTEXT_CHARS = 16_000
 
 export function noteExists(noteId: string): boolean {
   return findThreadNote(noteId) !== null
 }
 
+/**
+ * Split `budget` across items of the given sizes, max-min fair: an item that
+ * needs less than an equal share keeps all of it, and what it leaves is shared
+ * by the bigger ones. Never more than an item needs.
+ */
+export function fairShares(sizes: readonly number[], budget: number): number[] {
+  const shares = sizes.map(() => 0)
+  let left = Math.max(0, budget)
+  let remaining = sizes.length
+  for (const index of sizes.map((_, i) => i).sort((a, b) => sizes[a] - sizes[b])) {
+    const share = Math.min(sizes[index], Math.floor(left / remaining))
+    shares[index] = share
+    left -= share
+    remaining -= 1
+  }
+  return shares
+}
+
+/** `text` cut to `max` characters, an ellipsis marking the cut. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text
+  return max <= 0 ? '' : `${text.slice(0, max - 1).trimEnd()}…`
+}
+
 /** The envelope body: the excerpt (fenced when it is code), its source, then the commentary. */
-function noteEnvelopeBody(note: ThreadNote): string {
+function formatNoteBody(note: ThreadNote, excerpt: string, comment: string, cut: number): string {
   const lines: string[] = []
   if (note.kind === 'excerpt' && note.excerpt) {
     lines.push(note.sourceAuthor ? `Excerpt (from ${note.sourceAuthor}):` : 'Excerpt:')
     if (note.isCode) {
-      const longest = Math.max(2, ...(note.excerpt.match(/`+/g) ?? []).map((run) => run.length))
+      const longest = Math.max(2, ...(excerpt.match(/`+/g) ?? []).map((run) => run.length))
       const fence = '`'.repeat(longest + 1)
-      lines.push(fence, note.excerpt, fence)
+      lines.push(fence, excerpt, fence)
     } else {
-      lines.push(...note.excerpt.split('\n').map((line) => `> ${line}`))
+      lines.push(...excerpt.split('\n').map((line) => `> ${line}`))
     }
   }
-  const comment = note.comment.trim()
   if (comment) {
     if (lines.length > 0) lines.push('', 'User note:')
     lines.push(comment)
   }
+  if (cut > 0) {
+    lines.push('', `[This note was shortened to fit the message: ${cut} characters left out.]`)
+  }
   return lines.join('\n')
 }
 
-/** Envelope blocks for the note pills in a composer value, in pill order. Deleted notes are skipped. */
+/**
+ * A note's envelope body in at most `limit` characters. A longer note is
+ * shortened, never dropped: the excerpt and the comment share the room
+ * (fences and labels stay whole), and a closing line says how much was cut.
+ */
+export function noteEnvelopeBody(note: ThreadNote, limit = Number.POSITIVE_INFINITY): string {
+  const excerpt = note.kind === 'excerpt' ? (note.excerpt ?? '') : ''
+  const comment = note.comment.trim()
+  const full = formatNoteBody(note, excerpt, comment, 0)
+  if (full.length <= limit) return full
+  const total = excerpt.length + comment.length
+  // Room for the text itself: the limit less the labels, fences, quote marks
+  // and the closing line. Re-measured, since quoting a cut excerpt can change
+  // its line count.
+  let room = limit - (formatNoteBody(note, '', '', total).length + excerpt.split('\n').length * 2)
+  let body = full
+  for (let pass = 0; pass < 4; pass++) {
+    const [excerptRoom, commentRoom] = fairShares([excerpt.length, comment.length], room)
+    const keptExcerpt = clip(excerpt, excerptRoom)
+    const keptComment = clip(comment, commentRoom)
+    const cut = total - keptExcerpt.length - keptComment.length
+    body = formatNoteBody(note, keptExcerpt, keptComment, Math.max(1, cut))
+    if (body.length <= limit || room <= 0) break
+    room -= body.length - limit
+  }
+  return body
+}
+
+/**
+ * Envelope blocks for the note pills in a composer value, in pill order, one
+ * `<troupe-note>` block per mentioned note that still exists, read from the
+ * store at send time. Deleted notes are skipped (their pills show as struck
+ * out). Every live note is sent: when together they pass
+ * `NOTE_CONTEXT_CHARS`, the room is shared fairly and the longer notes are
+ * shortened, each saying so (a note is never dropped silently).
+ */
 export function resolveNoteContexts(tokenText: string): ContentBlock[] {
   const refs = extractNoteRefs(tokenText)
   if (refs.length === 0) return []
-  const blocks: ContentBlock[] = []
-  let chars = 0
+  const live: Array<{ ref: (typeof refs)[number]; note: ThreadNote; text: string }> = []
   let missing = 0
-  let omitted = 0
   for (const ref of refs) {
     const note = findThreadNote(ref.noteId)
     if (!note) {
       missing += 1
       continue
     }
-    const text = noteEnvelope(ref, noteEnvelopeBody(note))
-    if (chars + text.length > NOTE_CONTEXT_CHARS) {
-      omitted += 1
-      continue
-    }
-    chars += text.length
-    blocks.push({ type: 'text', text })
+    live.push({ ref, note, text: noteEnvelope(ref, noteEnvelopeBody(note)) })
   }
-  if (missing > 0 || omitted > 0) {
+  const shares = fairShares(
+    live.map((entry) => entry.text.length),
+    NOTE_CONTEXT_CHARS
+  )
+  let shortened = 0
+  const blocks: ContentBlock[] = live.map((entry, index) => {
+    const share = shares[index] ?? 0
+    if (entry.text.length <= share) return { type: 'text', text: entry.text }
+    shortened += 1
+    const wrapper = noteEnvelope(entry.ref, '').length
+    return {
+      type: 'text',
+      text: noteEnvelope(entry.ref, noteEnvelopeBody(entry.note, share - wrapper))
+    }
+  })
+  if (missing > 0 || shortened > 0) {
     void logFrontendError({
       level: 'info',
       source: 'noteMention',
-      message: `note mentions: ${blocks.length} sent, ${missing} deleted, ${omitted} over the context limit`
+      message: `note mentions: ${blocks.length} sent (${shortened} shortened to fit), ${missing} deleted`
     })
   }
   return blocks

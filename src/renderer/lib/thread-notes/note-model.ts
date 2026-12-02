@@ -157,7 +157,28 @@ export function sanitizeThreadNotes(raw: unknown, chatId: string): ThreadNote[] 
     seen.add(note.id)
     notes.push(note)
   }
-  return notes.slice(0, MAX_NOTES_PER_CHAT)
+  return retainNewestNotes(notes)
+}
+
+/**
+ * Keep at most `max` notes, dropping the oldest by `createdAt` (on a tie, the
+ * one lower in the panel) and keeping the panel order of the rest. A note
+ * the user moved to the bottom is not evicted for being there.
+ */
+export function retainNewestNotes<T extends Pick<ThreadNote, 'createdAt'>>(
+  notes: T[],
+  max: number = MAX_NOTES_PER_CHAT
+): T[] {
+  const excess = notes.length - Math.max(0, max)
+  if (excess <= 0) return notes
+  const evicted = new Set(
+    notes
+      .map((note, index) => ({ createdAt: note.createdAt, index }))
+      .sort((a, b) => a.createdAt - b.createdAt || b.index - a.index)
+      .slice(0, excess)
+      .map((entry) => entry.index)
+  )
+  return notes.filter((_, index) => !evicted.has(index))
 }
 
 /**

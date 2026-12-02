@@ -164,7 +164,8 @@ export function NotesPanel({ projectId }: { projectId: string }): React.JSX.Elem
               </ul>
             )}
           </section>
-          <NoteQuickAdd onAdd={onAdd} />
+          {/* Keyed by chat: a draft typed for one chat never saves into another. */}
+          <NoteQuickAdd key={chatId} chatId={chatId} onAdd={onAdd} />
         </>
       )}
     </div>
@@ -200,13 +201,36 @@ function EmptyDropZone({ active }: { active: boolean }): React.JSX.Element {
   )
 }
 
+/** Unsent quick-add text per chat, kept for this window's lifetime. */
+const quickAddDrafts = new Map<string, string>()
+
+/** Test-only: forget the unsent quick-add drafts. */
+export function _resetQuickAddDraftsForTesting(): void {
+  quickAddDrafts.clear()
+}
+
 /**
  * "Add a note…" at the foot of the Notes panel. Enter adds the note,
  * Shift+Enter starts a new line, and a blank note is ignored. The checklist
- * button starts a `- [ ] ` item on the caret's line (or the next one).
+ * button starts a `- [ ] ` item on the caret's line (or the next one). With a
+ * `chatId`, the unsent text belongs to that chat: switching chats shows the
+ * other chat's draft, and switching back brings this one back.
  */
-export function NoteQuickAdd({ onAdd }: { onAdd: (body: string) => void }): React.JSX.Element {
-  const [value, setValue] = useState('')
+export function NoteQuickAdd({
+  chatId,
+  onAdd
+}: {
+  chatId?: string
+  onAdd: (body: string) => void
+}): React.JSX.Element {
+  const [value, setValueState] = useState(() => (chatId && quickAddDrafts.get(chatId)) || '')
+  const setValue = (next: string): void => {
+    if (chatId) {
+      if (next) quickAddDrafts.set(chatId, next)
+      else quickAddDrafts.delete(chatId)
+    }
+    setValueState(next)
+  }
   const ref = useRef<HTMLTextAreaElement>(null)
   const pendingCaret = useRef<number | null>(null)
   // Set by a submit, cleared once the emptied field has rendered: a second

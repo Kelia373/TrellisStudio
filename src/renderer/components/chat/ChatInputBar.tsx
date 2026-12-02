@@ -561,7 +561,9 @@ export function ChatInputBar({
     [value, setValue, updateMentionsStable, scheduleRestoreCaret, onRemoveQueued]
   )
   useSelectionContextInsertRequest(editorRef, selectionContextInsert, disabled)
-  useNoteMentionInsert(editorRef, session.id, disabled)
+  // A note mention waits while the editor is locked by a send and until the
+  // stored draft is applied (a mention inserted before then is overwritten).
+  useNoteMentionInsert(editorRef, session.id, disabled || sending || !draftHydrated)
 
   useScrollEditorOnOsk(editorRef, isMobileShell)
 

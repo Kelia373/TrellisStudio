@@ -6,7 +6,11 @@ import {
   parseNoteMarkdown,
   toggleChecklistLine
 } from '@/lib/thread-notes/note-markdown'
-import { resolveNoteSource } from '@/lib/thread-notes/note-model'
+import {
+  MAX_NOTES_PER_CHAT,
+  resolveNoteSource,
+  retainNewestNotes
+} from '@/lib/thread-notes/note-model'
 import type { ChatMessage } from '@/stores/acp-store'
 import {
   _resetThreadNotesForTesting,
@@ -124,6 +128,69 @@ describe('thread notes store', () => {
     store().addFreeformNote('chat-c', 'live')
     await hydrateThreadNotes('chat-c')
     expect(notesOf('chat-c').map((n) => n.comment)).toEqual(['live', 'saved'])
+  })
+
+  it('evicts the oldest note over the cap, not the bottom one, keeping the panel order', () => {
+    let clock = 1_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => ++clock)
+    try {
+      for (let i = 0; i < MAX_NOTES_PER_CHAT; i++) store().addFreeformNote('chat-a', `n${i}`)
+      // Newest on top: move it to the bottom, below every older note.
+      const newest = notesOf('chat-a')[0]
+      if (!newest) throw new Error('missing')
+      expect(newest.comment).toBe(`n${MAX_NOTES_PER_CHAT - 1}`)
+      store().reorderNote('chat-a', newest.id, MAX_NOTES_PER_CHAT)
+      expect(notesOf('chat-a').at(-1)?.id).toBe(newest.id)
+
+      store().addFreeformNote('chat-a', 'one more')
+      const after = notesOf('chat-a')
+      expect(after).toHaveLength(MAX_NOTES_PER_CHAT)
+      expect(after[0]?.comment).toBe('one more')
+      expect(after.at(-1)?.id).toBe(newest.id)
+      expect(after.some((n) => n.comment === 'n0')).toBe(false)
+      expect(after[after.length - 2]?.comment).toBe('n1')
+      expect(mockWrite).toHaveBeenLastCalledWith(PersistenceKeys.threadNotes('chat-a'), {
+        version: 1,
+        notes: after
+      })
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('applies the same oldest-first eviction when hydrating', async () => {
+    _resetThreadNotesForTesting()
+    const persisted = Array.from({ length: MAX_NOTES_PER_CHAT }, (_, i) => ({
+      id: `p${i}`,
+      chatId: 'chat-d',
+      kind: 'freeform',
+      color: 'neutral',
+      comment: `p${i}`,
+      // The bottom note is the newest one (the user moved it there).
+      createdAt: i === MAX_NOTES_PER_CHAT - 1 ? 10_000 : 100 + MAX_NOTES_PER_CHAT - i,
+      updatedAt: 1
+    }))
+    mockRead.mockResolvedValue({ success: true, data: { version: 1, notes: persisted } })
+    store().addFreeformNote('chat-d', 'live')
+    await hydrateThreadNotes('chat-d')
+    const notes = notesOf('chat-d')
+    expect(notes).toHaveLength(MAX_NOTES_PER_CHAT)
+    expect(notes[0]?.comment).toBe('live')
+    expect(notes.at(-1)?.comment).toBe(`p${MAX_NOTES_PER_CHAT - 1}`)
+    // p198 had the oldest createdAt (101) and is the one dropped.
+    expect(notes.some((n) => n.comment === `p${MAX_NOTES_PER_CHAT - 2}`)).toBe(false)
+  })
+
+  it('retainNewestNotes keeps a newest-first list as the old slice did', () => {
+    const list = [5, 4, 3, 2, 1].map((createdAt) => ({ createdAt }))
+    expect(retainNewestNotes(list, 3)).toEqual(list.slice(0, 3))
+    expect(retainNewestNotes(list, 5)).toBe(list)
+    // Ties drop the lower one first.
+    const tied = [
+      { createdAt: 1, id: 'a' },
+      { createdAt: 1, id: 'b' }
+    ]
+    expect(retainNewestNotes(tied, 1)).toEqual([{ createdAt: 1, id: 'a' }])
   })
 
   it('settles only the current request', () => {
@@ -244,6 +311,17 @@ describe('parseNoteMarkdown', () => {
     ])
   })
 
+  it('closes a fence only on a bare fence line of the same kind and length', () => {
+    expect(parseNoteMarkdown('```\na\n```literal\nb\n```')).toEqual([
+      { kind: 'code', language: '', text: 'a\n```literal\nb' }
+    ])
+    expect(parseNoteMarkdown('````\na\n```\n~~~\nb\n`````  \nafter')).toEqual([
+      { kind: 'code', language: '', text: 'a\n```\n~~~\nb' },
+      expect.objectContaining({ kind: 'paragraph' })
+    ])
+    expect(parseNoteMarkdown('~~~\nx\n~~~\t')).toEqual([{ kind: 'code', language: '', text: 'x' }])
+  })
+
   it('keeps an unclosed fence as code to the end', () => {
     expect(parseNoteMarkdown('```\n- [ ] not a task')).toEqual([
       { kind: 'code', language: '', text: '- [ ] not a task' }
@@ -266,5 +344,10 @@ describe('insertChecklistPrefix', () => {
     expect(insertChecklistPrefix('', 0)).toEqual({ value: '- [ ] ', caret: 6 })
     expect(insertChecklistPrefix('buy milk', 3)).toEqual({ value: 'buy milk\n- [ ] ', caret: 15 })
     expect(insertChecklistPrefix('a\n\nb', 2)).toEqual({ value: 'a\n- [ ] \nb', caret: 8 })
+  })
+
+  it('fills a leading blank line when the caret is at the very start', () => {
+    expect(insertChecklistPrefix('\ntext', 0)).toEqual({ value: '- [ ] \ntext', caret: 6 })
+    expect(insertChecklistPrefix('text', 0)).toEqual({ value: 'text\n- [ ] ', caret: 11 })
   })
 })

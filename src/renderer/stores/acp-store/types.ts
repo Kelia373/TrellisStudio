@@ -121,6 +121,9 @@ export interface AgentOptionsCacheEntry {
   updatedAt: number
 }
 
+/** How a `loadOlderMessages` call ended. */
+export type LoadOlderResult = 'loaded' | 'head' | 'failed'
+
 export interface ChatMessage {
   id: string
   role: MessageRole
@@ -960,8 +963,11 @@ export interface AcpState {
   retryFailedLaunch: (sessionId: SessionId) => Promise<void>
 
   // Actions — live window (memory bounding + scroll-up lazy-load)
-  /** Lazy-load older messages from the cached full payload on scroll-up. */
-  loadOlderMessages: (sessionId: SessionId, count: number) => Promise<void>
+  /** Lazy-load older messages from the cached full payload on scroll-up.
+   *  Resolves `'head'` only when nothing older exists (the window starts at
+   *  the chat's head), `'failed'` when the load could not run (the reader may
+   *  retry), else `'loaded'`. A call while a load runs shares its result. */
+  loadOlderMessages: (sessionId: SessionId, count: number) => Promise<LoadOlderResult>
   /** Drop the per-session backfill allowance (reader returned to the live edge). */
   clearSessionBackfill: (sessionId: SessionId) => void
 

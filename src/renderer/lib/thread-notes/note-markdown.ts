@@ -34,6 +34,18 @@ const BULLET_RE = /^\s*[-*+]\s+(.*)$/
 const ORDERED_RE = /^\s*(\d{1,9})[.)]\s+(.*)$/
 const QUOTE_RE = /^\s*>\s?(.*)$/
 
+const CLOSING_FENCE_RE = /^\s*(`{3,}|~{3,})[ \t]*$/
+
+/**
+ * A line that closes a fence opened with `marker`: the same character, at
+ * least as long, and nothing after it but spaces or tabs (CommonMark). A
+ * line like "```ts" inside the block is code, not the end of it.
+ */
+function isClosingFence(line: string, marker: string): boolean {
+  const run = CLOSING_FENCE_RE.exec(line)?.[1]
+  return run !== undefined && run[0] === marker[0] && run.length >= marker.length
+}
+
 export function parseNoteMarkdown(source: string): NoteBlock[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
   const blocks: NoteBlock[] = []
@@ -49,7 +61,7 @@ export function parseNoteMarkdown(source: string): NoteBlock[] {
       const marker = fence[1] ?? '```'
       const body: string[] = []
       i++
-      while (i < lines.length && !(lines[i] ?? '').trim().startsWith(marker)) {
+      while (i < lines.length && !isClosingFence(lines[i] ?? '', marker)) {
         body.push(lines[i] ?? '')
         i++
       }
@@ -243,7 +255,9 @@ export function insertChecklistPrefix(
   caret: number
 ): { value: string; caret: number } {
   const at = Math.max(0, Math.min(caret, value.length))
-  const lineStart = value.lastIndexOf('\n', at - 1) + 1
+  // At 0 there is no line before the caret (`lastIndexOf('\n', -1)` would
+  // still match a leading newline).
+  const lineStart = at === 0 ? 0 : value.lastIndexOf('\n', at - 1) + 1
   const nextBreak = value.indexOf('\n', at)
   const lineEnd = nextBreak === -1 ? value.length : nextBreak
   const line = value.slice(lineStart, lineEnd)

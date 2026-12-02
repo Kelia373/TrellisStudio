@@ -203,6 +203,23 @@ describe('SelectionContextLayer', () => {
     expect(onAdd).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the bar for a keyboard selection after a drag cancelled the pointer', () => {
+    renderLayer()
+    fireEvent.pointerDown(screen.getByTestId('prose'), { pointerType: 'mouse' })
+    // A text drag ends the press with pointercancel, never pointerup.
+    fireEvent.pointerCancel(document, { pointerType: 'mouse' })
+    select('prose')
+    expect(screen.getByRole('button', { name: 'Add to context' })).toBeTruthy()
+  })
+
+  it('clears the press on dragend too', () => {
+    renderLayer()
+    fireEvent.pointerDown(screen.getByTestId('prose'), { pointerType: 'mouse' })
+    fireEvent.dragEnd(document)
+    select('prose')
+    expect(screen.getByRole('button', { name: 'Add to context' })).toBeTruthy()
+  })
+
   it('renders children without listeners when adding is unavailable', () => {
     render(
       <SelectionContextLayer>
