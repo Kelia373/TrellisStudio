@@ -1,18 +1,18 @@
-import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import {
-  buildManifest,
-  desktopArchive,
-  TARGETS,
-  validateManifest,
-  webArchive
-} from './rune-nightly-manifest.mjs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, test } from 'vitest'
+// @ts-expect-error The production helper is plain ESM for direct workflow use.
+import * as manifest from './rune-nightly-manifest.mjs'
 
-const SCRIPT = path.join(import.meta.dir, 'package-nightly.sh')
-const MANIFEST = path.join(import.meta.dir, 'rune-nightly-manifest.mjs')
+const { buildManifest, desktopArchive, TARGETS, validateManifest, webArchive } = manifest
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const SCRIPT = path.join(HERE, 'package-nightly.sh')
+const MANIFEST = path.join(HERE, 'rune-nightly-manifest.mjs')
 const BASE = 'https://github.com/o/r/releases/download/nightly'
 
 const temp = () => mkdtempSync(path.join(tmpdir(), 'rune-nightly-'))
@@ -72,7 +72,10 @@ describe('package-nightly.sh', () => {
 
 function releaseDir(version: string) {
   const dir = temp()
-  for (const file of [...TARGETS.map((t) => desktopArchive(version, t)), webArchive(version)]) {
+  for (const file of [
+    ...TARGETS.map((t: string) => desktopArchive(version, t)),
+    webArchive(version)
+  ]) {
     writeFileSync(path.join(dir, file), `bytes of ${file}`)
     writeFileSync(path.join(dir, `${file}.sig`), `sig of ${file}\n`)
   }
@@ -93,7 +96,7 @@ describe('rune-nightly-manifest.mjs', () => {
     expect(m.platforms['linux-x64']).toEqual({
       file: 'troupe-rune-0.6.42-linux-x64.tar.gz',
       url: `${BASE}/troupe-rune-0.6.42-linux-x64.tar.gz`,
-      sha256: new Bun.CryptoHasher('sha256')
+      sha256: createHash('sha256')
         .update('bytes of troupe-rune-0.6.42-linux-x64.tar.gz')
         .digest('hex'),
       size: 'bytes of troupe-rune-0.6.42-linux-x64.tar.gz'.length,
