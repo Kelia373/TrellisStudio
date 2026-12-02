@@ -1,6 +1,11 @@
 //! The shell frame. Desktop: rail | main area | side panel | tool strip (`ShellFrame`). Below
 //! the phone breakpoint the phone shell (`phone`) replaces it. Every open overlay mounts in one
 //! layer above the frame.
+//!
+//! Where the window has no native titlebar (Windows), the top row is the titlebar, as in the
+//! Tauri app: Rune draws the caption buttons at the top-right over the tool strip, which starts
+//! below them, and the top row left of the strip ends with drag space for their remainder. A
+//! screen without the shell, the phone shell included, sits under a drag band instead.
 
 use client::link::Status;
 use model::shell_layout::{self, Event as LayoutEvent, Tab};
@@ -8,7 +13,7 @@ use rune::{Cx, Drag, El, Phase, Tx, col, el, row, text};
 use serde_json::json;
 use theme::Tokens;
 use theme::icons as i;
-use ui::shell::{self, COLLAPSED_RAIL, PHONE_MAX_WIDTH, TOOL_STRIP};
+use ui::shell::{self, COLLAPSED_RAIL, PHONE_MAX_WIDTH, TOOL_STRIP, TOP_ROW};
 use ui::type_::{mono, sans};
 
 use crate::explorer_host;
@@ -17,20 +22,53 @@ use crate::{Edge, Route, State};
 const ROOT: &str = "troupe-root";
 const RAIL_TOGGLE: &str = "Expand or collapse projects";
 
-pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = s.tokens();
-    let mut layer = Vec::new();
-    let root = screen(s, t, cx, &mut layer);
-    let Some(bar) = crate::shell_bar() else { return ui::overlay::root(root, layer) };
-    // Rune takes the height in window points and the bar lays out in zoomed ones.
-    cx.titlebar_height(bar.height * s.zoom.factor());
-    cx.caption_color(t.colors.foreground);
-    let bar = (bar.build)(s, t, &mut layer);
-    ui::overlay::root(col().w_full().h_full().child(bar).child(root.grow(1.0).min_h(0.0)), layer)
+/// What the window's own controls take of the view, from `Cx::chrome_insets`.
+#[derive(Clone, Copy)]
+struct Caption {
+    /// The view is the window's titlebar (Windows): the shell's top row, or a drag band over a
+    /// screen without one.
+    titlebar: bool,
+    /// The caption buttons' width from the window's right edge; 0 in full screen and where the
+    /// native titlebar stays.
+    width: f32,
 }
 
-/// The screen under the shell's bar, keyed `ROOT`; its overlays go onto `layer`.
-fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, layer: &mut Vec<El>) -> El {
+impl Caption {
+    fn of(insets: rune::ChromeInsets) -> Self {
+        let titlebar = insets.height > 0.0;
+        Self { titlebar, width: if titlebar { insets.trailing } else { 0.0 } }
+    }
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = s.tokens();
+    let caption = Caption::of(cx.chrome_insets());
+    if caption.titlebar {
+        // Rune takes the height in window points and the top row lays out in zoomed ones.
+        cx.titlebar_height(TOP_ROW * s.zoom.factor());
+        cx.caption_color(t.colors.foreground);
+    }
+    let mut layer = Vec::new();
+    let root = screen(s, t, cx, caption, &mut layer);
+    ui::overlay::root(root, layer)
+}
+
+/// A drag band the height of the shell's top row, for a screen without that row where the view
+/// is the window's titlebar.
+pub(crate) fn titlebar_band() -> El {
+    el().key("titlebar-band").w_full().h(TOP_ROW).window_drag()
+}
+
+/// `screen` under [`titlebar_band`] where the view is the window's titlebar.
+fn banded(screen: El, caption: Caption) -> El {
+    if !caption.titlebar {
+        return screen;
+    }
+    col().w_full().h_full().child(titlebar_band()).child(screen.grow(1.0).min_h(0.0))
+}
+
+/// The screen, keyed `ROOT`; its overlays go onto `layer`.
+fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, layer: &mut Vec<El>) -> El {
     // The composers this frame draws record themselves: a page drop lands only in one of them.
     s.composer.attach.shown.borrow_mut().clear();
     // The HTML preview panes this frame draws record themselves; one not drawn closes.
@@ -46,16 +84,16 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, layer: &mut Vec<El>
         // Onboarding's project step opens the new project modal over its screen.
         crate::rail_forms::build(s, t, phone, window.1, layer);
         crate::new_project_view::build_picker(s, t, phone, window.1, layer);
-        return root.child(screen);
+        return root.child(banded(screen, caption));
     }
     if let Route::NotFound(path) = &s.route {
-        return root.child(not_found(t, path));
+        return root.child(banded(not_found(t, path), caption));
     }
     let root = if phone {
-        let main = if s.route == Route::Snapshots { crate::snapshots_view::page(s, t, true) } else { workspace_main(s, t, layer) };
-        root.child(crate::phone::frame(s, t, main))
+        let main = if s.route == Route::Snapshots { crate::snapshots_view::page(s, t, true, 0.0) } else { workspace_main(s, t, layer) };
+        root.child(banded(crate::phone::frame(s, t, main), caption))
     } else {
-        root.children(desktop_frame(s, t, cx, layer))
+        root.children(desktop_frame(s, t, cx, caption.width, layer))
     };
     crate::rail_menus::build(s, t, layer);
     crate::rail_forms::build(s, t, phone, window.1, layer);
@@ -73,7 +111,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, layer: &mut Vec<El>
     crate::git_view::dialogs(s, t, layer);
     crate::automations_view::dialogs(s, t, layer);
     crate::automation_editor_view::dialogs(s, t, layer);
-    crate::settings_view::build(s, t, phone, window, layer);
+    crate::settings_view::build(s, t, phone, window, caption.titlebar, layer);
     // Above Project settings: a folder change saved there can come back busy.
     crate::project_busy::layer(s, t, layer);
     crate::new_project_view::build_picker(s, t, phone, window.1, layer);
@@ -126,24 +164,28 @@ fn editor_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab, phone
         .or_else(|| ui::editor::view_with(s, editors, editors_mut, t, file_path, &host))
 }
 
+/// The desktop shell. `caption` is the caption buttons' width: the side panel's header ends
+/// clear of them while it shows, else the main area's top row (`selectTopRowRoles`).
 fn desktop_frame(
     s: &State,
     t: &'static Tokens,
     cx: &Cx<State>,
+    caption: f32,
     layer: &mut Vec<El>,
 ) -> Vec<El> {
     let expanded = s.layout.record.rail_expanded;
+    let side = s.layout.record.side_panel_visible && s.active_project().is_some();
     let mut parts = vec![rail(s, t, !expanded, s.width(Edge::Rail) as f32, layer)];
     let mut shell_row = row()
         .key("shell-row")
         .grow(1.0)
         .h_full()
         .min_w(0.0)
-        .child(main_area(s, t, !expanded, cx, layer));
-    if s.layout.record.side_panel_visible && s.active_project().is_some() {
-        shell_row = shell_row.child(side_panel(s, t, layer));
+        .child(main_area(s, t, !expanded, cx, if side { 0.0 } else { caption }, layer));
+    if side {
+        shell_row = shell_row.child(side_panel(s, t, caption, layer));
     }
-    parts.push(shell_row.child(tool_strip(s, t)));
+    parts.push(shell_row.child(tool_strip(s, t, caption > 0.0)));
     s.measure_panes(cx);
     parts
 }
@@ -217,13 +259,14 @@ fn main_area(
     t: &'static Tokens,
     rail_collapsed: bool,
     cx: &Cx<State>,
+    caption: f32,
     layer: &mut Vec<El>,
 ) -> El {
     if s.route == Route::Snapshots {
-        return crate::snapshots_view::page(s, t, false);
+        return crate::snapshots_view::page(s, t, false, caption);
     }
     if s.ssh.model.workspace_open && s.ssh_available() {
-        return crate::ssh_view::workspace(s, t);
+        return crate::ssh_view::workspace(s, t, caption);
     }
     let start = if rail_collapsed {
         vec![rail_toggle(t, false)]
@@ -238,7 +281,7 @@ fn main_area(
         .border_sides([0.0, 0.0, 0.0, 1.0], t.colors.border);
     if s.new_chat.quick.is_some() {
         return main
-            .child(shell::top_row(t, start, Vec::new()))
+            .child(shell::top_row(t, start, shell::controls_inset(caption).into_iter().collect()))
             .child(quick_main(s, t, false));
     }
     let shown = s.active_project().filter(|p| s.workspace.project() == Some(p.id.as_str()));
@@ -287,6 +330,7 @@ fn main_area(
                 _ => None,
             },
             dark: true,
+            caption,
         };
         let view = ui::workspace::view(&s.workspace, workspace, t, cx, slots, layer);
         layer.extend(menus.into_inner());
@@ -298,7 +342,13 @@ fn main_area(
         .h_full()
         .min_w(0.0)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.colors.border)
-        .child(shell::top_row(t, start, vec![new_tab_button(t).on_press(|s: &mut State| s.open_new_chat(None, None, "menu"))]))
+        .child(shell::top_row(
+            t,
+            start,
+            std::iter::once(new_tab_button(t).on_press(|s: &mut State| s.open_new_chat(None, None, "menu")))
+                .chain(shell::controls_inset(caption))
+                .collect(),
+        ))
         .child(
             col()
                 .key("workspace-main")
@@ -372,7 +422,7 @@ fn close_panel(s: &mut State) {
     s.layout_step(LayoutEvent::SetSidePanelVisible(json!(false)));
 }
 
-fn side_panel(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
+fn side_panel(s: &State, t: &'static Tokens, caption: f32, layer: &mut Vec<El>) -> El {
     let project = s
         .active_project()
         .map(|p| p.id.as_str())
@@ -391,6 +441,7 @@ fn side_panel(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
         Tab::Github => (Vec::new(), crate::github_view::panel(s, t, false, layer)),
     };
     actions.push(close);
+    actions.extend(shell::controls_inset(caption));
     col()
         .key("side-panel")
         .role("complementary")
@@ -430,7 +481,9 @@ fn changes_badge(s: &State, tab: Tab) -> Option<u64> {
     (count > 0).then_some(count)
 }
 
-fn tool_strip(s: &State, t: &'static Tokens) -> El {
+/// The tool strip; `under_caption` starts it below the caption buttons, under a top row cell
+/// with the row's hairline.
+fn tool_strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
     let project = s.active_project();
     let has_path = project.is_some_and(|p| p.path.is_some());
     let visible = s.layout.record.side_panel_visible;
@@ -459,10 +512,12 @@ fn tool_strip(s: &State, t: &'static Tokens) -> El {
         .w(TOOL_STRIP)
         .h_full()
         .items_center()
-        .pt(6.0)
+        .pt(if under_caption { 0.0 } else { 6.0 })
         .pb(8.0)
         .gap(4.0)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.colors.border)
+        // 6 points between the hairline and the first button, as the strip's own top padding.
+        .children(under_caption.then(|| el().w_full().h(TOP_ROW).mb(2.0).border_sides([0.0, 0.0, 1.0, 0.0], t.colors.border)))
         .children(views)
         .child(el().grow(1.0).w_full().window_drag())
         .child(

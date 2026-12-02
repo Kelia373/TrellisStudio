@@ -40,6 +40,9 @@ pub struct Slots<'a> {
     /// A dynamic glyph for a tab (an agent logo), or None for its kind's bundled icon.
     pub glyph: &'a dyn Fn(&Tab) -> Option<El>,
     pub dark: bool,
+    /// What the window's caption buttons take from its right edge, for the top-right pane's
+    /// tab bar to end clear of (`crate::shell::controls_inset`); 0 for none.
+    pub caption: f32,
 }
 
 type Lens<S> = fn(&mut S) -> &mut Workspace;
@@ -56,6 +59,9 @@ struct Ctx<'a, S> {
     glyph: &'a dyn Fn(&Tab) -> Option<El>,
     launcher: &'a dyn Fn() -> El,
     new_tab: NewTab,
+    caption: f32,
+    /// The pane whose tab bar ends at the workspace's top-right corner.
+    top_right: Option<&'a str>,
 }
 
 fn content_key(pane: &str) -> String {
@@ -103,6 +109,11 @@ pub fn view<S: 'static>(
     slots: Slots<'_>,
     layer: &mut Vec<El>,
 ) -> El {
+    let tree = &ws.store.tree;
+    let fullscreen = tree
+        .fullscreen_pane_id
+        .as_deref()
+        .and_then(|id| model::workspace::find_leaf(&tree.root, id));
     let ctx = Ctx {
         ws,
         lens,
@@ -115,12 +126,9 @@ pub fn view<S: 'static>(
         glyph: slots.glyph,
         launcher: slots.launcher,
         new_tab: slots.new_tab,
+        caption: slots.caption,
+        top_right: fullscreen.map_or_else(|| top_right(&tree.root), |leaf| Some(leaf.id.as_str())),
     };
-    let tree = &ws.store.tree;
-    let fullscreen = tree
-        .fullscreen_pane_id
-        .as_deref()
-        .and_then(|id| model::workspace::find_leaf(&tree.root, id));
     let mut leading = Some(slots.leading);
     let body = match fullscreen {
         Some(leaf) => pane(&ctx, leaf, &mut leading, slots.empty, layer, cx),
@@ -134,6 +142,17 @@ pub fn view<S: 'static>(
         .min_w(0.0)
         .min_h(0.0)
         .child(body)
+}
+
+/// The leaf at `node`'s top-right corner: the last child of a row, the first of a column.
+fn top_right(node: &PaneNode) -> Option<&str> {
+    match node {
+        PaneNode::Leaf(leaf) => Some(&leaf.id),
+        PaneNode::Split(split) => {
+            let child = if split.direction == Direction::Horizontal { split.children.last() } else { split.children.first() };
+            child.and_then(top_right)
+        }
+    }
 }
 
 fn node<S: 'static>(
@@ -452,6 +471,7 @@ fn tab_bar<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, leading: Vec<El>, layer: &
                 .child(el().grow(1.0).h_full().window_drag()),
         )
         .child(actions)
+        .children(crate::shell::controls_inset(ctx.caption).filter(|_| ctx.top_right == Some(leaf.id.as_str())))
 }
 
 /// `TabChrome`: a 32 pt tab, the active one a raised keycap; the close slot shows the

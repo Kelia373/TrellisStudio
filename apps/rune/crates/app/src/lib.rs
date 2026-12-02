@@ -2,7 +2,9 @@
 //! (`troupe-dev`). It connects to a Troupe server over `/ws`, authenticates, watches the
 //! project registry, reads this device's shell layout and active project from the host store,
 //! and draws the workspace shell: the rail with the server's projects, the main area's top row,
-//! the side panel frame and the tool strip.
+//! the side panel frame and the tool strip. Where the desktop window has no native titlebar
+//! (Windows), the top row is the titlebar and the caption buttons sit over the tool strip's top
+//! (`view`).
 //!
 //! The model crate owns the state rules (`projects`, `shell_layout`, `shortcuts`, `chats`); this
 //! crate carries their effects to the host and draws. The rail's overlays live in `rail_menus`
@@ -244,23 +246,6 @@ impl Route {
 pub struct Launch {
     pub config: Option<Config>,
     pub route: Route,
-}
-
-/// A bar the desktop shell draws above every screen (the in-window app menu on Linux and
-/// Windows), which the shell makes the window's titlebar. `build` may push its open menus onto
-/// the overlay layer.
-#[derive(Clone, Copy)]
-pub struct ShellBar {
-    /// The bar's height in view points, its bottom rule included.
-    pub height: f32,
-    pub build: fn(&State, &'static Tokens, &mut Vec<rune::El>) -> rune::El,
-}
-
-static SHELL_BAR: OnceLock<ShellBar> = OnceLock::new();
-
-/// Sets the shell's bar; call before the app runs.
-pub fn set_shell_bar(bar: ShellBar) {
-    let _ = SHELL_BAR.set(bar);
 }
 
 static LAUNCH: OnceLock<Launch> = OnceLock::new();
@@ -537,11 +522,6 @@ pub fn reload(state: &mut State) {
     log::info!("[app] reload");
     *state = State::default();
     setup(state, wake);
-}
-
-/// The shell's bar above the frame, if the entry has one.
-pub(crate) fn shell_bar() -> Option<ShellBar> {
-    SHELL_BAR.get().copied()
 }
 
 fn setup(state: &mut State, wake: Waker) {
