@@ -115,14 +115,15 @@ pub fn project_badge(t: &Tokens, name: &str, color: &str) -> El {
         )
 }
 
-/// A project row: badge and name, then `trailing` (the active project's new-chat `+`). The
-/// collapsed rail shows the badge alone, on the keycap surface when `active`. A press on the
-/// picked worktree's branch runs `on_branch` (the worktree switcher).
+/// A project row: `lead` (the 16 px project icon, or its chats chevron) and name, then
+/// `trailing` (the row's actions). The collapsed rail shows the lead alone, on the keycap
+/// surface when `active`. A press on the picked worktree's branch runs `on_branch` (the
+/// worktree switcher).
 #[allow(clippy::too_many_arguments)]
 pub fn project_row<S: 'static>(
     t: &Tokens,
     name: &str,
-    color: &str,
+    lead: El,
     active: bool,
     collapsed: bool,
     trailing: Option<El>,
@@ -130,7 +131,7 @@ pub fn project_row<S: 'static>(
     on_branch: impl Fn(&mut S) + 'static,
 ) -> El {
     let c = &t.colors;
-    let mut badge = project_badge(t, name, color);
+    let mut badge = lead;
     if let Some(branch) = worktree.filter(|_| collapsed) {
         // `ProjectIconItem`'s pick mark: an 11 px muted disc on the icon's corner.
         badge = row().w(16.0).h(16.0).child(badge).child(

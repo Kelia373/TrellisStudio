@@ -67,6 +67,12 @@ pub fn at_point(key: &str, p: rune::PointerPress, surface: El, layer: &mut Vec<E
     layer.push(anchor(surface, &point, Placement::BottomStart, 0.0));
 }
 
+/// Layers `surface` on the element keyed `anchor_key`, `gap` points off it at `placement`: a
+/// popover a button opened, which has no press point to sit at.
+pub fn at_anchor(anchor_key: &str, placement: Placement, gap: f32, surface: El, layer: &mut Vec<El>) {
+    layer.push(anchor(surface, anchor_key, placement, gap));
+}
+
 /// `Popover::new("find").trigger(button).child(body).open(..).on_close(..).build(t, &mut layer)`
 /// returns the trigger wrapped in its anchor (`{key}-trigger`); the surface is keyed
 /// `{key}-content`.

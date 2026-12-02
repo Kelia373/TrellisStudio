@@ -173,9 +173,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     let name = project
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Troupe".to_owned());
-    let badge = project.map_or_else(el, |p| {
-        ui::shell::project_badge(t, &p.name, &p.color).size(20.0, 20.0)
-    });
+    let badge = project.map_or_else(el, |p| crate::project_icons::view(s, t, p, 20.0));
     let branch = project.map_or("main", branch);
     let head = row()
         .key("drawer-head")
@@ -581,7 +579,7 @@ fn projects_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut
             .gap(10.0)
             .items_center()
             .radius(10.0)
-            .child(ui::shell::project_badge(t, &project.name, &project.color))
+            .child(crate::project_icons::view(s, t, project, 16.0))
             .child(
                 text(project.name.clone())
                     .font(sans(16.0, 400.0, 24.0))
