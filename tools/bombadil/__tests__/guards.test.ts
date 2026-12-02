@@ -12,32 +12,38 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { JSDOM } from 'jsdom'
+import {
+  type EscapeProbeRecord,
+  escapeProbeVerdict,
+  isKnownEscapeGap,
+  pressOutcome,
+  runEscapeProbe
+} from '../escape-probe'
 import { validatePort } from '../ports'
 import {
   buildServerEnv,
   checkGhAuthIsolated,
+  GH_MISSING_MESSAGE,
   isolateGitHub,
   resolveBombadilBinary,
   runExitCode
 } from '../run'
 import { parseSeedArgs, seedServer, waitForHealth } from '../seed'
 import {
-  countOpenDialogs,
-  escapeMustCloseDialog,
+  type EscapeObservation,
   fingerprintControl,
-  hasActiveKeyRecorder,
   hasVisibleComposer,
   isDefaultActionAllowed,
   nonChatSurfaceActive,
+  observeEscapeLayers,
   snapshotUi
 } from '../snapshot'
 import {
   convertTraceJsonl,
   formatAction,
-  formatViolationSummary,
-  isKnownConsoleViolation
+  isKnownConsoleViolation,
+  type StateRecord
 } from '../states'
-import type { UiState } from '../ui-state'
 
 const FIXTURES_DIR = path.join(import.meta.dir, 'fixtures')
 const scratch: string[] = []
@@ -106,10 +112,25 @@ describe('GitHub guard', () => {
     )
   })
 
-  test('refuses (not skips) when gh is missing', () => {
-    expect(() =>
-      checkGhAuthIsolated({ GH_CONFIG_DIR: tempDir('bombadil-gh-cfg-'), PATH: '' })
-    ).toThrow('refusing to start: gh is missing, so the offline login check cannot run')
+  test('proceeds without gh on PATH: the server then cannot file issues', () => {
+    expect(checkGhAuthIsolated({ GH_CONFIG_DIR: tempDir('bombadil-gh-cfg-'), PATH: '' })).toBe(
+      'no-gh'
+    )
+    const dir = isolateGitHub({ PATH: tempDir('bombadil-empty-path-') })
+    scratch.push(dir)
+    expect(readdirSync(dir)).toEqual([])
+    expect(GH_MISSING_MESSAGE).toBe('gh not on PATH: server cannot file issues')
+  })
+
+  test('still refuses a caller GH_CONFIG_DIR and hosts.yml when gh is missing', () => {
+    expect(() => isolateGitHub({ GH_CONFIG_DIR: '/root/.config/gh', PATH: '' })).toThrow(
+      'refusing to start: GH_CONFIG_DIR is set by the caller'
+    )
+    const dir = tempDir('bombadil-gh-cfg-')
+    writeFileSync(path.join(dir, 'hosts.yml'), 'github.com:\n  user: someone\n')
+    expect(() => checkGhAuthIsolated({ GH_CONFIG_DIR: dir, PATH: '' })).toThrow(
+      'refusing to start: GH_CONFIG_DIR contains hosts.yml'
+    )
   })
 
   test('refuses when `gh auth token` exits 0', () => {
@@ -131,7 +152,7 @@ describe('GitHub guard', () => {
 
   test('passes when `gh auth token` reports no login', () => {
     const env = { GH_CONFIG_DIR: tempDir('bombadil-gh-cfg-'), PATH: fakeGh('exit 1') }
-    expect(() => checkGhAuthIsolated(env)).not.toThrow()
+    expect(checkGhAuthIsolated(env)).toBe('no-login')
   })
 
   test('isolateGitHub refuses a caller-set GH_CONFIG_DIR and never passes it through', () => {
@@ -196,12 +217,24 @@ describe('server environment and exit code', () => {
     })
   })
 
-  test('exits non-zero when unknown violations remain', () => {
-    expect(runExitCode(0, 0)).toBe(0)
-    expect(runExitCode(2, 0)).toBe(0)
-    expect(runExitCode(2, 1)).toBe(2)
-    expect(runExitCode(0, 3)).toBe(2)
-    expect(runExitCode(1, 0)).toBe(1)
+  test('exits 2 on unknown violations, and on a violation exit unless every parsed violation is known', () => {
+    const trace = (dumped: boolean, violations: number, unknown: number, malformed = 0) => ({
+      dumped,
+      violations,
+      unknown,
+      malformed
+    })
+    expect(runExitCode(0, trace(true, 0, 0))).toBe(0)
+    expect(runExitCode(0, trace(true, 3, 3))).toBe(2)
+    expect(runExitCode(1, trace(true, 0, 0))).toBe(1)
+    expect(runExitCode(2, trace(true, 4, 0))).toBe(0)
+    expect(runExitCode(2, trace(true, 4, 1))).toBe(2)
+    // The trace dump failed: nothing was parsed, so the violation is unknown.
+    expect(runExitCode(2, trace(false, 0, 0))).toBe(2)
+    // Bombadil found a violation but none was parsed (rows without a UiState count as unknown).
+    expect(runExitCode(2, trace(true, 0, 0))).toBe(2)
+    // A line that was not JSON may hold the violation.
+    expect(runExitCode(2, trace(true, 2, 0, 1))).toBe(2)
   })
 })
 
@@ -397,100 +430,307 @@ describe('composer, non-chat surface, focus and dialog count', () => {
     ;(onButton.document.querySelector('button') as HTMLElement).focus()
     expect(snapshotUi(onButton.document, onButton.window).focus).toBe('button')
   })
-
-  test('a shortcut recorder capturing keys owns Escape inside the Shortcut Menu', () => {
-    const recording = dom(
-      '<div role="dialog" aria-label="Shortcut Menu"><button data-recording="true" aria-label="Record Zoom out shortcut">Press keys…</button></div>'
-    )
-    const recorderOn = hasActiveKeyRecorder(recording.document, recording.window)
-    expect(recorderOn).toBe(true)
-    const state = snapshotUi(recording.document, recording.window)
-    expect(state.dialog).toBe('Shortcut Menu')
-    expect(escapeMustCloseDialog(state, 1, recorderOn)).toBe(false)
-    const idle = dom(
-      '<div role="dialog" aria-label="Shortcut Menu"><button aria-label="Record Zoom out shortcut">Ctrl -</button></div>'
-    )
-    const recorderOff = hasActiveKeyRecorder(idle.document, idle.window)
-    expect(recorderOff).toBe(false)
-    expect(escapeMustCloseDialog(snapshotUi(idle.document, idle.window), 1, recorderOff)).toBe(true)
-  })
-
-  test('counts every visible dialog', () => {
-    const two = dom(
-      '<div role="dialog" aria-label="Preferences"></div><div role="dialog" aria-label="Command palette"></div>'
-    )
-    expect(countOpenDialogs(two.document, two.window)).toBe(2)
-    const hidden = dom(
-      '<div role="dialog" aria-label="Preferences"></div><div role="dialog" hidden></div>'
-    )
-    expect(countOpenDialogs(hidden.document, hidden.window)).toBe(1)
-  })
 })
 
 function loadTrace(file: string) {
   return convertTraceJsonl(readFileSync(path.join(FIXTURES_DIR, file), 'utf8'), file)
 }
 
-describe('escapeClosesDialog against the saved lane traces', () => {
-  test('lane 2 state 10: the command palette over Preferences owns the Escape, so the property does not apply', () => {
-    const { records } = loadTrace('react-lane2-escape.trace.jsonl')
-    const at = (index: number) => records.find((r) => r.index === index)! as UiState
-    // The states right before each Escape in lane 2 (Escape at 11, 15 and 94).
-    expect(at(10).dialog).toBe('Preferences')
-    expect(escapeMustCloseDialog(at(10), 1)).toBe(false)
-    expect(at(14).dialog).toBe('Preferences')
-    expect(escapeMustCloseDialog(at(14), 1)).toBe(true)
-    expect(at(15).dialog).toBe(null)
-    expect(at(93).dialog).toBe('Agent launcher')
-    expect(escapeMustCloseDialog(at(93), 1)).toBe(true)
-    // A second dialog also owns Escape.
-    expect(escapeMustCloseDialog(at(14), 2)).toBe(false)
+const obs = (
+  dialog: string | null,
+  count: number,
+  layers: string[] = [],
+  focusInside = false,
+  focusRole: string | null = null
+): EscapeObservation => ({ dialog, count, layers, focusInside, focusRole })
+
+function probe(
+  start: EscapeObservation,
+  presses: Array<[EscapeObservation, EscapeObservation, number]>
+): EscapeProbeRecord {
+  return {
+    seq: 1,
+    dialog: start.dialog,
+    count: start.count,
+    focusInside: start.focusInside,
+    focusRole: start.focusRole,
+    presses: presses.map(([before, after, elapsedMs]) => ({ before, after, elapsedMs })),
+    lateCloseMs: null
+  }
+}
+
+const PALETTE = 'focused combobox Search commands, projects, chats, settings…'
+
+describe('escapeClosesDialog decision, literal cases from the saved traces', () => {
+  test('the literal starts below are the saved trace states', () => {
+    const lane2 = loadTrace('react-lane2-escape.trace.jsonl').records
+    const react5 = loadTrace('react5-masked-escape.trace.jsonl').records
+    const at = (records: StateRecord[], index: number) => records.find((r) => r.index === index)!
+    const pick = (r: StateRecord) => [r.dialog, r.focus]
+    expect(pick(at(lane2, 10))).toEqual(['Preferences', 'combobox'])
+    expect(pick(at(lane2, 11))).toEqual(['Preferences', null])
+    expect(pick(at(lane2, 14))).toEqual(['Preferences', 'dialog'])
+    expect(pick(at(lane2, 15))).toEqual([null, 'button'])
+    expect(pick(at(lane2, 93))).toEqual(['Agent launcher', 'button'])
+    expect(pick(at(lane2, 94))).toEqual(['Agent launcher', 'button'])
+    expect(react5.map((r) => [r.index, r.action, r.dialog, r.focus])).toEqual([
+      [209, 'pressByName(button, "Connectors, 0 on")', 'Agent launcher', 'textbox'],
+      [210, 'PressKey(Escape)', 'Agent launcher', 'textbox'],
+      [211, 'pressByName(button, "Open keyboard shortcuts menu")', 'Agent launcher', 'button'],
+      [212, 'pressByName(button, "Connected")', 'Shortcut Menu', 'button']
+    ])
+    const lane4 = loadTrace('rune-lane4-escape.trace.jsonl').records
+    for (const index of [42, 43, 45, 46, 76, 77]) {
+      expect(at(lane4, index).dialog).toBe('Agent launcher')
+    }
   })
 
-  test('lane 2 violations: Agent launcher is known, the Preferences misfire stays unknown', () => {
-    const result = loadTrace('react-lane2-escape.trace.jsonl')
-    expect(result.byKind).toEqual({ escapeClosesDialog: { total: 2, known: 1 } })
-    expect(formatViolationSummary(result)).toBe(
-      '2 violations (1 known, 1 unknown; escapeClosesDialog 1/2 known)'
+  test('lane 2 state 10: Escape closes the command palette over Preferences, the next Escape closes Preferences', () => {
+    // State 10: Preferences open, focus in the palette's expanded combobox (a top overlay, not a dialog).
+    // State 11: one Escape later the palette is gone and Preferences is still open.
+    const s10 = obs('Preferences', 1, [PALETTE], false, 'combobox')
+    const s11 = obs('Preferences', 1, [], false, null)
+    expect(pressOutcome(s10, s10, s11)).toBe('peeled')
+    const twoPresses = probe(s10, [
+      [s10, s11, 60],
+      [s11, obs(null, 0), 180]
+    ])
+    expect(escapeProbeVerdict(twoPresses)).toBe('closed')
+    // Peeling the palette and then nothing within 2 s is a failure.
+    const stuck = probe(s10, [
+      [s10, s11, 60],
+      [s11, s11, 2_004]
+    ])
+    expect(escapeProbeVerdict(stuck)).toBe('failed')
+  })
+
+  test('lane 2 state 14: Preferences is gone after one Escape', () => {
+    const s14 = obs('Preferences', 1, [], true, 'dialog')
+    // Escape at state 15 (1796143823103455) left no dialog.
+    const record = probe(s14, [[s14, obs(null, 0, [], false, 'button'), 160]])
+    expect(escapeProbeVerdict(record)).toBe('closed')
+    expect(isKnownEscapeGap('react', record)).toBe(false)
+  })
+
+  test('lane 2 state 93: React Agent launcher opened from New chat in gamma, focus outside, ignores Escape (known)', () => {
+    const s93 = obs('Agent launcher', 1, [], false, 'button')
+    const record = probe(s93, [[s93, obs('Agent launcher', 1, [], false, 'button'), 2_001]])
+    expect(escapeProbeVerdict(record)).toBe('failed')
+    expect(isKnownEscapeGap('react', record)).toBe(true)
+  })
+
+  test('rune lane 4 states 42-43, 45-46, 76-77: the Rune Agent launcher ignores Escape (known)', () => {
+    const start = obs('Agent launcher', 1, [], false, 'textbox')
+    const record = probe(start, [
+      [start, obs('Agent launcher', 1, [], false, 'application'), 2_002]
+    ])
+    expect(escapeProbeVerdict(record)).toBe('failed')
+    expect(isKnownEscapeGap('rune', record)).toBe(true)
+  })
+
+  test('react5 states 209-212: the launcher stays open and no other action can stand in for the Escape', () => {
+    // At head e04f1ad the Escape at 210 left the launcher open at 210 and 211; an unrelated
+    // press at 212 swapped it for the Shortcut Menu and the old formula passed. The probe
+    // waits inside one action, so its record ends at the still-open launcher.
+    const s209 = obs('Agent launcher', 1, [], true, 'textbox')
+    const record = probe(s209, [[s209, obs('Agent launcher', 1, [], true, 'textbox'), 2_003]])
+    expect(escapeProbeVerdict(record)).toBe('failed')
+    // Focus was inside the launcher, so this is not the documented React gap.
+    expect(isKnownEscapeGap('react', record)).toBe(false)
+    expect(isKnownEscapeGap('rune', record)).toBe(true)
+  })
+
+  test('a close slower than 2 s fails; no dialog is skipped; a dropped count closes', () => {
+    const open = obs('Preferences', 1)
+    expect(escapeProbeVerdict(probe(open, [[open, obs(null, 0), 2_400]]))).toBe('failed')
+    expect(escapeProbeVerdict(probe(obs(null, 0), []))).toBe('skipped')
+    expect(escapeProbeVerdict(null)).toBe('skipped')
+    const stacked = obs('Confirm', 2)
+    expect(escapeProbeVerdict(probe(stacked, [[stacked, obs('Preferences', 1), 90]]))).toBe(
+      'closed'
     )
+    // A fourth press is never allowed, even after three peels.
+    const layered = obs('Agent and model selector', 1, ['a', 'b', 'c'])
+    const peel = (layers: string[]) => obs('Agent and model selector', 1, layers)
+    expect(
+      escapeProbeVerdict(
+        probe(layered, [
+          [layered, peel(['b', 'c']), 50],
+          [peel(['b', 'c']), peel(['c']), 50],
+          [peel(['c']), peel([]), 50]
+        ])
+      )
+    ).toBe('failed')
+  })
+})
+
+describe('Escape layers come from the topmost dialog or keyboard focus only', () => {
+  test('an unfocused menu or expanded combobox behind the dialog is not a layer', () => {
+    const page = dom(
+      '<div role="menu"><div role="menuitem">Rename</div></div>' +
+        '<input role="combobox" aria-expanded="true" aria-label="Search">' +
+        '<div role="dialog" aria-label="Preferences"><button>Close</button></div>'
+    )
+    expect(observeEscapeLayers(page.document, page.window)).toEqual({
+      dialog: 'Preferences',
+      count: 1,
+      layers: [],
+      focusInside: false,
+      focusRole: null
+    })
   })
 
-  test('lane 4 Rune Agent launcher Escape gaps are all known', () => {
-    const result = loadTrace('rune-lane4-escape.trace.jsonl')
-    expect(result.byKind).toEqual({ escapeClosesDialog: { total: 3, known: 3 } })
-    expect(result.unknown).toBe(0)
+  test('a focused expanded combobox over the dialog, a recorder or a query inside it are layers', () => {
+    const page = dom(
+      '<div role="dialog" aria-label="Shortcut Menu">' +
+        '<button data-recording="true" aria-label="Record Zoom out shortcut">Press keys…</button>' +
+        '<input type="search" aria-label="Filter shortcuts" value="zoom"></div>' +
+        '<input role="combobox" aria-expanded="true" aria-label="Search commands">'
+    )
+    ;(page.document.querySelector('[role="combobox"]') as HTMLElement).focus()
+    expect(observeEscapeLayers(page.document, page.window).layers).toEqual([
+      'focused combobox Search commands',
+      'query Filter shortcuts',
+      'recorder Record Zoom out shortcut'
+    ])
   })
 
-  test('an Escape violation whose Escape state is not in the trace is unknown', () => {
-    const state: UiState = {
-      client: 'react',
-      route: '#/',
-      dialog: 'Agent launcher',
-      controls: [],
-      focus: null
-    }
-    const line = (index: number, timestamp: number, violations: unknown[]) =>
-      JSON.stringify({
-        index,
-        metadata: {
-          timestamp,
-          action: null,
-          snapshots: [{ name: 'uiState', value: state }],
-          violations
-        }
-      })
-    const violation = {
-      name: 'escapeClosesDialog',
-      violation: {
-        Always: {
-          violation: {
-            Implies: { antecedent_snapshots: [{ name: 'pressedEscape', value: true, time: 999 }] }
-          }
-        }
+  test('the topmost dialog is the last open one, and every open dialog is counted', () => {
+    const page = dom(
+      '<div role="dialog" aria-label="Preferences"></div><div role="alertdialog" aria-label="Discard changes?"></div><div role="dialog" hidden></div>'
+    )
+    const seen = observeEscapeLayers(page.document, page.window)
+    expect([seen.dialog, seen.count]).toEqual(['Discard changes?', 2])
+  })
+})
+
+describe('runEscapeProbe presses Escape and waits inside one action', () => {
+  /** A dialog that closes on Escape only when `accept(event)` says so. */
+  function page(html: string, accept: (event: KeyboardEvent, doc: Document) => boolean) {
+    const p = dom(html)
+    p.document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !accept(event, p.document)) return
+      setTimeout(() => p.document.querySelector('[role="dialog"]')?.remove(), 30)
+    })
+    return p
+  }
+
+  test('a dialog that closes on Escape is closed after one press', async () => {
+    const p = page(
+      '<div role="dialog" aria-label="Preferences"><button>Done</button></div>',
+      () => true
+    )
+    const record = await runEscapeProbe(p.document, p.window, 7, 0)
+    expect(record.seq).toBe(7)
+    expect(record.presses).toHaveLength(1)
+    expect(record.presses[0]!.after.dialog).toBe(null)
+    expect(record.presses[0]!.elapsedMs).toBeLessThan(2_000)
+    expect(escapeProbeVerdict(record)).toBe('closed')
+  })
+
+  test('a query inside the dialog takes the first Escape, the second closes it', async () => {
+    const p = page(
+      '<div role="dialog" aria-label="Agent and model selector"><input aria-label="Search agents" value="cla"></div>',
+      (_event, doc) => {
+        const input = doc.querySelector('input') as HTMLInputElement
+        if (!input.value) return true
+        input.value = ''
+        return false
       }
-    }
-    const result = convertTraceJsonl([line(1, 10, []), line(2, 20, [violation])].join('\n'))
-    expect(result.byKind).toEqual({ escapeClosesDialog: { total: 1, known: 0 } })
+    )
+    const record = await runEscapeProbe(p.document, p.window, 1, 0)
+    expect(record.presses.map((press) => press.before.layers)).toEqual([
+      ['query Search agents'],
+      []
+    ])
+    expect(escapeProbeVerdict(record)).toBe('closed')
+  })
+
+  test('the React Agent launcher gap: Escape from an outside button fails and is known', async () => {
+    const html =
+      '<button id="outside">New chat in gamma</button><div role="dialog" aria-label="Agent launcher"><textarea aria-label="Message"></textarea></div>'
+    const accept = (event: KeyboardEvent, doc: Document) =>
+      Boolean(doc.querySelector('[role="dialog"]')?.contains(event.target as Node))
+    const outside = page(html, accept)
+    ;(outside.document.getElementById('outside') as HTMLElement).focus()
+    const missed = await runEscapeProbe(outside.document, outside.window, 1, 0)
+    expect(missed.focusInside).toBe(false)
+    expect(missed.presses).toHaveLength(1)
+    expect(missed.presses[0]!.after.dialog).toBe('Agent launcher')
+    expect(missed.presses[0]!.elapsedMs).toBeGreaterThanOrEqual(2_000)
+    expect(escapeProbeVerdict(missed)).toBe('failed')
+    expect(isKnownEscapeGap('react', missed)).toBe(true)
+
+    const inside = page(html, accept)
+    ;(inside.document.querySelector('textarea') as HTMLElement).focus()
+    const record = await runEscapeProbe(inside.document, inside.window, 1, 0)
+    expect(record.focusInside).toBe(true)
+    expect(escapeProbeVerdict(record)).toBe('closed')
+  }, 10_000)
+
+  test('a dialog ignoring Escape fails even with an unfocused menu behind it, and records a late close', async () => {
+    const p = dom(
+      '<div role="menu"><div role="menuitem">Rename</div></div><div role="dialog" aria-label="Preferences"></div>'
+    )
+    setTimeout(() => p.document.querySelector('[role="dialog"]')?.remove(), 2_300)
+    const record = await runEscapeProbe(p.document, p.window, 1, 1_000)
+    expect(record.presses).toHaveLength(1)
+    expect(escapeProbeVerdict(record)).toBe('failed')
+    expect(record.lateCloseMs).toBeGreaterThanOrEqual(2_000)
+  }, 10_000)
+})
+
+describe('known Escape classification reads the probe record on the violating state', () => {
+  const violation = { name: 'escapeClosesDialog', violation: { Always: {} } }
+  const line = (index: number, client: 'react' | 'rune', record: EscapeProbeRecord | null) =>
+    JSON.stringify({
+      index,
+      metadata: {
+        timestamp: index * 1_000,
+        action: { Custom: { name: 'escapeProbe', arguments: [] } },
+        snapshots: [
+          {
+            name: 'uiState',
+            value: {
+              client,
+              route: '#/',
+              dialog: record?.dialog ?? null,
+              controls: [],
+              focus: null
+            }
+          },
+          { name: 'escapeProbe', value: record }
+        ],
+        violations: [violation]
+      }
+    })
+  const failed = (dialog: string, focusInside: boolean) => {
+    const start = obs(dialog, 1, [], focusInside)
+    return probe(start, [[start, start, 2_001]])
+  }
+
+  test('React launcher with focus outside and Rune launcher are known; focus inside or another dialog is unknown', () => {
+    const result = convertTraceJsonl(
+      [
+        line(1, 'react', failed('Agent launcher', false)),
+        line(2, 'rune', failed('Agent launcher', true)),
+        line(3, 'react', failed('Agent launcher', true)),
+        line(4, 'rune', failed('Preferences', false)),
+        line(5, 'react', null)
+      ].join('\n')
+    )
+    expect(result.byKind).toEqual({ escapeClosesDialog: { total: 5, known: 2 } })
+    expect(result.records[0]!.escapeProbe?.dialog).toBe('Agent launcher')
+  })
+
+  test('a violation on a row without a UiState is counted as unknown', () => {
+    const row = JSON.stringify({
+      index: 1,
+      metadata: { timestamp: 1, action: null, snapshots: [], violations: [violation] }
+    })
+    const result = convertTraceJsonl(`${row}\n{"truncated`)
+    expect([result.written, result.skipped, result.malformed]).toEqual([0, 2, 1])
+    expect([result.violations, result.unknown]).toEqual([1, 1])
   })
 })
 

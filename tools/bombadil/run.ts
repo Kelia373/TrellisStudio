@@ -63,25 +63,26 @@ const GH_BLANK_ENV = {
   GITHUB_ENTERPRISE_TOKEN: ''
 } as const
 
+export const GH_MISSING_MESSAGE = 'gh not on PATH: server cannot file issues'
+
 /**
  * Offline check that the server environment has no GitHub login: refuses when
- * GH_CONFIG_DIR is unset or holds `hosts.yml`, when gh is missing (the check
- * cannot be proven without it), when `gh auth token` exits 0, and when it does
- * not finish within the timeout.
+ * GH_CONFIG_DIR is unset or holds `hosts.yml`, when `gh auth token` exits 0,
+ * and when it does not finish within the timeout. Returns `no-gh` when gh is
+ * not on the server's PATH: the server files bug reports only through gh, so
+ * without it the server cannot file issues.
  */
 export function checkGhAuthIsolated(
   env: Record<string, string | undefined>,
   timeoutMs = GH_CHECK_TIMEOUT_MS
-): void {
+): 'no-login' | 'no-gh' {
   if (!env.GH_CONFIG_DIR) {
     throw new Error('refusing to start: GH_CONFIG_DIR must point at a fresh empty directory')
   }
   if (existsSync(path.join(env.GH_CONFIG_DIR, 'hosts.yml'))) {
     throw new Error('refusing to start: GH_CONFIG_DIR contains hosts.yml')
   }
-  if (!Bun.which('gh', { PATH: env.PATH ?? '' })) {
-    throw new Error('refusing to start: gh is missing, so the offline login check cannot run')
-  }
+  if (!Bun.which('gh', { PATH: env.PATH ?? '' })) return 'no-gh'
   const proc = Bun.spawnSync(['gh', 'auth', 'token'], {
     env,
     timeout: timeoutMs,
@@ -98,6 +99,7 @@ export function checkGhAuthIsolated(
       `refusing to start: \`gh auth token\` did not finish within ${timeoutMs} ms under the server environment`
     )
   }
+  return 'no-login'
 }
 
 /**
@@ -116,7 +118,10 @@ export function isolateGitHub(
   }
   const ghConfigDir = mkdtempSync(path.join(os.tmpdir(), 'bombadil-gh-'))
   try {
-    checkGhAuthIsolated({ ...parentEnv, ...GH_BLANK_ENV, GH_CONFIG_DIR: ghConfigDir }, timeoutMs)
+    const env = { ...parentEnv, ...GH_BLANK_ENV, GH_CONFIG_DIR: ghConfigDir }
+    if (checkGhAuthIsolated(env, timeoutMs) === 'no-gh') {
+      console.error(`[bombadil] ${GH_MISSING_MESSAGE}`)
+    }
   } catch (error) {
     rmSync(ghConfigDir, { recursive: true, force: true })
     throw error
@@ -152,10 +157,30 @@ export function buildServerEnv(
   }
 }
 
-/** Exit code for a finished run: Bombadil failures pass through; unknown violations give 2. */
-export function runExitCode(bombadilExit: number, unknownViolations: number): number {
+/** What run.ts learned from the trace after Bombadil exited. */
+export interface TraceOutcome {
+  /** `bombadil trace --json` produced trace.jsonl. */
+  dumped: boolean
+  violations: number
+  unknown: number
+  /** trace.jsonl lines that were not JSON. */
+  malformed: number
+}
+
+/**
+ * Exit code for a finished run. Bombadil failures other than a violation pass
+ * through. Bombadil's violation exit (2) becomes 0 only when the trace was
+ * read in full, violations were parsed, and every one is known. Unknown
+ * violations give 2 either way.
+ */
+export function runExitCode(bombadilExit: number, trace: TraceOutcome): number {
   if (bombadilExit !== 0 && bombadilExit !== 2) return bombadilExit
-  return unknownViolations > 0 ? 2 : 0
+  if (trace.unknown > 0) return 2
+  if (bombadilExit === 2) {
+    const allKnown = trace.dumped && trace.malformed === 0 && trace.violations > 0
+    return allKnown ? 0 : 2
+  }
+  return 0
 }
 
 function resolveGitCommonRoot(): string | null {
@@ -603,19 +628,26 @@ export async function runBombadil(opts: RunOptions): Promise<number> {
 
     let stateCount = 0
     let summary = '0 violations (0 known, 0 unknown)'
-    let unknown = 0
+    const trace: TraceOutcome = { dumped: false, violations: 0, unknown: 0, malformed: 0 }
     if (dumpTraceJsonl(bombadilBin, traceBinPath, traceJsonlPath)) {
       const converted = convertTraceJsonlFile(traceJsonlPath, statesJsonlPath)
       stateCount = converted.written
       summary = formatViolationSummary(converted)
-      unknown = converted.unknown
+      Object.assign(trace, {
+        dumped: true,
+        violations: converted.violations,
+        unknown: converted.unknown,
+        malformed: converted.malformed
+      })
+    } else if (exitCode === 2) {
+      summary = 'violations found but the trace could not be read (all unknown)'
     }
 
     console.log(`${opts.client}: ${stateCount} states, ${summary}, trace ${traceBinPath}`)
     if (interruptedSignal) {
       return SIGNAL_EXIT[interruptedSignal]
     }
-    return runExitCode(exitCode, unknown)
+    return runExitCode(exitCode, trace)
   } catch (error) {
     await cleanup()
     throw error

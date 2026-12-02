@@ -1,4 +1,4 @@
-import { always, eventually, next, now, weighted } from '@antithesishq/bombadil'
+import { always, eventually, now, weighted } from '@antithesishq/bombadil'
 import { isAction } from '@antithesishq/bombadil/actions'
 import {
   type ActionTemplate,
@@ -13,13 +13,16 @@ import {
 } from '@antithesishq/bombadil/browser/defaults'
 import { clicks, inputs, scroll, waitOnce } from '@antithesishq/bombadil/browser/defaults/actions'
 import {
+  ESCAPE_PROBE_KEY,
+  type EscapeProbeRecord,
+  escapeProbeVerdict,
+  runEscapeProbe
+} from './escape-probe.ts'
+import {
   activeDialogControlKeys,
-  countOpenDialogs,
   type DefaultActionView,
-  escapeMustCloseDialog,
   excludedSubmitRects,
   findControlElement,
-  hasActiveKeyRecorder,
   hasVisibleComposer,
   isDefaultActionAllowed,
   isExcludedBugReportSubmit,
@@ -103,14 +106,22 @@ const composerControl = extract((state) => hasVisibleComposer(state.document, st
 
 const nonChatTabActive = extract((state) => nonChatSurfaceActive(state.document, state.window))
 
-const openDialogCount = extract((state) => countOpenDialogs(state.document, state.window))
+type ProbeWindow = Window & { [ESCAPE_PROBE_KEY]?: EscapeProbeRecord }
 
-const keyRecorderActive = extract((state) => hasActiveKeyRecorder(state.document, state.window))
+const escapeProbe = extract(
+  (state): EscapeProbeRecord | null => (state.window as ProbeWindow)[ESCAPE_PROBE_KEY] ?? null
+)
 
-const pressedEscape = extract((state) => {
+const ESCAPE_PROBE_ACTION = 'escapeProbe'
+
+const lastActionWasEscapeProbe = extract((state) => {
   const action = state.lastAction
-  if (typeof action !== 'object' || action === null || !('PressKey' in action)) return false
-  return action.PressKey.code === 27
+  return (
+    typeof action === 'object' &&
+    action !== null &&
+    'Custom' in action &&
+    action.Custom.name === ESCAPE_PROBE_ACTION
+  )
 })
 
 const seedDevice = registerCustomAction('seedBombadilDevice', async (_document, window) => {
@@ -136,6 +147,12 @@ const seedDevice = registerCustomAction('seedBombadilDevice', async (_document, 
 
 const waitForBoot = registerCustomAction('waitForTroupeBoot', async () => {
   await new Promise((resolve) => setTimeout(resolve, 2_000))
+})
+
+const pressEscapeAndWait = registerCustomAction(ESCAPE_PROBE_ACTION, async (document, window) => {
+  const probeWindow = window as ProbeWindow
+  const seq = (probeWindow[ESCAPE_PROBE_KEY]?.seq ?? 0) + 1
+  probeWindow[ESCAPE_PROBE_KEY] = await runEscapeProbe(document, window, seq)
 })
 
 const pressByName = registerCustomAction(
@@ -200,8 +217,8 @@ const pressNamedControls = actions(() => {
   return result
 })
 
-const pressEscapeOnDialog = actions(() =>
-  uiState.current.dialog !== null ? [{ PressKey: { code: 27 } }] : []
+const probeEscapeOnDialog = actions(() =>
+  uiState.current.dialog !== null ? [pressEscapeAndWait()] : []
 )
 
 function toDefaultActionView(action: ActionTemplate): DefaultActionView {
@@ -218,6 +235,14 @@ function toDefaultActionView(action: ActionTemplate): DefaultActionView {
 }
 
 function isAllowedDefaultAction(action: ActionTemplate): boolean {
+  // With a dialog open every Escape goes through the probe, which checks it.
+  if (
+    uiState.current.dialog !== null &&
+    isAction(action, 'PressKey') &&
+    action.PressKey.code === 27
+  ) {
+    return false
+  }
   return isDefaultActionAllowed(
     toDefaultActionView(action),
     uiState.current,
@@ -233,7 +258,7 @@ export const explore = weighted([
   [4, safeClicks],
   [1, safeInputs],
   [1, scroll],
-  [1, pressEscapeOnDialog],
+  [1, probeEscapeOnDialog],
   [1, waitOnce]
 ]).when(() => readyToExplore.current && !hasPendingForcedAction())
 
@@ -263,25 +288,14 @@ export const chatRouteHasComposer = always(
 )
 
 /**
- * A dialog is gone in the first state after an Escape, or within 2 seconds of
- * it. The first-state rule absorbs state-sampling delay on a loaded host, where
- * the next state can land more than 2 s after the key. Skipped while something
- * inside the dialog owns the Escape (expanded combobox, menu, second dialog,
- * shortcut recorder capturing keys).
+ * A dialog is gone within 2 seconds of an Escape key. The probe action presses
+ * Escape and waits inside the action, so nothing else can close the dialog in
+ * between; an Escape that peels an inner layer of the same dialog (query,
+ * flyout, menu, expanded combobox, recorder) may be followed by another, up to
+ * three presses, each within 2 seconds.
  */
 export const escapeClosesDialog = always(
-  now(() => {
-    const before = uiState.current.dialog
-    if (
-      !escapeMustCloseDialog(uiState.current, openDialogCount.current, keyRecorderActive.current)
-    ) {
-      return true
-    }
-    const closed = () => uiState.current.dialog !== before
-    return next(
-      now(() => pressedEscape.current).implies(
-        now(closed).or(next(closed)).or(eventually(closed).within(2, 'seconds'))
-      )
-    )
-  })
+  now(
+    () => !lastActionWasEscapeProbe.current || escapeProbeVerdict(escapeProbe.current) !== 'failed'
+  )
 )

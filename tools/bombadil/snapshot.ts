@@ -258,21 +258,29 @@ function collectRoots(document: Document, window: Window): { client: UiClient; r
   return { client: 'react', roots: document.body ? [document.body] : [] }
 }
 
+function visibleDialogs(
+  roots: Element[],
+  window: Window,
+  hasLayout: boolean,
+  isMirror: boolean
+): Element[] {
+  const dialogs: Element[] = []
+  for (const root of roots) {
+    for (const el of root.querySelectorAll(DIALOG_SELECTOR)) {
+      if (isElementVisible(el, window, hasLayout, isMirror)) dialogs.push(el)
+    }
+  }
+  return dialogs
+}
+
+/** The topmost open dialog: the last visible one in document order. */
 function findOpenDialogElement(
   roots: Element[],
   window: Window,
   hasLayout: boolean,
   isMirror: boolean
 ): Element | null {
-  let openDialog: Element | null = null
-  for (const root of roots) {
-    for (const el of root.querySelectorAll(DIALOG_SELECTOR)) {
-      if (isElementVisible(el, window, hasLayout, isMirror)) {
-        openDialog = el
-      }
-    }
-  }
-  return openDialog
+  return visibleDialogs(roots, window, hasLayout, isMirror).at(-1) ?? null
 }
 
 function resolveControlState(el: Element, activeFromName: boolean): UiControlState {
@@ -540,65 +548,96 @@ export function nonChatSurfaceActive(document: Document, window: Window): boolea
   return false
 }
 
-/** Number of visible dialogs (`role=dialog|alertdialog`) on screen. */
-export function countOpenDialogs(document: Document, window: Window): number {
-  const { client, roots } = collectRoots(document, window)
-  const isMirror = client === 'rune'
-  const hasLayout = documentHasLayout(document)
-  let count = 0
-  for (const root of roots) {
-    for (const el of root.querySelectorAll(DIALOG_SELECTOR)) {
-      if (isElementVisible(el, window, hasLayout, isMirror)) count++
-    }
-  }
-  return count
-}
-
-const MENU_ITEM_ROLES: ReadonlySet<string> = new Set([
-  'menuitem',
-  'menuitemcheckbox',
-  'menuitemradio'
+const TEXT_INPUT_TYPES: ReadonlySet<string> = new Set([
+  'text',
+  'search',
+  'email',
+  'url',
+  'tel',
+  'password'
 ])
 
+function textFieldValue(el: Element): string | null {
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'textarea') return (el as HTMLTextAreaElement).value
+  if (tag !== 'input') return null
+  const type = (el.getAttribute('type') ?? 'text').toLowerCase()
+  return TEXT_INPUT_TYPES.has(type) ? (el as HTMLInputElement).value : null
+}
+
 /**
- * True when a visible shortcut recorder is capturing keys (`data-recording`);
- * it takes Escape to cancel the recording, not to close its dialog.
+ * What the Escape probe sees before and after each press: the topmost open
+ * dialog, how many dialogs are open, and the inner layers that own an Escape
+ * before the dialog does. A layer counts only inside the topmost dialog, or
+ * when it holds keyboard focus (an expanded combobox or a menu the key goes
+ * to), or as a Rune popup menu, which takes keys before the app. Background
+ * controls never count.
  */
-export function hasActiveKeyRecorder(document: Document, window: Window): boolean {
+export type EscapeObservation = {
+  dialog: string | null
+  count: number
+  layers: string[]
+  focusInside: boolean
+  focusRole: string | null
+}
+
+export function observeEscapeLayers(document: Document, window: Window): EscapeObservation {
   const { client, roots } = collectRoots(document, window)
   const isMirror = client === 'rune'
   const hasLayout = documentHasLayout(document)
-  for (const root of roots) {
-    for (const el of root.querySelectorAll('[data-recording="true"]')) {
-      if (isElementVisible(el, window, hasLayout, isMirror)) return true
+  const dialogs = visibleDialogs(roots, window, hasLayout, isMirror)
+  const top = dialogs.at(-1) ?? null
+  const rawActive = document.activeElement
+  const active =
+    rawActive && rawActive !== document.body && rawActive !== document.documentElement
+      ? rawActive
+      : null
+  const visible = (el: Element) => isElementVisible(el, window, hasLayout, isMirror)
+  const nameOf = (el: Element) => normalizeControlName(rawAccessibleName(document, el)).name
+  const layers = new Set<string>()
+
+  if (top) {
+    for (const el of top.querySelectorAll('[aria-expanded="true"]')) {
+      if (visible(el))
+        layers.add(`expanded ${resolveRole(el) ?? el.tagName.toLowerCase()} ${nameOf(el)}`)
+    }
+    for (const el of top.querySelectorAll('[role="menu"], [role="listbox"]')) {
+      if (visible(el)) layers.add(`${el.getAttribute('role')} ${nameOf(el)}`)
+    }
+    for (const el of top.querySelectorAll('[data-recording="true"]')) {
+      if (visible(el)) layers.add(`recorder ${nameOf(el)}`)
+    }
+    for (const el of top.querySelectorAll('input, textarea')) {
+      if (visible(el) && textFieldValue(el)) layers.add(`query ${nameOf(el)}`)
+    }
+    // A Rune text field is edited in a hidden field outside the mirror, named after it.
+    if (active && isMirror && !top.contains(active) && textFieldValue(active)) {
+      const field = nameOf(active)
+      const inDialog = [...top.querySelectorAll(CONTROL_SELECTOR)].some(
+        (el) => visible(el) && nameOf(el) === field
+      )
+      if (inDialog) layers.add(`query ${field}`)
     }
   }
-  return false
-}
+  if (active && top && !top.contains(active)) {
+    const role = resolveRole(active)
+    if (role === 'combobox' && active.getAttribute('aria-expanded') === 'true') {
+      layers.add(`focused combobox ${nameOf(active)}`)
+    }
+    const menu = active.closest('[role="menu"], [role="listbox"]')
+    if (menu && visible(menu)) layers.add(`focused ${menu.getAttribute('role')} ${nameOf(menu)}`)
+  }
+  for (const menu of document.querySelectorAll(RUNE_MENU_SELECTOR)) {
+    if (visible(menu)) layers.add('rune menu')
+  }
 
-/**
- * True when something inside the open dialog owns Escape: an expanded combobox
- * (such as the command palette over Preferences), an open menu, a second
- * dialog, or a shortcut recorder capturing keys.
- */
-export function hasInnerOverlay(
-  state: Pick<UiState, 'controls'>,
-  openDialogs: number,
-  keyRecorderActive = false
-): boolean {
-  if (openDialogs > 1 || keyRecorderActive) return true
-  return state.controls.some(
-    (c) => (c.role === 'combobox' && c.state.expanded === true) || MENU_ITEM_ROLES.has(c.role)
-  )
-}
-
-/** `escapeClosesDialog` applies only when a dialog is open and nothing inside it owns the Escape. */
-export function escapeMustCloseDialog(
-  state: Pick<UiState, 'dialog' | 'controls'>,
-  openDialogs: number,
-  keyRecorderActive = false
-): boolean {
-  return state.dialog !== null && !hasInnerOverlay(state, openDialogs, keyRecorderActive)
+  return {
+    dialog: top ? resolveDialogName(document, top) : null,
+    count: dialogs.length,
+    layers: [...layers].sort(),
+    focusInside: Boolean(top && active && top.contains(active)),
+    focusRole: resolveFocusRole(document)
+  }
 }
 
 export type Coord = number | [number, number]

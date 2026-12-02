@@ -10,6 +10,7 @@
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { type EscapeProbeRecord, isEscapeProbeRecord, isKnownEscapeGap } from './escape-probe'
 import { type ClickFingerprint, fingerprintControl } from './snapshot'
 import { fingerprint, isUiState, type UiState } from './ui-state'
 
@@ -19,6 +20,8 @@ export type StateRecord = UiState & {
   fingerprint: string
   action: string | null
   violations: string[]
+  /** The Escape probe outcome, on the state the probe action produced. */
+  escapeProbe?: EscapeProbeRecord
 }
 
 const KEY_NAMES: Record<number, string> = {
@@ -161,58 +164,25 @@ export function isKnownConsoleViolation(entry: unknown): boolean {
   )
 }
 
-/** Dialogs whose Escape gap is a documented known violation (README "Known violations"). */
-export const KNOWN_ESCAPE_GAP_DIALOGS: ReadonlySet<string> = new Set(['Agent launcher'])
-
-function escapeAntecedentTime(entry: unknown): number | null {
-  let found: number | null = null
-  const visit = (value: unknown): void => {
-    if (found !== null || !value || typeof value !== 'object') return
-    if (Array.isArray(value)) {
-      value.forEach(visit)
-      return
-    }
-    const obj = value as Record<string, unknown>
-    if (Array.isArray(obj.antecedent_snapshots)) {
-      for (const snap of obj.antecedent_snapshots as Array<Record<string, unknown>>) {
-        if (snap?.name === 'pressedEscape' && typeof snap.time === 'number') {
-          found = snap.time
-          return
-        }
-      }
-    }
-    Object.values(obj).forEach(visit)
-  }
-  visit(entry)
-  return found
-}
-
-interface TimelineState {
-  timestamp: number | null
-  dialog: string | null
-}
-
 /**
- * An `escapeClosesDialog` violation is known only when the dialog that was open
- * right before the Escape is a documented gap (`Agent launcher`). The Escape
- * state is found by the antecedent snapshot time; anything unresolved is unknown.
+ * An `escapeClosesDialog` violation is known only when the probe record on the
+ * violating state is a documented gap (README "Known violations"). A violation
+ * without a probe record is unknown.
  */
 export function isKnownEscapeViolation(
   entry: unknown,
-  timeline: readonly TimelineState[]
+  state: Pick<StateRecord, 'client' | 'escapeProbe'> | null
 ): boolean {
   if (!entry || typeof entry !== 'object') return false
   if ((entry as { name?: string }).name !== 'escapeClosesDialog') return false
-  const time = escapeAntecedentTime(entry)
-  if (time === null) return false
-  const at = timeline.findIndex((state) => state.timestamp === time)
-  if (at <= 0) return false
-  const before = timeline[at - 1]!.dialog
-  return before !== null && KNOWN_ESCAPE_GAP_DIALOGS.has(before)
+  return Boolean(state?.escapeProbe && isKnownEscapeGap(state.client, state.escapeProbe))
 }
 
-export function isKnownViolation(entry: unknown, timeline: readonly TimelineState[]): boolean {
-  return isKnownConsoleViolation(entry) || isKnownEscapeViolation(entry, timeline)
+export function isKnownViolation(
+  entry: unknown,
+  state: Pick<StateRecord, 'client' | 'escapeProbe'> | null
+): boolean {
+  return isKnownConsoleViolation(entry) || isKnownEscapeViolation(entry, state)
 }
 
 interface RawTraceLine {
@@ -236,8 +206,17 @@ function parseTimestamp(raw: unknown): number | null {
   return null
 }
 
+function isEscapeProbeAction(action: unknown): boolean {
+  if (typeof action !== 'object' || action === null || !('Custom' in action)) return false
+  const custom = (action as { Custom?: { name?: unknown } }).Custom
+  return custom?.name === 'escapeProbe'
+}
+
 export function parseTraceLine(line: string): StateRecord | null {
-  const row = JSON.parse(line) as RawTraceLine
+  return parseTraceRow(JSON.parse(line) as RawTraceLine)
+}
+
+function parseTraceRow(row: RawTraceLine): StateRecord | null {
   const md = row.metadata
   if (!md || !Array.isArray(md.snapshots)) return null
   const snap = md.snapshots.find((s) => s.name === 'uiState')
@@ -245,7 +224,7 @@ export function parseTraceLine(line: string): StateRecord | null {
 
   const state: UiState = snap.value
   const violations = Array.isArray(md.violations) ? md.violations.map(formatViolation) : []
-  return {
+  const record: StateRecord = {
     ...state,
     index: typeof row.index === 'number' ? row.index : 0,
     timestamp: parseTimestamp(md.timestamp),
@@ -253,6 +232,11 @@ export function parseTraceLine(line: string): StateRecord | null {
     action: formatAction(md.action),
     violations
   }
+  if (isEscapeProbeAction(md.action)) {
+    const probe = md.snapshots.find((s) => s.name === 'escapeProbe')?.value
+    if (isEscapeProbeRecord(probe)) record.escapeProbe = probe
+  }
+  return record
 }
 
 export type ViolationTally = { total: number; known: number }
@@ -260,6 +244,8 @@ export type ViolationTally = { total: number; known: number }
 export interface ConvertResult {
   written: number
   skipped: number
+  /** Lines that were not JSON; their violations, if any, cannot be read. */
+  malformed: number
   violations: number
   known: number
   unknown: number
@@ -270,38 +256,36 @@ export interface ConvertResult {
 export function convertTraceJsonl(text: string, sourceLabel = '<input>'): ConvertResult {
   const lines = text.split(/\r?\n/)
   const records: StateRecord[] = []
-  const rawViolations: unknown[][] = []
+  const byKind: Record<string, ViolationTally> = {}
   let skipped = 0
+  let malformed = 0
+  let violations = 0
+  let known = 0
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]?.trim()
     if (!raw) continue
+    let row: RawTraceLine
     try {
-      const parsed = parseTraceLine(raw)
-      if (!parsed) {
-        skipped++
-        continue
-      }
-      const row = JSON.parse(raw) as RawTraceLine
-      records.push(parsed)
-      rawViolations.push(Array.isArray(row.metadata?.violations) ? row.metadata.violations : [])
+      row = JSON.parse(raw) as RawTraceLine
     } catch {
       skipped++
+      malformed++
       console.error(`[bombadil:states] skipping malformed line ${i + 1} in ${sourceLabel}`)
+      continue
     }
-  }
-
-  const byKind: Record<string, ViolationTally> = {}
-  let violations = 0
-  let known = 0
-  for (const entries of rawViolations) {
+    const record = parseTraceRow(row)
+    if (record) records.push(record)
+    else skipped++
+    // A violation on a row without a UiState is still counted, as unknown.
+    const entries = Array.isArray(row.metadata?.violations) ? row.metadata.violations : []
     for (const entry of entries) {
       const kind = formatViolation(entry)
       const tally = byKind[kind] ?? { total: 0, known: 0 }
       byKind[kind] = tally
       tally.total++
       violations++
-      if (isKnownViolation(entry, records)) {
+      if (record && isKnownViolation(entry, record)) {
         tally.known++
         known++
       }
@@ -311,6 +295,7 @@ export function convertTraceJsonl(text: string, sourceLabel = '<input>'): Conver
   return {
     written: records.length,
     skipped,
+    malformed,
     violations,
     known,
     unknown: violations - known,
