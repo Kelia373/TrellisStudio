@@ -595,38 +595,32 @@ export function nonChatSurfaceActive(document: Document, window: Window): boolea
   return false
 }
 
-const MENU_SELECTOR = '[role="menu"]'
+const MENU_ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
 
-function visibleMenus(document: Document, window: Window): Element[] {
+/**
+ * The items of the topmost open popup menu: the visible menu items inside the
+ * last `role="menu"` that holds one, or every visible menu item when none sits
+ * in a menu container (the Rune mirror lays menu items out without one).
+ */
+function openMenuItems(document: Document, window: Window): Element[] {
   const { client, roots } = collectRoots(document, window)
-  const isMirror = client === 'rune'
   const hasLayout = documentHasLayout(document)
-  const menus: Element[] = []
-  for (const root of roots) {
-    const candidates = root.matches(MENU_SELECTOR)
-      ? [root, ...root.querySelectorAll(MENU_SELECTOR)]
-      : [...root.querySelectorAll(MENU_SELECTOR)]
-    for (const el of candidates) {
-      if (isElementVisible(el, window, hasLayout, isMirror)) menus.push(el)
-    }
-  }
-  return menus
+  const items = roots
+    .flatMap((root) => [...root.querySelectorAll(MENU_ITEM_SELECTOR)])
+    .filter((el) => isElementVisible(el, window, hasLayout, client === 'rune'))
+  const menu = items.map((el) => el.closest('[role="menu"]')).findLast((el) => el !== null)
+  return menu ? items.filter((el) => menu.contains(el)) : items
 }
 
 /**
- * `"role\0name"` keys of the enabled pressable controls in the topmost open
- * popup menu, or null when no menu with such a control is open.
+ * `controlKey`s of the enabled items of the topmost open popup menu, or null
+ * when no menu with such an item is open.
  */
 export function openMenuControlKeys(document: Document, window: Window): string[] | null {
-  const menu = visibleMenus(document, window).at(-1)
-  if (!menu) return null
-  const { client } = collectRoots(document, window)
-  const hasLayout = documentHasLayout(document)
   const keys: string[] = []
-  for (const el of menu.querySelectorAll(CONTROL_SELECTOR)) {
-    if (!isElementVisible(el, window, hasLayout, client === 'rune')) continue
+  for (const el of openMenuItems(document, window)) {
     const role = resolveRole(el)
-    if (!role || !PRESSABLE_ROLES.has(role)) continue
+    if (!role) continue
     const { name, activeFromName } = normalizeControlName(rawAccessibleName(document, el))
     if (!name || resolveControlState(el, activeFromName).disabled) continue
     keys.push(controlKey(role, name))
@@ -640,7 +634,7 @@ export function openMenuControlKeys(document: Document, window: Window): string[
  * from the accessibility tree, so the snapshot cannot see the composer.
  */
 export function composerHiddenByMenu(document: Document, window: Window): boolean {
-  if (visibleMenus(document, window).length === 0) return false
+  if (openMenuItems(document, window).length === 0) return false
   for (const editor of document.querySelectorAll('[data-composer-editor="true"]')) {
     if (editor.closest('[aria-hidden="true"]')) return true
   }

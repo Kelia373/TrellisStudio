@@ -74,11 +74,12 @@ describe('named presses with a popup menu open choose among its items only', () 
 
   test('Rune lane 4: the project menu offers only its three items, unpressed ones first', () => {
     // receipts/v3-2285/modal/runs/lane4 state 3: "Add project or folder group" opened this menu.
+    // The Rune mirror lays the items out with no menu container (receipts/q2-fix4/live2-rune110).
     const p = dom(
       '<div data-rune-a11y=""><button aria-expanded="true">Add project or folder group</button>' +
-        '<button>Settings</button><div role="menu" aria-label="Add">' +
+        '<button>Settings</button>' +
         '<button role="menuitem">Import chats</button><button role="menuitem">New folder group</button>' +
-        '<button role="menuitem">New project</button></div></div>',
+        '<button role="menuitem">New project</button></div>',
       'http://127.0.0.1:8197/rune/#/'
     )
     const menu = openMenuControlKeys(p.document, p.window)
@@ -95,6 +96,14 @@ describe('named presses with a popup menu open choose among its items only', () 
       items[2]!
     ])
     expect(namedPressKeys(state, { ...scope, pressedMenuItems: items })).toEqual(items)
+  })
+
+  test('React: the items of the topmost menu container only', () => {
+    const p = dom(
+      '<div role="menu"><div role="menuitem">Rename</div></div>' +
+        '<div role="menu"><div role="menuitem">New chat</div><div role="menuitem" aria-disabled="true">New terminal</div></div>'
+    )
+    expect(openMenuControlKeys(p.document, p.window)).toEqual([controlKey('menuitem', 'New chat')])
   })
 
   test('with no menu open a dialog narrows presses, and Report a bug Submit is never offered', () => {
