@@ -260,3 +260,40 @@ fn a_new_terminal_in_a_project_with_no_path_uses_the_hosts_default_folder() {
         .expect("a terminal is still opened");
     assert!(spawn.get("cwd").is_none_or(serde_json::Value::is_null), "no cwd: the host picks: {spawn}");
 }
+
+#[test]
+fn a_rename_survives_a_failed_write_and_its_retry() {
+    let saved = json!({ "terminals": [{ "id": "pty-1", "name": "Terminal 1", "shell": "bash", "cwd": "/a" }] });
+    let mut s = alpha_with_layout(saved.clone());
+    spawned(&mut s, 41, "pty-1");
+    s.terms.names.insert("pty-1".into(), "Terminal 1".into());
+    s.terminal_layout_tick();
+    s.phone.rename = Some(("pty-1".into(), rune::TextEdit::new("api")));
+    s.drawer_end_rename(true);
+    assert_eq!(save(&mut s, saved.clone()).expect("a write")["terminals"][0]["name"], "api");
+    let err = troupe_protocol::ws::WsError { code: "STORE_UNAVAILABLE".into(), message: String::new(), details: None };
+    answer_write(&mut s, Err(err));
+    let due = s.terminal_layout_tick().expect("tried again");
+    s.now = due;
+    s.terminal_layout_tick();
+    let read = layout_calls(&s).last().cloned().expect("read again");
+    s.apply(crate::tests::read_reply(read.0, saved));
+    assert_eq!(layout_writes(&s).last().expect("the retry writes")["terminals"][0]["name"], "api", "the key still has the old name: the rename is sent again");
+}
+
+#[test]
+fn a_failed_layout_read_is_read_again_before_any_save() {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(crate::tests::read_reply(7, serde_json::Value::Null));
+    let err = troupe_protocol::ws::WsError { code: "closed".into(), message: String::new(), details: None };
+    s.apply(client::ws::Output::Reply { call: 8, result: Err(err) });
+    spawned(&mut s, 41, "pty-1");
+    let due = s.terminal_layout_tick().expect("a read again is due");
+    assert!(layout_calls(&s).is_empty(), "nothing is written over a layout not read");
+    s.now = due;
+    s.terminal_layout_tick();
+    let (call, value) = layout_calls(&s).last().cloned().expect("the layout is read again");
+    assert!(value.is_none());
+    s.apply(crate::tests::read_reply(call, json!({ "terminals": [{ "id": "react-1", "name": "x", "shell": "" }] })));
+    assert!(s.terms.layouts.contains_key("p-a"), "the layout is known now, so saves can run");
+}

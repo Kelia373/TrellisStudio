@@ -523,3 +523,28 @@ fn drafts_match_working_copies_by_normalized_path() {
     *s.git_draft_mut("/w/alpha/").0 = rune::TextEdit::new("panel");
     assert_eq!(s.git.summary.text, "panel", "the panel's folder, however it is written");
 }
+
+#[test]
+fn a_closed_sheet_drops_its_diff_view() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.open_git_sheet(Some("/w/alpha".into()));
+    s.git.diff_views.insert(GIT_SHEET.into(), WorkingDiffView::empty());
+    s.close(GIT_SHEET);
+    s.git_tick();
+    assert!(!s.git.diff_views.contains_key(GIT_SHEET), "a closed sheet's diff goes with it");
+    s.git.diff_views.insert(GIT_SHEET.into(), WorkingDiffView::empty());
+    s.git.sheet = None;
+    s.open_git_sheet(Some("/w/alpha-wt".into()));
+    assert!(!s.git.diff_views.contains_key(GIT_SHEET), "reopening on a folder starts with no diff");
+}
+
+#[test]
+fn a_commit_from_a_slash_spelled_panel_folder_is_not_taken_as_stale() {
+    let mut s = on_alpha();
+    answer_all(&mut s, host);
+    s.git.summary = rune::TextEdit::new("fix");
+    s.git_commit_in("/w/alpha/", false);
+    assert!(s.git.unsent.iter().any(|(_, r)| r.path == "/git/commit"), "the panel's draft commits");
+    assert_eq!(s.git.summary.text, "fix");
+}

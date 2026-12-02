@@ -287,8 +287,8 @@ impl State {
                 None => return,
             },
         };
-        if self.git.sheet.as_ref().is_some_and(|(open, _)| *open != cwd) {
-            // Another folder's stack pointer does not carry over.
+        if self.git.sheet.as_ref().is_none_or(|(open, _)| normalize_path(open) != normalize_path(&cwd)) {
+            // Another folder's (or a closed sheet's) diff view does not carry over.
             self.git.diff_views.remove(GIT_SHEET);
         }
         log::info!("[git] Git sheet opened");
@@ -301,7 +301,10 @@ impl State {
     /// forgets its folder.
     fn git_sheet_tick(&mut self) {
         if !self.overlays.is_open(GIT_SHEET) {
-            self.git.sheet = None;
+            if self.git.sheet.take().is_some() {
+                // A closed sheet's diff view goes with its folder.
+                self.git.diff_views.remove(GIT_SHEET);
+            }
             return;
         }
         let active = self.active_project().map(|p| (p.id.clone(), p.path.as_deref().is_some_and(|path| !path.trim().is_empty())));
@@ -818,7 +821,7 @@ impl State {
     /// `handleCommit` in `cwd` (the panel's working copy or a Git tab's): amending a commit
     /// already pushed asks first.
     pub(crate) fn git_commit_in(&mut self, cwd: &str, confirmed: bool) {
-        if self.panel_draft(cwd) && self.git.draft_cwd.as_deref() != Some(cwd) {
+        if self.panel_draft(cwd) && self.git.draft_cwd.as_deref().is_none_or(|d| normalize_path(d) != normalize_path(cwd)) {
             // The draft was typed for another working copy.
             self.git_reset_drafts(cwd);
             return;

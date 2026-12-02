@@ -11,7 +11,7 @@ fn none() -> BTreeSet<String> {
 #[test]
 fn a_rename_keeps_the_entrys_other_fields() {
     let fresh = vec![json!({ "id": "t1", "name": "Terminal 1", "shell": "bash", "cwd": "/w", "scrollback": ["a"], "kind": "agent" })];
-    let list = merge(&fresh, &fresh, &[shown("t1", Some("server"))], &none());
+    let list = merge(&fresh, &fresh, &[], &[shown("t1", Some("server"))], &none());
     assert_eq!(list, vec![json!({ "id": "t1", "name": "server", "shell": "bash", "cwd": "/w", "scrollback": ["a"], "kind": "agent" })]);
 }
 
@@ -19,7 +19,7 @@ fn a_rename_keeps_the_entrys_other_fields() {
 fn an_entry_react_added_after_runes_read_survives_runes_write() {
     let known = vec![json!({ "id": "t1", "name": "Terminal 1", "shell": "bash", "cwd": "/w" })];
     let fresh = vec![known[0].clone(), json!({ "id": "react-2", "name": "dev server", "shell": "zsh", "transcript": "ok\n" })];
-    let list = merge(&fresh, &known, &[shown("t1", Some("api"))], &none());
+    let list = merge(&fresh, &known, &[], &[shown("t1", Some("api"))], &none());
     let ids: Vec<&str> = list.iter().filter_map(|t| t["id"].as_str()).collect();
     assert_eq!(ids, ["t1", "react-2"]);
     assert_eq!(list[0]["name"], "api");
@@ -30,7 +30,7 @@ fn an_entry_react_added_after_runes_read_survives_runes_write() {
 fn newer_output_and_a_react_rename_are_not_rolled_back() {
     let known = vec![json!({ "id": "t1", "name": "Terminal 1", "shell": "bash", "cwd": "/w", "scrollback": ["old"], "transcript": "old" })];
     let fresh = vec![json!({ "id": "t1", "name": "renamed in React", "shell": "bash", "cwd": "/w", "scrollback": ["old", "new"], "transcript": "old new" })];
-    let list = merge(&fresh, &known, &[shown("t1", Some("Terminal 1"))], &none());
+    let list = merge(&fresh, &known, &[], &[shown("t1", Some("Terminal 1"))], &none());
     assert_eq!(list, fresh, "Rune changed nothing, so the key's newer values stay");
 }
 
@@ -38,7 +38,7 @@ fn newer_output_and_a_react_rename_are_not_rolled_back() {
 fn only_terminals_rune_closed_itself_are_dropped() {
     let fresh = vec![json!({ "id": "closed", "name": "a", "shell": "" }), json!({ "id": "gone-pty", "name": "b", "shell": "" })];
     let removed = BTreeSet::from(["closed".to_owned()]);
-    let list = merge(&fresh, &fresh, &[], &removed);
+    let list = merge(&fresh, &fresh, &[], &[], &removed);
     let ids: Vec<&str> = list.iter().filter_map(|t| t["id"].as_str()).collect();
     assert_eq!(ids, ["gone-pty"], "a terminal Rune did not show is kept");
 }
@@ -46,7 +46,7 @@ fn only_terminals_rune_closed_itself_are_dropped() {
 #[test]
 fn new_terminals_are_added_in_tab_order_and_unknown_ones_left_out() {
     let tab = Shown { id: "t3".into(), ..Shown::default() };
-    let list = merge(&[], &[], &[shown("t2", Some("Terminal 2")), tab, shown("t1", Some("one"))], &none());
+    let list = merge(&[], &[], &[], &[shown("t2", Some("Terminal 2")), tab, shown("t1", Some("one"))], &none());
     let ids: Vec<&str> = list.iter().filter_map(|t| t["id"].as_str()).collect();
     assert_eq!(ids, ["t2", "t1"]);
     assert_eq!(saved_name(&list, "t1").as_deref(), Some("one"));
@@ -102,4 +102,15 @@ fn only_transient_failures_are_tried_again() {
     assert!(transient("STORE_UNAVAILABLE"));
     assert!(!transient("STORE_VALUE_TOO_LARGE"));
     assert!(!transient("STORE_KEY_SCOPE"));
+}
+
+#[test]
+fn a_react_rename_kept_once_is_not_overwritten_by_runes_old_name_later() {
+    let known = vec![json!({ "id": "t1", "name": "server", "shell": "bash", "cwd": "/w" })];
+    let fresh = known.clone();
+    let prior = [shown("t1", Some("Terminal 1"))];
+    let list = merge(&fresh, &known, &prior, &[shown("t1", Some("Terminal 1"))], &none());
+    assert_eq!(list[0]["name"], "server", "Rune's name did not change since its last save");
+    let list = merge(&fresh, &known, &prior, &[shown("t1", Some("api"))], &none());
+    assert_eq!(list[0]["name"], "api", "a real Rune rename still wins");
 }

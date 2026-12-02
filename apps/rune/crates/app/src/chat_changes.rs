@@ -158,7 +158,7 @@ impl State {
 
     /// Whether `session`'s first Git read has run [`SKELETON_DELAY`], so its skeleton shows.
     pub(crate) fn changes_skeleton_shown(&self, session: &str) -> bool {
-        self.chat.changes.first_read_since.get(session).is_some_and(|since| self.now - since >= SKELETON_DELAY)
+        self.chat.changes.first_read_since.get(session).is_some_and(|since| self.now >= since + SKELETON_DELAY)
     }
 
     /// Times the visible chat's first Git read; returns when its skeleton is due to show.

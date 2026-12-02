@@ -46,15 +46,25 @@ pub fn saved_cwd(saved: &[Value], id: &str) -> Option<String> {
     entry_of(saved, id).and_then(|t| t["cwd"].as_str()).filter(|c| !c.trim().is_empty()).map(str::to_owned)
 }
 
-/// `base` with the fields of `tab` that Rune changed since it last saw the layout (`known`,
-/// its last read or write): a field Rune holds unchanged keeps what `base` has.
-fn updated(base: Option<&Value>, known: Option<&Value>, tab: &Shown) -> Value {
+fn fields(tab: &Shown) -> [(&'static str, Option<&str>); 3] {
+    [("name", tab.name.as_deref()), ("shell", tab.shell.as_deref()), ("cwd", tab.cwd.as_deref().filter(|c| !c.is_empty()))]
+}
+
+/// `base` with the fields of `tab` that Rune changed since its last acknowledged save: a field
+/// equal to Rune's own value then (`prior`), or, where Rune held none, to the stored entry it
+/// last read or wrote (`known`), keeps what `base` has.
+fn updated(base: Option<&Value>, known: Option<&Value>, prior: Option<&Shown>, tab: &Shown) -> Value {
     let mut entry: Map<String, Value> = base.and_then(Value::as_object).cloned().unwrap_or_default();
     entry.insert("id".into(), json!(tab.id));
-    let fields = [("name", tab.name.as_deref()), ("shell", tab.shell.as_deref()), ("cwd", tab.cwd.as_deref().filter(|c| !c.is_empty()))];
-    for (field, value) in fields {
+    let before = prior.map(fields);
+    for (i, (field, value)) in fields(tab).into_iter().enumerate() {
         let Some(value) = value else { continue };
-        let unchanged = base.is_some() && known.is_some_and(|k| k[field].as_str() == Some(value));
+        let was = before.as_ref().and_then(|b| b[i].1);
+        let unchanged = base.is_some()
+            && match was {
+                Some(was) => was == value,
+                None => known.is_some_and(|k| k[field].as_str() == Some(value)),
+            };
         if !unchanged {
             entry.insert(field.into(), json!(value));
         }
@@ -68,13 +78,15 @@ fn updated(base: Option<&Value>, known: Option<&Value>, tab: &Shown) -> Value {
 /// The terminal list to write: the key's current list (`fresh`) with Rune's changes merged in.
 /// - Every entry of `fresh` stays, in its order, unless Rune closed that terminal itself
 ///   (`removed`). Its scrollback, transcript and other fields are kept as they are.
-/// - A terminal Rune shows takes the name, shell and cwd Rune changed since `known` (its last
-///   read or write of the key).
+/// - A terminal Rune shows takes the name, shell and cwd Rune changed since its last
+///   acknowledged save: compared with Rune's own values then (`prior`), else with the entry it
+///   last read or wrote (`known`). A value Rune did not change keeps what `fresh` has.
 /// - A terminal Rune shows that `fresh` lacks is added in tab order, from `known`'s entry when
 ///   there is one. A terminal Rune knows nothing of and no list names is left out.
 #[must_use]
-pub fn merge(fresh: &[Value], known: &[Value], shown: &[Shown], removed: &BTreeSet<String>) -> Vec<Value> {
+pub fn merge(fresh: &[Value], known: &[Value], prior: &[Shown], shown: &[Shown], removed: &BTreeSet<String>) -> Vec<Value> {
     let shown_of = |id: &str| shown.iter().find(|t| t.id == id);
+    let prior_of = |id: &str| prior.iter().find(|t| t.id == id);
     let mut out: Vec<Value> = Vec::with_capacity(fresh.len() + shown.len());
     for entry in fresh {
         let Some(id) = entry["id"].as_str() else {
@@ -82,7 +94,7 @@ pub fn merge(fresh: &[Value], known: &[Value], shown: &[Shown], removed: &BTreeS
             continue;
         };
         match shown_of(id) {
-            Some(tab) => out.push(updated(Some(entry), entry_of(known, id), tab)),
+            Some(tab) => out.push(updated(Some(entry), entry_of(known, id), prior_of(id), tab)),
             None if removed.contains(id) => {}
             None => out.push(entry.clone()),
         }
@@ -95,7 +107,7 @@ pub fn merge(fresh: &[Value], known: &[Value], shown: &[Shown], removed: &BTreeS
         if before.is_none() && tab.name.is_none() && tab.shell.is_none() {
             continue;
         }
-        out.push(updated(before, None, tab));
+        out.push(updated(before, None, None, tab));
     }
     out
 }

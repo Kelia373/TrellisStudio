@@ -68,6 +68,8 @@ pub(crate) enum Pending {
     WriteTerminalLayout(String),
     /// The terminal layout read again just before a write, to merge into what it holds now.
     RefreshTerminalLayout(String),
+    /// The terminal layout read again after the first read failed.
+    RereadTerminalLayout(String),
     WritePrefs(String),
     /// A host command; a refusal shows as a toast with this text.
     Host(&'static str),
@@ -724,7 +726,9 @@ impl State {
                         list.and_then(|list| serde_json::from_value(list).ok())
                     }
                     Err(e) => {
-                        log::warn!("[app] reading the terminal layout of {project_id} failed: {}", e.code);
+                        log::warn!("[app] reading a terminal layout failed: {}", e.code);
+                        // Read again later: no layout save runs until it is read.
+                        self.terminal_layout_unread(&project_id);
                         None
                     }
                 };
@@ -732,6 +736,16 @@ impl State {
             }
             Pending::WriteTerminalLayout(project_id) => self.terminal_layout_written(&project_id, result.map(|_| ())),
             Pending::RefreshTerminalLayout(project_id) => self.terminal_layout_refreshed(&project_id, result.map(stored_value)),
+            Pending::RereadTerminalLayout(project_id) => match result.map(stored_value) {
+                Ok(layout) => {
+                    let list = layout.and_then(|layout| layout.get("terminals").cloned());
+                    self.terminal_layout_read(&project_id, list.as_ref());
+                }
+                Err(e) => {
+                    log::warn!("[app] reading a terminal layout again failed: {}", e.code);
+                    self.terminal_layout_unread(&project_id);
+                }
+            },
             Pending::Write(key) => {
                 if let Err(e) = result {
                     log::warn!("[app] writing {key} failed: {}: {}", e.code, e.message);
