@@ -102,6 +102,11 @@ export function isKnownEscapeGap(
   if (!record.complete || record.truncated) return false
   const failed = record.presses.at(-1)?.before
   if (!failed) return false
+  // Rune takes keys only on its canvas and hidden fields. With DOM focus on the page body, or
+  // in the FigCraft canvas iframe that stays over Rune's dialogs, Escape never reaches it.
+  if (client === 'rune' && (failed.focusTag === 'body' || failed.focusTag === 'iframe')) {
+    return true
+  }
   switch (record.dialog) {
     case 'Agent launcher':
       // React closes the launcher only on an Escape that starts inside it; Rune ignores it.

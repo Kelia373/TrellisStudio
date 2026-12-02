@@ -450,7 +450,7 @@ const obs = (
   layers,
   focusInside,
   focusRole,
-  focusTag: 'body',
+  focusTag: 'canvas',
   focusName: null
 })
 
@@ -599,6 +599,20 @@ describe('escapeClosesDialog decision, literal cases from the saved traces', () 
     expect(isKnownEscapeGap('rune', record, page)).toBe(true)
     expect(isKnownEscapeGap('react', record, page)).toBe(false)
     expect(isKnownEscapeGap('rune', record, [{ role: 'button', name: 'About' }])).toBe(false)
+  })
+
+  test('final-rune 78/82/87/96: Escape never reaches Rune with focus in the canvas iframe or on body (known)', () => {
+    // Triage rune-canvas-iframe: the FigCraft iframe stays over the launcher and selector and
+    // keeps focus. Triage rune-selector-body-focus: with focus on body Rune ignores Escape,
+    // where React closes (final-react probes with focusTag body).
+    for (const focusTag of ['iframe', 'body']) {
+      const start = { ...obs('Agent and model selector', 1), focusTag }
+      const record = probe(start, [[start, start, 2_035]])
+      expect(isKnownEscapeGap('rune', record)).toBe(true)
+      expect(isKnownEscapeGap('react', record)).toBe(false)
+    }
+    const onCanvas = { ...obs('Agent and model selector', 1), focusTag: 'canvas' }
+    expect(isKnownEscapeGap('rune', probe(onCanvas, [[onCanvas, onCanvas, 2_035]]))).toBe(false)
   })
 
   test('a close slower than 2 s fails; no dialog is skipped; a dropped count closes', () => {

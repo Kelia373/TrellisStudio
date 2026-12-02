@@ -615,7 +615,7 @@ export function observeEscapeLayers(document: Document, window: Window): EscapeO
       if (visible(el)) layers.add(`recorder ${nameOf(el)}`)
     }
     for (const el of top.querySelectorAll('input, textarea')) {
-      if (visible(el) && textFieldValue(el)) layers.add(`query ${nameOf(el)}`)
+      if (visible(el) && textFieldValue(el)) layers.add(`query ${nameOf(el)}`.trim())
     }
     for (const el of top.querySelectorAll(CONTROL_SELECTOR)) {
       // A sub-view (agent setup) that Escape leaves before it closes the dialog.
