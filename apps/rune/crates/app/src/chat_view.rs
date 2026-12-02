@@ -306,7 +306,8 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
     let index = dispatches.iter().position(|t| t.get("toolCallId").and_then(serde_json::Value::as_str) == Some(open))?;
     let tool = dispatches[index];
     let turn_active = ui::chat::turn_active(&s.chat.acp, session_id);
-    let status = ui::chat::subagents::status(tool, turn_active);
+    let agent_live = s.chat.acp.session_agent_live(session_id);
+    let status = ui::chat::subagents::status(tool, turn_active, agent_live);
     let stopping = status == ui::chat::subagents::Status::Running
         && ui::chat::subagents::subagent_id(tool).is_some_and(|id| s.chat.reader.is_stopping(&id));
     let agent = s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned()));
@@ -326,6 +327,7 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
         index,
         total: dispatches.len(),
         turn_active,
+        agent_live,
         stopping,
         agent_name: agent.as_deref().unwrap_or("The agent"),
         glyph,
