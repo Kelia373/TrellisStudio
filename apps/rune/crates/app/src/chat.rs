@@ -283,21 +283,30 @@ impl State {
     /// index fallback), for a chat the app installed itself.
     fn index_chat(&mut self, session_id: &str, meta: &Value) {
         let index = &mut self.chat.acp.session_index;
-        if index.iter().any(|e| e.get("id").and_then(Value::as_str) == Some(session_id)) {
-            return;
-        }
-        let mut entry = serde_json::Map::new();
-        entry.insert("id".into(), json!(session_id));
+        let at = index.iter().position(|e| e.get("id").and_then(Value::as_str) == Some(session_id));
+        // A row the index already has (an index reload's) keeps its fields and gains the
+        // ones it lacks, so the chat's agent config is never lost to an earlier row.
+        let mut entry = match at {
+            Some(at) => index.remove(at),
+            None => {
+                let mut entry = serde_json::Map::new();
+                entry.insert("id".into(), json!(session_id));
+                entry
+            }
+        };
         let config = meta.get("agentConfigId").cloned().or_else(|| {
             let ns = meta.get("stableAgentNamespace").and_then(Value::as_str)?;
             ns.strip_prefix("config:").map(|id| json!(id))
         });
         for (key, value) in [("agentConfigId", config), ("projectId", meta.get("projectId").cloned()), ("cwd", meta.get("cwd").cloned())] {
             if let Some(value) = value.filter(|v| !v.is_null()) {
-                entry.insert(key.into(), value);
+                entry.entry(key).or_insert(value);
             }
         }
-        index.push(entry);
+        match at {
+            Some(at) => index.insert(at, entry),
+            None => index.push(entry),
+        }
     }
 
     /// A chat the launcher just created: an empty transcript on `agent_id`, followed live.

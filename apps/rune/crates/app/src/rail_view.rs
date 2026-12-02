@@ -55,7 +55,7 @@ pub fn body(
                 .label("Open canvas")
                 .on_press(|s: &mut State| {
                     s.drawer_end_rename(true);
-                    s.overlays.close(crate::DRAWER);
+                    s.close_drawer_raw();
                     s.open_project_canvas();
                 }),
         )

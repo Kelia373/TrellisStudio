@@ -8,7 +8,7 @@ use model::workspace::{Query, Reply, Tab};
 use rune::Tx;
 
 use crate::composer::Host;
-use crate::{DRAWER, Route, State};
+use crate::{Route, State};
 
 /// The launcher host of a quick chat: no project, a folder the host mints.
 pub const QUICK: &str = "__quick_chat__";
@@ -56,7 +56,7 @@ impl State {
         self.route = Route::Workspace;
         // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
         self.drawer_end_rename(true);
-        self.overlays.close(DRAWER);
+        self.close_drawer_raw();
         let shown = self.workspace.project() == Some(project.as_str())
             && self.active_project().map(|p| p.id.as_str()) == Some(project.as_str())
             && self.workspace.record().is_some();
@@ -99,7 +99,7 @@ impl State {
         self.route = Route::Workspace;
         // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
         self.drawer_end_rename(true);
-        self.overlays.close(DRAWER);
+        self.close_drawer_raw();
         self.new_chat.focus = Some(launcher_field(QUICK));
     }
 

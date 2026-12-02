@@ -550,14 +550,18 @@ pub fn add_menu(s: &State, t: &Tokens, layer: &mut Vec<El>, trigger: El) -> El {
                 .on_select(|s: &mut State| s.open_from_menu(ADD_MENU, NEW_GROUP)),
         );
     if import {
-        menu = menu.separator().item(
-            MenuItem::new("Import chats")
-                .icon(glyph("Download"))
-                .on_select(|s: &mut State| {
-                    s.close(ADD_MENU);
-                    s.open_import_chats();
-                }),
-        );
+        // `WriteGate`: importing writes to the host, so a read-only server shows the item off
+        // with the reason.
+        let admitted = s.writes_admitted();
+        let item = MenuItem::new("Import chats")
+            .icon(glyph("Download"))
+            .disabled(!admitted)
+            .on_select(|s: &mut State| {
+                s.close(ADD_MENU);
+                s.open_import_chats();
+            });
+        let item = if admitted { item } else { item.help(ui::base::READ_ONLY_SERVER_REASON) };
+        menu = menu.separator().item(item);
     }
     menu.on_close(|s: &mut State| s.close(ADD_MENU)).build(
         t,

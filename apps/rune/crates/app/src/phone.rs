@@ -315,7 +315,11 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
             .child(icon(glyph("Download"), 16.0).color(c.foreground).a11y_hidden())
             .child(text("Import chats").font(sans(16.0, 500.0, 24.0)).color(c.foreground));
         let button = if admitted {
-            button.on_press(|s: &mut State| s.open_import_chats())
+            // The drawer goes first, so the dialog never sits over it.
+            button.on_press(|s: &mut State| {
+                s.close(crate::DRAWER);
+                s.open_import_chats();
+            })
         } else {
             button.disabled(true).opacity(0.5)
         };

@@ -489,8 +489,18 @@ impl State {
         self.leave_quick_view("select-project");
         // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
         self.drawer_end_rename(true);
-        self.overlays.close(DRAWER);
+        self.close_drawer_raw();
         self.route = Route::Workspace;
+    }
+
+    /// Closes the drawer without `forget` (an open terminal rename stays), while an overlay
+    /// it carried away still runs its own close: the Import chats dialog stops its run.
+    pub(crate) fn close_drawer_raw(&mut self) {
+        for closed in self.overlays.close(DRAWER) {
+            if closed == crate::import_chats::IMPORT_CHATS {
+                self.import_closed();
+            }
+        }
     }
 
     /// A toast that names a placeholder: the action ports in a later unit.

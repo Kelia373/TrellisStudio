@@ -556,8 +556,8 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.on_session_call_failed(command, error, &mut fx)
         }
         Event::DiscoverSessions(agent_id, cwd) => state.discover_sessions(agent_id, cwd, &mut fx),
-        Event::ListImportableSessions(config_id, cwd, project_id, request) => {
-            state.list_importable_sessions(&config_id, &cwd, project_id, request, &mut fx);
+        Event::ListImportableSessions(config_id, cwd, project_id, request, known) => {
+            state.list_importable_sessions(&config_id, &cwd, project_id, request, known, &mut fx);
         }
         Event::ImportAgentSessions(request) => state.import_agent_sessions(request, &mut fx),
         Event::StopImport => state.stop_imports(),

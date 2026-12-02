@@ -27,7 +27,8 @@ const REQUEST_BASE: u64 = 0x494D_0000_0000;
 enum Request {
     /// A listing, with the dialog's listing token.
     List(u64),
-    Import,
+    /// An import run, by its run id.
+    Import(u64),
 }
 
 #[derive(Debug, Default)]
@@ -35,6 +36,10 @@ pub struct ImportChatsUi {
     pub chats: ImportChats,
     requests: BTreeMap<u64, Request>,
     seq: u64,
+    /// The run the dialog shows; a reply from any other run is dropped.
+    run: Option<u64>,
+    /// The agent config the last listing read.
+    listed_config: Option<String>,
 }
 
 pub(crate) fn is_import_request(request: u64) -> bool {
@@ -46,6 +51,13 @@ fn index_entry(row: &Value) -> Option<Map<String, Value>> {
     let mut entry = row.as_object()?.clone();
     let id = entry.get("sessionId").cloned()?;
     entry.insert("id".into(), id);
+    // The config its history names (`stableAgentNamespace` `config:<id>`), as `index_chat` reads it.
+    if !entry.contains_key("agentConfigId")
+        && let Some(config) = entry.get("stableAgentNamespace").and_then(Value::as_str).and_then(|ns| ns.strip_prefix("config:"))
+    {
+        let config = json!(config);
+        entry.insert("agentConfigId".into(), config);
+    }
     Some(entry)
 }
 
@@ -84,24 +96,14 @@ impl State {
     /// Asks the store for the importable sessions under listing `token`.
     fn import_list(&mut self, token: u64) {
         let Some(config) = self.import_config_id() else { return };
-        self.seed_import_index();
+        self.import_ui.listed_config = Some(config.clone());
         let request = self.import_request(Request::List(token));
+        // The store tells an importable session from a known one by its chat index, which
+        // here holds only the chats this client opened: the rail's chats go along apart.
+        let known = self.chats.list.iter().map(|c| c.session_id.clone()).collect();
         let chats = &self.import_ui.chats;
-        let event = Event::ListImportableSessions(config, chats.cwd.clone(), Some(chats.project_id.clone()), request);
+        let event = Event::ListImportableSessions(config, chats.cwd.clone(), Some(chats.project_id.clone()), request, known);
         self.acp_step(event);
-    }
-
-    /// The store tells an importable session from a known one by its chat index, which
-    /// here holds only the chats this client opened: the rail's chats join it first.
-    fn seed_import_index(&mut self) {
-        let index = &mut self.chat.acp.session_index;
-        for chat in &self.chats.list {
-            if index.iter().any(|e| e.get("id").and_then(Value::as_str) == Some(&chat.session_id)) {
-                continue;
-            }
-            let Value::Object(entry) = json!({ "id": chat.session_id, "projectId": chat.project_id, "cwd": chat.cwd }) else { continue };
-            index.push(entry);
-        }
     }
 
     fn import_request(&mut self, request: Request) -> u64 {
@@ -112,13 +114,20 @@ impl State {
         id
     }
 
-    /// The agent configs arrived: a dialog opened before them, still loading with no
-    /// listing out, starts its listing now.
+    /// The agent configs changed: an open dialog whose agent is now another one (it arrived,
+    /// was removed or renamed away) lists again, as React's listing re-runs on `configId`.
     pub(crate) fn import_agents_changed(&mut self) {
         let chats = &self.import_ui.chats;
-        let token = chats.listing;
-        let waiting = chats.open && chats.phase == Some(rules::Phase::Loading);
-        if waiting && !self.import_ui.requests.values().any(|r| *r == Request::List(token)) {
+        if !chats.open || chats.importing {
+            return;
+        }
+        let now = self.import_config_id();
+        if now == self.import_ui.listed_config {
+            return;
+        }
+        self.import_ui.listed_config = None;
+        if now.is_some() {
+            let token = self.import_ui.chats.begin_listing(true);
             self.import_list(token);
         }
     }
@@ -143,7 +152,9 @@ impl State {
     /// Imports the chosen chats.
     pub fn import_start(&mut self) {
         let Some((agent_id, sessions)) = self.import_ui.chats.start_import() else { return };
-        let request = self.import_request(Request::Import);
+        let run = self.import_ui.seq + 1;
+        let request = self.import_request(Request::Import(run));
+        self.import_ui.run = Some(run);
         let chats = &self.import_ui.chats;
         let project_id = Some(chats.project_id.clone()).filter(|p| !p.is_empty());
         let import = ImportRequest { agent_id, cwd: chats.cwd.clone(), project_id, sessions, request };
@@ -168,20 +179,40 @@ impl State {
         }
     }
 
-    /// The dialog closed: an answer still out is dropped.
+    /// The dialog went away, however it did: its run stops and every answer still out for
+    /// it (listings and the run) is dropped.
     pub(crate) fn import_closed(&mut self) {
-        self.import_ui.chats.close();
+        let ui = &mut self.import_ui;
+        let running = ui.run.take().is_some();
+        ui.requests.clear();
+        ui.listed_config = None;
+        ui.chats.close();
+        if running {
+            self.acp_step(Event::StopImport);
+        }
+    }
+
+    /// The run `run` is the one the dialog shows.
+    fn current_run(&self, request: u64) -> Option<u64> {
+        match self.import_ui.requests.get(&request) {
+            Some(Request::Import(run)) if self.import_ui.run == Some(*run) => Some(*run),
+            _ => None,
+        }
     }
 
     /// Runs an import effect; any other effect comes back.
     pub(crate) fn run_import_effect(&mut self, effect: Effect) -> Option<Effect> {
+        // A dialog some raw overlay close took away still closes as it should.
+        if self.import_ui.chats.open && !self.overlays.is_open(IMPORT_CHATS) {
+            self.import_closed();
+        }
         match effect {
             Effect::ActionResolved { request, value } if is_import_request(request) => self.import_answered(request, Ok(value)),
             Effect::ActionRejected { message, request: Some(request) } if is_import_request(request) => {
                 self.import_answered(request, Err(message));
             }
             Effect::ImportProgress { request, done, outcome } => {
-                if self.import_ui.requests.get(&request) == Some(&Request::Import) {
+                if self.current_run(request).is_some() {
                     self.import_ui.chats.progressed(done, &outcome);
                 }
             }
@@ -201,7 +232,11 @@ impl State {
                 }
                 self.import_ui.chats.listed(token, result.as_ref().map_err(String::as_str));
             }
-            Some(Request::Import) => {
+            Some(Request::Import(run)) if self.import_ui.run != Some(run) => {
+                log::info!("[import] dropped the answer of an earlier import run");
+            }
+            Some(Request::Import(_)) => {
+                self.import_ui.run = None;
                 let done = self.import_ui.chats.finish(result.as_ref().ok());
                 if let Err(message) = &result {
                     log::warn!("[import] import run failed: {message}");

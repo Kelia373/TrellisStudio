@@ -86,7 +86,7 @@ impl State {
         self.settings_ui.search = TextEdit::new("");
         // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
         self.drawer_end_rename(true);
-        self.overlays.close(crate::DRAWER);
+        self.close_drawer_raw();
         let Some(p) = self.settings_project().cloned() else {
             log::warn!("[project-settings] no project to open settings for");
             return;

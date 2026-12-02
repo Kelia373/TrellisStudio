@@ -202,5 +202,149 @@ fn the_phone_drawer_opens_the_import() {
     rt.frame(0.2);
     tap(&mut rt, "drawer-import");
     assert_eq!(rt.state.overlays.top(), Some(IMPORT_CHATS));
+    assert!(!rt.state.overlays.is_open(crate::DRAWER), "the drawer closes first");
     assert!(present(&rt, "import-chats-dialog"));
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no {key}")).rect
+}
+
+fn reply_call(rt: &mut Runtime<State>, call: u64, value: Value) {
+    rt.update_if(|s, _| {
+        s.apply(Output::Reply { call, result: Ok(Some(value.clone())) });
+        s.flush_chat();
+        true
+    });
+    rt.frame(rt.state.now + 0.2);
+}
+
+fn history(id: &str, config: &str) -> Value {
+    json!({
+        "metadata": { "id": id, "agentId": "agent-old", "agentConfigId": config, "cwd": "/w/alpha", "projectId": "p-a", "title": "Old chat", "status": "closed" },
+        "messages": [],
+        "toolCalls": [],
+    })
+}
+
+fn indexed_config(s: &State, id: &str) -> Option<Value> {
+    s.chat.acp.session_index.iter().find(|e| e.get("id").and_then(Value::as_str) == Some(id)).and_then(|e| e.get("agentConfigId").cloned())
+}
+
+#[test]
+fn an_older_chat_opened_after_an_import_listing_keeps_its_agent_config() {
+    let mut rt = listed(json!([{ "sessionId": "s-1" }]));
+    assert!(rt.state.chat.acp.session_index.iter().all(|e| e.get("id") != Some(&json!("chat-1"))), "the listing writes no index rows");
+    rt.update_if(|s, _| {
+        s.chat_payload("chat-1".into(), Ok(Some(history("chat-1", "codex"))));
+        true
+    });
+    assert_eq!(indexed_config(&rt.state, "chat-1"), Some(json!("codex")));
+}
+
+#[test]
+fn a_chat_an_index_reload_listed_still_gains_its_agent_config() {
+    let mut rt = listed(json!([{ "sessionId": "s-1" }]));
+    tap(&mut rt, "import-chat-s-1");
+    tap(&mut rt, "import-chats-import");
+    answer(&mut rt, WsRequestType::ImportAgentSession, json!({ "sessionId": "s-1" }));
+    let row = json!({ "sessionId": "s-1", "projectId": "p-a", "lastActivityAt": 5.0 });
+    answer(&mut rt, WsRequestType::ListPersistedSessions, json!([row]));
+    assert!(rt.state.chat.acp.session_index.iter().any(|e| e.get("id") == Some(&json!("s-1"))), "the reload indexed the chat");
+    rt.update_if(|s, _| {
+        s.chat_payload("s-1".into(), Ok(Some(history("s-1", CLAUDE))));
+        true
+    });
+    assert_eq!(indexed_config(&rt.state, "s-1"), Some(json!(CLAUDE)));
+}
+
+#[test]
+fn a_read_only_server_shows_the_rail_import_off() {
+    let mut state = ready_state();
+    state.first_run.gate = crate::first_run::Gate::Ok;
+    state.first_run.writes = model::setup::Writes::Refused;
+    let mut rt = runtime_with(state, (1280.0, 800.0));
+    tap(&mut rt, "rail-add-project");
+    assert!(present(&rt, "add-project-menu-item3"), "the item still shows");
+    tap(&mut rt, "add-project-menu-item3");
+    assert!(!rt.state.overlays.is_open(IMPORT_CHATS), "a read-only server opens no import");
+}
+
+#[test]
+fn a_run_closed_midway_never_touches_the_next_run() {
+    let mut rt = listed(json!([{ "sessionId": "s-1" }, { "sessionId": "s-2" }]));
+    tap(&mut rt, "import-chats-all");
+    tap(&mut rt, "import-chats-import");
+    let (first, _) = calls(&rt.state, WsRequestType::ImportAgentSession).pop().expect("the first run sends");
+    rt.update_if(|s, _| {
+        s.close(IMPORT_CHATS);
+        true
+    });
+    assert!(!rt.state.import_ui.chats.open);
+    // The dialog opens again on the live agent and a second run starts.
+    open(&mut rt);
+    answer(&mut rt, WsRequestType::ListSessions, json!({ "sessions": [{ "sessionId": "s-2" }] }));
+    tap(&mut rt, "import-chat-s-2");
+    tap(&mut rt, "import-chats-import");
+    let (second, payload) = calls(&rt.state, WsRequestType::ImportAgentSession).pop().expect("the second run sends");
+    assert_ne!(first, second);
+    assert_eq!(payload["sessionId"], "s-2");
+    // The first run's chat lands: it was stopped, so it ends and reloads the index.
+    reply_call(&mut rt, first, json!({ "sessionId": "s-1" }));
+    let (reload, _) = calls(&rt.state, WsRequestType::ListPersistedSessions).pop().expect("the first run reloads");
+    reply_call(&mut rt, reload, json!([]));
+    let chats = &rt.state.import_ui.chats;
+    assert!(rt.state.overlays.is_open(IMPORT_CHATS), "the first run does not close the dialog");
+    assert!(chats.importing, "the second run is still going");
+    assert_eq!(chats.progress, 0);
+    assert_eq!(chats.summary, None);
+    assert_eq!(chats.footer_status().as_deref(), Some("Importing 1 of 1…"));
+    // The second run ends on its own answer.
+    reply_call(&mut rt, second, json!({ "sessionId": "s-2" }));
+    answer(&mut rt, WsRequestType::ListPersistedSessions, json!([]));
+    assert!(!rt.state.overlays.is_open(IMPORT_CHATS));
+}
+
+#[test]
+fn closing_the_drawer_under_the_dialog_stops_the_run() {
+    let mut rt = listed(json!([{ "sessionId": "s-1" }, { "sessionId": "s-2" }]));
+    tap(&mut rt, "import-chats-all");
+    tap(&mut rt, "import-chats-import");
+    rt.update_if(|s, _| {
+        // A dialog over the drawer, carried away by a project pick.
+        s.overlays.close(IMPORT_CHATS);
+        s.overlays.open(crate::DRAWER);
+        s.overlays.open(IMPORT_CHATS);
+        assert_eq!(s.overlays.top(), Some(IMPORT_CHATS));
+        s.close_drawer_raw();
+        true
+    });
+    assert!(!rt.state.import_ui.chats.open, "the dialog closed through `import_closed`");
+    answer(&mut rt, WsRequestType::ImportAgentSession, json!({ "sessionId": "s-1" }));
+    assert_eq!(calls(&rt.state, WsRequestType::ImportAgentSession).len(), 1, "the stopped run starts no other chat");
+}
+
+#[test]
+fn a_config_change_lists_again() {
+    let mut rt = listed(json!([{ "sessionId": "s-1" }]));
+    rt.update_if(|s, _| {
+        s.agents_loaded(Some(json!([{ "id": "codex", "name": "Codex", "command": "codex-acp" }])));
+        s.flush_chat();
+        true
+    });
+    rt.frame(1.0);
+    assert_eq!(rt.state.import_config_id().as_deref(), Some("codex"));
+    assert_eq!(rt.state.import_ui.chats.phase, Some(model::import_chats::Phase::Loading), "Claude went: Codex lists");
+    assert_eq!(calls(&rt.state, WsRequestType::SpawnAgent).len(), 2);
+}
+
+#[test]
+fn the_phone_agent_select_is_full_width_with_a_touch_trigger() {
+    let mut rt = runtime_with(ready_state(), (390.0, 844.0));
+    open(&mut rt);
+    rt.frame(0.5);
+    let trigger = rect(&rt, "import-chats-agent-trigger");
+    let field = rect(&rt, "import-chats-agent-field");
+    assert_eq!(trigger[3], 44.0);
+    assert!((trigger[2] - field[2]).abs() < 0.5, "trigger {} vs field {}", trigger[2], field[2]);
 }
