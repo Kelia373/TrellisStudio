@@ -2291,6 +2291,14 @@ html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
   --note-blue: var(--project-blue);
   --note-emerald: var(--project-green);
   --note-neutral: var(--muted-foreground);
+  /* The dot swatch (rail dot, card meta, @ menu, chip): a control the eye has
+     to find, so it needs 3:1 against the surface (WCAG 1.4.11) where the tint
+     and pulse above only need to carry text. Dark themes use the hue as is. */
+  --note-dot-amber: var(--note-amber);
+  --note-dot-violet: var(--note-violet);
+  --note-dot-blue: var(--note-blue);
+  --note-dot-emerald: var(--note-emerald);
+  --note-dot-neutral: var(--note-neutral);
   --note-tint-strength: 0.14;
   --note-pulse-strength: 0.28;
   --note-pulse-ring-strength: 0.7;
@@ -2298,6 +2306,13 @@ html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
 :root:not(.dark) {
   --note-tint-strength: 0.22;
   --note-pulse-strength: 0.34;
+  /* Same hues as the identity colors, lowered in lightness (chroma eased where
+     sRGB runs out) until each clears 3.5:1 on the Troupe Light page (#fcfcfc):
+     amber 3.87, emerald 3.89, blue 3.93, violet 5.25 (kept). On the white card
+     they read 3.97, 4.00, 4.04, 5.38. */
+  --note-dot-amber: 0.6 0.12 85.7;
+  --note-dot-emerald: 0.58 0.15 149.5;
+  --note-dot-blue: 0.6 0.187 259.7;
 }
 
 /* Thread notes: saved excerpts tinted in their source message (CSS Custom

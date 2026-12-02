@@ -125,7 +125,12 @@ export default {
           violet: 'oklch(var(--note-violet) / <alpha-value>)',
           blue: 'oklch(var(--note-blue) / <alpha-value>)',
           emerald: 'oklch(var(--note-emerald) / <alpha-value>)',
-          neutral: 'oklch(var(--note-neutral) / <alpha-value>)'
+          neutral: 'oklch(var(--note-neutral) / <alpha-value>)',
+          'dot-amber': 'oklch(var(--note-dot-amber) / <alpha-value>)',
+          'dot-violet': 'oklch(var(--note-dot-violet) / <alpha-value>)',
+          'dot-blue': 'oklch(var(--note-dot-blue) / <alpha-value>)',
+          'dot-emerald': 'oklch(var(--note-dot-emerald) / <alpha-value>)',
+          'dot-neutral': 'oklch(var(--note-dot-neutral) / <alpha-value>)'
         },
         project: {
           blue: 'oklch(var(--project-blue) / <alpha-value>)',

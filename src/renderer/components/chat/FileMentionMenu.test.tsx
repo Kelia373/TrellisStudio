@@ -173,7 +173,7 @@ describe('FileMentionMenu', () => {
     // The dot is the row's first mark: no Note icon, and before the label.
     const dot = option.querySelector('[data-testid="note-mention-dot"]')
     expect(dot).not.toBeNull()
-    expect(dot?.className).toContain('bg-note-violet')
+    expect(dot?.className).toContain('bg-note-dot-violet')
     expect(option.querySelector('[data-termul-icon="Note"]')).toBeNull()
     expect(option.firstElementChild?.contains(dot ?? null)).toBe(true)
     expect(option).toHaveTextContent(/^Retry backs offCode excerpt·Claude · now$/)

@@ -9,7 +9,8 @@ import { createContext, useCallback, useEffect, useId, useRef, useState } from '
 import { toast } from 'sonner'
 import { NOTE_HUE } from '@/components/chat/NoteChip'
 import { openNotesTab } from '@/components/shell/column-tab-focus'
-import { useAgentDisplayName } from '@/hooks/use-agent-display-name'
+import { sessionAgentDisplayName } from '@/hooks/use-agent-display-name'
+import { isMobileWebShellViewport } from '@/hooks/use-mobile-web-shell'
 import { logFrontendError } from '@/lib/log-api'
 import {
   type ExcerptPayload,
@@ -17,6 +18,7 @@ import {
   messageBubbleSelector
 } from '@/lib/thread-notes/excerpt-dom'
 import type { NoteColor, NoteSourceState, ThreadNote } from '@/lib/thread-notes/note-model'
+import { whenScrollSettled } from '@/lib/thread-notes/scroll-settle'
 import { useAcpStore } from '@/stores/acp-store'
 import { findThreadNote, useThreadNotesStore } from '@/stores/thread-notes-store'
 import type { TimelineItem, TurnTimelineItem } from '../chat-timeline'
@@ -209,13 +211,13 @@ export function useThreadNoteHighlights(
 
 /** Frames to wait for the target row to mount after the virtualizer scrolls. */
 const MOUNT_FRAMES = 60
-/** Time a smooth scroll gets before the pulse plays where the excerpt landed. */
-const SMOOTH_SETTLE_MS = 320
 
 /**
  * Answer the Notes panel's jump requests for this chat: bring the source
  * message into view (through the virtualizer when its row is not mounted),
- * centre it, and pulse the excerpt. Reduced motion scrolls at once and holds a
+ * centre it, and pulse the excerpt once the scroll has landed (`scrollend`, or
+ * the offset holding still, capped at `SCROLL_SETTLE_MAX_MS`), so a long smooth
+ * scroll does not outlast the pulse. Reduced motion scrolls at once and holds a
  * static ring.
  *
  * Returns the pulse to draw. There is only ever one: a new jump cancels the
@@ -241,10 +243,13 @@ export function useNoteJump(
   // jump and cleared on unmount.
   const frameRef = useRef(0)
   const settleTimerRef = useRef(0)
+  const cancelSettleRef = useRef<(() => void) | null>(null)
   const clearTimerRef = useRef(0)
   const cancelPending = useCallback((): void => {
     cancelAnimationFrame(frameRef.current)
     window.clearTimeout(settleTimerRef.current)
+    cancelSettleRef.current?.()
+    cancelSettleRef.current = null
     window.clearTimeout(clearTimerRef.current)
   }, [])
   useEffect(() => cancelPending, [cancelPending])
@@ -282,16 +287,16 @@ export function useNoteJump(
       const range = note.excerpt ? findExcerptRange(bubble, note.excerpt, note.sourceOffset) : null
       const target = range?.startContainer.parentElement ?? bubble
       target.scrollIntoView({ block: 'center', behavior })
-      settleTimerRef.current = window.setTimeout(
-        () => {
-          if (bubble.isConnected) play(bubble)
-          else {
-            const again = find()
-            if (again) play(again)
-          }
-        },
-        reduced ? 0 : SMOOTH_SETTLE_MS
-      )
+      const settled = (): void => {
+        cancelSettleRef.current = null
+        if (bubble.isConnected) play(bubble)
+        else {
+          const again = find()
+          if (again) play(again)
+        }
+      }
+      if (reduced) settleTimerRef.current = window.setTimeout(settled, 0)
+      else cancelSettleRef.current = whenScrollSettled(viewportEl, settled)
     }
     const find = (): HTMLElement | null => viewportEl.querySelector(bubbleSelector(messageId))
     const mounted = find()
@@ -323,9 +328,13 @@ export function useNoteJump(
 /** The timeline container the pulse overlay is positioned in. */
 const PULSE_CONTENT_SELECTOR = '[data-slot="message-scroller-content"]'
 
+/** One toast at a time, so saving twice in a row restarts it instead of stacking. */
+const SAVED_TOAST_ID = 'thread-note-saved'
+
 /**
  * Save a chat selection as an excerpt note on this chat and show the Notes
- * panel (keeping focus where it is). Returns the handler, or undefined while
+ * panel (keeping focus where it is), or, on the phone shell where there is no
+ * panel, confirm with a toast. Returns the handler, or undefined while
  * the chat has no project (a quick chat has no right panel).
  */
 export function useSaveExcerptNote(
@@ -352,16 +361,30 @@ export function useSaveExcerptNote(
         toast.error('Could not save that selection to Notes.')
         return
       }
-      if (projectId) openNotesTab(projectId, { focus: false })
+      if (!projectId) return
+      // The phone shell has no Notes panel to open, so confirm with a toast.
+      if (isMobileWebShellViewport())
+        toast('Saved to Notes', { id: SAVED_TOAST_ID, duration: 2000 })
+      else openNotesTab(projectId, { focus: false })
     },
     [chatId, projectId, authorOf]
   )
   return projectId ? save : undefined
 }
 
-/** The author shown on a note saved from `role`'s message in this chat. */
+/**
+ * The author shown on a note saved from `role`'s message in this chat. The
+ * agent's name is read from the store when the note is saved, not captured at
+ * render: a restored chat gets its name from the session index and the config
+ * list, which can land after the chat first renders, and a render-time value
+ * would save "Agent" for a save made just after a reload.
+ */
 export function useExcerptAuthor(chatId: string): (role: 'user' | 'agent') => string {
-  const agentId = useAcpStore((s) => s.sessions[chatId]?.agentId)
-  const agentName = useAgentDisplayName(agentId) ?? 'Agent'
-  return useCallback((role) => (role === 'user' ? 'You' : agentName), [agentName])
+  return useCallback(
+    (role) =>
+      role === 'user'
+        ? 'You'
+        : (sessionAgentDisplayName(useAcpStore.getState(), chatId) ?? 'Agent'),
+    [chatId]
+  )
 }

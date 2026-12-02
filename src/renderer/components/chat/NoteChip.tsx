@@ -76,27 +76,27 @@ export function MentionedNoteChip({
  */
 export const NOTE_HUE: Record<NoteColor, { dot: string; chipBorder: string; hueVar: string }> = {
   amber: {
-    dot: 'bg-note-amber',
+    dot: 'bg-note-dot-amber',
     chipBorder: 'border-note-amber/35',
     hueVar: 'var(--note-amber)'
   },
   violet: {
-    dot: 'bg-note-violet',
+    dot: 'bg-note-dot-violet',
     chipBorder: 'border-note-violet/35',
     hueVar: 'var(--note-violet)'
   },
   blue: {
-    dot: 'bg-note-blue',
+    dot: 'bg-note-dot-blue',
     chipBorder: 'border-note-blue/35',
     hueVar: 'var(--note-blue)'
   },
   emerald: {
-    dot: 'bg-note-emerald',
+    dot: 'bg-note-dot-emerald',
     chipBorder: 'border-note-emerald/35',
     hueVar: 'var(--note-emerald)'
   },
   neutral: {
-    dot: 'bg-note-neutral',
+    dot: 'bg-note-dot-neutral',
     chipBorder: 'border-note-neutral/35',
     hueVar: 'var(--note-neutral)'
   }
