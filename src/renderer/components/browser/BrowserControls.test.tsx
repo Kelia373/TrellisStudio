@@ -93,6 +93,38 @@ describe('BrowserControls', () => {
     expect(mockOpenUrlWithSystemBrowser).toHaveBeenCalledWith('https://example.com/docs')
   })
 
+  it('follows in-page navigations in the address bar, unless the user is typing', () => {
+    useBrowserSessionStore.getState().createTab('tab-1', 'https://example.com/page')
+    renderWithProvider(<BrowserControls browserTabId="tab-1" />)
+    const input = screen.getByLabelText('Address bar') as HTMLInputElement
+    const view = (url: string) =>
+      act(() => {
+        useBrowserSessionStore.getState().applyView({
+          tabId: 'tab-1',
+          url,
+          title: '',
+          loading: false,
+          agentControlled: false,
+          epoch: 1
+        })
+      })
+
+    view('https://example.com/settings')
+    expect(input.value).toBe('https://example.com/settings')
+
+    // Focused but untouched: still follows the page.
+    fireEvent.focus(input)
+    view('https://example.com/profile')
+    expect(input.value).toBe('https://example.com/profile')
+
+    // Once the user types, their draft wins until blur.
+    fireEvent.change(input, { target: { value: 'https://draft.test' } })
+    view('https://example.com/billing')
+    expect(input.value).toBe('https://draft.test')
+    fireEvent.blur(input)
+    expect(input.value).toBe('https://example.com/billing')
+  })
+
   it('reverts unsubmitted URL input on blur instead of navigating', () => {
     useBrowserSessionStore.getState().createTab('tab-1', 'https://example.com/page')
     renderWithProvider(<BrowserControls browserTabId="tab-1" />)

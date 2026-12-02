@@ -325,9 +325,17 @@ class TroupeAnnotationOverlay {
         this.clearGuideReopenTimer()
         if (cmd.ids && cmd.ids.length > 0) {
           const drop = new Set(cmd.ids)
+          // Ids may name ruler guides (removed from the host's copy queue)
+          // as well as saved annotation pins.
+          const guidesBefore = this.guides.length
+          const droppedGuidePin = this.pins.some((p) => drop.has(p.id) && p.guideId)
+          this.guides = this.guides.filter((g) => !drop.has(g.id))
           this.pins = this.pins
             .filter((p) => !drop.has(p.id))
             .map((p, idx) => ({ ...p, num: idx + 1 }))
+          if (this.guides.length !== guidesBefore || droppedGuidePin) {
+            this.syncGuides()
+          }
         } else {
           this.pins = []
           this.guides = []
@@ -562,7 +570,29 @@ class TroupeAnnotationOverlay {
     }
     this.guides.push(guide)
     this.renderPinsAndGuides()
+    this.syncGuides()
     return guide
+  }
+
+  /**
+   * Report the placed ruler guides to the host so the toolbar can copy them
+   * even when no comment was written on a guide. Guides that already carry a
+   * saved comment are flagged so the copy does not list them twice.
+   */
+  private syncGuides(): void {
+    const guides = this.guides.map((g) => ({
+      id: g.id,
+      axis: g.axis,
+      positionPx: g.pos,
+      deltaPx: g.deltaPx,
+      targetSelector: g.targetSelector,
+      commented: this.pins.some((p) => p.guideId === g.id)
+    }))
+    void this.transport.postAction({
+      kind: 'guides_changed',
+      viewportHeight: window.innerHeight,
+      guides
+    })
   }
 
   private startGuideDrag(
@@ -632,6 +662,7 @@ class TroupeAnnotationOverlay {
       guide.deltaPx = hit?.deltaPx
       guide.targetSelector = hit?.selector
       this.renderPinsAndGuides()
+      this.syncGuides()
 
       this.clearGuideReopenTimer()
       const reopenX = guide.axis === 'vertical' ? guide.pos : ev.clientX
@@ -785,6 +816,7 @@ class TroupeAnnotationOverlay {
         this.guides = this.guides.filter((g) => g.id !== guideId)
         this.closePopover()
         this.renderPinsAndGuides()
+        this.syncGuides()
       },
       onSwitchToSpacing: (nextOpts) => this.openCommentPopover(nextOpts),
       onHideSelectionForCapture: () => {
@@ -826,6 +858,7 @@ class TroupeAnnotationOverlay {
         }
         if (this.popoverEl === popoverEl) this.closePopover()
         this.renderPinsAndGuides()
+        if (opts.guide) this.syncGuides()
       }
     })
 

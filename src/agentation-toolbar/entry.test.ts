@@ -16,6 +16,41 @@ function dispatchPointer(
   target.dispatchEvent(ev)
 }
 
+interface OutboxEntry {
+  reqId: string
+  kind: 'annotation' | 'action'
+  payload: { output?: string }
+}
+
+function readOutbox(host: Element): OutboxEntry[] {
+  return JSON.parse(host.getAttribute(OUTBOX_ATTR) as string) as OutboxEntry[]
+}
+
+function actionOutput(entry: OutboxEntry): Record<string, unknown> {
+  return JSON.parse(entry.payload.output ?? '{}') as Record<string, unknown>
+}
+
+/** The first queued action whose output has `kind`. */
+function findAction(queue: OutboxEntry[], kind: string): OutboxEntry | undefined {
+  return queue.find((e) => e.kind === 'action' && actionOutput(e).kind === kind)
+}
+
+/** Acknowledge every queued outbox entry, as the host bridge does on its poll. */
+async function ackOutbox(
+  overlay: { dispatch: (cmd: never) => void },
+  host: Element,
+  sessionId = 'sess-guides'
+): Promise<void> {
+  await vi.waitFor(() => {
+    expect(host.getAttribute(OUTBOX_ATTR)).toBeTruthy()
+  })
+  const queue = readOutbox(host)
+  host.removeAttribute(OUTBOX_ATTR)
+  for (const entry of queue) {
+    overlay.dispatch({ type: 'outbox_ack', reqId: entry.reqId, ok: true, sessionId } as never)
+  }
+}
+
 describe('computeGuideBadgeLayout', () => {
   it('staggers adjacent vertical and horizontal guide badges into non-overlapping lanes', () => {
     const layout = computeGuideBadgeLayout(
@@ -387,25 +422,62 @@ describe('TroupeAnnotationOverlay', () => {
     expect(host.style.display).toBe('')
   })
 
+  it('reports placed ruler guides to the host so they can be copied without a comment', async () => {
+    const { overlay, host, layer } = setupOverlay()
+    overlay.dispatch({ type: 'set_tool', tool: 'ruler' })
+
+    dispatchPointer(layer, 'pointerdown', { clientX: 240, clientY: 120, button: 0 })
+
+    await vi.waitFor(() => {
+      expect(findAction(readOutbox(host), 'guides_changed')).toBeTruthy()
+    })
+    const synced = actionOutput(findAction(readOutbox(host), 'guides_changed') as OutboxEntry)
+    expect(synced.guides).toEqual([
+      expect.objectContaining({ axis: 'vertical', positionPx: 240, commented: false })
+    ])
+  })
+
+  it('removes a guide named by a host clear command and reports the change', async () => {
+    const { overlay, host, shadow, layer } = setupOverlay()
+    overlay.dispatch({ type: 'set_tool', tool: 'ruler' })
+    dispatchPointer(layer, 'pointerdown', { clientX: 200, clientY: 120, button: 0 })
+    await vi.waitFor(() => {
+      expect(findAction(readOutbox(host), 'guides_changed')).toBeTruthy()
+    })
+    const first = actionOutput(findAction(readOutbox(host), 'guides_changed') as OutboxEntry)
+    const guideId = (first.guides as Array<{ id: string }>)[0].id
+    await ackOutbox(overlay, host)
+
+    overlay.dispatch({ type: 'clear', ids: [guideId] })
+
+    expect(shadow.querySelectorAll('.guide-hit').length).toBe(0)
+    await vi.waitFor(() => {
+      expect(host.getAttribute(OUTBOX_ATTR)).toBeTruthy()
+    })
+    const latest = readOutbox(host).filter(
+      (e) => e.kind === 'action' && actionOutput(e).kind === 'guides_changed'
+    )
+    expect(actionOutput(latest[latest.length - 1]).guides).toEqual([])
+  })
+
   it('notifies host to remove saved annotations when removing a guide', async () => {
     const { overlay, host, shadow, layer } = setupOverlay()
     overlay.dispatch({ type: 'set_tool', tool: 'ruler' })
 
     // Place vertical guide and save a comment on it
     dispatchPointer(layer, 'pointerdown', { clientX: 350, clientY: 180, button: 0 })
+    await ackOutbox(overlay, host)
     ;(shadow.querySelector('.pop-input') as HTMLTextAreaElement).value = 'Align edge'
     ;(shadow.querySelector('.btn-pri') as HTMLButtonElement).click()
 
     await vi.waitFor(() => {
-      expect(host.getAttribute(OUTBOX_ATTR)).toBeTruthy()
+      expect(readOutbox(host).some((e) => e.kind === 'annotation')).toBe(true)
     })
-    const saveQueue = JSON.parse(host.getAttribute(OUTBOX_ATTR) as string) as Array<{
-      reqId: string
-    }>
+    const save = readOutbox(host).find((e) => e.kind === 'annotation') as OutboxEntry
     host.removeAttribute(OUTBOX_ATTR)
     overlay.dispatch({
       type: 'outbox_ack',
-      reqId: saveQueue[0].reqId,
+      reqId: save.reqId,
       ok: true,
       id: 'ann-guide-1',
       sessionId: 'sess-g1'
@@ -424,14 +496,10 @@ describe('TroupeAnnotationOverlay', () => {
     removeBtn.click()
 
     await vi.waitFor(() => {
-      expect(host.getAttribute(OUTBOX_ATTR)).toBeTruthy()
+      expect(findAction(readOutbox(host), 'annotations_removed')).toBeTruthy()
     })
-    const actionQueue = JSON.parse(host.getAttribute(OUTBOX_ATTR) as string) as Array<{
-      kind: string
-      payload: { output: string }
-    }>
-    expect(actionQueue[0].kind).toBe('action')
-    expect(JSON.parse(actionQueue[0].payload.output)).toMatchObject({
+    const removed = findAction(readOutbox(host), 'annotations_removed') as OutboxEntry
+    expect(actionOutput(removed)).toMatchObject({
       kind: 'annotations_removed',
       ids: ['ann-guide-1']
     })
@@ -577,15 +645,14 @@ describe('TroupeAnnotationOverlay', () => {
     overlay.dispatch({ type: 'set_tool', tool: 'ruler' })
 
     dispatchPointer(layer, 'pointerdown', { clientX: 360, clientY: 180, button: 0 })
+    await ackOutbox(overlay, host)
     ;(shadow.querySelector('.pop-input') as HTMLTextAreaElement).value = 'Late guide comment'
     ;(shadow.querySelector('.btn-pri') as HTMLButtonElement).click()
 
     await vi.waitFor(() => {
-      expect(host.getAttribute(OUTBOX_ATTR)).toBeTruthy()
+      expect(readOutbox(host).some((e) => e.kind === 'annotation')).toBe(true)
     })
-    const saveQueue = JSON.parse(host.getAttribute(OUTBOX_ATTR) as string) as Array<{
-      reqId: string
-    }>
+    const save = readOutbox(host).find((e) => e.kind === 'annotation') as OutboxEntry
     host.removeAttribute(OUTBOX_ATTR)
 
     // Reopen guide popover and delete guide BEFORE the in-flight save ack arrives
@@ -597,22 +664,18 @@ describe('TroupeAnnotationOverlay', () => {
     // Late save ack arrives for the already-deleted guide
     overlay.dispatch({
       type: 'outbox_ack',
-      reqId: saveQueue[0].reqId,
+      reqId: save.reqId,
       ok: true,
       id: 'ann-late-guide',
       sessionId: 'sess-g-late'
     })
 
     await vi.waitFor(() => {
-      expect(host.getAttribute(OUTBOX_ATTR)).toBeTruthy()
+      expect(findAction(readOutbox(host), 'annotations_removed')).toBeTruthy()
     })
     expect(shadow.querySelectorAll('.pin').length).toBe(0)
-    const cleanupQueue = JSON.parse(host.getAttribute(OUTBOX_ATTR) as string) as Array<{
-      kind: string
-      payload: { output: string }
-    }>
-    expect(cleanupQueue[0].kind).toBe('action')
-    expect(JSON.parse(cleanupQueue[0].payload.output)).toMatchObject({
+    const cleanup = findAction(readOutbox(host), 'annotations_removed') as OutboxEntry
+    expect(actionOutput(cleanup)).toMatchObject({
       kind: 'annotations_removed',
       ids: ['ann-late-guide']
     })
