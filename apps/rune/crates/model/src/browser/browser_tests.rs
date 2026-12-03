@@ -179,3 +179,14 @@ fn recent_age_matches_start_page_buckets() {
     assert_eq!(super::format_recent_age(now, now - 3 * 3_600_000), "3h ago");
     assert_eq!(super::format_recent_age(now, now - 2 * 86_400_000), "2d ago");
 }
+
+#[test]
+fn debug_console_keeps_the_newest_rows() {
+    let mut rows = Vec::new();
+    for n in 0..100 {
+        super::push_debug_row(&mut rows, n);
+    }
+    assert_eq!(rows.len(), super::DEBUG_CONSOLE_ROWS);
+    assert_eq!(rows.first(), Some(&20));
+    assert_eq!(rows.last(), Some(&99));
+}

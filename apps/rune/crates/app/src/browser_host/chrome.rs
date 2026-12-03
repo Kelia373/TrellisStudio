@@ -281,7 +281,7 @@ impl State {
             })
         };
         let can_drive = has_url && !read_only;
-        Menu::new(key.clone())
+        let mut menu = Menu::new(key.clone())
             .name("More browser actions")
             .width(240.0)
             .open(self.overlays.is_open(&key))
@@ -326,23 +326,27 @@ impl State {
                 .icon(&i::EXTERNAL_LINK)
                 .disabled(!has_url),
             )
-            .separator()
-            .item(
+            .separator();
+        // React offers the debug console in dev builds only, and a release
+        // server refuses `browser_tab_debug_eval`.
+        if cfg!(debug_assertions) {
+            menu = menu.item(
                 item("Debug console", |s, id| s.browser_toggle_debug_console(id))
                     .icon(&i::BUG)
                     .disabled(!can_drive),
-            )
-            .item(
-                item("Hard reload", |s, id| s.browser_history(id, "hardReload"))
-                    .icon(&i::REFRESH_CW)
-                    .shortcut(if rune::KeyPlatform::current() == rune::KeyPlatform::Mac {
-                        "⇧⌘R".to_owned()
-                    } else {
-                        "Ctrl+Shift+R".to_owned()
-                    })
-                    .disabled(!can_drive),
-            )
-            .build(t, layer, trigger)
+            );
+        }
+        menu.item(
+            item("Hard reload", |s, id| s.browser_history(id, "hardReload"))
+                .icon(&i::REFRESH_CW)
+                .shortcut(if rune::KeyPlatform::current() == rune::KeyPlatform::Mac {
+                    "⇧⌘R".to_owned()
+                } else {
+                    "Ctrl+Shift+R".to_owned()
+                })
+                .disabled(!can_drive),
+        )
+        .build(t, layer, trigger)
     }
 
     /// The find bar under the toolbar: query, `n/m`, previous, next, close.

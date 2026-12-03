@@ -432,6 +432,7 @@ async fn read_only_connection_is_refused_every_pane_request_and_screencast_watch
             json!({ "tabId": USER_TAB, "width": 800, "height": 600 }),
         ),
         ("browser_tab_input", input_payload(USER_TAB)),
+        ("browser_list_local_servers", json!({})),
     ] {
         let frame = json!({ "id": "ro", "type": req_type, "payload": payload }).to_string();
         assert!(dispatch_connection_text(&frame, &mut conn, &env, &exec).await);
@@ -675,6 +676,9 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
     // Owner with same principal passes authz on all control requests (reaches absent engine -> not_found).
     for (req_type, payload) in [
         ("browser_tab_history", json!({ "tabId": USER_TAB, "action": "back", "projectId": "proj-1" })),
+        ("browser_tab_history", json!({ "tabId": USER_TAB, "action": "stop", "projectId": "proj-1" })),
+        #[cfg(debug_assertions)]
+        ("browser_tab_debug_eval", json!({ "tabId": USER_TAB, "expression": "1", "projectId": "proj-1" })),
         ("browser_tab_zoom", json!({ "tabId": USER_TAB, "factor": 1.25, "projectId": "proj-1" })),
         ("browser_tab_find", json!({ "tabId": USER_TAB, "query": "hello", "projectId": "proj-1" })),
         ("browser_tab_clipboard", json!({ "tabId": USER_TAB, "action": "copy", "projectId": "proj-1" })),
@@ -708,6 +712,29 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
     )
     .await;
     assert_eq!(err_code(&big_find), "unsupported");
+
+    #[cfg(debug_assertions)]
+    {
+        let at_cap = "1".repeat(debug::MAX_DEBUG_EXPRESSION);
+        let reply = handle_with_host(
+            "dc".into(),
+            "browser_tab_debug_eval",
+            &json!({ "tabId": USER_TAB, "expression": at_cap, "projectId": "proj-1" }),
+            &owner_env,
+            &rig.host,
+        )
+        .await;
+        assert_eq!(err_code(&reply), "not_found", "a 16 KiB expression passes the size check");
+        let big_eval = handle_with_host(
+            "be".into(),
+            "browser_tab_debug_eval",
+            &json!({ "tabId": USER_TAB, "expression": format!("{at_cap}1"), "projectId": "proj-1" }),
+            &owner_env,
+            &rig.host,
+        )
+        .await;
+        assert_eq!(err_code(&big_eval), "unsupported");
+    }
 
     let escape_upload = handle_with_host(
         "eu".into(),
@@ -875,6 +902,7 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
             ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "forward" })),
             ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "reload" })),
             ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "stop" })),
+            #[cfg(debug_assertions)]
             ("browser_tab_debug_eval", json!({ "tabId": AGENT_TAB, "expression": "1" })),
             ("browser_tab_zoom", json!({ "tabId": AGENT_TAB, "factor": 1.25 })),
             ("browser_tab_find", json!({ "tabId": AGENT_TAB, "query": "hello" })),
@@ -910,4 +938,49 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
         let reply = handle_with_host("c".into(), driving[0].0, &driving[0].1, &env, &rig.host).await;
         assert_eq!(err_code(&reply), "forbidden");
     });
+}
+
+/// The start page's server probe answers writers only, as `browser_tab_open`
+/// does, and takes no payload fields.
+#[tokio::test]
+async fn local_server_probe_requires_write_access() {
+    let rig = TestRig::new().await;
+    let (writer, _tx1, _rx1) = rig.client_env(&[], Some("device-a"));
+    let reply = handle_with_host("ls".into(), "browser_list_local_servers", &json!({}), &writer, &rig.host).await;
+    assert!(reply.ok, "a writer gets the probe");
+    assert!(reply.payload.as_ref().and_then(|p| p.get("servers")).is_some_and(Value::is_array));
+
+    let malformed =
+        handle_with_host("lm".into(), "browser_list_local_servers", &json!({ "ports": [22] }), &writer, &rig.host).await;
+    assert_eq!(err_code(&malformed), "unsupported");
+
+    for principal in [None, Some("remote-read-only")] {
+        let (env, _tx, _rx) = rig.client_env(&[], None);
+        if let Some(principal) = principal {
+            let _ = env.browser_principal.set(principal.into());
+        }
+        let refused = handle_with_host("lr".into(), "browser_list_local_servers", &json!({}), &env, &rig.host).await;
+        assert_eq!(err_code(&refused), "forbidden", "principal {principal:?}");
+    }
+}
+
+/// A release server has no debug console: even the tab's owner is refused,
+/// as the desktop app refuses DevTools outside debug builds.
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+async fn release_build_refuses_debug_eval() {
+    let rig = TestRig::new().await;
+    let _dir = register_project(&rig, "proj-1");
+    rig.host.claim_user_tab(USER_TAB, TabOwner::project_only("proj-1", Some("host-token".into())));
+    rig.host.mark_test_tab_live(USER_TAB);
+    let (owner_env, _tx, _rx) = rig.client_env(&[], Some("device-a"));
+    let reply = handle_with_host(
+        "rd".into(),
+        "browser_tab_debug_eval",
+        &json!({ "tabId": USER_TAB, "expression": "1", "projectId": "proj-1" }),
+        &owner_env,
+        &rig.host,
+    )
+    .await;
+    assert_eq!(err_code(&reply), "unsupported");
 }

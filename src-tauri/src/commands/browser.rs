@@ -540,6 +540,12 @@ pub async fn browser_list_local_servers(
     webview: Webview,
 ) -> Result<IpcResult<Vec<LocalDevServer>>, String> {
     require_main_webview(&webview, "browser_list_local_servers")?;
+    Ok(IpcResult::success(list_local_dev_servers().await))
+}
+
+/// The start page's local server probe, shared by the desktop command and
+/// the `/ws` `browser_list_local_servers` request.
+pub(crate) async fn list_local_dev_servers() -> Vec<LocalDevServer> {
     let mut handles = Vec::with_capacity(LOCAL_DEV_PORTS.len());
     for &(port, label) in LOCAL_DEV_PORTS {
         handles.push(tokio::spawn(async move {
@@ -559,7 +565,7 @@ pub async fn browser_list_local_servers(
             found.push(server);
         }
     }
-    Ok(IpcResult::success(found))
+    found
 }
 
 /// Probe whether a specific localhost TCP port is accepting connections.

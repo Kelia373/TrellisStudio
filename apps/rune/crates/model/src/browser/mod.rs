@@ -428,6 +428,16 @@ pub struct LocalDevServer {
     pub label: String,
 }
 
+/// Rows the page debug console keeps.
+pub const DEBUG_CONSOLE_ROWS: usize = 80;
+
+/// Appends a debug console row, dropping the oldest past [`DEBUG_CONSOLE_ROWS`].
+pub fn push_debug_row<T>(rows: &mut Vec<T>, row: T) {
+    rows.push(row);
+    let excess = rows.len().saturating_sub(DEBUG_CONSOLE_ROWS);
+    rows.drain(..excess);
+}
+
 /// Formats a recent-page timestamp as the short relative age the browser
 /// start page shows (`now`, minutes, hours, days), matching the React client.
 #[must_use]
@@ -506,3 +516,7 @@ pub fn describe_failure(failure: &BrowserPolicyFailure) -> String {
         _ => failure.message.clone(),
     }
 }
+
+#[cfg(test)]
+#[path = "browser_tests.rs"]
+mod tests;

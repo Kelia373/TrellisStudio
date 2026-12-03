@@ -30,7 +30,6 @@ const MAX_CLIPBOARD_TEXT: usize = 64 * 1024;
 const MAX_DIALOG_TEXT: usize = 4096;
 const MAX_SELECTOR: usize = 512;
 const MAX_CHOSEN_FILES: usize = 32;
-const MAX_DEBUG_EXPRESSION: usize = 16 * 1024;
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 2.0;
 
@@ -130,17 +129,6 @@ pub(super) struct ScreenshotPayload {
     project_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct DebugEvalPayload {
-    tab_id: String,
-    expression: String,
-    #[serde(default)]
-    session_id: Option<String>,
-    #[serde(default)]
-    project_id: Option<String>,
-}
-
 pub(super) async fn dispatch(
     host: &Arc<BrowserHost>,
     type_: &str,
@@ -155,7 +143,6 @@ pub(super) async fn dispatch(
         "browser_tab_dialog" => dialog(host, parse(payload), env).await,
         "browser_tab_file_chooser" => file_chooser(host, parse(payload), env).await,
         "browser_tab_screenshot" => screenshot(host, parse(payload), env).await,
-        "browser_tab_debug_eval" => debug_eval(host, parse(payload), env).await,
         _ => Err((
             WsErrorCode::Unsupported,
             "unknown browser pane request".to_string(),
@@ -311,47 +298,6 @@ async fn zoom(
     )
     .await?;
     Ok(json!({ "zoomFactor": factor }))
-}
-
-async fn debug_eval(
-    host: &Arc<BrowserHost>,
-    payload: Result<DebugEvalPayload, (WsErrorCode, String)>,
-    env: &HandlerEnv,
-) -> PaneResult {
-    let payload = payload?;
-    if payload.expression.len() > MAX_DEBUG_EXPRESSION {
-        return Err((
-            WsErrorCode::Unsupported,
-            "debug expression is too long".to_string(),
-        ));
-    }
-    let tabs = drivable_tab(
-        host,
-        &payload.tab_id,
-        payload.session_id.as_deref(),
-        payload.project_id.as_deref(),
-        env,
-    )?;
-    isolated_eval(
-        &tabs,
-        &payload.tab_id,
-        r#"function(p) {
-            const render = (value) => {
-                if (typeof value === 'string') return value;
-                if (value === undefined) return 'undefined';
-                try { return JSON.stringify(value, null, 2) ?? String(value); }
-                catch (_) { return String(value); }
-            };
-            try {
-                const value = (0, eval)(p.expression);
-                return { ok: true, result: render(value) };
-            } catch (error) {
-                return { ok: false, error: error && error.message ? String(error.message) : String(error) };
-            }
-        }"#,
-        json!({ "expression": payload.expression }),
-    )
-    .await
 }
 
 async fn find(

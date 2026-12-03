@@ -9,7 +9,8 @@
 //! every tab.
 
 use model::browser::{
-    BrowserDialogKind, MAX_CHOSEN_FILES, SessionEvent, resolve_chosen_files, step_session,
+    BrowserDialogKind, MAX_CHOSEN_FILES, SessionEvent, push_debug_row, resolve_chosen_files,
+    step_session,
 };
 use model::workspace::Tab;
 use rune::TextEdit;
@@ -193,8 +194,7 @@ impl State {
             return;
         }
         if let Some(rt) = self.browser.panes.get_mut(tab_id) {
-            rt.debug_entries.push((true, true, expression.clone()));
-            rt.debug_entries.truncate(80);
+            push_debug_row(&mut rt.debug_entries, (true, true, expression.clone()));
             rt.debug_edit = TextEdit::new("");
         }
         let payload =
@@ -236,11 +236,7 @@ impl State {
             Err(e) => (false, false, e.message),
         };
         if let Some(rt) = self.browser.panes.get_mut(tab_id) {
-            rt.debug_entries.push(row);
-            if rt.debug_entries.len() > 80 {
-                let excess = rt.debug_entries.len() - 80;
-                rt.debug_entries.drain(0..excess);
-            }
+            push_debug_row(&mut rt.debug_entries, row);
         }
     }
 

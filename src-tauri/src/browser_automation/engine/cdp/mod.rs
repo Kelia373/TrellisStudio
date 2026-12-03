@@ -24,6 +24,10 @@ pub enum CdpMethod {
     PageGetFrameTree,
     PageCreateIsolatedWorld,
     RuntimeCallFunctionOn,
+    /// Main-world evaluation for the browser pane's debug console, which
+    /// exists only in debug builds (as the desktop app's DevTools do).
+    #[cfg(debug_assertions)]
+    RuntimeEvaluate,
     InputDispatchMouseEvent,
     InputDispatchKeyEvent,
     InputInsertText,
@@ -71,6 +75,8 @@ impl CdpMethod {
             CdpMethod::PageGetFrameTree => "Page.getFrameTree",
             CdpMethod::PageCreateIsolatedWorld => "Page.createIsolatedWorld",
             CdpMethod::RuntimeCallFunctionOn => "Runtime.callFunctionOn",
+            #[cfg(debug_assertions)]
+            CdpMethod::RuntimeEvaluate => "Runtime.evaluate",
             CdpMethod::InputDispatchMouseEvent => "Input.dispatchMouseEvent",
             CdpMethod::InputDispatchKeyEvent => "Input.dispatchKeyEvent",
             CdpMethod::InputInsertText => "Input.insertText",
