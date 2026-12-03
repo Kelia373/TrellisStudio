@@ -86,6 +86,8 @@ pub struct HandoffUi {
     hydration: HashMap<String, Hydration>,
     wait: Option<Wait>,
     sign_in: Option<SignIn>,
+    /// Projects whose last links write failed and was sent again once.
+    rewritten: std::collections::HashSet<String>,
     /// The Resolve comments picker: its item and the threads switched on.
     pub(crate) resolve: Option<crate::github_handoff_pr::ResolvePick>,
     /// PR step requests made with no host link, for the tests.
@@ -144,10 +146,23 @@ impl State {
     pub(crate) fn github_links_replied(&mut self, call: LinksCall, result: Result<Option<Value>, WsError>) {
         let project = match call {
             LinksCall::Write(project) => {
-                if let Err(e) = result {
-                    log::warn!("[github] saving the chat links failed: {}", e.code);
+                match result {
+                    Ok(_) => {
+                        self.github.handoff.rewritten.remove(&project);
+                        log::info!("[github] chat links of {project} saved");
+                    }
+                    // One more try with the list as it is now; a second failure is left to the
+                    // next link change, which writes the whole list again.
+                    Err(e) if self.github.handoff.rewritten.insert(project.clone()) => {
+                        log::warn!("[github] saving the chat links failed: {}; trying again", e.code);
+                        self.github_write_links(&project);
+                    }
+                    Err(e) => {
+                        log::warn!("[github] saving the chat links failed again: {}", e.code);
+                        self.toast_error("Couldn't save this project's linked chats", "");
+                    }
                 }
-                return log::info!("[github] chat links of {project} saved");
+                return;
             }
             LinksCall::Read(project) => project,
         };
@@ -189,9 +204,31 @@ impl State {
     /// The store's `link`: held, then the whole list written.
     fn github_link(&mut self, project: &str, link: ChatLink) {
         let next = ho::link(self.github_links(project), link);
-        self.set_links(project, next.clone());
-        let value = serde_json::to_value(&next).unwrap_or(Value::Array(Vec::new()));
+        self.set_links(project, next);
+        self.github_write_links(project);
+    }
+
+    fn github_write_links(&mut self, project: &str) {
+        let value = serde_json::to_value(self.github_links(project)).unwrap_or(Value::Array(Vec::new()));
         self.write(&links_key(project), value, crate::sync::Pending::GithubLinks(LinksCall::Write(project.to_owned())));
+    }
+
+    /// A chat deleted from the rail: its links go (`unlink`), so it never lists again.
+    pub(crate) fn github_unlink_chat(&mut self, session_id: &str) {
+        let projects: Vec<String> = self
+            .github
+            .handoff
+            .links
+            .iter()
+            .filter(|(_, links)| links.iter().any(|l| l.session_id == session_id))
+            .map(|(p, _)| p.clone())
+            .collect();
+        self.chat.acp.book.read_only_guards.remove(session_id);
+        for project in projects {
+            let next = ho::unlink(self.github_links(&project), session_id);
+            self.set_links(&project, next);
+            self.github_write_links(&project);
+        }
     }
 
     /// The hand-off running for the item tab `key`, for the bar's spinner.
@@ -385,6 +422,9 @@ impl State {
     /// Sign in (`openGithubSignInTerminal`): a terminal in the project's working copy, then
     /// the login command typed into its shell once it prints its prompt.
     pub fn github_sign_in(&mut self, login_command: &str) {
+        if matches!(self.github.handoff.sign_in, Some(SignIn::Spawning { .. })) {
+            return log::info!("[github] the sign-in terminal is already opening");
+        }
         if !ho::login_command_ok(login_command) {
             log::warn!("[github] refused a GitHub login command that is empty or carries control characters");
             return self.toast_error(SIGN_IN_FAILED, "");

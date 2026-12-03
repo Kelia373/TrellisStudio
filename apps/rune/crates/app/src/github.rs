@@ -353,10 +353,11 @@ impl State {
         }
         if let Some(at) = self.github_visible_item() {
             next.extend(self.github_item_tick(&at));
-            // The item's Linked chats and hand-offs read the project's links.
-            if let Some(project) = self.active_project().map(|p| p.id.clone()) {
-                self.github_hydrate_links(&project);
-            }
+        }
+        // The shown project's links: Linked chats and hand-offs read them, and so does the
+        // send path, for the read-only guard of a restored Ask chat's first turn.
+        if let Some(project) = self.active_project().map(|p| p.id.clone()) {
+            self.github_hydrate_links(&project);
         }
         next.into_iter().reduce(f64::min)
     }

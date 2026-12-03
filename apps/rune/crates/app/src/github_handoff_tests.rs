@@ -128,6 +128,13 @@ fn ask_waits_for_the_links_then_starts_a_linked_chat_with_its_question_as_a_draf
     assert!(s.chat.acp.book.read_only_guards["chat-ask"].contains("gh issue view 12 --repo acme/app"));
     let linked = s.github_linked_chats("p-a", "github.com/acme/app#12");
     assert_eq!(linked.iter().map(|l| (l.link.session_id.as_str(), l.link.action)).collect::<Vec<_>>(), [("chat-ask", Action::Ask)]);
+    // Deleting the chat from the rail drops its link and guard, and saves the list.
+    s.sync.sent.clear();
+    s.github_unlink_chat("chat-ask");
+    assert!(s.github_linked_chats("p-a", "github.com/acme/app#12").is_empty());
+    assert!(!s.chat.acp.book.read_only_guards.contains_key("chat-ask"));
+    let (_, write) = links_call(&s, WsRequestType::StoreWrite).expect("the list is saved");
+    assert_eq!(model::persistence::unwrap_stored(write["value"].clone()), json!([]));
 }
 
 #[test]
@@ -207,6 +214,9 @@ fn sign_in_opens_a_named_terminal_and_types_the_login_command_once_the_shell_pri
     let mut s = ready(&item);
     s.terms.sent.clear();
     s.github_sign_in("gh auth login --hostname github.com");
+    s.github_sign_in("gh auth login --hostname github.com");
+    let spawns = s.terms.sent.iter().filter(|c| matches!(c, TermCommand::Call { kind: WebTerminalRequestType::Spawn, .. })).count();
+    assert_eq!(spawns, 1, "a second press while it opens adds no terminal");
     let call = s
         .terms
         .sent
