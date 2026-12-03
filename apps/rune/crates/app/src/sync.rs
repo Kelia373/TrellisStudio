@@ -936,6 +936,10 @@ impl State {
                 }
                 ui::workspace::Request::DetectShells => self.detect_shells(),
                 ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
+                ui::workspace::Request::RenameTerminal { terminal_id, name } => self.rename_terminal(&terminal_id, &name),
+                ui::workspace::Request::KillTerminal { terminal_id } => self.kill_terminal_process(&terminal_id),
+                ui::workspace::Request::ReloadChat { session_id } => self.reload_chat(&session_id),
+                ui::workspace::Request::SaveAndCloseBulk { tabs } => self.save_and_close_bulk(tabs),
             }
         }
         asked

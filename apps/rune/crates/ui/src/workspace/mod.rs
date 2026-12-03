@@ -8,6 +8,9 @@
 //! record (`model::persistence`) and drains [`Workspace::requests`] for what needs the server.
 //! [`view`] draws it for an app state `S` reached through a lens.
 
+mod chrome;
+#[cfg(test)]
+mod context_menu_tests;
 mod dnd;
 mod tab_scroll;
 mod view;
@@ -21,8 +24,8 @@ use std::collections::BTreeMap;
 
 use model::persistence::{self, Files, Hydrated, Record};
 use model::workspace::{self as store, Event, PaneNode, Position, ProjectWorkspace, Tab};
-use model::{Effect, Ids};
-use rune::Tx;
+use model::{Effect, Ids, Level};
+use rune::{PointerPress, TextEdit, Tx};
 
 pub use dnd::{DropTarget, Geometry, Side, zone_at, zone_rect};
 pub use view::{Slots, resized, view};
@@ -48,6 +51,15 @@ pub enum Request {
     NewBrowser { pane: String },
     /// Write `content` to `path` (the unsaved-changes dialog's Save), then close its tab.
     SaveAndClose { path: String, content: String },
+    /// A terminal tab's inline Rename committed this name.
+    RenameTerminal { terminal_id: String, name: String },
+    /// A terminal tab's Kill Process: kill the PTY and leave the tab open with its exit state.
+    KillTerminal { terminal_id: String },
+    /// A chat tab's Reload this chat.
+    ReloadChat { session_id: String },
+    /// The bulk-close dialog's Save & Close: save every dirty editor among these tabs, then
+    /// close them all. Nothing closes when one save fails.
+    SaveAndCloseBulk { tabs: Vec<Tab> },
 }
 
 /// A shell the "New terminal with" submenu offers (`ShellInfo`).
@@ -84,6 +96,31 @@ pub struct NewTab {
     pub shells: Shells,
     /// The key of the launcher composer's field, focused when New chat opens the launcher.
     pub launcher_field: Option<String>,
+}
+
+/// A tab's context menu, opened at the window point its secondary press gave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabMenuAt {
+    pub pane: String,
+    pub tab: String,
+    pub at: PointerPress,
+}
+
+/// A terminal tab's inline rename (`TerminalTabInline`'s editing input).
+pub struct TabRename {
+    pub terminal: String,
+    pub original: String,
+    pub edit: TextEdit,
+}
+
+/// The aggregate bulk-close confirmation (`useBulkTabClose`): every target, how many
+/// terminals and dirty editors it covers, and whether its saves are on the wire.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BulkClose {
+    pub tabs: Vec<Tab>,
+    pub terminal_count: usize,
+    pub dirty_paths: Vec<String>,
+    pub saving: bool,
 }
 
 /// A tab under the pointer, from press to release.
@@ -151,6 +188,14 @@ pub struct Workspace {
     pub sizing: Option<Sizing>,
     /// The pane whose `+` menu is open.
     pub menu: Option<String>,
+    /// The tab context menu open over a tab.
+    pub tab_menu: Option<TabMenuAt>,
+    /// A terminal tab being renamed inline.
+    pub rename: Option<TabRename>,
+    /// A bulk close waiting for its aggregate confirmation or saves.
+    pub bulk_close: Option<BulkClose>,
+    /// What an inline rename edits when its tab closed mid-frame.
+    pub spare_rename: TextEdit,
     /// The file whose unsaved-changes dialog is open.
     pub confirm_close: Option<String>,
     /// `confirmTerminalClose`: a terminal tab's close asks first. The app keeps it in step
@@ -178,6 +223,10 @@ impl Workspace {
             drag: None,
             sizing: None,
             menu: None,
+            tab_menu: None,
+            rename: None,
+            bulk_close: None,
+            spare_rename: TextEdit::new(""),
             confirm_close: None,
             confirm_terminal_close: true,
             confirm_terminal: None,
@@ -366,6 +415,115 @@ impl Workspace {
 
     pub fn cancel_close(&mut self) {
         self.confirm_close = None;
+    }
+
+    /// Open a tab's context menu. Opening it activates the tab, as the press that opened it did.
+    pub fn open_tab_menu(&mut self, pane: &str, tab: &str, at: PointerPress) {
+        self.end_rename(true);
+        self.select(pane, tab);
+        self.tab_menu = Some(TabMenuAt { pane: pane.to_owned(), tab: tab.to_owned(), at });
+    }
+
+    /// Start a terminal tab's inline rename with its whole name selected.
+    pub fn start_rename(&mut self, terminal: &str, current: &str) {
+        self.end_rename(true);
+        let mut edit = TextEdit::new(current);
+        edit.anchor = 0;
+        edit.focus = current.len();
+        self.rename = Some(TabRename { terminal: terminal.to_owned(), original: current.to_owned(), edit });
+    }
+
+    /// Return commits a non-blank, changed name (`renameTerminal`); Escape cancels.
+    pub fn end_rename(&mut self, commit: bool) {
+        let Some(rename) = self.rename.take() else { return };
+        let name = rename.edit.text.trim();
+        if commit && !name.is_empty() && name != rename.original {
+            self.requests.push(Request::RenameTerminal { terminal_id: rename.terminal, name: name.to_owned() });
+        }
+    }
+
+    /// `Close Other …` / `Close All …`: close these targets through one aggregate
+    /// confirmation when any terminal or dirty editor needs one; otherwise close them now.
+    pub fn close_many(&mut self, tab_ids: Vec<String>) {
+        self.tab_menu = None;
+        let tabs: Vec<Tab> = tab_ids.iter().filter_map(|id| self.tab(id)).collect();
+        self.logs.push(Effect::Log {
+            level: Level::Info,
+            source: "WorkspaceTabBar.bulkClose".to_owned(),
+            message: format!("bulk close requested: {} tab(s)", tabs.len()),
+        });
+        if tabs.is_empty() {
+            return;
+        }
+        let terminal_count = tabs.iter().filter(|tab| matches!(tab, Tab::Terminal { .. })).count();
+        let dirty_paths: Vec<String> = tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Editor { file_path, .. } if self.files.get(file_path).is_some_and(|f| f.needs_attention()) => Some(file_path.clone()),
+                _ => None,
+            })
+            .collect();
+        if (self.confirm_terminal_close && terminal_count > 0) || !dirty_paths.is_empty() {
+            if self.bulk_close.is_some() {
+                self.logs.push(Effect::Log {
+                    level: Level::Warn,
+                    source: "WorkspaceLayout.bulkClose".to_owned(),
+                    message: "bulk close requested while an aggregate close dialog is already open".to_owned(),
+                });
+                return;
+            }
+            self.bulk_close = Some(BulkClose { tabs, terminal_count, dirty_paths, saving: false });
+            return;
+        }
+        self.close_tabs_now(&tabs);
+    }
+
+    fn close_tabs_now(&mut self, tabs: &[Tab]) {
+        for tab in tabs {
+            if let Some(current) = self.tab(tab.id()) {
+                self.close_now(&current);
+            }
+        }
+    }
+
+    /// The aggregate dialog's confirm. Dirty editors save first; everything else closes now.
+    pub fn bulk_close_confirm(&mut self) {
+        let Some(bulk) = self.bulk_close.as_mut() else { return };
+        if bulk.saving {
+            return;
+        }
+        if bulk.dirty_paths.is_empty() {
+            let bulk = self.bulk_close.take().unwrap_or(BulkClose { tabs: Vec::new(), terminal_count: 0, dirty_paths: Vec::new(), saving: false });
+            self.close_tabs_now(&bulk.tabs);
+            return;
+        }
+        bulk.saving = true;
+        self.requests.push(Request::SaveAndCloseBulk { tabs: bulk.tabs.clone() });
+    }
+
+    /// The aggregate dialog's Don't Save: every target closes, dropping the dirty drafts it covered.
+    pub fn bulk_close_discard(&mut self) {
+        if let Some(bulk) = self.bulk_close.take() {
+            self.close_tabs_now(&bulk.tabs);
+        }
+    }
+
+    pub fn bulk_close_cancel(&mut self) {
+        if self.bulk_close.as_ref().is_some_and(|bulk| !bulk.saving) {
+            self.bulk_close = None;
+        }
+    }
+
+    /// Every bulk save landed: the confirmed tabs close together.
+    pub fn bulk_close_saved(&mut self) {
+        if let Some(bulk) = self.bulk_close.take() {
+            self.close_tabs_now(&bulk.tabs);
+        }
+    }
+
+    /// A bulk save failed before any tab closed.
+    pub fn bulk_close_failed(&mut self) {
+        self.bulk_close = None;
     }
 
     /// `showAgentLauncher`: the launcher over `pane` (a pane with no tab shows it already).

@@ -368,6 +368,22 @@ impl State {
         !closed.is_empty()
     }
 
+    /// A tab's inline Rename committed (`renameTerminal`): the layout autosave carries it.
+    pub(crate) fn rename_terminal(&mut self, id: &str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        log::info!("[term] renamed a terminal from its tab");
+        self.terms.names.insert(id.to_owned(), name.to_owned());
+    }
+
+    /// A tab menu's Kill Process: kill the PTY and leave the tab open to show its exit state.
+    pub(crate) fn kill_terminal_process(&mut self, id: &str) {
+        log::info!("[term] killing a terminal process from its tab menu");
+        self.terms.request(WebTerminalRequestType::Kill, json!({ "terminalId": id }), true);
+    }
+
     /// A key while terminal `id` has focus: true when the terminal took it.
     pub(crate) fn terminal_key(&mut self, id: &str, key: &KeyEvent, tx: &mut Tx) -> bool {
         if self.terms.editor.lines.contains_key(id) {
