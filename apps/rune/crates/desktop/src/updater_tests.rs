@@ -57,13 +57,18 @@ fn the_source_is_the_channel_unless_overridden() {
 
 #[test]
 fn the_classic_app_puts_installs_beside_its_own() {
-    let data = PathBuf::from("/data");
-    let classic = crate::switch_back::classic_exe(|name| (name == crate::switch_back::CLASSIC_EXE_ENV).then(|| "/opt/troupe".to_owned())).unwrap();
+    // Absolute on every OS (`/opt/troupe` is not absolute on Windows).
+    let base = std::env::temp_dir();
+    let data = base.join("data");
+    let classic_exe = base.join("troupe-classic");
+    let exe = base.join("troupe-rune");
+    let given = classic_exe.to_string_lossy().into_owned();
+    let classic = crate::switch_back::classic_exe(|name| (name == crate::switch_back::CLASSIC_EXE_ENV).then(|| given.clone())).unwrap();
     assert_eq!(
-        mode_for(&data, Some(classic.clone()), Some("/x/troupe-rune".into())),
-        Some(Mode::Classic { root: "/data/rune".into(), classic })
+        mode_for(&data, Some(classic.clone()), Some(exe.clone())),
+        Some(Mode::Classic { root: data.join("rune"), classic })
     );
-    assert_eq!(mode_for(&data, None, Some("/x/troupe-rune".into())), Some(Mode::Standalone { exe: "/x/troupe-rune".into() }));
+    assert_eq!(mode_for(&data, None, Some(exe.clone())), Some(Mode::Standalone { exe }));
 }
 
 #[test]
