@@ -8968,6 +8968,7 @@ dependencies = [
  "tracing-subscriber",
  "troupe-comu-engine",
  "troupe-protocol",
+ "troupe-update",
  "url",
  "uuid",
  "webkit2gtk",
@@ -9527,6 +9528,21 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "troupe-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "flate2",
+ "minisign-verify",
+ "serde",
+ "sha2 0.10.9",
+ "tar",
+ "url",
+ "zip 2.4.2",
 ]
 
 [[package]]

@@ -1,0 +1,126 @@
+//! Atomic binary swap with rollback: `<bin>.new` -> fsync -> current to `<bin>.old` -> `.new`
+//! to current.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+
+/// Sibling path: `<binary>.new` / `<binary>.old` (ASCII suffix append).
+pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{suffix}", path.to_string_lossy()))
+}
+
+/// Atomically replace `binary_path` with `new_bytes`, keeping the previous
+/// binary at `<binary>.old` for rollback. Writes `<binary>.new`, fsyncs, then
+/// renames current → `.old` and `.new` → current; if the second rename fails
+/// the `.old` is restored so the deployment is never left without a binary.
+/// On Unix the new binary is made executable.
+pub fn atomic_swap(binary_path: &Path, new_bytes: &[u8]) -> Result<PathBuf> {
+    let new_path = sibling(binary_path, ".new");
+    let old_path = sibling(binary_path, ".old");
+    // Capture the running binary's mode before renaming it away so the promoted
+    // file inherits the operator's chosen permissions (not a hardcoded 0o755).
+    let prev_mode = preserved_mode(binary_path);
+
+    {
+        let mut file = std::fs::File::create(&new_path)
+            .with_context(|| format!("failed to create {}", new_path.display()))?;
+        use std::io::Write;
+        file.write_all(new_bytes)
+            .with_context(|| format!("failed to write {}", new_path.display()))?;
+        // Durability: the downloaded bytes must reach disk before the rename.
+        file.sync_all()
+            .with_context(|| format!("failed to fsync {}", new_path.display()))?;
+    }
+
+    // Drop a stale `.old` from a prior (aborted) swap so the rename below lands.
+    if old_path.exists() {
+        std::fs::remove_file(&old_path)
+            .with_context(|| format!("remove stale {}", old_path.display()))?;
+    }
+
+    // Preserve the running binary for rollback before promoting the new one.
+    if binary_path.exists() {
+        std::fs::rename(binary_path, &old_path).with_context(|| {
+            format!("rename {} -> {}", binary_path.display(), old_path.display())
+        })?;
+    }
+
+    // Promote `.new` → current. If this fails, restore `.old` so a binary always
+    // exists at `binary_path` (never brick the deployment mid-swap). If the
+    // restore ALSO fails, the deployment has no binary — surface that
+    // double-failure loudly instead of silently swallowing it.
+    if let Err(e) = std::fs::rename(&new_path, binary_path) {
+        match std::fs::rename(&old_path, binary_path) {
+            Ok(()) => {}
+            Err(restore_err) => {
+                eprintln!(
+                    "self-update: CRITICAL — promote {} -> {} failed ({e}) \
+                     AND restore {} -> {} also failed ({restore_err}); \
+                     no binary at {} — recover the `.old` file manually",
+                    new_path.display(),
+                    binary_path.display(),
+                    old_path.display(),
+                    binary_path.display(),
+                    binary_path.display()
+                );
+            }
+        }
+        return Err(e).with_context(|| {
+            format!("rename {} -> {}", new_path.display(), binary_path.display())
+        });
+    }
+
+    make_executable(binary_path, prev_mode)?;
+    Ok(old_path)
+}
+
+/// Restore the previous binary from `<binary>.old` (manual rollback path).
+pub fn restore_previous(binary_path: &Path, old_path: &Path) -> Result<()> {
+    if !old_path.exists() {
+        bail!("no previous binary at {} to restore", old_path.display());
+    }
+    let prev_mode = preserved_mode(old_path);
+    std::fs::rename(old_path, binary_path).with_context(|| {
+        format!(
+            "restore {} -> {}",
+            old_path.display(),
+            binary_path.display()
+        )
+    })?;
+    make_executable(binary_path, prev_mode)?;
+    Ok(())
+}
+
+/// Capture a file's current Unix mode (for preserving the replaced binary's
+/// permissions across the atomic swap). `None` on non-Unix or when the file is
+/// absent.
+#[cfg(unix)]
+fn preserved_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn preserved_mode(_path: &Path) -> Option<u32> {
+    None
+}
+
+/// Apply `prev_mode` (the replaced binary's mode) to `path`, ensuring the
+/// owner-execute bit is set. Don't hardcode 0o755 — an operator may have chosen
+/// a different mode (e.g. restrict group/other) that should survive the swap;
+/// only the execute bit is added on top.
+#[cfg(unix)]
+pub fn make_executable(path: &Path, prev_mode: Option<u32>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = prev_mode.unwrap_or(0o755);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o100))
+        .with_context(|| format!("set executable perms on {}", path.display()))
+}
+
+#[cfg(not(unix))]
+pub fn make_executable(_path: &Path, _prev_mode: Option<u32>) -> Result<()> {
+    Ok(())
+}
