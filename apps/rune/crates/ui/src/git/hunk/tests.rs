@@ -94,3 +94,21 @@ fn binary_files_have_no_hunk_action() {
     assert!(files[0].binary);
     assert!(actions(diff, &files, "logo.png").is_empty());
 }
+
+#[test]
+fn partial_unstage_keeps_unselected_additions_as_context() {
+    use rune_kit::diff::{DiffState, LineRange};
+    let mut view = DiffState::new(parse(DIFF));
+    view.set_selection(Some(LineRange::line(0, LineRef::new(Side::Old, 2))));
+    let patch = selected_patch(&view, 0, 0, "foo.txt", true).unwrap();
+    assert!(patch.contains("-old line\n new line\n"));
+    assert!(!patch.contains("+new line"));
+}
+
+#[test]
+fn context_selection_has_no_partial_patch() {
+    use rune_kit::diff::{DiffState, LineRange};
+    let mut view = DiffState::new(parse(DIFF));
+    view.set_selection(Some(LineRange::line(0, LineRef::new(Side::New, 1))));
+    assert!(selected_patch(&view, 0, 0, "foo.txt", false).is_none());
+}

@@ -548,3 +548,25 @@ fn a_commit_from_a_slash_spelled_panel_folder_is_not_taken_as_stale() {
     assert!(s.git.unsent.iter().any(|(_, r)| r.path == "/git/commit"), "the panel's draft commits");
     assert_eq!(s.git.summary.text, "fix");
 }
+
+#[test]
+fn diff_layout_toggle_switches_between_inline_and_split() {
+    let mut rt = runtime_with_diff(TWO_HUNK_DIFF, false);
+    let key = rt.elements().iter().find_map(|e| e.key.as_ref().filter(|k| k.starts_with("diff-mode-")).cloned()).expect("layout toggle");
+    crate::tests::tap(&mut rt, &key);
+    assert!(rt.state.git.diff_views.values().any(|d| d.view.mode() == rune_kit::diff::DiffMode::Split));
+    crate::tests::tap(&mut rt, &key);
+    assert!(rt.state.git.diff_views.values().all(|d| d.view.mode() == rune_kit::diff::DiffMode::Unified));
+}
+
+#[test]
+fn selected_addition_builds_only_that_line_patch() {
+    use rune_kit::diff::{LineRange, LineRef, Side};
+    let mut rt = runtime_with_diff(TWO_HUNK_DIFF, false);
+    let diff = rt.state.git.diff_views.values_mut().next().expect("diff");
+    diff.view.set_selection(Some(LineRange::line(0, LineRef::new(Side::New, 2))));
+    let patch = ui::git::hunk::selected_patch(&diff.view, 0, 0, "src/a.rs", false).expect("selected patch");
+    assert!(patch.contains(" old one\n+new one\n"));
+    assert!(!patch.contains("-old one"));
+    assert!(!patch.contains("new two"));
+}

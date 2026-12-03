@@ -195,8 +195,8 @@ fn budget(header: &str) -> Option<(u32, u32)> {
 /// React's hunk button: small, bordered, uppercase, with the exact accessible label it uses.
 pub fn button(t: &Tokens, verb: &str, disabled: bool) -> El {
     let c = &t.colors;
-    let label = format!("{verb} hunk");
-    let shown = format!("{} hunk", verb.to_uppercase());
+    let label = if verb.contains("selected lines") { verb.to_owned() } else { format!("{verb} hunk") };
+    let shown = label.to_uppercase();
     let font = sans(10.0, 500.0, 12.0).tracking(0.4);
     let mut b = row()
         .role("button")
@@ -230,3 +230,52 @@ pub fn button(t: &Tokens, verb: &str, disabled: bool) -> El {
 
 #[cfg(test)]
 mod tests;
+
+/// Build a partial patch for a gutter selection in one hunk. Unselected removals
+/// become context; unselected additions stay outside the index.
+pub fn selected_patch(view: &rune_kit::diff::DiffState, file: usize, hunk: usize, path: &str, staged: bool) -> Option<String> {
+    use rune_kit::diff::LineKind;
+    let selection = view.selection()?;
+    if selection.file != file {
+        return None;
+    }
+    let hunks = &view.files().get(file)?.hunks;
+    let positions: Vec<_> = hunks.iter().flat_map(|h| &h.lines).collect();
+    let locate = |at: LineRef| positions.iter().position(|line| line.number(at.side) == Some(at.line));
+    let (a, b) = (locate(selection.start)?, locate(selection.end)?);
+    let offset: usize = hunks.iter().take(hunk).map(|h| h.lines.len()).sum();
+    let h = hunks.get(hunk)?;
+    let (mut old, mut new, mut changes) = (0, 0, 0);
+    let mut body = String::new();
+    for (i, line) in h.lines.iter().enumerate() {
+        let selected = (a.min(b)..=a.max(b)).contains(&(offset + i));
+        let prefix = match line.kind {
+            LineKind::Context => ' ',
+            LineKind::Removed if selected => {
+                changes += 1;
+                '-'
+            }
+            LineKind::Removed if staged => continue,
+            LineKind::Removed => ' ',
+            LineKind::Added if selected => {
+                changes += 1;
+                '+'
+            }
+            LineKind::Added if staged => ' ',
+            LineKind::Added => continue,
+        };
+        if prefix != '+' {
+            old += 1;
+        }
+        if prefix != '-' {
+            new += 1;
+        }
+        body.push(prefix);
+        body.push_str(&line.text);
+        body.push('\n');
+        if line.no_newline {
+            body.push_str("\\ No newline at end of file\n");
+        }
+    }
+    (changes > 0).then(|| format!("--- a/{path}\n+++ b/{path}\n@@ -{},{old} +{},{new} @@\n{body}", h.old_start, h.new_start))
+}
