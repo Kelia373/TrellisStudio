@@ -54,6 +54,7 @@ mod process_util;
 mod project_icon;
 mod pty;
 mod remote;
+mod rune_handoff;
 mod secure_storage;
 // Opt-in `termul-server` self-update subsystem. The library module itself is
 // intentionally NOT feature-gated so its full test suite — including signature
@@ -1170,7 +1171,6 @@ static RESTART_AFTER_CLEANUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// True once an exit (quit or recovery restart) has claimed the cleanup path.
-#[cfg(target_os = "windows")]
 pub(crate) fn exit_cleanup_in_progress() -> bool {
     CLEANUP_IN_PROGRESS.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -1196,7 +1196,11 @@ pub(crate) fn request_restart_after_cleanup(app: &tauri::AppHandle) -> bool {
 /// requested, otherwise exits with code 0. `CLEANUP_DONE` is already set, so
 /// the `ExitRequested` either call raises returns early.
 fn finish_exit(app: &tauri::AppHandle) {
-    if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
+    if rune_handoff::relaunch_requested() {
+        // The switch to Rune: start again once this process ends, and hand off there.
+        rune_handoff::relaunch();
+        app.exit(0);
+    } else if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
         log::warn!("[exit] cleanup finished; relaunching (restart requested)");
         app.request_restart();
     } else {
@@ -1216,6 +1220,21 @@ pub fn run() {
     // Install the panic hook before anything can panic so Rust panics are
     // captured to the log file with a backtrace (issue #244).
     logging::install_panic_hook();
+    // Before Tauri builds anything: a device that chose Rune starts it and ends here, with no
+    // window (rune_handoff).
+    let context: tauri::Context<tauri::Wry> = app_context();
+    let updater_pubkey = context
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("pubkey"))
+        .and_then(|key| key.as_str());
+    if let rune_handoff::Startup::Exit =
+        rune_handoff::at_startup(&context.config().identifier, updater_pubkey)
+    {
+        return;
+    }
     // Before any webview exists: the engines read these at creation.
     let engine_scrub = host_perimeter::scrub_engine_debug_env();
 
@@ -2183,6 +2202,11 @@ pub fn run() {
         .invoke_handler(host_perimeter::main_webview_only(tauri::generate_handler![
             // OS notification with click-to-focus (issue #865)
             commands::notification_show,
+            // The per-device switch to the Rune desktop app (rune_handoff)
+            rune_handoff::rune_handoff_status,
+            rune_handoff::rune_handoff_take_notice,
+            rune_handoff::rune_handoff_install,
+            rune_handoff::rune_handoff_switch,
             // Desktop `/ws` carrier over a Tauri `ipc::Channel`
             web::ws::channel::commands::ws_channel_open,
             web::ws::channel::commands::ws_channel_send,
@@ -2484,7 +2508,7 @@ pub fn run() {
             commands::html_preview_update,
             commands::html_preview_close,
         ]))
-        .build(app_context())
+        .build(context)
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {

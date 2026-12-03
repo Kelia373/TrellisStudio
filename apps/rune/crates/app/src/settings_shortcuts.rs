@@ -1,7 +1,9 @@
 //! The Keyboard shortcuts and About pages of App Preferences.
 
+use std::sync::OnceLock;
+
 use model::shortcuts::{Shortcut, format_key_for_display};
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 use theme::Tokens;
 use ui::settings::{card, described, group, setting};
 use ui::type_::sans;
@@ -163,10 +165,47 @@ pub fn shortcuts(s: &State, t: &'static Tokens) -> Vec<El> {
     out
 }
 
+/// The desktop's "Switch back to the classic app": set by `troupe-rune` when the classic app
+/// opened it (`TROUPE_CLASSIC_EXE`). Unset on the web, and About shows no Experimental group.
+static SWITCH_BACK: OnceLock<fn(&mut State, &mut Tx)> = OnceLock::new();
+
+/// Sets the switch back; call before the app runs.
+pub fn set_switch_back(switch_back: fn(&mut State, &mut Tx)) {
+    let _ = SWITCH_BACK.set(switch_back);
+}
+
+/// About's Experimental group (React's `ExperimentalGroup`), on a Rune the classic app opened.
+fn experimental(t: &'static Tokens) -> Option<El> {
+    let switch_back = *SWITCH_BACK.get()?;
+    let button = Button::new("Switch back")
+        .variant(ButtonVariant::Secondary)
+        .size(ButtonSize::Xs)
+        .build(t)
+        .key("switch-back-button")
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| switch_back(s, tx));
+    let row = setting(
+        t,
+        "switch-back",
+        "Switch back to the classic app",
+        "Closes Rune and opens the classic Troupe app on this computer, with the same projects and chats. It opens from now on.",
+        Some(button),
+    );
+    Some(described(
+        t,
+        "experimental",
+        "Experimental",
+        "Early previews. They may change or go away in a later build.",
+        vec![],
+        vec![card(t, "experimental-card", vec![row])],
+    ))
+}
+
 pub fn about(s: &State, t: &'static Tokens) -> Vec<El> {
     let c = &t.colors;
     // Built first: the first split section on the page draws no hairline.
-    let experimental = crate::client_switch::OFFERED.then(|| crate::client_switch::about_group(s, t));
+    // One Experimental group: the desktop's way back when the classic app opened this Rune,
+    // otherwise the web client's.
+    let experimental = experimental(t).or_else(|| crate::client_switch::OFFERED.then(|| crate::client_switch::about_group(s, t)));
     // The server's version once it is known. Until then the web client names the server alone;
     // a native build has no server read, so it names its own build instead.
     let server = match s.server_version() {
