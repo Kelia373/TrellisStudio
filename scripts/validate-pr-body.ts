@@ -124,6 +124,16 @@ export function validatePrBody(rawBody: string | undefined | null): ValidationRe
     )
   }
 
+  // 6. Proof: evidence from this branch replaces human approval of the diff.
+  const proof = sectionBody(body, 'Proof')
+  if (proof === null) {
+    errors.push('Missing "## Proof" section — restore it from the PR template.')
+  } else if (isSectionEmpty(proof)) {
+    errors.push(
+      '"## Proof" is empty. Show the command and output, or a screenshot, behind each behavior claim (see "Proof of work" in AGENTS.md).'
+    )
+  }
+
   return { ok: errors.length === 0, errors }
 }
 
