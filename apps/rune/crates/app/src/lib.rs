@@ -116,6 +116,8 @@ mod git_history_tests;
 mod git_tests;
 mod git_view;
 mod github;
+mod github_handoff;
+mod github_handoff_view;
 mod github_item_view;
 mod github_logic;
 #[cfg(test)]

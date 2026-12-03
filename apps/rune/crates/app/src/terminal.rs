@@ -182,6 +182,7 @@ impl State {
                     }
                     self.command_editor_screen(&id);
                     self.notify_terminal_output(&id, now);
+                    self.github_sign_in_output(&id);
                     redrawn.push(id)
                 }
                 TermEvent::Link(output) => self.terminal_output(output),
@@ -215,7 +216,9 @@ impl State {
                     self.terms.sessions.spawn_failed(call);
                     self.terms.restarts.remove(&call);
                     log::error!("[term] spawn failed: {} {}", e.code, e.message);
-                    self.toast_error("Couldn't open a terminal", &e.message);
+                    if !self.github_sign_in_spawn_failed(call) {
+                        self.toast_error("Couldn't open a terminal", &e.message);
+                    }
                 }
             },
             Output::Reply { call, result } if self.terms.sessions.restoring.contains_key(&call) => self.terminal_restored(call, result),
@@ -261,6 +264,7 @@ impl State {
         match restarted {
             Some(old) => self.terminal_restarted(&old, &s.id),
             None => {
+                self.github_sign_in_spawned(call, &s.id);
                 self.workspace.step(WorkspaceEvent::AddTerminalTab(s.id, pane));
             }
         }

@@ -55,6 +55,8 @@ pub struct Launch {
     pub worktree_progress: Option<String>,
     /// The worktree the chat runs in (New or Existing worktree): `session/new` links it.
     pub worktree: Option<LaunchWorktree>,
+    /// A GitHub hand-off's own part (`runGithubHandoff`); None for the launcher's Send.
+    pub handoff: Option<Box<crate::github_handoff::HandoffLaunch>>,
 }
 
 /// A launch's worktree, sent as `worktreePath` and `worktreeBranch` (`PrepareLaunchWorktreeResult`).
@@ -140,7 +142,7 @@ impl State {
         } else {
             json!({ "config": config, "projectId": project_id })
         };
-        let launch = Launch { project_id: project_id.clone(), config_id, cwd, send, pane, spawn, worktree_progress: None, worktree };
+        let launch = Launch { project_id: project_id.clone(), config_id, cwd, send, pane, spawn, worktree_progress: None, worktree, handoff: None };
         // The project folder's warm session becomes the chat, as `AgentLauncher` claims it
         // before `launchChat`: starting another agent would leave the warm one idle.
         if !quick
@@ -158,7 +160,7 @@ impl State {
         }
         self.composer.launch_seq += 1;
         if let crate::worktree_launch::Checkout::New(base) = checkout {
-            return self.begin_launch_worktree(&root, &base);
+            return self.begin_launch_worktree(&root, &base, None);
         }
         self.launch_spawn();
     }
@@ -355,6 +357,9 @@ impl State {
         if let Some(progress) = launch.worktree_progress.clone() {
             self.worktrees.session_cards.insert(session_id.clone(), progress);
         }
+        if let Some(handoff) = launch.handoff.clone() {
+            return self.handoff_opened(session_id, launch, *handoff);
+        }
         // The model and options the launcher's selector picked (`applyPendingLauncherOptions`).
         if let Some(picks) = self.take_launcher_picks(&launch.project_id, &launch.config_id) {
             match serde_json::from_value(picks) {
@@ -418,7 +423,7 @@ impl State {
     }
 
     /// Sends the first prompt, or holds it while the launcher's picks are still applied.
-    fn send_launch(&mut self, session_id: String, send: Send) {
+    pub(crate) fn send_launch(&mut self, session_id: String, send: Send) {
         if let Some(hold) = self.composer.launch_holds.values_mut().find(|h| h.session_id == session_id && h.send.is_none()) {
             log::info!("[launch] the first prompt waits for the launcher's picks");
             hold.send = Some(send);
@@ -512,7 +517,7 @@ fn sends_block(send: &Send, kind: &str) -> bool {
 
 /// The `spawn_agent` config of a stored agent (`StoredAgentConfig` to `AgentConfig`): the host
 /// takes `configId`, `name`, `command`, `args`, `env` and `allowTerminal`, nothing else.
-fn spawn_config(stored: &Value) -> Value {
+pub(crate) fn spawn_config(stored: &Value) -> Value {
     let mut config = serde_json::Map::new();
     config.insert("configId".into(), stored.get("id").cloned().unwrap_or(Value::Null));
     for field in ["name", "command", "args", "env", "allowTerminal"] {

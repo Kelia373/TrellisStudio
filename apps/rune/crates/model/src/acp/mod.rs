@@ -289,6 +289,11 @@ pub struct Book {
     /// Send-nows waiting for the turn they stopped, by session.
     #[serde(skip)]
     pub send_now: BTreeMap<String, SendNow>,
+    /// The CAP-6 guard of each read-only GitHub chat (Ask, Review) this
+    /// client linked (`readOnlyGuardOfSession`): every turn carries it, the
+    /// first included. The app fills it from the project's chat links.
+    #[serde(skip)]
+    pub read_only_guards: BTreeMap<String, String>,
     /// Sessions a chat tab shows, in any project's tree. The app keeps this
     /// equal to the workspace; a closed session it lists keeps its transcript.
     #[serde(skip)]

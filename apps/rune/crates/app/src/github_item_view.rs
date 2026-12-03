@@ -76,6 +76,10 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab, phon
     let mut page = col().w_full().max_w(768.0).min_w(0.0).gap(16.0).px(16.0).py(16.0);
     page = page.child(header(s, t, &at, data, refreshing, &ui_state, phone, layer));
     page = page.child(meta(s, t, &at, data, &ui_state, phone, layer));
+    // Fix CI acts on the current head's failures only.
+    page = page.child(crate::github_handoff_view::handoff_bar(s, t, &at, data, shown_checks.data.as_ref(), phone));
+    let project = s.active_project().map(|p| p.id.clone()).unwrap_or_default();
+    let linked = s.github_linked_chats(&project, &model::github::handoff::item_identity(&data.repo, at.number));
     if detail.status == Status::Error {
         let why = if detail.error_code.as_deref() == Some("GH_RATE_LIMITED") { "GitHub rate limit reached." } else { "Couldn't refresh." };
         let line = format!("{why} Showing what was loaded {}.", logic::relative_ago(&data.fetched_at, crate::git_history::now_ms()));
@@ -98,13 +102,19 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab, phon
         ],
         None => vec![
             (Section::Conversation, "Conversation", Some(data.item.comment_count.to_string()), false),
-            (Section::Linked, "Linked chats", Some("0".into()), false),
+            (Section::Linked, "Linked chats", Some(linked.len().to_string()), false),
         ],
     };
     page = page.child(section_tabs(t, &at, &tabs, ui_state.section, phone));
     let section = match ui_state.section {
         Section::Conversation => {
-            let mut conversation = col().w_full().min_w(0.0).gap(20.0).child(timeline(t, &key, data, &ui_state));
+            let mut conversation = col().w_full().min_w(0.0).gap(20.0);
+            if data.pr.is_some()
+                && let Some(list) = crate::github_handoff_view::linked_chats(t, &linked, phone, None)
+            {
+                conversation = conversation.child(list);
+            }
+            conversation = conversation.child(timeline(t, &key, data, &ui_state));
             if let Some(pr) = &data.pr
                 && let Some(merge) = merge_box(s, t, &at, data, pr, &ui_state, refreshing, layer)
             {
@@ -120,7 +130,7 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab, phon
             Some(pr) if !pr.review_threads.is_empty() => threads(t, &at, &pr.review_threads, &ui_state, phone),
             _ => text("No review threads.").font(sans(14.0, 400.0, 20.0)).color(c.muted_foreground),
         },
-        Section::Linked => text("No agent chats started from this issue yet. Start working or Ask opens one.").font(sans(14.0, 400.0, 20.0)).color(c.muted_foreground).wrap(),
+        Section::Linked => crate::github_handoff_view::linked_chats(t, &linked, phone, Some("No agent chats started from this issue yet. Start working or Ask opens one.")).unwrap_or_else(el),
     };
     page = page.child(col().key("github-section").role("tabpanel").w_full().min_w(0.0).child(section));
     let scroll = ui::base::scroll_area::scroll_area(t, &format!("github-item-scroll-{key}"), row().w_full().justify_center().child(page)).grow(1.0).min_h(0.0);
