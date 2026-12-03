@@ -41,12 +41,18 @@ impl Host {
 pub struct Draft {
     pub edit: TextEdit,
     pub attachments: Vec<Attachment>,
+    /// The image chip whose hover card shows.
+    pub attachment_hover: Option<usize>,
+    /// A file drag is over the composer.
+    pub drop_active: bool,
     pub highlight: usize,
     pub panel: Panel,
     /// The trigger start Escape closed the menu at; it stays closed until the trigger moves.
     dismissed: Option<usize>,
     pub add_open: bool,
     pub tools_open: bool,
+    /// The foot row's Connectors menu is open.
+    pub connectors_open: bool,
     pub agent_open: bool,
     /// The mode menu and the context card are open.
     pub mode_open: bool,
@@ -55,6 +61,18 @@ pub struct Draft {
     pub queue_toggled: bool,
     /// The agent a busy chat's menu holds until Wait or Cancel turn and switch.
     pub switch_confirm: Option<String>,
+    /// The agent and model selector's panel (`useSelectorPanelState`) and its search field.
+    pub selector: model::selector::PanelUiState,
+    pub selector_search: TextEdit,
+    /// The in-picker sign-in's API key, gateway URL and gateway key fields.
+    pub selector_api_key: TextEdit,
+    pub selector_gateway_url: TextEdit,
+    pub selector_gateway_key: TextEdit,
+    /// A chat's docked composer opened on focus (`useComposerFold`): two rows until focus
+    /// leaves it empty or a send folds it.
+    pub opened: bool,
+    /// A menu is handing focus back to the field: it stays on one line.
+    pub(crate) quiet_focus: bool,
 }
 
 impl Default for Draft {
@@ -62,16 +80,26 @@ impl Default for Draft {
         Draft {
             edit: TextEdit::new("").rich(),
             attachments: Vec::new(),
+            attachment_hover: None,
+            drop_active: false,
             highlight: 0,
             panel: Panel::Root,
             dismissed: None,
             add_open: false,
             tools_open: false,
+            connectors_open: false,
             agent_open: false,
             mode_open: false,
             usage_open: false,
             queue_toggled: false,
             switch_confirm: None,
+            selector: model::selector::PanelUiState::default(),
+            selector_search: crate::composer_selector::fresh_search(),
+            selector_api_key: crate::composer_selector::fresh_search(),
+            selector_gateway_url: crate::composer_selector::fresh_search(),
+            selector_gateway_key: crate::composer_selector::fresh_search(),
+            opened: false,
+            quiet_focus: false,
         }
     }
 }
@@ -111,6 +139,10 @@ pub struct ComposerUi {
     pub namespaces: BTreeMap<String, String>,
     /// The project and folder of each chat the launcher started, until the chat list names it.
     pub launched: BTreeMap<String, Launched>,
+    /// A new chat's first prompt held until the launcher's picks are applied, by request.
+    pub(crate) launch_holds: BTreeMap<u64, crate::launch::LaunchHold>,
+    /// The last request id a launch hold took.
+    pub(crate) launch_hold_seq: u64,
     /// What a composer with no draft yet draws.
     pub empty: Draft,
     /// The agent reads went out on this link.
@@ -120,8 +152,24 @@ pub struct ComposerUi {
     pub morphed: BTreeMap<String, String>,
     /// The launcher's chat being started.
     pub launching: Option<crate::launch::Launch>,
-    /// The composer the phone's Add to chat sheet writes into.
+    /// The number of the newest launch: a cancelled launch's late replies are dropped.
+    pub launch_seq: u64,
+    /// The composer the phone's Add to chat and model sheets write into.
     pub sheet_host: Option<Host>,
+    /// The phone model sheet's routes and provider search.
+    pub(crate) model_sheet: crate::model_sheet::ModelSheetUi,
+    /// The agent and model selector's favorites, saved model lists and agent catalog.
+    pub selector: crate::composer_selector::SelectorUi,
+    /// The account chips: the open menu, the picks in flight, the chat restarts.
+    pub account_chips: crate::composer_accounts::AccountChipsUi,
+    /// Staged pictures, the image viewer and the web's file arrivals.
+    pub attach: crate::composer_attach::AttachUi,
+    /// The usage-limit docks: dismissed warnings, picks, switches and scheduled continues.
+    pub limits: crate::limits::LimitsUi,
+    /// The context card's Compact requests, by chat (`useCompactRequest` of the ring).
+    pub(crate) compacts: BTreeMap<String, model::compact::CompactRequest>,
+    /// The focus the fold last saw (`composer_fold_tick`).
+    pub(crate) fold_focus: Option<String>,
 }
 
 pub const NO_DRAFT: &str = "";
@@ -183,7 +231,11 @@ impl State {
         });
         match host {
             Host::Chat(_) => ui::composer::view::Foot::Chat { branch },
-            Host::Launcher(_) => ui::composer::view::Foot::Launcher { branch },
+            Host::Launcher(id) if id == crate::new_chat::QUICK => ui::composer::view::Foot::Quick,
+            Host::Launcher(id) => {
+                let workspace = self.launch_workspace(id, branch.as_deref());
+                ui::composer::view::Foot::Launcher { branch, workspace }
+            }
         }
     }
 
@@ -262,7 +314,8 @@ impl State {
     }
 
     /// The field changed: reset the highlight, and leave a drilled panel when the trigger goes.
-    fn composer_changed(&mut self, host: &Host) {
+    pub(crate) fn composer_changed(&mut self, host: &Host) {
+        self.composer.attach.last_host = Some(host.clone());
         let trigger = self.draft(host).and_then(|d| field::trigger(&d.edit));
         let draft = self.draft_mut(host);
         draft.highlight = 0;
@@ -478,7 +531,7 @@ impl State {
                 draft.edit.insert(&format!("{lead}{what}"));
             }
             "attach" => {
-                self.toast_later("Attaching files from the picker");
+                self.composer_pick_files(host, crate::composer_attach::PickKind::Files, tx);
                 return;
             }
             id => {
@@ -488,6 +541,13 @@ impl State {
         }
         self.composer_changed(host);
         tx.focus(format!("{}-field", host.key()), true);
+    }
+
+    /// The agent's skills list for `host` as (name, path): what a send or a Retry frames its
+    /// skill pills with.
+    pub(crate) fn skill_paths(&self, host: &Host) -> Vec<(String, String)> {
+        let root = self.root_of(host).unwrap_or_default();
+        self.composer.skills.get(&root).into_iter().flatten().map(|s| (s.name.clone(), s.path.clone())).collect()
     }
 
     /// Send a chat's draft through the model (`ChatInputBar.submit`).
@@ -502,15 +562,7 @@ impl State {
         }
         let Some(draft) = self.draft(host) else { return };
         let doc = field::doc_of(&draft.edit);
-        let root = self.root_of(host).unwrap_or_default();
-        let skills: Vec<(String, String)> = self
-            .composer
-            .skills
-            .get(&root)
-            .into_iter()
-            .flatten()
-            .map(|s| (s.name.clone(), s.path.clone()))
-            .collect();
+        let skills = self.skill_paths(host);
         let send = match ui::composer::compose(&doc, &skills, None, &draft.attachments) {
             Ok(Some(send)) => send,
             Ok(None) => return,
@@ -539,6 +591,11 @@ impl State {
         if std::mem::take(&mut self.composer.rejected) {
             let draft = self.draft_mut(host);
             (draft.edit, draft.attachments) = kept;
+        } else {
+            // `foldAfterSend`: back to one line; focus stays in the field.
+            self.draft_mut(host).opened = false;
+            // The agent reads them during the turn: they go when the session closes.
+            self.register_sent_temps(session, &kept.1);
         }
     }
 
@@ -566,6 +623,22 @@ impl State {
         );
     }
 
+    /// The hooks a composer's agent and model selector runs (the desktop panel and the
+    /// phone sheet).
+    pub(crate) fn selector_hooks(host: &Host) -> ui::composer::selector::SelectorHooks<State> {
+        let (act_host, search_host) = (host.clone(), host.clone());
+        let field = |f: fn(&mut crate::composer::Draft) -> &mut TextEdit, host: Host| {
+            Rc::new(edit_access(move |s: &mut State| f(s.draft_mut(&host)))) as Rc<dyn for<'a> Fn(&'a mut State) -> &'a mut TextEdit>
+        };
+        ui::composer::selector::SelectorHooks {
+            act: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.selector_act(&act_host, act, tx)),
+            search_edit: field(|d| &mut d.selector_search, search_host),
+            api_key_edit: field(|d| &mut d.selector_api_key, host.clone()),
+            gateway_url_edit: field(|d| &mut d.selector_gateway_url, host.clone()),
+            gateway_key_edit: field(|d| &mut d.selector_gateway_key, host.clone()),
+        }
+    }
+
     /// The hooks one composer's view runs.
     pub fn composer_hooks(host: &Host) -> Hooks<State> {
         let h = |f: fn(&mut State, &Host, &mut Tx)| {
@@ -574,6 +647,7 @@ impl State {
         };
         let (agent_host, pick_agent_host, sheet_host, queue_host) = (host.clone(), host.clone(), host.clone(), host.clone());
         let (control_host, switch_host) = (host.clone(), host.clone());
+        let selector = Self::selector_hooks(host);
         let (edit_host, key_host, paste_host, pick_host, hover_host, menu_host, add_host, rm_host) = (
             host.clone(),
             host.clone(),
@@ -587,6 +661,7 @@ impl State {
         Hooks {
             edit: Rc::new(move |s: &mut State| &mut s.draft_mut(&edit_host).edit),
             send: h(|s, host, _| s.composer_send(host)),
+            open: h(|s, host, tx| s.composer_open(host, tx)),
             cancel: h(|s, host, _| {
                 if let Host::Chat(id) = host {
                     s.acp_step(Event::CancelPrompt(id.clone()));
@@ -611,18 +686,23 @@ impl State {
             add_sheet: Rc::new(move |s: &mut State, _: &mut Tx| s.open_add_sheet(&sheet_host)),
             agent: Rc::new(move |s: &mut State, open: bool| s.composer_agent_menu(&agent_host, open)),
             control: Rc::new(move |s: &mut State, act| s.composer_control(&control_host, act)),
+            workspace: {
+                let host = host.clone();
+                Rc::new(move |s: &mut State, act| s.launch_workspace_act(&host, act))
+            },
+            connectors: {
+                let host = host.clone();
+                Rc::new(move |s: &mut State, act| s.composer_connectors_act(&host, act))
+            },
             queue: Rc::new(move |s: &mut State, act: QueueAct, tx: &mut Tx| s.composer_queue(&queue_host, act, tx)),
             pick_agent: Rc::new(move |s: &mut State, id: &str, tx: &mut Tx| s.composer_pick_agent(&pick_agent_host, id, tx)),
             switch: Rc::new(move |s: &mut State, act, tx: &mut Tx| s.composer_switch(&switch_host, act, tx)),
-            remove_attachment: Rc::new(move |s: &mut State, n: usize| {
-                if s.composer_locked(&rm_host) {
-                    return;
-                }
-                let draft = s.draft_mut(&rm_host);
-                if n < draft.attachments.len() {
-                    draft.attachments.remove(n);
-                }
-            }),
+            selector,
+            account: {
+                let account_host = host.clone();
+                Rc::new(move |s: &mut State, provider: &'static str, act| s.account_chip_act(&account_host, provider, act))
+            },
+            attachment: Rc::new(move |s: &mut State, act| s.composer_attachment(&rm_host, act)),
         }
     }
 
@@ -733,3 +813,8 @@ mod tests;
 #[cfg(test)]
 #[path = "composer_review_tests.rs"]
 mod review_tests;
+
+/// Pins a closure to the higher-ranked signature a text field's edit access needs.
+pub(crate) fn edit_access<F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit>(f: F) -> F {
+    f
+}

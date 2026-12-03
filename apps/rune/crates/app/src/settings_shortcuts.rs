@@ -1,7 +1,9 @@
 //! The Keyboard shortcuts and About pages of App Preferences.
 
+use std::sync::OnceLock;
+
 use model::shortcuts::{Shortcut, format_key_for_display};
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 use theme::Tokens;
 use ui::settings::{card, described, group, setting};
 use ui::type_::sans;
@@ -163,6 +165,41 @@ pub fn shortcuts(s: &State, t: &'static Tokens) -> Vec<El> {
     out
 }
 
+/// The desktop's "Switch back to the classic app": set by `troupe-rune` when the classic app
+/// opened it (`TROUPE_CLASSIC_EXE`). Unset on the web, and About shows no Experimental group.
+static SWITCH_BACK: OnceLock<fn(&mut State, &mut Tx)> = OnceLock::new();
+
+/// Sets the switch back; call before the app runs.
+pub fn set_switch_back(switch_back: fn(&mut State, &mut Tx)) {
+    let _ = SWITCH_BACK.set(switch_back);
+}
+
+/// About's Experimental group (React's `ExperimentalGroup`), on a Rune the classic app opened.
+fn experimental(t: &'static Tokens) -> Option<El> {
+    let switch_back = *SWITCH_BACK.get()?;
+    let button = Button::new("Switch back")
+        .variant(ButtonVariant::Secondary)
+        .size(ButtonSize::Xs)
+        .build(t)
+        .key("switch-back-button")
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| switch_back(s, tx));
+    let row = setting(
+        t,
+        "switch-back",
+        "Switch back to the classic app",
+        "Closes Rune and opens the classic Troupe app on this computer, with the same projects and chats. It opens from now on.",
+        Some(button),
+    );
+    Some(described(
+        t,
+        "experimental",
+        "Experimental",
+        "Early previews. They may change or go away in a later build.",
+        vec![],
+        vec![card(t, "experimental-card", vec![row])],
+    ))
+}
+
 pub fn about(t: &'static Tokens) -> Vec<El> {
     let c = &t.colors;
     let version = setting(
@@ -229,5 +266,8 @@ pub fn about(t: &'static Tokens) -> Vec<El> {
                 .on_press(|s: &mut State| s.overlays.open(RESET_ALL)),
         );
     let reset = described(t, "reset", "Reset", "Restore all preferences and shortcuts to defaults.", vec![], vec![card(t, "reset-card", vec![reset])]);
-    vec![version, logs, reset]
+    let mut groups = vec![version];
+    groups.extend(experimental(t));
+    groups.extend([logs, reset]);
+    groups
 }

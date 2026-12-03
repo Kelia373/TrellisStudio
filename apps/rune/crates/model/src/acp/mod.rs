@@ -7,6 +7,7 @@
 //! reads no clock and draws no randomness: [`Env`] carries both.
 
 mod agent_commands;
+mod agent_update;
 #[cfg(test)]
 mod agent_commands_tests;
 pub mod agents;
@@ -21,6 +22,9 @@ mod clamp;
 mod close;
 pub mod controls;
 mod create;
+pub mod changed_files;
+#[cfg(test)]
+mod changed_files_tests;
 mod diff_stat;
 mod discovery;
 mod effect;
@@ -39,12 +43,14 @@ pub mod js;
 mod js_tests;
 mod launch;
 mod launcher_options;
+pub mod limit_follow;
 pub mod mcp;
 mod mcp_install;
 mod mcp_oauth;
 #[cfg(test)]
 mod mcp_tests;
 mod older;
+mod older_band;
 #[cfg(test)]
 mod older_tests;
 mod oneshot;
@@ -61,6 +67,9 @@ mod reconcile;
 #[cfg(test)]
 mod reconcile_tests;
 mod reopen_switch;
+mod restart;
+#[cfg(test)]
+mod restart_tests;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
@@ -100,8 +109,12 @@ pub use create::{CreateOptions, CreateRequest};
 pub use effect::Effect;
 pub use ensure::{EnsureId, Holder};
 pub use event::Event;
+pub use switch::agent_wide_values;
+pub use warm::{PrepareOptions, PrepareRequest, PrepareStatus};
 pub use history::{OpenHistoryOptions, OpenHistoryRequest};
-pub use import::RequestId;
+pub use restart::{RetryWire, reload_confirm_text};
+pub use import::{ImportRequest, RequestId};
+pub(crate) use import::date_parse;
 use mcp::{McpBook, RegistryOp};
 pub use plan::is_plan_tool;
 use prompt::{BusyRetry, Dispatch, SendNow, SendOptions};
@@ -171,6 +184,10 @@ pub struct State {
     /// Per session, the prompt command waiting to be confirmed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompt_command_states: BTreeMap<String, Value>,
+    /// Per agent config, the version an applied update installed that its running chats do
+    /// not run yet (`pendingRestartVersions`). Agent updates fill it.
+    #[serde(default, rename = "pendingRestartVersions", skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_restart_versions: BTreeMap<String, Value>,
     /// Warm-pool keys whose prepare is running.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preparing_chat_keys: BTreeMap<String, Value>,
@@ -276,6 +293,11 @@ pub struct Book {
     /// equal to the workspace; a closed session it lists keeps its transcript.
     #[serde(skip)]
     pub open_chat_tabs: BTreeSet<String>,
+    /// Chats that run an Account of their own (`readReuseScope`): a reopen keys their agent
+    /// to the chat, so the host starts it on that Account. The app sets it from the account
+    /// lists.
+    #[serde(skip)]
+    pub own_account_chats: BTreeSet<String>,
     /// Browser-open URLs caught before their agent registered, oldest first.
     #[serde(skip)]
     pub early_browser_opens: VecDeque<(String, String)>,
@@ -334,6 +356,11 @@ pub struct Book {
     /// Sessions whose `loadOlderMessages` is in flight.
     #[serde(skip)]
     pub(crate) loading_older: BTreeSet<String>,
+    /// Per session, the window head that paging found no older history before. A load at
+    /// the same head does nothing until the window trims, so each streamed row seen with the
+    /// top on screen does not read the payload again.
+    #[serde(skip)]
+    pub(crate) at_oldest: BTreeMap<String, String>,
     /// Sessions whose history is known durable, so their window may trim.
     #[serde(skip)]
     pub(crate) durable_history: BTreeSet<String>,
@@ -378,6 +405,9 @@ pub struct Book {
     /// The import listings and imports in flight.
     #[serde(skip)]
     pub(crate) imports: import::ImportBook,
+    /// The reloads and crashed-chat retries in flight.
+    #[serde(skip)]
+    pub(crate) restarts: restart::RestartBook,
     /// Session calls waiting on an authenticate on demand.
     #[serde(skip)]
     pub(crate) auth_retry: auth_retry::AuthRetryBook,
@@ -526,8 +556,8 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.on_session_call_failed(command, error, &mut fx)
         }
         Event::DiscoverSessions(agent_id, cwd) => state.discover_sessions(agent_id, cwd, &mut fx),
-        Event::ListImportableSessions(config_id, cwd, project_id, request) => {
-            state.list_importable_sessions(&config_id, &cwd, project_id, request, &mut fx);
+        Event::ListImportableSessions(config_id, cwd, project_id, request, known) => {
+            state.list_importable_sessions(&config_id, &cwd, project_id, request, known, &mut fx);
         }
         Event::ImportAgentSessions(request) => state.import_agent_sessions(request, &mut fx),
         Event::StopImport => state.stop_imports(),
@@ -577,6 +607,7 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         }
         Event::DraftBugReport(input, request) => state.draft_bug_report(input, request, &mut fx),
         Event::OneShotTimerDue(timer) => state.on_oneshot_timer(&timer, &mut fx),
+        Event::AbandonOneShot(request) => state.abandon_oneshot(request, &mut fx),
         Event::ReplayEnd(end) => state.on_replay_end(&end, &mut fx),
         Event::PrewarmAgent(config_id, cwd) => {
             let options = ensure::EnsureOptions {
@@ -590,7 +621,10 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
             state.renew_agent_credentials(&config_id, &project_id);
         }
         Event::SetProjects(projects) => state.book.projects = projects,
+        Event::SetOwnAccountChats(chats) => state.book.own_account_chats = chats.into_iter().collect(),
         Event::AgentConfigsChanged(configs) => state.agent_configs = configs,
+        Event::AgentUpdateApplied(config_id, version) => state.agent_update_applied(&config_id, &version, &mut fx),
+        Event::AgentConfigDeleted(config_id) => state.agent_config_deleted(&config_id, &mut fx),
         Event::AuthenticateAgent(agent_id, method_id, input) => {
             state.authenticate_agent(agent_id, &method_id, input, &mut fx);
         }
@@ -623,6 +657,8 @@ pub fn step(state: &mut State, event: Event, env: &mut Env<'_>) -> Vec<Effect> {
         Event::MarkResumeFailed(session_id, reason) => {
             state.mark_resume_failed(&session_id, &reason);
         }
+        Event::ReloadChat(session_id) => state.reload_chat(session_id, env, &mut fx),
+        Event::RetryCrashedSession(session_id, wire) => state.retry_crashed_session(session_id, wire, env, &mut fx),
         Event::TurnEnd(end) => state.on_turn_end(end, env, &mut fx),
         Event::SendPrompt(session_id, text) => {
             let blocks = vec![serde_json::json!({ "type": "text", "text": text })];

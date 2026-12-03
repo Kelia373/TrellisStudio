@@ -215,6 +215,6 @@ fn the_agents_page_keeps_the_suggest_switch_in_the_chats_card() {
     open(&mut rt);
     tap(&mut rt, "page-ai-agents");
     assert!(rt.find("chats/split/body/chats-card/suggest-automations").is_some(), "the switch is a row of the Chats card");
-    assert!(rt.find("available-agents/split/body/agents-later").is_some(), "the not-yet note sits in the Available agents section");
-    assert!(rt.find("available-agents/rule").is_none(), "Available agents leads the page");
+    assert!(rt.find("settings-available-agents/split/body/agents-filter").is_some(), "the agent list sits in the Available agents section");
+    assert!(rt.find("settings-available-agents/rule").is_none(), "Available agents leads the page");
 }

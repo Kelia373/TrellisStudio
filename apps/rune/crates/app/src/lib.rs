@@ -2,7 +2,9 @@
 //! (`troupe-dev`). It connects to a Troupe server over `/ws`, authenticates, watches the
 //! project registry, reads this device's shell layout and active project from the host store,
 //! and draws the workspace shell: the rail with the server's projects, the main area's top row,
-//! the side panel frame and the tool strip.
+//! the side panel frame and the tool strip. Where the desktop window has no native titlebar
+//! (Windows), the top row is the titlebar and the caption buttons sit over the tool strip's top
+//! (`view`).
 //!
 //! The model crate owns the state rules (`projects`, `shell_layout`, `shortcuts`, `chats`); this
 //! crate carries their effects to the host and draws. The rail's overlays live in `rail_menus`
@@ -12,11 +14,26 @@
 
 #![forbid(unsafe_code)]
 
+mod agent_auth;
+#[cfg(test)]
+mod agent_auth_tests;
 mod agent_host;
+mod agent_icons;
 mod agent_switch;
 #[cfg(test)]
 mod agent_switch_tests;
+#[cfg(test)]
+mod composer_selector_tests;
+#[cfg(test)]
+mod composer_accounts_tests;
+#[cfg(test)]
+mod composer_connectors_tests;
+#[cfg(test)]
+mod composer_fold_tests;
+#[cfg(test)]
+mod limits_tests;
 mod answers;
+mod browser_host;
 mod bug_report;
 #[cfg(test)]
 mod bug_report_tests;
@@ -26,7 +43,9 @@ mod automation_editor_view;
 mod automation_fields;
 mod automation_inspector;
 mod automation_policy;
+mod automation_run_inspector;
 mod automation_run_view;
+mod automation_secrets;
 mod automations;
 #[cfg(test)]
 mod automations_tests;
@@ -40,17 +59,37 @@ mod canvas_web;
 #[cfg(test)]
 mod cards_tests;
 mod chat;
+mod chat_changes;
 mod chat_images;
+mod chat_lifecycle;
+#[cfg(test)]
+mod chat_lifecycle_tests;
 mod chat_view;
 mod command_editor;
 mod command_editor_view;
 mod command_history;
 mod composer;
 mod composer_agents;
+mod composer_attach;
+mod composer_fold;
+#[cfg(target_arch = "wasm32")]
+mod composer_attach_web;
+mod composer_accounts;
+mod composer_connectors;
+mod composer_selector;
+mod composer_selector_setup;
+mod composer_selector_view;
 mod composer_sheet;
 mod composer_view;
 mod controls;
 mod editor_host;
+mod editor_images;
+mod html_preview_host;
+mod import_chats;
+mod import_chats_view;
+mod file_link;
+#[cfg(test)]
+mod file_link_tests;
 mod viewer_host;
 mod explorer_host;
 mod first_run;
@@ -58,12 +97,14 @@ mod first_run_view;
 #[cfg(test)]
 mod first_run_tests;
 mod phone_files;
+mod phone_terminals;
 #[cfg(test)]
 mod explorer_host_tests;
 #[cfg(test)]
 mod editor_host_tests;
 mod git;
 mod git_diff;
+mod git_generate;
 mod git_history;
 mod git_history_view;
 #[cfg(test)]
@@ -83,24 +124,54 @@ mod history_host;
 mod host;
 mod ids;
 mod keys;
+mod link_previews;
 mod launch;
+mod limits;
+mod new_chat;
+#[cfg(test)]
+mod new_chat_tests;
+mod notify;
+#[cfg(test)]
+mod notify_tests;
 mod model_sheet;
 #[cfg(test)]
 mod model_sheet_tests;
 mod palette;
 mod phone;
+mod new_project;
+mod new_project_view;
+#[cfg(test)]
+mod new_project_tests;
 mod rail;
+mod rail_actions;
 mod rail_forms;
 mod rail_menus;
 mod mcp_catalog;
+mod mcp_card;
+#[cfg(test)]
+mod mcp_card_tests;
 mod mcp_install;
 mod mcp_install_view;
 mod mcp_host;
+mod project_busy;
+mod project_icons;
 mod project_settings;
 mod project_settings_view;
+mod project_accounts;
+#[cfg(test)]
+mod project_accounts_tests;
 mod rail_view;
 mod settings;
+mod settings_agents;
 mod settings_accounts;
+mod settings_browser;
+#[cfg(test)]
+mod settings_browser_tests;
+mod settings_comu;
+#[cfg(test)]
+mod settings_comu_tests;
+mod settings_policy;
+mod settings_policy_view;
 mod settings_accounts_dialogs;
 mod settings_mcp;
 mod settings_mcp_dialog;
@@ -108,6 +179,7 @@ mod settings_mcp_json;
 mod settings_pages;
 mod settings_profiles;
 mod settings_shortcuts;
+mod settings_subagent_picker;
 mod settings_subagents;
 #[cfg(test)]
 mod settings_tests;
@@ -123,12 +195,22 @@ mod sync;
 mod term_host;
 mod term_input;
 mod term_keys;
+mod term_close;
+mod term_layout;
 mod term_menu;
 mod term_select;
 mod terminal;
 mod terminal_view;
 mod theme_picker;
 mod view;
+mod worktree_launch;
+#[cfg(test)]
+mod worktree_launch_tests;
+mod worktree_switcher;
+mod worktrees;
+mod worktrees_view;
+#[cfg(test)]
+mod worktrees_tests;
 
 use client::Config;
 use client::link::Status;
@@ -141,6 +223,10 @@ use ui::overlay::{Overlays, ToastKind, Toasts};
 use ui::workspace::{Uuids, Workspace};
 
 pub use host::Host;
+pub use model::notify as notifications;
+pub use notify::{Notifier, set_notifier};
+pub use explorer_host::{Openers as ExplorerOpeners, set_openers as set_explorer_openers};
+pub use settings_shortcuts::set_switch_back;
 pub use view::view;
 
 /// What the window shows.
@@ -173,17 +259,6 @@ pub struct Launch {
     pub route: Route,
 }
 
-/// A bar the desktop shell draws above the frame (the in-window app menu on Linux and
-/// Windows). It may push its open menus onto the overlay layer.
-pub type ShellBar = fn(&State, &'static Tokens, &mut Vec<rune::El>) -> rune::El;
-
-static SHELL_BAR: OnceLock<ShellBar> = OnceLock::new();
-
-/// Sets the shell's bar; call before the app runs.
-pub fn set_shell_bar(bar: ShellBar) {
-    let _ = SHELL_BAR.set(bar);
-}
-
 static LAUNCH: OnceLock<Launch> = OnceLock::new();
 
 /// The overlay key of the phone shell's rail drawer.
@@ -211,6 +286,7 @@ pub struct State {
     /// The frame clock (seconds) `poll` last saw: toasts expire on it.
     pub now: f64,
     pub rail: rail::RailUi,
+    pub new_project: new_project::NewProjectUi,
     pub picker: theme_picker::Picker,
     pub palette: palette::PaletteUi,
     pub keys: keys::KeysUi,
@@ -223,6 +299,10 @@ pub struct State {
     pub chat: chat::ChatUi,
     /// The composers' drafts and what their menus list.
     pub composer: composer::ComposerUi,
+    /// Agent logos, their overlay catalog and async raster cache.
+    pub agent_icons: ui::agent_icon::AgentIcons,
+    /// The quick chat view and a New chat waiting for its project to show.
+    pub new_chat: new_chat::NewChatUi,
     /// The terminals: their link, sessions and cells.
     pub terms: terminal::TerminalUi,
     /// The open text files and their editor tabs.
@@ -246,7 +326,14 @@ pub struct State {
     /// The MCP servers page, its dialogs and the host side of the registry.
     pub mcp_ui: settings_mcp::McpUi,
     pub subagents_ui: settings_subagents::SubagentsUi,
+    pub agents_ui: settings_agents::AgentsUi,
     pub accounts_ui: settings_accounts::AccountsUi,
+    /// The Browser and Computer Use pages' policy scopes, drafts and picks.
+    pub policies: settings_policy::PoliciesUi,
+    /// The Computer Use page's OS permissions check.
+    pub comu_perms: settings_comu::PermissionsUi,
+    /// The browser-auth paste-back and device-code prompts.
+    pub agent_auth: agent_auth::AgentAuthUi,
     pub(crate) sync: sync::Sync,
     /// The Report a Bug dialog.
     pub bug: bug_report::BugReportUi,
@@ -261,6 +348,20 @@ pub struct State {
     /// The design canvases (FigCraft): per-project sessions, persistence and gateway.
     pub canvases: ui::canvas::Canvases,
     pub(crate) canvas_host: canvas_host::CanvasHost,
+    /// The server-hosted browser panes: sessions, screencast pixels and agent control state.
+    pub browser: browser_host::BrowserUi,
+    /// Pictures for the Markdown editor preview's images.
+    pub(crate) editor_images: Option<std::rc::Rc<editor_images::EditorImages>>,
+    /// The HTML files' preview sessions.
+    pub(crate) html_previews: html_preview_host::HtmlPreviews,
+    /// The New Worktree dialog and the worktree progress ops.
+    pub worktrees: worktrees::WorktreesUi,
+    /// Busy refusals waiting for the user (`ProjectBusyDialog`).
+    pub busy: project_busy::BusyUi,
+    /// System notifications: what was seen, the timers and the clicks.
+    pub notify: notify::NotifyUi,
+    /// The Import chats dialog.
+    pub import_ui: import_chats::ImportChatsUi,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -301,6 +402,7 @@ impl Default for State {
             toasts: Toasts::default(),
             now: 0.0,
             rail: rail::RailUi::default(),
+            new_project: new_project::NewProjectUi::default(),
             picker: theme_picker::Picker::default(),
             palette: palette::PaletteUi::default(),
             keys: keys::KeysUi::default(),
@@ -309,6 +411,8 @@ impl Default for State {
             workspace: Workspace::new(Box::new(Uuids::new(seed()))),
             chat: chat::ChatUi::default(),
             composer: composer::ComposerUi::default(),
+            agent_icons: ui::agent_icon::AgentIcons::default(),
+            new_chat: new_chat::NewChatUi::default(),
             terms: terminal::TerminalUi::default(),
             editors: ui::editor::Editors::default(),
             viewers: ui::viewers::Viewers::default(),
@@ -323,7 +427,11 @@ impl Default for State {
             project_ui: project_settings::ProjectSettingsUi::default(),
             mcp_ui: settings_mcp::McpUi::default(),
             subagents_ui: settings_subagents::SubagentsUi::default(),
+            agents_ui: settings_agents::AgentsUi::default(),
             accounts_ui: settings_accounts::AccountsUi::default(),
+            policies: settings_policy::PoliciesUi::default(),
+            comu_perms: settings_comu::PermissionsUi::default(),
+            agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
             first_run: first_run::FirstRun::default(),
@@ -332,6 +440,13 @@ impl Default for State {
             automations: automations::AutomationsUi::default(),
             canvases: ui::canvas::Canvases::default(),
             canvas_host: canvas_host::CanvasHost::default(),
+            browser: browser_host::BrowserUi::default(),
+            editor_images: None,
+            html_previews: html_preview_host::HtmlPreviews::default(),
+            worktrees: worktrees::WorktreesUi::default(),
+            busy: project_busy::BusyUi::default(),
+            notify: notify::NotifyUi::default(),
+            import_ui: import_chats::ImportChatsUi::default(),
             waker: None,
         }
     }
@@ -356,9 +471,36 @@ impl State {
 
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
+        // A newer pick replaces the switch a deferred open waited on (`projectSwitch.request`
+        // keeps only the latest `afterCommit`): its terminal or chat never opens later.
+        if self.worktrees.switcher.terminal_when_shown.as_ref().is_some_and(|(project, _)| project != id) {
+            log::info!("[rail] deferred terminal dropped: another project was picked");
+            self.worktrees.switcher.terminal_when_shown = None;
+        }
+        if self.chat.open_when_shown.as_ref().is_some_and(|(project, _)| project != id) {
+            self.chat.open_when_shown = None;
+        }
+        // Leaving the active project spends a notification's pending terminal click.
+        if self.active_project().map(|p| p.id.as_str()) != Some(id) {
+            self.notify.pending_terminal = None;
+        }
         self.projects_step(projects::Event::SelectProject(id.to_owned()));
-        self.overlays.close(DRAWER);
+        // A project leaves the quick chat view (`leaveQuickChatView`).
+        self.leave_quick_view("select-project");
+        // Directly, without `forget`: keep an open terminal rename as the drawer does on blur.
+        self.drawer_end_rename(true);
+        self.close_drawer_raw();
         self.route = Route::Workspace;
+    }
+
+    /// Closes the drawer without `forget` (an open terminal rename stays), while an overlay
+    /// it carried away still runs its own close: the Import chats dialog stops its run.
+    pub(crate) fn close_drawer_raw(&mut self) {
+        for closed in self.overlays.close(DRAWER) {
+            if closed == crate::import_chats::IMPORT_CHATS {
+                self.import_closed();
+            }
+        }
     }
 
     /// A toast that names a placeholder: the action ports in a later unit.
@@ -406,17 +548,19 @@ pub fn reload(state: &mut State) {
     setup(state, wake);
 }
 
-/// The shell's bar above the frame, if the entry has one.
-pub(crate) fn shell_bar() -> Option<ShellBar> {
-    SHELL_BAR.get().copied()
-}
-
 fn setup(state: &mut State, wake: Waker) {
     state.waker = Some(wake.clone());
     ui::overlay::history::install(wake.clone());
     state.chat.images = Some(chat_images::ChatImages::new(wake.clone()));
+    state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
     state.viewers.images = Some(rune::ImageCache::new(wake.clone()));
+    let editor_images = editor_images::EditorImages::new(wake.clone());
+    let lookup = editor_images.clone();
+    state.editors.images = Some(std::rc::Rc::new(move |file: &str, src: &str| lookup.get(file, src)));
+    state.editor_images = Some(editor_images);
     state.viewers.waker = Some(wake.clone());
+    #[cfg(target_arch = "wasm32")]
+    composer_attach_web::install_drop(wake.clone());
     if let Some(config) = LAUNCH.get().and_then(|l| l.config.clone()) {
         // The web client asks `/health` first: a server in setup mode or one that refuses its
         // token shows a first-run screen before the link starts.
@@ -436,12 +580,34 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= state.close_top();
     }
     changed |= state.pump(now);
+    changed |= state.worktree_autoname();
     changed |= state.pump_viewers();
+    state.sync_terminal_close_setting();
     changed |= state.pump_terminals(now);
     changed |= state.blink_flipped();
     state.sync_chats();
+    // Before `sync_new_chat`, so the launcher New chat opened gets its focus this poll.
+    changed |= state.run_workspace_requests();
+    state.sync_new_chat(tx);
+    state.launcher_warm();
+    state.link_previews_tick();
+    state.project_icons_tick();
     state.read_agents();
+    state.subagents_tick();
     changed |= state.flush_chat();
+    state.note_composer_focus(tx.focused());
+    let focused = tx.focused().map(str::to_owned);
+    changed |= state.composer_fold_tick(focused.as_deref(), tx);
+    changed |= state.drain_attachments();
+    changed |= state.new_project_tick();
+    state.new_project_flush();
+    let next_picker = state.folder_picker_tick(now);
+    state.attach_tick();
+    state.prune_thumbs();
+    let (notified, next_notify) = state.notify_tick(now, tx.window_visible());
+    changed |= notified;
+    let (lifecycle, next_lifecycle) = state.lifecycle_tick(now);
+    changed |= lifecycle;
     let (retried, next_retry) = state.fire_retries(now);
     let (waited, next_wait) = state.fire_readvertise_waits(now);
     let (gave_up, next_arm) = state.expire_pending_arms(now);
@@ -449,12 +615,21 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.editors.now = editor_host::epoch_ms();
     state.sync_drafts(now);
     state.sync_editors();
-    state.sync_explorer();
+    let next_explorer = state.sync_explorer();
     let next_git = state.git_tick();
+    let next_changes = state.chat_changes_tick();
+    changed |= state.github_reap_owner();
     let next_github = state.github_tick();
     let next_mcp = state.mcp_tick(now);
     let next_catalog = state.catalog_tick(now);
     let next_accounts = state.accounts_tick(now);
+    let next_chips = state.account_chips_tick(now);
+    let next_limits = state.limits_tick(now);
+    let next_compact = state.compact_tick(now);
+    let next_launch_hold = state.launch_holds_tick(now);
+    let next_selector = state.selector_tick(now);
+    let next_agents = state.agents_tick(now);
+    let next_sheet = state.model_sheet_tick(now);
     let next_completion = state.pump_command_editors(tx);
     state.history_tick();
     let next_first_run = state.first_run_tick(now);
@@ -466,7 +641,13 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_preview = state.automation_editor_tick(now);
     let (canvas_changed, next_canvas) = state.pump_canvases(tx);
     changed |= canvas_changed;
+    changed |= state.pump_browsers(tx);
+    state.pump_editor_images();
+    let next_html_preview = state.pump_html_previews(now);
+    let next_terminal_layout = state.terminal_layout_tick();
     let waits = [
+        next_terminal_layout,
+        next_html_preview,
         state.toasts.next_expiry(),
         next_retry,
         next_wait,
@@ -475,15 +656,27 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         state.next_find_refresh(),
         state.next_draft_sync(),
         next_git,
+        next_changes,
+        next_explorer,
         next_github,
         next_mcp,
         next_first_run,
         next_catalog,
         next_accounts,
+        next_chips,
+        next_limits,
+        next_compact,
+        next_launch_hold,
+        next_selector,
+        next_agents,
+        next_sheet,
         next_completion,
         next_automation,
         next_preview,
         next_canvas,
+        next_picker,
+        next_notify,
+        next_lifecycle,
     ];
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);
@@ -521,7 +714,10 @@ pub fn spec(launch: Launch) -> AppSpec<State> {
 
 pub fn app_with(spec: AppSpec<State>) -> rune::App<State> {
     // Chromium's text on Linux: the autohinted outline on whole-pixel pens.
-    rune::App::new(spec).font_smoothing(FontSmoothing::HintedGpu).on_ime(editor_host::on_ime)
+    rune::App::new(spec)
+        .font_smoothing(FontSmoothing::HintedGpu)
+        .on_ime(editor_host::on_ime)
+        .on_focus(notify::on_focus)
 }
 
 #[cfg(test)]

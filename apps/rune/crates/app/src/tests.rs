@@ -1,5 +1,5 @@
 use client::link::Status;
-use client::ws::Output;
+use client::ws::{Command, Output};
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use troupe_protocol::ws::WsWatchName;
@@ -44,6 +44,15 @@ fn names(s: &State) -> Vec<&str> {
         .iter()
         .map(|p| p.name.as_str())
         .collect()
+}
+
+#[test]
+fn the_agents_watch_starts_with_the_connection() {
+    let s = connected();
+    assert!(
+        s.sync.sent.iter().any(|command| matches!(command, Command::Watch { watch, .. } if *watch == WsWatchName::Agents)),
+        "settings sign-in prompts do not wait for a workspace record"
+    );
 }
 
 #[test]
@@ -92,11 +101,15 @@ pub(crate) fn loaded() -> State {
     s
 }
 
-pub(crate) fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = Runtime::new(loaded(), view, size, Env::new(true, 1.0));
+pub(crate) fn runtime_with(state: State, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
     rt.frame(0.0);
     rt.frame(0.016);
     rt
+}
+
+pub(crate) fn runtime_at(size: (f32, f32)) -> Runtime<State> {
+    runtime_with(loaded(), size)
 }
 
 fn runtime() -> Runtime<State> {
@@ -167,6 +180,7 @@ fn the_tool_strip_opens_switches_and_closes_the_side_panel() {
     let mut rt = runtime();
     assert!(!present(&rt, "side-panel"));
     tap(&mut rt, "tool-strip-changes");
+    settle_from(&mut rt, 2.0);
     assert!(present(&rt, "side-panel-changes"));
     tap(&mut rt, "tool-strip-github");
     assert!(present(&rt, "side-panel-github"));
@@ -280,4 +294,68 @@ fn a_failed_workspace_write_is_sent_again_with_the_same_value() {
     s.workspace.revision += 1;
     s.persist_workspace();
     assert_eq!(s.workspace_writes(), ["p-a"], "the same record goes out again");
+}
+
+/// What `Cx::chrome_insets` reports on Windows over the 44 point titlebar the desktop app
+/// declares: three 46 point caption buttons at the right edge.
+fn windows_caption(rt: &mut Runtime<State>) {
+    let mut insets = rune::ChromeInsets::default();
+    insets.trailing = 138.0;
+    insets.height = 44.0;
+    rt.set_chrome_insets(insets);
+    settle_from(rt, 0.05);
+}
+
+/// Frames for a second from `start`, so layout springs come to rest.
+fn settle_from(rt: &mut Runtime<State>, start: f64) {
+    for n in 0..20 {
+        rt.frame(start + f64::from(n) * 0.05);
+    }
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element keyed {key}"))
+        .rect
+}
+
+/// The controls the caption buttons, at the top-right of a 1280 point window, would cover.
+fn under_caption(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && (e.focusable || matches!(e.role, "button" | "tab" | "menuitem" | "link")))
+        .filter(|e| {
+            let [x, y, w, h] = e.rect;
+            w > 0.0 && h > 0.0 && x + w > 1280.0 - 138.0 && y < 44.0
+        })
+        .map(|e| e.key.or(e.label).unwrap_or(e.path))
+        .collect()
+}
+
+#[test]
+fn windows_caption_buttons_sit_over_the_tool_strip_and_cover_no_control() {
+    let mut rt = runtime();
+    assert_eq!(rect(&rt, "tool-strip-explorer")[1], 6.0, "no caption: the strip starts at the top");
+    assert!(!present(&rt, "titlebar-band"));
+    windows_caption(&mut rt);
+    assert_eq!(rect(&rt, "tool-strip-explorer")[1], 50.0, "6 below the top row's 44");
+    assert_eq!(under_caption(&rt), Vec::<String>::new(), "main area top row");
+    tap(&mut rt, "tool-strip-changes");
+    settle_from(&mut rt, 2.0);
+    assert!(present(&rt, "side-panel-changes"));
+    assert_eq!(under_caption(&rt), Vec::<String>::new(), "side panel header");
+}
+
+#[test]
+fn a_screen_without_the_shell_keeps_a_drag_band_under_windows_caption_buttons() {
+    let mut s = loaded();
+    s.route = crate::Route::NotFound("/nowhere".to_owned());
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    assert!(!present(&rt, "titlebar-band"));
+    let before = rect(&rt, "return-to-workspace");
+    windows_caption(&mut rt);
+    assert_eq!(rect(&rt, "titlebar-band"), [0.0, 0.0, 1280.0, 44.0]);
+    assert_eq!(rect(&rt, "return-to-workspace")[1], before[1] + 22.0, "centred in 44 less height");
 }

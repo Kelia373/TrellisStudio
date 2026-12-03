@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useEffect, useMemo, useRef } from 'react'
+import { type MutableRefObject, useEffect, useMemo, useRef } from 'react'
 import {
   BOTTOM_THRESHOLD_PX,
   MessageScroller,
@@ -14,13 +14,16 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import type { SessionId } from '@/lib/acp-api'
 import type { SelectionContext } from '@/lib/composer/selection-context'
 import type { FilePathResolutionContext } from '@/lib/file-path-links'
+import type { NoteSourceState, ThreadNote } from '@/lib/thread-notes/note-model'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
+import { useThreadNotes } from '@/stores/thread-notes-store'
 import { useToolCallRevealStore } from '@/stores/tool-call-reveal-store'
+import { useNoteSources } from '../notes/note-sources'
 import { AgentSwitchSeparator } from './AgentSwitchSeparator'
 import { ChatEmptyState } from './ChatEmptyState'
 import { ChatMessage } from './ChatMessage'
-import { CHAT_GUTTER_X, STATUS_RAIL_GUTTER_X } from './chat-layout'
+import { CHAT_GUTTER_X, NOTE_RAIL_GUTTER_L, STATUS_RAIL_GUTTER_X } from './chat-layout'
 import {
   activityParentTurn,
   groupTurnActivity,
@@ -35,6 +38,15 @@ import { SubagentGroup } from './SubagentGroup'
 import { ThoughtGroup } from './ThoughtGroup'
 import { ToolCallCard } from './ToolCallCard'
 import { TurnActivity } from './TurnActivity'
+import { NoteMinimapRail, type NoteRailBridge, noteRailDots } from './thread-notes/NoteMinimapRail'
+import { NotePulseOverlay } from './thread-notes/NotePulseOverlay'
+import {
+  NoteSaveContext,
+  useExcerptAuthor,
+  useNoteJump,
+  useSaveExcerptNote,
+  useThreadNoteHighlights
+} from './thread-notes/use-chat-notes'
 import { isSubagentCall } from './tool-call-summary'
 import { type EnterTracker, useEnterTracker } from './use-enter-tracker'
 import { WorktreeCreationCard } from './WorktreeCreationCard'
@@ -103,6 +115,10 @@ interface TimelineRenderProps {
   statusLine: string | null
   /** Whether the scroller log announces additions (off on the mobile shell). */
   live: boolean
+  /** The chat's notes and where their sources are (highlights, rail, jumps). */
+  notes: readonly ThreadNote[]
+  noteSources: ReadonlyMap<string, NoteSourceState>
+  railBridge: MutableRefObject<NoteRailBridge | null>
 }
 
 /**
@@ -120,7 +136,10 @@ function VirtualizedTimeline({
   filePathContext,
   parentTurnActive,
   statusLine,
-  live
+  live,
+  notes,
+  noteSources,
+  railBridge
 }: TimelineRenderProps): React.JSX.Element {
   const { viewportEl, pinned, anchoring, setEndScroller, scrollToEnd } = useMessageScroller()
   // `anchorTo: 'end'` holds the visible row in place when older history is
@@ -141,6 +160,19 @@ function VirtualizedTimeline({
     followOnAppend: virtualizerFollows,
     scrollEndThreshold: virtualizerFollows ? BOTTOM_THRESHOLD_PX : NEVER_AT_END_PX
   })
+
+  const notePulse = useNoteJump(sessionId, groupedItems, virtualizer, viewportEl)
+  useThreadNoteHighlights(viewportEl, notes, noteSources)
+  // The rail places its dots from measured rows when the list is windowed.
+  railBridge.current = {
+    fractionOf: (index) => {
+      const row = virtualizer.measurementsCache[index]
+      const total = virtualizer.getTotalSize()
+      return row && total > 0
+        ? (row.start + row.size / 2) / total
+        : (index + 0.5) / Math.max(groupedItems.length, 1)
+    }
+  }
 
   // The jump-to-latest button and viewport resizes go through the virtualizer,
   // so they land on the measured end, not on an estimated scrollHeight.
@@ -311,7 +343,7 @@ function VirtualizedTimeline({
   if (virtualItems.length > 0) windowedRef.current = true
   if (viewportEl === null || (virtualItems.length === 0 && !windowedRef.current)) {
     return (
-      <MessageScrollerContent live={live} className="mx-auto w-full max-w-3xl py-4">
+      <MessageScrollerContent live={live} className="relative mx-auto w-full max-w-3xl py-4">
         {groupedItems.map((item, index) => (
           <MessageScrollerItem
             key={item.key}
@@ -321,6 +353,7 @@ function VirtualizedTimeline({
             {renderItemContent(item, index)}
           </MessageScrollerItem>
         ))}
+        <NotePulseOverlay pulse={notePulse} />
       </MessageScrollerContent>
     )
   }
@@ -353,6 +386,7 @@ function VirtualizedTimeline({
           </MessageScrollerItem>
         )
       })}
+      <NotePulseOverlay pulse={notePulse} />
     </MessageScrollerContent>
   )
 }
@@ -390,6 +424,18 @@ export function ChatMessageList({
     return stableRef.current
   }, [groupedItems])
   const lastMsgIndex = useMemo(() => lastMessageIndex(stableItems), [stableItems])
+  const notes = useThreadNotes(sessionId)
+  const noteSources = useNoteSources(sessionId, notes)
+  const railBridge = useRef<NoteRailBridge | null>(null)
+  const saveNote = useSaveExcerptNote(sessionId)
+  const authorOf = useExcerptAuthor(sessionId)
+  const noteDrag = useMemo(() => ({ chatId: sessionId, authorOf }), [sessionId, authorOf])
+  // While the rail shows, the messages start right of its 24px strip, so its
+  // dots never sit over an avatar or the edge of a bubble.
+  const railShown = useMemo(
+    () => noteRailDots(stableItems, notes, noteSources).length > 0,
+    [stableItems, notes, noteSources]
+  )
   const itemIds = useMemo(() => items.map(timelineItemId), [items])
   const enter = useEnterTracker(sessionId, itemIds)
 
@@ -398,32 +444,51 @@ export function ChatMessageList({
   }
 
   return (
-    <SelectionContextLayer className="relative min-h-0 flex-1" onAdd={onAddSelectionContext}>
+    <SelectionContextLayer
+      className="relative min-h-0 flex-1"
+      onAdd={onAddSelectionContext}
+      onSaveNote={saveNote}
+      noteDrag={saveNote ? noteDrag : undefined}
+    >
       {/* Edge fades: content dissolves into the header and the composer dock.
           Both use `terminal-bg`, the panel fill, so the bottom fade does not
           read as a shadow above the composer. */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-terminal-bg to-transparent" />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-6 bg-gradient-to-t from-terminal-bg to-transparent" />
-      <MessageScrollerProvider autoScroll followContent={false}>
-        <ItemCountReporter count={stableItems.length} />
-        <MessageScroller>
-          <MessageScrollerViewport className={cn(CHAT_GUTTER_X, STATUS_RAIL_GUTTER_X)}>
-            <VirtualizedTimeline
-              sessionId={sessionId}
-              groupedItems={stableItems}
-              lastMsgIndex={lastMsgIndex}
-              enter={enter}
-              filePathContext={filePathContext}
-              onEditMessage={onEditMessage}
-              onRetry={onRetry}
-              parentTurnActive={showRunningIndicator}
-              statusLine={statusLine}
-              live={live}
-            />
-          </MessageScrollerViewport>
-          <MessageScrollerButton />
-        </MessageScroller>
-      </MessageScrollerProvider>
+      <NoteSaveContext.Provider value={saveNote}>
+        <MessageScrollerProvider autoScroll followContent={false}>
+          <ItemCountReporter count={stableItems.length} />
+          <MessageScroller>
+            <MessageScrollerViewport
+              className={cn(CHAT_GUTTER_X, STATUS_RAIL_GUTTER_X, railShown && NOTE_RAIL_GUTTER_L)}
+            >
+              <VirtualizedTimeline
+                sessionId={sessionId}
+                groupedItems={stableItems}
+                lastMsgIndex={lastMsgIndex}
+                enter={enter}
+                filePathContext={filePathContext}
+                onEditMessage={onEditMessage}
+                onRetry={onRetry}
+                parentTurnActive={showRunningIndicator}
+                statusLine={statusLine}
+                live={live}
+                notes={notes}
+                noteSources={noteSources}
+                railBridge={railBridge}
+              />
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+          </MessageScroller>
+          <NoteMinimapRail
+            chatId={sessionId}
+            items={stableItems}
+            notes={notes}
+            sources={noteSources}
+            bridge={railBridge}
+          />
+        </MessageScrollerProvider>
+      </NoteSaveContext.Provider>
     </SelectionContextLayer>
   )
 }

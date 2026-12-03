@@ -140,8 +140,8 @@ impl WakeHarness {
         }
     }
 
-    /// Return all recorded wake `user_prompt` events (`(turnId, text)`) on `CHAT`.
-    async fn recorded_wakes(&self) -> Vec<(String, String)> {
+    /// Return all recorded wake `user_prompt` events (`(turnId, text, first block)`) on `CHAT`.
+    async fn recorded_wake_blocks(&self) -> Vec<(String, String, serde_json::Value)> {
         let cancel = CancellationToken::new();
         let (client_id, mut stream, replay, _) =
             self.relay.subscribe(CHAT, Some(0), None, &cancel).await;
@@ -159,17 +159,24 @@ impl WakeHarness {
                         .unwrap_or_default()
                         .to_string();
                     if turn_id.starts_with(WAKE_TURN_PREFIX) {
-                        let text = event.payload["content"][0]["text"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string();
-                        wakes.push((turn_id, text));
+                        let block = event.payload["content"][0].clone();
+                        let text = block["text"].as_str().unwrap_or_default().to_string();
+                        wakes.push((turn_id, text, block));
                     }
                 }
             }
         }
         self.relay.unsubscribe(CHAT, client_id);
         wakes
+    }
+
+    /// Return all recorded wake `user_prompt` events (`(turnId, text)`) on `CHAT`.
+    async fn recorded_wakes(&self) -> Vec<(String, String)> {
+        self.recorded_wake_blocks()
+            .await
+            .into_iter()
+            .map(|(turn_id, text, _)| (turn_id, text))
+            .collect()
     }
 
     /// Poll until `recorded_wakes().len() >= expected` or fail after 3s.
@@ -374,6 +381,107 @@ async fn two_settles_while_busy_go_out_as_one_batched_wake() {
     assert!(body.contains(run_b.as_str()));
     assert!(body.contains("Worker A"));
     assert!(body.contains("Worker B"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recorded_wake_content_carries_structured_subagent_update_meta() {
+    let (held, release, entered) = hold_turn();
+    let h = WakeHarness::with_turns(vec![held]);
+    let user_turn = h.start_user_prompt("user-turn-meta", "fan out").await;
+    entered.await.expect("parent turn active");
+
+    let settled_run = h.seed_run(
+        "Patch Builder",
+        "Codex",
+        Some("all 42 tests passed"),
+        SubagentWorkspace {
+            mode: SubagentWorkspaceMode::Shared,
+            path: None,
+            branch: Some("sub-patch".to_string()),
+            base: None,
+            diff_stat: Some("2 files changed, +15 -3".to_string()),
+        },
+    );
+    h.engine.finish(&settled_run, RunEnd::Completed).await;
+
+    let message_run = h.seed_run(
+        "Researcher",
+        "Claude",
+        None,
+        WakeHarness::shared_workspace(),
+    );
+    h.engine
+        .message_parent(child_caller(&message_run), "halfway done".to_string())
+        .expect("message accepted");
+
+    let question_run = h.seed_run("Asker", "Gemini", None, WakeHarness::shared_workspace());
+    assert_eq!(
+        h.engine.enqueue_question_wake(
+            child_caller(&question_run),
+            "q-meta".to_string(),
+            "Ship it?".to_string(),
+            vec!["Yes".to_string(), "No".to_string()],
+        ),
+        Some(CHAT.to_string())
+    );
+    assert_eq!(h.engine.wake.pending_count(CHAT), 3);
+
+    let _ = release.send(());
+    user_turn.await.expect("join").expect("turn ok");
+    for _ in 0..300 {
+        if !h.recorded_wake_blocks().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let wakes = h.recorded_wake_blocks().await;
+    assert_eq!(
+        wakes.len(),
+        1,
+        "settled + message + question batch into one wake"
+    );
+    let (turn_id, text, block) = &wakes[0];
+    assert!(turn_id.starts_with(WAKE_TURN_PREFIX));
+    assert!(text.starts_with(WAKE_PROMPT_HEADER));
+    let child_id = |run: &RunId| format!("agent-child-{}", run.as_str());
+    let expected = serde_json::json!({
+        "version": 1,
+        "items": [
+            {
+                "kind": "settled",
+                "runId": settled_run.as_str(),
+                "title": "Patch Builder",
+                "agentName": "Codex",
+                "agentId": child_id(&settled_run),
+                "state": "completed",
+                "excerpt": "all 42 tests passed",
+                "branch": "sub-patch",
+                "diffStat": "2 files changed, +15 -3"
+            },
+            {
+                "kind": "message",
+                "runId": message_run.as_str(),
+                "title": "Researcher",
+                "agentName": "Claude",
+                "agentId": child_id(&message_run),
+                "text": "halfway done"
+            },
+            {
+                "kind": "question",
+                "runId": question_run.as_str(),
+                "title": "Asker",
+                "agentName": "Gemini",
+                "agentId": child_id(&question_run),
+                "questionId": "q-meta",
+                "question": "Ship it?",
+                "options": ["Yes", "No"]
+            }
+        ]
+    });
+    assert_eq!(
+        block["_meta"][SUBAGENT_UPDATE_META_KEY], expected,
+        "recorded wake _meta"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -640,6 +748,8 @@ fn format_wake_prompt_truncates_utf8_safely_and_includes_workspace_metadata() {
             run_id: RunId("sub-abcdef012345".to_string()),
             title: "Patch Builder".to_string(),
             agent_name: "Codex".to_string(),
+            agent_id: "agent-child-test".to_string(),
+            config_id: Some("codex-acp".to_string()),
         },
         state: RunState::Completed,
         result: Some(long_result),
@@ -651,6 +761,7 @@ fn format_wake_prompt_truncates_utf8_safely_and_includes_workspace_metadata() {
             base: Some("dev @ 1234567".to_string()),
             diff_stat: Some("2 files changed, +15 -3".to_string()),
         }),
+        graph_line: None,
     };
     let prompt = format_wake_prompt(&[notice]);
     assert_eq!(prompt.lines().next(), Some(WAKE_PROMPT_HEADER));
@@ -694,7 +805,11 @@ async fn a_resumed_run_wakes_the_parent_again_when_it_settles() {
 
     h.engine.finish(&run, RunEnd::Completed).await;
     let wakes = h.wait_for_wakes(2).await;
-    assert_eq!(wakes.len(), 2, "the second settle after a resume wakes again");
+    assert_eq!(
+        wakes.len(),
+        2,
+        "the second settle after a resume wakes again"
+    );
     assert!(wakes[1].1.contains("Resumed Run"), "body: {}", wakes[1].1);
 }
 
@@ -707,11 +822,14 @@ fn retry_backs_off_to_a_cap_and_resets_on_an_accepted_prompt() {
             run_id: RunId("run-retry".to_string()),
             title: "Retry".to_string(),
             agent_name: "Codex".to_string(),
+            agent_id: "agent-child-test".to_string(),
+            config_id: Some("codex-acp".to_string()),
         },
         state: RunState::Completed,
         result: Some("done".to_string()),
         error: None,
         workspace: None,
+        graph_line: None,
     };
     assert!(wake.enqueue(CHAT, notice));
 
@@ -774,12 +892,7 @@ fn ask_frame(token: &str, provisional: &str, question: &str) -> serde_json::Valu
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn message_parent_wakes_the_idle_parent_with_the_text() {
     let h = WakeHarness::with_turns(vec![]);
-    let run = h.seed_run(
-        "Researcher",
-        "Codex",
-        None,
-        WakeHarness::shared_workspace(),
-    );
+    let run = h.seed_run("Researcher", "Codex", None, WakeHarness::shared_workspace());
 
     h.engine
         .message_parent(
@@ -798,9 +911,7 @@ async fn message_parent_wakes_the_idle_parent_with_the_text() {
         "message wake shape: {body}"
     );
     assert!(
-        body.contains(
-            "Reply with subagent_send."
-        ),
+        body.contains("Reply with subagent_send."),
         "reply hint: {body}"
     );
 }
@@ -818,15 +929,10 @@ async fn message_parent_is_refused_for_a_plain_session_and_a_nested_run() {
     );
 
     let run = h.seed_run("Nested", "Codex", None, WakeHarness::shared_workspace());
-    h.engine
-        .ledger
-        .lock()
-        .runs
-        .get_mut(&run)
-        .unwrap()
-        .depth = 2;
+    h.engine.ledger.lock().runs.get_mut(&run).unwrap().depth = 2;
     assert_eq!(
-        h.engine.message_parent(child_caller(&run), "hi".to_string()),
+        h.engine
+            .message_parent(child_caller(&run), "hi".to_string()),
         Err(MessageParentError::Nested)
     );
     assert!(
@@ -1091,10 +1197,12 @@ async fn subagent_answer_for_another_chats_run_is_refused() {
 fn acknowledgement_drops_only_settled_notices_and_messages_never_dedupe() {
     let wake = WakeRegistry::new();
     let run_id = RunId("run-x".to_string());
-    let wake_run = | wake_run_id: &RunId | WakeRun {
+    let wake_run = |wake_run_id: &RunId| WakeRun {
         run_id: wake_run_id.clone(),
         title: "T".to_string(),
         agent_name: "A".to_string(),
+        agent_id: "agent-child-a".to_string(),
+        config_id: None,
     };
     assert!(wake.enqueue(
         CHAT,

@@ -4,21 +4,29 @@
 //! when scrolled up (`ScrollSpec::stick_bottom`; virtual rows keep their first visible row),
 //! with `MessageScrollerButton`'s "Scroll to latest" over the bottom while it is scrolled up.
 //!
-//! Tool calls draw as `ToolCallCard`s and subagent dispatches as their group; thoughts still
-//! draw a placeholder row.
+//! Tool calls draw as `ToolCallCard`s, subagent dispatches as their group and thought runs as
+//! `ThoughtGroup`s. Scrolling up to the first row pages older messages in
+//! (`loadOlderMessages`); the virtual rows keep the reader's row in place across the prepend.
+//! Back at the end, the window drops its backfill allowance (`clearSessionBackfill`).
 
 pub mod approvals;
+pub mod background;
+pub mod changes;
 pub mod consent;
 pub mod diff;
 pub mod elicitation;
+pub mod lifecycle;
 pub mod notice;
 pub mod plan;
 mod rows;
+pub mod selection;
 pub mod subagents;
 mod switch;
+pub mod thought;
 pub use switch::strip_handoff_header;
 pub mod timeline;
 pub mod tool_call;
+pub mod worktree_card;
 
 #[cfg(test)]
 mod diff_tests;
@@ -51,6 +59,8 @@ pub use timeline::{Activity, Item, Row, RowKind, message_text, rows};
 pub const LIST_PADDING_Y: f32 = 24.0;
 /// `max-w-3xl`.
 pub const COLUMN_MAX_W: f32 = 768.0;
+/// How many older messages one scroll-up pages in (`loadOlderMessages(sessionId, 50)`).
+pub const OLDER_PAGE: usize = 50;
 /// The scroll viewport's key; a chat's is `chat-scroll-{session}`.
 pub fn scroll_key(session_id: &str) -> String {
     format!("chat-scroll-{session_id}")
@@ -83,6 +93,14 @@ pub struct Reader {
     pub error_details: BTreeSet<String>,
     /// What the reader entered in each open elicitation form, by request.
     forms: BTreeMap<String, elicitation::Form>,
+    /// Thought groups the reader opened or closed by hand (`userOverride`), by group key.
+    thought_folds: BTreeMap<String, bool>,
+    /// Thought groups showing all their text (More).
+    thoughts_expanded: BTreeSet<String>,
+    /// Thought groups whose text overflows the collapsed box, from its last collapsed layout.
+    thoughts_overflow: BTreeSet<String>,
+    /// Thought boxes the reader scrolled up from their end.
+    thoughts_away: BTreeSet<String>,
 }
 
 impl Reader {
@@ -185,6 +203,56 @@ impl Reader {
         self.forms.get(request_id)
     }
 
+    /// `ThoughtGroup`'s open state: the reader's pick, else open while it streams.
+    pub fn is_thought_open(&self, key: &str, streaming: bool) -> bool {
+        self.thought_folds.get(key).copied().unwrap_or(streaming)
+    }
+
+    pub fn toggle_thought(&mut self, key: &str, streaming: bool) {
+        let open = !self.is_thought_open(key, streaming);
+        self.thought_folds.insert(key.to_owned(), open);
+        if !open {
+            self.thoughts_expanded.remove(key);
+        }
+    }
+
+    pub fn is_thought_expanded(&self, key: &str) -> bool {
+        self.thoughts_expanded.contains(key)
+    }
+
+    pub fn toggle_thought_expanded(&mut self, key: &str) {
+        if !self.thoughts_expanded.remove(key) {
+            self.thoughts_expanded.insert(key.to_owned());
+        }
+    }
+
+    /// Whether the group's text clips in the collapsed box. Kept while expanded, so Less stays.
+    pub fn thought_overflows(&self, key: &str) -> bool {
+        self.thoughts_overflow.contains(key)
+    }
+
+    /// The group's text laid out `height` points tall; true when its overflow changed. An
+    /// expanded box shows everything, so it keeps the last collapsed measure.
+    pub fn measure_thought(&mut self, key: &str, height: f32) -> bool {
+        if self.thoughts_expanded.contains(key) {
+            return false;
+        }
+        if height > thought::BOX_MAX_H + 1.0 {
+            self.thoughts_overflow.insert(key.to_owned())
+        } else {
+            self.thoughts_overflow.remove(key)
+        }
+    }
+
+    pub fn is_thought_away(&self, key: &str) -> bool {
+        self.thoughts_away.contains(key)
+    }
+
+    /// Records whether the thought box shows its end; true when that changed.
+    pub fn set_thought_at_end(&mut self, key: &str, at_end: bool) -> bool {
+        if at_end { self.thoughts_away.remove(key) } else { self.thoughts_away.insert(key.to_owned()) }
+    }
+
     /// Records whether the transcript shows its end; true when that changed.
     pub fn set_at_end(&mut self, session_id: &str, at_end: bool) -> bool {
         if at_end { self.away.remove(session_id) } else { self.away.insert(session_id.to_owned()) }
@@ -200,8 +268,43 @@ pub struct Lenses<S> {
     pub step: fn(&mut S, acp::Event),
     /// Asks the host to stop a subagent (`stop_subagent`): the session and the record's id.
     pub stop_subagent: fn(&mut S, String, String),
-    /// Opens a file a card names, as `path` or `path:line`.
-    pub open_file: fn(&mut S, String),
+    /// Opens a file a card of the chat (the session id) names, as `path` or `path:line`; a
+    /// relative path is the chat's folder's.
+    pub open_file: fn(&mut S, &str, String),
+    /// The glyph of a subagent's agent (`SubagentGlyph`): agent id, optional persisted
+    /// config id and display name; the host owns stored-config resolution and the cache.
+    pub agent_glyph: fn(&S, &Tokens, &str, Option<&str>, Option<&str>, f32) -> El,
+    /// The glyph of the chat's own agent, for `ChatEmptyState`.
+    pub session_glyph: fn(&S, &Tokens, &str, f32) -> El,
+    /// A user message's Edit: its text as typed, composer tokens and all, goes into the chat's
+    /// composer (`seedComposer`).
+    pub edit_message: fn(&mut S, &str, String, &mut rune::Tx),
+    /// Whether a reply offers Retry (`canOfferRetry`) in the session.
+    pub can_retry: fn(&S, &str) -> bool,
+    /// A reply's Retry: send the session's last user turn again (`handleRetry`).
+    pub retry: fn(&mut S, &str),
+    /// The worktree creation card of a chat launched into a new worktree, if it has one.
+    pub worktree_card: fn(&S, &'static Tokens, &str) -> Option<El>,
+    /// The transcript's text selection changed (`SelectionContextLayer`): the session and
+    /// what it would add to the composer, None once it clears or holds nothing to add.
+    pub select: fn(&mut S, &str, Option<Selected>),
+}
+
+/// A transcript selection that can become a selection context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub context: crate::composer::Context,
+    /// A press is still making it: the "Add to context" button waits for the release.
+    pub dragging: bool,
+}
+
+/// `readMessageSelection`'s context: the selected text, keeping the language when the whole
+/// selection sits inside one code block.
+#[must_use]
+pub fn selection_context(selection: &rune::TextSelection) -> Option<crate::composer::Context> {
+    let paths = selection.texts().iter().filter(|t| t.is_selected()).map(rune::SelectedText::path);
+    let language = crate::markdown::code_language(paths);
+    crate::composer::create_context(selection.text(), language.as_deref())
 }
 
 impl<S> Clone for Lenses<S> {
@@ -252,16 +355,28 @@ pub fn transcript<S: 'static>(
     let tools = acp_state.tool_calls.get(session_id).map_or(&[][..], Vec::as_slice);
     let switches = acp_state.agent_switches.get(session_id).map_or(&[][..], Vec::as_slice);
     let active = turn_active(acp_state, session_id);
-    let rows = rows(messages, tools, switches, active);
+    let mut rows = rows(messages, tools, switches, active);
+    if (lenses.worktree_card)(state, t, session_id).is_some() {
+        // `AgentChatPanel`: right after the first user message, else first.
+        let at = rows.iter().position(|r| matches!(r.kind, RowKind::User(_))).map_or(0, |n| n + 1);
+        rows.insert(at, Row { key: format!("worktree:{session_id}"), kind: RowKind::Worktree });
+    }
     if rows.is_empty() {
-        return empty(t, session_id);
+        return empty(t, state, session_id, lenses);
     }
     let count = rows.len();
     let away = (lenses.reader)(state).is_away(session_id);
     let ctx = Rc::new(Ctx { t, session: session_id.to_owned(), rows, lenses, hooks });
-    let (keys, build) = (ctx.clone(), ctx.clone());
+    let (keys, build, visible) = (ctx.clone(), ctx.clone(), ctx.clone());
+    let selecting = session_id.to_owned();
     let list = col()
         .key(format!("chat-rows-{session_id}"))
+        // The messages' text is one selection, as a web page's paragraphs are.
+        .selection_group(true)
+        .on_selection_change(move |s: &mut S, change: &rune::SelectionChange, _tx: &mut rune::Tx| {
+            let selected = change.selection().and_then(selection_context).map(|context| Selected { context, dragging: change.dragging() });
+            (lenses.select)(s, &selecting, selected);
+        })
         .w_full()
         .max_w(COLUMN_MAX_W)
         .self_center()
@@ -274,7 +389,29 @@ pub fn transcript<S: 'static>(
                 Some(row) => rows::build(&build, s, row, n),
                 None => el(),
             },
-        );
+        )
+        .on_visible_rows(move |s: &mut S, range| {
+            // Reverse infinite scroll on the reader's intent only: scrolled up off the end to
+            // the first row. The model loads one page at a time and stops at the head.
+            if range.start == 0 && !range.is_empty() && (lenses.reader)(s).is_away(&visible.session) {
+                (lenses.step)(s, acp::Event::LoadOlderMessages(visible.session.clone(), OLDER_PAGE));
+            }
+            let Some(scan) = visible.hooks.link_scan.clone() else {
+                return false;
+            };
+            let messages = visible.messages(s);
+            for n in range {
+                let index = match visible.rows.get(n).map(|row| &row.kind) {
+                    Some(RowKind::User(index)) => Some(*index),
+                    Some(RowKind::Reply { index, .. }) => Some(*index),
+                    _ => None,
+                };
+                if let Some(message) = index.and_then(|index| messages.get(index)) {
+                    scan(&visible.session, message, true);
+                }
+            }
+            false
+        });
     let fade = |top: bool| {
         let e = el()
             .w_full()
@@ -299,7 +436,14 @@ pub fn transcript<S: 'static>(
                 .min_h(0.0)
                 .px(20.0)
                 .scroll(ScrollSpec { stick_bottom: true })
-                .on_at_bottom_if(move |s: &mut S, at_end| (lenses.reader_mut)(s).set_at_end(&session, at_end))
+                .on_at_bottom_if(move |s: &mut S, at_end| {
+                    let changed = (lenses.reader_mut)(s).set_at_end(&session, at_end);
+                    // Back at the live edge: the next flush trims the window to its bound again.
+                    if changed && at_end {
+                        (lenses.step)(s, acp::Event::ClearSessionBackfill(session.clone()));
+                    }
+                    changed
+                })
                 .child(col().w_full().pt(LIST_PADDING_Y).pb(LIST_PADDING_Y).child(list)),
         )
         .child(fade(true))
@@ -333,7 +477,7 @@ fn scroll_to_latest<S: 'static>(t: &'static Tokens, session_id: &str) -> El {
 }
 
 /// `ChatEmptyState`, reduced: a chat with no messages yet.
-fn empty(t: &'static Tokens, session_id: &str) -> El {
+fn empty<S>(t: &'static Tokens, state: &S, session_id: &str, lenses: Lenses<S>) -> El {
     col()
         .key(format!("chat-empty-{session_id}"))
         .w_full()
@@ -341,30 +485,6 @@ fn empty(t: &'static Tokens, session_id: &str) -> El {
         .min_h(0.0)
         .center()
         .gap(10.0)
-        .child(icon(&i::BOT, 24.0).color(t.colors.muted_foreground))
+        .child((lenses.session_glyph)(state, t, session_id, 24.0))
         .child(text("No messages yet").font(sans(13.0, 400.0, 20.0)).color(t.colors.muted_foreground))
-}
-
-/// A row standing in for an inline card a later unit draws: its kind and a one-line summary.
-pub fn placeholder(t: &Tokens, kind: &str, summary: &str) -> El {
-    let c = &t.colors;
-    row()
-        .w_full()
-        .min_h(28.0)
-        .gap(8.0)
-        .px(8.0)
-        .py(4.0)
-        .items_center()
-        .radius(6.0)
-        .border(1.0, c.border.alpha(0.6))
-        .child(text(kind.to_owned()).font(sans(11.0, 500.0, 16.0)).color(c.muted_foreground))
-        .child(
-            text(summary.to_owned())
-                .font(sans(12.0, 400.0, 16.0))
-                .color(c.secondary_foreground)
-                .single_line()
-                .truncate()
-                .min_w(0.0)
-                .grow(1.0),
-        )
 }

@@ -27,6 +27,9 @@ mod run;
 mod send;
 mod settings;
 mod sinks;
+mod stored_agents;
+mod task_engine;
+mod tasks;
 mod wake;
 mod worktree;
 
@@ -43,6 +46,10 @@ pub use run::{
 };
 #[allow(unused_imports)]
 pub use settings::{OrchestratorSettings, SettingsInput};
+#[allow(unused_imports)]
+pub use task_engine::TaskCreateError;
+#[allow(unused_imports)]
+pub use tasks::{TaskGraphError, TaskId, TaskSnapshot, TaskSpec, TaskState};
 pub use wake::WakeSink;
 
 use std::path::PathBuf;
@@ -72,19 +79,23 @@ pub fn wake_sink() -> Arc<WakeSink> {
 /// from contexts that hold no runtime (driver threads, `Drop`).
 /// `project_roots` scopes the startup sweep of abandoned subagent
 /// worktrees.
+#[allow(clippy::too_many_arguments)]
 pub fn install(
     manager: Arc<AcpManager>,
     relay: Arc<WsRelaySink>,
     wake_sink: Arc<WakeSink>,
     data_dir: PathBuf,
     installed_agents: Option<Arc<AcpInstallService>>,
+    store: Option<Arc<crate::web::store::WebStore>>,
     project_roots: Vec<PathBuf>,
     handle: Handle,
 ) -> Arc<OrchestratorEngine> {
     let host_plan_server = manager.host_plan_server();
-    let engine = Arc::new(
-        OrchestratorEngine::new(manager, data_dir, installed_agents, handle).with_relay(relay),
-    );
+    let mut engine =
+        OrchestratorEngine::new(manager, data_dir, installed_agents, handle).with_relay(relay);
+    engine.store = store;
+    let engine = Arc::new(engine);
+    engine.attach_activity_source();
     wake_sink.attach(&engine);
     host_plan_server.set_orchestrator(Arc::clone(&engine));
     worktree::sweep(&engine.handle, project_roots);

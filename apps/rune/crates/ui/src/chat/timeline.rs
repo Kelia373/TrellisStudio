@@ -46,6 +46,9 @@ pub enum RowKind {
     /// An agent switch marker, by its index in the session's switches: a row of its own
     /// between turns.
     Switch(usize),
+    /// The `WorktreeCreationCard` of a chat launched into a new worktree, right after the
+    /// first user message.
+    Worktree,
 }
 
 /// One transcript row with the key that names it across commits.

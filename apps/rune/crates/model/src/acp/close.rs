@@ -134,6 +134,9 @@ impl State {
     ) {
         match command {
             Effect::CloseAgentSession { session_id, .. } => {
+                if self.on_restart_close(&session_id, failure.as_deref(), fx) {
+                    return;
+                }
                 if let Some(message) = failure {
                     fx.push(Effect::warn(
                         "acp.closeSession",

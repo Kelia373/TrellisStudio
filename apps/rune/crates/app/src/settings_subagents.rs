@@ -12,7 +12,7 @@ use theme::Tokens;
 use troupe_protocol::ws::{WsError, WsRequestType};
 use ui::base::Switch;
 use ui::overlay::{Menu, MenuItem};
-use ui::settings::{Stepper, card, group, letter_tile, notice, segmented, setting, stepper, switch_row};
+use ui::settings::{Stepper, card, group, notice, segmented, setting, stepper, switch_row};
 use ui::type_::{mono, sans};
 use ui::{Button, ButtonSize, Input, Textarea};
 
@@ -67,9 +67,15 @@ pub struct SubagentsUi {
     rereading: bool,
     pub expanded: Option<String>,
     pub menu: Option<String>,
+    /// The profile whose model chip's menu is open.
+    pub model_menu: Option<String>,
+    /// The profile whose Mode menu is open.
+    pub mode_menu: Option<String>,
     /// The open row's name and note fields.
     pub name: TextEdit,
     pub note: TextEdit,
+    /// Prepares this page started, by prepare key, with the agent each one runs on once known.
+    pub(crate) preparing: std::collections::BTreeMap<String, Option<String>>,
 }
 
 /// What a sub-agent settings reply is for.
@@ -165,7 +171,7 @@ impl State {
         }
     }
 
-    fn subagents_profile(&self, id: &str) -> Option<Object> {
+    pub(crate) fn subagents_profile(&self, id: &str) -> Option<Object> {
         self.subagents_view().map(|v| rules::profiles_of(&v)).and_then(|ps| ps.into_iter().find(|p| p["id"] == json!(id)))
     }
 
@@ -214,6 +220,11 @@ impl State {
         ui.expanded = Some(id.to_owned());
         ui.name = TextEdit::new(id);
         ui.note = TextEdit::new(note);
+        // The open row's Mode row needs the agent's modes: prepare it (`expanded` in
+        // `useProfilePicker`).
+        if let Some(agent) = self.subagents_profile(id).filter(|p| p.get("agentName").is_some_and(|n| !n.is_null())).and_then(|p| p["agentId"].as_str().map(str::to_owned)) {
+            self.subagents_prepare(&agent, false);
+        }
     }
 
     /// `addProfile`: a profile of `agent`, a copy of `base` when given, named after `stem`, opened.
@@ -281,10 +292,13 @@ fn profile_row(s: &State, t: &'static Tokens, p: &Object, all: &[Object], layer:
         .items_center()
         .radius(6.0)
         .hover(c.foreground.alpha(0.03))
-        .child(letter_tile(t, &agent_name, 28.0))
+        .child(crate::agent_icons::view(s, t, &crate::agent_icons::agent_ref_data(s, p["agentId"].as_str().unwrap_or_default(), Some(&agent_name)), 28.0))
         .child(words)
         .on_press(move |s: &mut State| s.subagents_toggle(&toggle_id));
     let mut tools = row().key("tools").gap(8.0).items_center();
+    if installed {
+        tools = tools.child(crate::settings_subagent_picker::model_chip(s, t, p, all, &agent_name, layer));
+    }
     if skips {
         tools = tools.child(rune::icon(glyph("ShieldAlert"), 13.0).color(c.warning).key("shield").a11y_hidden());
     }
@@ -322,13 +336,13 @@ fn profile_row(s: &State, t: &'static Tokens, p: &Object, all: &[Object], layer:
     let head = row().key("head").w_full().px(16.0).py(12.0).gap(12.0).items_center().flex_wrap().child(open).child(tools);
     let mut out = col().key(format!("subagent-profile-{id}")).w_full().items_stretch().child(head);
     if expanded {
-        out = out.child(details(s, t, p, all, &agent_name, installed));
+        out = out.child(details(s, t, p, all, &agent_name, installed, layer));
     }
     out
 }
 
-/// The open row: name, agent, approvals and the note.
-fn details(s: &State, t: &'static Tokens, p: &Object, all: &[Object], agent_name: &str, installed: bool) -> El {
+/// The open row: name, agent, mode, approvals and the note.
+fn details(s: &State, t: &'static Tokens, p: &Object, all: &[Object], agent_name: &str, installed: bool, layer: &mut Vec<El>) -> El {
     let c = &t.colors;
     let id = p["id"].as_str().unwrap_or_default().to_owned();
     let others: Vec<Object> = all.iter().filter(|o| o["id"] != json!(id)).cloned().collect();
@@ -362,6 +376,7 @@ fn details(s: &State, t: &'static Tokens, p: &Object, all: &[Object], agent_name
     if installed {
         let lock = rules::agent_lock_reason(p, all).unwrap_or("Pick another agent from the tabs of the model picker.");
         body = body.child(field_row(t, "agent", "Agent", vec![text(agent_name.to_owned()).font(sans(14.0, 400.0, 20.0)).color(c.foreground), hint(t, lock, false)]));
+        body = body.child(field_row(t, "mode-row", "Mode", crate::settings_subagent_picker::mode_field(s, t, p, agent_name, layer)));
     }
     let allow = p.get("approvals").and_then(Value::as_str) == Some("allowAll");
     let approvals_id = id.clone();

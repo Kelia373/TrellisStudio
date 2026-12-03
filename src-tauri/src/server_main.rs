@@ -25,7 +25,6 @@ use termul_manager_lib::server_update::{
 use termul_manager_lib::web::auth::{resolve as resolve_web_auth, WebAuthResolution};
 use termul_manager_lib::web::config::{BindMode, ParseCliError};
 use termul_manager_lib::web::desktop_mode::{self, LaunchFlags};
-use termul_manager_lib::web::project_registry::RootCheck;
 use termul_manager_lib::web::server_config_file;
 use termul_manager_lib::web::setup;
 use termul_manager_lib::web::store::{legacy_manifests_dir, StorePolicy, WebStore};
@@ -474,6 +473,16 @@ fn main() -> ExitCode {
         );
         if launch.desktop {
             desktop_mode::attach_ssh(&ws_relay, &data_paths.state_dir);
+            // Where the Tauri app runs its data migrations: after the stores,
+            // the legacy imports, the keychain self-test and the SSH manager,
+            // before any agent or listener starts. A failed migration stops
+            // the server, as it stops the app. Pinned by
+            // `desktop_startup_migrations_run_where_the_tauri_app_runs_them`.
+            if let Err(failure) = desktop_mode::run_startup_migrations(&data_paths.state_dir) {
+                error!("troupe-server: refusing to start: {failure}");
+                eprintln!("troupe-server: {failure}");
+                return ExitCode::from(1);
+            }
         }
         let (claude_limit, claude_limit_inbox) =
             termul_manager_lib::claude_limit::ClaudeLimitHandle::channel();
@@ -538,11 +547,13 @@ fn main() -> ExitCode {
         // platform state dir is discoverable. A missing file is not fatal
         // (opens empty, so `/projects` returns empty and the first project
         // command creates the file); a corrupt/invalid/newer-schema file IS
-        // fatal (abort startup so a misconfigured VPS is obvious). Desktop
+        // fatal (abort startup so a misconfigured VPS is obvious). A project
+        // folder that cannot be resolved is fatal only without --desktop
+        // (`LaunchFlags::project_roots`). Desktop
         // shared-live never reaches here: it builds its own registry once at
         // desktop setup and calls `serve_router` directly.
         let registry = if let Some(ref projects_file) = cfg.projects_file {
-            match ProjectRegistry::open_durable(projects_file, RootCheck::Strict) {
+            match ProjectRegistry::open_durable(projects_file, launch.project_roots()) {
                 Ok(registry) => {
                     info!(
                         "loaded {} project(s) from '{}'",
@@ -619,6 +630,7 @@ fn main() -> ExitCode {
             orchestrator_wake,
             cfg.service_account_state_dir(),
             acp_install.clone(),
+            Some(store.clone()),
             sweep_roots,
             tokio::runtime::Handle::current(),
         );
@@ -1180,12 +1192,16 @@ OPTIONS:
     --browser-host-no-sandbox     Run Chromium without its sandbox, which it
                                   needs when the server runs as root.
     --experimental-rune-client    Serve the Rune web client preview at /rune/
-                                  and redirect /?ui=rune there. Needs
-                                  --rune-web-dir; off by default, when /rune/
-                                  answers 404 and /?ui=rune is the React client.
-                                  [env: TROUPE_EXPERIMENTAL_RUNE_CLIENT=true|1]
+                                  even when TROUPE_EXPERIMENTAL_RUNE_CLIENT is
+                                  false. The client is on whenever a bundle
+                                  exists (--rune-web-dir, or the one a nightly
+                                  build embeds); /?ui=rune then switches this
+                                  device to it and /?ui=react switches back.
+                                  [env: TROUPE_EXPERIMENTAL_RUNE_CLIENT=true|1,
+                                  false|0 turns the client off]
     --rune-web-dir <DIR>          The built Rune web bundle (index.html, *.js,
-                                  *_bg.wasm, fonts) to serve at /rune/.
+                                  *_bg.wasm, fonts) to serve at /rune/, in
+                                  place of an embedded one.
                                   [env: TROUPE_RUNE_WEB_DIR]
 
   Desktop app:
@@ -1275,7 +1291,8 @@ ENVIRONMENT:
     TROUPE_SERVER_ALLOW_REMOTE_WRITES  true|1 enables --allow-remote-writes
     TROUPE_WEB_AUTH_TOKEN         Fallback for --web-auth-token
     TROUPE_ALLOWED_ORIGINS        Fallback for --allowed-origins (comma-separated)
-    TROUPE_EXPERIMENTAL_RUNE_CLIENT  true|1 enables --experimental-rune-client
+    TROUPE_EXPERIMENTAL_RUNE_CLIENT  true|1 enables --experimental-rune-client,
+                                  false|0 turns the Rune web client off
     TROUPE_RUNE_WEB_DIR           Fallback for --rune-web-dir
     TROUPE_SERVER_UPDATE_ENABLED  true gates the periodic self-update loop
     TROUPE_SERVER_UPDATE_CHANNEL  stable|nightly (required for periodic loop)

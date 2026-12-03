@@ -3,8 +3,9 @@
 //!
 //! The desktop mode runs the startup work only the Tauri process did before:
 //! the import of the retired plugin-store file `termul-data.json`, the import
-//! of the legacy renderer-authored chat history, the SSH manager (served to
-//! the host-local client over `/ws`) and the keychain self-test.
+//! of the legacy renderer-authored chat history, the data migrations of
+//! `settings.json` (`MigrationManager`), the SSH manager (served to the
+//! host-local client over `/ws`) and the keychain self-test.
 //! It binds loopback only and never self-updates (the app bundle owns the
 //! binary). `--parent-pid` stops the server cleanly when the app exits; it
 //! works with or without `--desktop`. Both are off by default.
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tracing::{debug, error, info};
 
-use crate::acp::{import_chat_history, ChatHistoryStore, SessionPersistence};
+use crate::acp::{import_chat_history, ChatHistoryStore, RootCheck, SessionPersistence};
 use crate::web::sink::WsRelaySink;
 use crate::web::store::{desktop_legacy_file, WebStore};
 use crate::web::watch::WatchKind;
@@ -45,6 +46,18 @@ pub struct BrowserHostOptions {
 }
 
 impl LaunchFlags {
+    /// How `projects.json` treats a project folder that cannot be resolved. A
+    /// desktop server keeps it listed, as the Tauri app does, so one deleted
+    /// or unmounted folder does not stop the app from starting. A standalone
+    /// server refuses to start, so a misconfigured VPS is obvious.
+    pub fn project_roots(self) -> RootCheck {
+        if self.desktop {
+            RootCheck::Lenient
+        } else {
+            RootCheck::Strict
+        }
+    }
+
     /// Split `--desktop` and `--parent-pid <pid>` (or `--parent-pid=<pid>`)
     /// out of `args`, returning the flags and the remaining arguments.
     ///
@@ -210,6 +223,23 @@ pub(crate) fn ssh_delta(event: &str, payload: Value) -> Option<Value> {
     };
     fields.insert("event".into(), Value::String(tag.into()));
     Some(Value::Object(fields))
+}
+
+/// Run the data migrations on the Tauri app's `<state dir>/settings.json`, as
+/// the Tauri app does at startup: the registered migrations newer than the
+/// stored schema version run in order, each recorded in the migration
+/// history.
+///
+/// # Errors
+/// The startup failure message: a migration failed, or the stored history
+/// cannot be read. The server must not start, as the Tauri app does not.
+pub fn run_startup_migrations(state_dir: &Path) -> Result<(), String> {
+    use crate::migrations::{
+        register_default_migrations, run_startup_migrations, MigrationManager,
+    };
+    let manager = MigrationManager::in_dir(state_dir);
+    register_default_migrations(&manager);
+    run_startup_migrations(&manager)
 }
 
 /// Check that the OS keychain persists secrets. When it does not, stored SSH

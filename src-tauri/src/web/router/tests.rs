@@ -1596,6 +1596,32 @@ async fn health_reports_no_setup_required_for_desktop_style_state() {
         parsed["standaloneServer"], false,
         "desktop shared-live state must report standaloneServer: false"
     );
+    assert_eq!(
+        parsed["runeClient"], false,
+        "a router without the Rune client reports runeClient: false"
+    );
+}
+
+/// `runeClient` mirrors the Rune web client setting the router was built
+/// with, so a client can offer the switch only where `/rune/` exists.
+#[tokio::test]
+async fn health_reports_the_rune_client_setting() {
+    let dir = TempDir::new("health-rune");
+    for on in [true, false] {
+        let resp = test_router_with_fixture(dir.path())
+            .layer(axum::Extension(super::host_routes::RuneClientOn(on)))
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321))))
+                    .body(Body::empty())
+                    .expect("build request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body_json(resp).await["runeClient"], on);
+    }
 }
 
 // --- /server/config presence -------------------------------------------------

@@ -1,12 +1,13 @@
-//! `troupe-preview`: the Rune desktop app. One process per data dir (a second launch focuses
+//! `troupe-rune`: the Rune desktop app. One process per data dir (a second launch focuses
 //! the first), a supervised local `troupe-server` on loopback (`launcher`), and the workspace
 //! shell in a native window that opens hidden and shows on its first frame (`window`), with
-//! the app menu (`menu`), the tray, notifications and the log actions (`services`).
+//! the macOS app menu (`menu`), the tray, notifications and the log actions (`services`).
 //!
 //! It opens the Tauri app's data (`paths`), so it refuses to start while the Tauri app runs
 //! (`data_lock`). `TROUPE_SERVER_URL` attaches to a server instead of managing one,
-//! `TROUPE_PREVIEW_DATA_DIR` moves every file under one folder, and `RUNE_DRIVE_SOCK` links
+//! `TROUPE_RUNE_DATA_DIR` moves every file under one folder, and `RUNE_DRIVE_SOCK` links
 //! the live driver (the `drive` feature). Headless runs (`--snap`, `--tree`) start no server.
+//! Opened by the classic app (`TROUPE_CLASSIC_EXE`), it offers the way back (`switch_back`).
 
 #![deny(unsafe_code)]
 
@@ -17,6 +18,7 @@ mod menu;
 mod paths;
 mod refusal;
 mod services;
+mod switch_back;
 mod window;
 
 use std::sync::Mutex;
@@ -31,14 +33,14 @@ fn main() {
     let paths = match Paths::from_env() {
         Ok(paths) => paths,
         Err(e) => {
-            eprintln!("troupe-preview: cannot find the data directory: {e}");
+            eprintln!("troupe-rune: cannot find the data directory: {e}");
             std::process::exit(1);
         }
     };
     let log_file = logs::init(&paths.log_dir);
     services::set_log_file(log_file.clone());
     log::info!(
-        "[startup] troupe-preview v{} | {} {} | pid {} | data={} | log={}",
+        "[startup] troupe-rune v{} | {} {} | pid {} | data={} | log={}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -52,14 +54,18 @@ fn main() {
         build(Launch { config: None, route }, None, &paths).run();
         return;
     }
-    rune::set_app_id("troupe-preview");
+    rune::set_app_id("troupe-rune");
     // The instance id canonicalizes the folder, which needs it to exist.
     if let Err(e) = std::fs::create_dir_all(&paths.data_dir) {
         log::warn!("[startup] cannot create {}: {e}", paths.data_dir.display());
     }
     if !rune::single_instance(&paths.instance_id()) {
-        log::info!("[instance] troupe-preview already runs on this data dir; it takes focus");
+        log::info!("[instance] troupe-rune already runs on this data dir; it takes focus");
         return;
+    }
+    let classic = switch_back::classic_exe(|name| std::env::var(name).ok());
+    if switch_back::install(&paths.data_dir, classic) {
+        log::info!("[startup] opened by the classic app; Switch back is offered");
     }
     let started = match launcher::start(&paths) {
         Ok(started) => started,
@@ -89,6 +95,8 @@ fn stop_server() {
     if let Some(control) = CONTROL.lock().unwrap_or_else(|e| e.into_inner()).take() {
         control.stop();
     }
+    // After the server let go of the data dir, which the classic app locks as it starts.
+    switch_back::launch_pending(switch_back::launch);
     log::info!("[startup] quit");
     log::logger().flush();
 }
@@ -96,9 +104,8 @@ fn stop_server() {
 fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<State> {
     let saved = window::load(&paths.window_file());
     window::track(&paths.window_file());
-    if paths::Os::CURRENT != paths::Os::Mac {
-        troupe_app::set_shell_bar(menu::bar);
-    }
+    troupe_app::set_notifier(services::notify_notice);
+    troupe_app::set_explorer_openers(troupe_app::ExplorerOpeners { open_external: services::open_external, reveal: services::reveal_path });
     let mut spec = troupe_app::spec(launch);
     spec.size = window::DEFAULT_SIZE;
     spec.min_size = Some(window::MIN_SIZE);
@@ -126,7 +133,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
             true
         });
     // Close hides the window on Linux and macOS, as the Tauri app hides to its tray there;
-    // File > Quit and the tray's Quit end the app. Windows closes for good.
+    // the tray's Quit, or the app menu's on macOS, ends the app. Windows closes for good.
     if !cfg!(target_os = "windows") {
         app = app.keep_running();
     }
@@ -135,7 +142,15 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
         for item in menu::native_items() {
             app = app.menu_item(item);
         }
+        if switch_back::offered() {
+            // The app menu (no `.menu(..)`), where macOS apps put a mode switch.
+            app = app.menu_item(rune::MenuItem::new(switch_back::LABEL, switch_back::switch_back).id("switch-back-to-classic"));
+        }
+    } else {
+        // The shell's top row is the titlebar; only Windows replaces its native one at this pin.
+        app = app.titlebar(rune::Titlebar::new(ui::shell::TOP_ROW));
     }
+    services::route_clicks(app.handle());
     if let Some(control) = control {
         let handle = app.handle();
         control.on_notice(move |notice| {
@@ -165,7 +180,7 @@ fn notice_text(notice: &Notice) -> (ToastKind, &'static str, String) {
         Notice::GaveUp { exits, .. } => (
             ToastKind::Error,
             "Troupe server keeps stopping",
-            format!("It stopped {exits} times in a row. Open Troupe Preview again to retry; its log is server.log."),
+            format!("It stopped {exits} times in a row. Open Troupe Rune again to retry; its log is server.log."),
         ),
     }
 }

@@ -67,6 +67,7 @@ mod driver;
 mod gates;
 
 mod activity;
+pub(crate) use activity::{ParentActivity, ParentActivitySource};
 mod close;
 mod exit;
 pub(crate) use gates::{
@@ -621,6 +622,9 @@ pub struct AcpManager {
     codex_limit: std::sync::OnceLock<crate::acp::codex_limit::CodexLimitHandle>,
     antigravity_limit: std::sync::OnceLock<crate::acp::antigravity_limit::AntigravityLimitHandle>,
     reopen_gates: Arc<reopen_gate::ReopenGates>,
+    /// The orchestrator's view of the runs each agent parents (issue #2222).
+    /// Weak: the engine owns an `Arc` of this manager.
+    parent_activity: Mutex<Option<std::sync::Weak<dyn ParentActivitySource>>>,
 }
 
 impl AcpManager {
@@ -674,6 +678,7 @@ impl AcpManager {
             codex_limit: std::sync::OnceLock::new(),
             antigravity_limit: std::sync::OnceLock::new(),
             reopen_gates: Arc::default(),
+            parent_activity: Mutex::new(None),
         }
     }
 
@@ -738,6 +743,7 @@ impl AcpManager {
             codex_limit: std::sync::OnceLock::new(),
             antigravity_limit: std::sync::OnceLock::new(),
             reopen_gates: Arc::default(),
+            parent_activity: Mutex::new(None),
         }
     }
 
@@ -2822,6 +2828,7 @@ impl AcpManager {
                 reopens_in_flight: 0,
                 unprompted_sessions: 0,
                 running_background_commands: 0,
+                running_orchestrated_runs: 0,
                 last_active_at: std::time::Instant::now(),
             }),
             probes: Mutex::new(0),

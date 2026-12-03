@@ -26,12 +26,21 @@ pub enum Attachment {
         name: String,
         mime_type: String,
         path: String,
+        /// A `data:` thumbnail when the linked file is an image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_url: Option<String>,
+        /// The app wrote this temp file (a pasted image for an agent that reads by path):
+        /// removing the attachment deletes it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        app_owned_temp: bool,
     },
     FileEmbed {
         id: String,
         name: String,
         mime_type: String,
         text: String,
+        #[serde(default)]
+        size: usize,
     },
 }
 
@@ -169,6 +178,65 @@ pub fn compose(
     }))
 }
 
+/// Whether a user message's display blocks carry pill tokens (private-use characters).
+pub fn has_pill_tokens(display: &[Value]) -> bool {
+    let token = |c: char| ('\u{E000}'..='\u{E00F}').contains(&c);
+    display
+        .iter()
+        .any(|b| b["type"] == "text" && b["text"].as_str().is_some_and(|t| t.contains(token)))
+}
+
+/// The token text of a user message's display blocks: its text blocks joined.
+fn display_token_text(display: &[Value]) -> String {
+    display
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .map(|b| b["text"].as_str().unwrap_or_default())
+        .collect()
+}
+
+/// The skill paths a live Retry frames its skill pills with (`AgentChatPanel` retry): each
+/// skill pill's own path, else the agent's skills list (name, path). Skill paths are not kept
+/// with the message, so a skill that no longer resolves (uninstalled) stops the retry.
+pub fn retry_skills(display: &[Value], skills: &[(String, String)]) -> Result<Vec<(String, String)>, MissingSkillPath> {
+    let token_text = display_token_text(display);
+    let doc = super::parse_display(&token_text);
+    let mut framed = Vec::new();
+    for name in wire::skill_names(&token_text) {
+        let own = doc.pills().find_map(|p| match p {
+            Pill::Skill { name: n, path } if *n == name && !path.is_empty() => Some(path.clone()),
+            _ => None,
+        });
+        let path = own
+            .or_else(|| skills.iter().find(|(n, _)| *n == name).map(|(_, p)| p.clone()))
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| MissingSkillPath(name.clone()))?;
+        framed.push((name, path));
+    }
+    Ok(framed)
+}
+
+/// `retryWireBlocks`: the wire for sending a user message again from its display (token)
+/// blocks, built like a fresh send: the wire text, the original non-text blocks, and a
+/// `resource_link` per mentioned file. `skills` frames each skill pill with its path (see
+/// [`retry_skills`]); a skill without one reads `(name)`, as a crashed chat's retry sends it.
+/// Mentioned chats get no transcript (as the composer's send). A message without pill tokens
+/// goes again as it was, so its text and other blocks keep their order.
+pub fn retry_wire_blocks(display: &[Value], skills: &[(String, String)]) -> Vec<Value> {
+    if !has_pill_tokens(display) {
+        return display.to_vec();
+    }
+    let token_text = display_token_text(display);
+    let wire_text = wire::wire_text(&token_text, skills, None);
+    let mut blocks = Vec::new();
+    if !js_trim(&wire_text).is_empty() {
+        blocks.push(json!({ "type": "text", "text": wire_text }));
+    }
+    blocks.extend(display.iter().filter(|b| b["type"] != "text").cloned());
+    blocks.extend(file_mention_blocks(&token_text));
+    dedupe(blocks)
+}
+
 /// `fileMentionBlocks`: a `resource_link` per mentioned file (not folder), once per path.
 pub fn file_mention_blocks(value: &str) -> Vec<Value> {
     let mut seen = Vec::new();
@@ -187,6 +255,8 @@ pub fn file_mention_blocks(value: &str) -> Vec<Value> {
                 name: display,
                 mime_type: mime.to_owned(),
                 path: abs_path.clone(),
+                preview_url: None,
+                app_owned_temp: false,
             }
             .block(),
         );
@@ -227,7 +297,7 @@ pub fn file_url(path: &str) -> String {
     format!("file://{}", encode_uri(&with_slash))
 }
 
-fn basename(path: &str) -> &str {
+pub(super) fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
@@ -311,6 +381,11 @@ const EXT_MIME: &[(&str, &str)] = &[
 
 fn lookup(table: &[(&str, &'static str)], ext: &str) -> Option<&'static str> {
     table.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
+}
+
+/// An extension `EXT_MIME` knows (code, config, docs).
+pub(super) fn is_known_text_ext(ext: &str) -> bool {
+    lookup(EXT_MIME, ext).is_some()
 }
 
 /// `guessMimeType`: media types first, then text and code, else `text/plain`.

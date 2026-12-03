@@ -380,24 +380,35 @@ describe('apply-color-theme', () => {
 
 describe('theme-color meta (phone status bar)', () => {
   afterEach(() => {
-    document.querySelector('meta[name="theme-color"]')?.remove()
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+      meta.remove()
+    }
   })
 
-  it('follows the applied theme background, as sRGB hex', () => {
-    const getContext = HTMLCanvasElement.prototype.getContext
-    HTMLCanvasElement.prototype.getContext = (() => ({
-      fillStyle: '',
-      fillRect: () => {},
-      getImageData: () => ({ data: new Uint8ClampedArray([10, 11, 12, 255]) })
-    })) as unknown as typeof getContext
-    try {
-      applyColorTheme('termul')
-      expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute(
-        'content',
-        '#0a0b0c'
-      )
-    } finally {
-      HTMLCanvasElement.prototype.getContext = getContext
-    }
+  it('follows the applied dark and light theme backgrounds directly as sRGB hex', () => {
+    applyColorTheme('termul')
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#08090a')
+
+    applyColorTheme('termul-light')
+    expect(document.querySelector('meta[name="theme-color"]')).toHaveAttribute('content', '#fcfcfc')
+  })
+
+  it('collapses media-scoped initial theme-color tags into one active tag on theme apply', () => {
+    const darkMeta = document.createElement('meta')
+    darkMeta.name = 'theme-color'
+    darkMeta.media = '(prefers-color-scheme: dark)'
+    darkMeta.content = '#08090a'
+    const lightMeta = document.createElement('meta')
+    lightMeta.name = 'theme-color'
+    lightMeta.media = '(prefers-color-scheme: light)'
+    lightMeta.content = '#fcfcfc'
+    document.head.append(darkMeta, lightMeta)
+
+    applyColorTheme('termul-light')
+
+    const metas = document.querySelectorAll('meta[name="theme-color"]')
+    expect(metas).toHaveLength(1)
+    expect(metas[0]).not.toHaveAttribute('media')
+    expect(metas[0]).toHaveAttribute('content', '#fcfcfc')
   })
 })

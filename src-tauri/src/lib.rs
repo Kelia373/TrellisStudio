@@ -31,6 +31,8 @@ pub mod data_lock;
 pub mod diagnostics;
 mod exit_cleanup;
 mod git_remote;
+// Returns freed heap to the OS after large history reads (#2251).
+mod heap_trim;
 // GitHub issues & PRs through the host `gh` CLI; shared by the Tauri commands
 // and the `/github/*` web routes.
 mod github;
@@ -39,6 +41,8 @@ mod html_preview;
 // NTFS directory junctions (worktree symlink fallback, Claude account linker).
 #[cfg(windows)]
 mod junction;
+// Removes a leftover pre-rename (0.4.x) install on Windows startup (#2156).
+mod legacy_uninstall;
 mod logging;
 pub mod mcp_catalog;
 mod media_bytes;
@@ -50,6 +54,7 @@ mod process_util;
 mod project_icon;
 mod pty;
 mod remote;
+mod rune_handoff;
 mod secure_storage;
 // Opt-in `termul-server` self-update subsystem. The library module itself is
 // intentionally NOT feature-gated so its full test suite — including signature
@@ -540,14 +545,6 @@ fn is_shell_available(shell_path: &str) -> bool {
     {
         Path::new(shell_path).exists()
     }
-}
-
-/// Register default application migrations
-///
-/// This function is called during app setup to register all known migrations.
-/// Add new migrations here as the application schema evolves.
-fn register_default_migrations(_manager: &MigrationManager) {
-    // Intentionally left empty until real migrations are implemented.
 }
 
 fn get_main_webview_window<R: tauri::Runtime>(
@@ -1174,7 +1171,6 @@ static RESTART_AFTER_CLEANUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// True once an exit (quit or recovery restart) has claimed the cleanup path.
-#[cfg(target_os = "windows")]
 pub(crate) fn exit_cleanup_in_progress() -> bool {
     CLEANUP_IN_PROGRESS.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -1200,7 +1196,11 @@ pub(crate) fn request_restart_after_cleanup(app: &tauri::AppHandle) -> bool {
 /// requested, otherwise exits with code 0. `CLEANUP_DONE` is already set, so
 /// the `ExitRequested` either call raises returns early.
 fn finish_exit(app: &tauri::AppHandle) {
-    if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
+    if rune_handoff::relaunch_requested() {
+        // The switch to Rune: start again once this process ends, and hand off there.
+        rune_handoff::relaunch();
+        app.exit(0);
+    } else if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
         log::warn!("[exit] cleanup finished; relaunching (restart requested)");
         app.request_restart();
     } else {
@@ -1220,6 +1220,21 @@ pub fn run() {
     // Install the panic hook before anything can panic so Rust panics are
     // captured to the log file with a backtrace (issue #244).
     logging::install_panic_hook();
+    // Before Tauri builds anything: a device that chose Rune starts it and ends here, with no
+    // window (rune_handoff).
+    let context: tauri::Context<tauri::Wry> = app_context();
+    let updater_pubkey = context
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("pubkey"))
+        .and_then(|key| key.as_str());
+    if let rune_handoff::Startup::Exit =
+        rune_handoff::at_startup(&context.config().identifier, updater_pubkey)
+    {
+        return;
+    }
     // Before any webview exists: the engines read these at creation.
     let engine_scrub = host_perimeter::scrub_engine_debug_env();
 
@@ -1338,6 +1353,10 @@ pub fn run() {
             // Startup diagnostic banner (issue #244): version, OS/arch, build
             // channel, session id, and resolved log path on a single line.
             logging::log_startup_banner(&handle);
+            // A leftover 0.4.x uninstaller can delete the shared agent
+            // history through the account junctions (#2156).
+            #[cfg(windows)]
+            legacy_uninstall::spawn_remove_legacy_install();
             brand_env::flush_deprecations();
             for key in &engine_scrub.changed {
                 log::warn!("[perimeter] removed engine debug setting from the environment: {key}");
@@ -1892,6 +1911,7 @@ pub fn run() {
                 orchestrator_wake,
                 app_data_dir.clone(),
                 acp_install_service.clone(),
+                Some(handle.state::<remote::SharedLiveData>().store.clone()),
                 sweep_roots,
                 tauri::async_runtime::handle().inner().clone(),
             );
@@ -2092,43 +2112,11 @@ pub fn run() {
             app.manage(remote_state);
 
             // Register default migrations
-            register_default_migrations(migration_manager.as_ref());
+            migrations::register_default_migrations(migration_manager.as_ref());
 
-            let migration_result = migration_manager.run_migrations();
-            let mut migration_failures = Vec::new();
-
-            if !migration_result.success {
-                migration_failures.push(
-                    migration_result
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "unknown migration error".to_string()),
-                );
-            }
-
-            if let Some(results) = migration_result.data.as_ref() {
-                for result in results.iter().filter(|result| !result.success) {
-                    migration_failures.push(format!(
-                        "Migration {} failed: {}",
-                        result.version,
-                        result.error.as_deref().unwrap_or("unknown migration error")
-                    ));
-                }
-
-                if migration_failures.is_empty() && !results.is_empty() {
-                    log::info!(
-                        "Completed {} data migration(s) during startup",
-                        results.len()
-                    );
-                }
-            }
-
-            if !migration_failures.is_empty() {
-                let failure_message = format!(
-                    "Data migration startup failed:\n{}",
-                    migration_failures.join("\n")
-                );
-
+            if let Err(failure_message) =
+                migrations::run_startup_migrations(migration_manager.as_ref())
+            {
                 let _ = app.emit("startup-migration-failed", failure_message.clone());
                 log::error!("{}", failure_message);
 
@@ -2214,6 +2202,11 @@ pub fn run() {
         .invoke_handler(host_perimeter::main_webview_only(tauri::generate_handler![
             // OS notification with click-to-focus (issue #865)
             commands::notification_show,
+            // The per-device switch to the Rune desktop app (rune_handoff)
+            rune_handoff::rune_handoff_status,
+            rune_handoff::rune_handoff_take_notice,
+            rune_handoff::rune_handoff_install,
+            rune_handoff::rune_handoff_switch,
             // Desktop `/ws` carrier over a Tauri `ipc::Channel`
             web::ws::channel::commands::ws_channel_open,
             web::ws::channel::commands::ws_channel_send,
@@ -2515,7 +2508,7 @@ pub fn run() {
             commands::html_preview_update,
             commands::html_preview_close,
         ]))
-        .build(app_context())
+        .build(context)
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {

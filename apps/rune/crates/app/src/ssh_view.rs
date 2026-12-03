@@ -83,8 +83,9 @@ pub fn rail_section(s: &State, t: &'static Tokens) -> Option<El> {
     Some(col().w_full().child(el().h(12.0)).child(ui::shell::section_header(t, "SSH", Some(add))).child(el().h(2.0)).child(list))
 }
 
-/// The SSH workspace, in place of the main area while it is open.
-pub fn workspace(s: &State, t: &'static Tokens) -> El {
+/// The SSH workspace, in place of the main area while it is open. Its header ends clear of
+/// `caption`, the caption buttons' width (`ui::shell::controls_inset`).
+pub fn workspace(s: &State, t: &'static Tokens, caption: f32) -> El {
     let c = &t.colors;
     let model = &s.ssh.model;
     let mut tabs = row().key("ssh-tabs").h(36.0).gap(2.0).items_center().role("tablist");
@@ -107,7 +108,8 @@ pub fn workspace(s: &State, t: &'static Tokens) -> El {
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
         .child(tabs.grow(1.0).min_w(0.0))
-        .child(close);
+        .child(close)
+        .children(ui::shell::controls_inset(caption));
     let body = match model.active_session() {
         Some(session) => session_view(s, t, session),
         None => hosts_view(s, t),

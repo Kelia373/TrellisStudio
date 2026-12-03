@@ -22,9 +22,11 @@ pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Ve
         crate::settings_subagents::PAGE => crate::settings_subagents::page(s, t, layer),
         crate::settings_accounts::PAGE => crate::settings_accounts::page(s, t, layer),
         crate::settings_mcp::PAGE => crate::settings_mcp::page(s, t, phone),
+        crate::settings_browser::PAGE => crate::settings_browser::app_page(s, t, phone, layer),
+        crate::settings_comu::PAGE => crate::settings_comu::app_page(s, t, phone),
         "preferences" => preferences(s, t, phone, layer),
         "terminal" => terminal(s, t, layer),
-        "ai-agents" => agents(s, t, layer),
+        "ai-agents" => agents(s, t, phone, layer),
         "shortcuts" => settings_shortcuts::shortcuts(s, t),
         "about" => settings_shortcuts::about(t),
         _ => Vec::new(),
@@ -45,6 +47,30 @@ pub(crate) fn select(
         .value(value)
         .label(label)
         .width(240.0)
+        .open(s.settings_ui.select == Some(id))
+        .on_open(move |s: &mut State| s.open_select(id))
+        .on_pick(move |s: &mut State, i| {
+            s.close_select();
+            pick(s, i);
+        })
+        .on_close(|s: &mut State| s.close_select())
+        .build(t, layer)
+}
+
+pub(crate) fn select_raw(
+    s: &State,
+    t: &'static Tokens,
+    layer: &mut Vec<El>,
+    id: &'static str,
+    label: &str,
+    options: &[&str],
+    value: Option<usize>,
+    pick: impl Fn(&mut State, usize) + Clone + 'static,
+) -> El {
+    Select::new(format!("select-{id}"), options)
+        .value(value)
+        .label(label)
+        .width(180.0)
         .open(s.settings_ui.select == Some(id))
         .on_open(move |s: &mut State| s.open_select(id))
         .on_pick(move |s: &mut State, i| {
@@ -230,7 +256,7 @@ fn preferences(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) 
     vec![appearance, notifications, editor, new_projects]
 }
 
-const COLOURS: [&str; 9] = ["blue", "purple", "pink", "red", "orange", "yellow", "green", "cyan", "gray"];
+pub(crate) const COLOURS: [&str; 9] = ["blue", "purple", "pink", "red", "orange", "yellow", "green", "cyan", "gray"];
 
 /// `ColorSwatchGroup`: 24 px dots, the chosen one checked; `pick` stores a press. On touch each
 /// dot sits in a 44 px hit area (`TOUCH_HIT_AREA_CLASS`), so the dots stand 20 px apart.
@@ -552,7 +578,7 @@ fn limit_label(options: &[(Option<u64>, &str)], value: Option<u64>, none: &str) 
     }
 }
 
-fn agents(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
+fn agents(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
     let idle = secs(s, "agentIdleWindowSecs").filter(|v| *v != 1800);
     let idle_select = select(
         s,
@@ -567,19 +593,8 @@ fn agents(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
             s.settings_step(Event::SetAgentIdleWindow(secs));
         },
     );
-    // `AcpAgentsSettings` heads the page in React; the list itself is not ported yet.
-    let available = described(
-        t,
-        "available-agents",
-        "Available agents",
-        "Installed coding agents and registry updates.",
-        vec![],
-        vec![notice(
-            t,
-            "agents-later",
-            "The agent list, updates and custom agents are not in the Rune client yet; open this page in the web client for them.",
-        )],
-    );
+    // `AcpAgentsSettings` heads the page, as in React.
+    let available = crate::settings_agents::available(s, t, phone, layer);
     let chats = described(
         t,
         "chats",

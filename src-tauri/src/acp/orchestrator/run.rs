@@ -658,6 +658,10 @@ pub(crate) struct RunLedger {
     pub(crate) runs: HashMap<RunId, ChildRun>,
     pub(crate) by_root: BTreeMap<String, Vec<RunId>>,
     pub(crate) starting: HashMap<RunId, Starting>,
+    /// When each parent agent's runs last showed activity, so the idle
+    /// reaper does not cull a parent the moment its last run ends (#2222).
+    /// Dropped when the parent agent goes.
+    pub(crate) parent_touched: HashMap<AgentId, std::time::Instant>,
 }
 
 impl RunLedger {
@@ -666,7 +670,44 @@ impl RunLedger {
             runs: HashMap::new(),
             by_root: BTreeMap::new(),
             starting: HashMap::new(),
+            parent_touched: HashMap::new(),
         }
+    }
+
+    /// Stamp "a run of `agent` did something just now".
+    pub(crate) fn touch_parent(&mut self, agent: &AgentId) {
+        self.parent_touched
+            .insert(agent.clone(), std::time::Instant::now());
+    }
+
+    /// Stamp the parent agent of `run`, when the run is known.
+    pub(crate) fn touch_parent_of(&mut self, run: &RunId) {
+        let parent = self
+            .runs
+            .get(run)
+            .map(|entry| entry.parent_agent.clone())
+            .or_else(|| {
+                self.starting
+                    .get(run)
+                    .map(|start| start.parent_agent.clone())
+            });
+        if let Some(parent) = parent {
+            self.touch_parent(&parent);
+        }
+    }
+
+    /// Runs whose parent agent is `agent` that keep it busy: every run that
+    /// has not settled (spawning, live, awaiting an approval, stopping,
+    /// settling, or holding queued follow-ups) plus starts and resumes in
+    /// flight that are not live runs yet.
+    pub(crate) fn busy_runs_of_agent(&self, agent: &AgentId) -> usize {
+        let live = self.live_runs_of_agent(agent);
+        let pending = self
+            .starting
+            .iter()
+            .filter(|(id, start)| &start.parent_agent == agent && !live.contains(id))
+            .count();
+        live.len() + pending
     }
 
     /// The capacity slots `root` holds: its live runs plus its starts that

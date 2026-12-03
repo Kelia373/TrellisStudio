@@ -15,10 +15,16 @@ use serde_json::Value;
 pub enum Fetch {
     /// `/skills` for a project folder.
     Skills(String),
+    /// `/acp/catalog`: the agents the host can run or install (the selector's tabs).
+    AcpCatalog,
+    /// `POST /link/preview` for one bare chat URL.
+    LinkPreview(String),
     /// `/fs/ls` of a folder the mention menu's Explorer shows, under a project root.
     Listing { dir: String, root: String },
     /// `/fs/read` of a file an editor tab opened.
     FileRead(String),
+    /// `/fs/info` or `/fs/read` of a chat file link's candidate, by request.
+    FileLink(u64),
     /// `/fs/write` of an editor's buffer.
     FileWrite { path: String, content: String },
     /// `/fs/read` after a write whose reply was lost: does the file hold `content`?
@@ -27,6 +33,8 @@ pub enum Fetch {
     ExplorerList(String),
     /// An explorer change (`/fs/write`, `/fs/mkdir`, `/fs/rename`, `/fs/delete`).
     ExplorerOp(model::explorer::Op),
+    /// The explorer search's `/search/content` or `/search/file-names`.
+    ExplorerSearch(model::explorer::search::Request),
     /// A `gitApi` call of a `model::git` task.
     Git(model::git::TaskId),
     /// A history read (`/git/log`, `/git/commit-detail`, `/git/commit-file-diff`).
@@ -35,6 +43,10 @@ pub enum Fetch {
     Github(model::github::TaskId),
     /// A settings route (`/host/agent-idle-window`).
     Settings(crate::settings::IdleFetch),
+    /// A browser or Computer Use policy read or edit.
+    Policy(crate::settings_policy::PolicyFetch),
+    /// The Computer Use OS permissions check or request.
+    ComuPermissions(crate::settings_comu::PermissionsFetch),
     /// `/shells`: the shells the host found.
     Shells,
     /// `/fs/read` of a project's `.env` for the project settings import, with what makes it stale.
@@ -53,9 +65,23 @@ pub enum Fetch {
     Automation(crate::automations::AutoFetch),
     /// A `/canvas/*` route or `/fs/ls` for opening a project's canvas.
     Canvas(crate::canvas_host::CanvasFetch),
+    /// A `/worktree/*` route of a worktree create.
+    Worktree(crate::worktrees::WorktreeFetch),
+    /// `/fs/browse` of the folder picker's listing, tagged with its session.
+    Browse { session: u64, path: String },
+    /// `/fs/ls` of the new project's folder: is it empty?
+    FolderEmpty(String),
+    /// A step of a new project's creation run.
+    NewProject(u64),
+    /// An `/html-preview/*` call of an HTML file's preview.
+    HtmlPreview(crate::html_preview_host::HtmlFetch),
+    /// `POST /project/icon` for a project's logo, with the path it was asked for.
+    ProjectIcon { project: String, path: String },
 }
 
 pub type Fetched = (Fetch, Result<Value, HttpError>);
+/// One frame of a streamed reply, by what the stream is for.
+pub type Streamed = (Fetch, Value);
 /// A media file's path and its raw bytes (`GET /fs/raw`).
 pub type MediaFetched = (String, Result<Vec<u8>, HttpError>);
 
@@ -65,7 +91,9 @@ fn raw_path(path: &str) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
+    use std::collections::VecDeque;
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
     use std::time::Duration;
 
@@ -76,6 +104,46 @@ mod imp {
     /// How long the link thread waits for an output before it takes new commands.
     const SLICE: Duration = Duration::from_millis(15);
 
+    type PreviewJob = (HttpRequest, Fetch);
+    type PreviewShared = Arc<(Mutex<PreviewQueue>, Condvar)>;
+
+    #[derive(Default)]
+    struct PreviewQueue {
+        jobs: VecDeque<PreviewJob>,
+        closed: bool,
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// One of a small fixed pool. Jobs wait in the shared queue instead of each
+    /// becoming its own OS thread.
+    fn preview_worker(shared: PreviewShared, config: Config, wake: Waker, done: Sender<Fetched>) {
+        let (jobs, notify) = &*shared;
+        loop {
+            let job = {
+                let mut queue = lock(jobs);
+                loop {
+                    if let Some(job) = queue.jobs.pop_front() {
+                        break Some(job);
+                    }
+                    if queue.closed {
+                        break None;
+                    }
+                    queue = notify.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            };
+            let Some((request, tag)) = job else {
+                return;
+            };
+            let result = client::native::http_send(&config, &request);
+            if done.send((tag, result)).is_ok() {
+                wake();
+            }
+        }
+    }
+
     pub struct Host {
         commands: Sender<ws::Command>,
         outputs: Receiver<ws::Output>,
@@ -83,6 +151,8 @@ mod imp {
         wake: Waker,
         fetched: (Sender<Fetched>, Receiver<Fetched>),
         media: (Sender<MediaFetched>, Receiver<MediaFetched>),
+        streamed: (Sender<Streamed>, Receiver<Streamed>),
+        previews: PreviewShared,
     }
 
     impl Host {
@@ -126,8 +196,25 @@ mod imp {
                     }
                 })
                 .expect("spawn the /ws thread");
+            let fetched = mpsc::channel();
+            let previews = PreviewShared::default();
+            let mut workers = 0;
+            for n in 0..crate::link_previews::MAX_INFLIGHT {
+                let (shared, worker_config, worker_wake, worker_done) =
+                    (previews.clone(), config.clone(), wake.clone(), fetched.0.clone());
+                match thread::Builder::new()
+                    .name(format!("troupe-link-preview-{n}"))
+                    .spawn(move || preview_worker(shared, worker_config, worker_wake, worker_done))
+                {
+                    Ok(_) => workers += 1,
+                    Err(e) => log::warn!("[app] could not start a link preview worker: {e}"),
+                }
+            }
+            if workers == 0 {
+                lock(&(previews.0)).closed = true;
+            }
             log::info!("[app] connecting to {url}");
-            Host { commands, outputs, config, wake, fetched: mpsc::channel(), media: mpsc::channel() }
+            Host { commands, outputs, config, wake, fetched, media: mpsc::channel(), streamed: mpsc::channel(), previews }
         }
 
         /// GETs `path` off the window's thread; the answer comes back through [`Host::fetched`].
@@ -138,7 +225,20 @@ mod imp {
         /// Sends `request` off the window's thread; the answer comes back through
         /// [`Host::fetched`].
         pub fn request(&mut self, request: HttpRequest, tag: Fetch) {
+            if matches!(&tag, Fetch::LinkPreview(_)) {
+                let (jobs, notify) = &*self.previews;
+                let mut queue = lock(jobs);
+                if queue.closed {
+                    let _ = self.fetched.0.send((tag, Err(HttpError::Network("the preview workers stopped".to_owned()))));
+                    (self.wake)();
+                } else {
+                    queue.jobs.push_back((request, tag));
+                    notify.notify_all();
+                }
+                return;
+            }
             let (config, wake, done) = (self.config.clone(), self.wake.clone(), self.fetched.0.clone());
+            let failed = tag.clone();
             let spawned = thread::Builder::new().name("troupe-http".into()).spawn(move || {
                 let result = client::native::http_send(&config, &request);
                 if done.send((tag, result)).is_ok() {
@@ -147,11 +247,43 @@ mod imp {
             });
             if let Err(e) = spawned {
                 log::warn!("[app] could not start an HTTP read: {e}");
+                let _ = self.fetched.0.send((failed, Err(HttpError::Network(format!("could not start the read: {e}")))));
+                (self.wake)();
             }
         }
 
         pub fn fetched(&mut self) -> Vec<Fetched> {
             self.fetched.1.try_iter().collect()
+        }
+
+        /// POSTs `request` to a streaming route off the window's thread: each frame comes back
+        /// through [`Host::streamed`] as it arrives, the outcome through [`Host::fetched`].
+        pub fn stream(&mut self, request: HttpRequest, tag: Fetch) {
+            let (config, wake, done) = (self.config.clone(), self.wake.clone(), self.fetched.0.clone());
+            let frames = self.streamed.0.clone();
+            let failed = tag.clone();
+            let spawned = thread::Builder::new().name("troupe-http-stream".into()).spawn(move || {
+                let frame_tag = tag.clone();
+                let frame_wake = wake.clone();
+                let mut on_frame = move |frame: Value| {
+                    if frames.send((frame_tag.clone(), frame)).is_ok() {
+                        frame_wake();
+                    }
+                };
+                let result = client::native::http_send_ndjson(&config, &request, &mut on_frame);
+                if done.send((tag, result)).is_ok() {
+                    wake();
+                }
+            });
+            if let Err(e) = spawned {
+                log::warn!("[app] could not start a streamed request: {e}");
+                let _ = self.fetched.0.send((failed, Err(HttpError::Network(format!("could not start the request: {e}")))));
+                (self.wake)();
+            }
+        }
+
+        pub fn streamed(&mut self) -> Vec<Streamed> {
+            self.streamed.1.try_iter().collect()
         }
 
         /// Reads `path`'s raw bytes off the window's thread; they come back through
@@ -186,6 +318,14 @@ mod imp {
             self.outputs.try_iter().collect()
         }
     }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let (jobs, notify) = &*self.previews;
+            lock(jobs).closed = true;
+            notify.notify_all();
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -210,6 +350,7 @@ mod imp {
         config: Config,
         fetched: Rc<RefCell<Vec<Fetched>>>,
         media: Rc<RefCell<Vec<MediaFetched>>>,
+        streamed: Rc<RefCell<Vec<Streamed>>>,
     }
 
     impl Host {
@@ -229,6 +370,7 @@ mod imp {
                 config,
                 fetched: Rc::default(),
                 media: Rc::default(),
+                streamed: Rc::default(),
             }
         }
 
@@ -250,6 +392,28 @@ mod imp {
 
         pub fn fetched(&mut self) -> Vec<Fetched> {
             std::mem::take(&mut *self.fetched.borrow_mut())
+        }
+
+        /// POSTs `request` to a streaming route with the page's `fetch`: each frame comes back
+        /// through [`Host::streamed`] as it arrives, the outcome through [`Host::fetched`].
+        pub fn stream(&mut self, request: HttpRequest, tag: Fetch) {
+            let (config, wake, done) = (self.config.clone(), self.wake.clone(), self.fetched.clone());
+            let frames = self.streamed.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let frame_tag = tag.clone();
+                let frame_wake = wake.clone();
+                let on_frame = move |frame: Value| {
+                    frames.borrow_mut().push((frame_tag.clone(), frame));
+                    frame_wake();
+                };
+                let result = client::web::http_send_ndjson(&config, &request, on_frame).await;
+                done.borrow_mut().push((tag, result));
+                wake();
+            });
+        }
+
+        pub fn streamed(&mut self) -> Vec<Streamed> {
+            std::mem::take(&mut *self.streamed.borrow_mut())
         }
 
         /// Reads `path`'s raw bytes with the page's `fetch`; they come back through

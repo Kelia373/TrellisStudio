@@ -1,11 +1,11 @@
 use client::ws::{Command, Output};
 use rune::{Runtime, TextEdit};
 use serde_json::{Value, json};
-use troupe_protocol::ws::{WsError, WsRequestType};
+use troupe_protocol::ws::{WsError, WsRequestType, WsWatchName};
 
 use super::PAGE;
 use crate::State;
-use crate::tests::{present, runtime_at, tap};
+use crate::tests::{connected, present, runtime_at, runtime_with, tap};
 
 fn edit(rt: &mut Runtime<State>, f: impl FnOnce(&mut State)) {
     rt.update_if(move |s, _| {
@@ -177,4 +177,413 @@ fn rename_saves_the_trimmed_name() {
     assert_eq!(payload, json!({ "accountId": "default", "name": "Personal" }));
     reply(&mut rt, call, Ok(json!({})));
     assert!(rt.state.accounts_ui.renaming.is_none());
+}
+fn with_agent_configs(rt: &mut Runtime<State>) {
+    edit(rt, |s| {
+        s.agents_loaded(Some(json!([
+            { "id": "acp-registry:codex-acp", "name": "Codex", "command": "npx", "args": ["-y", "@agentclientprotocol/codex-acp"], "env": {} },
+            { "id": "acp-registry:antigravity-acp", "name": "Google Antigravity", "command": "antigravity-acp", "args": [], "env": {} }
+        ])));
+    });
+}
+
+fn spawn_reply(agent_id: &str, method: &str) -> Value {
+    json!({
+        "agentId": agent_id,
+        "capabilities": {},
+        "authMethods": [{ "id": method, "type": "agent" }],
+        "hostAuthReady": false
+    })
+}
+
+#[test]
+fn a_codex_row_sign_in_spawns_authenticates_and_stops_its_agent() {
+    let mut rt = opened();
+    with_agent_configs(&mut rt);
+    let target = super::Target {
+        provider: model::settings::accounts::Provider::Codex,
+        id: "default".into(),
+        name: "Default".into(),
+    };
+    edit(&mut rt, |s| s.accounts_sign_in(target));
+    assert!(
+        present(&rt, "method-chat-gpt") && present(&rt, "method-chat-gpt-device-code"),
+        "the method pick shows React's two buttons"
+    );
+    assert!(
+        calls(&rt, WsRequestType::StartCodexAccountLogin).is_empty(),
+        "nothing starts before the user picks a method"
+    );
+
+    tap(&mut rt, "method-chat-gpt-device-code");
+    let (start, payload) = last(&rt, WsRequestType::StartCodexAccountLogin);
+    assert_eq!(payload["accountId"], json!("default"));
+    assert_eq!(
+        payload["config"]["configId"],
+        json!("acp-registry:codex-acp")
+    );
+    assert_eq!(payload["config"]["command"], json!("npx"));
+    reply(
+        &mut rt,
+        start,
+        Ok(spawn_reply("login-agent-1", "chat-gpt-device-code")),
+    );
+
+    let (auth, payload) = last(&rt, WsRequestType::AuthenticateAgent);
+    assert_eq!(
+        payload,
+        json!({ "agentId": "login-agent-1", "methodId": "chat-gpt-device-code" })
+    );
+    assert!(
+        rt.state
+            .accounts_ui
+            .sign_in
+            .as_ref()
+            .is_some_and(|sign| sign.running()),
+        "the wait state is locked while authenticate runs"
+    );
+    reply(&mut rt, auth, Ok(json!({})));
+
+    assert!(
+        rt.state.accounts_ui.sign_in.is_none(),
+        "success closes the sign-in dialog"
+    );
+    assert!(
+        rt.state
+            .toasts
+            .visible()
+            .iter()
+            .any(|t| t.title == "Default is signed in")
+    );
+    let (_, kill) = last(&rt, WsRequestType::KillAgent);
+    assert_eq!(
+        kill,
+        json!({ "agentId": "login-agent-1" }),
+        "the temporary sign-in agent always stops"
+    );
+    assert_eq!(
+        calls(&rt, WsRequestType::ListCodexAccounts).len(),
+        2,
+        "the account list refreshes after sign-in"
+    );
+}
+
+#[test]
+fn an_antigravity_sign_in_error_returns_to_the_method_pick_and_still_stops_the_agent() {
+    let mut rt = opened();
+    with_agent_configs(&mut rt);
+    let target = super::Target {
+        provider: model::settings::accounts::Provider::Antigravity,
+        id: "default".into(),
+        name: "Default".into(),
+    };
+    edit(&mut rt, |s| s.accounts_sign_in(target));
+    tap(&mut rt, "method-oauth-business");
+    let (start, _) = last(&rt, WsRequestType::StartAntigravityAccountLogin);
+    reply(
+        &mut rt,
+        start,
+        Ok(spawn_reply("login-agent-2", "oauth-business")),
+    );
+    let (auth, _) = last(&rt, WsRequestType::AuthenticateAgent);
+    reply(
+        &mut rt,
+        auth,
+        Err(refused("The sign-in window closed or timed out.")),
+    );
+
+    let sign = rt
+        .state
+        .accounts_ui
+        .sign_in
+        .as_ref()
+        .expect("the row dialog stays open");
+    assert_eq!(
+        sign.method, None,
+        "the failed attempt returns to the method pick"
+    );
+    assert_eq!(
+        sign.error.as_deref(),
+        Some("The sign-in window closed or timed out.")
+    );
+    assert_eq!(
+        last(&rt, WsRequestType::KillAgent).1,
+        json!({ "agentId": "login-agent-2" })
+    );
+    assert!(
+        !rt.state.toasts.visible().iter().any(|toast| toast.title == "Could not send your message"),
+        "the sign-in failure stays in its dialog instead of becoming a composer toast"
+    );
+    assert!(present(&rt, "method-oauth-personal") && present(&rt, "sign-in-error"));
+    tap(&mut rt, "cancel");
+    assert!(
+        rt.state.accounts_ui.sign_in.is_none(),
+        "cancel closes the dialog once no sign-in runs"
+    );
+}
+
+#[test]
+fn adding_a_codex_account_continues_into_chatgpt_sign_in() {
+    let mut rt = opened();
+    with_agent_configs(&mut rt);
+    edit(&mut rt, |s| {
+        s.accounts_open_add(model::settings::accounts::Provider::Codex)
+    });
+    edit(&mut rt, |s| {
+        s.accounts_ui.add.as_mut().unwrap().name = TextEdit::new("Work")
+    });
+    tap(&mut rt, "continue");
+    let (add, _) = last(&rt, WsRequestType::AddCodexAccount);
+    reply(
+        &mut rt,
+        add,
+        Ok(json!({ "id": "work", "name": "Work", "createdAt": 1 })),
+    );
+
+    assert!(matches!(
+        rt.state.accounts_ui.add.as_ref().unwrap().step,
+        crate::settings_accounts_dialogs::Step::AgentSigning(_)
+    ));
+    assert!(present(&rt, "method-chat-gpt"));
+    tap(&mut rt, "method-chat-gpt");
+    let (start, payload) = last(&rt, WsRequestType::StartCodexAccountLogin);
+    assert_eq!(payload["accountId"], json!("work"));
+    reply(&mut rt, start, Ok(spawn_reply("login-agent-3", "chat-gpt")));
+    let (auth, _) = last(&rt, WsRequestType::AuthenticateAgent);
+    reply(&mut rt, auth, Ok(json!({})));
+
+    assert_eq!(
+        rt.state.accounts_ui.add.as_ref().unwrap().step,
+        crate::settings_accounts_dialogs::Step::Done
+    );
+    assert!(present(&rt, "make-default"));
+    assert_eq!(
+        last(&rt, WsRequestType::KillAgent).1,
+        json!({ "agentId": "login-agent-3" })
+    );
+}
+
+#[test]
+fn a_missing_provider_agent_fails_the_sign_in_before_a_host_spawn() {
+    let mut rt = opened();
+    let target = super::Target {
+        provider: model::settings::accounts::Provider::Codex,
+        id: "default".into(),
+        name: "Default".into(),
+    };
+    edit(&mut rt, |s| s.accounts_sign_in(target));
+    tap(&mut rt, "method-chat-gpt");
+    assert!(calls(&rt, WsRequestType::StartCodexAccountLogin).is_empty());
+    let sign = rt.state.accounts_ui.sign_in.as_ref().unwrap();
+    assert_eq!(
+        sign.error.as_deref(),
+        Some("The Codex agent is not set up on this host.")
+    );
+    assert_eq!(sign.method, None);
+}
+
+
+fn agents_delta(rt: &mut Runtime<State>, delta: Value) {
+    edit(rt, move |s| {
+        s.apply(Output::WatchDelta {
+            watch: WsWatchName::Agents,
+            scope: String::new(),
+            delta,
+        })
+    });
+}
+
+/// A row sign-in already waiting on authenticate, with its temporary agent registered.
+fn signing_in(rt: &mut Runtime<State>, agent_id: &str, method: &str) {
+    with_agent_configs(rt);
+    let target = super::Target {
+        provider: model::settings::accounts::Provider::Codex,
+        id: "default".into(),
+        name: "Default".into(),
+    };
+    edit(rt, |s| s.accounts_sign_in(target));
+    tap(rt, &format!("method-{method}"));
+    let (start, _) = last(rt, WsRequestType::StartCodexAccountLogin);
+    reply(rt, start, Ok(spawn_reply(agent_id, method)));
+}
+
+#[test]
+fn a_settings_sign_in_receives_agent_prompts_without_a_workspace() {
+    let mut rt = runtime_with(connected(), (1280.0, 800.0));
+    assert!(rt.state.workspace.record().is_none(), "this is the no-workspace path");
+    assert!(
+        rt.state.sync.sent.iter().any(|command| matches!(command, Command::Watch { watch, .. } if *watch == WsWatchName::Agents)),
+        "the prompt watch is already subscribed"
+    );
+    edit(&mut rt, |s| s.open_settings(Some(PAGE)));
+    signing_in(&mut rt, "login-agent-no-workspace", "chat-gpt-device-code");
+    assert!(rt.state.workspace.record().is_none(), "no workspace arrived meanwhile");
+
+    agents_delta(
+        &mut rt,
+        json!({ "event": "agent_sign_in_request", "payload": {
+            "agentId": "login-agent-no-workspace",
+            "requestId": "request-no-workspace",
+            "url": "https://chatgpt.example/device",
+            "message": "Enter this code: MNOP-4567"
+        } }),
+    );
+
+    assert!(present(&rt, "open-sign-in"), "the sign-in prompt reaches the settings dialog path");
+}
+
+#[test]
+fn a_browser_auth_prompt_pastes_back_only_a_loopback_redirect() {
+    let mut rt = opened();
+    signing_in(&mut rt, "login-agent-4", "chat-gpt");
+    agents_delta(
+        &mut rt,
+        json!({ "event": "browser_open_request", "payload": { "agentId": "login-agent-4", "url": "https://chatgpt.example/auth" } }),
+    );
+    assert!(present(&rt, "redirect"), "the browser-auth paste-back dialog shows");
+
+    edit(&mut rt, |s| s.agent_auth.browsers.entry("login-agent-4".into()).or_default().redirect = TextEdit::new("https://example.com/callback"));
+    tap(&mut rt, "complete");
+    assert!(
+        calls(&rt, WsRequestType::AcpDeliverAuthRedirect).is_empty(),
+        "a non-loopback redirect never leaves the client"
+    );
+    assert!(
+        rt.state.toasts.visible().iter().any(|toast| toast.title == "Paste the failed localhost address your browser landed on (http://localhost or 127.0.0.1)."),
+        "the refusal is React's error toast"
+    );
+
+    edit(&mut rt, |s| {
+        s.agent_auth.browsers.entry("login-agent-4".into()).or_default().redirect = TextEdit::new("http://127.0.0.1:4321/callback?code=test");
+    });
+    tap(&mut rt, "complete");
+    let (deliver, payload) = last(&rt, WsRequestType::AcpDeliverAuthRedirect);
+    assert_eq!(
+        payload,
+        json!({ "agentId": "login-agent-4", "url": "http://127.0.0.1:4321/callback?code=test" })
+    );
+    reply(&mut rt, deliver, Ok(json!({ "status": 200 })));
+    assert!(
+        !rt.state.chat.acp.pending_sign_in.contains_key("login-agent-4"),
+        "a delivered redirect completes the browser sign-in prompt"
+    );
+}
+
+#[test]
+fn browser_auth_drafts_and_deliveries_stay_per_agent() {
+    let mut rt = opened();
+    signing_in(&mut rt, "agent-a", "chat-gpt");
+    edit(&mut rt, |s| {
+        s.chat.acp.agents.insert("agent-b".into(), json!({}));
+    });
+    for (agent_id, url) in [("agent-a", "https://chatgpt.example/auth-a"), ("agent-b", "https://chatgpt.example/auth-b")] {
+        agents_delta(
+            &mut rt,
+            json!({ "event": "browser_open_request", "payload": { "agentId": agent_id, "url": url } }),
+        );
+    }
+    edit(&mut rt, |s| {
+        s.agent_auth.browsers.entry("agent-a".into()).or_default().redirect = TextEdit::new("http://127.0.0.1:1111/callback?code=a");
+        s.agent_auth.browsers.entry("agent-b".into()).or_default().redirect = TextEdit::new("http://127.0.0.1:2222/callback?code=b");
+        s.agent_auth_complete("agent-a".into());
+    });
+    let (deliver, payload) = last(&rt, WsRequestType::AcpDeliverAuthRedirect);
+    assert_eq!(
+        payload,
+        json!({ "agentId": "agent-a", "url": "http://127.0.0.1:1111/callback?code=a" }),
+        "each prompt delivers only its own draft"
+    );
+    assert!(rt.state.agent_auth.browsers["agent-a"].delivering);
+    assert!(!rt.state.agent_auth.browsers["agent-b"].delivering);
+
+    reply(&mut rt, deliver, Ok(json!({ "status": 200 })));
+    assert!(
+        !rt.state.agent_auth.browsers.contains_key("agent-a"),
+        "a resolved prompt drops its own draft"
+    );
+    assert_eq!(
+        rt.state.agent_auth.browsers["agent-b"].redirect.text,
+        "http://127.0.0.1:2222/callback?code=b",
+        "another prompt keeps its draft"
+    );
+
+    edit(&mut rt, |s| s.agent_auth_dismiss("agent-b".into()));
+    assert!(
+        !rt.state.agent_auth.browsers.contains_key("agent-b"),
+        "dismissing a prompt does not leave its draft for the next one"
+    );
+}
+
+#[test]
+fn a_failed_device_code_accept_can_be_retried_or_cancelled() {
+    let mut rt = opened();
+    signing_in(&mut rt, "login-agent-6", "chat-gpt-device-code");
+    agents_delta(
+        &mut rt,
+        json!({ "event": "agent_sign_in_request", "payload": {
+            "agentId": "login-agent-6",
+            "requestId": "request-2",
+            "url": "https://chatgpt.example/device",
+            "message": "Enter this code: WXYZ-9876"
+        } }),
+    );
+    tap(&mut rt, "open-sign-in");
+    let (respond, _) = last(&rt, WsRequestType::RespondElicitation);
+    reply(&mut rt, respond, Err(refused("the host refused the response")));
+
+    assert!(
+        rt.state.toasts.visible().iter().any(|toast| toast.title == "Codex did not get the sign-in confirmation. Try signing in again."),
+        "the failure is named as a sign-in response failure"
+    );
+    assert!(
+        !rt.state.toasts.visible().iter().any(|toast| toast.title == "Could not send your message"),
+        "it is not the composer's generic send failure"
+    );
+    assert!(rt.state.chat.acp.pending_sign_in.contains_key("login-agent-6"), "the prompt stays up for a retry");
+    assert!(rt.state.agent_auth.accepted.is_empty(), "the failed accept no longer counts as accepted");
+
+    tap(&mut rt, "open-sign-in");
+    assert_eq!(
+        last(&rt, WsRequestType::RespondElicitation).1,
+        json!({ "agentId": "login-agent-6", "requestId": "request-2", "action": "accept" }),
+        "the user can retry the accept"
+    );
+    let (retry, _) = last(&rt, WsRequestType::RespondElicitation);
+    reply(&mut rt, retry, Err(refused("the host refused the response again")));
+
+    tap(&mut rt, "dismiss");
+    assert_eq!(
+        last(&rt, WsRequestType::RespondElicitation).1,
+        json!({ "agentId": "login-agent-6", "requestId": "request-2", "action": "cancel" }),
+        "the user can still cancel the sign-in the accept never reached"
+    );
+}
+
+#[test]
+fn a_device_code_prompt_accepts_once_and_hides_after_opening() {
+    let mut rt = opened();
+    signing_in(&mut rt, "login-agent-5", "chat-gpt-device-code");
+    agents_delta(
+        &mut rt,
+        json!({ "event": "agent_sign_in_request", "payload": {
+            "agentId": "login-agent-5",
+            "requestId": "request-1",
+            "url": "https://chatgpt.example/device",
+            "message": "Enter this code: ABCD-1234"
+        } }),
+    );
+    assert!(present(&rt, "copy-code") && present(&rt, "open-sign-in"));
+
+    tap(&mut rt, "open-sign-in");
+    assert_eq!(
+        last(&rt, WsRequestType::RespondElicitation).1,
+        json!({ "agentId": "login-agent-5", "requestId": "request-1", "action": "accept" })
+    );
+    tap(&mut rt, "dismiss");
+    assert_eq!(
+        calls(&rt, WsRequestType::RespondElicitation).len(),
+        1,
+        "hiding an accepted prompt sends no cancel"
+    );
+    assert!(!rt.state.chat.acp.pending_sign_in.contains_key("login-agent-5"));
 }

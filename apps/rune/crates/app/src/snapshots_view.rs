@@ -26,8 +26,9 @@ fn camera_button(t: &Tokens, label: &str, phone: bool) -> El {
     button.on_press(|s: &mut State| s.open_create_snapshot())
 }
 
-/// The page, in place of the workspace's main area.
-pub fn page(s: &State, t: &'static Tokens, phone: bool) -> El {
+/// The page, in place of the workspace's main area. Its top row ends clear of `caption`, the
+/// caption buttons' width (`ui::shell::controls_inset`).
+pub fn page(s: &State, t: &'static Tokens, phone: bool, caption: f32) -> El {
     let c = &t.colors;
     let project = s.active_project();
     let dot_color = ui::shell::project_color(t, project.map_or("blue", |p| p.color.as_str()));
@@ -89,7 +90,7 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> El {
         .min_w(0.0)
         .border_sides([0.0, 0.0, 0.0, if phone { 0.0 } else { 1.0 }], c.border)
         // The desktop shell keeps its top row over the page, with no tabs.
-        .children((!phone).then(|| ui::shell::top_row(t, Vec::new(), Vec::new())))
+        .children((!phone).then(|| ui::shell::top_row(t, Vec::new(), ui::shell::controls_inset(caption).into_iter().collect())))
         .child(header)
         .child(
             col()

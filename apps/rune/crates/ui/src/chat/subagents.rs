@@ -131,8 +131,8 @@ fn status_label(t: &Tokens, status: Status, waiting: bool) -> El {
         .child(text(word).font(sans(12.0, 400.0, 16.0)).color(tone(t, status, waiting)))
 }
 
-/// `SubagentAvatar`: the agent's glyph in a 32-point (28 small) circle with the status mark.
-fn avatar(t: &Tokens, status: Status, waiting: bool, small: bool) -> El {
+/// The agent's glyph in a 32-point (28 small) circle with the status mark.
+fn avatar_frame(t: &Tokens, glyph: El, status: Status, waiting: bool, small: bool) -> El {
     let c = &t.colors;
     let size = if small { 28.0 } else { 32.0 };
     let mark = if status == Status::Running && !waiting {
@@ -146,13 +146,22 @@ fn avatar(t: &Tokens, status: Status, waiting: bool, small: bool) -> El {
         .radius(size / 2.0)
         .border(1.0, c.border)
         .fill(c.muted)
-        .child(icon(&i::BOT, 16.0).color(c.foreground))
+        .child(glyph)
         .child(mark.pin(None, Some(-2.0), Some(-2.0), None))
         .a11y_hidden()
 }
 
+/// `SubagentAvatar`: the dispatch's resolved agent glyph in its status frame.
+fn avatar<S>(t: &Tokens, state: &S, tool: &model::acp::types::Object, lenses: Lenses<S>, status: Status, waiting: bool, small: bool) -> El {
+    let agent_id = record_str(tool, &["agent", "agentId"]).unwrap_or_default();
+    let config_id = record_str(tool, &["agent", "configId"]);
+    let agent_name = record_str(tool, &["agent", "name"]);
+    let glyph = (lenses.agent_glyph)(state, t, agent_id, config_id, agent_name, 16.0);
+    avatar_frame(t, glyph, status, waiting, small)
+}
+
 /// `SubagentRow`: avatar, title, status, and the chevron that opens the panel.
-fn subagent_row<S: 'static>(t: &'static Tokens, session: &str, tool: &model::acp::types::Object, turn_active: bool, lenses: Lenses<S>) -> El {
+fn subagent_row<S: 'static>(t: &'static Tokens, state: &S, session: &str, tool: &model::acp::types::Object, turn_active: bool, lenses: Lenses<S>) -> El {
     let c = &t.colors;
     let st = status(tool, turn_active);
     let wait = waiting(tool, st);
@@ -171,7 +180,7 @@ fn subagent_row<S: 'static>(t: &'static Tokens, session: &str, tool: &model::acp
         .radius(8.0)
         .hover(c.foreground.alpha(0.03))
         .focusable(true)
-        .child(avatar(t, st, wait, false))
+        .child(avatar(t, state, tool, lenses, st, wait, false))
         .child(text(name).font(sans(14.0, 500.0, 20.0)).color(c.foreground).single_line().truncate().min_w(0.0).grow(1.0))
         .child(status_label(t, st, wait))
         .child(icon(&i::CHEVRON_RIGHT, 14.0).color(c.muted_foreground))
@@ -180,9 +189,9 @@ fn subagent_row<S: 'static>(t: &'static Tokens, session: &str, tool: &model::acp
 
 /// `SubagentGroup`: one card per launch batch; several get the header with their avatars and
 /// counts.
-pub fn group<S: 'static>(t: &'static Tokens, session: &str, tools: &[&model::acp::types::Object], turn_active: bool, lenses: Lenses<S>) -> El {
+pub fn group<S: 'static>(t: &'static Tokens, state: &S, session: &str, tools: &[&model::acp::types::Object], turn_active: bool, lenses: Lenses<S>) -> El {
     let c = &t.colors;
-    let rows: Vec<El> = tools.iter().map(|tool| subagent_row(t, session, tool, turn_active, lenses)).collect();
+    let rows: Vec<El> = tools.iter().map(|tool| subagent_row(t, state, session, tool, turn_active, lenses)).collect();
     let card = col().w_full().gap(2.0).padding(4.0).radius(12.0).border(1.0, c.border).fill(c.card).children(rows);
     if tools.len() < 2 {
         return col().w_full().my(6.0).child(card);
@@ -198,7 +207,7 @@ pub fn group<S: 'static>(t: &'static Tokens, session: &str, tools: &[&model::acp
         .join(" · ");
     let avatars = row().items_center().children(
         tools.iter().zip(&statuses).take(3).enumerate().map(|(n, (tool, st))| {
-            let a = avatar(t, *st, waiting(tool, *st), true);
+            let a = avatar(t, state, tool, lenses, *st, waiting(tool, *st), true);
             if n > 0 { a.ml(-8.0) } else { a }
         }),
     );
@@ -231,6 +240,8 @@ pub struct PanelSpec<'a> {
     pub turn_active: bool,
     pub stopping: bool,
     pub agent_name: &'a str,
+    /// The subagent agent's glyph, resolved by the host.
+    pub glyph: El,
 }
 
 /// `SubagentPanel`: Back, "Subagent of this chat · i of n" and Close; the avatar, title and
@@ -283,7 +294,7 @@ pub fn panel<S: 'static>(t: &'static Tokens, p: PanelSpec, lenses: Lenses<S>) ->
         .pb(12.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
-        .child(avatar(t, st, wait, false))
+        .child(avatar_frame(t, p.glyph, st, wait, false))
         .child(
             col()
                 .grow(1.0)

@@ -29,6 +29,7 @@ fn listeners(dir: &Path, acp: &Arc<AcpManager>) -> Listeners {
         store: Arc::new(WebStore::open(dir.join("store.json"), StorePolicy::default()).unwrap()),
         state_dir: dir.to_path_buf(),
         allow_remote_writes: false,
+        rune_client: crate::web::assets::rune::RuneClient::Off,
     })
 }
 

@@ -92,6 +92,7 @@ import { logFrontendError } from '@/lib/log-api'
 import type { McpInstallRequestEvent, McpInstallResolvedEvent } from '@/lib/mcp-install-request'
 import { foldRecoveredPlan, markPlanTool } from '@/lib/plan-session'
 import { wireBlocksToDisplay } from '@/lib/skills-wire-reverse'
+import { parseSubagentUpdate } from '@/lib/subagent-update'
 import { useChatActivityStore } from '@/stores/chat-activity-store'
 import { useChatStartPickStore } from '@/stores/chat-start-pick-store'
 import { useComuControlStore } from '@/stores/comu-control-store'
@@ -152,6 +153,7 @@ export {
 } from '../acp-reuse-keys'
 export type { QueuedPrompt } from '../prompt-queue-orchestration'
 export * from './helpers'
+export { _resetHistoryHeadsForTesting, isHistoryHeadLoaded } from './history-head'
 export * from './live-turn'
 // Test + cross-module helpers living beside the slices (spec-04 PR B).
 export {
@@ -332,6 +334,7 @@ async function installTransportRecovery(
         Array.isArray(payload.content) ? (payload.content as ContentBlock[]) : []
       )
       const rawTurnBlocks = guarded.blocks
+      const subagentUpdate = parseSubagentUpdate(rawTurnBlocks)
       // spec-agent-switch-separator-redesign: a pre-fix handoff record stored
       // the wire framing (summary + `---` + draft); strip the preamble so the
       // replayed bubble shows only the draft. A summary-only record's first
@@ -366,7 +369,8 @@ async function installTransportRecovery(
         streaming: false,
         timestamp: Date.now(),
         seq: event.seq,
-        ...(guarded.guard ? { readOnlyGuard: guarded.guard } : {})
+        ...(guarded.guard ? { readOnlyGuard: guarded.guard } : {}),
+        ...(subagentUpdate ? { subagentUpdate } : {})
       }
       messages.push(message)
     } else if (event.type === 'message_chunk') {
