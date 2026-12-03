@@ -10,6 +10,7 @@ import { usePaneTopRow } from '@/components/shell/top-row-context'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
+import { OVERFLOW_CLIP } from '@/lib/overflow-clip'
 import { cn } from '@/lib/utils'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalActions, useTerminalStore } from '@/stores/terminal-store'
@@ -253,7 +254,9 @@ export function PaneContent({
           hasMultiplePanes &&
           !isFullscreenPane &&
           'ring-1 ring-primary/30',
-        !isMobileWebShell && isFullscreenPane && 'ring-1 ring-primary/30 rounded-xl overflow-clip'
+        !isMobileWebShell &&
+          isFullscreenPane &&
+          `ring-1 ring-primary/30 rounded-xl ${OVERFLOW_CLIP}`
       )}
       onMouseDown={handleFocus}
       onKeyDownCapture={handleKeyDownCapture}
@@ -282,7 +285,7 @@ export function PaneContent({
       <div
         ref={paneBodyRef}
         data-pane-body=""
-        className="flex-1 min-h-0 overflow-clip bg-terminal-bg relative h-full"
+        className={`flex-1 min-h-0 ${OVERFLOW_CLIP} bg-terminal-bg relative h-full`}
       >
         <div
           className={cn(

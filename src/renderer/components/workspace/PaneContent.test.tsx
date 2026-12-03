@@ -573,10 +573,12 @@ describe('PaneContent — pane body never holds a scroll offset (#2324)', () => 
   it('clips with overflow-clip, which is not a scroll container', () => {
     const body = renderBody()
 
-    expect(body.className).toContain('overflow-clip')
-    expect(body.className).not.toContain('overflow-hidden')
+    expect(body.classList).toContain('overflow-clip')
+    // Only engines without overflow: clip fall back to hidden.
+    expect(body.classList).not.toContain('overflow-hidden')
+    expect(body.classList).toContain('not-supports-[overflow:clip]:overflow-hidden')
     // A clip box keeps a content-based flex min-height; min-h-0 lets it shrink.
-    expect(body.className).toContain('min-h-0')
+    expect(body.classList).toContain('min-h-0')
   })
 
   it('puts an offset left on the body back to 0 and logs it', () => {
