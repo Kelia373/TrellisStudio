@@ -189,6 +189,8 @@ mod settings_mcp_json;
 mod settings_pages;
 mod settings_profiles;
 mod settings_shortcuts;
+mod updater;
+mod updater_view;
 mod settings_subagent_picker;
 mod settings_subagents;
 #[cfg(test)]
@@ -237,6 +239,7 @@ pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use explorer_host::{Openers as ExplorerOpeners, set_openers as set_explorer_openers};
 pub use settings_shortcuts::set_switch_back;
+pub use updater::{UpdaterHooks, set_updater};
 pub use view::view;
 
 /// What the window shows.
@@ -372,6 +375,8 @@ pub struct State {
     pub notify: notify::NotifyUi,
     /// The Import chats dialog.
     pub import_ui: import_chats::ImportChatsUi,
+    /// The desktop updater (`updater`); idle on the web.
+    pub updater: model::updater::Updater,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -457,6 +462,7 @@ impl Default for State {
             busy: project_busy::BusyUi::default(),
             notify: notify::NotifyUi::default(),
             import_ui: import_chats::ImportChatsUi::default(),
+            updater: model::updater::Updater::default(),
             waker: None,
         }
     }

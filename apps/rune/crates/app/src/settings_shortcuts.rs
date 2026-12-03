@@ -221,6 +221,14 @@ pub fn about(s: &State, t: &'static Tokens) -> Vec<El> {
         None,
     );
     let version = described(t, "version", "Version", "Current server build.", vec![], vec![card(t, "version-card", vec![version])]);
+    // A desktop build that updates itself shows its version card and Updates group instead.
+    let (version, updates) = match crate::updater::hooks() {
+        Some(hooks) => (
+            described(t, "version", "Version", "Current build and update status.", vec![], vec![crate::updater_view::version_card(s, t, &hooks)]),
+            Some(crate::updater_view::updates_group(s, t)),
+        ),
+        None => (version, None),
+    };
     let logs = described(
         t,
         "logs",
@@ -276,5 +284,9 @@ pub fn about(s: &State, t: &'static Tokens) -> Vec<El> {
                 .on_press(|s: &mut State| s.overlays.open(RESET_ALL)),
         );
     let reset = described(t, "reset", "Reset", "Restore all preferences and shortcuts to defaults.", vec![], vec![card(t, "reset-card", vec![reset])]);
+    if updates.is_some() {
+        // The classic desktop order: Version, Updates, Experimental.
+        return [version].into_iter().chain(updates).chain(experimental).chain([logs, reset]).collect();
+    }
     experimental.into_iter().chain([version, logs, reset]).collect()
 }

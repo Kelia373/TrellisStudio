@@ -19,6 +19,7 @@ mod paths;
 mod refusal;
 mod services;
 mod switch_back;
+mod updater;
 mod window;
 
 use std::sync::Mutex;
@@ -59,11 +60,13 @@ fn main() {
     if let Err(e) = std::fs::create_dir_all(&paths.data_dir) {
         log::warn!("[startup] cannot create {}: {e}", paths.data_dir.display());
     }
+    updater::wait_for_previous();
     if !rune::single_instance(&paths.instance_id()) {
         log::info!("[instance] troupe-rune already runs on this data dir; it takes focus");
         return;
     }
     let classic = switch_back::classic_exe(|name| std::env::var(name).ok());
+    updater::install(&paths.data_dir, classic.clone());
     if switch_back::install(&paths.data_dir, classic) {
         log::info!("[startup] opened by the classic app; Switch back is offered");
     }
@@ -97,6 +100,7 @@ fn stop_server() {
     }
     // After the server let go of the data dir, which the classic app locks as it starts.
     switch_back::launch_pending(switch_back::launch);
+    updater::launch_pending();
     log::info!("[startup] quit");
     log::logger().flush();
 }
@@ -151,6 +155,7 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
         app = app.titlebar(rune::Titlebar::new(ui::shell::TOP_ROW));
     }
     services::route_clicks(app.handle());
+    updater::attach(app.handle());
     if let Some(control) = control {
         let handle = app.handle();
         control.on_notice(move |notice| {
