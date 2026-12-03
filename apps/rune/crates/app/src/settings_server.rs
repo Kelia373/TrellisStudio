@@ -87,7 +87,9 @@ impl State {
 
     /// About opened: the web client reads the server's answers each time, as the page mounts.
     pub(crate) fn about_opened(&mut self) {
-        if !crate::settings_about::is_web(self) || self.first_run.wizard.applied.is_some() {
+        // A save in flight keeps its form: a reload would reset the guard against a second save.
+        let w = &self.first_run.wizard;
+        if !crate::settings_about::is_web(self) || w.applied.is_some() || w.submitting {
             return;
         }
         self.load_server_config();
@@ -102,7 +104,14 @@ impl State {
     pub(crate) fn about_fetched(&mut self, tag: AboutFetch, result: Result<Value, HttpError>) {
         match tag {
             AboutFetch::ServerConfig => self.server_config_loaded(result),
-            AboutFetch::Apply => self.apply_replied(result),
+            AboutFetch::Apply => {
+                self.apply_replied(result);
+                // An error on a field the closed Advanced card holds opens it, so it shows.
+                let hidden = ["sessionsDir", "projectsFile", "updateIntervalSecs"];
+                if hidden.iter().any(|k| self.first_run.wizard.errors.contains_key(*k)) && !self.settings_ui.open.contains(&ADVANCED) {
+                    self.settings_ui.open.push(ADVANCED);
+                }
+            }
             AboutFetch::CopyLog => self.server_log_read(result),
         }
     }
@@ -122,10 +131,10 @@ impl State {
         };
         let answers = config.clone().normalized();
         let w = &mut self.first_run.wizard;
-        w.port = TextEdit::new(&number_text(answers.port));
+        w.port = TextEdit::new(number_text(answers.port));
         w.sessions_dir = TextEdit::new(&answers.sessions_dir);
         w.projects_file = TextEdit::new(&answers.projects_file);
-        w.interval = TextEdit::new(&number_text(answers.update_interval_secs));
+        w.interval = TextEdit::new(number_text(answers.update_interval_secs));
         w.errors.clear();
         w.form_error = None;
         w.submitting = false;
@@ -453,7 +462,7 @@ pub(crate) fn groups(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec
                     .child(small(t, "Try again").key("server-retry").on_press(|s: &mut State| s.load_server_config())),
             ],
         ),
-        Load::Ready => form(s, t, phone, layer).unwrap_or_else(|| col()),
+        Load::Ready => form(s, t, phone, layer).unwrap_or_else(col),
         Load::Idle | Load::Loading => card(
             t,
             "server-config-loading",

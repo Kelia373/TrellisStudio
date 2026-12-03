@@ -162,8 +162,15 @@ fn save_and_restart_posts_the_answers_and_hands_off_to_the_restart_screen() {
     assert_eq!((tag, request.method, request.path.as_str()), (AboutFetch::Apply, Method::Post, "/server/config"));
     assert_eq!(request.body.as_ref().map(|b| b["port"].clone()), Some(json!(8196)), "a whole number, as the server's u16 wants");
     assert!(rt.state.first_run.wizard.submitting);
+    let sent = rt.state.about.sent.len();
+    rt.update_if(|s, _| {
+        s.about_opened();
+        true
+    });
+    assert_eq!(rt.state.about.sent.len(), sent, "reopening About mid-save does not reload the form");
     reply(&mut rt, AboutFetch::Apply, Ok(json!({ "ok": false, "fieldErrors": { "sessionsDir": "Not a folder." } })));
     assert_eq!(rt.state.first_run.wizard.errors.get("sessionsDir").map(String::as_str), Some("Not a folder."));
+    assert!(present(&rt, "server-sessions-dir"), "the Advanced card opens to show the error");
     rt.update_if(|s, _| {
         s.submit_server_config();
         true
