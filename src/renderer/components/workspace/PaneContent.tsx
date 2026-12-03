@@ -10,6 +10,7 @@ import { usePaneTopRow } from '@/components/shell/top-row-context'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
+import { OVERFLOW_CLIP } from '@/lib/overflow-clip'
 import { cn } from '@/lib/utils'
 import { useProjectStore } from '@/stores/project-store'
 import { useTerminalActions, useTerminalStore } from '@/stores/terminal-store'
@@ -22,6 +23,7 @@ import {
 } from '@/stores/workspace-store/pane-context'
 import type { LeafNode } from '@/types/workspace.types'
 import { DropZoneOverlay } from './DropZoneOverlay'
+import { usePaneScrollLock } from './use-pane-scroll-lock'
 import { WorkspaceTabBar } from './WorkspaceTabBar'
 
 /** Inactive tabs stay mounted but must not intercept clicks on the active tab beneath. */
@@ -137,6 +139,10 @@ export function PaneContent({
   const panePreviewPosition =
     previewTarget?.paneId === pane.id && !isFullscreenPane ? previewTarget.position : null
 
+  // The pane body clips every tab and must never hold a scroll offset (#2324).
+  const paneBodyRef = useRef<HTMLDivElement>(null)
+  usePaneScrollLock(paneBodyRef, () => `pane=${pane.id} tab=${activeTab?.type ?? 'none'}`)
+
   // Launcher→chat handoff keep-alive: hold an unmounting launcher for the
   // handoff window instead of hard-cutting. The wrapper only supplies the
   // presence window — all exit visuals (composer morph, in-place dismiss,
@@ -248,7 +254,9 @@ export function PaneContent({
           hasMultiplePanes &&
           !isFullscreenPane &&
           'ring-1 ring-primary/30',
-        !isMobileWebShell && isFullscreenPane && 'ring-1 ring-primary/30 rounded-xl overflow-hidden'
+        !isMobileWebShell &&
+          isFullscreenPane &&
+          `ring-1 ring-primary/30 rounded-xl ${OVERFLOW_CLIP}`
       )}
       onMouseDown={handleFocus}
       onKeyDownCapture={handleKeyDownCapture}
@@ -268,7 +276,17 @@ export function PaneContent({
         />
       )}
 
-      <div className="flex-1 overflow-hidden bg-terminal-bg relative h-full">
+      {/* overflow-clip, not overflow-hidden: a hidden box is still a scroll
+          container, so focus, scrollIntoView and the composer's caret reveal
+          could leave an offset here that shifted every tab up above an empty
+          band (#2324). A clip box cannot be scrolled at all. It is not a
+          scroll container either, so its flex min-height is its content:
+          min-h-0 lets it shrink under the tab bar in a short split. */}
+      <div
+        ref={paneBodyRef}
+        data-pane-body=""
+        className={`flex-1 min-h-0 ${OVERFLOW_CLIP} bg-terminal-bg relative h-full`}
+      >
         <div
           className={cn(
             'w-full h-full relative transition-[padding] duration-150 ease-out motion-reduce:transition-none',
