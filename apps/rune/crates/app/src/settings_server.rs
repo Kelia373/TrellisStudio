@@ -65,6 +65,10 @@ fn number_text(value: Option<f64>) -> String {
     value.map_or(String::new(), |v| format!("{v}"))
 }
 
+fn connect_link_allowed(s: &State) -> bool {
+    s.first_run.writes == Writes::Admitted
+}
+
 /// The page's origin and host name (`window.location`); empty off the web.
 fn page_location() -> (String, String) {
     #[cfg(target_arch = "wasm32")]
@@ -89,7 +93,7 @@ impl State {
     pub(crate) fn about_opened(&mut self) {
         // A save in flight keeps its form: a reload would reset the guard against a second save.
         let w = &self.first_run.wizard;
-        if !crate::settings_about::is_web(self) || w.applied.is_some() || w.submitting {
+        if !crate::settings_about::is_web(self) || w.applied.is_some() || w.submitting || matches!(self.about.load, Load::Loading) {
             return;
         }
         self.load_server_config();
@@ -144,7 +148,7 @@ impl State {
         self.about.allow_writes = share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
         self.about.share = None;
         self.about.qr = None;
-        if self.first_run.writes != Writes::Refused {
+        if connect_link_allowed(self) {
             let token = self.first_run.config.as_ref().and_then(|c| c.token.clone());
             let found = share::share_url(&origin, &hostname, Some(&config), lan_host.as_deref(), token.as_deref());
             self.about.qr = match &found {
@@ -440,7 +444,7 @@ fn form(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Opti
 pub(crate) fn groups(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
     let c = &t.colors;
     let mut out = Vec::new();
-    if s.about.config.is_some() && s.first_run.writes != Writes::Refused {
+    if s.about.config.is_some() && connect_link_allowed(s) {
         let panel = col().key("server-qr").w_full().px(16.0).py(12.0).child(qr_panel(s, t, phone));
         out.push(described(
             t,

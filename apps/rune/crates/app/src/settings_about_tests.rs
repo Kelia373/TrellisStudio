@@ -18,6 +18,7 @@ fn about(size: (f32, f32), web: bool) -> Runtime<State> {
     let mut s = loaded();
     if web {
         s.first_run.gate = Gate::Ok;
+        s.first_run.writes = Writes::Admitted;
     }
     let mut rt = runtime_with(s, size);
     rt.update_if(|s, _| {
@@ -127,11 +128,10 @@ fn web_about_loads_the_server_settings_and_draws_the_connect_qr() {
     assert!(rt.state.about.qr.is_some());
 }
 
-#[test]
-fn a_read_only_web_client_gets_no_connect_qr_or_copy_link() {
+fn token_web_about(writes: Writes) -> Runtime<State> {
     let mut s = loaded();
     s.first_run.gate = Gate::Ok;
-    s.first_run.writes = Writes::Refused;
+    s.first_run.writes = writes;
     s.first_run.config = Some(Config {
         base_url: "http://192.168.1.4:8195".into(),
         token: Some("stored-test-token".into()),
@@ -146,18 +146,48 @@ fn a_read_only_web_client_gets_no_connect_qr_or_copy_link() {
         true
     });
     settle(&mut rt);
-    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    rt
+}
+
+fn assert_no_connect(rt: &Runtime<State>) {
     assert_eq!(rt.state.about.load, Load::Ready);
     assert!(rt.state.about.config.is_some(), "the server form still loads");
     assert!(rt.state.about.share.is_none(), "no token-bearing share URL is built");
     assert!(rt.state.about.qr.is_none(), "no pairing QR bitmap is built");
     for key in ["server-qr", "server-qr-card", "server-copy-link"] {
-        assert!(!present(&rt, key), "{key}");
+        assert!(!present(rt, key), "{key}");
     }
-    assert!(!shows(&rt, "Connect another device"));
-    assert!(!shows(&rt, "Copy link"));
-    assert!(!shows(&rt, "stored-test-token"), "the token is never visible text");
-    assert!(present(&rt, "server-card"), "the read-only client keeps the server form");
+    assert!(!shows(rt, "Connect another device"));
+    assert!(!shows(rt, "Copy link"));
+    assert!(!shows(rt, "stored-test-token"), "the token is never visible text");
+    assert!(present(rt, "server-card"), "the client keeps the server form");
+}
+
+#[test]
+fn a_read_only_web_client_gets_no_connect_qr_or_copy_link() {
+    let mut rt = token_web_about(Writes::Refused);
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert_no_connect(&rt);
+}
+
+#[test]
+fn a_client_whose_write_probe_timed_out_gets_no_connect_qr_or_copy_link() {
+    let mut rt = token_web_about(Writes::TimedOut);
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert_no_connect(&rt);
+}
+
+#[test]
+fn a_second_about_open_while_server_settings_load_sends_no_second_load() {
+    let mut rt = about((1280.0, 800.0), true);
+    assert_eq!(rt.state.about.sent.len(), 1);
+    assert_eq!(rt.state.about.load, Load::Loading);
+    rt.update_if(|s, _| {
+        s.about_opened();
+        true
+    });
+    assert_eq!(rt.state.about.sent.len(), 1, "the load already in flight is not replaced");
+    assert_eq!(rt.state.about.load, Load::Loading);
 }
 
 #[test]
