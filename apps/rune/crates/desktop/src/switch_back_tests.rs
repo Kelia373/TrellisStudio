@@ -65,7 +65,9 @@ fn switch_back_needs_an_absolute_classic_exe() {
     assert_eq!(classic_exe(|_| Some(abs.display().to_string())), Some(abs));
 }
 
-/// The env the AppImage runtime gives the classic app, which it passes on to Rune.
+/// The env the AppImage runtime gives the classic app, which it passes on to Rune. AppImage is
+/// Linux only; its Unix paths are not absolute on Windows.
+#[cfg(unix)]
 fn appimage_env(name: &str) -> Option<String> {
     match name {
         "TROUPE_CLASSIC_EXE" => Some("/tmp/.mount_TroupeAb12/usr/bin/troupe".into()),
@@ -77,6 +79,7 @@ fn appimage_env(name: &str) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn switch_back_starts_the_appimage_file_not_its_mounted_exe() {
     assert_eq!(
@@ -85,6 +88,7 @@ fn switch_back_starts_the_appimage_file_not_its_mounted_exe() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn switch_back_keeps_an_exe_outside_the_appimage_mount() {
     // A .deb classic app started from a terminal of some other AppImage app.
