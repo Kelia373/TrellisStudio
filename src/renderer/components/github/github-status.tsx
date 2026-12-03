@@ -5,9 +5,10 @@ import type {
   GithubItemState,
   GithubLabel
 } from '@shared/types/github.types'
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import { ConfirmedExternalLink } from '@/components/external-link/ExternalLinkConfirm'
 import {
+  Bot,
   CheckCircle2,
   CircleCheck,
   CircleDashed,
@@ -41,9 +42,17 @@ interface StatusLook {
  * as completed are purple, drafts and "not planned" are grey. Every look pairs
  * the colour with its icon and word.
  */
-const OPEN_LOOK = { text: 'text-success', pill: 'bg-success-fill text-success-foreground' }
-const DONE_LOOK = { text: 'text-done', pill: 'bg-done-fill text-done-foreground' }
-const GREY_LOOK = { text: 'text-muted-foreground', pill: 'bg-muted-foreground text-background' }
+/** Solid state fills, shared by the state pills and the timeline's event badges. */
+export const STATE_FILL = {
+  open: 'bg-success-fill text-success-foreground',
+  closed: 'bg-destructive-fill text-destructive-foreground',
+  done: 'bg-done-fill text-done-foreground',
+  grey: 'bg-muted-foreground text-background'
+} as const
+
+const OPEN_LOOK = { text: 'text-success', pill: STATE_FILL.open }
+const DONE_LOOK = { text: 'text-done', pill: STATE_FILL.done }
+const GREY_LOOK = { text: 'text-muted-foreground', pill: STATE_FILL.grey }
 
 const ITEM_STATE_LOOK: Record<GithubItemKind, Record<GithubItemState, StatusLook>> = {
   issue: {
@@ -61,7 +70,7 @@ const ITEM_STATE_LOOK: Record<GithubItemKind, Record<GithubItemState, StatusLook
       label: 'Closed',
       Icon: GitPullRequestClosed,
       text: 'text-destructive',
-      pill: 'bg-destructive-fill text-destructive-foreground'
+      pill: STATE_FILL.closed
     }
   }
 }
@@ -268,17 +277,47 @@ export function isBotLogin(login: string): boolean {
   return /\[bot\]$/i.test(login)
 }
 
-/** The account's page on github.com (an app's page for a bot). */
-export function githubProfileUrl(login: string): string {
-  return isBotLogin(login)
-    ? `https://github.com/apps/${encodeURIComponent(login.replace(/\[bot\]$/i, ''))}`
-    : `https://github.com/${encodeURIComponent(login)}`
+/** The public host. Only its accounts have public avatars and github.com profiles. */
+export const PUBLIC_GITHUB_HOST = 'github.com'
+
+/**
+ * The GitHub host the logins on screen belong to (`GithubRepoRef.host`): a
+ * GitHub Enterprise login is not the github.com account of the same name.
+ * The item panel provides it; the default is github.com.
+ */
+export const GithubHostContext = createContext<string>(PUBLIC_GITHUB_HOST)
+
+/**
+ * The account's page on its own host: an app's page for a bot on github.com.
+ * On an Enterprise host, the user's page there (app pages differ by host, so
+ * a bot links to none).
+ */
+export function githubProfileUrl(login: string, host: string = PUBLIC_GITHUB_HOST): string | null {
+  const bot = isBotLogin(login)
+  if (host === PUBLIC_GITHUB_HOST) {
+    return bot
+      ? `https://github.com/apps/${encodeURIComponent(login.replace(/\[bot\]$/i, ''))}`
+      : `https://github.com/${encodeURIComponent(login)}`
+  }
+  return bot ? null : `https://${host}/${encodeURIComponent(login)}`
+}
+
+/**
+ * The avatar image to load, or null for none. Only github.com user accounts:
+ * an Enterprise login must not reach the public avatar CDN (it may name a
+ * different public account), and a bot's own avatar has no URL that takes
+ * its login (stripping `[bot]` would load an unrelated user).
+ */
+export function githubAvatarUrl(login: string, host: string, px: number): string | null {
+  if (!login || host !== PUBLIC_GITHUB_HOST || isBotLogin(login)) return null
+  return `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=${px * 2}&v=4`
 }
 
 /**
  * The account's GitHub avatar, the same image github.com shows; the login's
- * initial while it loads or when it cannot (offline, a deleted account).
- * Users are round and apps rounded-square, as on github.com.
+ * initial while it loads or when it cannot (offline, a deleted account, an
+ * Enterprise host). An app shows a bot glyph on a rounded square. Users are
+ * round, as on github.com.
  */
 export function GithubAvatar({
   login,
@@ -289,22 +328,23 @@ export function GithubAvatar({
   size?: AvatarSize
   className?: string
 }): React.JSX.Element {
+  const host = useContext(GithubHostContext)
   // Keyed by login, so a reused avatar retries for a new account.
   const [failedLogin, setFailedLogin] = useState<string | null>(null)
-  const failed = !login || failedLogin === login || failedAvatars.has(login)
   const px = AVATAR_PX[size]
   const bot = isBotLogin(login)
+  const src = githubAvatarUrl(login, host, px)
+  const failed = src === null || failedLogin === login || failedAvatars.has(login)
   const initial =
     login
       .replace(/[^A-Za-z0-9]/g, '')
       .charAt(0)
       .toUpperCase() || '?'
-  const name = login.replace(/\[bot\]$/i, '')
   return (
     <span
       aria-hidden="true"
       // The initial is CSS content: it stays out of the row's text (copy, test queries).
-      data-initial={initial}
+      data-initial={bot ? undefined : initial}
       style={{ width: px, height: px }}
       className={cn(
         'relative flex shrink-0 select-none items-center justify-center overflow-hidden bg-foreground/10 font-medium text-foreground before:content-[attr(data-initial)]',
@@ -312,12 +352,14 @@ export function GithubAvatar({
         'after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-foreground/10',
         bot ? (size === 'xs' || size === 'sm' ? 'rounded' : 'rounded-md') : 'rounded-full',
         size === 'xs' || size === 'sm' ? 'text-3xs' : 'text-xs',
+        bot && 'text-muted-foreground',
         className
       )}
     >
-      {!failed && (
+      {bot && <Bot size={Math.round(px * 0.6)} aria-hidden="true" />}
+      {!failed && src && (
         <img
-          src={`https://avatars.githubusercontent.com/${encodeURIComponent(name)}?s=${px * 2}&v=4`}
+          src={src}
           alt=""
           width={px}
           height={px}
@@ -347,11 +389,19 @@ export function GithubAuthorLink({
   login: string
   className?: string
 }): React.JSX.Element {
-  if (!login) return <span className={cn('font-semibold text-foreground', className)}>Someone</span>
+  const host = useContext(GithubHostContext)
+  const href = login ? githubProfileUrl(login, host) : null
+  if (!href) {
+    return (
+      <span className={cn('min-w-0 truncate font-semibold text-foreground', className)}>
+        {login || 'Someone'}
+      </span>
+    )
+  }
   return (
     <ConfirmedExternalLink
-      href={githubProfileUrl(login)}
-      title={`Open ${login} on GitHub`}
+      href={href}
+      title={`Open ${login} on ${host === PUBLIC_GITHUB_HOST ? 'GitHub' : host}`}
       className={cn(
         'min-w-0 truncate rounded-sm font-semibold text-foreground underline-offset-2 transition-colors duration-150 ease-out hover:text-primary hover:underline',
         FOCUS_RING_CLASS,

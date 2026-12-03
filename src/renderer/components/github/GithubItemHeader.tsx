@@ -35,19 +35,21 @@ export function GithubItemHeader({
 }: GithubItemHeaderProps): React.JSX.Element {
   const isMobile = useMobileWebShell()
   const { item, repo, pr } = detail
-  // A merged PR's byline names who merged it, as github.com's does.
-  const mergedBy =
+  // A merged PR's byline names who merged it, as github.com's does. A deleted
+  // merger leaves an empty actor ("Someone"); without a merge event the author
+  // leads and the wording says only that it was merged.
+  const mergedEvent =
     item.state === 'merged'
-      ? [...detail.timeline].reverse().find((event) => event.kind === 'merged')?.actor
+      ? [...detail.timeline].reverse().find((event) => event.kind === 'merged')
       : undefined
-  const byline = mergedBy || item.author
+  const byline = mergedEvent ? mergedEvent.actor : item.author
   return (
     <header className="flex min-w-0 flex-col gap-2.5">
       <div className="flex min-w-0 items-center gap-2">
         <ItemStatePill kind={item.kind} state={item.state} stateReason={detail.stateReason} />
         <ConfirmedExternalLink
-          href={`https://github.com/${repo.owner}/${repo.name}`}
-          title={`Open ${repo.owner}/${repo.name} on GitHub`}
+          href={`https://${repo.host}/${repo.owner}/${repo.name}`}
+          title={`Open ${repo.owner}/${repo.name} on ${repo.host === 'github.com' ? 'GitHub' : repo.host}`}
           className={cn(
             'min-w-0 truncate rounded-sm text-xs text-muted-foreground underline-offset-2 transition-colors duration-150 ease-out hover:text-primary hover:underline',
             FOCUS_RING_CLASS
@@ -97,7 +99,13 @@ export function GithubItemHeader({
         <GithubAuthorLink login={byline} />
         {pr ? (
           <>
-            <span>{item.state === 'merged' ? 'merged into' : 'wants to merge into'}</span>
+            <span>
+              {item.state === 'merged'
+                ? mergedEvent
+                  ? 'merged into'
+                  : 'was merged into'
+                : 'wants to merge into'}
+            </span>
             <BranchRef name={pr.baseRefName} />
             <span>from</span>
             <BranchRef name={pr.headRefName} copyable />
@@ -117,7 +125,7 @@ export function GithubItemHeader({
       </p>
       {pr && (
         <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-          {item.state === 'merged' && byline !== item.author ? (
+          {mergedEvent && byline !== item.author ? (
             <span>
               opened by <GithubAuthorLink login={item.author} />{' '}
               <time dateTime={detail.createdAt}>{relativeAgo(detail.createdAt)}</time>
