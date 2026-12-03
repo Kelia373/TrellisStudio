@@ -11,6 +11,11 @@ const CLIP_RIGHT = 'inset(-16px 0px -16px -400px)'
  * where it was on the glide's timing, so nothing jumps in one frame. Opening,
  * the new text enters from behind the pill's right edge (clipped, and faded
  * in by `useLabelReveal`). Reduced motion: no slide.
+ *
+ * It measures only when `compact` flips (and on mount). Between flips a
+ * ResizeObserver keeps the last inset current, for a label that changes on
+ * its own (another model), so a commit that changes nothing reads no layout:
+ * the composer re-renders while a reply streams.
  */
 export function useCompactSlide<T extends HTMLElement>(
   compact: boolean,
@@ -28,6 +33,7 @@ export function useCompactSlide<T extends HTMLElement>(
     if (!pill || !first) return
     const changed = compactRef.current !== compact
     compactRef.current = compact
+    if (!changed && insetRef.current !== null) return
     // Mid-slide, start from where the content is on screen, not where it was laid out.
     let slid = 0
     if (changed && animsRef.current.length > 0) {
@@ -50,6 +56,22 @@ export function useCompactSlide<T extends HTMLElement>(
       )
     ]
   })
+
+  // Resize observer callbacks run after layout, so reading the boxes there
+  // forces nothing. Mid-slide the boxes include the slide's transform; the
+  // next flip measures for itself.
+  useLayoutEffect(() => {
+    const pill = ref.current
+    if (!pill || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const first = pill.firstElementChild
+      if (!first || animsRef.current.some((a) => a.playState === 'running')) return
+      insetRef.current = pill.getBoundingClientRect().right - first.getBoundingClientRect().left
+    })
+    observer.observe(pill)
+    for (const child of Array.from(pill.children)) observer.observe(child)
+    return () => observer.disconnect()
+  }, [])
 
   useLayoutEffect(
     () => () => {

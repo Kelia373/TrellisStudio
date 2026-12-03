@@ -1,5 +1,5 @@
 import { mermaid as mermaidPlugin } from '@streamdown/mermaid'
-import { createContext, useContext, useMemo, useRef } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import {
   type AllowedTags,
@@ -276,6 +276,25 @@ export function AgentProse({
   const colorTheme = useColorTheme()
   const shikiTheme = useMemo(() => syntaxShikiPair(colorTheme), [colorTheme])
   const rootRef = useRef<HTMLDivElement>(null)
+  // Each streamed word fades in with its own CSS animation, and each one's
+  // animationend bubbles. A Radix Presence above the reply (a collapsible)
+  // answers every bubbling animationend with getComputedStyle, a forced style
+  // recalc, before it checks the event's target; React's root listener also
+  // dispatches each one through the tree. Nothing outside the reply listens
+  // for its words, so their animation events stop at the reply.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const contain = (event: Event): void => {
+      if (event.target !== root) event.stopPropagation()
+    }
+    root.addEventListener('animationend', contain)
+    root.addEventListener('animationcancel', contain)
+    return () => {
+      root.removeEventListener('animationend', contain)
+      root.removeEventListener('animationcancel', contain)
+    }
+  }, [])
   const components = useMemo<Components>(() => {
     const merged: Components = {
       ...STREAMDOWN_COMPONENTS,
