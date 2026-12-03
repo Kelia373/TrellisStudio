@@ -270,10 +270,10 @@ impl Editors {
     }
 
     pub fn toggle_toc_collapsed(&mut self, path: &str, key: &str) {
-        if let Some(pane) = self.panes.get_mut(path) {
-            if !pane.toc.collapsed.remove(key) {
-                pane.toc.collapsed.insert(key.to_owned());
-            }
+        if let Some(pane) = self.panes.get_mut(path)
+            && !pane.toc.collapsed.remove(key)
+        {
+            pane.toc.collapsed.insert(key.to_owned());
         }
     }
 

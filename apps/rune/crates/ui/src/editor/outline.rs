@@ -34,9 +34,7 @@ fn rows(doc: &model::editor::Doc, editors: &Editors, path: &str) -> (Vec<Row>, u
 
 fn active_key(doc: &model::editor::Doc, rows: &[Row]) -> Option<String> {
     let (line, _) = doc.editor.line_col();
-    rows.iter()
-        .filter(|r| r.heading.line + 1 <= line)
-        .last()
+    rows.iter().rfind(|r| r.heading.line < line)
         .map(|r| r.heading.key.clone())
         .or_else(|| rows.first().map(|r| r.heading.key.clone()))
 }

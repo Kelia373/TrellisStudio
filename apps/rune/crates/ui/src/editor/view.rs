@@ -94,27 +94,15 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
         model::editor::Load::Ready => {}
     }
     let html = pane.html.then(|| pane.html_mode.on_phone(host.phone));
+    let shell = super::markdown::Shell {
+        phone: host.phone,
+        dirty: doc.is_dirty(),
+        saving: doc.saving.is_some(),
+    };
     if pane.markdown {
-        body = body.child(super::markdown::toolbar(
-            t,
-            lens,
-            path,
-            pane.preview,
-            host.phone,
-            doc.is_dirty(),
-            doc.saving.is_some(),
-            editors.toc.open,
-        ));
+        body = body.child(super::markdown::toolbar(t, lens, path, pane.preview, shell, editors.toc.open));
     } else if pane.html {
-        body = body.child(super::markdown::html_toolbar(
-            t,
-            lens,
-            path,
-            pane.html_mode,
-            host.phone,
-            doc.is_dirty(),
-            doc.saving.is_some(),
-        ));
+        body = body.child(super::markdown::html_toolbar(t, lens, path, pane.html_mode, shell));
     }
     if html == Some(HtmlMode::Preview) {
         return Some(body.child(html_pane(s, t, path, host, false)));

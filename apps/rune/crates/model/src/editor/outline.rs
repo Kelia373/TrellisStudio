@@ -102,7 +102,7 @@ pub fn headings(text: &Rope) -> Vec<Heading> {
         if let Some((ch, run)) = open_fence {
             let trimmed = line.trim();
             let close_len = trimmed.chars().take_while(|c| *c == ch).count();
-            if close_len >= run && trimmed.chars().skip(close_len).next().is_none() {
+            if close_len >= run && trimmed.chars().nth(close_len).is_none() {
                 open_fence = None;
             }
             previous = None;

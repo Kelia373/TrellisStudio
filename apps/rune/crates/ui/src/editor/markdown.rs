@@ -142,18 +142,17 @@ fn properties(t: &'static Tokens, src: &str) -> El {
     list
 }
 
+/// The phone shell's editor state the toolbar's Save button reads (`EditorToolbar`).
+#[derive(Clone, Copy)]
+pub(super) struct Shell {
+    pub phone: bool,
+    pub dirty: bool,
+    pub saving: bool,
+}
+
 /// The toolbar of a Markdown file (`EditorToolbar`): its folder and name, the
 /// Preview / Source switch, the outline toggle, and the phone shell's Save button.
-pub(super) fn toolbar<S: 'static>(
-    t: &'static Tokens,
-    lens: Lens<S>,
-    path: &str,
-    preview: bool,
-    phone: bool,
-    dirty: bool,
-    saving: bool,
-    toc_open: bool,
-) -> El {
+pub(super) fn toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, preview: bool, shell: Shell, toc_open: bool) -> El {
     let picked = path.to_owned();
     let switch = crate::Segmented::new("View mode", &["Preview", "Source"], usize::from(!preview)).build(
         t,
@@ -161,23 +160,15 @@ pub(super) fn toolbar<S: 'static>(
         false,
         move |s: &mut S, i| lens(s).set_preview(&picked, i == 0),
     );
-    bar(t, lens, path, switch, phone, dirty, saving, Some(toc_open))
+    bar(t, lens, path, switch, shell, Some(toc_open))
 }
 
 /// The toolbar of an HTML file: Preview / Split / Source, without Split on a phone, where
 /// a split file shows its preview (`EditorToolbar`'s mobile shell).
-pub(super) fn html_toolbar<S: 'static>(
-    t: &'static Tokens,
-    lens: Lens<S>,
-    path: &str,
-    mode: HtmlMode,
-    phone: bool,
-    dirty: bool,
-    saving: bool,
-) -> El {
-    let modes: Vec<HtmlMode> = HtmlMode::ALL.into_iter().filter(|m| !phone || *m != HtmlMode::Split).collect();
+pub(super) fn html_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, mode: HtmlMode, shell: Shell) -> El {
+    let modes: Vec<HtmlMode> = HtmlMode::ALL.into_iter().filter(|m| !shell.phone || *m != HtmlMode::Split).collect();
     let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
-    let shown = mode.on_phone(phone);
+    let shown = mode.on_phone(shell.phone);
     let active = modes.iter().position(|m| *m == shown).unwrap_or(0);
     let picked = path.to_owned();
     let switch = crate::Segmented::new("View mode", &labels, active).build(t, &format!("editor-view-mode-{path}"), false, move |s: &mut S, i| {
@@ -185,20 +176,11 @@ pub(super) fn html_toolbar<S: 'static>(
             lens(s).set_html_mode(&picked, *mode);
         }
     });
-    bar(t, lens, path, switch, phone, dirty, saving, None)
+    bar(t, lens, path, switch, shell, None)
 }
 
 /// The toolbar row: the file's folder and name, then `switch` and the shell actions.
-fn bar<S: 'static>(
-    t: &'static Tokens,
-    lens: Lens<S>,
-    path: &str,
-    switch: El,
-    phone: bool,
-    dirty: bool,
-    saving: bool,
-    toc_open: Option<bool>,
-) -> El {
+fn bar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, switch: El, shell: Shell, toc_open: Option<bool>) -> El {
     let c = &t.colors;
     let mut parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     let name = parts.pop().unwrap_or(path).to_owned();
@@ -224,24 +206,24 @@ fn bar<S: 'static>(
         .child({
             let mut actions = row().items_center().gap(6.0).child(switch);
             if let Some(open) = toc_open {
-                if !phone {
+                if !shell.phone {
                     actions = actions.child(el().w(1.0).h(16.0).fill(c.border).a11y_hidden());
                 }
-                actions = actions.child(super::outline::toggle(t, lens, path, phone, open));
+                actions = actions.child(super::outline::toggle(t, lens, path, shell.phone, open));
             }
-            actions.child(save_button(t, lens, path, phone, dirty, saving))
+            actions.child(save_button(t, lens, path, shell))
         })
 }
 
 /// The mobile shell's explicit Save (`EditorToolbar`): 44 px touch target, disabled until
 /// the buffer is dirty and while its write is in flight.
-fn save_button<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, phone: bool, dirty: bool, saving: bool) -> El {
-    if !phone {
+fn save_button<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, shell: Shell) -> El {
+    if !shell.phone {
         return el();
     }
     let c = &t.colors;
-    let enabled = dirty && !saving;
-    let ink = if dirty { c.foreground } else { c.muted_foreground };
+    let enabled = shell.dirty && !shell.saving;
+    let ink = if shell.dirty { c.foreground } else { c.muted_foreground };
     let label = format!("Save {}", path.rsplit(['/', '\\']).next().unwrap_or(path));
     let saved = path.to_owned();
     let mut button = row()
@@ -255,7 +237,7 @@ fn save_button<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, phone:
         .center()
         .gap(4.0)
         .radius(8.0)
-        .help(if dirty { "Save file".to_owned() } else { "No unsaved changes".to_owned() })
+        .help(if shell.dirty { "Save file".to_owned() } else { "No unsaved changes".to_owned() })
         .child(rune::icon(&theme::icons::SAVE, 12.0).color(ink).a11y_hidden())
         .child(text("Save").font(sans(15.0, 400.0, 20.0)).color(ink));
     if enabled {
