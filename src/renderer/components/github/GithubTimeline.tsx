@@ -224,7 +224,7 @@ function BotComment({ comment }: { comment: GithubComment }): React.JSX.Element 
   const [open, setOpen] = useState(false)
   const preview = plainPreview(comment.body)
   return (
-    <TimelineRow rail={<GithubAvatar login={comment.author} size="lg" />}>
+    <TimelineRow rail={<GithubAvatar login={comment.author} size="lg" isBot />}>
       <article
         aria-label={`Comment by ${comment.author} (bot)`}
         className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"

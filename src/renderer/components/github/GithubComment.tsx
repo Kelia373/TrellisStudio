@@ -27,8 +27,8 @@ export function GithubComment({ comment }: { comment: GithubCommentData }): Reac
   return (
     <article className="min-w-0 overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex min-h-9 min-w-0 items-center gap-1.5 border-b border-border bg-muted/50 px-3 py-1.5 text-xs">
-        <GithubAvatar login={comment.author} size="xs" />
-        <GithubAuthorLink login={comment.author} />
+        <GithubAvatar login={comment.author} size="xs" isBot={comment.isBot} />
+        <GithubAuthorLink login={comment.author} isBot={comment.isBot} />
         <time
           dateTime={comment.createdAt}
           title={new Date(comment.createdAt).toLocaleString()}
