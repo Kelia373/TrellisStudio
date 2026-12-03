@@ -288,11 +288,56 @@ fn a_project_switch_cancels_completion_of_in_flight_bulk_saves() {
     assert_eq!(project_b, project_a, "the repro needs overlapping tab ids");
     assert!(rt.state.ws.bulk_close.is_none());
 
-    rt.state.ws.bulk_close_saved();
+    rt.state.ws.bulk_close_saved(1);
     assert_eq!(ids(&rt), project_b, "the late save completion closes nothing in project B");
     assert!(rt.state.ws.files.get("/p/a.md").is_some_and(|f| f.needs_attention()), "project B's draft is not discarded");
     rt.update(|s, _| s.ws.activate("p", None));
     assert_eq!(ids(&rt), project_a, "project A's tabs stay open too");
+}
+
+#[test]
+fn a_late_bulk_save_token_does_not_resolve_the_next_projects_dialog() {
+    let mut rt = mixed(true);
+    rt.state.ws.close_many(vec!["edit-/p/a.md".to_owned()]);
+    rt.state.ws.bulk_close_confirm();
+    let token_a = rt.state.ws.bulk_close.as_ref().map(|bulk| bulk.token).expect("project A save is in flight");
+
+    overlapping_project_b(&mut rt, true);
+    let project_b = ids(&rt);
+    rt.state.ws.close_many(vec!["edit-/p/a.md".to_owned(), "term-t1".to_owned()]);
+    let bulk_b = rt.state.ws.bulk_close.as_ref().expect("project B dialog is open");
+    let token_b = bulk_b.token;
+    assert_ne!(token_a, token_b);
+    assert!(!bulk_b.saving, "project B has not chosen Save & Close");
+
+    rt.state.ws.bulk_close_saved(token_a);
+
+    assert!(rt.state.ws.bulk_close.as_ref().is_some_and(|bulk| bulk.token == token_b && !bulk.saving));
+    assert_eq!(ids(&rt), project_b, "the stale completion closes no project B tab");
+    assert!(rt.state.ws.files.get("/p/a.md").is_some_and(|f| f.needs_attention()), "project B's draft is not discarded");
+}
+
+#[test]
+fn a_terminal_only_close_skips_an_editor_dirtied_while_the_dialog_was_open() {
+    let mut rt = mixed(false);
+    rt.state.ws.close_many(vec![
+        "edit-/p/a.md".to_owned(),
+        "term-t1".to_owned(),
+        "term-t2".to_owned(),
+    ]);
+    assert!(rt.state.ws.bulk_close.as_ref().is_some_and(|bulk| bulk.dirty_paths.is_empty()));
+
+    rt.update(|s, _| {
+        let file = s.ws.files.open.iter_mut().find(|file| file.file_path == "/p/a.md").expect("editor file");
+        file.is_dirty = true;
+        file.draft_content = Some("dirty after the dialog opened".to_owned());
+    });
+    rt.state.ws.bulk_close_confirm();
+
+    assert_eq!(ids(&rt), vec!["edit-/p/a.md".to_owned()], "both terminal tabs close; the newly dirty editor stays open");
+    let file = rt.state.ws.files.get("/p/a.md").expect("the skipped editor's file state remains");
+    assert!(file.needs_attention());
+    assert_eq!(file.draft_content.as_deref(), Some("dirty after the dialog opened"));
 }
 
 #[test]

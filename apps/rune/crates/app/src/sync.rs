@@ -837,6 +837,16 @@ impl State {
         self.project_settings_check_target();
     }
 
+    /// Activate a project workspace. A bulk close's writes may still be on the wire when its
+    /// project is left; forget that operation here so its completion cannot resolve a dialog
+    /// opened in the project being entered.
+    pub(crate) fn activate_workspace(&mut self, project_id: &str, hydrated: Option<persistence::Hydrated>) {
+        if self.workspace.project() != Some(project_id) && self.editor_host.bulk.take().is_some() {
+            log::warn!("[editor] abandoned bulk close saves: the project switched while they were in flight");
+        }
+        self.workspace.activate(project_id, hydrated);
+    }
+
     /// Bring the selected project's tree on screen: its parked tree at once, else after its
     /// record is read. The project being left is saved first.
     fn show_active_project(&mut self) {
@@ -853,7 +863,7 @@ impl State {
         self.flush_drafts();
         self.persist_workspace();
         if self.workspace.has_tree(&project_id) {
-            self.workspace.activate(&project_id, None);
+            self.activate_workspace(&project_id, None);
             return;
         }
         self.sync.reading = Some(project_id.clone());
@@ -898,7 +908,7 @@ impl State {
         }
         self.flush_drafts();
         self.persist_workspace();
-        self.workspace.activate(project_id, Some(hydrated));
+        self.activate_workspace(project_id, Some(hydrated));
         if self.active_project().map(|p| p.id.as_str()) != Some(project_id) {
             self.show_active_project();
         }
@@ -939,7 +949,7 @@ impl State {
                 ui::workspace::Request::RenameTerminal { terminal_id, name } => self.rename_terminal(&terminal_id, &name),
                 ui::workspace::Request::KillTerminal { terminal_id } => self.kill_terminal_process(&terminal_id),
                 ui::workspace::Request::ReloadChat { session_id } => self.reload_chat(&session_id),
-                ui::workspace::Request::SaveAndCloseBulk { tabs } => self.save_and_close_bulk(tabs),
+                ui::workspace::Request::SaveAndCloseBulk { token, tabs } => self.save_and_close_bulk(token, tabs),
             }
         }
         asked
