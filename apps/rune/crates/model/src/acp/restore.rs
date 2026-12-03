@@ -159,8 +159,27 @@ fn values_of(value: Option<&Value>) -> Values {
         .unwrap_or_default()
 }
 
+/// Whether a session lists `model_id`: in its model config option when it has one, else in
+/// its native `models` state.
+pub(super) fn lists_model(options: &[Value], native: Option<&Value>, model_id: &str) -> bool {
+    match options
+        .iter()
+        .find(|option| category(option) == Some(MODEL_CATEGORY))
+    {
+        Some(option) => flatten(option).iter().any(|value| value.value == model_id),
+        None => native
+            .and_then(|models| models.get("availableModels"))
+            .and_then(Value::as_array)
+            .is_some_and(|models| {
+                models
+                    .iter()
+                    .any(|model| model.get("modelId").and_then(Value::as_str) == Some(model_id))
+            }),
+    }
+}
+
 /// `savedModelValues`.
-fn saved_model_values(saved: &Value, model_id: Option<&str>) -> Values {
+pub(super) fn saved_model_values(saved: &Value, model_id: Option<&str>) -> Values {
     let Some(model_id) = model_id.filter(|id| !id.is_empty()) else {
         return Values::new();
     };
@@ -173,7 +192,7 @@ fn saved_model_values(saved: &Value, model_id: Option<&str>) -> Values {
 
 /// `savedAgentWideValues`: the saved values that do not follow the model.
 /// With no option known yet, the kinds are guessed from the record.
-fn saved_agent_wide_values(saved: &Value, options: &[Value]) -> Values {
+pub(super) fn saved_agent_wide_values(saved: &Value, options: &[Value]) -> Values {
     let model_values = values_of(saved.get("modelValues"));
     let scoped = |id: &str| {
         model_values
@@ -509,18 +528,7 @@ impl State {
             .iter()
             .find(|option| category(option) == Some(MODEL_CATEGORY));
         let native = live.and_then(|session| session.rest.get("models"));
-        let advertised = match model_option {
-            Some(option) => flatten(option).iter().any(|value| value.value == target),
-            None => native
-                .and_then(|models| models.get("availableModels"))
-                .and_then(Value::as_array)
-                .is_some_and(|models| {
-                    models
-                        .iter()
-                        .any(|model| model.get("modelId").and_then(Value::as_str) == Some(&target))
-                }),
-        };
-        if !advertised {
+        if !lists_model(options, native, &target) {
             self.warn_once(
                 &session_id,
                 &format!("model\0{target}"),

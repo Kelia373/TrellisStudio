@@ -119,6 +119,7 @@ use mcp::{McpBook, RegistryOp};
 pub use plan::is_plan_tool;
 use prompt::{BusyRetry, Dispatch, SendNow, SendOptions};
 use restore::Run;
+pub use launcher_options::launch_picks;
 pub use restore::RunId;
 pub use transcript::{
     CommandsUpdateEvent, CompactionNotice, HistoryPayload, MessageChunkEvent, PayloadMetadata,
