@@ -108,6 +108,15 @@ fn a_probe_answer_sets_the_status_word_and_a_transport_failure_reads_unreachable
 }
 
 #[test]
+fn the_detail_sign_in_row_names_the_configured_choice_before_a_probe() {
+    let mut rt = opened();
+    tap(&mut rt, "mcp-server-card-lin");
+    let words: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(words.iter().any(|w| w == "Browser sign-in, if the server asks"), "{words:?}");
+    assert!(!words.iter().any(|w| w == "None needed"), "{words:?}");
+}
+
+#[test]
 fn remove_deletes_exactly_that_server_and_undo_puts_it_back() {
     let mut rt = opened();
     tap(&mut rt, "mcp-server-card-lin");
