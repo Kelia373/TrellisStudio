@@ -281,17 +281,16 @@ impl State {
             .get(tab_id)
             .and_then(|rt| rt.host_tab_id.clone())
         else {
-            if action == "reload" || action == "hardReload" {
-                if let Some(url) = self
+            if (action == "reload" || action == "hardReload")
+                && let Some(url) = self
                     .browser
                     .session
                     .tabs
                     .get(tab_id)
                     .map(|t| t.url.clone())
                     .filter(|u| !u.is_empty())
-                {
-                    self.request_browser_open(tab_id, &url);
-                }
+            {
+                self.request_browser_open(tab_id, &url);
             }
             return;
         };
