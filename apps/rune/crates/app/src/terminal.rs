@@ -73,6 +73,8 @@ pub struct TerminalUi {
     pub(crate) assist_seq: u64,
     /// Restarts waiting for their new PTY: the spawn call and the terminal it replaces.
     pub restarts: BTreeMap<CallId, String>,
+    /// Terminals whose tab closed here and whose focus the next poll hands on.
+    pub closed_focus: Vec<String>,
     pub history: crate::command_history::HistoryUi,
     /// The command editor's sessions, drafts and completions.
     pub editor: crate::command_editor::EditorUi,
@@ -321,6 +323,37 @@ impl State {
         }
     }
 
+    /// Keyboard focus after a terminal tab closed (`handleClosePane` in React, where the
+    /// remaining pane's terminal takes focus): the active pane's active terminal, unless focus
+    /// already sits somewhere the close did not remove.
+    pub(crate) fn refocus_after_close(&mut self, tx: &mut Tx) {
+        if self.terms.closed_focus.is_empty() {
+            return;
+        }
+        let closed = std::mem::take(&mut self.terms.closed_focus);
+        // Focus the close left on the tab strip's own buttons (or on nothing) is not a place
+        // the user chose to type in; a field elsewhere keeps it.
+        let kept = tx.focused().is_some_and(|key| {
+            !(key.starts_with("new-tab") || key.starts_with("tab-") || key.starts_with("pane-") || closed.iter().any(|id| key.contains(id.as_str())))
+        });
+        if kept {
+            return;
+        }
+        let active = self.workspace.tree().active_pane_id.clone();
+        let target = model::workspace::leaves(self.workspace.root())
+            .into_iter()
+            .find(|leaf| leaf.id == active)
+            .and_then(|leaf| leaf.tabs.iter().find(|tab| leaf.active_tab_id.as_deref() == Some(tab.id())))
+            .and_then(|tab| match tab {
+                Tab::Terminal { terminal_id, .. } if self.terms.views.contains_key(terminal_id) => Some(terminal_id.clone()),
+                _ => None,
+            });
+        if let Some(id) = target {
+            self.terms.focused = Some(id.clone());
+            tx.focus_when_shown(format!("terminal-surface-{id}"), false);
+        }
+    }
+
     /// A closed terminal tab kills its PTY, when this client holds it. A tab that went because
     /// the project switched is not closed: its session stays. A shown tab for a PTY this client
     /// does not hold (a saved layout brought it back) asks the host whether it still runs.
@@ -340,6 +373,7 @@ impl State {
         };
         // The user closed these here: the next layout write drops them.
         if !closed.is_empty() {
+            self.terms.closed_focus.extend(closed.iter().cloned());
             self.terms.layout_sync.entry(project.clone()).or_default().removed.extend(closed.iter().cloned());
         }
         if self.terms.host.is_some() {
