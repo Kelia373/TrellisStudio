@@ -143,8 +143,10 @@ describe('Rune web startup ordering', () => {
   test('a hardware adapter reaches Rune unchanged, with its options', async () => {
     const hardware = { info: { isFallbackAdapter: false } }
     const seen: unknown[] = []
+    const selves: unknown[] = []
     const gpu = {
-      requestAdapter(options?: unknown) {
+      requestAdapter(this: unknown, options?: unknown) {
+        selves.push(this)
         seen.push(options)
         return Promise.resolve(hardware)
       }
@@ -155,18 +157,96 @@ describe('Rune web startup ordering', () => {
     expect(await gateWebGpu(gpu, 1000, onSoftware)).toBe(false)
     expect(await gpu.requestAdapter({ powerPreference: 'low-power' })).toBe(hardware)
     expect(seen).toEqual([undefined, { powerPreference: 'low-power' }])
+    // The browser's request always runs on the real `navigator.gpu`.
+    expect(selves).toEqual([gpu, gpu])
   })
 
-  test('an adapter that never answers holds the hand-over for at most the cap', async () => {
+  test('an adapter that never answers gives Rune no adapter after the cap', async () => {
     const { gpu } = slowGpu()
-    gateWebGpu(gpu, 50, () => {})
+    expect(await gateWebGpu(gpu, 50, () => {})).toBe(false)
     const started = Date.now()
-    // The browser's own request still never answers; the gate only stops waiting on the probe.
+    // The browser's own request never answers; the gate stops waiting after the cap and
+    // answers null, so Rune stays on its CPU canvas instead of waiting forever.
     const ask = (gpu.requestAdapter as () => Promise<unknown>)()
-    const result = await Promise.race([ask, new Promise((r) => setTimeout(() => r('held'), 300))])
-    expect(result).toBe('held')
+    const result = await Promise.race([
+      ask,
+      new Promise((r) => setTimeout(() => r('still waiting'), 1000))
+    ])
+    expect(result).toBeNull()
     expect(gpu.requests).toBe(2)
-    expect(Date.now() - started).toBeLessThan(1000)
+    expect(Date.now() - started).toBeLessThan(500)
+  })
+
+  test('a frozen navigator.gpu still starts the wasm, with the browser request', async () => {
+    let answer: (adapter: unknown) => void = () => {}
+    const answered = new Promise((resolve) => {
+      answer = resolve
+    })
+    const request = () => answered
+    const gpu = Object.freeze({ requestAdapter: request })
+    const order: string[] = []
+    const global: Record<string, unknown> = {}
+    await startPage({
+      init: async ({ module_or_path }) => {
+        order.push(`init:${module_or_path}`)
+      },
+      wasm: () => {
+        order.push('fetch')
+        return 'wasm'
+      },
+      gpu,
+      global
+    })
+    expect(order).toEqual(['fetch', 'init:wasm'])
+    expect(gpu.requestAdapter).toBe(request)
+    // The probe still runs and can pin the CPU.
+    answer({ info: { isFallbackAdapter: true } })
+    await tick()
+    expect(global.RUNE_CPU_FIRST).toBe('only')
+  })
+
+  test('a read-only requestAdapter still starts the wasm, with the browser request', async () => {
+    const { gpu } = slowGpu()
+    const request = gpu.requestAdapter
+    Object.defineProperty(gpu, 'requestAdapter', {
+      value: request,
+      writable: false,
+      configurable: false
+    })
+    const order: string[] = []
+    await startPage({
+      init: async ({ module_or_path }) => {
+        order.push(`init:${module_or_path}`)
+      },
+      wasm: () => {
+        order.push('fetch')
+        return 'wasm'
+      },
+      gpu,
+      global: {}
+    })
+    expect(order).toEqual(['fetch', 'init:wasm'])
+    expect(gpu.requestAdapter).toBe(request)
+  })
+
+  test('the gate cannot be installed in strict mode either, and startup goes on', async () => {
+    const gpu = Object.freeze({ requestAdapter: () => new Promise(() => {}) })
+    const strictStart = new Function(
+      `'use strict';\n${block('softwareWebGpu')}\n${block('gateWebGpu')}\n${block('startPage')}\nreturn startPage`
+    )() as typeof startPage
+    const order: string[] = []
+    await strictStart({
+      init: async () => {
+        order.push('init')
+      },
+      wasm: () => {
+        order.push('fetch')
+        return null
+      },
+      gpu,
+      global: {}
+    })
+    expect(order).toEqual(['fetch', 'init'])
   })
 
   test('no WebGPU leaves nothing to gate', async () => {

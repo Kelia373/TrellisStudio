@@ -34,16 +34,51 @@ async function softwareWebGpu(gpu, waitMs) {
 // answered. So the page starts Rune at once and gates only the GPU hand-over: Rune's own adapter
 // request (made after its first CPU frames) waits for the probe and gets no adapter when it is a
 // software one, which keeps Rune on its CPU canvas. A probe that answers before the canvas starts
-// also pins `RUNE_CPU_FIRST` to `only`, so Rune never asks. Returns the probe's answer.
+// also pins `RUNE_CPU_FIRST` to `only`, so Rune never asks. Every browser request is capped at
+// `waitMs` and gives no adapter after it, so Rune never waits forever. A `navigator.gpu` that
+// cannot take the gate (frozen, or a read-only `requestAdapter`) keeps the browser's own request.
+// Returns the probe's answer.
 // BEGIN gateWebGpu
 function gateWebGpu(gpu, waitMs, onSoftware) {
     if (!gpu || typeof gpu.requestAdapter !== 'function') return Promise.resolve(false);
-    const request = gpu.requestAdapter.bind(gpu);
-    const software = softwareWebGpu({ requestAdapter: () => request() }, waitMs).then((found) => {
+    const native = gpu.requestAdapter;
+    const capped = (self, options) => {
+        let timer;
+        const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs); });
+        let asked;
+        try {
+            asked = Promise.resolve(native.call(self, options));
+        } catch (error) {
+            asked = Promise.reject(error);
+        }
+        return Promise.race([asked, timeout]).finally(() => clearTimeout(timer));
+    };
+    const software = softwareWebGpu({ requestAdapter: () => capped(gpu) }, waitMs).then((found) => {
         if (found) onSoftware();
         return found;
     });
-    gpu.requestAdapter = (options) => software.then((found) => (found ? null : request(options)));
+    const gated = function requestAdapter(options) {
+        const self = this === undefined || this === null ? gpu : this;
+        return software.then((found) => (found ? null : capped(self, options)));
+    };
+    let installed = false;
+    try {
+        const own = Object.getOwnPropertyDescriptor(gpu, 'requestAdapter');
+        if (!own || own.configurable) {
+            Object.defineProperty(gpu, 'requestAdapter', {
+                value: gated,
+                writable: true,
+                configurable: true,
+                enumerable: own ? own.enumerable : false,
+            });
+        } else {
+            gpu.requestAdapter = gated;
+        }
+        installed = gpu.requestAdapter === gated;
+    } catch {
+        installed = false;
+    }
+    if (!installed) console.warn('troupe: could not gate the WebGPU adapter request; keeping the browser one');
     return software;
 }
 // END gateWebGpu
