@@ -5,7 +5,7 @@ use rune::Runtime;
 use serde_json::json;
 
 use crate::State;
-use crate::first_run::Gate;
+use crate::first_run::{Ask, Gate};
 use crate::settings_server::{AboutFetch, Load};
 use crate::tests::{loaded, present, runtime_with, tap};
 
@@ -175,6 +175,55 @@ fn a_client_whose_write_probe_timed_out_gets_no_connect_qr_or_copy_link() {
     let mut rt = token_web_about(Writes::TimedOut);
     reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
     assert_no_connect(&rt);
+}
+
+fn admitted_about_with_connect_link() -> Runtime<State> {
+    let mut rt = token_web_about(Writes::Admitted);
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert!(rt.state.about.share.is_some(), "the admitted client has a share URL before admission changes");
+    assert!(rt.state.about.qr.is_some(), "the admitted client has a QR bitmap before admission changes");
+    rt
+}
+
+fn assert_connect_link_cleared(rt: &Runtime<State>, writes: Writes) {
+    assert_eq!(rt.state.first_run.writes, writes);
+    assert!(rt.state.about.share.is_none(), "admission loss clears the token-bearing share URL");
+    assert!(rt.state.about.qr.is_none(), "admission loss clears the pairing QR bitmap");
+}
+
+#[test]
+fn refused_write_admission_clears_the_connect_link_and_qr() {
+    let mut rt = admitted_about_with_connect_link();
+    rt.update_if(|s, _| {
+        s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "allowRemoteWrites": false })));
+        true
+    });
+    assert_connect_link_cleared(&rt, Writes::Refused);
+}
+
+#[test]
+fn timed_out_write_admission_clears_the_connect_link_and_qr() {
+    let mut rt = admitted_about_with_connect_link();
+    for _ in 0..5 {
+        rt.update_if(|s, _| {
+            s.first_run_replied(Ask::Health, Err(HttpError::Network("down".into())));
+            true
+        });
+    }
+    assert_connect_link_cleared(&rt, Writes::TimedOut);
+}
+
+#[test]
+fn a_failed_config_reload_clears_the_connect_link_and_qr() {
+    let mut rt = admitted_about_with_connect_link();
+    rt.update_if(|s, _| {
+        s.load_server_config();
+        true
+    });
+    reply(&mut rt, AboutFetch::ServerConfig, Err(HttpError::Network("down".into())));
+    assert_eq!(rt.state.about.load, Load::Failed);
+    assert!(rt.state.about.share.is_none(), "a failed reload clears the token-bearing share URL");
+    assert!(rt.state.about.qr.is_none(), "a failed reload clears the pairing QR bitmap");
 }
 
 #[test]

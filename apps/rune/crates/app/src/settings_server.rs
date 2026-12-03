@@ -61,6 +61,13 @@ pub struct AboutUi {
     pub(crate) sent: Vec<(AboutFetch, HttpRequest)>,
 }
 
+impl AboutUi {
+    pub(crate) fn clear_connect_link(&mut self) {
+        self.share = None;
+        self.qr = None;
+    }
+}
+
 fn number_text(value: Option<f64>) -> String {
     value.map_or(String::new(), |v| format!("{v}"))
 }
@@ -129,6 +136,7 @@ impl State {
             Ok(loaded) => loaded,
             Err(e) => {
                 log::warn!("[ServerSection] GET /server/config failed ({e})");
+                self.about.clear_connect_link();
                 self.about.load = Load::Failed;
                 return;
             }
@@ -146,8 +154,7 @@ impl State {
         let (origin, hostname) = page_location();
         let admits = self.first_run.writes == Writes::Admitted;
         self.about.allow_writes = share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
-        self.about.share = None;
-        self.about.qr = None;
+        self.about.clear_connect_link();
         if connect_link_allowed(self) {
             let token = self.first_run.config.as_ref().and_then(|c| c.token.clone());
             let found = share::share_url(&origin, &hostname, Some(&config), lan_host.as_deref(), token.as_deref());
