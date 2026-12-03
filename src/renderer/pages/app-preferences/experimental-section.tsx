@@ -81,14 +81,27 @@ function TryRuneRow({ navigate }: { navigate: (url: string) => void }): React.JS
       description="Open the new Rune client on this device. Settings, About has the way back."
       layout="inline"
     >
-      <Button
-        type="button"
-        size="xs"
-        variant="secondary"
-        aria-label="Try the Rune client"
-        onClick={() => navigate(TRY_RUNE_URL)}
-      >
-        Try
+      <Button asChild size="xs" variant="secondary">
+        <a
+          href={TRY_RUNE_URL}
+          aria-label="Try the Rune client"
+          onClick={(event) => {
+            // A modified or middle click keeps the browser's own link behaviour.
+            if (
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            ) {
+              return
+            }
+            event.preventDefault()
+            navigate(TRY_RUNE_URL)
+          }}
+        >
+          Try
+        </a>
       </Button>
     </SettingsRow>
   )

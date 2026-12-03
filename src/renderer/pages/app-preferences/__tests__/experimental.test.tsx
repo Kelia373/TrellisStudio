@@ -41,7 +41,9 @@ describe('ExperimentalSection', () => {
   it('navigates this device to /?ui=rune when pressed', async () => {
     mockHealth({ status: 'ok', runeClient: true })
     const navigate = renderSection()
-    fireEvent.click(await screen.findByRole('button', { name: 'Try the Rune client' }))
+    const link = await screen.findByRole('link', { name: 'Try the Rune client' })
+    expect(link.getAttribute('href')).toBe('/?ui=rune')
+    fireEvent.click(link)
     expect(navigate).toHaveBeenCalledWith(TRY_RUNE_URL)
     expect(TRY_RUNE_URL).toBe('/?ui=rune')
   })
@@ -52,6 +54,15 @@ describe('ExperimentalSection', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     expect(await screen.findByText('Nothing to try yet')).toBeTruthy()
     expect(screen.queryByText('Try the Rune client')).toBeNull()
+  })
+
+  it('leaves a modified click to the browser', async () => {
+    mockHealth({ status: 'ok', runeClient: true })
+    const navigate = renderSection()
+    fireEvent.click(await screen.findByRole('link', { name: 'Try the Rune client' }), {
+      ctrlKey: true
+    })
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('hides the row when /health fails', async () => {

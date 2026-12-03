@@ -167,7 +167,13 @@ pub fn about(s: &State, t: &'static Tokens) -> Vec<El> {
     let c = &t.colors;
     // Built first: the first split section on the page draws no hairline.
     let experimental = crate::client_switch::OFFERED.then(|| crate::client_switch::about_group(s, t));
-    let server = s.server_version().map_or_else(|| "termul-server".to_owned(), |v| format!("termul-server {v}"));
+    // The server's version once it is known. Until then the web client names the server alone;
+    // a native build has no server read, so it names its own build instead.
+    let server = match s.server_version() {
+        Some(v) => format!("termul-server {v}"),
+        None if cfg!(target_arch = "wasm32") => "termul-server".to_owned(),
+        None => format!("Rune client {}", env!("CARGO_PKG_VERSION")),
+    };
     let version = setting(
         t,
         "server-version",
