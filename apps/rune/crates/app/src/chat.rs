@@ -332,6 +332,14 @@ impl State {
         self.install_chat(session_id, meta);
     }
 
+    /// The launcher's warm session, claimed as the new chat: the model holds its options
+    /// already, so the chat list learns its config and the app follows its log.
+    pub(crate) fn install_claimed_chat(&mut self, session_id: &str, launch: &crate::launch::Launch) {
+        let meta = json!({ "cwd": launch.cwd, "projectId": launch.project_id, "agentConfigId": launch.config_id });
+        self.index_chat(session_id, &meta);
+        self.follow_session(session_id);
+    }
+
     fn install_chat(&mut self, session_id: &str, meta: Value) {
         self.chat.requested.insert(session_id.to_owned());
         let payload = json!({ "messages": [], "toolCalls": [], "metadata": meta });
@@ -432,6 +440,9 @@ impl State {
                 Effect::RequestAutomationResync => self.automation_changed(None),
                 Effect::PersistModelCatalog { config_id, catalog } => self.persist_model_catalog(config_id, catalog),
                 Effect::ActionResolved { request, .. } if self.is_launch_hold(request) => self.launch_hold_released(request),
+                Effect::ActionResolved { request, value } if crate::launch::is_launch_claim(request) => {
+                    self.composer.launch_claim = Some(value.as_str().map(str::to_owned));
+                }
                 Effect::ActionResolved { request, .. } if self.is_resume(request) => self.resume_settled(request),
                 other => {
                     if let Some(other) = self

@@ -143,6 +143,8 @@ pub struct ComposerUi {
     pub(crate) launch_holds: BTreeMap<u64, crate::launch::LaunchHold>,
     /// The last request id a launch hold took.
     pub(crate) launch_hold_seq: u64,
+    /// A Send's claim of the warm session: `Some(None)` while the model answers it.
+    pub(crate) launch_claim: Option<Option<String>>,
     /// What a composer with no draft yet draws.
     pub empty: Draft,
     /// The agent reads went out on this link.
