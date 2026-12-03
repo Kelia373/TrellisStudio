@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { type MutableRefObject, useEffect, useMemo, useRef } from 'react'
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef } from 'react'
 import {
   BOTTOM_THRESHOLD_PX,
   MessageScroller,
@@ -61,6 +61,30 @@ const LIST_PADDING_Y_PX = 24
 
 /** Distance from the end is never negative, so the virtualizer never sees the reader at the end. */
 const NEVER_AT_END_PX = -1
+
+/** Rows mounted before the virtualizer has measured its viewport (first paint of a chat). */
+export const FIRST_PAINT_TAIL_ROWS = 20
+
+/**
+ * Pre-measurement height guess per row kind. Rows are measured once mounted;
+ * closer guesses keep the total height (and so `scrollToEnd` on open and the
+ * scrollbar) from jumping as rows get measured.
+ */
+function estimateRowSize(item: TurnTimelineItem | undefined): number {
+  switch (item?.kind) {
+    case 'message':
+      return item.message.role === 'user' ? 72 : 160
+    case 'activity':
+    case 'tool':
+    case 'thought-group':
+      return 44
+    case 'switch':
+    case 'reload':
+      return 32
+    default:
+      return 120
+  }
+}
 
 /** Reports the live item count to the scroller so the jump button can badge unread. */
 function ItemCountReporter({ count }: { count: number }): null {
@@ -148,10 +172,16 @@ function VirtualizedTimeline({
   // which keeps a pinned viewport pinned while the last row grows and follows
   // appended rows. It stops the moment the reader lets go of the live edge.
   const virtualizerFollows = pinned && !anchoring
+  const estimateItemsRef = useRef(groupedItems)
+  estimateItemsRef.current = groupedItems
+  const estimateSize = useCallback(
+    (index: number) => estimateRowSize(estimateItemsRef.current[index]),
+    []
+  )
   const virtualizer = useVirtualizer({
     count: groupedItems.length,
     getScrollElement: () => viewportEl,
-    estimateSize: () => 120,
+    estimateSize,
     overscan: 6,
     getItemKey: (i) => groupedItems[i]?.key ?? i,
     paddingStart: LIST_PADDING_Y_PX,
@@ -342,15 +372,25 @@ function VirtualizedTimeline({
   const windowedRef = useRef(false)
   if (virtualItems.length > 0) windowedRef.current = true
   if (viewportEl === null || (virtualItems.length === 0 && !windowedRef.current)) {
+    // Opening a chat lands here for a commit or two before the virtualizer has
+    // a measured viewport. Mount only the tail then: the reader opens at the
+    // live edge, and the whole window (up to 300 rows of markdown) was built
+    // just to be thrown away. A viewport with no layout height (jsdom) still
+    // gets every row in normal flow.
+    const firstIndex =
+      viewportEl === null || viewportEl.clientHeight > 0
+        ? Math.max(0, groupedItems.length - FIRST_PAINT_TAIL_ROWS)
+        : 0
+    const rendered = firstIndex === 0 ? groupedItems : groupedItems.slice(firstIndex)
     return (
       <MessageScrollerContent live={live} className="relative mx-auto w-full max-w-3xl py-4">
-        {groupedItems.map((item, index) => (
+        {rendered.map((item, offset) => (
           <MessageScrollerItem
             key={item.key}
             messageId={item.key}
             scrollAnchor={item.kind === 'message' && item.message.role === 'user'}
           >
-            {renderItemContent(item, index)}
+            {renderItemContent(item, firstIndex + offset)}
           </MessageScrollerItem>
         ))}
         <NotePulseOverlay pulse={notePulse} />
