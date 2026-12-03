@@ -118,8 +118,11 @@ pub fn launch_picks(
     let mut config_values = if prev.model_id.is_some() && prev.model_id != model_id {
         agent_wide
     } else {
-        let scoped =
-            super::restore::saved_model_values(saved, model_id.as_deref().or(shown.as_deref()));
+        let scoped = super::restore::saved_model_values(
+            saved,
+            model_id.as_deref().or(shown.as_deref()),
+            options,
+        );
         agent_wide.into_iter().chain(scoped).collect()
     };
     config_values.extend(prev.config_values.unwrap_or_default());

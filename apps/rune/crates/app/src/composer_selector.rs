@@ -579,9 +579,16 @@ impl State {
                 let mut values = entry.1.get("configValues").and_then(Value::as_object).cloned().unwrap_or_default();
                 values.insert(option_id.to_owned(), value);
                 entry.1["configValues"] = Value::Object(values);
-                let model = self.selector_ctx(host).catalog().and_then(|c| c.current_value);
+                let ctx = self.selector_ctx(host);
+                let model = ctx.catalog().and_then(|c| c.current_value);
+                // `modelValuesPatch`: only an option that follows the model is saved per model;
+                // the model and mode options are agent-wide.
+                let scoped = ctx.options.iter().any(|o| {
+                    o.get("id").and_then(Value::as_str) == Some(option_id)
+                        && !matches!(o.get("category").and_then(Value::as_str), Some("model" | "mode"))
+                });
                 let mut patch = json!({ "configValues": { option_id: stored } });
-                if let Some(model) = model {
+                if let Some(model) = model.filter(|_| scoped) {
                     patch["modelValues"] = json!({ model: { option_id: stored } });
                 }
                 self.save_picks(config_id, patch);
