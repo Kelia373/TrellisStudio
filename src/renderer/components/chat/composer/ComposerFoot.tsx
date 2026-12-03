@@ -233,9 +233,7 @@ export function ComposerConnectorsButton({
               }}
             >
               <ConnectorTile name={row.name} size={16} />
-              <span
-                className={cn('fade-end ml-2 min-w-0 flex-1', !row.on && 'text-muted-foreground')}
-              >
+              <span className={cn('fade-end min-w-0 flex-1', !row.on && 'text-muted-foreground')}>
                 {row.name}
               </span>
               <span className="ml-auto shrink-0 pl-4">

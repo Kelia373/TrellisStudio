@@ -155,7 +155,7 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
                 >
                   <span className="min-w-0 flex-1 truncate">{shell.displayName}</span>
                   {shell === defaultShell && (
-                    <span className="ml-2 text-2xs text-muted-foreground">Default</span>
+                    <span className="text-2xs text-muted-foreground">Default</span>
                   )}
                 </DropdownMenuItem>
               ))
