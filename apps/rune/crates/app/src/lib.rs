@@ -183,6 +183,10 @@ mod settings_mcp_dialog;
 mod settings_mcp_json;
 mod settings_pages;
 mod settings_profiles;
+mod settings_about;
+#[cfg(test)]
+mod settings_about_tests;
+mod settings_server;
 mod settings_shortcuts;
 mod settings_subagent_picker;
 mod settings_subagents;
@@ -231,7 +235,7 @@ pub use host::Host;
 pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use explorer_host::{Openers as ExplorerOpeners, set_openers as set_explorer_openers};
-pub use settings_shortcuts::set_switch_back;
+pub use settings_about::{LogActions, set_build_version, set_log_actions, set_switch_back};
 pub use view::view;
 
 /// What the window shows.
@@ -342,6 +346,8 @@ pub struct State {
     pub(crate) sync: sync::Sync,
     /// The Report a Bug dialog.
     pub bug: bug_report::BugReportUi,
+    /// Settings → About: the web client's server settings and the log copy.
+    pub about: settings_server::AboutUi,
     /// The web client's setup wizard, token screen and first-run onboarding.
     pub first_run: first_run::FirstRun,
     /// The snapshots page, its dialogs and `model::snapshots`.
@@ -439,6 +445,7 @@ impl Default for State {
             agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
+            about: settings_server::AboutUi::default(),
             first_run: first_run::FirstRun::default(),
             snapshots: snapshots::SnapshotsUi::default(),
             ssh: ssh::SshUi::default(),
@@ -639,6 +646,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.history_tick();
     let next_first_run = state.first_run_tick(now);
     state.bug_report_tick(tx);
+    state.about_tick(tx);
     if state.route == Route::Snapshots {
         state.load_snapshots();
     }

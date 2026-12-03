@@ -59,6 +59,8 @@ pub enum Fetch {
     McpPoll(String),
     /// A Report a Bug collect or submit (`/log/*`).
     BugReport(crate::bug_report::Step),
+    /// A Settings → About read or save (`/server/config`, the log row's `/log/diagnostics`).
+    About(crate::settings_server::AboutFetch),
     /// A catalog read on the MCP servers page.
     Catalog(crate::mcp_catalog::CatalogFetch),
     /// An `/api/automations` route.

@@ -23,9 +23,13 @@ fn glyph(name: &str) -> &'static rune::Icon {
 /// The screen first run shows instead of the shell, if any.
 pub fn screen(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Option<El> {
     let f = &s.first_run;
+    // Settings → About → Server hands off to the same restart screen once its save is taken.
+    if f.wizard.applied.is_some() {
+        return Some(restarting(s, t));
+    }
     match f.gate {
         Gate::Checking => return Some(splash(t)),
-        Gate::Setup => return Some(if f.wizard.applied.is_some() { restarting(s, t) } else { wizard(s, t, layer) }),
+        Gate::Setup => return Some(wizard(s, t, layer)),
         Gate::Off | Gate::Ok => {}
     }
     if f.auth == AuthGate::Unauthorized {

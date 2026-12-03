@@ -39,6 +39,13 @@ fn main() {
     };
     let log_file = logs::init(&paths.log_dir);
     services::set_log_file(log_file.clone());
+    troupe_app::set_build_version(env!("CARGO_PKG_VERSION"));
+    troupe_app::set_log_actions(troupe_app::LogActions {
+        copy: services::copy_log,
+        save_as: |_, tx| services::export_log(tx),
+        save_to_downloads: |s, _| services::export_log_default(s),
+        reveal: |s, _| services::reveal_logs(s),
+    });
     log::info!(
         "[startup] troupe-rune v{} | {} {} | pid {} | data={} | log={}",
         env!("CARGO_PKG_VERSION"),

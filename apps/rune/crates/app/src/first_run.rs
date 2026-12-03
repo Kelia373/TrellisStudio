@@ -397,7 +397,7 @@ impl State {
     }
 
     /// The answers with what the text fields hold.
-    fn wizard_answers(&self) -> Option<Answers> {
+    pub(crate) fn wizard_answers(&self) -> Option<Answers> {
         let w = &self.first_run.wizard;
         let mut a = w.answers.clone()?;
         a.port = w.port.text.trim().parse::<f64>().ok();
@@ -471,7 +471,7 @@ impl State {
         }
     }
 
-    fn apply_replied(&mut self, result: Result<Value, HttpError>) {
+    pub(crate) fn apply_replied(&mut self, result: Result<Value, HttpError>) {
         let now = self.now;
         let w = &mut self.first_run.wizard;
         w.submitting = false;
