@@ -19,7 +19,10 @@ pub use troupe_update::archive::{
     Asset, Installed, Manifest, MANIFEST_URL, MAX_ARCHIVE_BYTES,
 };
 #[cfg(test)]
-pub use troupe_update::archive::{is_version, unpack};
+pub use troupe_update::archive::is_version;
+// Only the unix test reads the unpacker directly (the fixtures' names are unix names).
+#[cfg(all(test, unix))]
+pub use troupe_update::archive::unpack;
 
 /// The updater's minisign key from `tauri.conf.json` (`plugins.updater.pubkey`), set once at
 /// startup. Debug builds take `TROUPE_RUNE_PUBKEY` over it, for local test archives.
