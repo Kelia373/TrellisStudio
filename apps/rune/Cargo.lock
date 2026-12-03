@@ -5871,7 +5871,7 @@ dependencies = [
  "tar",
  "ureq",
  "url",
- "zip 2.6.1",
+ "zip 9.8.2",
 ]
 
 [[package]]

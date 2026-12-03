@@ -235,3 +235,22 @@ fn only_project_origins_are_accepted() {
         crate::validate_binary_url("https://github.com/gnoviawan/troupe/../evil/a.tar.gz").is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_deflated_zip_unpacks() {
+    use std::io::Write as _;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("troupe-rune", opts).unwrap();
+        w.write_all(&b"rune ".repeat(1000)).unwrap();
+        w.start_file("VERSION", opts).unwrap();
+        w.write_all(b"9.9.1\n").unwrap();
+        w.finish().unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    archive::unpack(buf.get_ref(), true, dir.path()).unwrap();
+    assert_eq!(fs::read(dir.path().join("troupe-rune")).unwrap().len(), 5000);
+}
