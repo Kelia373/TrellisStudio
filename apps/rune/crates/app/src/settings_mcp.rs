@@ -502,11 +502,12 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
             rules::Auth::Browser => "Browser sign-in, if the server asks",
             rules::Auth::Token => "API key or token",
         };
-        let sign_in = match (probe == Some("authRequired"), connected) {
-            (true, true) => "OAuth · sign-in expired",
-            (true, false) => "OAuth · not signed in",
-            (false, true) => "OAuth · signed in",
-            (false, false) => configured,
+        let sign_in = match (probe == Some("authRequired"), connected, probe.is_none()) {
+            (true, true, _) => "OAuth · sign-in expired",
+            (true, false, _) => "OAuth · not signed in",
+            (false, true, _) => "OAuth · signed in",
+            (false, false, true) => configured,
+            (false, false, false) => "None needed",
         };
         let target = id.clone();
         let disconnect = connected.then(|| {
