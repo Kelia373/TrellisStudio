@@ -1,6 +1,13 @@
 import type { GithubItemKind, GithubRepoSlot } from '@shared/types/github.types'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { AlertTriangle } from '@/components/icons'
+import {
+  AlertTriangle,
+  Bot,
+  Comment,
+  ListChecks,
+  MessageSquare,
+  type TermulIcon
+} from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDockClearance } from '@/hooks/use-dock-clearance'
@@ -177,18 +184,29 @@ export function GithubItemPanel({
   const failedCount = shownChecks.data?.checks.filter((c) => c.status === 'failure').length ?? 0
   const tabs: TabSpec[] = pr
     ? [
-        { id: 'conversation', label: 'Conversation', count: data.item.commentCount },
+        {
+          id: 'conversation',
+          label: 'Conversation',
+          Icon: Comment,
+          count: data.item.commentCount
+        },
         {
           id: 'checks',
+          Icon: ListChecks,
           label: 'Checks',
           badge: failedCount > 0 ? `${failedCount} failed` : undefined,
           count: failedCount > 0 ? undefined : shownChecks.data?.checks.length
         },
-        { id: 'threads', label: 'Threads', count: pr.reviewThreads.length }
+        { id: 'threads', label: 'Threads', Icon: MessageSquare, count: pr.reviewThreads.length }
       ]
     : [
-        { id: 'conversation', label: 'Conversation', count: data.item.commentCount },
-        { id: 'linked', label: 'Linked chats', count: linkedChats.length }
+        {
+          id: 'conversation',
+          label: 'Conversation',
+          Icon: Comment,
+          count: data.item.commentCount
+        },
+        { id: 'linked', label: 'Linked chats', Icon: Bot, count: linkedChats.length }
       ]
   const meta = (layout: 'rows' | 'sidebar') => (
     <GithubItemMeta
@@ -324,6 +342,7 @@ export function GithubItemPanel({
 interface TabSpec {
   id: ItemTab
   label: string
+  Icon: TermulIcon
   count?: number
   /** Replaces the count with an alert ("1 failed"). */
   badge?: string
@@ -376,20 +395,25 @@ function ItemTabs({
               tabIndex={selected ? 0 : -1}
               onClick={() => onChange(tab.id)}
               className={cn(
-                '-mb-px flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-3 text-sm transition-colors duration-150 ease-out pointer-coarse:h-12',
+                '-mb-px flex h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm transition-colors duration-150 ease-out pointer-coarse:h-12',
                 'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring',
                 selected
                   ? 'border-foreground font-medium text-foreground'
-                  : 'border-transparent text-muted-foreground hover:text-foreground'
+                  : 'border-transparent text-muted-foreground hover:border-border hover:text-foreground'
               )}
             >
+              <tab.Icon
+                size={16}
+                aria-hidden="true"
+                className={selected ? 'text-foreground' : 'text-muted-foreground'}
+              />
               {tab.label}
               {tab.badge ? (
-                <span className="rounded-full bg-destructive/20 px-1.5 text-xs tabular-nums text-destructive">
+                <span className="rounded-full bg-destructive/10 px-2 text-xs font-medium tabular-nums text-destructive">
                   {tab.badge}
                 </span>
               ) : tab.count !== undefined ? (
-                <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">
+                <span className="min-w-5 rounded-full bg-foreground/10 px-1.5 text-center text-xs font-medium tabular-nums text-foreground">
                   {tab.count}
                 </span>
               ) : null}

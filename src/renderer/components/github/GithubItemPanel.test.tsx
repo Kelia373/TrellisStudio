@@ -947,7 +947,7 @@ describe('GithubItemPanel labels, assignees and state', () => {
       })
     )
 
-    await waitFor(() => expect(screen.getByText('me', { selector: 'dd span' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('me', { selector: 'dd a' })).toBeInTheDocument())
     await menu()
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Unassign me' }))
     await waitFor(() =>

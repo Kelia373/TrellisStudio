@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/shallow'
-import { Bot } from '@/components/icons'
+import { Bot, ChevronRight } from '@/components/icons'
 import { openAgentChatInOwnProject } from '@/lib/open-agent-chat'
 import { useAcpStore } from '@/stores/acp-store'
 import {
@@ -66,22 +66,25 @@ export function GithubLinkedChats({
       <h2 id="github-linked-chats" className="text-sm font-medium text-foreground">
         Linked chats
       </h2>
-      <ul className="flex flex-col gap-1">
+      <ul className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
         {chats.map(({ link, title }) => (
           <li key={link.sessionId}>
             <button
               type="button"
               onClick={() => openAgentChatInOwnProject(link.sessionId, 'github.linkedChats')}
-              className="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-left text-xs hover:bg-foreground/[0.03] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring pointer-coarse:min-h-11"
+              className="group flex min-h-10 w-full min-w-0 items-center gap-2 px-4 py-2 text-left text-sm transition-colors duration-150 ease-out hover:bg-foreground/[0.03] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring pointer-coarse:min-h-11"
             >
-              <Bot size={14} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+              <Bot size={16} aria-hidden="true" className="shrink-0 text-muted-foreground" />
               <span className="shrink-0 font-medium text-foreground">
                 {ACTION_LABEL[link.action]}
               </span>
               <span className="min-w-0 flex-1 truncate text-muted-foreground">
                 {title || 'Agent chat'}
               </span>
-              <span className="shrink-0 text-muted-foreground">Open</span>
+              <span className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground transition-colors duration-150 ease-out group-hover:text-foreground">
+                Open
+                <ChevronRight size={14} aria-hidden="true" />
+              </span>
             </button>
           </li>
         ))}
