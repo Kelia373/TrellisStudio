@@ -264,7 +264,7 @@ export function ComposerConnectorsButton({
             openConnectorSettings()
           }}
         >
-          <Settings2 size={14} aria-hidden="true" className="mr-2 shrink-0 text-muted-foreground" />
+          <Settings2 size={14} aria-hidden="true" className="shrink-0 text-muted-foreground" />
           Manage MCP servers
         </DropdownMenuItem>
         {model.footnote === 'next-chat' ? (
@@ -286,11 +286,7 @@ export function ComposerConnectorsButton({
                 connectors.onReloadChat?.()
               }}
             >
-              <RefreshCw
-                size={14}
-                aria-hidden="true"
-                className="mr-2 shrink-0 text-muted-foreground"
-              />
+              <RefreshCw size={14} aria-hidden="true" className="shrink-0 text-muted-foreground" />
               {connectors.reloading ? 'Reloading…' : 'Reload this chat'}
             </DropdownMenuItem>
           </>
