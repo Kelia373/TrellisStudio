@@ -34,6 +34,8 @@ mod composer_connectors_tests;
 #[cfg(test)]
 mod composer_fold_tests;
 #[cfg(test)]
+mod composer_slash_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -83,6 +85,7 @@ mod composer_selector;
 mod composer_selector_setup;
 mod composer_selector_view;
 mod composer_sheet;
+mod composer_slash;
 mod composer_view;
 mod controls;
 mod editor_host;

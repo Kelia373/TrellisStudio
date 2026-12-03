@@ -333,9 +333,10 @@ impl State {
         self.selector_gate(host).0
     }
 
-    /// The selector a composer draws; none until the agent configs are read.
+    /// The selector a composer draws; none until the agent configs are read. With none
+    /// configured it still shows, so its Needs setup list can install one (`AgentModelSelector`).
     pub(crate) fn selector_spec<'a>(&'a self, host: &Host, place: Place) -> Option<SelectorSpec<'a>> {
-        if self.composer.agents.is_empty() {
+        if !self.composer.agents_read && self.composer.agents.is_empty() {
             return None;
         }
         let draft = self.draft(host).unwrap_or(&self.composer.empty);

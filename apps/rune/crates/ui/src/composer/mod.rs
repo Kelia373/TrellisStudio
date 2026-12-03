@@ -28,6 +28,8 @@ mod beam_tests;
 #[cfg(test)]
 mod field_tests;
 #[cfg(test)]
+mod menu_tests;
+#[cfg(test)]
 mod serialize_tests;
 
 pub use doc::{Doc, Part, Pill, context_preview, conversation_title_text, is_js_space, js_trim, parse_display};

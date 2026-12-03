@@ -641,6 +641,7 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
         Row::Dir(_) => (Some(&i::FOLDER), c.muted_foreground, true),
         Row::UseFolder(_) => (Some(&i::FOLDER), c.muted_foreground, false),
         Row::File(_) => (Some(&i::FILE), c.muted_foreground, false),
+        Row::Config { .. } | Row::Mode { .. } => (Some(&i::SLIDERS), c.muted_foreground, false),
     };
     let dimmed = matches!(&item.row, Row::Dir(e) | Row::File(e) if e.ignored);
     let tile = matches!(item.row, Row::Conversations | Row::Explorer);
@@ -689,6 +690,9 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
         );
     } else {
         e = e.child(el().grow(1.0));
+    }
+    if item.row.selected() {
+        e = e.child(icon(&i::CHECK, 14.0).color(c.foreground));
     }
     if drill {
         e = e.child(icon(&i::CHEVRON_RIGHT, 14.0).color(c.muted_foreground));
