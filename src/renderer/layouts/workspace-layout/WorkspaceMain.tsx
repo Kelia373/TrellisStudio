@@ -120,7 +120,7 @@ export function WorkspaceMain({
               </div>
             </>
           ) : (
-            <div className="relative flex-1 overflow-clip bg-background">
+            <div className="relative min-h-0 flex-1 overflow-clip bg-background">
               <div className="h-full w-full">
                 <Outlet />
               </div>

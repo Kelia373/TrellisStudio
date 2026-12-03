@@ -575,6 +575,8 @@ describe('PaneContent — pane body never holds a scroll offset (#2324)', () => 
 
     expect(body.className).toContain('overflow-clip')
     expect(body.className).not.toContain('overflow-hidden')
+    // A clip box keeps a content-based flex min-height; min-h-0 lets it shrink.
+    expect(body.className).toContain('min-h-0')
   })
 
   it('puts an offset left on the body back to 0 and logs it', () => {

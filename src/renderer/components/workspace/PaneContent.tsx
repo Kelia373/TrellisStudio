@@ -276,11 +276,13 @@ export function PaneContent({
       {/* overflow-clip, not overflow-hidden: a hidden box is still a scroll
           container, so focus, scrollIntoView and the composer's caret reveal
           could leave an offset here that shifted every tab up above an empty
-          band (#2324). A clip box cannot be scrolled at all. */}
+          band (#2324). A clip box cannot be scrolled at all. It is not a
+          scroll container either, so its flex min-height is its content:
+          min-h-0 lets it shrink under the tab bar in a short split. */}
       <div
         ref={paneBodyRef}
         data-pane-body=""
-        className="flex-1 overflow-clip bg-terminal-bg relative h-full"
+        className="flex-1 min-h-0 overflow-clip bg-terminal-bg relative h-full"
       >
         <div
           className={cn(
