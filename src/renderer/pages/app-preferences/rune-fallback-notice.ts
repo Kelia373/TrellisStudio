@@ -10,7 +10,8 @@ import { isTauriContext } from '@/lib/tauri-runtime'
 export function useRuneFallbackNotice(): void {
   useEffect(() => {
     if (!isTauriContext()) return
-    invoke<{ title: string; description: string } | null>('rune_handoff_take_notice')
+    Promise.resolve()
+      .then(() => invoke<{ title: string; description: string } | null>('rune_handoff_take_notice'))
       .then((notice) => {
         if (notice) {
           toast.error(notice.title, {

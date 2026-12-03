@@ -48,9 +48,11 @@ export function ExperimentalGroup(): React.JSX.Element | null {
   useEffect(() => {
     if (!isTauriContext()) return
     let live = true
-    invoke<RuneHandoffStatus>('rune_handoff_status')
+    // Through a resolved promise: a mocked invoke may return no promise.
+    Promise.resolve()
+      .then(() => invoke<RuneHandoffStatus>('rune_handoff_status'))
       .then((next) => {
-        if (live) setStatus(next)
+        if (live && next) setStatus(next)
       })
       .catch(() => {})
     return () => {
