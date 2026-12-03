@@ -256,7 +256,7 @@ impl State {
     /// The project's default branch for a Start's new worktree.
     pub(crate) fn github_handoff_base(&mut self, result: Result<Value, HttpError>) {
         let Some(w) = self.github.handoff.wait.take().filter(|w| w.base) else { return };
-        let base = result.and_then(|v| client::http::decode::<model::worktrees::BaseInfo>(v));
+        let base = result.and_then(client::http::decode::<model::worktrees::BaseInfo>);
         let Ok(info) = base else {
             log::error!("[github] hand-off {:?} could not resolve a base branch", w.action);
             return self.toast_error("Couldn't find the project's default branch for a new worktree", "");
