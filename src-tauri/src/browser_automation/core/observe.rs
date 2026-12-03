@@ -14,6 +14,7 @@ use super::dispatch::Verb;
 use super::events::label_prefix;
 use super::reply::{Fidelity, Success};
 use super::{BrowserError, DesktopBrowserHost};
+use crate::browser_automation::TabConsolePage;
 use crate::browser_automation::engine::observe::{ConsoleEntry, NetworkEntry};
 use crate::browser_automation::engine::{CapabilityId, Support};
 
@@ -119,6 +120,19 @@ fn page_args(args: &Value) -> Result<(u64, usize), BrowserError> {
 }
 
 impl DesktopBrowserHost {
+    /// The page of `label`'s observed console after `cursor`, for its browser pane.
+    pub(super) fn console_page(&self, label: &str, cursor: u64, limit: usize) -> Result<TabConsolePage, String> {
+        let registry = self.registry.lock();
+        let record = registry.get(label).filter(|record| record.is_live()).ok_or_else(|| "tab not found".to_string())?;
+        let page = record.observed.console.page(cursor, limit);
+        Ok(TabConsolePage {
+            entries: page.entries,
+            cursor: page.cursor,
+            more: page.more,
+            dropped: page.dropped,
+        })
+    }
+
     pub(super) async fn observe(&self, session_id: &str, verb: Verb, args: &Value) -> Result<Success, BrowserError> {
         let label = self.resolve_tab(session_id, args)?;
         let (cursor, limit) = page_args(args)?;

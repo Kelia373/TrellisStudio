@@ -98,3 +98,78 @@ fn an_open_reply_for_an_earlier_instance_of_the_preview_does_not_fail_the_new_on
     );
     assert_eq!(s.html_previews.previews[PATH].session.shown(), Shown::Failed);
 }
+
+#[test]
+fn an_open_preview_polls_its_host_console_and_keeps_entries_in_order() {
+    use client::ws::{Command, Output};
+
+    let mut s = opened();
+    shown(&s, &[PATH]);
+    s.pump_html_previews(0.0);
+    let tab = s.html_previews.previews[PATH].tab.clone();
+    s.browser.panes.get_mut(&tab).expect("embedded pane").host_tab_id = Some("host-tab".into());
+    s.browser.panes.get_mut(&tab).expect("embedded pane").console_next_poll = 0.0;
+    s.pump_html_previews(1.0);
+
+    let (call, payload) = s
+        .sync
+        .sent
+        .iter()
+        .find_map(|c| match c {
+            Command::RawCall { call, kind, payload } if kind == "browser_tab_console" => Some((*call, payload.clone())),
+            _ => None,
+        })
+        .expect("console poll sent");
+    assert_eq!(payload["tabId"], "host-tab");
+    assert_eq!(payload["cursor"], 0);
+    s.apply(Output::Reply {
+        call,
+        result: Ok(Some(json!({
+            "entries": [
+                { "seq": 1, "epoch": 1, "level": "log", "text": "ready" },
+                { "seq": 2, "epoch": 2, "level": "error", "text": "boom" }
+            ],
+            "cursor": 2,
+            "more": false,
+            "dropped": 0
+        }))),
+    });
+    let rt = &s.browser.panes[&tab];
+    assert_eq!(
+        rt.console.iter().map(|e| (e.seq, e.level.as_str(), e.text.as_str())).collect::<Vec<_>>(),
+        [(1, "log", "ready"), (2, "error", "boom")]
+    );
+    assert_eq!(rt.console_cursor, 2);
+
+    s.pump_html_previews(2.0);
+    let payload = s
+        .sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::RawCall { kind, payload, .. } if kind == "browser_tab_console" => Some(payload.clone()),
+            _ => None,
+        })
+        .last()
+        .expect("second poll");
+    assert_eq!(payload["cursor"], 2);
+}
+
+#[test]
+fn showing_the_preview_again_clears_the_console_and_the_bar_toggle_opens() {
+    let mut s = opened();
+    shown(&s, &[PATH]);
+    s.pump_html_previews(0.0);
+    let tab = s.html_previews.previews[PATH].tab.clone();
+    let rt = s.browser.panes.get_mut(&tab).expect("embedded pane");
+    rt.host_tab_id = Some("host-tab".into());
+    rt.console.push(crate::browser_host::BrowserConsoleEntry { seq: 1, level: "log".into(), text: "old".into(), source: None });
+    rt.console_cursor = 1;
+    s.browser_show_preview(&tab, "token", 2);
+    let rt = &s.browser.panes[&tab];
+    assert!(rt.console.is_empty() && rt.console_cursor == 0);
+
+    assert!(!s.html_previews.previews[PATH].console_open);
+    s.html_preview_toggle_console(PATH);
+    assert!(s.html_previews.previews[PATH].console_open);
+}

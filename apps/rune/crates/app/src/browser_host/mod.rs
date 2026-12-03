@@ -37,10 +37,20 @@ pub enum BrowserWsPending {
     Close { host_tab_id: String },
     Resize { tab_id: String },
     Input,
+    Console { tab_id: String },
     Zoom { tab_id: String },
     Find { tab_id: String, query: String },
     Dialog { tab_id: String },
     FileChooser { tab_id: String },
+}
+
+/// One console message observed in a host browser tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserConsoleEntry {
+    pub seq: u64,
+    pub level: String,
+    pub text: String,
+    pub source: Option<String>,
 }
 
 /// Live runtime state of one browser pane tab.
@@ -74,6 +84,12 @@ pub struct PaneRuntime {
     /// The latest navigation asked for while `browser_tab_open` was on its way (the
     /// `browser_tab_navigate` fields, `url` or `preview`); sent once the host tab exists.
     pub queued_nav: Option<Value>,
+    /// Console messages the host observed in the page, oldest first.
+    pub console: Vec<BrowserConsoleEntry>,
+    /// The host log cursor already read.
+    pub console_cursor: u64,
+    /// The next time (State::now, seconds) the owning view may poll the console.
+    pub console_next_poll: f64,
 }
 
 impl PaneRuntime {
@@ -98,6 +114,9 @@ impl PaneRuntime {
             applied_zoom: 1.0,
             embedded: false,
             queued_nav: None,
+            console: Vec::new(),
+            console_cursor: 0,
+            console_next_poll: 0.0,
         }
     }
 }
@@ -229,8 +248,25 @@ impl State {
     /// builds the page's URL on its own loopback listener from the token, the one own-port
     /// URL its browser host loads (`browser_tab_navigate {preview}`).
     pub(crate) fn browser_show_preview(&mut self, tab_id: &str, token: &str, reload: u64) {
+        if let Some(rt) = self.browser.panes.get_mut(tab_id) {
+            rt.console.clear();
+            rt.console_cursor = 0;
+        }
         let nav = json!({ "preview": { "token": token, "reload": reload } });
         self.browser_navigate_with(tab_id, nav, "about:blank");
+    }
+
+    /// Polls the console of a pane's host tab (`browser_tab_console`).
+    pub(crate) fn request_browser_console(&mut self, tab_id: &str) {
+        let Some(rt) = self.browser.panes.get(tab_id) else { return };
+        let Some(host_tab_id) = rt.host_tab_id.clone() else { return };
+        let cursor = rt.console_cursor;
+        let payload = self.browser_tab_payload(tab_id, &host_tab_id, json!({ "cursor": cursor, "limit": 200 }));
+        self.raw_call(
+            "browser_tab_console",
+            payload,
+            Pending::Browser(BrowserWsPending::Console { tab_id: tab_id.to_owned() }),
+        );
     }
 
     /// Sends `nav` (`browser_tab_navigate`'s `url` or `preview`) to the pane's host tab;
@@ -695,6 +731,34 @@ impl State {
                 Ok(None) => {}
                 Err(e) => log::warn!("[browser] browser_tab_clipboard({action}) failed: {}", e.code),
             },
+            BrowserWsPending::Console { tab_id } => {
+                if let Ok(Some(v)) = result {
+                    let entries = v.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+                    if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
+                        let before = rt.console_cursor;
+                        if let Some(cursor) = v.get("cursor").and_then(Value::as_u64) {
+                            rt.console_cursor = rt.console_cursor.max(cursor);
+                        }
+                        for entry in entries {
+                            let seq = entry.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                            if seq <= before {
+                                continue;
+                            }
+                            rt.console.push(BrowserConsoleEntry {
+                                seq,
+                                level: entry.get("level").and_then(Value::as_str).unwrap_or("log").to_owned(),
+                                text: entry.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                                source: entry.get("source").and_then(Value::as_str).map(str::to_owned),
+                            });
+                            rt.console_cursor = rt.console_cursor.max(seq);
+                        }
+                        if rt.console.len() > 500 {
+                            let extra = rt.console.len() - 500;
+                            rt.console.drain(..extra);
+                        }
+                    }
+                }
+            }
             BrowserWsPending::Zoom { tab_id } => self.browser_zoom_reply(&tab_id, result),
             BrowserWsPending::Find { tab_id, query } => self.browser_find_reply(&tab_id, &query, result),
             BrowserWsPending::Dialog { tab_id } => self.browser_dialog_reply(&tab_id, result),

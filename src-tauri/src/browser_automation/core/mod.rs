@@ -53,7 +53,7 @@ pub use teardown::session_dir;
 use super::budgets::Deadline;
 use super::engine::events::{DownloadSize, NavPolicy, NavVerdict, TabEvent, TabEvents, TabRole};
 use super::engine::{self, BrowserEngine, EngineFacts};
-use super::{BrowserCall, BrowserHost, HostFuture, TabCreateError};
+use super::{BrowserCall, BrowserHost, HostFuture, TabConsolePage, TabCreateError};
 use crate::acp::events as acp_events;
 use crate::browser_tab_manager::{BrowserBounds, BrowserTabManager};
 use crate::web::EventSink;
@@ -562,6 +562,15 @@ impl BrowserHost for DesktopBrowserHost {
 
     fn tab_view(&self, label: &str) -> Option<TabView> {
         self.registry.lock().view(label)
+    }
+
+    fn tab_console<'a>(
+        &'a self,
+        label: &'a str,
+        cursor: u64,
+        limit: usize,
+    ) -> HostFuture<'a, Result<TabConsolePage, String>> {
+        Box::pin(async move { self.console_page(label, cursor, limit) })
     }
 
     fn session_stopped(&self, session_id: &str) -> bool {
