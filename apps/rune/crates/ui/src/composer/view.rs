@@ -371,8 +371,8 @@ fn add_button<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, lay
                 .icon(&i::PAPERCLIP)
                 .on_select_tx(pick("attach")),
         )
-        .item(MenuItem::new("Mention").shortcut("@").on_select_tx(pick("@")))
-        .item(MenuItem::new("Slash commands").shortcut("/").on_select_tx(pick("/")))
+        .item(MenuItem::new("Mention").icon(&i::AT_SIGN).shortcut("@").on_select_tx(pick("@")))
+        .item(MenuItem::new("Slash commands").icon(&i::TERMINAL).shortcut("/").on_select_tx(pick("/")))
         .separator()
         .item(
             MenuItem::new("Troupe tools")
