@@ -238,13 +238,13 @@ The desktop app talks to the host through Tauri IPC, not these HTTP or WebSocket
 
 The Rune web client is a wasm build of the new UI. It is experimental. React stays the default client on every device.
 
-Nightly builds embed the Rune bundle, so a nightly server serves it at `/rune/` without any setting. Stable builds embed nothing, so the client is off unless the operator builds the bundle and names its directory:
+The nightly desktop app and the standalone nightly `troupe-server` embed the Rune bundle, so they serve it at `/rune/` without any setting. The `troupe-server` packed in the nightly Rune archives does not embed it, and neither do stable builds, so the client is off unless the operator builds the bundle and names its directory:
 
 ```bash
 troupe-server --rune-web-dir /path/to/rune-web
 ```
 
-`TROUPE_RUNE_WEB_DIR` does the same. A named directory takes priority over an embedded bundle. To turn the client off on a nightly server, set `TROUPE_EXPERIMENTAL_RUNE_CLIENT=false` (or `0`); `--experimental-rune-client` overrides that. A setting that cannot take effect, such as `--experimental-rune-client` with no bundle, logs a startup warning. While the client is off, `/rune/` answers `404`, `/?ui=rune` loads the React client, and `/health` reports `runeClient: false`.
+`TROUPE_RUNE_WEB_DIR` does the same. A named directory takes priority over an embedded bundle. To turn the client off on a nightly server, set `TROUPE_EXPERIMENTAL_RUNE_CLIENT=false` (or `0`); `--experimental-rune-client` overrides that. The server logs a startup warning when a bundle directory is set but `TROUPE_EXPERIMENTAL_RUNE_CLIENT=false` turns the client off, and when `--experimental-rune-client` is on with no embedded bundle and no directory. It does not check that the named directory exists, so a wrong path leaves the client on while `/rune/` answers `404`; check the path yourself. While the client is off, `/rune/` answers `404`, `/?ui=rune` loads the React client, and `/health` reports `runeClient: false`.
 
 When the client is on, each device picks its own client:
 
