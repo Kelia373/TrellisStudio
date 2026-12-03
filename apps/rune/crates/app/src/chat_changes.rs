@@ -74,6 +74,7 @@ impl ChatChanges {
 pub struct Held {
     pub session: String,
     pub context: Context,
+    pub source: Option<ui::chat::SelectionSource>,
     pub dragging: bool,
     /// The text selection cleared while the pointer was on "Add to context": a press on the
     /// button clears it before its release lands.
@@ -376,7 +377,7 @@ impl State {
     pub(crate) fn transcript_selected(&mut self, session: &str, selected: Option<ui::chat::Selected>) {
         let sel = &mut self.chat.selection;
         match selected {
-            Some(s) => sel.held = Some(Held { session: session.to_owned(), context: s.context, dragging: s.dragging, cleared: false }),
+            Some(s) => sel.held = Some(Held { session: session.to_owned(), context: s.context, source: s.source, dragging: s.dragging, cleared: false }),
             None if sel.hover && sel.held.is_some() => {
                 if let Some(held) = &mut sel.held {
                     held.cleared = true;
@@ -396,7 +397,7 @@ impl State {
 
     /// The held selection's chat is the visible one, its transcript was laid out last frame
     /// and its composer shows.
-    fn selection_shown(&self, held: &Held) -> bool {
+    pub(crate) fn selection_shown(&self, held: &Held) -> bool {
         crate::view::active_chat_session(self).as_deref() == Some(held.session.as_str())
             && self.chat.selection.laid_out.borrow().as_deref() == Some(held.session.as_str())
             && crate::chat_view::composer_shown(self, &held.session)

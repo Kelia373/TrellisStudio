@@ -12,7 +12,7 @@ use rune::{ClipboardContent, Key, KeyEvent, TextEdit, Tx};
 use serde_json::Value;
 use troupe_protocol::ws::WsRequestType;
 use ui::composer::field::{self, Trigger, TriggerKind};
-use ui::composer::menu::{self, ChatRef, Item, Listing, Panel, Row, Skill};
+use ui::composer::menu::{self, ChatRef, Item, Listing, NoteRef, Panel, Row, Skill};
 use ui::composer::view::{Hooks, MenuView, QueueAct, QueueRow};
 use ui::composer::{Attachment, Pill, Send};
 
@@ -288,7 +288,19 @@ impl State {
                     Panel::Explorer(dir) => self.composer.listings.get(dir),
                     _ => None,
                 };
-                menu::mention_sections(&panel, &root, &chats, &trigger.query, listing)
+                let notes = match host {
+                    Host::Chat(id) => self
+                        .notes_of(id)
+                        .iter()
+                        .map(|n| NoteRef {
+                            id: n.id.clone(),
+                            title: model::notes::note_title(n),
+                            kind: model::notes::note_kind_label(n).to_owned(),
+                        })
+                        .collect(),
+                    Host::Launcher(_) => Vec::new(),
+                };
+                menu::mention_sections(&panel, &root, &chats, &notes, &trigger.query, listing)
             }
         }
     }
@@ -303,6 +315,9 @@ impl State {
             (TriggerKind::Slash, _) => (None, String::new(), "No commands match. Try another name."),
             (TriggerKind::Mention, Panel::Conversations) => {
                 (Some("Conversations".to_owned()), String::new(), "No chats match. Try another title.")
+            }
+            (TriggerKind::Mention, Panel::Notes) => {
+                (Some("Notes".to_owned()), String::new(), "No notes match. Try another title.")
             }
             (TriggerKind::Mention, Panel::Explorer(dir)) => {
                 (Some("Explorer".to_owned()), menu::relative_dir(&root, dir), "Nothing matches. Try another name.")
@@ -434,7 +449,12 @@ impl State {
                 display: entry.display(),
                 abs_path: entry.abs_path.clone(),
             },
+            Row::Note(note) => Pill::Note {
+                title: note.title.clone(),
+                note_id: note.id.clone(),
+            },
             Row::Conversations => return self.drill(host, Panel::Conversations, tx),
+            Row::Notes => return self.drill(host, Panel::Notes, tx),
             Row::Explorer => {
                 let Some(root) = self.root_of(host).filter(|r| !r.is_empty()) else { return };
                 return self.drill(host, Panel::Explorer(root), tx);
@@ -568,7 +588,14 @@ impl State {
             return;
         }
         let Some(draft) = self.draft(host) else { return };
-        let doc = field::doc_of(&draft.edit);
+        let notes = self.notes_of(session).to_vec();
+        let mut doc = field::doc_of(&draft.edit);
+        // `pruneNoteTokens`: a pill whose note was deleted never reaches the wire or bubble.
+        doc.parts.retain(|part| match part {
+            ui::composer::doc::Part::Pill(Pill::Note { note_id, .. }) => notes.iter().any(|note| note.id == *note_id),
+            _ => true,
+        });
+        let note_blocks = ui::composer::send::resolve_note_contexts(&doc.display_text(), &notes);
         let skills = self.skill_paths(host);
         let send = match ui::composer::compose(&doc, &skills, None, &draft.attachments) {
             Ok(Some(send)) => send,
@@ -576,6 +603,29 @@ impl State {
             Err(e) => {
                 self.toast_error(&e.to_string(), "");
                 return;
+            }
+        };
+        let send = if note_blocks.is_empty() {
+            send
+        } else {
+            // `resolveNoteContexts`: the inline `(note: … [troupe-note:id])` stays in the wire
+            // text, while each live note's current body rides in its own text block.
+            match send {
+                Send::Blocks { mut wire, display } => {
+                    wire.extend(note_blocks.clone());
+                    Send::Blocks { wire, display }
+                }
+                Send::Text { text } => {
+                    let mut wire = Vec::new();
+                    if !text.trim().is_empty() {
+                        wire.push(serde_json::json!({ "type": "text", "text": text }));
+                    }
+                    wire.extend(note_blocks.clone());
+                    let display_text = doc.display_text();
+                    let display = (!display_text.trim().is_empty())
+                        .then(|| vec![serde_json::json!({ "type": "text", "text": display_text })]);
+                    Send::Blocks { wire, display }
+                }
             }
         };
         log::info!("[composer] send to {session}: {}", send_kind(&send));
@@ -797,6 +847,7 @@ fn pill_kind(pill: &Pill) -> &'static str {
         Pill::Context { .. } => "context",
         Pill::Conversation { .. } => "conversation",
         Pill::Tool { .. } => "tool",
+        Pill::Note { .. } => "note",
     }
 }
 

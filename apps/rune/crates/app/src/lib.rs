@@ -144,6 +144,8 @@ mod limits;
 mod new_chat;
 #[cfg(test)]
 mod new_chat_tests;
+mod notes;
+mod notes_view;
 mod notify;
 #[cfg(test)]
 mod notify_tests;
@@ -617,6 +619,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.subagents_tick();
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());
+    state.notes_tick();
+    changed |= state.poll_note_jump(tx);
     let focused = tx.focused().map(str::to_owned);
     changed |= state.composer_fold_tick(focused.as_deref(), tx);
     changed |= state.drain_attachments();

@@ -1,0 +1,378 @@
+//! Thread notes: the per-chat device record (`thread-notes/<session>`) in the same envelope
+//! the React client writes, plus the note editor's transient state. The pure record rules are
+//! `model::notes`; this module owns reads, writes, deletion undo and source jumps.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use model::notes::{self, NoteColor, NoteKind, ThreadNote};
+use rune::TextEdit;
+use serde_json::{Value, json};
+use troupe_protocol::ws::WsRequestType;
+use ui::overlay::ToastKind;
+
+use crate::State;
+use crate::sync::Pending;
+
+pub const UNDO_SECONDS: f64 = 5.0;
+
+#[derive(Default)]
+pub struct NotesUi {
+    /// Notes by chat, in panel order (newest on top unless the user reordered them in React).
+    pub by_chat: BTreeMap<String, Vec<ThreadNote>>,
+    read: BTreeSet<String>,
+    reading: BTreeSet<String>,
+    unreadable: BTreeSet<String>,
+    writing: BTreeSet<String>,
+    /// The quick-add draft by chat.
+    pub drafts: BTreeMap<String, TextEdit>,
+    /// The note open for editing, and edit fields by note id.
+    pub editing: Option<String>,
+    pub edits: BTreeMap<String, TextEdit>,
+    /// Deleted notes while their Undo toast is live: toast id to chat, note and position.
+    pub deleted: BTreeMap<u64, (String, ThreadNote, usize)>,
+    /// A jump paging older history: chat, target message, pages tried and note id.
+    pub jump: Option<(String, String, usize, String)>,
+    /// A target whose page just loaded; `poll` centres it and starts its flash.
+    pub jump_ready: Option<(String, String, NoteColor)>,
+    /// The flashed message and its note colour until `flash_until`.
+    pub flash: Option<(String, NoteColor)>,
+    pub flash_until: f64,
+}
+
+impl NotesUi {
+    pub fn draft_mut(&mut self, chat: &str) -> &mut TextEdit {
+        self.drafts.entry(chat.to_owned()).or_insert_with(|| TextEdit::new(""))
+    }
+
+    pub fn edit_mut(&mut self, note: &ThreadNote) -> &mut TextEdit {
+        self.edits.entry(note.id.clone()).or_insert_with(|| TextEdit::new(&note.comment))
+    }
+
+    pub fn is_unreadable(&self, chat: &str) -> bool {
+        self.unreadable.contains(chat)
+    }
+
+    pub fn is_loading(&self, chat: &str) -> bool {
+        self.reading.contains(chat) && !self.by_chat.contains_key(chat)
+    }
+}
+
+impl State {
+    pub(crate) fn notes_of(&self, chat: &str) -> &[ThreadNote] {
+        self.chat.notes.by_chat.get(chat).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn ensure_notes(&mut self, chat: &str) {
+        if self.host.is_none()
+            || self.chat.notes.read.contains(chat)
+            || self.chat.notes.reading.contains(chat)
+            || self.chat.notes.unreadable.contains(chat)
+        {
+            return;
+        }
+        self.chat.notes.reading.insert(chat.to_owned());
+        let key = self.device_key(&format!("thread-notes/{chat}"));
+        self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::ReadNotes(chat.to_owned()));
+    }
+
+    pub(crate) fn notes_tick(&mut self) {
+        if let Some(chat) = crate::view::active_chat_session(self) {
+            self.ensure_notes(&chat);
+            // `useNoteSources`: re-anchor an excerpt when its exact text shows under another
+            // message id (a compacted or resent source), but never prove absence from a window.
+            let messages = self.chat.acp.messages.get(&chat).map_or(&[][..], Vec::as_slice);
+            let complete = self.chat.acp.history_complete(&chat);
+            let reanchors: Vec<(String, String)> = self
+                .notes_of(&chat)
+                .iter()
+                .filter_map(|note| match notes::resolve_source(note, messages, complete) {
+                    notes::NoteSource::Live { message_id } if note.source_message_id.as_deref() != Some(&message_id) => {
+                        Some((note.id.clone(), message_id))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (note_id, message_id) in reanchors {
+                self.mutate_notes(&chat, |list| {
+                    if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
+                        note.source_message_id = Some(message_id.clone());
+                    }
+                });
+            }
+            // `pruneNoteTokens`: once a chat's record is read, pills of notes deleted since the
+            // draft was written leave its composer (with their labels, not just on the wire).
+            if self.chat.notes.read.contains(&chat) {
+                let host = crate::composer::Host::Chat(chat.clone());
+                let live: BTreeSet<String> = self.notes_of(&chat).iter().map(|n| n.id.clone()).collect();
+                if let Some(draft) = self.composer.drafts.get_mut(&host) {
+                    let mut doc = ui::composer::field::doc_of(&draft.edit);
+                    let before = doc.parts.len();
+                    doc.parts.retain(|part| match part {
+                        ui::composer::doc::Part::Pill(ui::composer::Pill::Note { note_id, .. }) => live.contains(note_id),
+                        _ => true,
+                    });
+                    if doc.parts.len() != before {
+                        draft.edit = ui::composer::field::edit_of(&doc);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn notes_loaded(&mut self, chat: String, result: Result<Option<Value>, troupe_protocol::ws::WsError>) {
+        self.chat.notes.reading.remove(&chat);
+        match result {
+            Ok(reply) => {
+                let data = crate::sync::stored_value(reply).unwrap_or(Value::Null);
+                let persisted = notes::sanitize_notes(&data, &chat);
+                // Notes added before hydration stayed live; merge persisted notes under them.
+                let live = self.notes_of(&chat).to_vec();
+                let had_live = !live.is_empty();
+                let live_ids: BTreeSet<String> = live.iter().map(|n| n.id.clone()).collect();
+                let merged = notes::retain_newest(
+                    &[live, persisted.into_iter().filter(|n| !live_ids.contains(&n.id)).collect()].concat(),
+                    notes::MAX_NOTES_PER_CHAT,
+                );
+                self.chat.notes.by_chat.insert(chat.clone(), merged);
+                self.chat.notes.read.insert(chat.clone());
+                if had_live {
+                    self.write_notes(&chat);
+                }
+            }
+            Err(e) => {
+                if e.code == crate::sync::CLOSED {
+                    return;
+                }
+                log::warn!("[notes] reading {chat} failed: {}: {}", e.code, e.message);
+                self.chat.notes.unreadable.insert(chat.clone());
+            }
+        }
+    }
+
+    fn write_notes(&mut self, chat: &str) {
+        if self.chat.notes.unreadable.contains(chat) || !self.chat.notes.read.contains(chat) {
+            return;
+        }
+        let Some(notes) = self.chat.notes.by_chat.get(chat).cloned() else { return };
+        let value = json!({ "version": 1, "notes": notes });
+        self.chat.notes.writing.insert(chat.to_owned());
+        self.write(&format!("thread-notes/{chat}"), value, Pending::WriteNotes(chat.to_owned()));
+    }
+
+    pub(crate) fn notes_written(&mut self, chat: String, result: Result<Option<Value>, troupe_protocol::ws::WsError>) {
+        self.chat.notes.writing.remove(&chat);
+        if let Err(e) = result {
+            log::warn!("[notes] writing {chat} failed: {}: {}", e.code, e.message);
+            self.toast_error("Failed to save notes", &e.message);
+        }
+    }
+
+    fn mutate_notes(&mut self, chat: &str, mutate: impl FnOnce(&mut Vec<ThreadNote>)) {
+        if self.chat.notes.unreadable.contains(chat) {
+            self.toast_error("Notes unavailable", "This note record could not be read, so Rune will not overwrite it.");
+            return;
+        }
+        self.ensure_notes(chat);
+        let mut notes = self.notes_of(chat).to_vec();
+        mutate(&mut notes);
+        let notes = notes::retain_newest(&notes, notes::MAX_NOTES_PER_CHAT);
+        self.chat.notes.by_chat.insert(chat.to_owned(), notes);
+        self.write_notes(chat);
+    }
+
+    /// Quick-add's Enter: one freeform note, neutral, newest on top.
+    pub(crate) fn submit_note(&mut self, chat: &str) {
+        let text = self.chat.notes.draft_mut(chat).text.clone().replace("\r\n", "\n").replace('\r', "\n");
+        if !notes::valid_comment(&text) {
+            return;
+        }
+        let now = crate::ids::now_ms();
+        let note = ThreadNote {
+            id: crate::ids::uuid(),
+            chat_id: chat.to_owned(),
+            kind: NoteKind::Freeform,
+            color: NoteColor::Neutral,
+            comment: notes::clamp_text(&text, notes::MAX_COMMENT_CHARS),
+            created_at: now,
+            updated_at: now,
+            ..ThreadNote::default()
+        };
+        log::info!("[notes] freeform note added");
+        self.mutate_notes(chat, |list| list.insert(0, note));
+        self.chat.notes.drafts.insert(chat.to_owned(), TextEdit::new(""));
+    }
+
+    /// Saves the held transcript selection as an excerpt note (`Save to Notes`).
+    pub(crate) fn save_selection_note(&mut self, tx: &mut rune::Tx) -> bool {
+        let Some(held) = self.chat.selection.held.clone() else { return false };
+        if !self.selection_shown(&held) {
+            self.chat.selection.drop_held();
+            return false;
+        }
+        let now = crate::ids::now_ms();
+        let source = held.source.clone();
+        let note = ThreadNote {
+            id: crate::ids::uuid(),
+            chat_id: held.session.clone(),
+            kind: NoteKind::Excerpt,
+            color: notes::next_excerpt_color(self.notes_of(&held.session)),
+            excerpt: Some(notes::clamp_text(&held.context.text.replace("\r\n", "\n").replace('\r', "\n"), notes::MAX_EXCERPT_CHARS)),
+            is_code: held.context.language.is_some(),
+            comment: String::new(),
+            created_at: now,
+            updated_at: now,
+            source_message_id: source.as_ref().map(|s| s.message_id.clone()),
+            source_role: source.as_ref().map(|s| s.sender.clone()),
+            source_author: source.as_ref().map(|s| s.label.clone()),
+            ..ThreadNote::default()
+        };
+        log::info!("[notes] excerpt note added ({} chars)", note.excerpt.as_deref().unwrap_or("").chars().count());
+        self.mutate_notes(&held.session, |list| list.insert(0, note));
+        self.chat.selection.drop_held();
+        self.chat.selection.hover = false;
+        tx.clear_text_selection();
+        true
+    }
+
+    pub(crate) fn note_start_edit(&mut self, note_id: &str) {
+        self.chat.notes.editing = Some(note_id.to_owned());
+    }
+
+    pub(crate) fn note_cancel_edit(&mut self, note_id: &str) {
+        if self.chat.notes.editing.as_deref() == Some(note_id) {
+            self.chat.notes.editing = None;
+        }
+        self.chat.notes.edits.remove(note_id);
+    }
+
+    pub(crate) fn note_save_edit(&mut self, chat: &str, note_id: &str) {
+        let Some(edit) = self.chat.notes.edits.get(note_id) else { return };
+        let text = edit.text.clone().replace("\r\n", "\n").replace('\r', "\n");
+        let now = crate::ids::now_ms();
+        self.mutate_notes(chat, |list| {
+            if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
+                note.comment = notes::clamp_text(&text, notes::MAX_COMMENT_CHARS);
+                note.updated_at = now;
+            }
+        });
+        self.note_cancel_edit(note_id);
+    }
+
+    pub(crate) fn note_delete(&mut self, chat: &str, note_id: &str) {
+        let Some((at, note)) = self.notes_of(chat).iter().enumerate().find_map(|(i, n)| (n.id == note_id).then(|| (i, n.clone()))) else { return };
+        log::info!("[notes] note deleted");
+        self.mutate_notes(chat, |list| {
+            list.retain(|n| n.id != note_id);
+        });
+        let toast = self.toasts.push(self.now, ToastKind::Message, "Note deleted", Some("Undo is available for a few seconds"));
+        self.toasts.action(toast, "Undo");
+        self.chat.notes.deleted.insert(toast, (chat.to_owned(), note, at));
+    }
+
+    pub(crate) fn run_note_undo(&mut self, toast: u64) {
+        let Some((chat, note, at)) = self.chat.notes.deleted.remove(&toast) else { return };
+        self.mutate_notes(&chat, |list| {
+            if !list.iter().any(|n| n.id == note.id) {
+                list.insert(at.min(list.len()), note);
+            }
+        });
+        self.toasts.dismiss(toast);
+    }
+
+    /// Inserts a note mention pill into its chat's composer (`requestMention`).
+    pub(crate) fn mention_note(&mut self, chat: &str, note_id: &str, tx: &mut rune::Tx) {
+        let Some(note) = notes::find_note(self.notes_of(chat), note_id) else { return };
+        let pill = ui::composer::Pill::Note { title: notes::note_title(note), note_id: note.id.clone() };
+        let host = crate::composer::Host::Chat(chat.to_owned());
+        ui::composer::field::insert_pill_at_caret(&mut self.draft_mut(&host).edit, &pill);
+        tx.focus(format!("{}-field", host.key()), true);
+    }
+
+    /// Clicking a note well (`jumpToNote`): centre a loaded source now, else page older
+    /// history in chunks of 100, up to 20 pages for one click.
+    pub(crate) fn note_jump(&mut self, chat: &str, note_id: &str, _tx: &mut rune::Tx) {
+        let Some(note) = notes::find_note(self.notes_of(chat), note_id).cloned() else { return };
+        let messages = self.chat.acp.messages.get(chat).map_or(&[][..], Vec::as_slice);
+        let complete = self.chat.acp.history_complete(chat);
+        match notes::resolve_source(&note, messages, complete) {
+            notes::NoteSource::Live { message_id } => {
+                if note.source_message_id.as_deref() != Some(&message_id) {
+                    self.mutate_notes(chat, |list| {
+                        if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
+                            note.source_message_id = Some(message_id.clone());
+                        }
+                    });
+                }
+                self.chat.notes.flash = None;
+                self.chat.notes.jump = None;
+                self.chat.notes.jump_ready = Some((chat.to_owned(), message_id, note.color));
+            }
+            notes::NoteSource::Gone => {
+                self.mutate_notes(chat, |list| {
+                    if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
+                        note.source_gone = true;
+                    }
+                });
+                self.chat.notes.flash = None;
+            }
+            notes::NoteSource::Unloaded => {
+                if let Some(target) = note.source_message_id.clone() {
+                    self.chat.notes.jump = Some((chat.to_owned(), target, 0, note_id.to_owned()));
+                    if !self.chat.acp.loading_older(chat) {
+                        self.acp_step(model::acp::Event::LoadOlderMessages(chat.to_owned(), 100));
+                    }
+                }
+            }
+            notes::NoteSource::None => {}
+        }
+    }
+
+    /// `poll`'s note jump step: page until the target appears or durable history runs out,
+    /// then centre the row and flash it. `Tx` exists only here, not in the socket pump.
+    pub(crate) fn poll_note_jump(&mut self, tx: &mut rune::Tx) -> bool {
+        let mut changed = false;
+        if self.chat.notes.flash.is_some() {
+            if self.now >= self.chat.notes.flash_until {
+                self.chat.notes.flash = None;
+                changed = true;
+            } else {
+                tx.wake_at(self.chat.notes.flash_until);
+            }
+        }
+        if let Some((chat, target, color)) = self.chat.notes.jump_ready.clone() {
+            tx.scroll_center_in(ui::chat::scroll_key(&chat), target.clone());
+            self.chat.notes.flash = Some((target, color));
+            self.chat.notes.flash_until = self.now + 1.5;
+            self.chat.notes.jump_ready = None;
+            self.chat.notes.jump = None;
+            return true;
+        }
+        let Some((chat, target, attempt, note_id)) = self.chat.notes.jump.clone() else { return changed };
+        if self.chat.acp.loading_older(&chat) {
+            return changed;
+        }
+        if self.chat.acp.messages.get(&chat).is_some_and(|ms| ms.iter().any(|m| m.id == target)) {
+            let color = self.notes_of(&chat).iter().find(|n| n.id == note_id).map_or(NoteColor::Neutral, |n| n.color);
+            self.chat.notes.jump_ready = Some((chat, target, color));
+            return true;
+        }
+        if attempt >= 20 || self.chat.acp.history_complete(&chat) {
+            self.mutate_notes(&chat, |list| {
+                if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
+                    note.source_gone = true;
+                }
+            });
+            self.chat.notes.jump = None;
+            return true;
+        }
+        self.chat.notes.jump = Some((chat.clone(), target, attempt + 1, note_id));
+        self.acp_step(model::acp::Event::LoadOlderMessages(chat, 100));
+        true
+    }
+
+    pub(crate) fn open_notes_panel(&mut self) {
+        let Some(project) = self.active_project().map(|p| p.id.clone()) else { return };
+        self.layout_step(model::shell_layout::Event::SetLastColumnTab(project, json!(model::shell_layout::Tab::Notes)));
+        self.layout_step(model::shell_layout::Event::SetSidePanelVisible(json!(true)));
+    }
+}

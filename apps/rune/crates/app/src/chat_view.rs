@@ -38,6 +38,7 @@ pub(crate) fn lenses() -> Lenses<State> {
         },
         worktree_card: |s: &State, t, session_id| s.session_worktree_card(t, session_id),
         select: |s: &mut State, session_id, selected| s.transcript_selected(session_id, selected),
+        note_flash: |s: &State, _| s.chat.notes.flash.clone(),
     }
 }
 
@@ -294,6 +295,9 @@ pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State
         mac,
         |s: &mut State, tx: &mut rune::Tx| {
             s.add_selection_context(tx);
+        },
+        |s: &mut State, tx: &mut rune::Tx| {
+            s.save_selection_note(tx);
         },
         |s: &mut State, on| s.selection_button_hover(on),
     ));
@@ -559,7 +563,7 @@ impl State {
                 return;
             }
         };
-        let wire = ui::composer::retry_wire_blocks(&display, &framed);
+        let wire = ui::composer::retry_wire_blocks_with_notes(&display, &framed, self.notes_of(session_id));
         if let Some(error) = self.chat.acp.sessions.get(session_id).and_then(|s| s.last_error.clone().flatten()) {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }

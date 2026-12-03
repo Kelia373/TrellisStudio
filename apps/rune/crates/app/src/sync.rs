@@ -90,6 +90,9 @@ pub(crate) enum Pending {
         record: Option<Value>,
     },
     WriteWorkspace(String),
+    /// A chat's thread-note record.
+    ReadNotes(String),
+    WriteNotes(String),
     /// A session payload the model's history read asked for (`get_session_payload`).
     Payload(Box<model::acp::Effect>),
     /// The agent configs (`acp/agents`).
@@ -800,6 +803,8 @@ impl State {
                 }
             }
             Pending::Payload(effect) => self.history_payload_read(*effect, result),
+            Pending::ReadNotes(chat) => self.notes_loaded(chat, result),
+            Pending::WriteNotes(chat) => self.notes_written(chat, result),
             Pending::WriteWorkspace(project_id) => {
                 if let Err(e) = result {
                     log::warn!(

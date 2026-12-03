@@ -279,6 +279,48 @@ fn a_live_retry_frames_its_skill_pills_from_the_agents_skills() {
     assert_eq!(super::MissingSkillPath("tidy".into()).to_string(), "Skill 'tidy' is missing a path");
 }
 
+#[test]
+fn note_pills_parse_label_and_send_the_react_wire_shape() {
+    let token = super::doc::note_token("Retry backs off", "note-1");
+    assert_eq!(token, "\u{e010}Retry backs off\u{1f}note-1\u{e011}");
+    let doc = super::parse_display(&format!("see {token} "));
+    assert_eq!(
+        doc.parts,
+        vec![
+            Part::Text("see ".into()),
+            Part::Pill(Pill::Note { title: "Retry backs off".into(), note_id: "note-1".into() }),
+            Part::Text(" ".into()),
+        ]
+    );
+    let note = model::notes::ThreadNote {
+        id: "note-1".into(),
+        chat_id: "chat".into(),
+        kind: model::notes::NoteKind::Excerpt,
+        color: model::notes::NoteColor::Amber,
+        excerpt: Some("the excerpt".into()),
+        comment: "mind the backoff".into(),
+        source_author: Some("Agent".into()),
+        ..model::notes::ThreadNote::default()
+    };
+    let display = vec![json!({ "type": "text", "text": doc.display_text() })];
+    let wire = super::retry_wire_blocks_with_notes(&display, &[], &[note]);
+    assert_eq!(wire[0]["text"], "see (note: Retry backs off [troupe-note:note-1]) ");
+    let envelope = wire[1]["text"].as_str().unwrap_or_default();
+    assert!(envelope.starts_with("<troupe-note id=\"note-1\" label=\"Retry backs off\">"), "{envelope}");
+    assert!(envelope.contains("Excerpt (from Agent):\n> the excerpt"), "{envelope}");
+    assert!(envelope.contains("User note:\nmind the backoff"), "{envelope}");
+    assert!(envelope.ends_with("</troupe-note>"), "{envelope}");
+}
+
+#[test]
+fn note_labels_are_capped_and_control_bytes_never_enter_a_token() {
+    let token = super::doc::note_token("  one\u{e010}\n[two]  ".repeat(8).as_str(), "note_2-x");
+    let inner = &token[3..token.len() - 3];
+    assert!(inner.chars().count() <= 43, "{inner}");
+    assert!(!inner.contains(['\u{e000}', '\u{e001}', '\u{e010}', '\u{e011}', '[', ']']));
+    assert!(token.ends_with("\u{1f}note_2-x\u{e011}"));
+}
+
 fn image_block() -> Value {
     json!({ "type": "image", "mimeType": "image/png", "data": "AA==" })
 }

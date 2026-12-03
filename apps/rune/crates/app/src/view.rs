@@ -134,6 +134,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
                 |id| {
                     Some(Box::new(move |s: &mut State| {
                         s.run_undo(id);
+                        s.run_note_undo(id);
                         s.run_refusal_toast(id);
                     }) as Box<dyn Fn(&mut State)>)
                 },
@@ -440,6 +441,10 @@ fn side_panel(s: &State, t: &'static Tokens, caption: f32, layer: &mut Vec<El>) 
         }
         Tab::Changes => (crate::git_view::header_actions(s, t, layer), crate::git_view::changes_panel(s, t, false)),
         Tab::Github => (Vec::new(), crate::github_view::panel(s, t, false, layer)),
+        Tab::Notes => {
+            let chat = active_chat_session(s);
+            (Vec::new(), crate::notes_view::panel(s, t, chat.as_deref(), false))
+        }
     };
     actions.push(close);
     actions.extend(shell::controls_inset(caption));
@@ -493,6 +498,7 @@ fn tool_strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
         Tab::Explorer => &i::FOLDER2,
         Tab::Changes => &i::GIT_BRANCH,
         Tab::Github => &i::GITHUB,
+        Tab::Notes => &i::NOTE,
     };
     let views = Tab::ALL.map(|tab| {
         shell::tool_button(

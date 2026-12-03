@@ -11,7 +11,7 @@ use crate::type_::sans;
 pub const BUTTON_HEIGHT: f32 = 32.0;
 const BUTTON_GAP: f32 = 6.0;
 /// About half the button's width plus a margin: keeps the centred button inside the list.
-const EDGE_INSET: f32 = 90.0;
+const EDGE_INSET: f32 = 150.0;
 
 /// The shortcut as the button's hint shows it.
 #[must_use]
@@ -22,13 +22,22 @@ pub fn shortcut_label(mac: bool) -> &'static str {
 /// `isAddShortcut`: L with Cmd on macOS (Ctrl elsewhere), no Shift or Alt.
 #[must_use]
 pub fn is_add_shortcut(key: &KeyEvent, mac: bool) -> bool {
+    selection_shortcut(key, mac, false)
+}
+
+/// `isSaveToNotesShortcut`: Cmd/Ctrl+Shift+L, no Alt.
+pub fn is_save_shortcut(key: &KeyEvent, mac: bool) -> bool {
+    selection_shortcut(key, mac, true)
+}
+
+fn selection_shortcut(key: &KeyEvent, mac: bool, shift: bool) -> bool {
     let letter = match &key.key {
         rune::Key::Text(t) => t.eq_ignore_ascii_case("l"),
         rune::Key::Command(c) => c.eq_ignore_ascii_case(&'l'),
         _ => false,
     };
     let m = key.mods;
-    if !letter || m.shift || m.alt {
+    if !letter || m.shift != shift || m.alt {
         return false;
     }
     if mac { m.cmd && !m.ctrl } else { m.ctrl && !m.logo }
@@ -66,43 +75,59 @@ pub fn button<S: 'static>(
     phone: bool,
     mac: bool,
     on_add: impl Fn(&mut S, &mut rune::Tx) + 'static,
+    on_notes: impl Fn(&mut S, &mut rune::Tx) + 'static,
     hover: impl Fn(&mut S, bool) + 'static,
 ) -> El {
     let c = &t.colors;
     let shortcut = shortcut_label(mac);
+    let save_shortcut = if mac { "\u{2318}\u{21e7}L" } else { "Ctrl+Shift+L" };
     let (size, line) = if phone { (15.0, 20.0) } else { (12.0, 16.0) };
-    let mut chip = row()
-        .key("chat-selection-add")
-        .role("button")
-        .label("Add to context")
-        .help(format!("Add to context ({shortcut})"))
-        .h(if phone { 44.0 } else { BUTTON_HEIGHT })
-        .gap(6.0)
-        .px(10.0)
-        .items_center()
-        .radius(8.0)
+    let chip = |key: &'static str, glyph: &'static rune::Icon, label: &'static str, keys: &'static str| {
+        let mut e = row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .help(format!("{label} ({keys})"))
+            .h(if phone { 44.0 } else { BUTTON_HEIGHT })
+            .gap(6.0)
+            .px(10.0)
+            .items_center()
+            .radius(8.0)
+            .focusable(true)
+            .child(rune::icon(glyph, 14.0).color(c.muted_foreground).a11y_hidden())
+            .child(text(label).font(sans(size, 500.0, line)).color(c.popover_foreground).single_line());
+        if !phone {
+            e = e.child(
+                text(keys)
+                    .font(sans(11.0, 500.0, 14.0))
+                    .color(c.muted_foreground)
+                    .px(4.0)
+                    .radius(4.0)
+                    .border(1.0, c.border)
+                    .a11y_hidden(),
+            );
+        }
+        e
+    };
+    let hover = std::rc::Rc::new(hover);
+    let hover_add = hover.clone();
+    let add = chip("chat-selection-add", &i::BLOCK_QUOTE, "Add to context", shortcut)
+        .on_hover_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| hover_add(s, on))
+        .on_press_tx(move |s: &mut S, tx: &mut rune::Tx| on_add(s, tx));
+    let notes = chip("chat-selection-save-note", &i::NOTE, "Save to Notes", save_shortcut)
+        .on_hover_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| hover(s, on))
+        .on_press_tx(move |s: &mut S, tx: &mut rune::Tx| on_notes(s, tx));
+    let bar = row()
+        .key("chat-selection-actions")
+        .gap(2.0)
+        .padding(2.0)
+        .radius(10.0)
         .border(1.0, c.border)
         .fill(c.popover)
-        .hover(c.popover.mix(c.foreground, 0.06))
-        .focusable(true)
-        .child(rune::icon(&i::BLOCK_QUOTE, 14.0).color(c.muted_foreground).a11y_hidden())
-        .child(text("Add to context").font(sans(size, 500.0, line)).color(c.popover_foreground).single_line());
-    if !phone {
-        chip = chip.child(
-            text(shortcut)
-                .font(sans(11.0, 500.0, 14.0))
-                .color(c.muted_foreground)
-                .px(4.0)
-                .radius(4.0)
-                .border(1.0, c.border)
-                .a11y_hidden(),
-        );
-    }
-    let chip = crate::paint::shadows(
-        chip.on_hover_change(move |s: &mut S, on: bool, _tx: &mut rune::Tx| hover(s, on)).on_press_tx(move |s: &mut S, tx: &mut rune::Tx| on_add(s, tx)),
-        &t.shadows.shadow_control,
-    );
-    row().pin(Some(x - EDGE_INSET), Some(y), None, None).w(EDGE_INSET * 2.0).justify_center().child(chip)
+        .child(add)
+        .child(notes);
+    let bar = crate::paint::shadows(bar, &t.shadows.shadow_control);
+    row().pin(Some(x - EDGE_INSET), Some(y), None, None).w(EDGE_INSET * 2.0).justify_center().child(bar)
 }
 
 #[cfg(test)]

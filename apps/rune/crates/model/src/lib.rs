@@ -22,6 +22,7 @@ pub mod import_chats;
 pub mod link_previews;
 pub mod new_project;
 pub mod notify;
+pub mod notes;
 pub mod overlay;
 pub mod persistence;
 pub mod prefs;

@@ -21,6 +21,14 @@ pub struct Skill {
     pub path: String,
 }
 
+/// A thread note the mention menu offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteRef {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+}
+
 /// A chat the mention menu offers (`ConversationMatch`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatRef {
@@ -38,8 +46,10 @@ pub enum Row {
         hint: Option<String>,
     },
     Conversations,
+    Notes,
     Explorer,
     Chat(ChatRef),
+    Note(NoteRef),
     /// A folder to drill into.
     Dir(Entry),
     File(Entry),
@@ -153,6 +163,7 @@ pub enum Panel {
     #[default]
     Root,
     Conversations,
+    Notes,
     /// One folder of the project, by absolute path without a trailing `/`.
     Explorer(String),
 }
@@ -311,7 +322,7 @@ fn filter_chats<'a>(chats: &'a [ChatRef], filter: &str) -> impl Iterator<Item = 
 
 /// `buildMentionSections`. The Explorer lists `listing`; Rune has no file search yet, so a
 /// query filters that folder's entries by name instead of searching the project.
-pub fn mention_sections(panel: &Panel, root: &str, chats: &[ChatRef], filter: &str, listing: Option<&Listing>) -> Vec<Section> {
+pub fn mention_sections(panel: &Panel, root: &str, chats: &[ChatRef], notes: &[NoteRef], filter: &str, listing: Option<&Listing>) -> Vec<Section> {
     let searching = !super::js_trim(filter).is_empty();
     match panel {
         Panel::Conversations => {
@@ -319,12 +330,43 @@ pub fn mention_sections(panel: &Panel, root: &str, chats: &[ChatRef], filter: &s
             if items.is_empty() { vec![] } else { vec![Section::of(None, items)] }
         }
         Panel::Explorer(dir) => explorer_sections(dir, root, listing, filter),
+        Panel::Notes => {
+            let q = super::js_trim(filter).to_lowercase();
+            let items: Vec<Item> = notes
+                .iter()
+                .filter(|n| q.is_empty() || n.title.to_lowercase().contains(&q) || n.kind.to_lowercase().contains(&q))
+                .map(|n| Item {
+                    label: n.title.clone(),
+                    description: (!n.kind.is_empty()).then(|| n.kind.clone()),
+                    row: Row::Note(n.clone()),
+                })
+                .collect();
+            if items.is_empty() { vec![] } else { vec![Section::of(None, items)] }
+        }
         Panel::Root if searching => {
+            let mut sections = Vec::new();
             let items: Vec<Item> = filter_chats(chats, filter)
                 .take(MAX_ROOT_CHATS)
                 .map(chat_item)
                 .collect();
-            if items.is_empty() { vec![] } else { vec![Section::of(Some("Conversations".into()), items)] }
+            if !items.is_empty() {
+                sections.push(Section::of(Some("Conversations".into()), items));
+            }
+            let q = super::js_trim(filter).to_lowercase();
+            let notes_items: Vec<Item> = notes
+                .iter()
+                .filter(|n| n.title.to_lowercase().contains(&q) || n.kind.to_lowercase().contains(&q))
+                .take(MAX_ROOT_CHATS)
+                .map(|n| Item {
+                    label: n.title.clone(),
+                    description: (!n.kind.is_empty()).then(|| n.kind.clone()),
+                    row: Row::Note(n.clone()),
+                })
+                .collect();
+            if !notes_items.is_empty() {
+                sections.push(Section::of(Some("Notes".into()), notes_items));
+            }
+            sections
         }
         Panel::Root => {
             let mut items = vec![Item {
@@ -332,6 +374,13 @@ pub fn mention_sections(panel: &Panel, root: &str, chats: &[ChatRef], filter: &s
                 description: Some(format!("{} in this project", chats.len())),
                 row: Row::Conversations,
             }];
+            if !notes.is_empty() {
+                items.push(Item {
+                    label: "Notes".into(),
+                    description: Some(format!("{} in this chat", notes.len())),
+                    row: Row::Notes,
+                });
+            }
             // With no folder to read (`!rootPath`) there is nothing to explore.
             if !root.is_empty() {
                 items.push(Item {
