@@ -129,6 +129,7 @@ pub(super) fn is_pane_request(type_: &str) -> bool {
     matches!(
         type_,
         "browser_tab_open"
+            | "browser_list_local_servers"
             | "browser_tab_attach"
             | "browser_tab_close"
             | "browser_tab_navigate"
@@ -141,6 +142,7 @@ pub(super) fn is_pane_request(type_: &str) -> bool {
             | "browser_tab_dialog"
             | "browser_tab_file_chooser"
             | "browser_tab_screenshot"
+            | "browser_tab_debug_eval"
     )
 }
 
@@ -180,6 +182,7 @@ async fn handle_with_host(
 ) -> WsReply {
     let reply = match type_ {
         "browser_tab_open" => open(host, parse(payload), env).await,
+        "browser_list_local_servers" => local_servers().await,
         "browser_tab_attach" => attach(host, parse(payload), env),
         "browser_tab_close" => close(host, parse(payload), env).await,
         "browser_tab_navigate" => navigate(host, parse(payload), env).await,
@@ -191,7 +194,8 @@ async fn handle_with_host(
         | "browser_tab_clipboard"
         | "browser_tab_dialog"
         | "browser_tab_file_chooser"
-        | "browser_tab_screenshot" => controls::dispatch(host, type_, payload, env).await,
+        | "browser_tab_screenshot"
+        | "browser_tab_debug_eval" => controls::dispatch(host, type_, payload, env).await,
         _ => Err((
             WsErrorCode::Unsupported,
             "unknown browser pane request".to_string(),
@@ -208,6 +212,54 @@ async fn handle_with_host(
 
 #[cfg(unix)]
 type PaneResult = Result<Value, (WsErrorCode, String)>;
+
+/// Loopback ports the browser start page offers. This mirrors the React
+/// client's desktop/server detection list (common dev-server ports).
+#[cfg(unix)]
+const LOCAL_DEV_PORTS: &[u16] = &[
+    3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008, 3009, 3010, 4000, 4001, 4002, 4003, 4004,
+    4005, 4173, 4174, 4175, 4200, 4201, 4202, 4321, 4500, 4501, 4502, 4567, 4700, 4701, 5000, 5001,
+    5002, 5003, 5004, 5005, 5050, 5100, 5173, 5174, 5175, 5176, 5177, 5178, 5179, 5180, 5200, 5252,
+    5300, 5353, 5400, 5454, 5500, 5555, 5600, 5700, 5800, 5900, 5999, 6000, 6001, 6060, 6100, 6161,
+    6200, 6300, 6400, 6500, 6600, 6700, 6800, 6900, 7000, 7001, 7002, 7003, 7004, 7005, 7006, 7007,
+    7008, 7009, 7010, 7100, 7200, 7300, 7400, 7500, 7600, 7700, 7777, 7800, 7900, 8000, 8001, 8002,
+    8003, 8004, 8005, 8006, 8007, 8008, 8009, 8010, 8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087,
+    8088, 8089, 8090, 8200, 8300, 8400, 8500, 8600, 8700, 8787, 8800, 8888, 8900, 9000, 9001, 9002,
+    9003, 9004, 9005, 9006, 9007, 9008, 9009, 9010, 9100, 9200, 9300, 9400, 9500, 9600, 9700, 9800,
+    9900, 9999,
+];
+
+/// Detects loopback servers for browser start pages. It only tests whether a
+/// TCP listener accepts a connection; it never reads or writes HTTP data.
+#[cfg(unix)]
+async fn local_servers() -> PaneResult {
+    use tokio::net::TcpStream;
+    use tokio::time::{timeout, Duration};
+
+    let mut probes = Vec::with_capacity(LOCAL_DEV_PORTS.len());
+    for &port in LOCAL_DEV_PORTS {
+        probes.push(tokio::spawn(async move {
+            let addr = format!("127.0.0.1:{port}");
+            timeout(Duration::from_millis(80), TcpStream::connect(addr))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|_| port)
+        }));
+    }
+    let mut servers = Vec::new();
+    for probe in probes {
+        if let Ok(Some(port)) = probe.await {
+            servers.push(json!({
+                "host": "localhost",
+                "port": port,
+                "url": format!("http://localhost:{port}"),
+                "label": format!("localhost:{port}"),
+            }));
+        }
+    }
+    Ok(json!({ "servers": servers }))
+}
 
 #[cfg(unix)]
 fn parse<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<T, (WsErrorCode, String)> {
@@ -276,7 +328,10 @@ fn authorize_tab(
             "tab belongs to another project".to_string(),
         ));
     }
-    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
+    if !caller_principal(env)
+        .as_deref()
+        .is_some_and(is_write_auth_class)
+    {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
@@ -288,7 +343,8 @@ fn authorize_tab(
             "tab belongs to another project".to_string(),
         ));
     }
-    let subscribed = !owner.project_only && !env.subscriptions.clients_for(&owner.session_id).is_empty();
+    let subscribed =
+        !owner.project_only && !env.subscriptions.clients_for(&owner.session_id).is_empty();
     let principal = caller_principal(env);
     if !owner.allows(
         subscribed,
@@ -363,7 +419,10 @@ async fn open(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
+    if !caller_principal(env)
+        .as_deref()
+        .is_some_and(is_write_auth_class)
+    {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
@@ -503,12 +562,7 @@ async fn navigate(
                 WsErrorCode::NotFound,
                 "the preview session is closed".to_string(),
             ))?,
-        _ => {
-            return Err((
-                WsErrorCode::Unsupported,
-                "give url or preview".to_string(),
-            ))
-        }
+        _ => return Err((WsErrorCode::Unsupported, "give url or preview".to_string())),
     };
     tabs.navigate(&payload.tab_id, &url)
         .await
@@ -612,9 +666,7 @@ fn screencast_watch_allowed_with_host(
         .tab_owner(scope)
         .filter(|owner| owner.project_only)
         .map(|owner| owner.project_id);
-    if let Err((code, message)) =
-        authorize_tab(&host, scope, None, project_claim.as_deref(), env)
-    {
+    if let Err((code, message)) = authorize_tab(&host, scope, None, project_claim.as_deref(), env) {
         return Err(Box::new(WsReply::err(id, code, message)));
     }
     Ok(host)

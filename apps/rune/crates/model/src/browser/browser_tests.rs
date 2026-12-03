@@ -170,3 +170,12 @@ fn chosen_files_resolve_against_the_project_root() {
     );
     assert!(resolve_chosen_files("/work", " , \n").is_empty());
 }
+
+#[test]
+fn recent_age_matches_start_page_buckets() {
+    let now = 10 * 24 * 60 * 60 * 1000;
+    assert_eq!(super::format_recent_age(now, now - 20_000), "now");
+    assert_eq!(super::format_recent_age(now, now - 5 * 60_000), "5m ago");
+    assert_eq!(super::format_recent_age(now, now - 3 * 3_600_000), "3h ago");
+    assert_eq!(super::format_recent_age(now, now - 2 * 86_400_000), "2d ago");
+}

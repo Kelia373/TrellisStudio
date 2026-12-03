@@ -11,14 +11,17 @@ use serde_json::{json, Value};
 use super::assets::{self, Script, WORLD_NAME};
 use super::{EngineError, EngineErrorKind, EngineFuture, Point};
 
-pub mod observe;
 pub mod input;
+pub mod observe;
 
 /// Closed CDP method allow-list: a transport can issue nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     not(unix),
-    allow(dead_code, reason = "the page, target and fetch methods serve the Chromium engine, which is Unix only")
+    allow(
+        dead_code,
+        reason = "the page, target and fetch methods serve the Chromium engine, which is Unix only"
+    )
 )]
 pub enum CdpMethod {
     PageGetFrameTree,
@@ -39,6 +42,7 @@ pub enum CdpMethod {
     PageSetInterceptFileChooserDialog,
     PageNavigate,
     PageReload,
+    PageStopLoading,
     PageGetNavigationHistory,
     PageNavigateToHistoryEntry,
     PageHandleJavaScriptDialog,
@@ -85,6 +89,7 @@ impl CdpMethod {
             CdpMethod::PageSetInterceptFileChooserDialog => "Page.setInterceptFileChooserDialog",
             CdpMethod::PageNavigate => "Page.navigate",
             CdpMethod::PageReload => "Page.reload",
+            CdpMethod::PageStopLoading => "Page.stopLoading",
             CdpMethod::PageGetNavigationHistory => "Page.getNavigationHistory",
             CdpMethod::PageNavigateToHistoryEntry => "Page.navigateToHistoryEntry",
             CdpMethod::PageHandleJavaScriptDialog => "Page.handleJavaScriptDialog",
@@ -115,8 +120,12 @@ impl CdpMethod {
 /// Issues one CDP command against a tab and resolves with the raw JSON
 /// result object.
 pub trait CdpTransport: Send + Sync {
-    fn call<'a>(&'a self, tab: &'a str, method: CdpMethod, params: Value)
-        -> EngineFuture<'a, Value>;
+    fn call<'a>(
+        &'a self,
+        tab: &'a str,
+        method: CdpMethod,
+        params: Value,
+    ) -> EngineFuture<'a, Value>;
     /// The same command on a child frame's own session (`frame` is its
     /// frame id); `None` is the page itself.
     fn call_in<'a>(
@@ -207,17 +216,28 @@ pub async fn evaluate_in(
 ) -> Result<Value, EngineError> {
     let context = isolated_context(transport, tab, frame).await?;
     let out = transport
-        .call_in(tab, frame, CdpMethod::RuntimeCallFunctionOn, call_params(script, context))
+        .call_in(
+            tab,
+            frame,
+            CdpMethod::RuntimeCallFunctionOn,
+            call_params(script, context),
+        )
         .await?;
     parse_evaluate_result(&out)
 }
 
-async fn isolated_context(transport: &dyn CdpTransport, tab: &str, frame: Option<&str>) -> Result<i64, EngineError> {
+async fn isolated_context(
+    transport: &dyn CdpTransport,
+    tab: &str,
+    frame: Option<&str>,
+) -> Result<i64, EngineError> {
     let malformed = EngineError::new(EngineErrorKind::Malformed);
     let id = match frame {
         Some(id) => id.to_string(),
         None => {
-            let tree = transport.call(tab, CdpMethod::PageGetFrameTree, json!({})).await?;
+            let tree = transport
+                .call(tab, CdpMethod::PageGetFrameTree, json!({}))
+                .await?;
             main_frame_id(&tree).ok_or(malformed)?.to_string()
         }
     };
@@ -270,9 +290,17 @@ pub async fn owner_path(
 ) -> Result<String, EngineError> {
     let malformed = EngineError::new(EngineErrorKind::Malformed);
     let owner = transport
-        .call_in(tab, parent, CdpMethod::DomGetFrameOwner, json!({ "frameId": child }))
+        .call_in(
+            tab,
+            parent,
+            CdpMethod::DomGetFrameOwner,
+            json!({ "frameId": child }),
+        )
         .await?;
-    let node = owner.get("backendNodeId").and_then(Value::as_i64).ok_or(malformed)?;
+    let node = owner
+        .get("backendNodeId")
+        .and_then(Value::as_i64)
+        .ok_or(malformed)?;
     let context = isolated_context(transport, tab, parent).await?;
     let resolved = transport
         .call_in(
@@ -282,7 +310,10 @@ pub async fn owner_path(
             json!({ "backendNodeId": node, "executionContextId": context }),
         )
         .await?;
-    let object = resolved.pointer("/object/objectId").and_then(Value::as_str).ok_or(malformed)?;
+    let object = resolved
+        .pointer("/object/objectId")
+        .and_then(Value::as_str)
+        .ok_or(malformed)?;
     let script = assets::owner_path();
     let out = transport
         .call_in(
@@ -330,7 +361,10 @@ pub async fn set_input_files(
         .call_in(tab, frame, CdpMethod::RuntimeCallFunctionOn, params)
         .await?;
     let element = file_input_object(&out)?;
-    let files: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    let files: Vec<String> = files
+        .iter()
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect();
     transport
         .call_in(
             tab,
@@ -350,8 +384,12 @@ pub fn file_input_object(out: &Value) -> Result<String, EngineError> {
     }
     let result = out.get("result");
     match (
-        result.and_then(|r| r.get("subtype")).and_then(Value::as_str),
-        result.and_then(|r| r.get("objectId")).and_then(Value::as_str),
+        result
+            .and_then(|r| r.get("subtype"))
+            .and_then(Value::as_str),
+        result
+            .and_then(|r| r.get("objectId"))
+            .and_then(Value::as_str),
     ) {
         (Some("node"), Some(id)) => Ok(id.to_string()),
         _ => Err(EngineError::new(EngineErrorKind::PageException)),
@@ -388,7 +426,11 @@ pub async fn capture_screenshot(
     tab: &str,
 ) -> Result<Vec<u8>, EngineError> {
     let out = transport
-        .call(tab, CdpMethod::PageCaptureScreenshot, json!({ "format": "png" }))
+        .call(
+            tab,
+            CdpMethod::PageCaptureScreenshot,
+            json!({ "format": "png" }),
+        )
         .await?;
     decode_screenshot(&out)
 }

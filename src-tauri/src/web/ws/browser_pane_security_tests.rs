@@ -674,17 +674,50 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
 
     // Owner with same principal passes authz on all control requests (reaches absent engine -> not_found).
     for (req_type, payload) in [
-        ("browser_tab_history", json!({ "tabId": USER_TAB, "action": "back", "projectId": "proj-1" })),
-        ("browser_tab_zoom", json!({ "tabId": USER_TAB, "factor": 1.25, "projectId": "proj-1" })),
-        ("browser_tab_find", json!({ "tabId": USER_TAB, "query": "hello", "projectId": "proj-1" })),
-        ("browser_tab_clipboard", json!({ "tabId": USER_TAB, "action": "copy", "projectId": "proj-1" })),
-        ("browser_tab_dialog", json!({ "tabId": USER_TAB, "dialogId": 1, "action": "accept", "projectId": "proj-1" })),
-        ("browser_tab_screenshot", json!({ "tabId": USER_TAB, "projectId": "proj-1" })),
+        (
+            "browser_tab_history",
+            json!({ "tabId": USER_TAB, "action": "back", "projectId": "proj-1" }),
+        ),
+        (
+            "browser_tab_zoom",
+            json!({ "tabId": USER_TAB, "factor": 1.25, "projectId": "proj-1" }),
+        ),
+        (
+            "browser_tab_find",
+            json!({ "tabId": USER_TAB, "query": "hello", "projectId": "proj-1" }),
+        ),
+        (
+            "browser_tab_clipboard",
+            json!({ "tabId": USER_TAB, "action": "copy", "projectId": "proj-1" }),
+        ),
+        (
+            "browser_tab_dialog",
+            json!({ "tabId": USER_TAB, "dialogId": 1, "action": "accept", "projectId": "proj-1" }),
+        ),
+        (
+            "browser_tab_screenshot",
+            json!({ "tabId": USER_TAB, "projectId": "proj-1" }),
+        ),
     ] {
         let reply = handle_with_host("ok".into(), req_type, &payload, &owner_env, &rig.host).await;
-        assert_eq!(err_code(&reply), "not_found", "owner passes authz on {req_type}");
-        let refused = handle_with_host("no".into(), req_type, &payload, &other_principal_env, &rig.host).await;
-        assert_eq!(err_code(&refused), "forbidden", "other principal refused on {req_type}");
+        assert_eq!(
+            err_code(&reply),
+            "not_found",
+            "owner passes authz on {req_type}"
+        );
+        let refused = handle_with_host(
+            "no".into(),
+            req_type,
+            &payload,
+            &other_principal_env,
+            &rig.host,
+        )
+        .await;
+        assert_eq!(
+            err_code(&refused),
+            "forbidden",
+            "other principal refused on {req_type}"
+        );
     }
 
     // Cross-project claim on a project-only tab is forbidden.
@@ -734,10 +767,32 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
     let by_point = json!({
         "tabId": USER_TAB, "projectId": "proj-1", "x": 120.5, "y": 48.0, "files": [inside]
     });
-    let reply = handle_with_host("pt".into(), "browser_tab_file_chooser", &by_point, &owner_env, &rig.host).await;
-    assert_eq!(err_code(&reply), "not_found", "point-targeted chooser passes authz and paths");
-    let refused = handle_with_host("pt2".into(), "browser_tab_file_chooser", &by_point, &other_principal_env, &rig.host).await;
-    assert_eq!(err_code(&refused), "forbidden", "other principal refused on point chooser");
+    let reply = handle_with_host(
+        "pt".into(),
+        "browser_tab_file_chooser",
+        &by_point,
+        &owner_env,
+        &rig.host,
+    )
+    .await;
+    assert_eq!(
+        err_code(&reply),
+        "not_found",
+        "point-targeted chooser passes authz and paths"
+    );
+    let refused = handle_with_host(
+        "pt2".into(),
+        "browser_tab_file_chooser",
+        &by_point,
+        &other_principal_env,
+        &rig.host,
+    )
+    .await;
+    assert_eq!(
+        err_code(&refused),
+        "forbidden",
+        "other principal refused on point chooser"
+    );
     for bad in [
         json!({ "tabId": USER_TAB, "projectId": "proj-1", "selector": "input", "x": 1.0, "y": 1.0, "files": [inside] }),
         json!({ "tabId": USER_TAB, "projectId": "proj-1", "files": [inside] }),
@@ -745,8 +800,19 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
         json!({ "tabId": USER_TAB, "projectId": "proj-1", "x": -1.0, "y": 4.0, "files": [inside] }),
         json!({ "tabId": USER_TAB, "projectId": "proj-1", "x": 5000.0, "y": 4.0, "files": [inside] }),
     ] {
-        let reply = handle_with_host("bad".into(), "browser_tab_file_chooser", &bad, &owner_env, &rig.host).await;
-        assert_eq!(err_code(&reply), "unsupported", "malformed chooser target: {bad}");
+        let reply = handle_with_host(
+            "bad".into(),
+            "browser_tab_file_chooser",
+            &bad,
+            &owner_env,
+            &rig.host,
+        )
+        .await;
+        assert_eq!(
+            err_code(&reply),
+            "unsupported",
+            "malformed chooser target: {bad}"
+        );
     }
 }
 
@@ -822,7 +888,11 @@ async fn project_only_tab_requires_project_claim_and_auth_class() {
                 }
             }
             let reply = handle_with_host("r".into(), req_type, &payload, &env, &rig.host).await;
-            assert_eq!(err_code(&reply), "forbidden", "{req_type} with claim {claim:?}");
+            assert_eq!(
+                err_code(&reply),
+                "forbidden",
+                "{req_type} with claim {claim:?}"
+            );
         }
     }
 
@@ -833,9 +903,7 @@ async fn project_only_tab_requires_project_claim_and_auth_class() {
     // The watch re-checks the owner's project: a granted channel may watch
     // until the project leaves the registry.
     rig.host.grant(USER_TAB, &tx);
-    assert!(
-        screencast_watch_allowed_with_host("w", USER_TAB, &env, Arc::clone(&rig.host)).is_ok()
-    );
+    assert!(screencast_watch_allowed_with_host("w", USER_TAB, &env, Arc::clone(&rig.host)).is_ok());
     rig.registry.set(vec![], None);
     assert!(
         screencast_watch_allowed_with_host("w", USER_TAB, &env, Arc::clone(&rig.host)).is_err()
@@ -869,43 +937,100 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
         let (env, _tx, _rx) = rig.client_env(&["chat-a"], Some("device-a"));
 
         let driving = [
-            ("browser_tab_navigate", json!({ "tabId": AGENT_TAB, "url": "https://example.com" })),
+            (
+                "browser_tab_navigate",
+                json!({ "tabId": AGENT_TAB, "url": "https://example.com" }),
+            ),
             ("browser_tab_input", input_payload(AGENT_TAB)),
-            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "back" })),
-            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "forward" })),
-            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "reload" })),
-            ("browser_tab_zoom", json!({ "tabId": AGENT_TAB, "factor": 1.25 })),
-            ("browser_tab_find", json!({ "tabId": AGENT_TAB, "query": "hello" })),
-            ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "paste", "text": "x" })),
-            ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "cut" })),
-            ("browser_tab_dialog", json!({ "tabId": AGENT_TAB, "dialogId": 1, "action": "accept" })),
-            ("browser_tab_file_chooser", json!({ "tabId": AGENT_TAB, "x": 10.0, "y": 10.0, "files": [] })),
+            (
+                "browser_tab_history",
+                json!({ "tabId": AGENT_TAB, "action": "back" }),
+            ),
+            (
+                "browser_tab_history",
+                json!({ "tabId": AGENT_TAB, "action": "forward" }),
+            ),
+            (
+                "browser_tab_history",
+                json!({ "tabId": AGENT_TAB, "action": "reload" }),
+            ),
+            (
+                "browser_tab_history",
+                json!({ "tabId": AGENT_TAB, "action": "stop" }),
+            ),
+            (
+                "browser_tab_debug_eval",
+                json!({ "tabId": AGENT_TAB, "expression": "1" }),
+            ),
+            (
+                "browser_tab_zoom",
+                json!({ "tabId": AGENT_TAB, "factor": 1.25 }),
+            ),
+            (
+                "browser_tab_find",
+                json!({ "tabId": AGENT_TAB, "query": "hello" }),
+            ),
+            (
+                "browser_tab_clipboard",
+                json!({ "tabId": AGENT_TAB, "action": "paste", "text": "x" }),
+            ),
+            (
+                "browser_tab_clipboard",
+                json!({ "tabId": AGENT_TAB, "action": "cut" }),
+            ),
+            (
+                "browser_tab_dialog",
+                json!({ "tabId": AGENT_TAB, "dialogId": 1, "action": "accept" }),
+            ),
+            (
+                "browser_tab_file_chooser",
+                json!({ "tabId": AGENT_TAB, "x": 10.0, "y": 10.0, "files": [] }),
+            ),
         ];
         let reading = [
-            ("browser_tab_history", json!({ "tabId": AGENT_TAB, "action": "query" })),
-            ("browser_tab_clipboard", json!({ "tabId": AGENT_TAB, "action": "copy" })),
+            (
+                "browser_tab_history",
+                json!({ "tabId": AGENT_TAB, "action": "query" }),
+            ),
+            (
+                "browser_tab_clipboard",
+                json!({ "tabId": AGENT_TAB, "action": "copy" }),
+            ),
             ("browser_tab_screenshot", json!({ "tabId": AGENT_TAB })),
         ];
 
         for (req_type, payload) in &driving {
             let reply = handle_with_host("d".into(), req_type, payload, &env, &rig.host).await;
-            assert_eq!(err_code(&reply), "forbidden", "agent drives: {req_type} {payload}");
+            assert_eq!(
+                err_code(&reply),
+                "forbidden",
+                "agent drives: {req_type} {payload}"
+            );
         }
         for (req_type, payload) in &reading {
             let reply = handle_with_host("r".into(), req_type, payload, &env, &rig.host).await;
-            assert_eq!(err_code(&reply), "not_found", "read stays allowed: {req_type}");
+            assert_eq!(
+                err_code(&reply),
+                "not_found",
+                "read stays allowed: {req_type}"
+            );
         }
 
         // The pane asks the automation host's Stop gate, which Stop latches.
         spy.stopped.lock().insert("chat-a".to_string());
         for (req_type, payload) in &driving {
             let reply = handle_with_host("s".into(), req_type, payload, &env, &rig.host).await;
-            assert_eq!(err_code(&reply), "not_found", "stopped: user may drive {req_type}");
+            assert_eq!(
+                err_code(&reply),
+                "not_found",
+                "stopped: user may drive {req_type}"
+            );
         }
 
         // The user's next turn clears Stop: the agent drives again.
         spy.stopped.lock().remove("chat-a");
-        let reply = handle_with_host("c".into(), driving[0].0, &driving[0].1, &env, &rig.host).await;
+        let reply =
+            handle_with_host("c".into(), driving[0].0, &driving[0].1, &env, &rig.host).await;
         assert_eq!(err_code(&reply), "forbidden");
     });
 }

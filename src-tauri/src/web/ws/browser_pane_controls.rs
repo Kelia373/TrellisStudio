@@ -30,6 +30,7 @@ const MAX_CLIPBOARD_TEXT: usize = 64 * 1024;
 const MAX_DIALOG_TEXT: usize = 4096;
 const MAX_SELECTOR: usize = 512;
 const MAX_CHOSEN_FILES: usize = 32;
+const MAX_DEBUG_EXPRESSION: usize = 16 * 1024;
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 2.0;
 
@@ -129,6 +130,17 @@ pub(super) struct ScreenshotPayload {
     project_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DebugEvalPayload {
+    tab_id: String,
+    expression: String,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
 pub(super) async fn dispatch(
     host: &Arc<BrowserHost>,
     type_: &str,
@@ -143,6 +155,7 @@ pub(super) async fn dispatch(
         "browser_tab_dialog" => dialog(host, parse(payload), env).await,
         "browser_tab_file_chooser" => file_chooser(host, parse(payload), env).await,
         "browser_tab_screenshot" => screenshot(host, parse(payload), env).await,
+        "browser_tab_debug_eval" => debug_eval(host, parse(payload), env).await,
         _ => Err((
             WsErrorCode::Unsupported,
             "unknown browser pane request".to_string(),
@@ -153,9 +166,19 @@ pub(super) async fn dispatch(
 async fn isolated_context(tabs: &Tabs, tab_id: &str) -> Result<i64, (WsErrorCode, String)> {
     let tree = CdpTransport::call(tabs, tab_id, CdpMethod::PageGetFrameTree, json!({}))
         .await
-        .map_err(|e| (WsErrorCode::Unsupported, format!("frame tree failed ({:?})", e.kind)))?;
+        .map_err(|e| {
+            (
+                WsErrorCode::Unsupported,
+                format!("frame tree failed ({:?})", e.kind),
+            )
+        })?;
     let frame_id = cdp::main_frame_id(&tree)
-        .ok_or_else(|| (WsErrorCode::Unsupported, "main frame unavailable".to_string()))?
+        .ok_or_else(|| {
+            (
+                WsErrorCode::Unsupported,
+                "main frame unavailable".to_string(),
+            )
+        })?
         .to_string();
     let world = CdpTransport::call(
         tabs,
@@ -164,9 +187,18 @@ async fn isolated_context(tabs: &Tabs, tab_id: &str) -> Result<i64, (WsErrorCode
         json!({ "frameId": frame_id, "worldName": "troupe-pane-controls" }),
     )
     .await
-    .map_err(|e| (WsErrorCode::Unsupported, format!("isolated world failed ({:?})", e.kind)))?;
-    cdp::world_context_id(&world)
-        .ok_or_else(|| (WsErrorCode::Unsupported, "isolated context unavailable".to_string()))
+    .map_err(|e| {
+        (
+            WsErrorCode::Unsupported,
+            format!("isolated world failed ({:?})", e.kind),
+        )
+    })?;
+    cdp::world_context_id(&world).ok_or_else(|| {
+        (
+            WsErrorCode::Unsupported,
+            "isolated context unavailable".to_string(),
+        )
+    })
 }
 
 async fn isolated_eval(
@@ -189,9 +221,18 @@ async fn isolated_eval(
         }),
     )
     .await
-    .map_err(|e| (WsErrorCode::Unsupported, format!("page helper failed ({:?})", e.kind)))?;
-    cdp::parse_evaluate_result(&out)
-        .map_err(|e| (WsErrorCode::Unsupported, format!("page helper error ({:?})", e.kind)))
+    .map_err(|e| {
+        (
+            WsErrorCode::Unsupported,
+            format!("page helper failed ({:?})", e.kind),
+        )
+    })?;
+    cdp::parse_evaluate_result(&out).map_err(|e| {
+        (
+            WsErrorCode::Unsupported,
+            format!("page helper error ({:?})", e.kind),
+        )
+    })
 }
 
 async fn nav_capabilities(tabs: &Tabs, tab_id: &str) -> (bool, bool) {
@@ -245,11 +286,21 @@ async fn history(
         .await
         .map(|_| ())
         .map_err(|e| format!("hard reload failed ({:?})", e.kind)),
+        "stop" => CdpTransport::call(
+            tabs.as_ref(),
+            &payload.tab_id,
+            CdpMethod::PageStopLoading,
+            json!({}),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("stop failed ({:?})", e.kind)),
         "query" => Ok(()),
         _ => {
             return Err((
                 WsErrorCode::Unsupported,
-                "history action must be back, forward, reload, hardReload or query".to_string(),
+                "history action must be back, forward, reload, hardReload, stop or query"
+                    .to_string(),
             ))
         }
     };
@@ -288,6 +339,47 @@ async fn zoom(
     )
     .await?;
     Ok(json!({ "zoomFactor": factor }))
+}
+
+async fn debug_eval(
+    host: &Arc<BrowserHost>,
+    payload: Result<DebugEvalPayload, (WsErrorCode, String)>,
+    env: &HandlerEnv,
+) -> PaneResult {
+    let payload = payload?;
+    if payload.expression.len() > MAX_DEBUG_EXPRESSION {
+        return Err((
+            WsErrorCode::Unsupported,
+            "debug expression is too long".to_string(),
+        ));
+    }
+    let tabs = drivable_tab(
+        host,
+        &payload.tab_id,
+        payload.session_id.as_deref(),
+        payload.project_id.as_deref(),
+        env,
+    )?;
+    isolated_eval(
+        &tabs,
+        &payload.tab_id,
+        r#"function(p) {
+            const render = (value) => {
+                if (typeof value === 'string') return value;
+                if (value === undefined) return 'undefined';
+                try { return JSON.stringify(value, null, 2) ?? String(value); }
+                catch (_) { return String(value); }
+            };
+            try {
+                const value = (0, eval)(p.expression);
+                return { ok: true, result: render(value) };
+            } catch (error) {
+                return { ok: false, error: error && error.message ? String(error.message) : String(error) };
+            }
+        }"#,
+        json!({ "expression": payload.expression }),
+    )
+    .await
 }
 
 async fn find(
@@ -432,9 +524,19 @@ async fn clipboard(
                     "clipboard text is too long".to_string(),
                 ));
             }
-            CdpTransport::call(tabs.as_ref(), &payload.tab_id, CdpMethod::InputInsertText, json!({ "text": text }))
+            CdpTransport::call(
+                tabs.as_ref(),
+                &payload.tab_id,
+                CdpMethod::InputInsertText,
+                json!({ "text": text }),
+            )
                 .await
-                .map_err(|e| (WsErrorCode::Unsupported, format!("paste failed ({:?})", e.kind)))?;
+            .map_err(|e| {
+                (
+                    WsErrorCode::Unsupported,
+                    format!("paste failed ({:?})", e.kind),
+                )
+            })?;
             Ok(json!({}))
         }
         "select_all" | "selectAll" => {
@@ -503,7 +605,12 @@ async fn dialog(
     };
     // Through the automation core, which holds the dialog and its answer
     // budget: the tab view drops the dialog and the budget finds it closed.
-    crate::browser_automation::answer_tab_dialog(&payload.tab_id, payload.dialog_id, accept, payload.text)
+    crate::browser_automation::answer_tab_dialog(
+        &payload.tab_id,
+        payload.dialog_id,
+        accept,
+        payload.text,
+    )
         .await
         .map_err(|e| (WsErrorCode::Unsupported, format!("dialog failed: {e}")))?;
     Ok(json!({}))
@@ -532,10 +639,8 @@ async fn file_chooser(
     // An agent's tab picks its own files (`upload`): refuse before any
     // chosen path is resolved on disk.
     refuse_agent_drive(host, &payload.tab_id)?;
-    let owner = resolve_owner(host, &payload.tab_id).ok_or((
-        WsErrorCode::Forbidden,
-        "tab owner unavailable".to_string(),
-    ))?;
+    let owner = resolve_owner(host, &payload.tab_id)
+        .ok_or((WsErrorCode::Forbidden, "tab owner unavailable".to_string()))?;
     let root = env.registry.canonical_root(&owner.project_id).ok_or((
         WsErrorCode::Forbidden,
         "project root unavailable".to_string(),
@@ -581,7 +686,12 @@ async fn file_chooser(
         }),
     )
     .await
-    .map_err(|e| (WsErrorCode::Unsupported, format!("file input lookup failed ({:?})", e.kind)))?;
+    .map_err(|e| {
+        (
+            WsErrorCode::Unsupported,
+            format!("file input lookup failed ({:?})", e.kind),
+        )
+    })?;
     let object_id = cdp::file_input_object(&out)
         .map_err(|_| (WsErrorCode::NotFound, "file input not found".to_string()))?;
     CdpTransport::call(
@@ -591,7 +701,12 @@ async fn file_chooser(
         json!({ "files": verified, "objectId": object_id }),
     )
     .await
-    .map_err(|e| (WsErrorCode::Unsupported, format!("set files failed ({:?})", e.kind)))?;
+    .map_err(|e| {
+        (
+            WsErrorCode::Unsupported,
+            format!("set files failed ({:?})", e.kind),
+        )
+    })?;
     Ok(json!({ "count": verified.len() }))
 }
 
@@ -621,7 +736,11 @@ fn file_input_target(payload: &FileChooserPayload) -> Result<Value, (WsErrorCode
         }
         (None, Some(x), Some(y)) => {
             let max = f64::from(super::MAX_VIEWPORT);
-            if !(x.is_finite() && y.is_finite() && (0.0..=max).contains(&x) && (0.0..=max).contains(&y)) {
+            if !(x.is_finite()
+                && y.is_finite()
+                && (0.0..=max).contains(&x)
+                && (0.0..=max).contains(&y))
+            {
                 return invalid("invalid file input point");
             }
             Ok(json!({ "x": x, "y": y }))
@@ -650,10 +769,17 @@ async fn screenshot(
         json!({ "format": "png" }),
     )
     .await
-    .map_err(|e| (WsErrorCode::Unsupported, format!("screenshot failed ({:?})", e.kind)))?;
-    let data = out
-        .get("data")
-        .and_then(Value::as_str)
-        .ok_or_else(|| (WsErrorCode::Unsupported, "screenshot reply had no data".to_string()))?;
+    .map_err(|e| {
+        (
+            WsErrorCode::Unsupported,
+            format!("screenshot failed ({:?})", e.kind),
+        )
+    })?;
+    let data = out.get("data").and_then(Value::as_str).ok_or_else(|| {
+        (
+            WsErrorCode::Unsupported,
+            "screenshot reply had no data".to_string(),
+        )
+    })?;
     Ok(json!({ "mimeType": "image/png", "base64": data }))
 }
