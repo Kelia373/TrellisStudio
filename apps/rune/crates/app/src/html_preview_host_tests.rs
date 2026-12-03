@@ -167,9 +167,49 @@ fn showing_the_preview_again_clears_the_console_and_the_bar_toggle_opens() {
     rt.console_cursor = 1;
     s.browser_show_preview(&tab, "token", 2);
     let rt = &s.browser.panes[&tab];
-    assert!(rt.console.is_empty() && rt.console_cursor == 0);
+    assert!(rt.console.is_empty());
+    assert_eq!(rt.console_cursor, 1, "the host log's seq never resets: keeping the cursor is what clears the reload");
 
     assert!(!s.html_previews.previews[PATH].console_open);
     s.html_preview_toggle_console(PATH);
     assert!(s.html_previews.previews[PATH].console_open);
+}
+
+#[test]
+fn a_console_reply_from_before_a_reload_is_dropped() {
+    use client::ws::{Command, Output};
+
+    let mut s = opened();
+    shown(&s, &[PATH]);
+    s.pump_html_previews(0.0);
+    let tab = s.html_previews.previews[PATH].tab.clone();
+    {
+        let rt = s.browser.panes.get_mut(&tab).expect("embedded pane");
+        rt.host_tab_id = Some("host-tab".into());
+        rt.console_next_poll = 0.0;
+    }
+    s.pump_html_previews(1.0);
+    let call = s
+        .sync
+        .sent
+        .iter()
+        .find_map(|c| match c {
+            Command::RawCall { call, kind, .. } if kind == "browser_tab_console" => Some(*call),
+            _ => None,
+        })
+        .expect("console poll sent");
+    // The user reloads before the host answers: the old page's entries must not
+    // refill the console the reload cleared.
+    s.browser_show_preview(&tab, "token", 2);
+    s.apply(Output::Reply {
+        call,
+        result: Ok(Some(json!({
+            "entries": [{ "seq": 1, "epoch": 1, "level": "log", "text": "stale" }],
+            "cursor": 1,
+            "more": false,
+            "dropped": 0
+        }))),
+    });
+    assert!(s.browser.panes[&tab].console.is_empty());
+    assert_eq!(s.browser.panes[&tab].console_cursor, 0, "a dropped reply moves no cursor");
 }

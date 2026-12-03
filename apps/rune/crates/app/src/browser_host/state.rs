@@ -20,7 +20,7 @@ pub enum BrowserWsPending {
     Close { host_tab_id: String },
     Resize { tab_id: String },
     Input,
-    Console { tab_id: String },
+    Console { tab_id: String, generation: u64 },
     Zoom { tab_id: String },
     Find { tab_id: String, query: String },
     Dialog { tab_id: String },
@@ -83,6 +83,9 @@ pub struct PaneRuntime {
     pub console_cursor: u64,
     /// The next time (State::now, seconds) the owning view may poll the console.
     pub console_next_poll: f64,
+    /// The page generation the console shows, bumped by every reload and host
+    /// tab so a reply of an earlier page is dropped.
+    pub console_generation: u64,
 }
 
 impl PaneRuntime {
@@ -114,6 +117,7 @@ impl PaneRuntime {
             console: Vec::new(),
             console_cursor: 0,
             console_next_poll: 0.0,
+            console_generation: 0,
         }
     }
 }

@@ -82,7 +82,18 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
     let doc = editors.docs.docs.get(path)?;
     let pane = editors.panes.get(path)?;
     let c = &t.colors;
-    let mut body = col().key(format!("editor-{path}")).w_full().grow(1.0).min_h(0.0).fill(c.background);
+    let width_path = path.to_owned();
+    let mut body = col()
+        .key(format!("editor-{path}"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(c.background)
+        .on_layout_tx(move |s: &mut S, [_, _, w, _], _tx| {
+            if let Some(pane) = lens(s).panes.get_mut(&width_path) {
+                pane.width = w;
+            }
+        });
     if doc.draft_conflict.is_some() {
         body = body.child(conflict_bar(t, lens, path));
     }
@@ -130,7 +141,6 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
             if let Some(pane) = editors.panes.get_mut(&measured) {
                 pane.columns = columns;
                 pane.page = ((h / LINE) as usize).saturating_sub(1).max(1);
-                pane.width = w;
             }
             if let Some(doc) = editors.docs.docs.get_mut(&measured) {
                 doc.editor.set_wrap(columns);

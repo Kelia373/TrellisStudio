@@ -111,7 +111,7 @@ impl State {
     pub(crate) fn browser_show_preview(&mut self, tab_id: &str, token: &str, reload: u64) {
         if let Some(rt) = self.browser.panes.get_mut(tab_id) {
             rt.console.clear();
-            rt.console_cursor = 0;
+            rt.console_generation += 1;
         }
         let nav = json!({ "preview": { "token": token, "reload": reload } });
         self.browser_navigate_with(tab_id, nav, "about:blank");
@@ -122,11 +122,12 @@ impl State {
         let Some(rt) = self.browser.panes.get(tab_id) else { return };
         let Some(host_tab_id) = rt.host_tab_id.clone() else { return };
         let cursor = rt.console_cursor;
+        let generation = rt.console_generation;
         let payload = self.browser_tab_payload(tab_id, &host_tab_id, json!({ "cursor": cursor, "limit": 200 }));
         self.raw_call(
             "browser_tab_console",
             payload,
-            Pending::Browser(BrowserWsPending::Console { tab_id: tab_id.to_owned() }),
+            Pending::Browser(BrowserWsPending::Console { tab_id: tab_id.to_owned(), generation }),
         );
     }
 
@@ -464,6 +465,9 @@ impl State {
                         rt.host_tab_id = Some(host_tab_id.clone());
                         rt.last_size = None;
                         rt.status_note = None;
+                        rt.console.clear();
+                        rt.console_cursor = 0;
+                        rt.console_generation += 1;
                         if let Some(nav) = rt.queued_nav.take() {
                             let payload = self.browser_tab_payload(&tab_id, &host_tab_id, nav);
                             self.raw_call(
@@ -595,10 +599,12 @@ impl State {
                     e.code
                 ),
             },
-            BrowserWsPending::Console { tab_id } => {
+            BrowserWsPending::Console { tab_id, generation } => {
                 if let Ok(Some(v)) = result {
                     let entries = v.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
-                    if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
+                    if let Some(rt) = self.browser.panes.get_mut(&tab_id)
+                        && rt.console_generation == generation
+                    {
                         let before = rt.console_cursor;
                         if let Some(cursor) = v.get("cursor").and_then(Value::as_u64) {
                             rt.console_cursor = rt.console_cursor.max(cursor);
