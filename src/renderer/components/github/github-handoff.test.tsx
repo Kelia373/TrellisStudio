@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatLaunchRequest } from '@/components/agents/launcher/launch-chat'
 import { persistenceApi } from '@/lib/api'
 import { buildReadOnlyGuard } from '@/lib/github-handoff/read-only-guard'
-import { startIssuePrompt } from '@/lib/github-handoff/start'
+import { askDraft, startIssuePrompt } from '@/lib/github-handoff/start'
 import { renderHandoffPrompt } from '@/lib/github-handoff/untrusted'
 import { useAcpStore } from '@/stores/acp-store'
 import {
@@ -210,7 +210,11 @@ describe('runGithubHandoff', () => {
 
     const [request] = launch.requests
     expect(request.configId).toBe('claude')
-    expect(request.newWorktree).toEqual({ projectRoot: CWD, baseBranch: 'main' })
+    expect(request.newWorktree).toEqual({
+      projectRoot: CWD,
+      baseBranch: 'main',
+      branchSlug: 'issue-15-crash-on-start'
+    })
     expect((await turnOf(0)).turn).toEqual({ blocks: null })
     expect(seams.seedComposerDraft).toHaveBeenCalledTimes(1)
     expect(seams.seedComposerDraft).toHaveBeenCalledWith(
@@ -232,8 +236,12 @@ describe('runGithubHandoff', () => {
       buildReadOnlyGuard({ repo: REPO, kind: 'pr', number: 15 })
     )
 
+    expect(seams.seedComposerDraft).toHaveBeenCalledWith('p1', 'chat-1', askDraft('pr'))
+
     useAcpStore.setState({ sessionIndex: [{ id: 'chat-1', title: 'Ask' } as never] })
     await runGithubHandoff(ctx, { action: 'ask' })
+    // Reopening leaves the chat's own draft alone.
+    expect(seams.seedComposerDraft).toHaveBeenCalledTimes(1)
 
     expect(launch.launchChat).toHaveBeenCalledTimes(1)
     expect(seams.openAgentChatInOwnProject).toHaveBeenCalledWith('chat-1', 'github.handoff.ask')
