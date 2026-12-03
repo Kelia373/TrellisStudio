@@ -802,24 +802,28 @@ export function AgentChatPanel({
   // mounted; the "Resuming chat…" strip covers the reconnect instead. So does
   // a chat that started here on a launch placeholder: it is already on screen,
   // and the preload would remount the composer empty (#1941).
+  // A failed or stalled restore shows Retry even while the restore preload is
+  // still marked: a history fetch that never settles keeps that mark, and the
+  // watchdog's error must not sit behind the preload.
+  if (!session && rehydrateError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        <div className="max-w-md space-y-1 px-6 text-center">
+          <div className="text-foreground">Failed to restore chat.</div>
+          <div className="break-words text-xs text-muted-foreground">{rehydrateError}</div>
+        </div>
+        <Button type="button" variant="outline" size="sm" onClick={retryRehydrate}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
+
   if (isRestoringChat && !(session && (autoResumeActive || adoptedLaunch))) {
     return <ChatRestorePreload />
   }
 
   if (!session) {
-    if (rehydrateError) {
-      return (
-        <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-          <div className="max-w-md space-y-1 px-6 text-center">
-            <div className="text-foreground">Failed to restore chat.</div>
-            <div className="break-words text-xs text-muted-foreground">{rehydrateError}</div>
-          </div>
-          <Button type="button" variant="outline" size="sm" onClick={retryRehydrate}>
-            Retry
-          </Button>
-        </div>
-      )
-    }
     if (isOpeningHistory || hasHistoryEntry || isLaunchPlaceholderSessionId(sessionId)) {
       return <ChatRestorePreload />
     }

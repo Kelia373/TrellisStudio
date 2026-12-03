@@ -146,7 +146,12 @@ export function peekDiffHighlight(
   themeId: string = getLastAppliedColorThemeId()
 ): DiffTokenLine[] | null | undefined {
   if (!isHighlightable(text, lang)) return null
-  return highlightCache.get(text)?.get(variantKey(lang, themeId))?.value
+  const variant = variantKey(lang, themeId)
+  const value = highlightCache.get(text)?.get(variant)?.value
+  // A used result counts as recent, so a card that keeps remounting keeps its
+  // colors instead of being evicted ahead of texts nobody shows.
+  if (value !== undefined) touchCacheEntry(text, variant)
+  return value
 }
 
 function isHighlightable(text: string, lang: string): boolean {

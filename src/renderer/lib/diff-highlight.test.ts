@@ -138,4 +138,15 @@ describe('highlight cache', () => {
     expect(peekDiffHighlight(texts[0], 'typescript', 'termul')).toBeUndefined()
     expect(peekDiffHighlight(texts[99], 'typescript', 'termul')).not.toBeUndefined()
   })
+
+  it('keeps a text that is read synchronously ahead of texts nobody reads', async () => {
+    _resetDiffHighlightCacheForTesting()
+    const texts = Array.from({ length: 96 }, (_, i) => `const r${i} = ${i}`)
+    await Promise.all(texts.map((text) => highlightDiffText(text, 'typescript', 'termul')))
+    // The oldest text is shown again (a remount reads it synchronously).
+    expect(peekDiffHighlight(texts[0], 'typescript', 'termul')).not.toBeUndefined()
+    await highlightDiffText('const extra = 1', 'typescript', 'termul')
+    expect(peekDiffHighlight(texts[0], 'typescript', 'termul')).not.toBeUndefined()
+    expect(peekDiffHighlight(texts[1], 'typescript', 'termul')).toBeUndefined()
+  })
 })

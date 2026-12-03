@@ -11,6 +11,7 @@ import type { ContentBlock } from '@/lib/acp-api'
 import { cn } from '@/lib/utils'
 import type { ChatMessage } from '@/stores/acp-store'
 import { CHAT_HIT_MIN_H, CHAT_ROW_MIN_H } from './chat-layout'
+import { parseMarkdownBlocksKeepingReferences } from './chat-markdown-images'
 import { CHEVRON_TRANSITION } from './chat-motion'
 import { ThinkingStatus } from './ThinkingStatus'
 
@@ -291,6 +292,7 @@ function ThoughtGroupComponent({ messages, isLiveTail }: ThoughtGroupProps): Rea
                     controls={false}
                     components={THOUGHT_COMPONENTS}
                     linkSafety={LINK_SAFETY_OFF}
+                    parseMarkdownIntoBlocksFn={parseMarkdownBlocksKeepingReferences}
                   >
                     {markdown}
                   </Streamdown>

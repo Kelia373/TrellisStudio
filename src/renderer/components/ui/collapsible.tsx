@@ -50,9 +50,12 @@ const Collapsible = React.forwardRef<HTMLDivElement, CollapsibleProps>(function 
   const controlled = openProp !== undefined
   const open = controlled ? openProp : uncontrolledOpen
   const contentId = React.useId()
-  // The latest values, so `toggle` stays one function for the root's lifetime.
+  // The committed values, so `toggle` stays one function for the root's
+  // lifetime and never reads a render React discarded.
   const latest = React.useRef({ open, controlled, onOpenChange })
-  latest.current = { open, controlled, onOpenChange }
+  React.useLayoutEffect(() => {
+    latest.current = { open, controlled, onOpenChange }
+  })
   const toggle = React.useCallback(() => {
     const { open: current, controlled: isControlled, onOpenChange: notify } = latest.current
     if (!isControlled) setUncontrolledOpen(!current)

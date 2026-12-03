@@ -58,24 +58,49 @@ export function useCompactSlide<T extends HTMLElement>(
   })
 
   // Resize observer callbacks run after layout, so reading the boxes there
-  // forces nothing. Mid-slide the boxes include the slide's transform; the
-  // next flip measures for itself.
+  // forces nothing. Mid-slide the boxes include the slide's transform, so a
+  // resize then is measured once the slide ends (a cancelled slide means a
+  // flip, which measures for itself). The observer follows the pill element:
+  // a selector that renders nothing at first mounts its pill later.
+  const observedRef = useRef<{ pill: T; observer: ResizeObserver } | null>(null)
+  const pendingRef = useRef(false)
   useLayoutEffect(() => {
     const pill = ref.current
+    if (observedRef.current?.pill === pill) return
+    observedRef.current?.observer.disconnect()
+    observedRef.current = null
     if (!pill || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
+    const measure = (): void => {
       const first = pill.firstElementChild
-      if (!first || animsRef.current.some((a) => a.playState === 'running')) return
+      if (!first) return
+      const running = animsRef.current.filter((a) => a.playState === 'running')
+      if (running.length > 0) {
+        if (pendingRef.current) return
+        pendingRef.current = true
+        void Promise.all(running.map((a) => a.finished)).then(
+          () => {
+            pendingRef.current = false
+            measure()
+          },
+          () => {
+            pendingRef.current = false
+          }
+        )
+        return
+      }
       insetRef.current = pill.getBoundingClientRect().right - first.getBoundingClientRect().left
-    })
+    }
+    const observer = new ResizeObserver(measure)
     observer.observe(pill)
     for (const child of Array.from(pill.children)) observer.observe(child)
-    return () => observer.disconnect()
-  }, [])
+    observedRef.current = { pill, observer }
+  })
 
   useLayoutEffect(
     () => () => {
       for (const a of animsRef.current) a.cancel()
+      observedRef.current?.observer.disconnect()
+      observedRef.current = null
     },
     []
   )
