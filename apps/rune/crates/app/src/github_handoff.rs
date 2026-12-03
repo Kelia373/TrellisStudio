@@ -149,7 +149,7 @@ impl State {
                 match result {
                     Ok(_) => {
                         self.github.handoff.rewritten.remove(&project);
-                        log::info!("[github] chat links of {project} saved");
+                        log::info!("[github] chat links saved");
                     }
                     // One more try with the list as it is now; a second failure is left to the
                     // next link change, which writes the whole list again.
@@ -171,12 +171,12 @@ impl State {
                 let persisted = crate::sync::stored_value(reply).map(|v| ho::parse_links(&v)).unwrap_or_default();
                 let live = self.github_links(&project).to_vec();
                 let merged = ho::merge_hydrated(persisted, &live);
-                log::info!("[github] {} chat links read for {project}", merged.len());
+                log::info!("[github] {} chat links read", merged.len());
                 self.set_links(&project, merged);
                 self.github.handoff.hydration.insert(project.clone(), Hydration::Read);
             }
             Err(e) => {
-                log::warn!("[github] reading the chat links of {project} failed: {}", e.code);
+                log::warn!("[github] reading the chat links failed: {}", e.code);
                 self.github.handoff.hydration.remove(&project);
             }
         }

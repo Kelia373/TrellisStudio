@@ -335,6 +335,7 @@ fn a_refused_checkout_calls_the_launch_off_and_removes_its_worktree() {
     let (mut s, pr) = pr_with_work();
     s.github_handoff(&pr, Action::FixCi);
     worktree_made(&mut s);
+    let worktree_path = s.composer.launching.as_ref().and_then(|l| l.worktree.as_ref()).expect("the launch worktree").path.clone();
     let sent = std::mem::take(&mut s.github.handoff.sent);
     s.github_handoff_fetched(
         sent[0].0.clone(),
@@ -342,7 +343,9 @@ fn a_refused_checkout_calls_the_launch_off_and_removes_its_worktree() {
     );
     assert!(s.composer.launching.is_none());
     assert_eq!(spawns(&s), 0);
-    assert!(s.worktrees.sent.iter().any(|r| r.path == "/worktree/remove"), "its worktree goes");
+    let remove = s.worktrees.sent.iter().find(|r| r.path == "/worktree/remove").expect("its worktree goes");
+    let expected = json!({ "projectPath": "/w/alpha", "worktreePath": worktree_path, "force": true });
+    assert_eq!(remove.body.as_ref(), Some(&expected), "rollback matches the desktop launch rollback exactly");
     // A late log reply of the called-off launch changes nothing.
     s.github_handoff_fetched(sent[1].0.clone(), Ok(json!({ "jobId": 5, "tail": "", "truncated": false })));
     assert_eq!(spawns(&s), 0);

@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use std::collections::HashMap;
 
@@ -168,10 +169,10 @@ const BRANCH_SLUG_MAX: usize = 48;
 
 /// `issueBranchSlug`: `issue-<n>-<title words>`, lowercase `a-z0-9` runs joined by `-`, cut at
 /// a word boundary to fit 48 characters, so the branch reads `chat/issue-15-fix-the-crash`.
-/// Letters with marks lose them first (`normalize('NFKD')` then dropping the rest).
+/// The title is NFKD-normalized and lowercased first, then every non-`a-z0-9` run separates words.
 #[must_use]
 pub fn issue_branch_slug(number: u64, title: &str) -> String {
-    let folded: String = title.chars().map(fold_ascii).collect::<String>().to_lowercase();
+    let folded = title.nfkd().collect::<String>().to_lowercase();
     let mut slug = format!("issue-{number}");
     for word in folded.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
         let next = format!("{slug}-{word}");
@@ -181,13 +182,6 @@ pub fn issue_branch_slug(number: u64, title: &str) -> String {
         slug = next;
     }
     slug
-}
-
-/// A Latin letter with a mark as its base letter, as NFKD then `[^a-z0-9]` keeps it.
-fn fold_ascii(c: char) -> char {
-    const FROM: &str = "ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖòóôõöÙÚÛÜùúûüÝýÿ";
-    const TO: &str = "AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOoooooUUUUuuuuYyy";
-    FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).unwrap_or(c)
 }
 
 /// `askDraft`: Ask's opening question, left as an unsent composer draft.

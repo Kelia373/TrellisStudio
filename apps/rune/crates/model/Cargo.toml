@@ -14,6 +14,7 @@ sha2 = "0.10"
 troupe-editor = { path = "../editor" }
 # The canvas layout only; the model links no UI.
 troupe-flow = { path = "../flow", default-features = false }
+unicode-normalization = "0.1"
 url = "2"
 
 [dev-dependencies]

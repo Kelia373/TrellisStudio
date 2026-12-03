@@ -179,6 +179,9 @@ fn the_read_only_guard_matches_the_desktop_text() {
 fn issue_branch_slugs_match_the_desktop() {
     assert_eq!(issue_branch_slug(15, "Fix the crash on start"), "issue-15-fix-the-crash-on-start");
     assert_eq!(issue_branch_slug(7, "  Crash: \u{201c}café\u{201d} \u{2014} [WIP] /canvas/ v2.1!  "), "issue-7-crash-cafe-wip-canvas-v2-1");
+    assert_eq!(issue_branch_slug(7, "ＡＢＣ"), "issue-7-abc");
+    assert_eq!(issue_branch_slug(7, "Caféine"), "issue-7-cafe-ine");
+    assert_eq!(issue_branch_slug(7, "Cafe\u{301}ine"), "issue-7-cafe-ine");
     let long = issue_branch_slug(1234, "Add every primitive on one pan and zoom canvas for the gallery");
     assert_eq!(long, "issue-1234-add-every-primitive-on-one-pan-and");
     assert!(long.len() <= 48);
