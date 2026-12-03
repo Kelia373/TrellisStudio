@@ -51,14 +51,14 @@ function sectionBody(body: string, heading: string): string | null {
 }
 
 // A section is "empty" when, after removing comments, list bullets with no
-// text (`-`), and whitespace, nothing meaningful remains.
+// text (`-`, `- [ ]`), and whitespace, nothing meaningful remains.
 function isSectionEmpty(content: string): boolean {
   const cleaned = stripComments(content)
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
-    // Drop bare bullets / empty list items left from the template.
-    .filter((line) => line !== '-' && line !== '*' && line !== '- ' && line !== '*')
+    // Drop bare bullets and unticked, unlabeled checkboxes left from the template.
+    .filter((line) => !/^[-*](\s*\[ \])?$/.test(line))
   return cleaned.length === 0
 }
 

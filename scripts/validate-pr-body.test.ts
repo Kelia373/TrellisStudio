@@ -151,6 +151,13 @@ describe('validatePrBody', () => {
     expect(result.errors.some((e) => /"## Proof" is empty/.test(e))).toBe(true)
   })
 
+  it('rejects a Proof section holding only an unticked checkbox', () => {
+    const body = validBody.replace(/## Proof\n\n[^\n]*\n/, '## Proof\n\n- [ ]\n')
+    const result = validatePrBody(body)
+    expect(result.ok).toBe(false)
+    expect(result.errors.some((e) => /"## Proof" is empty/.test(e))).toBe(true)
+  })
+
   it('reports missing sections when the template is gutted', () => {
     const result = validatePrBody('Just some random text with no headings.')
     expect(result.ok).toBe(false)
