@@ -584,6 +584,11 @@ describe('parseMarkdownBlocksKeepingReferences', () => {
     expect(parseChatMarkdownBlocks(markdown)).toEqual([markdown])
   })
 
+  it('keeps a definition whose destination starts on the next line in one block', () => {
+    const markdown = 'See [docs][d].\n\nOther text.\n\n[d]:\n  https://example.com'
+    expect(parseMarkdownBlocksKeepingReferences(markdown)).toEqual([markdown])
+  })
+
   it('splits a document without definitions into blocks', () => {
     expect(parseMarkdownBlocksKeepingReferences('One.\n\nTwo [x](https://x.dev).')).toHaveLength(2)
   })

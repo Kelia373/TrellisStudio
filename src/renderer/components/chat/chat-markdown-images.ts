@@ -211,8 +211,11 @@ export function remarkTermulMedia(): (tree: MarkdownNode) => void {
 
 const IMAGE_ONLY_BLOCK_RE = /^\s*(?:!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)\s*)+$/
 
-/** A link reference definition (`[id]: url`) at the start of a line. */
-const REFERENCE_DEFINITION_RE = /^ {0,3}\[[^\]\n]+\]:[ \t]*\S/m
+/**
+ * A link reference definition (`[id]: url`) at the start of a line. CommonMark
+ * lets the destination start on the next line (`[id]:` then the URL).
+ */
+const REFERENCE_DEFINITION_RE = /^ {0,3}\[[^\]\n]+\]:[ \t]*(?:\S|\r?\n[ \t]*\S)/m
 
 /**
  * Streamdown's block split, except that a document with a link reference
