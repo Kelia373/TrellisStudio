@@ -70,3 +70,94 @@ export function reviewOutcome({ status, error, tools, tokens, findings }) {
   const detail = error === undefined ? '' : ` ${cause}`
   return { kind: 'fail', message: `Run ended (${status}) without calling post_findings.${detail}` }
 }
+
+// Earlier rounds of this PR, so the reviewer does not report again what an
+// earlier round already reported and the author fixed or rebutted.
+const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
+const MARKER_RE = /<!-- termul-reviewer:([0-9a-f]{7,40}) -->/
+const FINDING_RE = /^- \*\*(high|medium|low)\*\* `([^`]+)` — (.+)$/
+export const MAX_COMMENT_CHARS = 2_000
+export const MAX_DISCUSSION_CHARS = 30_000
+
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max)} …[clipped]` : text)
+
+// The findings listed in one Thermo review body: severity, file:line, title and
+// the detail line under it.
+export function parseThermoFindings(body) {
+  const lines = String(body ?? '').split('\n')
+  const findings = []
+  for (const [index, line] of lines.entries()) {
+    const match = FINDING_RE.exec(line)
+    if (match === null) continue
+    const detail = lines[index + 1]?.startsWith('  ') ? lines[index + 1].trim() : ''
+    findings.push({ severity: match[1], location: match[2], title: match[3], detail })
+  }
+  return findings
+}
+
+const isBotReview = (r) => r.user?.login === BOT_LOGIN && r.user?.type === 'Bot'
+const isTrusted = (item) =>
+  item.user?.type !== 'Bot' &&
+  TRUSTED_ASSOCIATIONS.has(item.author_association) &&
+  typeof item.body === 'string' &&
+  item.body.trim() !== ''
+
+// One prompt section with Thermo's findings on earlier commits and what people
+// with write access said on the PR, oldest first. Comments from bots and from
+// people without write access are left out: they are untrusted input that
+// could talk the reviewer out of a real bug. When the section is too long the
+// oldest comments go first; earlier findings are always kept.
+export function discussionSection({ reviews, comments, headSha }) {
+  const rounds = []
+  for (const review of reviews) {
+    if (!isBotReview(review)) continue
+    const sha = MARKER_RE.exec(review.body ?? '')?.[1]
+    if (sha === undefined || sha === headSha) continue
+    const findings = parseThermoFindings(review.body)
+    if (findings.length === 0) continue
+    rounds.push(
+      [
+        `Thermo on ${sha.slice(0, 7)} (${review.submitted_at ?? 'unknown time'}):`,
+        ...findings.map(
+          (f) =>
+            `- ${f.severity} ${f.location} — ${clip(f.title, 200)}${f.detail ? `\n  ${clip(f.detail, 600)}` : ''}`
+        )
+      ].join('\n')
+    )
+  }
+
+  const said = [
+    ...reviews
+      .filter(isTrusted)
+      .map((r) => ({ at: r.submitted_at, who: r.user.login, body: r.body })),
+    ...comments
+      .filter(isTrusted)
+      .map((c) => ({ at: c.created_at, who: c.user.login, body: c.body }))
+  ]
+    .sort((a, b) => String(a.at).localeCompare(String(b.at)))
+    .map(
+      (c) =>
+        `<comment author="${c.who}" at="${c.at}">\n${clip(c.body.trim(), MAX_COMMENT_CHARS)}\n</comment>`
+    )
+
+  if (rounds.length === 0 && said.length === 0) return ''
+  const head = rounds.join('\n\n')
+  const kept = []
+  let size = head.length
+  for (let i = said.length - 1; i >= 0; i--) {
+    if (size + said[i].length > MAX_DISCUSSION_CHARS) break
+    kept.unshift(said[i])
+    size += said[i].length
+  }
+  const dropped = said.length - kept.length
+  return [
+    '<earlier_rounds>',
+    head || '(no earlier Thermo findings)',
+    '',
+    dropped > 0 ? `(${dropped} older comments left out)` : '',
+    ...kept,
+    '</earlier_rounds>'
+  ]
+    .filter((line, i, all) => line !== '' || all[i - 1] !== '')
+    .join('\n')
+}
