@@ -88,6 +88,7 @@ import { StoppedChatDock } from './StoppedChatDock'
 import { SubagentSurfaceProvider } from './SubagentSurface'
 import { useAdoptedLaunchSession } from './use-adopted-launch-session'
 import { useApprovalDock } from './use-approval-dock'
+import { useChatRehydrate } from './use-chat-rehydrate'
 import { AUTO_RESUME_FAILED_REASON, useIdleStopAutoResume } from './use-idle-stop-auto-resume'
 
 /** Concatenate the text blocks of a message into a single string. */
@@ -104,10 +105,14 @@ const EMPTY_TOOL_CALLS: ToolCall[] = []
 const EMPTY_AGENT_SWITCHES: AgentSwitchRecord[] = []
 const EMPTY_PLAN: PlanEntry[] = []
 
+/**
+ * Fades in only after 150 ms: a chat whose
+ * transcript arrives sooner never flashes it, a slow one still gets feedback.
+ */
 function ChatRestorePreload(): React.JSX.Element {
   return (
     <div
-      className="flex h-full flex-col items-center justify-center gap-4 bg-background text-muted-foreground"
+      className="flex h-full flex-col items-center justify-center gap-4 bg-background text-muted-foreground animate-in fade-in-0 fill-mode-both duration-200 [animation-delay:150ms] motion-reduce:animate-none"
       role="status"
       aria-live="polite"
       aria-label="Restoring chat"
@@ -348,14 +353,7 @@ export function AgentChatPanel({
     }
   }, [osk.isOskOpen, isMobileShell])
 
-  // Restored-tab rehydration: a persisted `agent-chat` tab can outlive its
-  // in-memory session (app restart) or bind a stale crashed record. When this
-  // panel is visible and history exists for the id, reopen it from history
-  // (deduped store-side against a concurrent sidebar open) when the session
-  // record is missing OR errored — an 'error' record still points at the dead
-  // agent, so leaving it bound lets sends dispatch to `unknown agent`.
-  // `attemptedReopenRef` guards the loop: an open that resolves back to
-  // 'error' (degraded read-only) must not immediately re-fire the effect.
+  // Restored-tab rehydration (missing or errored record → reopen from history).
   const openHistorySession = useAcpStore((s) => s.openHistorySession)
   const openDiscoveredSession = useAcpStore((s) => s.openDiscoveredSession)
   const discoveredReopenContext = useAcpStore((s) => s.discoveredReopenContexts[sessionId] ?? null)
@@ -365,29 +363,13 @@ export function AgentChatPanel({
   const isLaunchingSession = useAcpStore((s) => Boolean(s.launchingSessionIds[sessionId]))
   // This panel showed the launch placeholder that became `sessionId`.
   const adoptedLaunch = useAdoptedLaunchSession(sessionId)
-  const [rehydrateError, setRehydrateError] = useState<string | null>(null)
-  const attemptedReopenRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (!isVisible || !hasHistoryEntry || rehydrateError) return
-    if (session && session.status !== 'error') {
-      // Only a landed 'active' record resets the attempt: a mid-open 'closed'
-      // must NOT reset (an open resolving back to 'error' would otherwise
-      // re-fire forever). A future crash after a healthy open may reopen.
-      if (session.status === 'active') attemptedReopenRef.current = null
-      return
-    }
-    // A resolved-but-still-errored reopen must not re-fire (loop); only a
-    // rejected open retries via rehydrateError + user action.
-    if (attemptedReopenRef.current === sessionId) return
-    attemptedReopenRef.current = sessionId
-    let cancelled = false
-    void openHistorySession(sessionId).catch((err) => {
-      if (!cancelled) setRehydrateError(String(err))
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [isVisible, session, hasHistoryEntry, rehydrateError, openHistorySession, sessionId])
+  const { rehydrateError, retryRehydrate } = useChatRehydrate({
+    sessionId,
+    session,
+    isVisible,
+    hasHistoryEntry,
+    openHistorySession
+  })
 
   // A chat the idle reaper stopped resumes on the first keystroke or send
   // (never on view alone; the effect above deliberately skips 'closed').
@@ -885,17 +867,7 @@ export function AgentChatPanel({
             <div className="text-foreground">Failed to restore chat.</div>
             <div className="break-words text-xs text-muted-foreground">{rehydrateError}</div>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              // A manual Retry is the sanctioned re-attempt — clear the
-              // attempt marker too, else the loop guard swallows this open.
-              attemptedReopenRef.current = null
-              setRehydrateError(null)
-            }}
-          >
+          <Button type="button" variant="outline" size="sm" onClick={retryRehydrate}>
             Retry
           </Button>
         </div>

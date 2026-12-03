@@ -187,6 +187,9 @@ export function openNewQuickChat(reason: NewChatReason): OpenNewChatResult {
  * session starts here: the launcher warms one in the background and Send
  * claims it. A chat with no project is a quick chat (`openNewQuickChat`).
  */
+/** New chat never hangs on a project switch that does not report back. */
+const PROJECT_SWITCH_WAIT_MS = 8_000
+
 export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewChatResult> {
   const { reason } = request
   const projectId =
@@ -200,7 +203,12 @@ export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewC
   leaveQuickChatView(SOURCE)
   // A project row's New chat switches project first: its pane is in the tree
   // that the switch puts on screen.
-  await whenProjectSwitchSettled(projectId)
+  if ((await whenProjectSwitchSettled(projectId, PROJECT_SWITCH_WAIT_MS)) === 'timeout') {
+    log(
+      'warn',
+      `New chat (reason=${reason}): project switch still pending after ${PROJECT_SWITCH_WAIT_MS} ms; continuing`
+    )
+  }
   const paneId = request.paneId ?? useWorkspaceStore.getState().activePaneId
   if (!paneId) {
     log('warn', `New chat (reason=${reason}) skipped: no pane`)
