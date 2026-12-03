@@ -48,10 +48,18 @@ const env = (name, fallback) => {
   return value
 }
 
-const apiKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY_2']
-  .map((name) => ({ name, value: env(name, '') }))
-  .filter((k) => k.value !== '')
-if (apiKeys.length === 0) throw new Error('missing env ANTHROPIC_API_KEY')
+// Key names and values live in separate arrays, so log lines only ever touch
+// the names.
+const KEY_ENV_NAMES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY_2']
+const keyNames = []
+const keyValues = []
+for (const name of KEY_ENV_NAMES) {
+  const value = env(name, '')
+  if (value === '') continue
+  keyNames.push(name)
+  keyValues.push(value)
+}
+if (keyValues.length === 0) throw new Error('missing env ANTHROPIC_API_KEY')
 const repo = env('REPO')
 const prNumber = Number(env('PR_NUMBER'))
 const headSha = env('HEAD_SHA')
@@ -68,7 +76,7 @@ const marker = `<!-- termul-reviewer:${headSha} -->`
 
 // Keep secrets out of the agent's environment and out of any output. The
 // agent process gets a minimal env with only the key it runs with.
-const secrets = [...apiKeys.map((k) => k.value), githubToken].filter((s) => s.length >= 8)
+const secrets = [...keyValues, githubToken].filter((s) => s.length >= 8)
 for (const name of [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_API_KEY_2',
@@ -536,11 +544,13 @@ async function main() {
   }
 
   let run
-  for (const [index, key] of apiKeys.entries()) {
-    console.log(`[auth] using ${key.name}`)
-    run = await reviewWith(key.value)
-    if (index === apiKeys.length - 1 || !shouldTryNextKey({ ...run, findings })) break
-    console.log(`[auth] ${key.name} failed (${run.error.code}); trying ${apiKeys[index + 1].name}`)
+  for (let index = 0; index < keyValues.length; index++) {
+    console.log(`[auth] using ${keyNames[index]}`)
+    run = await reviewWith(keyValues[index])
+    if (index === keyValues.length - 1 || !shouldTryNextKey({ ...run, findings })) break
+    console.log(
+      `[auth] ${keyNames[index]} failed (${run.error.code}); trying ${keyNames[index + 1]}`
+    )
   }
   const elapsed = Date.now() - startedAt
   const { usage } = run
