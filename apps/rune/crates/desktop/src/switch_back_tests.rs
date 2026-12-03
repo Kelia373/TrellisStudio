@@ -65,7 +65,55 @@ fn switch_back_needs_an_absolute_classic_exe() {
     assert_eq!(classic_exe(|_| Some(abs.display().to_string())), Some(abs));
 }
 
-/// The real launch starts the exe with the wait flag and without the classic exe variable.
+/// The env the AppImage runtime gives the classic app, which it passes on to Rune.
+fn appimage_env(name: &str) -> Option<String> {
+    match name {
+        "TROUPE_CLASSIC_EXE" => Some("/tmp/.mount_TroupeAb12/usr/bin/troupe".into()),
+        "APPIMAGE" => Some("/home/me/Apps/Troupe_0.6.132_amd64.AppImage".into()),
+        "APPDIR" => Some("/tmp/.mount_TroupeAb12".into()),
+        "ARGV0" => Some("./Troupe_0.6.132_amd64.AppImage".into()),
+        "OWD" => Some("/home/me/Apps".into()),
+        _ => None,
+    }
+}
+
+#[test]
+fn switch_back_starts_the_appimage_file_not_its_mounted_exe() {
+    assert_eq!(
+        classic_exe(appimage_env),
+        Some(PathBuf::from("/home/me/Apps/Troupe_0.6.132_amd64.AppImage"))
+    );
+}
+
+#[test]
+fn switch_back_keeps_an_exe_outside_the_appimage_mount() {
+    // A .deb classic app started from a terminal of some other AppImage app.
+    let env = |name: &str| match name {
+        "TROUPE_CLASSIC_EXE" => Some("/usr/bin/troupe".into()),
+        other => appimage_env(other),
+    };
+    assert_eq!(classic_exe(env), Some(PathBuf::from("/usr/bin/troupe")));
+    // An AppImage variable without its mount, or a relative one, changes nothing.
+    let env = |name: &str| match name {
+        "APPDIR" => None,
+        other => appimage_env(other),
+    };
+    assert_eq!(
+        classic_exe(env),
+        Some(PathBuf::from("/tmp/.mount_TroupeAb12/usr/bin/troupe"))
+    );
+    let env = |name: &str| match name {
+        "APPIMAGE" => Some("Troupe.AppImage".into()),
+        other => appimage_env(other),
+    };
+    assert_eq!(
+        classic_exe(env),
+        Some(PathBuf::from("/tmp/.mount_TroupeAb12/usr/bin/troupe"))
+    );
+}
+
+/// The real launch starts the exe with the wait flag, without the classic exe variable and
+/// without the AppImage variables of the classic app's old mount.
 #[cfg(unix)]
 #[test]
 fn switch_back_launch_starts_the_exe_detached() {
@@ -76,7 +124,7 @@ fn switch_back_launch_starts_the_exe_detached() {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\necho \"$TROUPE_RUNE_HANDOFF_WAIT:${{TROUPE_CLASSIC_EXE:-unset}}\" > '{}'\n",
+            "#!/bin/sh\necho \"$TROUPE_RUNE_HANDOFF_WAIT:${{TROUPE_CLASSIC_EXE:-unset}}:${{APPDIR:-unset}}:${{APPIMAGE:-unset}}\" > '{}'\n",
             marker.display()
         ),
     )
@@ -89,5 +137,8 @@ fn switch_back_launch_starts_the_exe_detached() {
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "1:unset");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        "1:unset:unset:unset"
+    );
 }

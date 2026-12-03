@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use rune::Tx;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use troupe_app::State;
 
 pub const CHOICE_FILE: &str = "ui-choice.json";
@@ -18,10 +18,35 @@ pub const CLASSIC_EXE_ENV: &str = "TROUPE_CLASSIC_EXE";
 pub const WAIT_UNLOCK_ENV: &str = "TROUPE_RUNE_HANDOFF_WAIT";
 pub const LABEL: &str = "Switch back to the classic app";
 
-/// The classic app's exe, when it opened this one.
+/// What the AppImage runtime sets for the app it mounts: the `.AppImage` file, the mount, the
+/// name it ran as and the folder it ran from. A start of the image sets them afresh.
+pub const APPIMAGE_ENV: &str = "APPIMAGE";
+pub const APPDIR_ENV: &str = "APPDIR";
+const APPIMAGE_VARS: [&str; 4] = [APPIMAGE_ENV, APPDIR_ENV, "ARGV0", "OWD"];
+
+/// The classic app's exe, when it opened this one. An AppImage records its exe inside its
+/// temporary mount (`$APPDIR/usr/bin/troupe`): run directly, its WebKit cannot find its helper
+/// processes (their paths are relative to the folder `AppRun` enters), and the mount goes once
+/// nothing from it runs. Then the `.AppImage` file itself is the exe to start.
 pub fn classic_exe(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let path = PathBuf::from(env(CLASSIC_EXE_ENV).filter(|v| !v.trim().is_empty())?);
-    path.is_absolute().then_some(path)
+    let set = |name: &str| {
+        env(name)
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+    };
+    let path = set(CLASSIC_EXE_ENV)?;
+    if !path.is_absolute() {
+        return None;
+    }
+    let image = set(APPIMAGE_ENV).filter(|p| p.is_absolute());
+    let mount = set(APPDIR_ENV).filter(|p| p.is_absolute());
+    match (image, mount) {
+        (Some(image), Some(mount)) if path.starts_with(&mount) => {
+            log::info!("[switch-back] the classic app is an AppImage; its image file starts it");
+            Some(image)
+        }
+        _ => Some(path),
+    }
 }
 
 /// Sets `client: "react"` and clears the failed starts, keeping the file's other fields. The
@@ -35,7 +60,7 @@ pub fn write_react(data_dir: &Path) -> std::io::Result<()> {
             Value::Object(map) => Some(map),
             _ => None,
         })
-        .unwrap_or_else(Map::new);
+        .unwrap_or_default();
     choice.insert("client".into(), Value::from("react"));
     choice.insert("failedStarts".into(), Value::from(0));
     std::fs::create_dir_all(data_dir)?;
@@ -108,9 +133,14 @@ pub fn launch_pending(launch: impl FnOnce(&Path) -> std::io::Result<()>) {
     }
 }
 
-/// Starts `exe` detached, telling it to wait for the data dir.
+/// Starts `exe` detached, telling it to wait for the data dir. The AppImage variables this
+/// process inherited name the classic app's old mount; an AppImage start sets its own.
 pub fn launch(exe: &Path) -> std::io::Result<()> {
-    Command::new(exe)
+    let mut command = Command::new(exe);
+    for name in APPIMAGE_VARS {
+        command.env_remove(name);
+    }
+    command
         .env(WAIT_UNLOCK_ENV, "1")
         .env_remove(CLASSIC_EXE_ENV)
         .stdin(Stdio::null())
