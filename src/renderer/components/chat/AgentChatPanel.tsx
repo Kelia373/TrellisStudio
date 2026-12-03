@@ -21,7 +21,7 @@ import { useDockClearance } from '@/hooks/use-dock-clearance'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useInterfaceOverlayOpen } from '@/hooks/use-native-webview-occlusion'
 import { useOskViewport } from '@/hooks/use-osk-viewport'
-import type { AvailableCommand, ContentBlock, PlanEntry, SessionId, ToolCall } from '@/lib/acp-api'
+import type { AvailableCommand, ContentBlock, PlanEntry, SessionId } from '@/lib/acp-api'
 import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
 import { retryWireBlocks } from '@/lib/composer/retry-wire'
@@ -29,13 +29,7 @@ import type { SelectionContext } from '@/lib/composer/selection-context'
 import { logFrontendError } from '@/lib/log-api'
 import { extractSkillNames } from '@/lib/skill-tokens'
 import { getProjectRootPath } from '@/lib/worktree-context'
-import {
-  type ChatMessage,
-  prepareChatKey,
-  useAcpSession,
-  useAcpStore,
-  usePromptQueue
-} from '@/stores/acp-store'
+import { prepareChatKey, useAcpSession, useAcpStore, usePromptQueue } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
 import { isResumeFailureError } from '@/stores/acp-store/helpers'
 import { isLaunchPlaceholderSessionId } from '@/stores/acp-store/live-turn'
