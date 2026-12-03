@@ -7,25 +7,86 @@ use model::browser::{ControlState, LocalDevServer, SessionState};
 use rune::{Pixels, PointerPress, TextEdit};
 use serde_json::Value;
 
+/// One CSS-pixel rectangle selected in the page overlay, with the viewport data needed to scale it into screenshot pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub viewport_width: Option<f64>,
+    pub dpr: Option<f64>,
+}
+
+/// Why a viewport screenshot was requested.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScreenshotPurpose {
+    Visible,
+    Area { rect: CaptureRect, token: u64 },
+}
+
 use super::controls::{FilePick, FindBar};
 
 /// Pending `/ws` calls made by the browser pane host.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BrowserWsPending {
-    Open { tab_id: String },
-    Attach { tab_id: String, host_tab_id: String },
-    Navigate { tab_id: String },
-    History { tab_id: String },
-    Clipboard { tab_id: String, action: String },
-    Close { host_tab_id: String },
-    Resize { tab_id: String },
+    Open {
+        tab_id: String,
+    },
+    Attach {
+        tab_id: String,
+        host_tab_id: String,
+    },
+    Navigate {
+        tab_id: String,
+    },
+    History {
+        tab_id: String,
+    },
+    Clipboard {
+        tab_id: String,
+        action: String,
+    },
+    Close {
+        host_tab_id: String,
+    },
+    Resize {
+        tab_id: String,
+    },
     Input,
-    Zoom { tab_id: String },
-    Find { tab_id: String, query: String },
-    Dialog { tab_id: String },
-    FileChooser { tab_id: String },
+    Zoom {
+        tab_id: String,
+    },
+    Find {
+        tab_id: String,
+        query: String,
+    },
+    Dialog {
+        tab_id: String,
+    },
+    FileChooser {
+        tab_id: String,
+    },
     LocalServers,
-    DebugEval { tab_id: String, expression: String },
+    DebugEval {
+        tab_id: String,
+        expression: String,
+    },
+    AnnotationInject {
+        tab_id: String,
+        tool: String,
+    },
+    AnnotationCmd {
+        tab_id: String,
+    },
+    AnnotationOutbox {
+        tab_id: String,
+    },
+    Screenshot {
+        tab_id: String,
+        purpose: ScreenshotPurpose,
+        restore_overlay: bool,
+    },
 }
 
 /// Live runtime state of one browser pane tab.
@@ -67,6 +128,14 @@ pub struct PaneRuntime {
     pub debug_edit: TextEdit,
     /// `(input, ok, text)` rows shown in the debug console.
     pub debug_entries: Vec<(bool, bool, String)>,
+    /// Whether the annotation bundle was injected for the current document.
+    pub annotation_injected: bool,
+    /// A `browser_tab_annotation_outbox` request is in flight.
+    pub annotation_outbox_inflight: bool,
+    /// Next `now_u64()` millisecond at which the overlay outbox may be polled.
+    pub annotation_next_poll_ms: u64,
+    /// Latest applied ruler-guide stream snapshot `(stream, revision)`.
+    pub guide_revision: Option<(String, f64)>,
 }
 
 impl PaneRuntime {
@@ -95,6 +164,10 @@ impl PaneRuntime {
             debug_open: false,
             debug_edit: TextEdit::new(""),
             debug_entries: Vec::new(),
+            annotation_injected: false,
+            annotation_outbox_inflight: false,
+            annotation_next_poll_ms: 0,
+            guide_revision: None,
         }
     }
 }
@@ -120,6 +193,8 @@ pub struct BrowserUi {
     pub(crate) phone_now: RefCell<bool>,
     /// Strings queued to write to the system clipboard on the next `pump_browsers(tx)`.
     pub(crate) pending_copy: Vec<String>,
+    /// Rich clipboard writes (screenshot PNGs) queued for the next `pump_browsers(tx)`.
+    pub(crate) pending_copy_rich: Vec<rune::ClipboardContent>,
     /// External URLs queued to open in the system browser on the next `pump_browsers(tx)`.
     pub(crate) pending_open_url: Vec<String>,
     /// When (State::now, ms) each consent ticket first showed in a pane strip;

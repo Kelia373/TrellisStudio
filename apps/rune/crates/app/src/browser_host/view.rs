@@ -17,6 +17,7 @@ use ui::browser::{
 use ui::overlay::ToastKind;
 use ui::type_::sans;
 
+use super::now_u64;
 use crate::State;
 
 /// The small status dot of the "Agent driving" pill.
@@ -72,6 +73,60 @@ impl State {
         if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded {
             self.browser_open_find(tab_id);
             return KeyDisposition::Handled;
+        }
+        // Browser screenshot shortcuts mirror the React client (⇧⌘A / ⇧⌘S on
+        // macOS, Ctrl+Shift+A/S elsewhere; `is_command` already maps both).
+        let has_page = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .is_some_and(|tab| !tab.url.trim().is_empty());
+        if key.is_command('a') && key.mods.shift && !key.mods.alt && !agent_controlled && has_page {
+            self.browser_capture_area(tab_id);
+            return KeyDisposition::Handled;
+        }
+        if key.is_command('s') && key.mods.shift && !key.mods.alt && !agent_controlled && has_page {
+            self.browser_capture_visible(tab_id);
+            return KeyDisposition::Handled;
+        }
+        if key.is_command('r') && key.mods.shift && !key.mods.alt && !agent_controlled && has_page {
+            self.browser_history(tab_id, "reload");
+            return KeyDisposition::Handled;
+        }
+        // Annotate-mode tool keys act on the overlay instead of reaching the page.
+        let annotating = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .is_some_and(|tab| tab.annotate_mode);
+        if annotating && !agent_controlled && !key.mods.cmd && !key.mods.ctrl && !key.mods.alt
+            && let rune::Key::Text(typed) = &key.key
+        {
+            match typed.as_str() {
+                "c" | "C" => {
+                    self.browser_select_annotation_tool(tab_id, model::browser::AnnotateTool::Comment);
+                    return KeyDisposition::Handled;
+                }
+                "r" | "R" => {
+                    self.browser_select_annotation_tool(tab_id, model::browser::AnnotateTool::Rectangle);
+                    return KeyDisposition::Handled;
+                }
+                "m" | "M" => {
+                    self.browser_select_annotation_tool(tab_id, model::browser::AnnotateTool::Ruler);
+                    return KeyDisposition::Handled;
+                }
+                "p" | "P" => {
+                    self.browser_toggle_annotation_pause(tab_id);
+                    return KeyDisposition::Handled;
+                }
+                "h" | "H" => {
+                    self.browser_toggle_pins_hidden(tab_id);
+                    return KeyDisposition::Handled;
+                }
+                _ => {}
+            }
         }
         if key.is_command('c') && !key.mods.shift && !key.mods.alt {
             self.browser_clipboard(tab_id, "copy", None);
@@ -210,6 +265,10 @@ impl State {
             tx.copy(text);
             changed = true;
         }
+        for content in std::mem::take(&mut self.browser.pending_copy_rich) {
+            tx.copy_rich(content);
+            changed = true;
+        }
         for url in std::mem::take(&mut self.browser.pending_open_url) {
             if tx.open_url(&url).is_err() {
                 log::warn!("[browser] open_url failed");
@@ -263,6 +322,36 @@ impl State {
                 self.sync_browser_watch(id, true);
                 self.maybe_resize_browser(id);
                 changed = true;
+            }
+        }
+
+        // The annotation overlay reports through a DOM outbox; poll it at the
+        // React client's 120 ms cadence while an annotating tab is visible.
+        let mut polling = false;
+        for id in &visible {
+            let annotating = self
+                .browser
+                .session
+                .tabs
+                .get(id)
+                .is_some_and(|tab| tab.annotate_mode);
+            if annotating {
+                self.browser_poll_annotation_outbox(id);
+                polling = true;
+            }
+        }
+        if polling {
+            tx.wake_after(std::time::Duration::from_millis(120));
+        }
+
+        // The "Copied" pill reverts after 1.6 s (React's copied-check timeout);
+        // wake then so the pill clears without waiting for unrelated input.
+        for tab in self.browser.session.tabs.values() {
+            if let Some(at) = tab.last_screenshot_copied_at {
+                let elapsed = now_u64().saturating_sub(at);
+                if elapsed < 1600 {
+                    tx.wake_after(std::time::Duration::from_millis(1600 - elapsed));
+                }
             }
         }
 
@@ -493,11 +582,39 @@ impl State {
             .key(format!("browser-device-toggle-{id}"))
             .on_press(move |s: &mut State| s.browser_cycle_viewport_preset(&id_device));
             bar = bar.child(device);
+            bar = bar.child(self.browser_capture_menu(t, &id, phone, layer));
+            let mut annotate = ui::shell::rail_button(
+                t,
+                &i::PEN_TOOL,
+                "Annotate page",
+                26.0,
+                13.0,
+                false,
+            )
+            .key(format!("browser-annotate-{id}"));
+            annotate = if has_page {
+                let id_annotate = id.clone();
+                annotate.on_press(move |s: &mut State| {
+                    s.browser_enter_annotate(&id_annotate, model::browser::AnnotateTool::Comment, false);
+                })
+            } else {
+                annotate.opacity(0.4).focusable(false)
+            };
+            bar = bar.child(annotate);
         }
         if let Some(pill) = self.browser_zoom_pill(t, &id, layer) {
             bar = bar.child(pill);
         }
         let bar = bar.child(self.browser_more_menu(t, &id, phone, layer));
+        // Annotate mode swaps the whole control bar for the annotation toolbar,
+        // like the React client (`modeKey === 'annotate'`).
+        let annotating = tab_state.is_some_and(|tb| tb.annotate_mode) && !read_only;
+        let bar = if annotating {
+            self.browser_annotation_toolbar(t, &id, phone, layer)
+                .unwrap_or(bar)
+        } else {
+            bar
+        };
 
         let viewport = if !crashed
             && let Some(rt) = rt
