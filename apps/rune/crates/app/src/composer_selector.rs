@@ -549,6 +549,19 @@ impl State {
         self.save_picks(config_id.to_owned(), patch);
     }
 
+    /// The launcher's mode pick (`handleSetMode` with no prepared session): held for the
+    /// launch and saved as the agent's choice.
+    pub(crate) fn launcher_mode_pick(&mut self, host: &Host, mode_id: String) {
+        let Some(config_id) = self.shown_agent_id(host) else { return };
+        let entry = self.composer.selector.launcher_picks.entry(host.clone()).or_insert_with(|| (config_id.clone(), json!({})));
+        if entry.0 != config_id {
+            *entry = (config_id.clone(), json!({}));
+        }
+        entry.1["modeId"] = json!(mode_id);
+        log::info!("[composer] the launcher picked a mode");
+        self.save_picks(config_id, json!({ "modeId": mode_id }));
+    }
+
     /// An option from the footer or the Edit flyout: the chat's agent sets it (an armed switch
     /// holds it for its target); the launcher keeps it for the launch and saves it.
     fn selector_set_option(&mut self, host: &Host, option_id: &str, value: Value) {
