@@ -80,7 +80,7 @@ function ProjectTreeHostView({
           initial={{ opacity: 0.85, scale: 0.97 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.2, ease: 'easeOut' }}
-          className="h-full min-h-0 flex-1 overflow-hidden"
+          className="h-full min-h-0 flex-1 overflow-clip"
         >
           <PaneRenderer
             key={leafOverride?.id}

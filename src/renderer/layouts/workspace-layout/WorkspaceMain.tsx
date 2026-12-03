@@ -99,7 +99,7 @@ export function WorkspaceMain({
           {isWorkspaceRoute ? (
             <>
               <ChatRoute />
-              <div className="relative h-full min-h-0 flex-1 overflow-hidden">
+              <div className="relative h-full min-h-0 flex-1 overflow-clip">
                 <ProjectSwitchIndicator />
                 {mountedProjectIds.map((projectId) => {
                   const isActiveProject = projectId === activeTreeProjectId
@@ -120,7 +120,7 @@ export function WorkspaceMain({
               </div>
             </>
           ) : (
-            <div className="relative flex-1 overflow-hidden bg-background">
+            <div className="relative flex-1 overflow-clip bg-background">
               <div className="h-full w-full">
                 <Outlet />
               </div>

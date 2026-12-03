@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import type { LeafNode } from '@/types/workspace.types'
@@ -525,7 +525,7 @@ describe('PaneContent — active-pane and fullscreen rings', () => {
     expect(root.className).toContain('ring-1')
     expect(root.className).toContain('ring-primary/30')
     expect(root.className).toContain('rounded-xl')
-    expect(root.className).toContain('overflow-hidden')
+    expect(root.className).toContain('overflow-clip')
   })
 
   it('mobile: the collapsed active leaf of a multi-leaf tree shows no ring', () => {
@@ -550,5 +550,46 @@ describe('PaneContent — active-pane and fullscreen rings', () => {
     expect(root.className).not.toContain('ring-1')
     expect(root.className).not.toContain('ring-primary')
     expect(root.className).not.toContain('rounded-xl')
+  })
+})
+
+describe('PaneContent — pane body never holds a scroll offset (#2324)', () => {
+  const pane: LeafNode = { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
+
+  const renderBody = (): HTMLElement => {
+    const { container } = render(<PaneContent pane={pane} />)
+    const body = container.querySelector('[data-pane-content="pane-1"] [data-pane-body]')
+    if (!body) throw new Error('pane body not rendered')
+    return body as HTMLElement
+  }
+
+  beforeEach(() => {
+    resetFramerMotionTestState()
+    mobileRef.current = false
+    paneStateRef.current = { activePaneId: 'pane-1', fullscreenPaneId: null, leafCount: 1 }
+    logFrontendError.mockClear()
+  })
+
+  it('clips with overflow-clip, which is not a scroll container', () => {
+    const body = renderBody()
+
+    expect(body.className).toContain('overflow-clip')
+    expect(body.className).not.toContain('overflow-hidden')
+  })
+
+  it('puts an offset left on the body back to 0 and logs it', () => {
+    const body = renderBody()
+
+    body.scrollTop = 120
+    fireEvent.scroll(body)
+
+    expect(body.scrollTop).toBe(0)
+    expect(logFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warn',
+        source: 'pane-scroll-lock',
+        message: expect.stringContaining('top=120')
+      })
+    )
   })
 })
