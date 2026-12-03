@@ -107,6 +107,8 @@ mod explorer_host_tests;
 mod editor_host_tests;
 mod git;
 mod git_diff;
+#[cfg(test)]
+mod git_diff_tests;
 mod git_generate;
 mod git_history;
 mod git_history_view;
