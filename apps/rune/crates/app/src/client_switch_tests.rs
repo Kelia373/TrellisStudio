@@ -12,10 +12,10 @@ fn settle(rt: &mut Runtime<State>) {
     rt.frame(0.032);
 }
 
-fn about(size: (f32, f32)) -> Runtime<State> {
+fn settings(size: (f32, f32), page: &'static str) -> Runtime<State> {
     let mut rt = runtime_at(size);
-    rt.update_if(|s, _| {
-        s.open_settings(Some("about"));
+    rt.update_if(move |s, _| {
+        s.open_settings(Some(page));
         true
     });
     settle(&mut rt);
@@ -28,7 +28,7 @@ fn writes(rt: &Runtime<State>) -> usize {
 
 #[test]
 fn switch_back_in_about_goes_to_the_classic_client() {
-    let mut rt = about((1280.0, 800.0));
+    let mut rt = settings((1280.0, 800.0), "about");
     assert!(present(&rt, "experimental-notice"), "About says this client is experimental");
     let before = writes(&rt);
     tap(&mut rt, "switch-back-button");
@@ -39,8 +39,15 @@ fn switch_back_in_about_goes_to_the_classic_client() {
 
 #[test]
 fn switch_back_in_about_works_on_the_phone() {
-    let mut rt = about((390.0, 844.0));
+    let mut rt = settings((390.0, 844.0), "about");
     tap(&mut rt, "switch-back-button");
+    assert_eq!(went(), vec![CLASSIC_URL.to_owned()]);
+}
+
+#[test]
+fn switch_back_on_the_experimental_page_goes_to_the_classic_client() {
+    let mut rt = settings((1280.0, 800.0), "experimental");
+    tap(&mut rt, "clients-switch-back-button");
     assert_eq!(went(), vec![CLASSIC_URL.to_owned()]);
 }
 

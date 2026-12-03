@@ -28,6 +28,7 @@ pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Ve
         "terminal" => terminal(s, t, layer),
         "ai-agents" => agents(s, t, phone, layer),
         "shortcuts" => settings_shortcuts::shortcuts(s, t),
+        "experimental" => vec![crate::client_switch::experimental_page(t)],
         "about" => settings_shortcuts::about(s, t),
         _ => Vec::new(),
     }

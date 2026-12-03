@@ -44,7 +44,7 @@ const fn page(
 /// The web client's About description: it updates with its server.
 pub const WEB_ABOUT: &str = "This Troupe server, logs for bug reports, and a full reset.";
 
-pub const APP_PAGES: [Page; 12] = [
+pub const APP_PAGES: [Page; 13] = [
     page(
         "preferences",
         "Preferences",
@@ -133,6 +133,7 @@ pub const APP_PAGES: [Page; 12] = [
         "Select a shortcut, then press the new keys. Esc cancels.",
         Owner::Here,
     ),
+    page("experimental", "Experimental", Some("App"), "Zap", "Early clients and features to try on this device.", Owner::Here),
     page("about", "About", Some("App"), "Info", WEB_ABOUT, Owner::Here),
 ];
 
