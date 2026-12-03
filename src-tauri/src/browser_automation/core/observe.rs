@@ -191,7 +191,7 @@ impl DesktopBrowserHost {
     /// Bring a page-shim console up to date. Best effort: an open dialog
     /// blocks page script, and a failed pull still returns what the host
     /// holds.
-    async fn pull_console(&self, label: &str) {
+    pub(super) async fn pull_console(&self, label: &str) {
         let blocked = self
             .registry
             .lock()

@@ -570,7 +570,12 @@ impl BrowserHost for DesktopBrowserHost {
         cursor: u64,
         limit: usize,
     ) -> HostFuture<'a, Result<TabConsolePage, String>> {
-        Box::pin(async move { self.console_page(label, cursor, limit) })
+        Box::pin(async move {
+            // Page-shim engines buffer the console in the page: pull it first,
+            // as the agent's console verb does on every read.
+            self.pull_console(label).await;
+            self.console_page(label, cursor, limit)
+        })
     }
 
     fn session_stopped(&self, session_id: &str) -> bool {
