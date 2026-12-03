@@ -120,13 +120,23 @@ fn page_args(args: &Value) -> Result<(u64, usize), BrowserError> {
 }
 
 impl DesktopBrowserHost {
-    /// The page of `label`'s observed console after `cursor`, for its browser pane.
+    /// The page of `label`'s observed console after `cursor`, for its browser
+    /// pane. The pane shows one page's console (the React preview's postMessage
+    /// bridge lives and dies with the document), so entries of an earlier
+    /// document epoch are filtered out; the log itself keeps them for the
+    /// agent's console verb.
     pub(super) fn console_page(&self, label: &str, cursor: u64, limit: usize) -> Result<TabConsolePage, String> {
         let registry = self.registry.lock();
         let record = registry.get(label).filter(|record| record.is_live()).ok_or_else(|| "tab not found".to_string())?;
+        let epoch = record.epoch;
         let page = record.observed.console.page(cursor, limit);
+        let entries = page
+            .entries
+            .into_iter()
+            .filter(|entry| entry.get("epoch").and_then(Value::as_u64) == Some(epoch))
+            .collect();
         Ok(TabConsolePage {
-            entries: page.entries,
+            entries,
             cursor: page.cursor,
             more: page.more,
             dropped: page.dropped,

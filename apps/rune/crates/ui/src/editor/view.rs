@@ -114,6 +114,8 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
         body = body.child(super::markdown::toolbar(t, lens, path, pane.preview, shell, editors.toc.open));
     } else if pane.html {
         body = body.child(super::markdown::html_toolbar(t, lens, path, pane.html_mode, shell));
+    } else {
+        body = body.child(super::markdown::source_toolbar(t, lens, path, shell));
     }
     if html == Some(HtmlMode::Preview) {
         return Some(body.child(html_pane(s, t, path, host, false)));
@@ -260,7 +262,7 @@ pub fn field_key(path: &str, which: Field) -> String {
     format!("editor-field-{which:?}-{path}")
 }
 
-fn caret_key(path: &str, line: usize) -> String {
+pub(super) fn caret_key(path: &str, line: usize) -> String {
     format!("editor-line-{path}-{line}")
 }
 

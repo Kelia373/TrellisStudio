@@ -179,6 +179,13 @@ pub(super) fn html_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: 
     bar(t, lens, path, switch, shell, None)
 }
 
+/// The toolbar of a source file: Source is its only view mode, so the switch
+/// is inert; the phone shell's Save button is the same (`EditorToolbar`).
+pub(super) fn source_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, shell: Shell) -> El {
+    let switch = crate::Segmented::new("View mode", &["Source"], 0).build(t, &format!("editor-view-mode-{path}"), false, |_: &mut S, _| {});
+    bar(t, lens, path, switch, shell, None)
+}
+
 /// The toolbar row: the file's folder and name, then `switch` and the shell actions.
 fn bar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, switch: El, shell: Shell, toc_open: Option<bool>) -> El {
     let c = &t.colors;

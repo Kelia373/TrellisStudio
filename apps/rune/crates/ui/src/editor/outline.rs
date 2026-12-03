@@ -39,11 +39,15 @@ fn active_key(doc: &model::editor::Doc, rows: &[Row]) -> Option<String> {
         .or_else(|| rows.first().map(|r| r.heading.key.clone()))
 }
 
-fn jump<S: 'static>(lens: Lens<S>, path: String, line: usize) -> impl Fn(&mut S) + Clone + 'static {
-    move |s: &mut S| {
+fn jump<S: 'static>(lens: Lens<S>, path: String, line: usize) -> impl Fn(&mut S, &mut rune::Tx) + Clone + 'static {
+    move |s: &mut S, tx: &mut rune::Tx| {
         let editors = lens(s);
         editors.focused = Some(path.clone());
         editors.reveal_line(&path, line + 1);
+        if let Some(doc) = editors.docs.docs.get(&path) {
+            let caret = doc.editor.rope().char_to_line(doc.editor.selection().head);
+            tx.scroll_into_view(super::view::caret_key(&path, caret));
+        }
     }
 }
 
@@ -145,7 +149,7 @@ fn depth_button<S: 'static>(t: &Tokens, lens: Lens<S>, path: &str, depth: u8) ->
         .on_press(move |s: &mut S| lens(s).cycle_toc_depth(&p))
         .child(
             text(label)
-                .font(sans(10.0, 500.0, 12.0))
+                .font(sans(12.0, 500.0, 16.0))
                 .color(c.muted_foreground),
         )
         .child(
@@ -213,7 +217,7 @@ fn heading_row<S: 'static>(
         .focusable(true)
         .focus_ring(2.0, 0.0, c.focus_ring)
         .help(text_value)
-        .on_press(jump(lens, jump_path, line))
+        .on_press_tx(jump(lens, jump_path, line))
         .child(disclosure)
         .child(
             text(item.heading.text)
@@ -227,7 +231,7 @@ fn heading_row<S: 'static>(
     if item.collapsed && item.hidden > 0 {
         e = e.child(
             text(item.hidden.to_string())
-                .font(sans(10.0, 400.0, 12.0))
+                .font(sans(12.0, 400.0, 16.0))
                 .color(c.muted_foreground.alpha(0.6)),
         );
     }
@@ -271,7 +275,7 @@ fn empty(t: &Tokens, hidden: usize, depth: u8) -> El {
             )
             .child(
                 text("Start a line with # and it shows up here.")
-                    .font(sans(10.0, 400.0, 12.0))
+                    .font(sans(12.0, 400.0, 16.0))
                     .color(c.muted_foreground)
                     .align(rune::Align::Center),
             )
@@ -301,7 +305,7 @@ fn empty(t: &Tokens, hidden: usize, depth: u8) -> El {
             )
             .child(
                 text(format!("They are H{} and deeper.", depth + 1))
-                    .font(sans(10.0, 400.0, 12.0))
+                    .font(sans(12.0, 400.0, 16.0))
                     .color(c.muted_foreground),
             )
     }
@@ -441,13 +445,13 @@ pub(super) fn panel<S: 'static>(
                 )
                 .child(
                     text(format!("{percent}% read"))
-                        .font(sans(10.0, 400.0, 12.0))
+                        .font(sans(12.0, 400.0, 16.0))
                         .color(c.muted_foreground),
                 ),
         )
         .child(
             text("Top")
-                .font(sans(10.0, 400.0, 12.0))
+                .font(sans(12.0, 400.0, 16.0))
                 .color(c.muted_foreground),
         );
     row()
@@ -507,7 +511,7 @@ pub(super) fn strip<S: 'static>(
                 .justify_end()
                 .center()
                 .focusable(true)
-                .on_press(jump(lens, p, line))
+                .on_press_tx(jump(lens, p, line))
                 .child(el().w(width).h(2.0).radius(1.0).fill(if is_active {
                     c.foreground
                 } else {
