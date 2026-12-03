@@ -362,6 +362,100 @@ fn the_launchers_model_pick_is_applied_to_its_new_chat() {
     assert!(s.composer.launch_holds.is_empty());
 }
 
+/// A launch from alpha's launcher with the agent's saved record: the new session lists sonnet
+/// (current) and opus. Returns the state and the `set_model` calls.
+fn launch_with_saved(saved: Value, pick: Option<SelectorAct>, options: Value) -> (crate::State, Vec<(u64, Value)>) {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(crate::tests::read_reply(7, Value::Null));
+    s.apply(crate::tests::read_reply(8, Value::Null));
+    s.agents_loaded(Some(serde_json::from_str(SAVED).unwrap()));
+    s.last_agent_loaded(Some(json!({ "agentId": "agent-1", "mode": "acp" })));
+    s.chat.saved_picks.insert("agent-1".into(), crate::controls::SavedPicks::Read(saved));
+    s.open_new_chat(None, None, "test");
+    let host = Host::Launcher("p-a".into());
+    if let Some(act) = pick {
+        s.selector_act(&host, act, &mut rune::Tx::default());
+    }
+    s.draft_mut(&host).edit.insert("go");
+    s.composer_send(&host);
+    s.launch_spawned(Ok(Some(json!({ "agentId": "agent-9" }))));
+    let models = json!({ "currentModelId": "sonnet", "availableModels": [
+        { "modelId": "sonnet", "name": "Sonnet" }, { "modelId": "opus", "name": "Opus" }
+    ]});
+    s.launch_created("agent-9".into(), Ok(Some(json!({ "sessionId": "chat-9", "models": models, "configOptions": options }))));
+    s.flush_chat();
+    let set = store_calls_of(&s, WsRequestType::SetModel);
+    (s, set)
+}
+
+#[test]
+fn a_new_chat_starts_on_the_saved_model_the_launcher_shows() {
+    let (s, set) = launch_with_saved(json!({ "modelId": "opus" }), None, json!([]));
+    assert_eq!(set.last().map(|(_, p)| (p["sessionId"].clone(), p["modelId"].clone())), Some((json!("chat-9"), json!("opus"))));
+    assert!(store_calls_of(&s, WsRequestType::SendPrompt).is_empty(), "the first prompt waits for the saved model");
+}
+
+#[test]
+fn a_saved_model_the_new_session_does_not_list_is_dropped() {
+    let (s, set) = launch_with_saved(json!({ "modelId": "gone" }), None, json!([]));
+    assert!(set.is_empty(), "no set_model for a model the session does not list");
+    assert_eq!(store_calls_of(&s, WsRequestType::SendPrompt).len(), 1, "the prompt goes on the agent's model");
+}
+
+#[test]
+fn an_option_picked_in_the_launcher_keeps_the_saved_model() {
+    let act = SelectorAct::SetOption { option_id: "effort".into(), value: "high".into() };
+    let (_, set) = launch_with_saved(json!({ "modelId": "opus" }), Some(act), json!([]));
+    assert_eq!(set.last().map(|(_, p)| p["modelId"].clone()), Some(json!("opus")), "the saved model still applies");
+}
+
+/// A permission option (a mode) and an effort option (follows the model).
+fn permission_and_effort() -> Value {
+    json!([
+        { "id": "permission", "name": "Permission", "category": "mode", "type": "select", "currentValue": "default",
+          "options": [{ "value": "default", "name": "Default" }, { "value": "bypassPermissions", "name": "Bypass" }] },
+        { "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+          "options": [{ "value": "medium", "name": "Medium" }, { "value": "high", "name": "High" }] }
+    ])
+}
+
+#[test]
+fn a_permission_saved_per_model_does_not_undo_the_agent_wide_one() {
+    // An older launcher saved the permission under the model too; a chat then set it back.
+    // Sonnet is the session's current model, so the values go out at once.
+    let saved = json!({
+        "modelId": "sonnet",
+        "configValues": { "permission": "default" },
+        "modelValues": { "sonnet": { "permission": "bypassPermissions", "effort": "high" } }
+    });
+    let (s, _) = launch_with_saved(saved, None, permission_and_effort());
+    let set: Vec<(Value, Value)> = store_calls_of(&s, WsRequestType::SetConfigOption)
+        .into_iter()
+        .map(|(_, p)| (p["configId"].clone(), p["valueId"].clone()))
+        .collect();
+    assert_eq!(set, vec![(json!("effort"), json!("high"))], "the model's effort applies; the agent-wide permission stays");
+}
+
+#[test]
+fn the_launcher_saves_only_model_scoped_options_per_model() {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(crate::tests::read_reply(7, Value::Null));
+    s.apply(crate::tests::read_reply(8, Value::Null));
+    s.agents_loaded(Some(serde_json::from_str(SAVED).unwrap()));
+    s.last_agent_loaded(Some(json!({ "agentId": "agent-1", "mode": "acp" })));
+    let models = json!({ "currentModelId": "opus", "availableModels": [{ "modelId": "opus", "name": "Opus" }] });
+    s.chat.acp.agent_options_cache.insert("agent-1".into(), json!({ "models": models, "modes": null, "configOptions": permission_and_effort() }));
+    s.chat.saved_picks.insert("agent-1".into(), crate::controls::SavedPicks::Read(json!({})));
+    s.open_new_chat(None, None, "test");
+    let host = Host::Launcher("p-a".into());
+    let mut tx = rune::Tx::default();
+    s.selector_act(&host, SelectorAct::SetOption { option_id: "permission".into(), value: "bypassPermissions".into() }, &mut tx);
+    s.selector_act(&host, SelectorAct::SetOption { option_id: "effort".into(), value: "high".into() }, &mut tx);
+    let Some(crate::controls::SavedPicks::Read(saved)) = s.chat.saved_picks.get("agent-1") else { panic!("the record was read") };
+    assert_eq!(saved["configValues"]["permission"], json!("bypassPermissions"));
+    assert_eq!(saved["modelValues"], json!({ "opus": { "effort": "high" } }), "the permission is not saved per model");
+}
+
 #[test]
 fn the_launcher_shows_the_agents_modes_and_starts_the_chat_in_the_picked_one() {
     let mut s = crate::tests::showing_alpha();

@@ -355,18 +355,28 @@ impl State {
         if let Some(progress) = launch.worktree_progress.clone() {
             self.worktrees.session_cards.insert(session_id.clone(), progress);
         }
-        // The model and options the launcher's selector picked (`applyPendingLauncherOptions`).
-        if let Some(picks) = self.take_launcher_picks(&launch.project_id, &launch.config_id) {
-            match serde_json::from_value(picks) {
-                Ok(picks) => {
-                    let ui = &mut self.composer;
-                    ui.launch_hold_seq += 1;
-                    let request = LAUNCH_HOLD_BASE + ui.launch_hold_seq;
-                    ui.launch_holds.insert(request, LaunchHold { session_id: session_id.clone(), send: None, since: self.now });
-                    self.acp_step(Event::ApplyPendingLauncherOptions(session_id.clone(), Some(picks), request));
-                }
-                Err(e) => log::warn!("[launch] unreadable launcher picks: {e}"),
-            }
+        // The model and options the launcher shows: its own picks over the agent's saved record
+        // (`applyPendingLauncherOptions`), against the lists the chat's session advertises.
+        let pending = self.take_launcher_picks(&launch.project_id, &launch.config_id).and_then(|picks| {
+            serde_json::from_value(picks).map_err(|e| log::warn!("[launch] unreadable launcher picks: {e}")).ok()
+        });
+        let picks = {
+            let saved = match self.chat.saved_picks.get(&launch.config_id) {
+                Some(crate::controls::SavedPicks::Read(saved)) => Some(saved),
+                _ => None,
+            };
+            let rest = self.chat.acp.sessions.get(&session_id).map(|s| &s.rest);
+            let listed = |key: &str| rest.and_then(|r| r.get(key)).filter(|v| !v.is_null());
+            let options = listed("configOptions").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            model::acp::launch_picks(pending, saved, listed("models"), listed("modes"), options)
+        };
+        if let Some(picks) = picks {
+            log::info!("[launch] chat {session_id} takes the launcher's picks");
+            let ui = &mut self.composer;
+            ui.launch_hold_seq += 1;
+            let request = LAUNCH_HOLD_BASE + ui.launch_hold_seq;
+            ui.launch_holds.insert(request, LaunchHold { session_id: session_id.clone(), send: None, since: self.now });
+            self.acp_step(Event::ApplyPendingLauncherOptions(session_id.clone(), Some(picks), request));
         }
         if launch.quick() {
             self.composer.namespaces.insert(session_id.clone(), format!("config:{}", launch.config_id));
