@@ -28,6 +28,8 @@ pub enum CdpMethod {
     /// exists only in debug builds (as the desktop app's DevTools do).
     #[cfg(debug_assertions)]
     RuntimeEvaluate,
+    #[cfg(debug_assertions)]
+    RuntimeReleaseObjectGroup,
     InputDispatchMouseEvent,
     InputDispatchKeyEvent,
     InputInsertText,
@@ -77,6 +79,8 @@ impl CdpMethod {
             CdpMethod::RuntimeCallFunctionOn => "Runtime.callFunctionOn",
             #[cfg(debug_assertions)]
             CdpMethod::RuntimeEvaluate => "Runtime.evaluate",
+            #[cfg(debug_assertions)]
+            CdpMethod::RuntimeReleaseObjectGroup => "Runtime.releaseObjectGroup",
             CdpMethod::InputDispatchMouseEvent => "Input.dispatchMouseEvent",
             CdpMethod::InputDispatchKeyEvent => "Input.dispatchKeyEvent",
             CdpMethod::InputInsertText => "Input.insertText",

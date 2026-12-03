@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::browser_automation::engine::cdp::{CdpMethod, CdpTransport};
+use crate::browser_automation::engine::chromium::Tabs;
 use crate::browser_automation::engine::EngineError;
 use crate::browser_host::BrowserHost;
 
@@ -82,6 +83,25 @@ pub(super) async fn eval(
     )
     .await
     .map_err(failed)?;
+    let reply = render(&tabs, &payload.tab_id, &out).await.map_err(failed);
+    // The evaluated value and any thrown error live in the group until
+    // released; a failed release only leaves them to the next navigation.
+    if CdpTransport::call(
+        tabs.as_ref(),
+        &payload.tab_id,
+        CdpMethod::RuntimeReleaseObjectGroup,
+        json!({ "objectGroup": OBJECT_GROUP }),
+    )
+    .await
+    .is_err()
+    {
+        log::debug!("[ws] browser_tab_debug_eval: object group release failed");
+    }
+    reply
+}
+
+/// The console's reply for one `Runtime.evaluate` result.
+async fn render(tabs: &Tabs, tab_id: &str, out: &Value) -> Result<Value, EngineError> {
     if let Some(details) = out.get("exceptionDetails").filter(|d| d.is_object()) {
         return Ok(json!({ "ok": false, "error": cap(&exception_text(details)) }));
     }
@@ -89,8 +109,8 @@ pub(super) async fn eval(
     let text = match remote.get("objectId").and_then(Value::as_str) {
         Some(object_id) => {
             let rendered = CdpTransport::call(
-                tabs.as_ref(),
-                &payload.tab_id,
+                tabs,
+                tab_id,
                 CdpMethod::RuntimeCallFunctionOn,
                 json!({
                     "functionDeclaration": RENDER,
@@ -100,8 +120,7 @@ pub(super) async fn eval(
                     "awaitPromise": false,
                 }),
             )
-            .await
-            .map_err(failed)?;
+            .await?;
             rendered
                 .pointer("/result/value")
                 .and_then(Value::as_str)
