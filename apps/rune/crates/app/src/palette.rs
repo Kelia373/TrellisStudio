@@ -509,6 +509,12 @@ impl State {
         } else {
             self.palette.early.runs.push(id.to_owned());
         }
+        if id == crate::client_switch::PALETTE_ID {
+            // The page is leaving. Closing the palette pops its history entry, and that
+            // traversal would cancel the navigation.
+            self.switch_to_classic();
+            return;
+        }
         self.close(KEY);
         let later = |s: &mut State, what: &str| s.toast_later(what);
         match id {
@@ -525,7 +531,6 @@ impl State {
             "open-canvas" => self.open_project_canvas(),
             "new-browser-tab" => self.open_browser_tab(None, None),
             "report-bug" => self.open_bug_report(),
-            crate::client_switch::PALETTE_ID => self.switch_to_classic(),
             _ => {
                 if let Some(project) = id.strip_prefix("project-") {
                     self.select_project(project);
