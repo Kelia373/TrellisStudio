@@ -141,3 +141,21 @@ fn an_upload_conflict_from_a_stale_listing_requires_explicit_replace() {
     assert_eq!(replace["request"]["overwrite"], true);
     assert_eq!(replace["request"]["remotePath"], "/home/new.txt");
 }
+
+#[test]
+fn the_desktop_launch_config_makes_ssh_available_only_with_its_host_local_credential() {
+    let config = |own: bool| client::Config {
+        base_url: "http://127.0.0.1:1".into(),
+        token: None,
+        device_id: "d".into(),
+        client_instance_id: "i".into(),
+        seed: 0,
+        host_local: own.then(|| client::HostLocalCredential::new(|| Some("t".to_owned()))),
+    };
+    let mut s = State::default();
+    assert!(!s.ssh_available(), "no launch config yet");
+    s.remember_launch_config(&config(false));
+    assert!(!s.ssh_available(), "an attached server is not the app's own");
+    s.remember_launch_config(&config(true));
+    assert!(s.ssh_available(), "the app's own server carries the host-local credential");
+}
