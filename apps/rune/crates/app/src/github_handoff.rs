@@ -47,12 +47,14 @@ enum Hydration {
 }
 
 /// A hand-off waiting on the project's links read, or on the default branch for its worktree.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Wait {
     project: String,
     at: ItemRef,
     action: Action,
     base: bool,
+    /// Fix CI's checks or Resolve comments' chosen threads.
+    work: Option<crate::github_handoff_pr::PrWork>,
 }
 
 /// The sign-in terminal: being spawned, then waiting for its shell's first output.
@@ -71,8 +73,11 @@ pub struct HandoffLaunch {
     pub item_key: String,
     /// Left in the new chat's composer, unsent (Start's prompt, Ask's question).
     pub draft: Option<String>,
-    /// The launch's send is the chat's first turn (Review).
+    /// The launch's send is the chat's first turn (Review, Fix CI, Resolve comments).
     pub sends: bool,
+    /// Fix CI and Resolve comments: the PR checkout (and log reads) between the new worktree
+    /// and the agent, which build the first turn.
+    pub pr: Option<crate::github_handoff_pr::PrStep>,
 }
 
 #[derive(Default)]
@@ -81,6 +86,11 @@ pub struct HandoffUi {
     hydration: HashMap<String, Hydration>,
     wait: Option<Wait>,
     sign_in: Option<SignIn>,
+    /// The Resolve comments picker: its item and the threads switched on.
+    pub(crate) resolve: Option<crate::github_handoff_pr::ResolvePick>,
+    /// PR step requests made with no host link, for the tests.
+    #[cfg(test)]
+    pub(crate) sent: Vec<(crate::github_handoff_pr::HandoffFetch, HttpRequest)>,
 }
 
 /// One row of an item's Linked chats.
@@ -159,7 +169,7 @@ impl State {
         if let Some(w) = waiting {
             self.github.handoff.wait = None;
             if self.links_read(&project) {
-                self.github_handoff_go(&w.project, &w.at, w.action);
+                self.github_handoff_go(&w.project, &w.at, w.action, w.work);
             } else {
                 self.toast_error(LINKS_UNREADABLE, "");
             }
@@ -198,8 +208,22 @@ impl State {
         self.github.handoff.wait.is_some() || self.composer.launching.is_some()
     }
 
-    /// The bar's button (`runGithubHandoff`). Never fails loudly past a toast.
+    /// The bar's button: Resolve comments opens its thread picker first; Fix CI takes the
+    /// current head's checks.
     pub fn github_handoff(&mut self, at: &ItemRef, action: Action) {
+        let work = match action {
+            Action::ResolveComments => return self.github_open_resolve(at),
+            Action::FixCi => match self.github_current_checks(at) {
+                Some(checks) => Some(crate::github_handoff_pr::PrWork::FixCi(checks)),
+                None => return log::warn!("[github] Fix CI has no checks for the current head"),
+            },
+            _ => None,
+        };
+        self.github_handoff_with(at, action, work);
+    }
+
+    /// `runGithubHandoff`. Never fails loudly past a toast.
+    pub(crate) fn github_handoff_with(&mut self, at: &ItemRef, action: Action, work: Option<crate::github_handoff_pr::PrWork>) {
         if self.github_handoff_busy() {
             log::info!("[github] a hand-off waits: another launch runs");
             self.toasts.push(self.now, ToastKind::Info, "A chat is still starting", Some("Try again once it opens."));
@@ -209,14 +233,14 @@ impl State {
         log::info!("[github] hand-off {action:?} started");
         if !self.links_read(&project) {
             // Before any link is written: a write replaces the persisted list.
-            self.github.handoff.wait = Some(Wait { project: project.clone(), at: at.clone(), action, base: false });
+            self.github.handoff.wait = Some(Wait { project: project.clone(), at: at.clone(), action, base: false, work });
             self.github_hydrate_links(&project);
             return;
         }
-        self.github_handoff_go(&project, at, action);
+        self.github_handoff_go(&project, at, action, work);
     }
 
-    fn github_handoff_go(&mut self, project: &str, at: &ItemRef, action: Action) {
+    fn github_handoff_go(&mut self, project: &str, at: &ItemRef, action: Action, work: Option<crate::github_handoff_pr::PrWork>) {
         let Some(detail) = self.github.cache.item(at).and_then(|r| r.data.clone()) else {
             return log::warn!("[github] hand-off {action:?} has no item loaded");
         };
@@ -236,14 +260,10 @@ impl State {
             return self.toast_error("Set up an agent first", "Pick an agent for a new chat, then try again.");
         }
         if !action.in_new_worktree() {
-            return self.handoff_launch(project, at, &detail, action, None);
-        }
-        if action != Action::Start {
-            // Fix CI and Resolve comments are not offered yet.
-            return log::warn!("[github] hand-off {action:?} is not available");
+            return self.handoff_launch(project, at, &detail, action, None, None);
         }
         let Some(root) = self.project_by_id(project).and_then(|p| p.path.clone()) else { return };
-        self.github.handoff.wait = Some(Wait { project: project.to_owned(), at: at.clone(), action, base: true });
+        self.github.handoff.wait = Some(Wait { project: project.to_owned(), at: at.clone(), action, base: true, work });
         let request = HttpRequest {
             method: Method::Post,
             path: "/worktree/resolve-base-branch".into(),
@@ -262,12 +282,20 @@ impl State {
             return self.toast_error("Couldn't find the project's default branch for a new worktree", "");
         };
         let Some(detail) = self.github.cache.item(&w.at).and_then(|r| r.data.clone()) else { return };
-        self.handoff_launch(&w.project, &w.at, &detail, w.action, Some(info.default_base));
+        self.handoff_launch(&w.project, &w.at, &detail, w.action, Some(info.default_base), w.work);
     }
 
     /// Starts the hand-off's chat: in the item tab's working copy, or in a new worktree off
-    /// `base` named after the issue.
-    fn handoff_launch(&mut self, project: &str, at: &ItemRef, detail: &ItemDetail, action: Action, base: Option<String>) {
+    /// `base` (named after the issue for Start).
+    fn handoff_launch(
+        &mut self,
+        project: &str,
+        at: &ItemRef,
+        detail: &ItemDetail,
+        action: Action,
+        base: Option<String>,
+        work: Option<crate::github_handoff_pr::PrWork>,
+    ) {
         let picked = self.composer.picked.clone();
         let agents = &self.composer.agents;
         let Some((config_id, config)) = picked
@@ -281,8 +309,10 @@ impl State {
             (Action::Start, _) => (Some(ho::render(&ho::start_issue_prompt(detail))), None),
             (Action::Ask, _) => (Some(ho::ask_draft(at.kind).to_owned()), None),
             (Action::Review, Some(pr)) => (None, Some(ho::render(&ho::review_pr_prompt(detail, pr)))),
+            (Action::FixCi | Action::ResolveComments, Some(_)) if work.is_some() => (None, None),
             _ => return log::warn!("[github] hand-off {action:?} has nothing to start"),
         };
+        let pr = work.map(|work| crate::github_handoff_pr::PrStep::new(work, detail.clone(), at.clone()));
         let item_id = ho::item_identity(&detail.repo, at.number);
         let head_sha = (action == Action::Review).then(|| detail.pr.as_ref().map(|p| p.head_sha.clone())).flatten();
         let link = ChatLink {
@@ -294,7 +324,7 @@ impl State {
             head_sha,
         };
         let sends = first.is_some();
-        let handoff = HandoffLaunch { link, item_key: model::github::item_key(&at.cwd, at.repo, at.number), draft, sends };
+        let handoff = HandoffLaunch { link, item_key: model::github::item_key(&at.cwd, at.repo, at.number), draft, sends, pr };
         let root = self.project_by_id(project).and_then(|p| p.path.clone()).unwrap_or_default();
         let launch = crate::launch::Launch {
             project_id: project.to_owned(),
@@ -311,8 +341,9 @@ impl State {
         self.composer.launch_seq += 1;
         match base {
             Some(base) => {
-                let slug = ho::issue_branch_slug(at.number, &detail.item.title);
-                self.begin_launch_worktree(&root, &base, Some(slug));
+                // Fix CI and Resolve comments move onto the PR head, so their branch never shows.
+                let slug = (action == Action::Start).then(|| ho::issue_branch_slug(at.number, &detail.item.title));
+                self.begin_launch_worktree(&root, &base, slug);
             }
             None => self.launch_spawn(),
         }

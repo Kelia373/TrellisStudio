@@ -41,6 +41,8 @@ pub enum Fetch {
     History(crate::git_history::HistoryFetch),
     /// A `githubApi` call of a `model::github` task.
     Github(model::github::TaskId),
+    /// A GitHub hand-off's PR checkout or check-log read, before its agent starts.
+    GithubHandoff(crate::github_handoff_pr::HandoffFetch),
     /// A settings route (`/host/agent-idle-window`).
     Settings(crate::settings::IdleFetch),
     /// A browser or Computer Use policy read or edit.

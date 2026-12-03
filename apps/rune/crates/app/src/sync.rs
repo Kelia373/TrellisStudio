@@ -425,6 +425,7 @@ impl State {
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
                 crate::host::Fetch::Github(task) => self.github_replied(task, result),
+                crate::host::Fetch::GithubHandoff(tag) => self.github_handoff_fetched(tag, result),
                 crate::host::Fetch::History(tag) => self.history_replied(tag, result),
                 crate::host::Fetch::Settings(tag) => self.idle_replied(tag, result),
                 crate::host::Fetch::Policy(tag) => self.policy_fetched(tag, result),

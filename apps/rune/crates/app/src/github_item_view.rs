@@ -79,6 +79,7 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &model::workspace::Tab, phon
     page = page.child(meta(s, t, &at, data, &ui_state, phone, layer));
     // Fix CI acts on the current head's failures only.
     page = page.child(crate::github_handoff_view::handoff_bar(s, t, &at, data, shown_checks.data.as_ref(), phone));
+    crate::github_handoff_view::resolve_dialog(s, t, &at, phone, layer);
     let project = s.active_project().map(|p| p.id.clone()).unwrap_or_default();
     let linked = s.github_linked_chats(&project, &model::github::handoff::item_identity(&data.repo, at.number));
     if detail.status == Status::Error {

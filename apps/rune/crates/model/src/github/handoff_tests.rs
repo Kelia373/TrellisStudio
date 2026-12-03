@@ -257,3 +257,100 @@ fn a_login_command_with_control_characters_is_refused() {
     assert!(!login_command_ok("gh auth login\nrm -rf ~"));
     assert!(!login_command_ok("gh\u{1b}[2J"));
 }
+
+fn checkout() -> CheckoutPr {
+    CheckoutPr { head_sha: "abc123".into(), head_ref_name: "fix/crash".into(), push_command: "git push origin HEAD:fix/crash".into() }
+}
+
+fn ci_checks() -> ChecksResult {
+    let mut list = vec![Check { name: "lint".into(), workflow: Some("CI".into()), status: CheckStatus::Success, details_url: None, job_id: Some(1) }];
+    list.extend((2..=7).map(|id| Check {
+        name: format!("test-{id}"),
+        workflow: Some("CI".into()),
+        status: CheckStatus::Failure,
+        details_url: Some(format!("https://github.com/acme/app/actions/runs/9/job/{id}")),
+        job_id: Some(id),
+    }));
+    list.push(Check { name: "external".into(), workflow: None, status: CheckStatus::Failure, details_url: None, job_id: None });
+    ChecksResult { head_sha: "abc123".into(), rollup: None, checks: list, fetched_at: String::new() }
+}
+
+#[test]
+fn fix_ci_fetches_at_most_five_logs_and_pins_the_evidence_to_the_head() {
+    let checks = ci_checks();
+    assert_eq!(checks_to_fetch_logs(&checks).iter().map(|c| c.job_id.unwrap()).collect::<Vec<_>>(), [2, 3, 4, 5, 6]);
+    let logs = std::collections::HashMap::from([(2, crate::github::CheckLog { job_id: 2, tail: "Error: boom".into(), truncated: true })]);
+    let prompt = fix_ci_prompt(&pr(), &checks, &logs, &checkout());
+    assert_eq!(
+        prompt.instructions,
+        "Fix the failing CI checks on pull request acme/app#15.\nThis worktree is checked out at the PR head branch fix/crash, commit abc123.\nThe check evidence below was captured at commit abc123.\nFind the cause of each failure, fix it, and run the relevant tests locally where you can.\nCommit the fix and push it with: git push origin HEAD:fix/crash\nDo not merge, close, or comment on the pull request."
+    );
+    assert_eq!(
+        prompt.data.split('\n').take(10).collect::<Vec<_>>(),
+        [
+            "Failed checks on acme/app#15 at abc123:",
+            "- test-2 (workflow: CI) https://github.com/acme/app/actions/runs/9/job/2",
+            "- test-3 (workflow: CI) https://github.com/acme/app/actions/runs/9/job/3",
+            "- test-4 (workflow: CI) https://github.com/acme/app/actions/runs/9/job/4",
+            "- test-5 (workflow: CI) https://github.com/acme/app/actions/runs/9/job/5",
+            "- test-6 (workflow: CI) https://github.com/acme/app/actions/runs/9/job/6",
+            "- test-7 (workflow: CI) https://github.com/acme/app/actions/runs/9/job/7",
+            "- external",
+            "",
+            "Log tail of \"test-2\" (job 2), last lines only:",
+        ]
+    );
+    assert!(prompt.data.contains("Error: boom\n\nLog tail of \"test-3\" (job 3):\n(log unavailable)"));
+    assert!(!prompt.data.contains("test-7\" (job 7)"));
+    let moved = CheckoutPr { head_sha: "def456".into(), ..checkout() };
+    let prompt = fix_ci_prompt(&pr(), &checks, &std::collections::HashMap::new(), &moved);
+    assert_eq!(prompt.instructions.split('\n').nth(3), Some("The PR head moved after the checks ran, so some failures may already be fixed or changed."));
+}
+
+fn thread(id: &str, path: &str, line: Option<u64>, outdated: bool, body: &str) -> ReviewThread {
+    ReviewThread {
+        id: id.into(),
+        path: path.into(),
+        line,
+        is_resolved: false,
+        is_outdated: outdated,
+        comments: vec![crate::github::Comment {
+            id: format!("{id}-c"),
+            author: "rev".into(),
+            is_bot: false,
+            body: body.into(),
+            created_at: "2026-10-30T10:00:00Z".into(),
+            url: format!("https://github.com/acme/app/pull/15#discussion_{id}"),
+        }],
+    }
+}
+
+#[test]
+fn resolve_comments_serializes_only_the_chosen_threads() {
+    let threads = [thread("t1", "src/app.ts", Some(10), false, "Rename this."), thread("t3", "src/app.ts", None, true, "Rename this.")];
+    let prompt = resolve_comments_prompt(&pr(), &threads, &checkout());
+    assert_eq!(prompt.instructions.split('\n').next(), Some("Address 2 review threads on pull request acme/app#15."));
+    assert_eq!(
+        prompt.data,
+        "Review threads on acme/app#15:\n\nThread 1: src/app.ts:10\nURL: https://github.com/acme/app/pull/15#discussion_t1\nrev (2026-10-30T10:00:00Z):\nRename this.\n\nThread 2: src/app.ts (outdated)\nURL: https://github.com/acme/app/pull/15#discussion_t3\nrev (2026-10-30T10:00:00Z):\nRename this."
+    );
+    let one = resolve_comments_prompt(&pr(), &threads[..1], &checkout());
+    assert!(one.instructions.starts_with("Address one review thread on"));
+}
+
+#[test]
+fn overflowing_threads_are_each_cut_at_their_own_end() {
+    let long = |id: &str, path: &str| thread(id, path, Some(10), false, &format!("{id} says ").repeat(1_000));
+    let threads = [long("t1", "src/a.ts"), thread("t2", "src/short.ts", Some(10), false, "Rename this."), long("t3", "src/c.ts")];
+    let rendered = render(&resolve_comments_prompt(&pr(), &threads, &checkout()));
+    let open = "<<<GITHUB_UNTRUSTED_DATA\n";
+    let data = &rendered[rendered.find(open).unwrap() + open.len()..rendered.rfind("\nGITHUB_UNTRUSTED_DATA>>>").unwrap()];
+    assert!(data.encode_utf16().count() <= UNTRUSTED_DATA_BUDGET);
+    assert!(!data.ends_with(TRUNCATION_MARKER));
+    let records: Vec<&str> = data.split("\n\nThread ").collect();
+    assert_eq!(records.iter().map(|r| r.split('\n').next().unwrap()).collect::<Vec<_>>(), ["Review threads on acme/app#15:", "1: src/a.ts:10", "2: src/short.ts:10", "3: src/c.ts:10"]);
+    assert!(records[1].ends_with(RECORD_TRUNCATION_MARKER));
+    assert_eq!(records[2], "2: src/short.ts:10\nURL: https://github.com/acme/app/pull/15#discussion_t2\nrev (2026-10-30T10:00:00Z):\nRename this.");
+    assert!(records[3].contains("URL: https://github.com/acme/app/pull/15#discussion_t3"));
+    assert!(records[3].ends_with(RECORD_TRUNCATION_MARKER));
+}

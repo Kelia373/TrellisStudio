@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ChecksResult, ItemDetail, ItemKind, ItemState, PullDetail, RepoRef};
+use std::collections::HashMap;
+
+use super::{Check, CheckLog, CheckStatus, ChecksResult, Comment, ItemDetail, ItemKind, ItemState, PullDetail, RepoRef, ReviewThread};
 
 /// One hand-off (`GithubHandoffAction`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,7 +97,7 @@ pub fn actions(detail: &ItemDetail, checks: Option<&ChecksResult>, can_use_workt
     if !matches!(detail.item.state, ItemState::Open | ItemState::Draft) {
         return out;
     }
-    if checks.is_some_and(|c| c.checks.iter().any(|check| check.status == super::CheckStatus::Failure)) {
+    if checks.is_some_and(|c| !failed_checks(c).is_empty()) {
         out.push(state(Action::FixCi, true, no_worktree));
     }
     if pr.review_threads.iter().any(|t| !t.is_resolved) {
@@ -242,6 +244,144 @@ pub fn review_pr_prompt(detail: &ItemDetail, pr: &PullDetail) -> Prompt {
         ]
         .join("\n"),
     }
+}
+
+/// `GithubCheckoutPrResult`: the worktree moved onto the PR head, and how to push to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutPr {
+    pub head_sha: String,
+    pub head_ref_name: String,
+    /// The exact command that pushes this worktree's commits to the PR head branch.
+    pub push_command: String,
+}
+
+/// `FIX_CI_MAX_LOGS`: most failed Actions jobs whose log tails go into one Fix CI prompt.
+pub const FIX_CI_MAX_LOGS: usize = 5;
+
+/// `failedChecks`.
+#[must_use]
+pub fn failed_checks(checks: &ChecksResult) -> Vec<&Check> {
+    checks.checks.iter().filter(|c| c.status == CheckStatus::Failure).collect()
+}
+
+/// `checksToFetchLogs`: the failed checks whose Actions job log Fix CI fetches.
+#[must_use]
+pub fn checks_to_fetch_logs(checks: &ChecksResult) -> Vec<&Check> {
+    failed_checks(checks).into_iter().filter(|c| c.job_id.is_some()).take(FIX_CI_MAX_LOGS).collect()
+}
+
+fn check_line(check: &Check) -> String {
+    let workflow = check.workflow.as_ref().map_or(String::new(), |w| format!(" (workflow: {w})"));
+    let details = check.details_url.as_ref().map_or(String::new(), |u| format!(" {u}"));
+    format!("- {}{workflow}{details}", check.name)
+}
+
+/// `fixCiPrompt`: CAP-7 Fix CI, its evidence pinned to the head SHA it was captured at; the
+/// check list comes first so the budget cuts log text before it.
+#[must_use]
+pub fn fix_ci_prompt(detail: &ItemDetail, checks: &ChecksResult, logs: &HashMap<u64, CheckLog>, checkout: &CheckoutPr) -> Prompt {
+    let reference = item_reference(&detail.repo, detail.item.number);
+    let mut instructions = vec![
+        format!("Fix the failing CI checks on pull request {reference}."),
+        format!("This worktree is checked out at the PR head branch {}, commit {}.", checkout.head_ref_name, checkout.head_sha),
+        format!("The check evidence below was captured at commit {}.", checks.head_sha),
+        "Find the cause of each failure, fix it, and run the relevant tests locally where you can.".to_owned(),
+        format!("Commit the fix and push it with: {}", checkout.push_command),
+        "Do not merge, close, or comment on the pull request.".to_owned(),
+    ];
+    if checks.head_sha != checkout.head_sha {
+        instructions.insert(3, "The PR head moved after the checks ran, so some failures may already be fixed or changed.".to_owned());
+    }
+    let mut sections = vec![format!("Failed checks on {reference} at {}:", checks.head_sha)];
+    sections.extend(failed_checks(checks).into_iter().map(check_line));
+    for check in checks_to_fetch_logs(checks) {
+        let Some(job) = check.job_id else { continue };
+        let log = logs.get(&job);
+        let tail = if log.is_some_and(|l| l.truncated) { ", last lines only" } else { "" };
+        sections.push(String::new());
+        sections.push(format!("Log tail of \"{}\" (job {job}){tail}:", check.name));
+        sections.push(log.map_or("(log unavailable)".to_owned(), |l| l.tail.clone()));
+    }
+    Prompt { instructions: instructions.join("\n"), data: sections.join("\n") }
+}
+
+/// `commentData`.
+#[must_use]
+pub fn comment_data(comment: &Comment) -> String {
+    let body = crate::js_trim(&comment.body);
+    format!("{} ({}):\n{}", comment.author, comment.created_at, if body.is_empty() { "(no content)" } else { body })
+}
+
+fn thread_data(thread: &ReviewThread, index: usize) -> String {
+    let location = thread.line.map_or(thread.path.clone(), |line| format!("{}:{line}", thread.path));
+    let outdated = if thread.is_outdated { " (outdated)" } else { "" };
+    let mut lines = vec![format!("Thread {}: {location}{outdated}", index + 1)];
+    if let Some(url) = thread.comments.first().map(|c| &c.url).filter(|u| !u.is_empty()) {
+        lines.push(format!("URL: {url}"));
+    }
+    lines.extend(thread.comments.iter().map(comment_data));
+    lines.join("\n")
+}
+
+/// `resolveCommentsPrompt`: CAP-8 Resolve comments over the threads the user chose. Troupe
+/// never resolves a thread: the agent changes code and pushes, the user resolves on GitHub.
+#[must_use]
+pub fn resolve_comments_prompt(detail: &ItemDetail, threads: &[ReviewThread], checkout: &CheckoutPr) -> Prompt {
+    let reference = item_reference(&detail.repo, detail.item.number);
+    let count = if threads.len() == 1 { "one review thread".to_owned() } else { format!("{} review threads", threads.len()) };
+    let records: Vec<String> = threads.iter().enumerate().map(|(i, t)| thread_data(t, i)).collect();
+    Prompt {
+        instructions: [
+            format!("Address {count} on pull request {reference}."),
+            format!("This worktree is checked out at the PR head branch {}, commit {}.", checkout.head_ref_name, checkout.head_sha),
+            "For each thread, make the change the reviewer asks for, or explain why it should not be made.".to_owned(),
+            "An outdated thread refers to code that has changed since; check whether it still applies.".to_owned(),
+            format!("Commit the changes and push them with: {}", checkout.push_command),
+            "Do not resolve threads, reply to them, or post anything to GitHub.".to_owned(),
+        ]
+        .join("\n"),
+        data: fit_untrusted_records(&format!("Review threads on {reference}:"), &records, UNTRUSTED_DATA_BUDGET),
+    }
+}
+
+const RECORD_TRUNCATION_MARKER: &str = "\n[... truncated by Troupe to fit the GitHub data limit ...]";
+
+/// `truncate`: `text` cut so its escaped form plus `marker` fits in `room` units; `growth` is
+/// how much escaping lengthens the whole of `text`.
+fn truncate(text: &str, room: usize, marker: &str, growth: usize) -> String {
+    let marker_len = utf16_len(marker);
+    if room <= marker_len {
+        return utf16_prefix(text, room.saturating_sub(growth)).to_owned();
+    }
+    format!("{}{marker}", utf16_prefix(text, room.saturating_sub(marker_len + growth)))
+}
+
+/// `fitUntrustedRecords`: `heading` and `records` in at most `budget` escaped units, every
+/// record present. When they do not fit, the shortest stay whole and the longer ones share what
+/// is left equally, each cut at its end.
+#[must_use]
+pub fn fit_untrusted_records(heading: &str, records: &[String], budget: usize) -> String {
+    let separator = 2;
+    let sizes: Vec<usize> = records.iter().map(|r| utf16_len(&escape_untrusted(r))).collect();
+    let mut left = budget as i64 - utf16_len(&escape_untrusted(heading)) as i64 - (separator * records.len()) as i64;
+    let mut rooms = vec![0usize; records.len()];
+    let mut order: Vec<usize> = (0..records.len()).collect();
+    order.sort_by_key(|&i| sizes[i]);
+    for (done, &i) in order.iter().enumerate() {
+        let share = (left as f64 / (records.len() - done) as f64).floor() as i64;
+        rooms[i] = share.min(sizes[i] as i64).max(0) as usize;
+        left -= rooms[i] as i64;
+    }
+    let mut parts = vec![heading.to_owned()];
+    for (i, record) in records.iter().enumerate() {
+        if sizes[i] <= rooms[i] {
+            parts.push(record.clone());
+        } else {
+            parts.push(truncate(record, rooms[i], RECORD_TRUNCATION_MARKER, sizes[i] - utf16_len(record)));
+        }
+    }
+    parts.join("\n\n")
 }
 
 const MARKER: &str = "GITHUB_UNTRUSTED_DATA";

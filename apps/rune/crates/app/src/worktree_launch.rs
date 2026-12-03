@@ -528,7 +528,7 @@ impl State {
             launch.cwd = path.clone();
             launch.worktree = Some(crate::launch::LaunchWorktree { path, branch });
         }
-        self.launch_spawn();
+        self.launch_checkout_ready();
     }
 
     /// Drops the failed worktree card `project`'s launcher showed.

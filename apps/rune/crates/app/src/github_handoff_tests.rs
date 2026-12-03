@@ -251,3 +251,111 @@ fn sign_in_refuses_a_command_with_control_characters() {
     s.github_sign_in("gh auth login\nrm -rf ~");
     assert!(s.terms.sent.is_empty());
 }
+
+/// PR 15 loaded with a failing check (job 5) on its head and one unresolved review thread.
+fn pr_with_work() -> (State, ItemRef) {
+    let pr = at(ItemKind::Pr, 15);
+    let mut s = ready(&pr);
+    let mut item = detail("pr", 15);
+    item["pr"]["reviewThreads"] = json!([{
+        "id": "t1", "path": "src/app.ts", "line": 10, "isResolved": false, "isOutdated": false,
+        "comments": [{ "id": "c1", "author": "rev", "isBot": false, "body": "Rename this.", "createdAt": "x", "url": "u" }],
+    }]);
+    s.github_step(Event::LoadItem(pr.clone(), None));
+    s.github_step(Event::LoadChecks(pr.clone(), None));
+    for (task, request) in std::mem::take(&mut s.github.unsent) {
+        let reply = if request.path == "/github/checks" {
+            json!({ "headSha": "abc123", "rollup": "failure", "fetchedAt": "x", "checks": [
+                { "name": "test", "workflow": "CI", "status": "failure", "detailsUrl": null, "jobId": 5 },
+            ] })
+        } else {
+            item.clone()
+        };
+        s.github_replied(task, Ok(reply));
+    }
+    s.github_hydrate_links("p-a");
+    read_links(&mut s, Value::Null);
+    (s, pr)
+}
+
+/// The hand-off's worktree made: the PR step runs next.
+fn worktree_made(s: &mut State) {
+    s.worktree_replied(WorktreeFetch::HandoffBase, Ok(json!({ "defaultBase": "main", "currentBranch": "dev", "isDetached": false })));
+    let c = s.worktrees.launch.clone().expect("the worktree is being made");
+    let path = format!("/w/alpha/.termul/worktrees/{}", c.id);
+    s.worktree_replied(
+        WorktreeFetch::Create { progress: c.progress.clone() },
+        Ok(json!({ "name": c.id, "branch": format!("chat/{}", c.id), "path": path, "headCommit": "a" })),
+    );
+}
+
+#[test]
+fn fix_ci_checks_out_the_pr_head_and_reads_the_failed_logs_before_the_agent_starts() {
+    let (mut s, pr) = pr_with_work();
+    let names: Vec<_> = model::github::handoff::actions(&s.github.cache.item(&pr).unwrap().data.clone().unwrap(), s.github_current_checks(&pr).as_ref(), true)
+        .iter()
+        .map(|a| a.label)
+        .collect();
+    assert_eq!(names, ["Review", "Ask", "Fix CI", "Resolve comments"]);
+    s.github_handoff(&pr, Action::FixCi);
+    worktree_made(&mut s);
+    assert_eq!(spawns(&s), 0, "the agent waits for the PR step");
+    let sent = std::mem::take(&mut s.github.handoff.sent);
+    assert_eq!(sent.iter().map(|(_, r)| r.path.as_str()).collect::<Vec<_>>(), ["/github/checkout-pr", "/github/check-log"]);
+    assert_eq!(sent[0].1.body.as_ref().unwrap()["number"], 15);
+    assert_eq!(sent[1].1.body.as_ref().unwrap()["jobId"], 5);
+    let (checkout, log) = (sent[0].0.clone(), sent[1].0.clone());
+    s.github_handoff_fetched(log, Ok(json!({ "jobId": 5, "tail": "Error: boom", "truncated": false })));
+    assert_eq!(spawns(&s), 0);
+    s.github_handoff_fetched(checkout, Ok(json!({ "headSha": "abc123", "headRefName": "fix/crash", "pushCommand": "git push origin HEAD:fix/crash" })));
+    assert_eq!(spawns(&s), 1, "then the agent starts");
+    let launch = s.composer.launching.clone().expect("launching");
+    assert_eq!(launch.worktree.as_ref().map(|w| w.branch.as_str()), Some("fix/crash"), "the chat tracks the PR head branch");
+    let ui::composer::Send::Text { text } = &launch.send else { panic!("a text turn") };
+    assert!(text.starts_with("Fix the failing CI checks on pull request acme/app#15."));
+    assert!(text.contains("Error: boom"));
+    start_chat(&mut s, "chat-fix");
+    assert_eq!(prompts(&s).len(), 1, "the first turn goes");
+    assert!(!prompts(&s)[0].to_string().contains("TERMUL_READ_ONLY_GUARD"), "a write hand-off carries no guard");
+    assert_eq!(s.github_links("p-a").last().map(|l| l.action), Some(Action::FixCi));
+}
+
+#[test]
+fn a_refused_checkout_calls_the_launch_off_and_removes_its_worktree() {
+    let (mut s, pr) = pr_with_work();
+    s.github_handoff(&pr, Action::FixCi);
+    worktree_made(&mut s);
+    let sent = std::mem::take(&mut s.github.handoff.sent);
+    s.github_handoff_fetched(
+        sent[0].0.clone(),
+        Err(client::http::HttpError::Refused { status: 200, code: "GH_FORK_PUSH_BLOCKED".into(), message: "You cannot push to this fork.".into() }),
+    );
+    assert!(s.composer.launching.is_none());
+    assert_eq!(spawns(&s), 0);
+    assert!(s.worktrees.sent.iter().any(|r| r.path == "/worktree/remove"), "its worktree goes");
+    // A late log reply of the called-off launch changes nothing.
+    s.github_handoff_fetched(sent[1].0.clone(), Ok(json!({ "jobId": 5, "tail": "", "truncated": false })));
+    assert_eq!(spawns(&s), 0);
+}
+
+#[test]
+fn resolve_comments_hands_off_only_the_chosen_threads() {
+    let (mut s, pr) = pr_with_work();
+    s.github_handoff(&pr, Action::ResolveComments);
+    assert!(s.overlays.is_open(crate::github_handoff_pr::RESOLVE_DIALOG));
+    assert_eq!(s.github.handoff.resolve.as_ref().map(|p| p.selected.len()), Some(1), "every unresolved thread starts on");
+    s.github_toggle_resolve("t1");
+    s.github_confirm_resolve();
+    assert!(s.worktrees.sent.iter().all(|r| r.path != "/worktree/resolve-base-branch"), "nothing chosen, nothing handed off");
+    s.github_handoff(&pr, Action::ResolveComments);
+    s.github_confirm_resolve();
+    assert!(!s.overlays.is_open(crate::github_handoff_pr::RESOLVE_DIALOG));
+    worktree_made(&mut s);
+    let sent = std::mem::take(&mut s.github.handoff.sent);
+    assert_eq!(sent.len(), 1, "no logs to read");
+    s.github_handoff_fetched(sent[0].0.clone(), Ok(json!({ "headSha": "abc123", "headRefName": "fix/crash", "pushCommand": "git push" })));
+    let launch = s.composer.launching.clone().expect("launching");
+    let ui::composer::Send::Text { text } = &launch.send else { panic!("a text turn") };
+    assert!(text.starts_with("Address one review thread on pull request acme/app#15."));
+    assert!(text.contains("Thread 1: src/app.ts:10"));
+}
