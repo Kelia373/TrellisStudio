@@ -62,10 +62,10 @@ describe('highlightDiffText', () => {
     const tokens = lines?.[0] ?? []
     const keyword = tokens.find((token) => token.content === 'const')
     const string = tokens.find((token) => token.content.includes('ada'))
-    expect(keyword?.dark?.toLowerCase()).toBe('#95d0cd')
-    expect(keyword?.light?.toLowerCase()).toBe('#3e7875')
-    expect(string?.dark?.toLowerCase()).toBe('#d898d8')
-    expect(string?.light?.toLowerCase()).toBe('#945995')
+    expect(keyword?.dark?.toLowerCase()).toBe('#f75f8f')
+    expect(keyword?.light?.toLowerCase()).toBe('#c41562')
+    expect(string?.dark?.toLowerCase()).toBe('#62c073')
+    expect(string?.light?.toLowerCase()).toBe('#107d32')
   })
 
   it('keeps multi-line block comments one color across lines', async () => {
