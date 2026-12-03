@@ -180,7 +180,7 @@ impl State {
                 Ok(log) => {
                     step.logs.insert(job, log);
                 }
-                Err(e) => log::warn!("[github] unreadable check log reply: {e}"),
+                Err(e) => log::warn!("[github] unreadable check log reply ({:?})", e.classify()),
             },
             (PrFetch::Log(_), Err(e)) => log::warn!("[github] a failed job's log could not be read: {}", reason(&e).0),
         }
