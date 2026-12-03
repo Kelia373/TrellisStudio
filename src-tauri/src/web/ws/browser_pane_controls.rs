@@ -169,7 +169,7 @@ async fn isolated_context(tabs: &Tabs, tab_id: &str) -> Result<i64, (WsErrorCode
         .ok_or_else(|| (WsErrorCode::Unsupported, "isolated context unavailable".to_string()))
 }
 
-async fn isolated_eval(
+pub(super) async fn isolated_eval(
     tabs: &Tabs,
     tab_id: &str,
     function_declaration: &str,

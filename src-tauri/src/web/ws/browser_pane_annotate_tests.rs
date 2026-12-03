@@ -1,0 +1,108 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use serde_json::json;
+
+use super::*;
+
+fn annotation_payload() -> Value {
+    json!({
+        "x": 12, "y": 24, "comment": "Move this", "element": "button.primary",
+        "elementPath": "main > button.primary", "kind": "feedback", "viewportWidth": 800,
+        "boundingBox": { "x": 1, "y": 2, "width": 30, "height": 40 },
+        "nearbyText": "page text that must not cross the socket",
+        "computedStyles": { "color": "red" }
+    })
+}
+
+#[test]
+fn annotation_sanitizer_keeps_only_copy_and_crop_fields() {
+    let out = sanitize_annotation(&annotation_payload(), "ann-1").unwrap();
+    assert_eq!(out["id"], "ann-1");
+    assert_eq!(out["comment"], "Move this");
+    assert_eq!(out["boundingBox"]["width"], 30);
+    assert!(out.get("nearbyText").is_none());
+    assert!(out.get("computedStyles").is_none());
+    assert!(out.get("url").is_none());
+}
+
+#[test]
+fn annotation_sanitizer_rejects_oversized_or_malformed_input() {
+    let mut bad = annotation_payload();
+    bad["comment"] = json!("x".repeat(MAX_COMMENT + 1));
+    assert!(sanitize_annotation(&bad, "ann").is_none());
+    let mut bad = annotation_payload();
+    bad["boundingBox"] = json!({ "x": 0, "y": 0, "width": f64::INFINITY, "height": 10 });
+    assert!(
+        sanitize_annotation(&bad, "ann").is_some(),
+        "a missing valid crop box is simply omitted"
+    );
+}
+
+#[test]
+fn action_sanitizer_accepts_the_overlay_shapes() {
+    let area = json!({ "output": serde_json::to_string(&json!({
+        "kind": "screenshot_area", "rect": {"x": 1, "y": 2, "width": 30, "height": 40},
+        "dpr": 2, "viewportWidth": 800
+    })).unwrap() });
+    let out = sanitize_action(&area).unwrap();
+    assert_eq!(out["kind"], "screenshot_area");
+    assert_eq!(out["rect"]["height"], 40);
+
+    let guides = json!({ "output": serde_json::to_string(&json!({
+        "kind": "guides_changed", "stream": "s", "revision": 2, "viewportHeight": 700,
+        "guides": [{"id":"g1","axis":"vertical","positionPx":100,"deltaPx":-2,"targetSelector":"main","commented":false}]
+    })).unwrap() });
+    let out = sanitize_action(&guides).unwrap();
+    assert_eq!(out["guides"][0]["positionPx"], 100);
+
+    let removed = json!({ "output": serde_json::to_string(&json!({
+        "kind": "annotations_removed", "ids": ["a", "b"]
+    })).unwrap() });
+    assert_eq!(
+        sanitize_action(&removed).unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn outbox_items_require_the_host_nonce_and_acknowledge_valid_ones() {
+    let payload = json!({
+        "reqId": "r1", "nonce": "secret", "kind": "annotation", "payload": annotation_payload()
+    });
+    assert!(process_outbox_item(payload.clone(), "wrong").is_none());
+    let (ack, item) = process_outbox_item(payload, "secret").unwrap();
+    assert_eq!(ack["type"], "outbox_ack");
+    assert_eq!(ack["reqId"], "r1");
+    assert_eq!(ack["ok"], true);
+    assert!(ack["id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(item.unwrap()["kind"], "annotation");
+}
+
+#[test]
+fn command_size_and_clear_ids_are_bounded() {
+    let mut ids = Vec::new();
+    for n in 0..MAX_CLEAR_IDS + 1 {
+        ids.push(format!("id-{n}"));
+    }
+    let command = BrowserAnnotationCommand::Clear { ids: Some(ids) };
+    assert!(validate_command(&command).is_err());
+    let ok = BrowserAnnotationCommand::Clear {
+        ids: Some(vec!["id-1".into()]),
+    };
+    assert!(validate_command(&ok).is_ok());
+}
+
+#[test]
+fn injection_script_carries_no_plain_nonce_marker_and_uses_the_dom_bridge() {
+    let script = injection_script("tab-test", "nonce-test");
+    assert!(script.contains("troupe-annotate-command"));
+    assert!(script.contains("__TERMUL_TAB_ID__"));
+    assert!(
+        script.contains("nonce-test"),
+        "the nonce is closed over for the overlay transport, never written to window"
+    );
+    assert!(!script.contains("__TERMUL_AGENTATION_NONCE__"));
+}

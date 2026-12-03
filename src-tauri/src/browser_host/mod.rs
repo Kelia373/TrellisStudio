@@ -184,6 +184,9 @@ pub struct BrowserHost {
     /// Which live connections may currently watch which tab's screencast.
     grants: Mutex<Vec<(String, OutboundSender)>>,
     tabs: Mutex<Weak<Tabs>>,
+    /// Secret the injected annotation overlay must quote in its DOM outbox.
+    /// It never enters page-accessible JavaScript globals or logs.
+    annotation_bridge_nonce: String,
     #[cfg(test)]
     test_live_tabs: Mutex<std::collections::HashSet<String>>,
 }
@@ -212,6 +215,7 @@ impl BrowserHost {
             tab_owners: Mutex::new(HashMap::new()),
             grants: Mutex::new(Vec::new()),
             tabs: Mutex::new(Weak::new()),
+            annotation_bridge_nonce: uuid::Uuid::new_v4().simple().to_string(),
             #[cfg(test)]
             test_live_tabs: Mutex::new(std::collections::HashSet::new()),
         })
@@ -225,6 +229,12 @@ impl BrowserHost {
 
     pub fn tabs(&self) -> Option<Arc<Tabs>> {
         self.tabs.lock().upgrade()
+    }
+
+    /// The annotation overlay bridge nonce, compared in constant time by the
+    /// pane annotation endpoint before an outbox item is trusted.
+    pub fn annotation_bridge_nonce(&self) -> &str {
+        &self.annotation_bridge_nonce
     }
 
     /// Record the stable owner and project of a user tab before it opens.
