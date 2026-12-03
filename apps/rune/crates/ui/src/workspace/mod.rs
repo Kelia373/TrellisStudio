@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use model::persistence::{self, Files, Hydrated, Record};
 use model::workspace::{self as store, Event, PaneNode, Position, ProjectWorkspace, Tab};
 use model::{Effect, Ids};
+use rune::Tx;
 
 pub use dnd::{DropTarget, Geometry, Side, zone_at, zone_rect};
 pub use view::{Slots, resized, view};
@@ -162,6 +163,8 @@ pub struct Workspace {
     pub logs: Vec<Effect>,
     /// Bumped by every change the record could see.
     pub revision: u64,
+    /// The active tab each pane was last revealed to, so a change scrolls it into view once.
+    seen_active_tabs: BTreeMap<String, Option<String>>,
     ids: Box<dyn Ids>,
 }
 
@@ -181,6 +184,7 @@ impl Workspace {
             requests: Vec::new(),
             logs: Vec::new(),
             revision: 0,
+            seen_active_tabs: BTreeMap::new(),
             ids,
         }
     }
@@ -238,6 +242,7 @@ impl Workspace {
         self.confirm_terminal = None;
         self.step(Event::ActivateProject(project_id.to_owned(), tree));
         self.step(Event::HideAgentLauncher);
+        self.seen_active_tabs.clear();
         self.ready = true;
     }
 
@@ -252,6 +257,22 @@ impl Workspace {
     pub fn select(&mut self, pane: &str, tab: &str) {
         self.step(Event::SetActiveTab(pane.to_owned(), tab.to_owned()));
         self.step(Event::SetActivePane(pane.to_owned()));
+    }
+
+    /// Reveal every pane's newly active tab inside its own overflowing strip (`scrollIntoView`
+    /// on `activeTabId` changes). The app calls this each poll; the first tree counts as new.
+    pub fn reveal_active_tabs(&mut self, tx: &mut Tx) {
+        let mut now = BTreeMap::new();
+        for leaf in store::leaves(&self.store.tree.root) {
+            now.insert(leaf.id.clone(), leaf.active_tab_id.clone());
+        }
+        let before = std::mem::replace(&mut self.seen_active_tabs, now.clone());
+        for (pane, tab) in now {
+            let Some(tab) = tab else { continue };
+            if before.get(&pane) != Some(&Some(tab.clone())) {
+                tx.scroll_into_view_in(format!("tab-scroll-{pane}"), format!("tab-{tab}"));
+            }
+        }
     }
 
     pub fn focus_pane(&mut self, pane: &str) {
