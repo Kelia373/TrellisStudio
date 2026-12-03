@@ -755,8 +755,18 @@ fn requires_token_covers_api_prefixes_and_public_paths() {
         "/canvas/disk-changed",
         "/canvas/resolve-conflict",
         "/canvas/crashed",
+        "/html-preview/open",
+        "/html-preview/update",
+        "/html-preview/close",
     ] {
         assert!(requires_token(gated), "{gated} must require the token");
+    }
+    // The preview pages carry their session token in the path instead.
+    for preview in ["/preview/0123/", "/preview/0123/index.html"] {
+        assert!(
+            !requires_token(preview),
+            "{preview} is session-token authed, not bearer gated"
+        );
     }
     // …but the `/canvas/<id>/<token>/*` bundle paths (the canvas token) are
     // exempt from the bearer gate (browser iframes cannot send Authorization
@@ -1555,6 +1565,10 @@ async fn health_reports_no_setup_required_when_onboarded() {
         parsed["setupRequired"], false,
         "a completed server-config.json means the server is onboarded"
     );
+    assert_eq!(
+        parsed["standaloneServer"], true,
+        "standalone router must advertise standaloneServer: true"
+    );
 }
 
 /// Desktop-style state (`server_admin: None`) never probes the file — it
@@ -1578,6 +1592,36 @@ async fn health_reports_no_setup_required_for_desktop_style_state() {
         parsed["setupRequired"], false,
         "desktop shared-live state has no server_admin — the flag stays false"
     );
+    assert_eq!(
+        parsed["standaloneServer"], false,
+        "desktop shared-live state must report standaloneServer: false"
+    );
+    assert_eq!(
+        parsed["runeClient"], false,
+        "a router without the Rune client reports runeClient: false"
+    );
+}
+
+/// `runeClient` mirrors the Rune web client setting the router was built
+/// with, so a client can offer the switch only where `/rune/` exists.
+#[tokio::test]
+async fn health_reports_the_rune_client_setting() {
+    let dir = TempDir::new("health-rune");
+    for on in [true, false] {
+        let resp = test_router_with_fixture(dir.path())
+            .layer(axum::Extension(super::host_routes::RuneClientOn(on)))
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321))))
+                    .body(Body::empty())
+                    .expect("build request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body_json(resp).await["runeClient"], on);
+    }
 }
 
 // --- /server/config presence -------------------------------------------------
@@ -1649,6 +1693,10 @@ async fn server_config_get_returns_the_effective_answers() {
     assert_eq!(config["projectsFile"], "/srv/termul/projects.json");
     assert_eq!(config["allowRemoteWrites"], false);
     assert_eq!(config["updateIntervalSecs"], 21600);
+    assert!(
+        parsed["data"].get("lanHost").is_none(),
+        "loopback bind must omit lanHost: {parsed}"
+    );
 }
 
 // --- gate + write guard --------------------------------------------------------

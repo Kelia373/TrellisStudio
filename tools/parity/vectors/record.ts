@@ -73,6 +73,18 @@ export const dispatchOutcomes: unknown[] = []
 /** What the mocked `setConfigOption` answers, in order; a vector's `context.configReplies`. */
 export const configReplies: unknown[] = []
 
+/**
+ * How the mocked `setMode` and `setModel` answer, in order, as the agent
+ * commands do; a vector's `context.setReplies`.
+ */
+export const setReplies: unknown[] = []
+
+/**
+ * What the mocked `factoryKeyApi.status` answers: whether the host stores a
+ * Factory key, or `{ reject }`; a vector's `context.factoryKey`.
+ */
+export const factoryKey: { stored: unknown } = { stored: false }
+
 /** What the mocked `readComposerOptions` answers; a vector's `context.composerOptions`. */
 export const composerRecord: { saved: unknown } = { saved: null }
 
@@ -89,6 +101,13 @@ export const agentReplies: unknown[] = []
  */
 export const sessionPayloads = new Map<string, unknown>()
 
+/**
+ * What the host's re-read of a session's payload answers
+ * (`reloadSessionPayloadFromHost`), by session id; a vector's
+ * `context.hostPayloads`, shaped like `context.payloads`.
+ */
+export const hostPayloads = new Map<string, unknown>()
+
 /** The app runs native panes (`isTauriContext`); a vector's `context.desktop`. */
 export const platform = { desktop: false }
 
@@ -101,8 +120,24 @@ export const mcpReplies: unknown[] = []
 /** The shared MCP registry watch, once the store started it. */
 export const mcpSharedSync: { apply: ((change: unknown) => void) | null } = { apply: null }
 
+/**
+ * Answers held in flight by a `{ hold: true, release }` reply, oldest first;
+ * a `releaseHeld` step answers the oldest with its `release`.
+ */
+export const heldReplies: Array<() => void> = []
+
 /** Sessions a chat tab shows; a vector's `context.openChatTabs`. */
 export const openChatTabs = new Set<string>()
+
+/**
+ * What the mocked `acpApi.getAgentIdleWindow` answers, oldest first; a
+ * `{ failPush }` entry fails the next `setAgentIdleWindow` instead. A
+ * vector's `context.idleWindow`.
+ */
+export const idleWindowReplies: unknown[] = []
+
+/** The shared `settings/app` watch, once the settings loader started it. */
+export const settingsWatch: { apply: ((change: unknown) => void) | null } = { apply: null }
 
 /** The error code a mocked read fails with, keyed by the read. Wins over `reads`. */
 export const readFailures = new Map<string, string>()

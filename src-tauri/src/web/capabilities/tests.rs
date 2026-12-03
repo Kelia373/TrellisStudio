@@ -23,6 +23,7 @@ const VIEW_ONLY: Capabilities = Capabilities::none(Carrier::Ws);
 const WRITER: Capabilities = Capabilities {
     carrier: Carrier::Ws,
     write: true,
+    host_local: false,
 };
 
 #[test]
@@ -91,6 +92,7 @@ fn view_only_may_read_but_not_mutate() {
         "list_agents",
         "list_acp_catalog",
         "fetch_acp_registry_snapshot",
+        "get_acp_agent_overlay",
         "search_mcp_catalog",
         "describe_mcp_install",
         "get_mcp_catalog_status",
@@ -156,6 +158,7 @@ fn view_only_may_read_but_not_mutate() {
         "rename_antigravity_account",
         "remove_antigravity_account",
         "start_antigravity_account_login",
+        "check_antigravity_usage",
         "switch_project",
         "set_catalog_opt_in",
         "plan_mcp_install",
@@ -265,4 +268,24 @@ fn terminal_view_allow_list_excludes_every_mutation() {
     ] {
         assert!(!terminal_request_is_view(mutation), "{mutation}");
     }
+}
+
+#[test]
+fn only_a_host_local_connection_may_watch_ssh() {
+    let id = identity("dev1");
+    let host_local = Capabilities {
+        host_local: true,
+        ..WRITER
+    };
+    let ssh = json!({ "watch": "ssh", "scope": "" });
+    assert!(!ws_request_permitted("watch", &ssh, VIEW_ONLY, Some(&id)));
+    assert!(!ws_request_permitted("watch", &ssh, WRITER, Some(&id)));
+    assert!(ws_request_permitted("watch", &ssh, host_local, Some(&id)));
+    assert_eq!(
+        ws_request_requirement("watch", &ssh),
+        Requirement::HostLocal
+    );
+    let projects = json!({ "watch": "projects", "scope": "" });
+    assert!(ws_request_permitted("watch", &projects, VIEW_ONLY, Some(&id)));
+    assert!(ws_request_permitted("unwatch", &ssh, VIEW_ONLY, Some(&id)));
 }

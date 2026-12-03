@@ -1,0 +1,934 @@
+//! What the composer draws (`ChatInputBar` and the launcher's composer, Composer V2): the tray
+//! with its raised card (the attachment row, the field, the toolbar with Add, the agent chip
+//! and Send) and the foot row (the working copy and Connectors), with the slash or mention menu
+//! over the tray (`composer-menu.tsx`). The host keeps the field's `TextEdit` and decides what
+//! each press does through [`Hooks`].
+
+use std::rc::Rc;
+
+use rune::{ClipboardContent, El, KeyEvent, PillStyle, TextEdit, Tx, col, el, icon, row, text, text_input};
+use theme::Tokens;
+use theme::icons as i;
+
+use super::field::pill_of;
+pub use super::foot::{Foot, Mode, OnWorkspace, StripMenu, Workspace, WorkspaceAct, WorktreeChoice};
+use super::foot::{phone_strip, worktree};
+use super::menu::{Item, Row, Section};
+use super::{Attachment, Pill};
+use crate::overlay::{HoverCard, Menu, MenuItem, Placement};
+use crate::paint::{pad, shadows};
+use crate::type_::sans;
+use crate::{Button, ButtonSize, ButtonVariant};
+
+type Edit<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut TextEdit>;
+type Act<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
+type OnKey<S> = Rc<dyn Fn(&mut S, &KeyEvent, &mut Tx) -> bool>;
+type OnPaste<S> = Rc<dyn Fn(&mut S, &ClipboardContent, &mut Tx) -> bool>;
+type OnPick<S> = Rc<dyn Fn(&mut S, &Item, &mut Tx)>;
+type OnIndex<S> = Rc<dyn Fn(&mut S, usize)>;
+type OnFlag<S> = Rc<dyn Fn(&mut S, bool)>;
+type OnAdd<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+type OnQueue<S> = Rc<dyn Fn(&mut S, QueueAct, &mut Tx)>;
+type OnAttachment<S> = Rc<dyn Fn(&mut S, AttachAct)>;
+
+/// A staged attachment's chip, or a file drag over the composer (`AttachmentPreviewGroup`,
+/// `useAttachmentDropZone`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttachAct {
+    Remove(usize),
+    /// The pointer rests on (true) or leaves an image chip: its hover card.
+    Hover(usize, bool),
+    /// A tap on an image chip on the phone: the full-screen viewer.
+    View(usize),
+    /// Files dropped on the composer, from another app.
+    Drop(Vec<std::path::PathBuf>),
+    /// A file drag enters (true) or leaves the composer.
+    DropHover(bool),
+}
+
+/// A press in the queued-prompts panel (`PromptQueuePanel`), by queue id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueAct {
+    /// Collapse or expand the list.
+    Toggle,
+    Clear,
+    /// Stop the turn and send this one now.
+    Steer(String),
+    /// Take a text-only prompt back into the draft.
+    Edit(String),
+    Remove(String),
+}
+
+/// One queued prompt's row.
+pub struct QueueRow {
+    pub id: String,
+    pub summary: String,
+    pub editable: bool,
+}
+
+/// What the composer's presses and keys do. `edit` reaches the field's model.
+pub struct Hooks<S> {
+    pub edit: Edit<S>,
+    pub send: Act<S>,
+    /// A press around the field or on the one-line body's empty area: the composer opens and the
+    /// field takes focus (`useComposerFold`'s `onMouseDown`).
+    pub open: Act<S>,
+    pub cancel: Act<S>,
+    /// The field changed: the host reads the trigger again.
+    pub changed: Act<S>,
+    /// A key while the field has focus, before the editor (the open menu's keys).
+    pub key: OnKey<S>,
+    pub paste: OnPaste<S>,
+    pub pick: OnPick<S>,
+    pub hover: OnIndex<S>,
+    pub back: Act<S>,
+    /// The add menu: open it (true) or close it.
+    pub add_menu: OnFlag<S>,
+    /// The phone's + opens the host's Add to chat sheet instead of the menu.
+    pub add_sheet: Act<S>,
+    /// An add-menu row: `@`, `/`, a tool id, or `attach`.
+    pub add: OnAdd<S>,
+    /// The agent chip: open its menu (true) or close it.
+    pub agent: OnFlag<S>,
+    /// An agent menu row, by config id.
+    pub pick_agent: OnAdd<S>,
+    /// A chat's agent switch: an agent row, the cancel button, Wait or Cancel turn and switch.
+    pub switch: super::agent_menu::OnSwitch<S>,
+    /// The agent and model selector (`SelectorPanelV2`), when the host draws it.
+    pub selector: super::selector::SelectorHooks<S>,
+    /// The account chips' presses.
+    pub account: super::account_chip::OnAccount<S>,
+    pub attachment: OnAttachment<S>,
+    pub queue: OnQueue<S>,
+    /// The mode chip and the context ring.
+    pub control: super::controls::OnControl<S>,
+    /// The launcher's Workspace strip (Current checkout, Existing or New worktree).
+    pub workspace: OnWorkspace<S>,
+    /// The foot row's Connectors menu.
+    pub connectors: super::connectors::OnConnectors<S>,
+}
+
+impl<S> Clone for Hooks<S> {
+    fn clone(&self) -> Self {
+        Hooks {
+            edit: self.edit.clone(),
+            send: self.send.clone(),
+            open: self.open.clone(),
+            cancel: self.cancel.clone(),
+            changed: self.changed.clone(),
+            key: self.key.clone(),
+            paste: self.paste.clone(),
+            pick: self.pick.clone(),
+            hover: self.hover.clone(),
+            back: self.back.clone(),
+            add_menu: self.add_menu.clone(),
+            add_sheet: self.add_sheet.clone(),
+            add: self.add.clone(),
+            agent: self.agent.clone(),
+            pick_agent: self.pick_agent.clone(),
+            switch: self.switch.clone(),
+            selector: self.selector.clone(),
+            account: self.account.clone(),
+            attachment: self.attachment.clone(),
+            queue: self.queue.clone(),
+            control: self.control.clone(),
+            workspace: self.workspace.clone(),
+            connectors: self.connectors.clone(),
+        }
+    }
+}
+
+/// The open menu: its rows, the highlighted row and the panel's title (a drilled-in panel).
+pub struct MenuView {
+    pub sections: Vec<Section>,
+    pub highlight: usize,
+    pub title: Option<String>,
+    /// The Explorer folder under the title, relative to the project.
+    pub crumb: String,
+    pub empty: &'static str,
+}
+
+/// Where the composer sits: the launcher's start screen, a running chat, or the phone's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Start,
+    Chat,
+    Phone,
+}
+
+/// The docked chat composer opens on focus (`useComposerFold`): one line at rest (`+`, the
+/// mode glyph, the field, the model name, the ring and Send), two rows while its field has
+/// focus or it holds a draft. Off for the launcher and the phone, which always show two rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    Off,
+    Rest,
+    Open,
+}
+
+/// A row of the agent chip's menu.
+pub struct AgentChoice {
+    pub id: String,
+    pub name: String,
+    pub picked: bool,
+    /// The agent identity behind the row; model rows carry none.
+    pub visual: Option<crate::agent_icon::AgentIconData>,
+}
+
+pub struct Spec<'a> {
+    /// Keys the composer's parts (`{key}-tray`, `{key}-field`, `{key}-send`).
+    pub key: String,
+    pub edit: &'a TextEdit,
+    pub place: Place,
+    pub fold: Fold,
+    pub busy: bool,
+    pub disabled: bool,
+    pub placeholder: String,
+    /// The agent chip's text, when the host shows one.
+    pub agent: Option<String>,
+    /// The identity behind the chip's glyph.
+    pub agent_visual: Option<crate::agent_icon::AgentIconData>,
+    /// The agents the chip's menu offers; none, and the chip only reports its press.
+    pub agents: Vec<AgentChoice>,
+    /// The shared agent-logo resolver and raster cache.
+    pub agent_icons: Option<&'a crate::agent_icon::AgentIcons>,
+    pub agent_open: bool,
+    /// A chat's agent switch; the launcher has none.
+    pub switch: Option<super::agent_menu::SwitchView>,
+    /// The agent and model selector; when set it replaces the plain agent menu.
+    pub selector: Option<super::selector::SelectorSpec<'a>>,
+    /// The Claude, Codex or Antigravity account chip of the agent the composer runs.
+    pub accounts: Vec<super::account_chip::AccountChipView>,
+    /// The working copy under the card.
+    pub foot: Foot,
+    /// The desktop foot row's Connectors menu.
+    pub connectors: super::connectors::Connectors,
+    pub attachments: &'a [Attachment],
+    /// Each attachment's picture, when it has one and it has decoded.
+    pub thumbs: Vec<Option<rune::Image>>,
+    /// The image chip whose hover card shows.
+    pub attachment_hover: Option<usize>,
+    /// A file drag is over the composer (`dragActive`): the drop overlay shows.
+    pub drop_active: bool,
+    pub menu: Option<MenuView>,
+    pub add_open: bool,
+    pub tools_open: bool,
+    /// The shared-element id the tray flies under: the launcher's composer and the chat it
+    /// starts carry the same one, so the card moves from the start block to the chat's dock.
+    pub matched: Option<String>,
+    /// The chat's queued prompts, sent top to bottom after the running turn.
+    pub queue: Vec<QueueRow>,
+    pub queue_open: bool,
+    /// The approval the chat waits on (`PermissionPrompt`), drawn under the queue.
+    pub prompt: Option<El>,
+    /// A chat's modes, for the chip right of `+`.
+    pub mode: Option<super::controls::ModeView>,
+    /// A chat's context window, for the ring.
+    pub usage: Option<super::controls::UsageView>,
+    /// The launcher's agent update action (`AgentUpdateCta`): left of the agent chip, and on
+    /// the phone just before Send.
+    pub cta: Option<El>,
+}
+
+pub const PLACEHOLDER: &str = "Ask anything… (/ for commands, @ for files and chats)";
+pub const PHONE_PLACEHOLDER: &str = "Ask anything…";
+
+/// A Troupe tool's glyph (`TERMUL_TOOL_ICONS`).
+pub fn tool_icon(id: &str) -> &'static rune::Icon {
+    match id {
+        "browser" => &i::GLOBE,
+        "canvas" => &i::PALETTE,
+        "automations" => &i::ZAP,
+        _ => &i::BOT,
+    }
+}
+
+fn pill_look(t: &Tokens, id: &str) -> PillStyle {
+    let c = &t.colors;
+    let glyph: &'static rune::Icon = match pill_of(id) {
+        Some(Pill::Skill { .. }) => &i::SPARKLES,
+        Some(Pill::Command { .. }) => &i::TERMINAL,
+        Some(Pill::File { abs_path, .. }) if abs_path.ends_with('/') => &i::FOLDER,
+        Some(Pill::File { .. }) => &i::FILE_TEXT,
+        Some(Pill::Context { .. } | Pill::Conversation { .. }) => &i::MESSAGE_SQUARE,
+        Some(Pill::Tool { id }) => tool_icon(&id),
+        None => &i::FILE_TEXT,
+    };
+    let ink = if matches!(pill_of(id), Some(Pill::Skill { .. })) {
+        c.primary
+    } else {
+        c.foreground
+    };
+    PillStyle::default().bg(c.muted).fg(ink).icon(glyph)
+}
+
+fn field<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) -> El {
+    let c = &t.colors;
+    // The editor's min and max height (`CHAT_START_INPUT_*`, 26 to 78 in a chat,
+    // `COMPOSER_PHONE_INPUT_*`); 14 px text on 1.625 lines, 16 px on the phone.
+    // Opens on focus: up to six lines (`COMPOSER_FOLD_MAX_HEIGHT`).
+    let (min_h, max_h, font) = match (spec.place, spec.fold) {
+        (Place::Start, _) => (40.0, 160.0, sans(14.0, 400.0, 22.75)),
+        (Place::Chat, Fold::Off) => (26.0, 78.0, sans(14.0, 400.0, 22.75)),
+        (Place::Chat, _) => (26.0, 22.75 * 6.0, sans(14.0, 400.0, 22.75)),
+        (Place::Phone, _) => (24.0, 120.0, sans(16.0, 400.0, 24.0)),
+    };
+    let (edit, change, key, paste, submit) = (
+        hooks.edit.clone(),
+        hooks.changed.clone(),
+        hooks.key.clone(),
+        hooks.paste.clone(),
+        hooks.send.clone(),
+    );
+    let input = text_input(spec.edit, font)
+        .key(format!("{}-field", spec.key))
+        .label("Message")
+        .placeholder(spec.placeholder.clone(), c.muted_foreground)
+        .color(c.foreground)
+        .w_full()
+        .pill_style(move |id| pill_look(t, id))
+        .on_edit(rune::edit_access(move |s: &mut S| edit(s)))
+        .on_input_change(move |s: &mut S, tx| change(s, tx))
+        .on_input_key(move |s: &mut S, k, tx| key(s, k, tx))
+        .on_input_paste(move |s: &mut S, content, tx| paste(s, content, tx))
+        .on_submit(move |s: &mut S, tx| submit(s, tx))
+        .disabled(spec.disabled);
+    rune::auto_grow(input, 1, 8).min_h(min_h).max_h(max_h)
+}
+
+fn send_button<S: 'static>(t: &'static Tokens, spec: &Spec, can_send: bool, hooks: &Hooks<S>) -> El {
+    let phone = spec.place == Place::Phone;
+    let size = if phone { 36.0 } else { 32.0 };
+    let key = format!("{}-send", spec.key);
+    if spec.busy && !can_send {
+        let cancel = hooks.cancel.clone();
+        return Button::icon_only(&i::SQUARE, "Cancel turn", ButtonSize::IconSm)
+            .variant(ButtonVariant::Composer)
+            .build(t)
+            .key(key)
+            .w(size)
+            .h(size)
+            .on_press_tx(move |s: &mut S, tx| cancel(s, tx));
+    }
+    let send = hooks.send.clone();
+    let label = if spec.busy { "Queue message" } else { "Send message" };
+    Button::icon_only(&i::ARROW_UP, label, ButtonSize::IconSm)
+        .variant(ButtonVariant::Composer)
+        .disabled(!can_send)
+        .build(t)
+        .key(key)
+        .w(size)
+        .h(size)
+        .on_press_tx(move |s: &mut S, tx| send(s, tx))
+}
+
+fn add_button<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, layer: &mut Vec<El>) -> El {
+    let c = &t.colors;
+    if spec.place == Place::Phone {
+        // Composer V2 phone (Paper "2.6b"): a 36-point ghost button with a 20-point glyph.
+        let sheet = hooks.add_sheet.clone();
+        return row()
+            .key(format!("{}-add", spec.key))
+            .w(36.0)
+            .h(36.0)
+            .center()
+            .radius(10.0)
+            .role("button")
+            .label("Add to chat")
+            .focusable(!spec.disabled)
+            .child(icon(&i::PLUS, 20.0).color(c.muted_foreground))
+            .on_press_tx(move |s: &mut S, tx| sheet(s, tx));
+    }
+    let open = hooks.add_menu.clone();
+    let trigger = row()
+        .key(format!("{}-add", spec.key))
+        .w(32.0)
+        .h(32.0)
+        .center()
+        .role("button")
+        .label("Add to chat")
+        .focusable(!spec.disabled)
+        .child(icon(&i::PLUS, 16.0).color(c.muted_foreground))
+        .on_press(move |s: &mut S| open(s, true));
+    let pick = |id: &'static str| {
+        let add = hooks.add.clone();
+        move |s: &mut S, tx: &mut Tx| add(s, id, tx)
+    };
+    let mut tools = Menu::new(format!("{}-tools", spec.key))
+        .label("Ask the agent to use")
+        .width(256.0)
+        .open(spec.tools_open);
+    for tool in super::wire::TOOLS {
+        tools = tools.item(MenuItem::new(tool.label).on_select_tx(pick(tool.id)));
+    }
+    let close = hooks.add_menu.clone();
+    Menu::new(format!("{}-add-menu", spec.key))
+        .name("Add to chat")
+        .width(224.0)
+        .placement(Placement::TopStart)
+        .item(
+            MenuItem::new("Add files or photos")
+                .icon(&i::PAPERCLIP)
+                .on_select_tx(pick("attach")),
+        )
+        .item(MenuItem::new("Mention").shortcut("@").on_select_tx(pick("@")))
+        .item(MenuItem::new("Slash commands").shortcut("/").on_select_tx(pick("/")))
+        .separator()
+        .item(
+            MenuItem::new("Troupe tools")
+                .disabled(spec.disabled)
+                .submenu(tools)
+                .on_select_tx(pick("tools")),
+        )
+        .open(spec.add_open)
+        .on_close(move |s: &mut S| close(s, false))
+        .build(t, layer, trigger)
+}
+
+/// A 22-point icon action of a queue row.
+fn queue_icon<S: 'static>(t: &Tokens, key: String, glyph: &'static rune::Icon, label: &str, act: QueueAct, hooks: &Hooks<S>) -> El {
+    let c = &t.colors;
+    let on = hooks.queue.clone();
+    row()
+        .key(key)
+        .w(22.0)
+        .h(22.0)
+        .center()
+        .radius(6.0)
+        .role("button")
+        .label(label.to_owned())
+        .hover(c.foreground.alpha(0.08))
+        .child(icon(glyph, 14.0).color(c.muted_foreground))
+        .on_press_tx(move |s: &mut S, tx| on(s, act.clone(), tx))
+}
+
+/// `PromptQueuePanel`: "N queued" (it collapses the list) and Clear, then a row per prompt
+/// with Steer, Edit and Remove, shown on hover. A hairline closes it off from the field.
+fn queue_panel<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>) -> Option<El> {
+    if spec.queue.is_empty() {
+        return None;
+    }
+    let c = &t.colors;
+    let key = &spec.key;
+    let toggle = hooks.queue.clone();
+    let header = row()
+        .key(format!("{key}-queue-head"))
+        .w_full()
+        .min_h(28.0)
+        .pr(3.0)
+        .gap(6.0)
+        .items_center()
+        .child(
+            row()
+                .key(format!("{key}-queue-toggle"))
+                .grow(1.0)
+                .min_w(0.0)
+                .h(28.0)
+                .pl(8.0)
+                .gap(6.0)
+                .items_center()
+                .role("button")
+                .label(format!("{} queued", spec.queue.len()))
+                .child(
+                    row().w(16.0).h(16.0).center().child(
+                        icon(if spec.queue_open { &i::CHEVRON_DOWN } else { &i::CHEVRON_RIGHT }, 14.0)
+                            .color(c.muted_foreground),
+                    ),
+                )
+                .child(
+                    text(format!("{} queued", spec.queue.len()))
+                        .font(sans(12.0, 500.0, 16.0))
+                        .color(c.muted_foreground),
+                )
+                .on_press_tx(move |s: &mut S, tx| toggle(s, QueueAct::Toggle, tx)),
+        )
+        .child(queue_icon(t, format!("{key}-queue-clear"), &i::X, "Clear queue", QueueAct::Clear, hooks));
+    let mut panel = crate::paint::pad(col().key(format!("{key}-queue")).w_full().gap(2.0), [6.0; 4]).child(header);
+    if spec.queue_open {
+        for (n, item) in spec.queue.iter().enumerate() {
+            let steer = hooks.queue.clone();
+            let id = item.id.clone();
+            let mut actions = row()
+                .gap(2.0)
+                .items_center()
+                .child(
+                    row()
+                        .key(format!("{key}-queue-steer-{n}"))
+                        .h(22.0)
+                        .px(8.0)
+                        .center()
+                        .radius(6.0)
+                        .fill(c.muted)
+                        .border(0.5, c.border)
+                        .role("button")
+                        .label("Steer")
+                        .child(text("Steer").font(sans(12.0, 500.0, 16.0)).color(c.foreground))
+                        .on_press_tx(move |s: &mut S, tx| steer(s, QueueAct::Steer(id.clone()), tx)),
+                );
+            if item.editable {
+                actions = actions.child(queue_icon(t, format!("{key}-queue-edit-{n}"), &i::EDIT, "Edit", QueueAct::Edit(item.id.clone()), hooks));
+            }
+            actions = actions.child(queue_icon(t, format!("{key}-queue-remove-{n}"), &i::TRASH2, "Remove", QueueAct::Remove(item.id.clone()), hooks));
+            panel = panel.child(
+                row()
+                    .key(format!("{key}-queue-row-{n}"))
+                    .w_full()
+                    .min_h(28.0)
+                    .pl(8.0)
+                    .pr(3.0)
+                    .gap(6.0)
+                    .items_center()
+                    .radius(8.0)
+                    .hover(c.foreground.alpha(0.06))
+                    .hover_group()
+                    .child(el().w(16.0).h(16.0))
+                    .child(
+                        text(item.summary.clone())
+                            .font(sans(12.0, 400.0, 20.0))
+                            .color(c.muted_foreground)
+                            .truncate()
+                            .shrink()
+                            .grow(1.0),
+                    )
+                    .child(actions.group_opacity(0.0, 1.0)),
+            );
+        }
+    }
+    Some(col().w_full().child(panel).child(el().w_full().h(0.5).fill(c.border)))
+}
+
+/// A picture `w` by `h` points at most, its aspect kept; a muted box until it decodes.
+pub fn picture(image: Option<&rune::Image>, w: f32, h: f32) -> El {
+    let Some((image, [iw, ih])) = image.and_then(|i| i.size().map(|n| (i, n))) else {
+        return el().w(w).h(h);
+    };
+    let scale = (w / iw.max(1) as f32).min(h / ih.max(1) as f32);
+    el().w(iw as f32 * scale).h(ih as f32 * scale).pixels(image.pixels())
+}
+
+/// `AttachmentPreviewGroup`: a chip per staged attachment (32 points, a 20-point picture or a
+/// file glyph, the name, remove). An image chip shows its picture in a hover card on the
+/// desktop and opens the full-screen viewer on a tap on the phone.
+fn attachments<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, layer: &mut Vec<El>) -> Option<El> {
+    if spec.attachments.is_empty() {
+        return None;
+    }
+    let c = &t.colors;
+    let phone = spec.place == Place::Phone;
+    let chips: Vec<El> = spec.attachments.iter().enumerate().map(|(n, a)| {
+        let thumb = spec.thumbs.get(n).cloned().flatten();
+        let has_picture = a.has_preview();
+        let name = a.chip_name();
+        let label = super::attach::aria_label(a.name());
+        let lead = if has_picture {
+            row()
+                .w(20.0)
+                .h(20.0)
+                .center()
+                .radius(4.0)
+                .fill(c.background)
+                .clip_rounded(4.0)
+                .child(picture(thumb.as_ref(), 20.0, 20.0))
+        } else {
+            let glyph = if super::attach::is_image_mime(match a {
+                Attachment::Image { mime_type, .. } | Attachment::FileRef { mime_type, .. } | Attachment::FileEmbed { mime_type, .. } => mime_type,
+            }) {
+                &i::IMAGE_ICON
+            } else {
+                &i::FILE_TEXT
+            };
+            row().w(20.0).h(20.0).center().radius(4.0).fill(c.background).child(icon(glyph, 12.0).color(c.muted_foreground))
+        };
+        let mut info = row()
+            .key("info")
+            .gap(6.0)
+            .items_center()
+            .min_w(0.0)
+            .child(lead)
+            .child(
+                text(name.clone())
+                    .font(sans(if phone { 15.0 } else { 12.0 }, 500.0, 16.0))
+                    .color(c.foreground)
+                    .truncate()
+                    .max_w(160.0),
+            );
+        if has_picture {
+            info = info.role("button").label(label.clone());
+            if phone {
+                // A 44-point tap target on the phone (DESIGN.md).
+                info = info.min_h(44.0).min_w(44.0);
+                let open = hooks.attachment.clone();
+                info = info.on_press(move |s: &mut S| open(s, AttachAct::View(n)));
+            }
+        }
+        let info = if has_picture && !phone {
+            let hover = hooks.attachment.clone();
+            let mut card = HoverCard::new(format!("{}-attachment-{n}-preview", spec.key), info)
+                .placement(Placement::Top)
+                .open(spec.attachment_hover == Some(n))
+                .on_toggle(move |s: &mut S, on| hover(s, AttachAct::Hover(n, on)));
+            card = card.child(row().w_full().h(128.0).center().child(picture(thumb.as_ref(), 222.0, 128.0)));
+            card.build(t, layer)
+        } else {
+            info
+        };
+        let remove = hooks.attachment.clone();
+        let remove_size = if phone { 44.0 } else { 20.0 };
+        row()
+            .key(format!("{}-attachment-{n}", spec.key))
+            .h(if phone { 44.0 } else { 32.0 })
+            .pl(8.0)
+            .pr(4.0)
+            .gap(6.0)
+            .items_center()
+            .radius(8.0)
+            .fill(c.muted)
+            .help(a.name().to_owned())
+            .child(info)
+            .child(
+                row()
+                    .key("remove")
+                    .w(remove_size)
+                    .h(remove_size)
+                    .center()
+                    .role("button")
+                    .label(format!("Remove {label}"))
+                    .focusable(!spec.disabled)
+                    .child(icon(&i::X, 12.0).color(c.muted_foreground))
+                    .on_press(move |s: &mut S| remove(s, AttachAct::Remove(n))),
+            )
+    }).collect();
+    Some(
+        row()
+            .key(format!("{}-attachments", spec.key))
+            .w_full()
+            .gap(6.0)
+            .pt(10.0)
+            .px(10.0)
+            .wrap()
+            .children(chips),
+    )
+}
+
+/// `ComposerDropOverlay`: over the tray while a file drag is on it.
+fn drop_overlay(t: &Tokens, key: &str, radius: f32) -> El {
+    let c = &t.colors;
+    row()
+        .key(format!("{key}-drop-overlay"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .gap(8.0)
+        .radius(radius)
+        .border(2.0, c.primary.alpha(0.6))
+        .fill(c.background.alpha(0.8))
+        .child(icon(&i::PAPERCLIP, 16.0).color(c.foreground))
+        .child(text("Drop files to attach").font(sans(14.0, 500.0, 20.0)).color(c.foreground))
+}
+
+fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, lit: bool, hooks: &Hooks<S>) -> El {
+    let c = &t.colors;
+    let (glyph, tint, drill): (Option<&'static rune::Icon>, _, bool) = match &item.row {
+        Row::Skill(_) => (Some(&i::SPARKLES), c.primary, false),
+        Row::Command { .. } => (Some(&i::TERMINAL), c.muted_foreground, false),
+        Row::Conversations | Row::Chat(_) => (
+            Some(&i::MESSAGE_SQUARE),
+            c.muted_foreground,
+            matches!(item.row, Row::Conversations),
+        ),
+        Row::Explorer => (Some(&i::FOLDER), c.muted_foreground, true),
+        Row::Dir(_) => (Some(&i::FOLDER), c.muted_foreground, true),
+        Row::UseFolder(_) => (Some(&i::FOLDER), c.muted_foreground, false),
+        Row::File(_) => (Some(&i::FILE), c.muted_foreground, false),
+    };
+    let dimmed = matches!(&item.row, Row::Dir(e) | Row::File(e) if e.ignored);
+    let tile = matches!(item.row, Row::Conversations | Row::Explorer);
+    let mut e = row()
+        .key(format!("{key}-row-{n}"))
+        .w_full()
+        .min_h(44.0)
+        .px(8.0)
+        .gap(8.0)
+        .items_center()
+        .radius(8.0)
+        .role("option");
+    if lit {
+        e = e.fill(c.foreground.alpha(0.06));
+    }
+    if let Some(g) = glyph {
+        let glyph = icon(g, 14.0).color(if tile { c.foreground } else { tint });
+        e = e.child(if tile {
+            row().w(24.0).h(24.0).center().radius(6.0).fill(c.muted).child(glyph)
+        } else {
+            glyph
+        });
+    }
+    e = e.child(
+        text(item.label.clone())
+            .font(sans(12.0, 500.0, 16.0))
+            .color(if dimmed { c.muted_foreground } else { c.foreground })
+            .truncate(),
+    );
+    if let Row::Command { hint: Some(hint), .. } = &item.row {
+        e = e.child(
+            text(hint.clone())
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.muted_foreground)
+                .truncate(),
+        );
+    }
+    if let Some(d) = &item.description {
+        e = e.child(
+            text(d.clone())
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.muted_foreground)
+                .truncate()
+                .shrink()
+                .grow(1.0),
+        );
+    } else {
+        e = e.child(el().grow(1.0));
+    }
+    if drill {
+        e = e.child(icon(&i::CHEVRON_RIGHT, 14.0).color(c.muted_foreground));
+    }
+    let (pick, hover, picked) = (hooks.pick.clone(), hooks.hover.clone(), item.clone());
+    e.on_press_tx(move |s: &mut S, tx| pick(s, &picked, tx))
+        .on_hover(move |s: &mut S| hover(s, n))
+}
+
+fn menu_surface<S: 'static>(t: &'static Tokens, key: &str, menu: &MenuView, hooks: &Hooks<S>) -> El {
+    let c = &t.colors;
+    let mut list = col()
+        .key(format!("{key}-list"))
+        .w_full()
+        .max_h(256.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
+    let mut n = 0;
+    for (s, section) in menu.sections.iter().enumerate() {
+        let mut group = col().key(format!("{key}-section-{s}")).w_full();
+        if let Some(h) = &section.heading {
+            group = group.child(pad(
+                text(h.clone()).font(sans(12.0, 500.0, 16.0)).color(c.muted_foreground),
+                [8.0, 8.0, 4.0, 8.0],
+            ));
+        }
+        if let Some(notice) = &section.notice {
+            group = group.child(pad(
+                text(notice.clone()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground),
+                [6.0, 8.0, 6.0, 8.0],
+            ));
+        }
+        for item in &section.items {
+            group = group.child(menu_row(t, key, n, item, n == menu.highlight, hooks));
+            n += 1;
+        }
+        list = list.child(group);
+    }
+    if n == 0 && menu.sections.iter().all(|s| s.notice.is_none()) {
+        list = list.child(pad(
+            text(menu.empty).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground),
+            [6.0, 8.0, 6.0, 8.0],
+        ));
+    }
+    let mut surface = crate::overlay::popover_surface(
+        t,
+        pad(col().key(format!("{key}-menu")).role("listbox").w_full(), [4.0; 4]),
+        12.0,
+    );
+    if let Some(title) = &menu.title {
+        let back = hooks.back.clone();
+        surface = surface.child(
+            row()
+                .key(format!("{key}-menu-back"))
+                .min_h(44.0)
+                .px(8.0)
+                .gap(6.0)
+                .items_center()
+                .role("button")
+                .label("Back")
+                .child(icon(&i::CHEVRON_LEFT, 12.0).color(c.foreground))
+                .child(text(title.clone()).font(sans(12.0, 600.0, 16.0)).color(c.foreground))
+                .child(
+                    text(menu.crumb.clone())
+                        .font(sans(12.0, 400.0, 16.0))
+                        .color(c.muted_foreground)
+                        .truncate()
+                        .shrink(),
+                )
+                .on_press_tx(move |s: &mut S, tx| back(s, tx)),
+        );
+    }
+    surface.child(list)
+}
+
+/// The composer: the open menu over the tray, then the tray, with the add menu's surface
+/// anchored out of flow (no ancestor of a composer clips).
+pub fn composer<S: 'static>(t: &'static Tokens, mut spec: Spec, hooks: &Hooks<S>) -> El {
+    let mut layer = Vec::new();
+    let layer = &mut layer;
+    let c = &t.colors;
+    let can_send = !spec.disabled && (!super::doc::js_trim(&spec.edit.text).is_empty() || !spec.attachments.is_empty());
+    let rest = spec.fold == Fold::Rest;
+    // Opens on focus, open: 16 above the field, 18 left, 14 right, 10 above the toolbar.
+    let (row_pad, toolbar_pad) = match (spec.place, spec.fold) {
+        (Place::Start, _) => ([12.0, 8.0, 4.0, 14.0], [0.0, 8.0, 8.0, 8.0]),
+        (Place::Chat, Fold::Off) => ([16.0, 10.0, 10.0, 18.0], [0.0, 8.0, 8.0, 8.0]),
+        (Place::Chat, Fold::Open) => ([16.0, 14.0, 10.0, 18.0], [0.0, 8.0, 8.0, 8.0]),
+        (Place::Chat, Fold::Rest) => ([0.0; 4], [8.0; 4]),
+        (Place::Phone, _) => ([11.0, 14.0, 2.0, 16.0], [0.0, 6.0, 6.0, 4.0]),
+    };
+    let input_row = pad(row().key(format!("{}-row", spec.key)).gap(4.0).items_start(), row_pad)
+        .child(col().grow(1.0).min_w(0.0).child(field(t, &spec, hooks)));
+    // At rest the row is the toolbar's middle, between its two groups.
+    let input_row = if rest { input_row.grow(1.0).min_w(0.0) } else { input_row.w_full() };
+    let input_row = if spec.fold == Fold::Off {
+        let field_key = format!("{}-field", spec.key);
+        input_row.on_press_tx(move |_: &mut S, tx| tx.focus(field_key.clone(), false))
+    } else {
+        let open = hooks.open.clone();
+        input_row.on_press_tx(move |s: &mut S, tx| open(s, tx))
+    };
+    let ring = spec.usage.filter(|u| u.shown()).map(|u| super::controls::context_ring(t, &spec.key, &u, &hooks.control, layer));
+    // The ring sits on the field's first line; opens on focus (and the phone) put it by Send.
+    let (input_row, end_ring) = match ring {
+        Some(ring) if spec.place != Place::Phone && spec.fold == Fold::Off => (input_row.child(ring.mr(-8.0).my(-3.0)), None),
+        ring => (input_row, ring),
+    };
+    let mut start = row()
+        .key(format!("{}-tools-start", spec.key))
+        .gap(6.0)
+        .items_center()
+        .child(add_button(t, &spec, hooks, layer));
+    if let Some(mode) = spec.mode.as_ref().filter(|m| !m.modes.is_empty() && spec.place != Place::Phone) {
+        start = start.child(super::controls::mode_chip(t, &spec.key, mode, rest, &hooks.control, layer));
+    }
+    let mut end = row()
+        .key(format!("{}-tools-end", spec.key))
+        .gap(4.0)
+        .items_center()
+        .min_w(0.0);
+    let cta = spec.cta.take();
+    let (cta, phone_cta) = if spec.place == Place::Phone { (None, cta) } else { (cta, None) };
+    if let Some(cta) = cta {
+        end = end.child(cta);
+    }
+    if let Some(selector) = &spec.selector {
+        let close = hooks.agent.clone();
+        let chip = super::selector::selector_chip(t, selector, rest, &hooks.selector, move |s: &mut S| close(s, false), layer);
+        if spec.place == Place::Phone {
+            start = start.child(chip);
+        } else {
+            end = end.child(chip);
+        }
+    } else if let Some(agent) = &spec.agent {
+        let chip = super::agent_menu::agent_chip(t, &spec, agent, hooks, layer);
+        if spec.place == Place::Phone {
+            start = start.child(chip);
+        } else {
+            end = end.child(chip);
+        }
+    }
+    // `ClaudeAccountChip` and its twins: right of the mode chip (on the phone, of the pill).
+    for account in &spec.accounts {
+        start = start.child(super::account_chip::account_chip(t, &spec.key, account, &hooks.account, layer));
+    }
+    if let Some(ring) = end_ring {
+        end = end.child(ring);
+    }
+    if let Some(cta) = phone_cta {
+        end = end.child(cta);
+    }
+    end = end.child(send_button(t, &spec, can_send, hooks));
+    let toolbar = pad(
+        row()
+            .key(format!("{}-toolbar", spec.key))
+            .w_full()
+            .items_center()
+            .justify_between(),
+        toolbar_pad,
+    )
+    .child(start);
+    let (toolbar, input_row) = if rest {
+        // The body's empty area (between and around the groups) opens it too.
+        let open = hooks.open.clone();
+        let toolbar = toolbar.gap(6.0).child(input_row).on_press_tx(move |s: &mut S, tx| open(s, tx));
+        (toolbar, None)
+    } else {
+        (toolbar, Some(input_row))
+    };
+    let toolbar = toolbar.child(end);
+    let mut card = col().key(format!("{}-card", spec.key)).w_full();
+    // `ComposerBeamShell`: the light runs round the phone's card, or the desktop tray below.
+    if spec.busy && spec.place == Place::Phone {
+        card = card.child(super::beam::beam(t, &spec.key, 20.0, c.popover));
+    }
+    if let Some(queue) = queue_panel(t, &spec, hooks) {
+        card = card.child(queue);
+    }
+    if let Some(prompt) = spec.prompt.take() {
+        card = card.child(prompt);
+    }
+    if let Some(row) = attachments(t, &spec, hooks, layer) {
+        card = card.child(row);
+    }
+    card = card.children(input_row).child(toolbar);
+    let tray = if spec.place == Place::Phone {
+        let card = shadows(card.radius(20.0).fill(c.popover), &t.shadows.shadow_control);
+        match &spec.foot {
+            Foot::Launcher { branch, workspace } => {
+                let strip = phone_strip(t, &spec.key, branch.as_deref(), workspace.as_ref(), &hooks.workspace, layer);
+                col().key(format!("{}-tray", spec.key)).w_full().child(card).children(strip)
+            }
+            Foot::Chat { .. } | Foot::Quick => card.key(format!("{}-tray", spec.key)),
+        }
+    } else {
+        let card = shadows(card.radius(14.0).fill(c.popover), &t.shadows.shadow_control);
+        let foot = row()
+            .key(format!("{}-foot", spec.key))
+            .w_full()
+            .h(40.0)
+            .px(8.0)
+            .gap(16.0)
+            .items_center()
+            .justify_between()
+            .child(worktree(t, &spec.key, &spec.foot, &hooks.workspace, layer))
+            .child(super::connectors::button(t, &spec.key, &spec.connectors, &hooks.connectors, layer));
+        col()
+            .key(format!("{}-tray", spec.key))
+            .w_full()
+            .radius(20.0)
+            .border(0.5, c.border)
+            .fill(c.card)
+            .px(6.0)
+            .pt(6.0)
+            .children(spec.busy.then(|| super::beam::beam(t, &spec.key, 20.0, c.card)))
+            .child(card)
+            .child(foot)
+    };
+    // `useAttachmentDropZone`: files dragged from another app attach to this composer.
+    let tray = if spec.disabled {
+        tray
+    } else {
+        let (drop, hover) = (hooks.attachment.clone(), hooks.attachment.clone());
+        let tray = tray
+            .on_drop_files(move |s: &mut S, files, _| drop(s, AttachAct::Drop(files.to_vec())))
+            .on_drop_hover(move |s: &mut S, over, _| hover(s, AttachAct::DropHover(over)));
+        if spec.drop_active {
+            tray.child(drop_overlay(t, &spec.key, 20.0))
+        } else {
+            tray
+        }
+    };
+    let tray = match &spec.matched {
+        Some(id) => tray.matched(id.as_str()),
+        None => tray,
+    };
+    let mut host = col().key(spec.key.clone()).w_full();
+    if let Some(menu) = &spec.menu {
+        let over = menu_surface(t, &spec.key, menu, hooks).pin(Some(8.0), None, Some(8.0), Some(4.0));
+        host = host.child(row().key(format!("{}-menu-host", spec.key)).w_full().h(0.0).child(over));
+    }
+    host.child(tray).children(std::mem::take(layer))
+}

@@ -11,6 +11,7 @@ import { useAntigravityLimitProbe } from '@/components/chat/antigravity-account/
 import { useClaudeLimitActions } from '@/components/chat/claude-account/limit-actions'
 import { useCodexLimitActions } from '@/components/chat/codex-account/limit-actions'
 import { useCodexLimitProbe } from '@/components/chat/codex-account/limit-probe'
+import { ComuConsentCardHost } from '@/components/comu/ComuConsentCardHost'
 import { DirectoryPicker } from '@/components/DirectoryPicker'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { ExternalLinkConfirmHost } from '@/components/external-link/ExternalLinkConfirm'
@@ -23,6 +24,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { WhatsNewModal } from './components/WhatsNewModal'
 import { useAcpUpdateChecks } from './hooks/use-acp-update-checks'
 import { useAgentChatNotification } from './hooks/use-agent-chat-notification'
+import { useAgentOverlayLoader } from './hooks/use-agent-overlay'
 import { useAppSettingsLoader } from './hooks/use-app-settings'
 import { useAutomationProposals } from './hooks/use-automation-proposals'
 import { useAppliedColorThemeSync } from './hooks/use-color-theme'
@@ -85,6 +87,7 @@ import { useAppliedUiZoomSync } from './hooks/use-ui-zoom'
 import { useUpdateCheck } from './hooks/use-updater'
 import { useVisibilityState } from './hooks/use-visibility-state'
 import { useWorktreeBranchRenamed } from './hooks/use-worktree-branch-renamed'
+import { useRuneFallbackNotice } from './pages/app-preferences/rune-fallback-notice'
 
 // Hook to prevent Alt key from showing the default browser menu bar.
 // Only needed on Windows — on macOS, Alt/Option is used for typing special characters.
@@ -145,6 +148,8 @@ function AppEffects(): null {
   // Background Update Check: advisory only, never auto-applies (Q8/Q10).
   // Same cadence as the desktop root; failures are silent on both surfaces.
   useAcpUpdateChecks()
+  // Agent names, logos and brand colours from Troupe's registry. Both roots.
+  useAgentOverlayLoader()
   // One-shot: prime the server write-admission capability cache from
   // `GET /health` so write-gated web surfaces (e.g. the worktree picker) reflect
   // the server's actual admission policy instead of a hostname guess. No-op on
@@ -181,6 +186,7 @@ function AppEffects(): null {
   useUpdateCheck()
   useUpdateToast()
   useRenameNotice()
+  useRuneFallbackNotice()
   useVisibilityState()
   useTerminalExitNotification()
   useTerminalIdleNotification()
@@ -335,6 +341,7 @@ const App = () => {
                   desktop-only responder (the component no-ops on web; the host
                   auto-denies). */}
                 <BrowserConsentCardHost />
+                <ComuConsentCardHost />
                 <RouterProvider router={router} future={{ v7_startTransition: true }} />
                 <WhatsNewModal
                   isOpen={isTauriContext() && whatsNew.isOpen}

@@ -25,6 +25,7 @@ use crate::commands::search::{
 };
 use crate::diagnostics::{BugReportContext, BugReportSubmitRequest, BugReportSubmitResult};
 use crate::github::*;
+use crate::html_preview::PreviewOpenInfo;
 use crate::mcp_catalog::{
     CancelRequest, CommitRequest, CommitResult, FormReply, FormRequest, McpCatalogPage,
     McpCatalogSearchRequest, McpCatalogStatus, PlanReply, PlanRequest,
@@ -43,6 +44,11 @@ use crate::web::browser_policy_api::{self as browser_policy, ApplyAppBody, Apply
 use crate::web::canvas_api::{CanvasCloseRequest, CanvasOpenRequest};
 use crate::web::canvas_persistence_api as canvas;
 use crate::web::catalog_api::CatalogQuery;
+use crate::web::comu_api::{
+    ComuApplyAppBody, ComuApplyProjectBody, ComuOsPermissionsView, ComuProjectQuery,
+    ComuRequestPermissionBody, ComuStopBody,
+};
+use crate::comu::policy::{ComuAppPolicyView, ComuProjectPolicyView};
 use crate::web::fs_api::{
     CopyRequest, DeleteRequest, DirectoryEntryDto, FileContentDto, FileInfoDto, GitInitRequest,
     MkdirRequest, PathQuery, RenameRequest, WriteRequest,
@@ -54,6 +60,9 @@ use crate::web::git_api::{
 };
 use crate::web::git_history_api::{GitCommitDetailRequest, GitCommitFileDiffRequest};
 use crate::web::git_hunk_api::GitHunkRequest;
+use crate::web::html_preview_api::{
+    HtmlPreviewCloseRequest, HtmlPreviewOpenRequest, HtmlPreviewUpdateRequest,
+};
 use crate::web::log_api::FrontendErrorRequest;
 use crate::web::mcp_catalog_api::{SetMcpCatalogSyncRequest, WithClient};
 use crate::web::mcp_oauth_api::{
@@ -144,6 +153,27 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<ApplyProjectBody>()
         .ipc::<ProjectPolicyView>()
         .describe("A stale `expectedRevision` is refused with `revision_conflict`."),
+    ApiRoute::get("/host/comu/policy/app", Tag::Host, "App-wide Computer Use policy")
+        .ipc::<ComuAppPolicyView>(),
+    ApiRoute::post("/host/comu/policy/app", Tag::Host, "Change the app-wide Computer Use policy")
+        .json::<ComuApplyAppBody>()
+        .ipc::<ComuAppPolicyView>()
+        .describe("A stale `expectedRevision` is refused with `revision_conflict`."),
+    ApiRoute::get("/host/comu/policy/project", Tag::Host, "A project's Computer Use policy")
+        .query::<ComuProjectQuery>()
+        .ipc::<ComuProjectPolicyView>(),
+    ApiRoute::post("/host/comu/policy/project", Tag::Host, "Change a project's Computer Use policy")
+        .json::<ComuApplyProjectBody>()
+        .ipc::<ComuProjectPolicyView>()
+        .describe("A stale `expectedRevision` is refused with `revision_conflict`."),
+    ApiRoute::get("/host/comu/permissions", Tag::Host, "OS-level Computer Use permission status")
+        .ipc::<ComuOsPermissionsView>(),
+    ApiRoute::post("/host/comu/permissions/request", Tag::Host, "Prompt for an OS-level Computer Use permission")
+        .json::<ComuRequestPermissionBody>()
+        .ipc::<ComuOsPermissionsView>(),
+    ApiRoute::post("/host/comu/stop", Tag::Host, "Stop Computer Use in a chat session until the next user turn")
+        .json::<ComuStopBody>()
+        .ipc::<bool>(),
     // Realtime
     ApiRoute::get("/ws", Tag::Realtime, "Event and request WebSocket")
         .reply(Reply::Upgrade)
@@ -496,6 +526,22 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::get("/canvas/{id}/{*rest}", Tag::Canvas, "The canvas editor bundle")
         .reply(Reply::Bytes(ANY_CONTENT))
         .describe("`rest` starts with the canvas session token from `POST /canvas/open`, which authorizes the request instead of the bearer token: a missing or wrong token answers 401, and the bare token without a trailing `/` answers 308 to the slashed form. Only `GET` and `HEAD` are served."),
+    // HTML preview
+    ApiRoute::post("/html-preview/open", Tag::Fs, "Open a live preview of an HTML file")
+        .json::<HtmlPreviewOpenRequest>()
+        .ipc::<PreviewOpenInfo>()
+        .describe("Load the page from `{baseUrl}/preview/{token}/{entry}`."),
+    ApiRoute::post("/html-preview/update", Tag::Fs, "Serve unsaved text as a preview's page")
+        .json::<HtmlPreviewUpdateRequest>()
+        .describe("The text replaces the file's contents in the preview until the session closes. At most 5 MiB."),
+    ApiRoute::post("/html-preview/close", Tag::Fs, "Close an HTML preview")
+        .json::<HtmlPreviewCloseRequest>(),
+    ApiRoute::get("/preview/{token}/", Tag::Fs, "An HTML preview's page")
+        .reply(Reply::Bytes(ANY_CONTENT))
+        .describe("Redirects to the page. The session token in the path authorizes the request instead of the bearer token; an unknown token answers 404."),
+    ApiRoute::get("/preview/{token}/{*rest}", Tag::Fs, "An HTML preview's page and the files beside it")
+        .reply(Reply::Bytes(ANY_CONTENT))
+        .describe("The session token in the path authorizes the request instead of the bearer token; an unknown token answers 404. Only files in the page's folder are served, of web page types, each under a sandbox `Content-Security-Policy`. Only `GET` and `HEAD` are served."),
     // Diagnostics
     ApiRoute::post("/log/frontend-error", Tag::Diagnostics, "Forward a frontend error to the host log")
         .json::<FrontendErrorRequest>(),

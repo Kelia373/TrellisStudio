@@ -14,6 +14,7 @@ import { READ_ONLY_SERVER_REASON } from '@/lib/write-gate'
 import { applyRemovedCodexAccount } from '@/stores/codex-account-switch'
 import { useProjectStore } from '@/stores/project-store'
 import type { ProjectColor } from '@/types/project'
+import { SETTINGS_CARD_CLASS } from '../SettingsGroup'
 import { AccountGroupFooter } from './AccountGroupFooter'
 import { AccountNameDialog } from './AccountNameDialog'
 import { toastAccountChoiceError } from './account-choice-error'
@@ -28,7 +29,7 @@ import {
   CODEX_STATUS_TONE,
   codexAccountReadiness
 } from './codex-account-status'
-import { ProviderGroupHeader } from './ProviderGroupHeader'
+import { ProviderGroup } from './ProviderGroupHeader'
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
@@ -114,30 +115,29 @@ export function CodexProviderSettings(): React.JSX.Element {
   const removingProjects = removing ? (projectsByAccount[removing.id] ?? []) : []
 
   return (
-    <div className="mt-8 flex flex-col gap-1" data-testid="codex-provider-settings">
-      <ProviderGroupHeader
-        iconKey="acp:codex-acp"
-        name="Codex"
-        count={
-          snapshot && !failed
-            ? accounts.length === 1
-              ? '1 account'
-              : `${accounts.length} accounts`
-            : undefined
-        }
-        lastChecked={null}
-        refreshing={refreshingUsage}
-        action={
-          canManage &&
-          !failed && (
-            <Button type="button" size="xs" variant="outline" onClick={() => setAddOpen(true)}>
-              <Plus />
-              Add account
-            </Button>
-          )
-        }
-      />
-
+    <ProviderGroup
+      data-testid="codex-provider-settings"
+      iconKey="acp:codex-acp"
+      name="Codex"
+      count={
+        snapshot && !failed
+          ? accounts.length === 1
+            ? '1 account'
+            : `${accounts.length} accounts`
+          : undefined
+      }
+      lastChecked={null}
+      refreshing={refreshingUsage}
+      action={
+        canManage &&
+        !failed && (
+          <Button type="button" size="xs" variant="outline" onClick={() => setAddOpen(true)}>
+            <Plus />
+            Add account
+          </Button>
+        )
+      }
+    >
       {loading && (
         <div className="py-4 text-xs text-muted-foreground" aria-busy="true">
           Loading Codex accounts…
@@ -163,7 +163,7 @@ export function CodexProviderSettings(): React.JSX.Element {
       )}
 
       {!loading && !failed && snapshot && (
-        <div>
+        <div className={cn(SETTINGS_CARD_CLASS, 'px-4')}>
           {accounts.map((account) => {
             const read = usage[account.id]
             const readiness = codexAccountReadiness(account, read)
@@ -221,7 +221,7 @@ export function CodexProviderSettings(): React.JSX.Element {
 
       {!loading && !failed && snapshot && (
         <AccountGroupFooter
-          id="codex"
+          provider="codex"
           accountCount={accounts.length}
           canManage={canManage}
           autoSwitch={snapshot.autoSwitch}
@@ -248,6 +248,9 @@ export function CodexProviderSettings(): React.JSX.Element {
             onOpenChange={setAddOpen}
             existingNames={accounts.map((a) => a.name)}
             defaultAccountName={defaultAccount?.name ?? null}
+            hasSignedInAccount={accounts.some(
+              (a) => codexAccountReadiness(a, usage[a.id]) === 'ready'
+            )}
             usage={usage}
             onChanged={reload}
             onSignedIn={() => refreshUsage(true)}
@@ -311,6 +314,6 @@ export function CodexProviderSettings(): React.JSX.Element {
           </div>
         )}
       </ConfirmDialog>
-    </div>
+    </ProviderGroup>
   )
 }

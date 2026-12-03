@@ -8,7 +8,7 @@
  * (`.message` is the human string callers already toast).
  */
 
-import type { AcpCatalog } from '@shared/types/acp-catalog.types'
+import type { AcpAgentOverlay, AcpCatalog } from '@shared/types/acp-catalog.types'
 import type {
   AntigravityAccount,
   AntigravityAccountsSnapshot,
@@ -200,6 +200,8 @@ const FALLBACK_SEND_PROMPT_INACTIVITY_MS = 3_600_000
  * judged: liveness of the host comes from the frames it sends (`liveness.ts`).
  */
 const HEARTBEAT_INTERVAL_MS = 30_000
+
+const ANTIGRAVITY_USAGE_CHECK_TIMEOUT_MS = 90_000
 
 type Pending = {
   resolve: (value: unknown) => void
@@ -505,7 +507,15 @@ export class WsAcpTransport implements AcpTransport {
   private installPendingPrompts(sessionId: string, reply: { headSeq?: number } | undefined): void {
     const prompts = readPendingPrompts(sessionId, reply)
     this.pendingCoverage.note(sessionId, reply?.headSeq, prompts)
-    if (!prompts.permissions && !prompts.questions && !prompts.elicitations) return
+    if (
+      !prompts.permissions &&
+      !prompts.questions &&
+      !prompts.elicitations &&
+      !prompts.mcpInstalls &&
+      !prompts.comuState
+    ) {
+      return
+    }
     const restored = pendingPromptCounts(prompts)
     if (restored) {
       void logFrontendError({
@@ -969,6 +979,11 @@ export class WsAcpTransport implements AcpTransport {
     return this.request<AcpCatalog>('list_acp_catalog', { refresh })
   }
 
+  /** `get_acp_agent_overlay`: see {@link AcpTransport.getAgentOverlay}. */
+  async getAgentOverlay(): Promise<AcpAgentOverlay> {
+    return this.request<AcpAgentOverlay>('get_acp_agent_overlay', {})
+  }
+
   /** `search_mcp_catalog`: one page of the host's MCP catalog (see {@link AcpTransport.searchMcpCatalog}). */
   async searchMcpCatalog(request: McpCatalogSearchRequest): Promise<McpCatalogPage> {
     return this.request<McpCatalogPage>('search_mcp_catalog', request)
@@ -1375,6 +1390,21 @@ export class WsAcpTransport implements AcpTransport {
       { force }
     )
     return reply?.usage ?? []
+  }
+
+  async checkAntigravityUsage(
+    accountId: string,
+    config: AgentConfig,
+    options?: CommandCallOptions
+  ): Promise<AntigravityAccountUsage> {
+    await this.connect()
+    const reply = await this.request<{ usage: AntigravityAccountUsage }>(
+      'check_antigravity_usage',
+      { accountId, config },
+      ANTIGRAVITY_USAGE_CHECK_TIMEOUT_MS,
+      options
+    )
+    return reply.usage
   }
 
   async setDefaultAntigravityAccount(accountId: string): Promise<void> {

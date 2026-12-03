@@ -10,6 +10,8 @@ pub mod automation;
 // TROUPE_* environment variables with the TERMUL_* names as a fallback.
 pub mod brand_env;
 mod browser_automation;
+#[cfg(unix)]
+mod browser_host;
 mod browser_tab_manager;
 mod browser_tab_permissions;
 mod browser_tab_saved_grants;
@@ -17,6 +19,10 @@ mod browser_tab_saved_grants;
 // unconditionally so the standalone `termul-server` mounts the same routes.
 pub mod canvas;
 mod commands;
+// Local Computer Use (Troupe Comu): runtime-neutral policy + ComuHost trait
+// shared with web routes; DesktopComuHost is registered only in desktop setup.
+pub mod comu;
+mod comu_screen_overlay;
 // One host per durable path (AD-14): sidecar `File::try_lock` locks taken before
 // any store opens. Tauri-free so the desktop and `termul-server` share it.
 pub mod data_lock;
@@ -25,24 +31,30 @@ pub mod data_lock;
 pub mod diagnostics;
 mod exit_cleanup;
 mod git_remote;
+// Returns freed heap to the OS after large history reads (#2251).
+mod heap_trim;
 // GitHub issues & PRs through the host `gh` CLI; shared by the Tauri commands
 // and the `/github/*` web routes.
 mod github;
 mod host_perimeter;
+mod html_preview;
 // NTFS directory junctions (worktree symlink fallback, Claude account linker).
 #[cfg(windows)]
 mod junction;
+// Removes a leftover pre-rename (0.4.x) install on Windows startup (#2156).
+mod legacy_uninstall;
 mod logging;
 pub mod mcp_catalog;
 mod media_bytes;
 mod migrations;
 mod path_validation;
 // Console-window hiding + Windows kill-on-close Job Objects for spawned processes.
-mod process_util;
 mod link_preview;
+mod process_util;
 mod project_icon;
 mod pty;
 mod remote;
+mod rune_handoff;
 mod secure_storage;
 // Opt-in `termul-server` self-update subsystem. The library module itself is
 // intentionally NOT feature-gated so its full test suite — including signature
@@ -55,9 +67,11 @@ pub mod server_update;
 // standalone binary wiring (server_main.rs `--onboard` branch) is gated by
 // `standalone-server`.
 pub mod onboard;
+// Terminal QR code rendering + `troupe-server qr` CLI + LAN IPv4 detection.
+// Unconditionally compiled so its tests run under default `cargo test`;
+// only the standalone CLI wiring in `server_main.rs` is gated by `standalone-server`.
+pub mod server_qr;
 mod shell_paths;
-// Desktop-side channel manifest fetch for the insider/nightly updater path.
-// Routes the manifest fetch through Rust (reqwest) so CSP/CORS do not block it.
 mod skills;
 mod ssh;
 mod trackers;
@@ -531,14 +545,6 @@ fn is_shell_available(shell_path: &str) -> bool {
     {
         Path::new(shell_path).exists()
     }
-}
-
-/// Register default application migrations
-///
-/// This function is called during app setup to register all known migrations.
-/// Add new migrations here as the application schema evolves.
-fn register_default_migrations(_manager: &MigrationManager) {
-    // Intentionally left empty until real migrations are implemented.
 }
 
 fn get_main_webview_window<R: tauri::Runtime>(
@@ -1165,7 +1171,6 @@ static RESTART_AFTER_CLEANUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// True once an exit (quit or recovery restart) has claimed the cleanup path.
-#[cfg(target_os = "windows")]
 pub(crate) fn exit_cleanup_in_progress() -> bool {
     CLEANUP_IN_PROGRESS.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -1191,7 +1196,11 @@ pub(crate) fn request_restart_after_cleanup(app: &tauri::AppHandle) -> bool {
 /// requested, otherwise exits with code 0. `CLEANUP_DONE` is already set, so
 /// the `ExitRequested` either call raises returns early.
 fn finish_exit(app: &tauri::AppHandle) {
-    if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
+    if rune_handoff::relaunch_requested() {
+        // The switch to Rune: start again once this process ends, and hand off there.
+        rune_handoff::relaunch();
+        app.exit(0);
+    } else if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
         log::warn!("[exit] cleanup finished; relaunching (restart requested)");
         app.request_restart();
     } else {
@@ -1211,6 +1220,21 @@ pub fn run() {
     // Install the panic hook before anything can panic so Rust panics are
     // captured to the log file with a backtrace (issue #244).
     logging::install_panic_hook();
+    // Before Tauri builds anything: a device that chose Rune starts it and ends here, with no
+    // window (rune_handoff).
+    let context: tauri::Context<tauri::Wry> = app_context();
+    let updater_pubkey = context
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("pubkey"))
+        .and_then(|key| key.as_str());
+    if let rune_handoff::Startup::Exit =
+        rune_handoff::at_startup(&context.config().identifier, updater_pubkey)
+    {
+        return;
+    }
     // Before any webview exists: the engines read these at creation.
     let engine_scrub = host_perimeter::scrub_engine_debug_env();
 
@@ -1329,6 +1353,10 @@ pub fn run() {
             // Startup diagnostic banner (issue #244): version, OS/arch, build
             // channel, session id, and resolved log path on a single line.
             logging::log_startup_banner(&handle);
+            // A leftover 0.4.x uninstaller can delete the shared agent
+            // history through the account junctions (#2156).
+            #[cfg(windows)]
+            legacy_uninstall::spawn_remove_legacy_install();
             brand_env::flush_deprecations();
             for key in &engine_scrub.changed {
                 log::warn!("[perimeter] removed engine debug setting from the environment: {key}");
@@ -1538,6 +1566,8 @@ pub fn run() {
                         {
                             bt_manager.set_agentation_endpoint(service.endpoint().to_string());
                         }
+
+                        agentation::spawn_event_forwarder(&service, handle.clone());
 
                         app.manage(service);
                         log::info!("[agentation] service started");
@@ -1751,6 +1781,7 @@ pub fn run() {
             let (codex_limit, codex_limit_inbox) = acp::codex_limit::CodexLimitHandle::channel();
             let (antigravity_limit, antigravity_limit_inbox) =
                 acp::antigravity_limit::AntigravityLimitHandle::channel();
+            let orchestrator_wake = acp::orchestrator::wake_sink();
             let (ws_relay, acp_manager) = match &session_persistence {
                 Some(persistence) => {
                     let relay = Arc::new(WsRelaySink::with_persistence(
@@ -1764,6 +1795,7 @@ pub fn run() {
                                 claude_limit.sink(),
                                 codex_limit.sink(),
                                 antigravity_limit.sink(),
+                                orchestrator_wake.clone(),
                             ],
                             Arc::clone(persistence),
                             Arc::clone(&claude_agent_service),
@@ -1782,6 +1814,7 @@ pub fn run() {
                                 claude_limit.sink(),
                                 codex_limit.sink(),
                                 antigravity_limit.sink(),
+                                orchestrator_wake.clone(),
                             ],
                             Arc::clone(&claude_agent_service),
                             Arc::clone(&codex_agent_service),
@@ -1874,8 +1907,11 @@ pub fn run() {
                 .collect();
             acp::orchestrator::install(
                 Arc::clone(&acp_manager),
+                Arc::clone(&ws_relay),
+                orchestrator_wake,
                 app_data_dir.clone(),
                 acp_install_service.clone(),
+                Some(handle.state::<remote::SharedLiveData>().store.clone()),
                 sweep_roots,
                 tauri::async_runtime::handle().inner().clone(),
             );
@@ -1949,12 +1985,16 @@ pub fn run() {
             }
             let project_of: browser_automation::core::ProjectResolver = {
                 let persistence = session_persistence.clone();
-                Arc::new(move |session_id| {
-                    persistence
-                        .as_ref()
-                        .and_then(|p| p.metadata(session_id).ok())
-                        .and_then(|m| m.project_id)
-                        .unwrap_or_else(|| acp::session_persistence::UNASSIGNED_PROJECT_ID.to_string())
+                Arc::new(move |session_id| match persistence.as_ref() {
+                    Some(p) => match p.metadata(session_id) {
+                        Ok(meta) => meta.project_id.unwrap_or_else(|| {
+                            acp::session_persistence::UNASSIGNED_PROJECT_ID.to_string()
+                        }),
+                        // Lookup failed: return empty string so neither Browser nor Comu
+                        // persists a project-scoped approval into the shared unassigned bucket.
+                        Err(_) => String::new(),
+                    },
+                    None => String::new(),
                 })
             };
             let root_of: browser_automation::core::RootResolver = {
@@ -1970,6 +2010,23 @@ pub fn run() {
                     }
                 })
             };
+            let comu_policy_service = {
+                let comu_policy_root = handle
+                    .path()
+                    .app_data_dir()
+                    .map_err(|e| format!("comu policy: app_data_dir: {e}"))?
+                    .join("comu-policy");
+                let service = Arc::new(comu::policy::ComuPolicyService::new(
+                    comu_policy_root,
+                    vec![ws_relay.clone()],
+                ));
+                comu::policy::install(Arc::clone(&service));
+                app.manage(Arc::clone(&service));
+                service
+            };
+            let comu_tickets = Arc::clone(&host_tickets);
+            let comu_project_of = Arc::clone(&project_of);
+
             let browser_host = browser_automation::DesktopBrowserHost::new(
                 handle.clone(),
                 browser_tab_manager.clone(),
@@ -1986,6 +2043,29 @@ pub fn run() {
             );
             profile_control.attach(browser_host.profile_control());
             browser_automation::set_browser_host(browser_host);
+
+            let _ = troupe_comu_engine::ComuEngine::attach_macos_overlay_on_main_thread();
+            match comu::host::DesktopComuHost::new(
+                troupe_comu_engine::ComuEngineOptions {
+                    host_bundle_id: Some(handle.config().identifier.clone()),
+                    ..troupe_comu_engine::ComuEngineOptions::default()
+                },
+                vec![ws_relay.clone()],
+                comu_tickets,
+                comu_policy_service,
+                comu_project_of,
+            ) {
+                Ok(comu_host) => {
+                    comu_host.install_screen_indicator(comu_screen_overlay::ScreenOverlay::new(
+                        handle.clone(),
+                    ));
+                    comu::set_comu_host(comu_host);
+                    log::info!("[comu] desktop Computer Use host registered");
+                }
+                Err(error) => {
+                    log::error!("[comu] failed to initialize desktop Computer Use host: {error}");
+                }
+            }
 
             app.manage(Arc::clone(&acp_manager));
             app.manage(Arc::clone(&ws_relay));
@@ -2032,43 +2112,11 @@ pub fn run() {
             app.manage(remote_state);
 
             // Register default migrations
-            register_default_migrations(migration_manager.as_ref());
+            migrations::register_default_migrations(migration_manager.as_ref());
 
-            let migration_result = migration_manager.run_migrations();
-            let mut migration_failures = Vec::new();
-
-            if !migration_result.success {
-                migration_failures.push(
-                    migration_result
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "unknown migration error".to_string()),
-                );
-            }
-
-            if let Some(results) = migration_result.data.as_ref() {
-                for result in results.iter().filter(|result| !result.success) {
-                    migration_failures.push(format!(
-                        "Migration {} failed: {}",
-                        result.version,
-                        result.error.as_deref().unwrap_or("unknown migration error")
-                    ));
-                }
-
-                if migration_failures.is_empty() && !results.is_empty() {
-                    log::info!(
-                        "Completed {} data migration(s) during startup",
-                        results.len()
-                    );
-                }
-            }
-
-            if !migration_failures.is_empty() {
-                let failure_message = format!(
-                    "Data migration startup failed:\n{}",
-                    migration_failures.join("\n")
-                );
-
+            if let Err(failure_message) =
+                migrations::run_startup_migrations(migration_manager.as_ref())
+            {
                 let _ = app.emit("startup-migration-failed", failure_message.clone());
                 log::error!("{}", failure_message);
 
@@ -2154,6 +2202,11 @@ pub fn run() {
         .invoke_handler(host_perimeter::main_webview_only(tauri::generate_handler![
             // OS notification with click-to-focus (issue #865)
             commands::notification_show,
+            // The per-device switch to the Rune desktop app (rune_handoff)
+            rune_handoff::rune_handoff_status,
+            rune_handoff::rune_handoff_take_notice,
+            rune_handoff::rune_handoff_install,
+            rune_handoff::rune_handoff_switch,
             // Desktop `/ws` carrier over a Tauri `ipc::Channel`
             web::ws::channel::commands::ws_channel_open,
             web::ws::channel::commands::ws_channel_send,
@@ -2199,6 +2252,14 @@ pub fn run() {
             commands::browser_policy_get_app,
             commands::browser_policy_apply_project,
             commands::browser_policy_apply_app,
+            // Troupe Comu (local Computer Use, main webview only)
+            commands::comu_policy_get_app,
+            commands::comu_policy_apply_app,
+            commands::comu_policy_get_project,
+            commands::comu_policy_apply_project,
+            commands::comu_permissions_status,
+            commands::comu_request_permission,
+            commands::comu_stop,
             // Automations (main webview only)
             commands::automation_list,
             commands::automation_get,
@@ -2232,6 +2293,15 @@ pub fn run() {
             commands::browser_tab_go_back,
             commands::browser_tab_go_forward,
             commands::browser_tab_reload,
+            commands::browser_tab_stop,
+            commands::browser_tab_set_zoom,
+            commands::browser_tab_screenshot,
+            commands::browser_tab_annotation_cmd,
+            commands::browser_tab_poll_annotation_outbox,
+            commands::browser_annotations_sync,
+            commands::browser_save_annotation_crop,
+            commands::browser_list_local_servers,
+            commands::browser_check_local_port,
             commands::browser_tab_open_devtools,
             // Agentation toolbar injection (on-demand)
             commands::browser_tab_inject_agentation,
@@ -2382,8 +2452,6 @@ pub fn run() {
             acp::commands::acp_mcp_oauth_disconnect,
             acp_registry_snapshot::acp_fetch_registry_snapshot,
             acp_binary_install::acp_install_registry_binary,
-            // Desktop updater: channel manifest fetch (CSP/CORS-free server-side
-            // reqwest for the insider/nightly paths).
             updater_api::updater_fetch_channel_manifest,
             updater_api::updater_check_channel,
             // Agent Skills (Zed-compatible SKILL.md packages)
@@ -2435,8 +2503,12 @@ pub fn run() {
             commands::canvas_disk_changed,
             commands::canvas_resolve_conflict,
             commands::canvas_crashed,
+            // Live preview of .html files in the editor
+            commands::html_preview_open,
+            commands::html_preview_update,
+            commands::html_preview_close,
         ]))
-        .build(app_context())
+        .build(context)
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {

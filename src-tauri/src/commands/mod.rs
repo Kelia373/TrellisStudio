@@ -81,9 +81,11 @@ pub mod browser;
 pub mod browser_policy;
 pub mod canvas;
 pub mod command_editor;
+pub mod comu;
 pub mod diagnostics;
 pub mod git;
 pub mod github;
+pub mod html_preview;
 pub mod link_preview;
 pub mod migrations;
 pub mod misc;
@@ -104,9 +106,11 @@ pub use browser::*;
 pub use browser_policy::*;
 pub use canvas::*;
 pub use command_editor::*;
+pub use comu::*;
 pub use diagnostics::*;
 pub use git::*;
 pub use github::*;
+pub use html_preview::*;
 pub use link_preview::*;
 pub use migrations::*;
 pub use misc::*;
@@ -120,6 +124,9 @@ pub use workspace::*;
 pub use worktree::*;
 
 /// Get available shells
+#[cfg(test)]
+mod browser_tests;
+
 #[cfg(test)]
 mod notification_tests;
 

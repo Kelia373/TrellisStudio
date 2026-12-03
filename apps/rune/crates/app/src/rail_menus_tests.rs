@@ -111,6 +111,10 @@ fn the_add_menu_creates_a_project_and_a_group() {
     typed(&mut rt, "/w/omega");
     enter(&mut rt);
     assert_eq!(rt.state.overlays.top(), None);
+    // The creation run makes the folder first, then registers it.
+    let run = rt.state.new_project.runs[0].id;
+    rt.state.answer_run(run, Ok(Value::Null));
+    rt.invalidate();
     let added = calls(&rt, WsRequestType::AddProject);
     assert_eq!(added.len(), 1);
     assert_eq!(
@@ -187,10 +191,12 @@ fn the_theme_picker_previews_on_arrows_and_saves_on_return() {
         .filter(|p| p["key"] == "shared/lww/settings/app")
         .collect();
     assert_eq!(saved.len(), 1);
+    let data = &saved[0]["value"]["data"];
     assert_eq!(
-        saved[0]["value"]["data"],
-        json!({ "colorTheme": "termul", "appearanceMode": "light" })
+        (&data["colorTheme"], &data["appearanceMode"]),
+        (&json!("termul"), &json!("light"))
     );
+    assert_eq!(data["uiZoomLevel"], json!(1), "the whole record, as the web client writes it");
 }
 
 #[test]

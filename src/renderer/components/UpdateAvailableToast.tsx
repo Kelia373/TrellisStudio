@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { confirmInstallAndRestart } from '@/lib/confirm-install-update'
 import { isTauriContext } from '@/lib/tauri-runtime'
-import { isAurUpdateMode } from '@/lib/tauri-updater-api'
+import { AUR_UPDATE_COMMAND, isAurUpdateMode } from '@/lib/tauri-updater-api'
 import {
   updaterStore,
   useDownloadProgress,
@@ -92,12 +92,7 @@ export function showUpdateToast(version: string, releaseNotes?: string): void {
   // Copy follows the update mode, not the channel: a signed nightly installs
   // in the app, while a fallback (any channel) opens the release page.
   const { updateChannel: channel, isManualUpdateMode: isManual } = updaterStore.getState()
-  const title =
-    channel === 'insider'
-      ? 'Insider update available'
-      : channel === 'nightly'
-        ? 'Nightly update available'
-        : 'Update available'
+  const title = channel === 'nightly' ? 'Nightly update available' : 'Update available'
 
   toast.success(title, {
     id: availableToastId(version),
@@ -115,7 +110,7 @@ export function showUpdateToast(version: string, releaseNotes?: string): void {
       onClick: async () => {
         if (isAur) {
           toast.info('Run in terminal', {
-            description: 'yay -S troupe'
+            description: AUR_UPDATE_COMMAND
           })
           return
         }

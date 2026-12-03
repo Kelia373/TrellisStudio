@@ -518,7 +518,7 @@ These are the `acp_*`, `claude_accounts_*`, `ws_channel_*` and `codex_cli_auth_s
 | `claude_accounts_set_default` | Chooses the Default Account. `/ws` equivalent: `set_default_claude_account`. |
 | `claude_accounts_set_project` | Chooses a Project's Account, or clears it with `null`. With `expectedAccountId`, applies only while the Project still uses that Account; returns whether it applied. `/ws` equivalent: `set_project_claude_account`. |
 | `claude_accounts_set_chat` | Chooses the Account of one chat, or makes it follow its Project again with `null`. With `expectedAccountId`, applies only while the chat still runs on that Account; returns whether it applied. `/ws` equivalent: `set_chat_claude_account`. |
-| `claude_accounts_set_auto_switch` | Turns automatic switching at a usage limit on or off (default on). `/ws` equivalent: `set_claude_auto_switch`. |
+| `claude_accounts_set_auto_switch` | Turns automatic switching at a usage limit on or off (default off; the store keeps it under `autoSwitchOptIn`, so an `autoSwitch: true` from an older build reads as off; every save also writes `autoSwitch` with the same value for older builds). `/ws` equivalent: `set_claude_auto_switch`. |
 | `acp_history_list` | Returns `{sessions, legacyImportComplete}`. The sessions come from the host's durable session index (`SessionPersistence`) and are empty when the host opened no persistence. |
 | `acp_history_get` | Returns one session's `{metadata, messages, toolCalls?}` payload from the host store, or `null` when absent. |
 | `acp_history_get_tail` | Same as `acp_history_get` for the last `limit` messages (default 50, clamped to 1-500) and their tool calls. |
@@ -561,8 +561,8 @@ The class column is the request's command class, defined in `src-tauri/src/web/c
 | `send_prompt` | command | Starts a prompt turn. `turnId` is the `command_id`. The reply is the stop reason or a receipt. |
 | `cancel_prompt` | idempotent | Cancels the running turn of a session. |
 | `stop_subagent` | idempotent | Stops one subagent of a chat: `session/cancel` for its child session when the agent offers a stop. Replies `{ outcome: "sent" \| "already_ended" }`; `not_found` or `unsupported` otherwise. |
-| `subagent_settings_get` | read | The orchestrated sub-agent settings: `{ enabled, maxRunning, maxDepth, agents: [{ agentId, name, allowed, model }] }`, where `model` is the agent's default sub-agent model or `null`. Open to view-only peers; `unsupported` on a host without the engine. |
-| `subagent_settings_set` | idempotent | Merges a partial of that view (an omitted field keeps its value; `agents` carries `{ agentId, allowed }` toggles, `models` carries `{ agentId, model }` defaults where `null` clears) and replies the new view. `VALIDATION_ERROR` for an unknown field or an out-of-bounds value. |
+| `subagent_settings_get` | read | The orchestrated sub-agent settings: `{ enabled, maxRunning, maxDepth, profiles: [{ id, agentId, agentName, enabled, model, mode, configOptions, approvals, description, implicit }] }`. `agents` is always `[]`, kept so a 0.5.x client does not crash; it goes in 0.7.0. `profiles` lists the stored profiles in the user's order, then an implicit default (`implicit: true`, `id` and `agentId` both the agent's listing key) for each launchable agent that no stored profile points at. `agentName` is `null` when the profile's agent is not installed. `model`, `mode` and `description` are `null` when unset, and `approvals` is `ask` or `allowAll`. Open to view-only peers; `unsupported` on a host without the engine. |
+| `subagent_settings_set` | idempotent | Payload: `{ enabled?, maxRunning?, maxDepth?, deleteProfiles?: [id], upsertProfiles?: [{ previousId?, profile }] }`, where `profile` has the view's fields without `agentName` and `implicit`. An omitted field keeps its value. The host applies the gates, then the deletes, then the upserts. A delete of an unknown id does nothing. An upsert replaces the whole profile that `previousId` names (a stored or implicit profile, which must exist), else the stored profile with the same `id`, else it appends. The host trims each `id` and maps a bare installed agent id to its `acp-registry:` listing key. Replies the new view. `VALIDATION_ERROR` for an unknown field (the removed `agents`, `models` and `descriptions` included), an out-of-bounds value, two profile ids that differ only by ASCII case, a profile id that is another agent's listing key ignoring ASCII case, a malformed id, or a blank model, mode or description. A refused call changes nothing. One connection's settings reads and writes run in the order sent. |
 | `set_config_option` | idempotent | Sets one session config option. |
 | `set_mode` | idempotent | Sets the session mode. |
 | `set_model` | idempotent | Sets the session model. |
@@ -585,6 +585,7 @@ The class column is the request's command class, defined in `src-tauri/src/web/c
 | `list_acp_catalog` | read | Returns the host's agent catalog with per-agent availability. Takes an optional `refresh`. |
 | `set_catalog_opt_in` | idempotent | Sets the host-persisted opt-in for registry augmentation of the catalog. |
 | `fetch_acp_registry_snapshot` | read | The registry check behind "Check for updates". Every check bypasses the cache TTL. |
+| `get_acp_agent_overlay` | read | The display names, logos and brand colours from Troupe's own registry overlay, as `{overrides, source, fetchedAt?}`. Fetches a new copy when the held one is over an hour old. |
 | `install_acp_agent` | command | Installs a catalog agent. The host downloads, verifies the sha256, extracts and activates it atomically. The request is `{agentId}` only. |
 | `search_mcp_catalog` | read | Searches the host's MCP server catalog (`{query?, cursor?, limit?}`) and returns one ranked page, `{items, nextCursor, total, updatedAt, sample}`. The desktop sends it over its `ws_channel_*` relay, and `GET /mcp-catalog/search` gives a browser the same answer. |
 | `get_mcp_catalog_status` | read | Returns where the catalog comes from and what live sync is doing, `{updatedAt, sample, servers, sync}`. `GET /mcp-catalog/status` gives a browser the same answer. |
@@ -599,7 +600,7 @@ The class column is the request's command class, defined in `src-tauri/src/web/c
 | `set_default_claude_account` | idempotent | Chooses the Default Account. |
 | `set_project_claude_account` | idempotent | Chooses a Project's Account, or clears it with `null`. With `expectedAccountId`, applies only while the Project still uses that Account; replies `{ applied }`. |
 | `set_chat_claude_account` | idempotent | `{projectId, sessionId, accountId, expectedAccountId?}`: chooses the Account of one chat, or makes it follow its Project again with `accountId: null`. With `expectedAccountId`, applies only while the chat still runs on that Account (its own, else its Project's, else the default); replies `{ applied }`. The caller restarts the chat on the new Account. |
-| `set_claude_auto_switch` | idempotent | Turns automatic switching at a usage limit on or off (default on). |
+| `set_claude_auto_switch` | idempotent | Turns automatic switching at a usage limit on or off (default off; the store keeps it under `autoSwitchOptIn`, so an `autoSwitch: true` from an older build reads as off; every save also writes `autoSwitch` with the same value for older builds). |
 | `set_claude_resume` | idempotent | `{sessionId, at}`: the host continues the chat at `at` (epoch ms) after its Claude limit resets, or cancels that with `at: null`, and replies `{}`. Refused for a chat that does not run on a Troupe-managed Claude Account. A turn of the chat, or closing it, also cancels the resume. |
 | `add_claude_account` | command | Adds a signed-out Account named `{name}` and replies with it. A resent command replays the first reply. |
 | `rename_claude_account` | idempotent | Renames `{accountId}` to `{name}` and replies `{}`. Renaming to the current name succeeds. |
@@ -612,18 +613,19 @@ The class column is the request's command class, defined in `src-tauri/src/web/c
 | `set_default_codex_account` | idempotent | Chooses the Default Codex Account. The Account must be signed in. |
 | `set_project_codex_account` | idempotent | Chooses a Project's Codex Account, or clears it with `null`. With `expectedAccountId`, applies only while the Project still uses that Account; replies `{ applied }`. |
 | `set_chat_codex_account` | idempotent | `{projectId, sessionId, accountId, expectedAccountId?}`: chooses the Account of one chat, or makes it follow its Project again with `accountId: null`. With `expectedAccountId`, applies only while the chat still runs on that Account (its own, else its Project's, else the default); replies `{ applied }`. The caller restarts the chat on the new Account. |
-| `set_codex_auto_switch` | idempotent | Turns automatic switching at a Codex usage limit on or off (default on). |
+| `set_codex_auto_switch` | idempotent | Turns automatic switching at a Codex usage limit on or off (default off; the store keeps it under `autoSwitchOptIn`, so an `autoSwitch: true` from an older build reads as off; every save also writes `autoSwitch` with the same value for older builds). |
 | `set_codex_resume` | idempotent | `{sessionId, at}`: the host continues the chat at `at` (epoch ms) after its Codex limit resets, or cancels that with `at: null`, and replies `{}`. Refused for a chat that does not run on a Troupe-managed Codex Account. A turn of the chat, or closing it, also cancels the resume. |
 | `add_codex_account` | command | Adds a signed-out Codex Account named `{name}` and replies with it. A resent command replays the first reply. |
 | `rename_codex_account` | idempotent | Renames `{accountId}` to `{name}` and replies `{}`. |
 | `remove_codex_account` | idempotent | Runs `codex logout` for `{accountId}`, removes it and replies `{movedProjectIds, movedChatIds}`: the Projects that moved to the Default Account, and the chats that had the Account as their own and now follow their Project. An Account that is already gone replies `{movedProjectIds: [], movedChatIds: []}`. The built-in Account is refused. |
 | `start_codex_account_login` | command | Spawns the Codex agent with that Account's home and replies with the spawn outcome. The client then calls `authenticate_agent` with `chat-gpt` or `chat-gpt-device-code`. The config env is not stored in the ledger. |
 | `list_antigravity_accounts` | read | Returns the Antigravity Accounts snapshot: `accounts`, `defaultAccountId`, `projectAccounts`, `chatAccounts` and `autoSwitch`, the same shape as `list_codex_accounts`. Google logins only. No secrets. |
-| `list_antigravity_usage` | read | Returns the model quota buckets of every Antigravity Account (`windows` of kind `model` with `label`, `modelId`, `percent` and `resetsAt`), read from Cloud Code Assist with the Account's own Google login. The host caches reads for 5 minutes. `force` still reuses a read younger than 60 seconds. A failed read keeps the last good windows. |
+| `list_antigravity_usage` | read | Returns the last usage check of each Antigravity Account, in list order, from host memory. Never starts a check. An Account nobody checked since the host started has `status: "not_checked"`, `checkedAt: 0` and no `windows`. `planType` is the tier name the agent sent in the `_meta.antigravity.tier` of its last `session/new` reply for that Account, or `null` when that reply named none. `force` is accepted and ignored. A reached limit comes from the agent's own "Usage Limit Reached" turn (see `acp:antigravity_limit_action`). |
+| `check_antigravity_usage` | command | `{ accountId, config }` → `{ usage }`. Refuses a `config` whose `configId` is not `acp-registry:antigravity-acp` and an unknown Account. Starts the agent on that Account with the chat launch recipe, opens one ephemeral session in `<state dir>/antigravity-usage-check`, waits up to 10 s for `usage` in `available_commands_update`, prompts `/usage`, and stops the agent; the whole check is bounded at 60 s. Each Markdown bucket with `N% remaining` becomes a window labelled `Group · Bucket` with `percent` used (100 − N) and `resetsAt` (ISO) when the reset reads `%b %d, %Y, %H:%M UTC`. Other lines go to `message`. No bucket with a percent gives `status: "unavailable"` with the agent's lines; an agent that does not advertise `usage` also gives `unavailable`. A signed-out Account gives `error` with a `message` that says so, without starting the agent; the Account's readiness still comes only from its login. A failure or timeout gives `error`. A second request while a check runs for the Account joins it. The result is for display only: the limit supervisor, worker-chat account picks and the renderer limit card never read it. The host drops an Account's last check and tier when a sign-in starts, when a listing sees its login change, and when the Account is removed. Needs write access; the reply is ledgered. |
 | `set_default_antigravity_account` | idempotent | Chooses the Default Antigravity Account. The Account must be signed in. |
 | `set_project_antigravity_account` | idempotent | Chooses a Project's Antigravity Account, or clears it with `null`. With `expectedAccountId`, applies only while the Project still uses that Account; replies `{ applied }`. |
 | `set_chat_antigravity_account` | idempotent | `{projectId, sessionId, accountId, expectedAccountId?}`: chooses the Antigravity Account of one chat, or makes it follow its Project again with `accountId: null`; replies `{ applied }`. |
-| `set_antigravity_auto_switch` | idempotent | Turns automatic switching at an Antigravity usage limit on or off (default on). |
+| `set_antigravity_auto_switch` | idempotent | Turns automatic switching at an Antigravity usage limit on or off (default off; the store keeps it under `autoSwitchOptIn`, so an `autoSwitch: true` from an older build reads as off; every save also writes `autoSwitch` with the same value for older builds). |
 | `set_antigravity_resume` | idempotent | `{sessionId, at}`: the host continues the chat at `at` (epoch ms) after its Antigravity limit resets, or cancels that with `at: null`, and replies `{}`. Refused for a chat that does not run on a Troupe-managed Antigravity Account. |
 | `add_antigravity_account` | command | Adds a signed-out Antigravity Account named `{name}` and replies with it. A resent command replays the first reply. |
 | `rename_antigravity_account` | idempotent | Renames `{accountId}` to `{name}` and replies `{}`. |
@@ -641,6 +643,32 @@ The class column is the request's command class, defined in `src-tauri/src/web/c
 | `canvas_mount` | idempotent | Tells the host this connection runs a project's canvas mount (`{projectId, mountSeq}`). Replies `{attached: true}`, or `{attached: false, heldElsewhere}` when the host holds no such mount for this renderer. The host then forwards agent canvas calls to the connection as `canvas_call` frames. |
 | `canvas_unmount` | idempotent | Tells the host this connection no longer runs the mount (`{projectId, mountSeq}`) and replies `{unmounted}`. The mount itself closes only through the host's save-then-close sequence. |
 | `canvas_reply` | idempotent | Answers one `canvas_call` (`{callId, mountSeq, ok}` plus a `result` or an `error`) and replies `{resolved}`. A reply to a call that is no longer waiting is ignored. A `result` too long for one message (`/ws` takes at most 16 MiB a frame and 64 MiB a message from any peer) goes as several `canvas_reply`, each with `partial: true` but the last; the host joins them (up to 256 MiB) and answers a partial one `{accepted}`, which is `false` once the call is gone or the reply passed the limit. |
+| `ssh_list_profiles` | read | Lists the saved SSH hosts (`ssh-profiles.json` in the state dir). Never carries a stored secret. |
+| `ssh_save_profile` | idempotent | Creates or replaces one host by `profile.id`. A password or passphrase sent with the save goes to the OS keychain; a host moved to another target loses its stored secrets. |
+| `ssh_delete_profile` | command, payload | Deletes one host and its keychain secrets. An unknown id fails, so a resend replays the first answer. |
+| `ssh_duplicate_profile` | command, payload | Copies one host without its secrets and answers the copy. A resend answers the same copy. |
+| `ssh_import_config` | command, payload | Imports the hosts of `~/.ssh/config` and answers the imported hosts. |
+| `ssh_inspect_key` | read | Reads one private key file's status, type and whether it is encrypted, never its contents. |
+| `ssh_list_keys` | read | Lists the private keys in `~/.ssh`. |
+| `ssh_session_open` | command, receipt-only | Connects the client-chosen `request.sessionId` to a host and adopts its shell as a terminal. The reply carries the terminal's claim, so a resend answers a receipt only; `ssh_session_list` gives a fresh claim. |
+| `ssh_session_respond_host_key` | command, payload | Answers the open host-key question of a session. `trust: true` must name the `fingerprint` the question showed. |
+| `ssh_session_cancel` | idempotent | Aborts a connect in progress. |
+| `ssh_session_close` | idempotent | Closes a session's terminal, or cancels its connect. A gone session answers ok. |
+| `ssh_session_list` | read | Lists the live sessions, each with a fresh terminal claim. |
+| `sftp_list_dir` | read | Lists one remote directory of a live session (`request.connectionId` is the session id). |
+| `sftp_realpath` | read | Resolves a remote path. |
+| `sftp_download` | command, payload | Copies a remote file to a local path; progress arrives on the `ssh` watch. |
+| `sftp_upload` | command, payload | Copies a local file to a remote path; progress arrives on the `ssh` watch. |
+| `sftp_delete` | command, payload | Deletes a remote file or empty directory. |
+| `sftp_mkdir` | command, payload | Creates a remote directory. |
+| `sftp_rename` | command, payload | Renames or moves a remote path. |
+| `sftp_read_file` | read | Reads a remote text file. |
+| `sftp_write_file` | idempotent | Replaces a remote file's contents. |
+| `sftp_create_file` | command, payload | Creates an empty remote file; an existing one fails. |
+| `listeners_status` | read | Answers the LAN listener, the tunnel and whether remote writes are allowed. The URLs carry the remote token. |
+| `listeners_set_lan` | idempotent | Starts (`{enabled: true, port?}`) or stops the LAN listener and answers the status. |
+| `listeners_set_tunnel` | idempotent | Starts or stops the tunnel and answers the status. |
+| `listeners_rotate_token` | command, receipt-only | Replaces the remote token and restarts the running listeners. The reply carries the new URLs, so a resend answers a receipt only. |
 
 ### Events
 
@@ -666,6 +694,7 @@ A session log event has one of three delivery tiers (`tier_of` in `src-tauri/src
 | `acp:commands_update` | session | Session log event (lossy). The available slash commands changed. |
 | `acp:mode_update` | session | Session log event (reliable). |
 | `acp:config_options_update` | session | Session log event (reliable). |
+| `acp:models_update` | session | Session log event (reliable). A legacy-only session's model switch (`session/set_model`) with the whole model list. |
 | `acp:usage_update` | session | Session log event (reliable). Context-window use and optional cost. |
 | `acp:claude_limit_action` | session | Session log event (reliable). The host acted on a Claude chat at its Account's limit, `{sessionId, projectId, action}`. `action` is `switched` (`{from, to, fromAgentId, newAgentId}`), `resume_scheduled` (`{at}`, epoch ms), `resume_cancelled`, `resumed` (`{fromAgentId, newAgentId}`) or `failed` (`{reason}`). `switched` moves only that chat; other chats on the same agent keep running there. |
 | `acp:codex_limit_action` | session | Session log event (reliable). The host acted on a Codex chat at its Account's limit, `{sessionId, projectId, action}`. `action` is `switched` (`{from, to, fromAgentId, newAgentId}`), `resume_scheduled` (`{at}`, epoch ms), `resume_cancelled`, `resumed` (`{fromAgentId, newAgentId}`) or `failed` (`{reason}`). `switched` moves only that chat; other chats on the same agent keep running there. |
@@ -684,6 +713,8 @@ A session log event has one of three delivery tiers (`tier_of` in `src-tauri/src
 | `acp:local_title_generated` | session | Session log event (reliable). Durable record of a host-generated background title. Clients have no handler for it: the title reaches the UI through the `acp:session_info_update` that follows. |
 | `acp:browser_ticket_closed` | session | Session log event (reliable). Live only. A browser consent ticket was answered, timed out or withdrawn, `{sessionId, requestId, outcome}`, so every surface drops it. |
 | `acp:browser_stop_changed` | session | Session log event (reliable). Live only. Stop latched or cleared for the session, `{sessionId, stopped}`. |
+| `acp:comu_session_active` | session | Session log event (reliable). Live only. Computer Use started or ended in the session, `{sessionId, active, seq}`; `subscribe` and `recover_session_snapshot` restore current flags in `comuState`. |
+| `acp:comu_stop_changed` | session | Session log event (reliable). Live only. Computer Use Stop latched or cleared for the session, `{sessionId, stopped, seq}`; `subscribe` and `recover_session_snapshot` restore current flags in `comuState`. |
 | `acp:browser_agent_tab` | session | Session log event (reliable). The agent's browser tab opened or closed. |
 | `acp:browser_tab_updated` | session | Session log event (reliable). The tab registry's view of one of the session's agent tabs, `{tabId, url, title, loading, agentControlled, epoch}`, after an engine navigation, title or load event. |
 | `acp:browser_tab_closed` | session | Session log event (reliable). The engine destroyed one of the session's agent tabs, `{tabId}`. |

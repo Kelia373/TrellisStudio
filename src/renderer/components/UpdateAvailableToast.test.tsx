@@ -56,7 +56,8 @@ vi.mock('@/stores/updater-store', () => ({
 }))
 
 vi.mock('@/lib/tauri-updater-api', () => ({
-  isAurUpdateMode: vi.fn(() => false)
+  isAurUpdateMode: vi.fn(() => false),
+  AUR_UPDATE_COMMAND: 'yay -S termul-manager'
 }))
 
 const confirmMock = vi.fn(async (_message: string, _options?: unknown) => true)
@@ -205,22 +206,6 @@ describe('UpdateAvailableToast channel-aware labeling', () => {
     expect(renderToStaticMarkup(opts.action.label)).not.toContain('Open download page')
   })
 
-  it('names the insider channel in the title and uses the manual-download action label for insider', () => {
-    storeChannel = 'insider'
-    storeManual = true
-    showUpdateToast('0.5.0-rc.1')
-    const calls = vi.mocked(toast.success).mock.calls
-    const [title, opts] = calls[calls.length - 1] as [
-      string,
-      { description: string; action: { label: ReactElement } }
-    ]
-    expect(title).toBe('Insider update available')
-    expect(opts.description).toBe(
-      'Version 0.5.0-rc.1. Open the download page to install it manually.'
-    )
-    expect(renderToStaticMarkup(opts.action.label)).toContain('Open download page')
-  })
-
   it('offers the in-app download for a signed nightly update', () => {
     storeChannel = 'nightly'
     storeManual = false
@@ -270,7 +255,7 @@ describe('UpdateAvailableToast channel-aware labeling', () => {
     expect(renderToStaticMarkup(opts.action.label)).toContain('Open download page')
   })
 
-  it('tells AUR installs to update with yay -S troupe', async () => {
+  it('tells AUR installs to update with yay -S termul-manager', async () => {
     vi.mocked(isAurUpdateMode).mockReturnValueOnce(true)
     showUpdateToast('0.5.0')
     const action = lastToastAction(vi.mocked(toast.success))
@@ -279,7 +264,7 @@ describe('UpdateAvailableToast channel-aware labeling', () => {
 
     expect(downloadUpdate).not.toHaveBeenCalled()
     expect(vi.mocked(toast.info)).toHaveBeenCalledWith('Run in terminal', {
-      description: 'yay -S troupe'
+      description: 'yay -S termul-manager'
     })
   })
 })

@@ -95,6 +95,7 @@ pub(in crate::web::ws) struct ConnState {
     /// The validated `authenticate` identity (AD-4). Shared with every
     /// request task through [`HandlerEnv`]; set once, by `authenticate`.
     pub(in crate::web::ws) identity: Arc<OnceLock<ClientIdentity>>,
+    pub(in crate::web::ws) browser_principal: Arc<OnceLock<String>>,
     /// Capabilities resolved at `authenticate`, plus the connection's id.
     pub(in crate::web::ws) access: ConnectionAccess,
     /// Registered subscriptions, shared with request tasks and the cleanup.
@@ -105,10 +106,14 @@ pub(in crate::web::ws) struct ConnState {
 }
 
 impl ConnState {
-    pub(in crate::web::ws) fn new(access: ConnectionAccess, subscriptions: Arc<Subscriptions>) -> Self {
+    pub(in crate::web::ws) fn new(
+        access: ConnectionAccess,
+        subscriptions: Arc<Subscriptions>,
+    ) -> Self {
         Self {
             authed: false,
             identity: Arc::new(OnceLock::new()),
+            browser_principal: Arc::new(OnceLock::new()),
             access,
             subscriptions,
             presence: None,
@@ -139,6 +144,7 @@ pub(in crate::web::ws) struct HandlerEnv {
     /// The connection's authenticated identity; empty until `authenticate`
     /// succeeds (request tasks only run after it).
     pub(in crate::web::ws) identity: Arc<OnceLock<ClientIdentity>>,
+    pub(in crate::web::ws) browser_principal: Arc<OnceLock<String>>,
     /// The carrier the connection arrived on (the desktop's `store_*` requests
     /// claim the pending plugin-store import).
     pub(in crate::web::ws) carrier: Carrier,
@@ -166,6 +172,7 @@ impl HandlerEnv {
             acp_install: state.acp_install.clone(),
             store: state.store.clone(),
             identity: Arc::clone(&conn.identity),
+            browser_principal: Arc::clone(&conn.browser_principal),
             carrier: conn.access.carrier(),
             web_auth: state.web_auth.clone(),
             out_tx,
@@ -278,6 +285,45 @@ async fn run_request(request: WsRequest, env: HandlerEnv) {
     env.out_tx.reply(reply).await;
 }
 
+/// Whether `authenticate` carried the host-local credential
+/// (`payload.hostLocalToken`, compared in constant time). A presented but
+/// wrong credential is logged, never its value.
+fn host_credential_accepted(request: &WsRequest, env: &HandlerEnv) -> bool {
+    let presented = request.payload["hostLocalToken"].as_str().unwrap_or("");
+    if presented.is_empty() {
+        return false;
+    }
+    let accepted = env
+        .web_auth
+        .as_deref()
+        .is_some_and(|gate| gate.accepts_host_local(presented));
+    if !accepted {
+        warn!(
+            target: "termul::web::ws",
+            request_id = %request.id,
+            "/ws authenticate presented a host-local credential this host did not issue"
+        );
+    }
+    accepted
+}
+
+/// A host-local client is the Rune desktop app. Like the Tauri webview over
+/// the desktop carrier, its device takes over the pending import of the
+/// retired plugin-store file, here, before its first store request. A failed
+/// write leaves the import pending for the next authenticate.
+fn claim_desktop_import(store: Option<&Arc<WebStore>>, identity: &ClientIdentity) {
+    let Some(store) = store else {
+        return;
+    };
+    if let Err(error) = store.claim_desktop_import(identity, crate::web::store::unix_ms()) {
+        warn!(
+            target: "termul::web::ws",
+            device_id = %ClientIdentity::log_label(&identity.device_id),
+            "the desktop device could not take over the retired plugin-store import: {error}"
+        );
+    }
+}
+
 /// The pre-auth gate (AC9): only `authenticate` is allowed; everything else is
 /// `unauthorized`.
 fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -> WsReply {
@@ -321,7 +367,11 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
                 token_presented = !presented.is_empty(),
                 "web auth gate refused /ws authenticate (invalid or missing token)"
             );
-            return WsReply::err(id, WsErrorCode::Unauthorized, "invalid or missing auth token");
+            return WsReply::err(
+                id,
+                WsErrorCode::Unauthorized,
+                "invalid or missing auth token",
+            );
         }
     }
     info!(
@@ -331,10 +381,28 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
         client_instance_id = %ClientIdentity::log_label(&validated.client_instance_id),
         "/ws connection authenticated"
     );
-    // Capabilities are resolved ONCE, here (carrier + deployment flags + peer),
-    // and the device joins presence.
-    conn.access.grant();
-    conn.presence = Some(env.relay.presence().register(&validated, conn.access.carrier()));
+    // Capabilities are resolved ONCE, here (carrier + deployment flags + peer
+    // + the host-local credential), and the device joins presence.
+    conn.access.grant(host_credential_accepted(request, env));
+    let caps = conn.access.capabilities();
+    let principal = if !caps.write {
+        "remote-read-only"
+    } else if caps.host_local {
+        "host-local"
+    } else if env.web_auth.is_some() {
+        "host-token"
+    } else {
+        "host-ungated"
+    };
+    let _ = env.browser_principal.set(principal.to_string());
+    if conn.access.capabilities().host_local {
+        claim_desktop_import(env.store.as_ref(), &validated);
+    }
+    conn.presence = Some(
+        env.relay
+            .presence()
+            .register(&validated, conn.access.carrier()),
+    );
     // First authenticate wins; the connection is authed from here on.
     let _ = conn.identity.set(validated);
     conn.authed = true;

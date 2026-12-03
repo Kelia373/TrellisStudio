@@ -9,6 +9,7 @@
 //! so earlier segments keep their keys, and a byte-at-a-time stream ends on the same element
 //! tree as the whole reply drawn at once (`stream_tests.rs`).
 
+mod chips;
 mod fences;
 mod highlight;
 mod links;
@@ -29,10 +30,11 @@ use rune_kit::Markdown;
 use theme::Tokens;
 use theme::icons as i;
 
+pub use chips::{EXPLICIT_SCHEME, LinkChipView, bare_urls, rewrite_chips};
 pub use fences::{PLAN_LANGUAGE, agent_prose, normalize_plan_fence_boundary, strip_empty_fences, strip_plan_fences};
 pub use highlight::{highlighter, recut};
 pub use links::{FILE_SCHEME, LinkTarget, classify, find_paths, link_file_paths};
-pub use style::{markdown_style, syntax_colour};
+pub use style::{markdown_style, syntax_colour, syntax_theme};
 pub use table::{TABLE_ZOOM, table_zoom};
 
 use crate::type_::mono;
@@ -44,12 +46,21 @@ pub type OnLink<S> = Rc<dyn Fn(&mut S, LinkTarget, &mut rune::Tx)>;
 pub type OnTableZoom<S> = Rc<dyn Fn(&mut S, String)>;
 /// The app's picture for an image source, if it has one.
 pub type Images = Rc<dyn Fn(&str) -> Option<Image>>;
+/// The chip view for one bare web URL, or None to leave it a plain link.
+pub type LinkChips = Rc<dyn Fn(&str, bool) -> Option<LinkChipView>>;
+/// Reports one rendered chat message for link scanning (session, message,
+/// whether the report is part of the visible-row snapshot).
+pub type LinkScan = Rc<dyn Fn(&str, &model::acp::types::ChatMessage, bool)>;
 
 /// What a reply's Markdown hands back to the app.
 pub struct Hooks<S> {
     pub on_link: OnLink<S>,
     pub on_table_zoom: OnTableZoom<S>,
     pub images: Images,
+    /// Link-chip lookup. Chat replies set it; Markdown outside chat leaves it None.
+    pub link_chips: Option<LinkChips>,
+    /// Rendered-message report for link scanning. Chat transcripts set it.
+    pub link_scan: Option<LinkScan>,
 }
 
 impl<S> Clone for Hooks<S> {
@@ -58,6 +69,8 @@ impl<S> Clone for Hooks<S> {
             on_link: self.on_link.clone(),
             on_table_zoom: self.on_table_zoom.clone(),
             images: self.images.clone(),
+            link_chips: self.link_chips.clone(),
+            link_scan: self.link_scan.clone(),
         }
     }
 }
@@ -68,6 +81,8 @@ impl<S> Default for Hooks<S> {
             on_link: Rc::new(|_, _, _| {}),
             on_table_zoom: Rc::new(|_, _| {}),
             images: Rc::new(|_| None),
+            link_chips: None,
+            link_scan: None,
         }
     }
 }
@@ -108,7 +123,14 @@ pub fn segments(src: &str) -> Vec<Segment> {
 /// An agent reply's prose: `raw` is the message text as the store holds it (plan fences and
 /// all); `streaming` while the reply is still arriving. `key` names this reply's root.
 pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bool, hooks: &Hooks<S>) -> El {
-    let src = link_file_paths(&agent_prose(raw, streaming));
+    let base = link_file_paths(&agent_prose(raw, streaming));
+    let src = match &hooks.link_chips {
+        Some(chips) => {
+            let chips = chips.clone();
+            rewrite_chips(&base, !streaming, &mut move |url, resolve| chips(url, resolve))
+        }
+        None => base,
+    };
     let parts = segments(&src);
     let last = parts.len().saturating_sub(1);
     let blocks = parts.into_iter().enumerate().map(|(n, part)| {
@@ -121,27 +143,73 @@ pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bo
     col().key(key.to_owned()).w_full().min_w(0.0).children(blocks)
 }
 
+/// A thought's markdown (`.thought-markdown`): 12-point muted text, bold in the foreground
+/// ink, headings at the body's size, code in a plain frame. `raw` is already shaped by
+/// `thoughtMarkdown`.
+pub fn thought_prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bool, hooks: &Hooks<S>) -> El {
+    let c = &t.colors;
+    let body = crate::type_::sans(12.0, 400.0, 16.0);
+    let heading = crate::type_::sans(12.0, 600.0, 16.0);
+    let style = markdown_style(t)
+        .text(c.muted_foreground)
+        .body_font(body)
+        .heading_font(1, heading)
+        .heading_font(2, heading)
+        .heading_font(3, heading)
+        .inline_code_bg(c.muted.alpha(0.45))
+        .code_block_font(crate::type_::mono(12.0, 400.0, 16.0))
+        .code_block_text(c.muted_foreground)
+        .table_font(body);
+    let md = markdown(t, link_file_paths(raw), streaming, hooks).render(&style);
+    col().key(key.to_owned()).w_full().min_w(0.0).child(md)
+}
+
 /// The rune-kit `Markdown` for one prose run, with Troupe's hooks.
-pub(crate) fn markdown<S: 'static>(_t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> Markdown {
+pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> Markdown {
     let link = hooks.on_link.clone();
     let images = hooks.images.clone();
-    Markdown::new(src)
+    let mut md = Markdown::new(src)
         .streaming(streaming)
-        .on_link_tx(move |s: &mut S, url: &str, tx: &mut rune::Tx| link(s, classify(url), tx))
-        .images(move |src| images(src))
-        .highlighter(highlighter())
+        .on_link_tx(move |s: &mut S, url: &str, tx: &mut rune::Tx| {
+            if tx.button() != rune::PointerButton::Middle {
+                link(s, classify(url), tx);
+            }
+        })
+        .images(move |src| images(chips::image_source(src)))
+        .highlighter(highlighter());
+    if let Some(chips) = &hooks.link_chips {
+        let chips = chips.clone();
+        let accent = t.colors.primary;
+        md = md
+            .link_favicon(move |url| chips(url, true).and_then(|chip| chip.icon))
+            .link_help(move |url| model::link_previews::is_http_url(url).then(|| url.to_owned()))
+            .link_style(move |url| {
+                if !model::link_previews::is_http_url(url) {
+                    return None;
+                }
+                let span = rune::Span::new(0, 0).color(accent).underline(accent).weight(500.0);
+                Some((span, rune::LinkPaint::new().color(accent).underline(accent)))
+            });
+    }
+    md
 }
 
 fn prose_run<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> El {
+    let mut style = markdown_style(t);
+    if hooks.link_chips.is_some() {
+        style = style.link_icons(14.0, 4.0);
+    }
+    // Selectable as one selection with the rest of the transcript (`SelectionContextLayer`).
     markdown(t, src, streaming, hooks)
+        .selectable(true)
         .code_frame(move |card, frame| {
             if frame.language == Some(PLAN_LANGUAGE) {
                 return el().a11y_hidden();
             }
-            code_card::<S>(t, card, frame.language.unwrap_or(""), frame.source.to_owned(), frame.open)
+            code_card::<S>(t, card, frame.index, frame.language.unwrap_or(""), frame.source.to_owned(), frame.open)
         })
-        .diagram_frame(move |card, frame| code_card::<S>(t, card, "mermaid", frame.source.to_owned(), frame.open))
-        .render(&markdown_style(t))
+        .diagram_frame(move |card, frame| code_card::<S>(t, card, frame.index, "mermaid", frame.source.to_owned(), frame.open))
+        .render(&style)
 }
 
 /// A press that copies `text` to the clipboard.
@@ -154,6 +222,7 @@ pub(crate) fn copies<S: 'static>(text: String) -> impl Fn(&mut S, &mut rune::Tx)
 fn code_card<S: 'static>(
     t: &'static Tokens,
     code: El,
+    index: usize,
     language: &str,
     source: String,
     open: bool,
@@ -191,5 +260,42 @@ fn code_card<S: 'static>(
                 .child(icon_action_group(t, false, buttons)),
         )
         .child(el().h(8.0))
-        .child(col().w_full().radius(6.0).fill(c.background).border(1.0, c.border).clip_rounded(6.0).child(code))
+        .child(col().key(code_key(index, language)).w_full().radius(6.0).fill(c.background).border(1.0, c.border).clip_rounded(6.0).child(code))
+}
+
+/// The key of a code block's inset panel: its place and its language, so a text selection
+/// inside one block can tell its language from its path ([`code_language`]).
+fn code_key(index: usize, language: &str) -> String {
+    let language: String = language.chars().filter(|c| c.is_ascii_alphanumeric() || "_+#.-".contains(*c)).collect();
+    format!("{CODE_KEY}{index}~{language}")
+}
+
+const CODE_KEY: &str = "code-";
+
+/// The language of the one code block holding every path, or None when a path sits outside
+/// code blocks or the paths span two blocks (`readMessageSelection`'s code body check).
+pub fn code_language<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut found: Option<(&str, &str)> = None;
+    for path in paths {
+        let block = code_block_of(path)?;
+        match found {
+            None => found = Some(block),
+            Some((prefix, _)) if prefix == block.0 => {}
+            Some(_) => return None,
+        }
+    }
+    found.map(|(_, language)| language.to_owned())
+}
+
+/// The path up to a code block's panel and its language.
+fn code_block_of(path: &str) -> Option<(&str, &str)> {
+    let mut at = 0;
+    for segment in path.split('/') {
+        let end = at + segment.len();
+        if let Some((_, language)) = segment.strip_prefix(CODE_KEY).and_then(|rest| rest.split_once('~')) {
+            return Some((&path[..end], language));
+        }
+        at = end + 1;
+    }
+    None
 }

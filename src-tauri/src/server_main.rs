@@ -24,7 +24,7 @@ use termul_manager_lib::server_update::{
 };
 use termul_manager_lib::web::auth::{resolve as resolve_web_auth, WebAuthResolution};
 use termul_manager_lib::web::config::{BindMode, ParseCliError};
-use termul_manager_lib::web::project_registry::RootCheck;
+use termul_manager_lib::web::desktop_mode::{self, LaunchFlags};
 use termul_manager_lib::web::server_config_file;
 use termul_manager_lib::web::setup;
 use termul_manager_lib::web::store::{legacy_manifests_dir, StorePolicy, WebStore};
@@ -75,6 +75,13 @@ fn main() -> ExitCode {
         init_tracing();
         return termul_manager_lib::onboard::run();
     }
+    // `qr`: display a scannable terminal QR code for connecting a phone or
+    // tablet to this standalone server. Handled before `ServerConfig::from_args`
+    // (same pre-bind path as `onboard`); refuses tokenized output on non-TTY.
+    if raw_args.first().is_some_and(|arg| arg == "qr") {
+        init_tracing();
+        return termul_manager_lib::server_qr::run(&raw_args[1..]);
+    }
     // `--internal-mcp-plan-server`: self-spawned child of the host-injected
     // `plan` MCP tool. The agent spawns `current_exe()` with this flag
     // (the injected `McpServer::Stdio`); the child runs an rmcp MCP server over
@@ -86,7 +93,7 @@ fn main() -> ExitCode {
         return ExitCode::from(termul_manager_lib::host_mcp::child::run() as u8);
     }
 
-    // Hidden `openapi`: prints the API spec. Needs no state dir or config, so
+    // `openapi`: prints the API spec. Needs no state dir or config, so
     // it runs before the server parser and before tracing starts.
     if raw_args.first().is_some_and(|arg| arg == "openapi") {
         return termul_manager_lib::web::openapi::cli::run(&raw_args[1..]);
@@ -114,6 +121,18 @@ fn main() -> ExitCode {
         init_tracing();
         return termul_manager_lib::antigravity_admin::run(&raw_args[1..]);
     }
+
+    // `--desktop` and `--parent-pid` belong to this binary only, so they come
+    // off argv before the shared parser sees it.
+    let (launch, raw_args) = match LaunchFlags::take(raw_args) {
+        Ok(split) => split,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            eprintln!();
+            eprintln!("{}", usage());
+            return ExitCode::from(2);
+        }
+    };
 
     // Parse CLI BEFORE any tokio / app setup (AC2).
     let cfg = match ServerConfig::from_args(raw_args) {
@@ -168,6 +187,19 @@ fn main() -> ExitCode {
     } else {
         cfg.bind_mode()
     };
+    // The desktop app reaches its server over loopback only; remote access
+    // is a separate, explicit opt-in. Refuse rather than widen the bind.
+    if launch.desktop && (setup_required || effective_bind_mode != Some(BindMode::Localhost)) {
+        error!("troupe-server: --desktop needs an explicit loopback --host, refusing to start");
+        eprintln!("troupe-server: --desktop needs an explicit loopback --host (127.0.0.1)");
+        return ExitCode::from(2);
+    }
+    if launch.desktop {
+        info!(
+            "troupe-server: desktop launch mode on '{}'",
+            data_paths.state_dir.display()
+        );
+    }
 
     // QA remediation Story 1 (CAP-1 interim): resolve the web auth gate
     // BEFORE any binding/serving setup. Fail-closed: a public bind whose
@@ -241,9 +273,15 @@ fn main() -> ExitCode {
                     warn_plaintext_transport();
                 }
             }
+            if launch.desktop {
+                issue_host_local_credential(&auth, &data_paths.state_dir);
+            }
             Some(auth)
         }
     };
+    if launch.desktop && !gate_active {
+        warn!("troupe-server: --desktop without a web auth token: no client is host-local");
+    }
 
     // gh-1105: capture the resolved gate token's TEXT for the setup-mode
     // `/setup/apply` reply (`webAuthToken`) — the browser lands on the
@@ -315,6 +353,9 @@ fn main() -> ExitCode {
     };
 
     runtime.block_on(async move {
+        if let Some(pid) = launch.parent_pid {
+            termul_manager_lib::web::parent_watch::spawn(pid);
+        }
         // Story 1.4: construct the LIVE relay sink (per-session event logs +
         // seq counters + subscriber set) and pass it to BOTH the ACP manager
         // (as an event sink) and `serve` (so `/ws` can subscribe clients +
@@ -350,7 +391,15 @@ fn main() -> ExitCode {
             // The retired workspace manifests move into the first device that
             // adopts the store (renamed afterwards).
             Ok(store) => {
-                Arc::new(store.with_legacy_manifests(legacy_manifests_dir(&data_paths.state_dir)))
+                let store =
+                    store.with_legacy_manifests(legacy_manifests_dir(&data_paths.state_dir));
+                // The retired plugin-store file `termul-data.json` of the
+                // Tauri app moves into the first desktop device.
+                Arc::new(if launch.desktop {
+                    desktop_mode::with_desktop_legacy(store, &data_paths.state_dir)
+                } else {
+                    store
+                })
             }
             Err(error) => {
                 error!("troupe-server: refusing to start: {error}");
@@ -366,6 +415,13 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
+        if launch.desktop {
+            desktop_mode::spawn_legacy_history_import(
+                Arc::clone(&persistence),
+                &data_paths.state_dir,
+            );
+            tokio::task::spawn_blocking(desktop_mode::keychain_self_test);
+        }
         tokio::spawn(termul_manager_lib::mcp_catalog::McpCatalogService::run(
             data_paths.state_dir.join("mcp-catalog"),
         ));
@@ -415,12 +471,26 @@ fn main() -> ExitCode {
                     Duration::from_secs(cfg.receipt_retention_secs),
                 )),
         );
+        if launch.desktop {
+            desktop_mode::attach_ssh(&ws_relay, &data_paths.state_dir);
+            // Where the Tauri app runs its data migrations: after the stores,
+            // the legacy imports, the keychain self-test and the SSH manager,
+            // before any agent or listener starts. A failed migration stops
+            // the server, as it stops the app. Pinned by
+            // `desktop_startup_migrations_run_where_the_tauri_app_runs_them`.
+            if let Err(failure) = desktop_mode::run_startup_migrations(&data_paths.state_dir) {
+                error!("troupe-server: refusing to start: {failure}");
+                eprintln!("troupe-server: {failure}");
+                return ExitCode::from(1);
+            }
+        }
         let (claude_limit, claude_limit_inbox) =
             termul_manager_lib::claude_limit::ClaudeLimitHandle::channel();
         let (codex_limit, codex_limit_inbox) =
             termul_manager_lib::codex_limit::CodexLimitHandle::channel();
         let (antigravity_limit, antigravity_limit_inbox) =
             termul_manager_lib::antigravity_limit::AntigravityLimitHandle::channel();
+        let orchestrator_wake = termul_manager_lib::orchestrator::wake_sink();
         let acp = Arc::new(
             AcpManager::with_persistence_and_host_agents(
                 vec![
@@ -428,8 +498,9 @@ fn main() -> ExitCode {
                     claude_limit.sink(),
                     codex_limit.sink(),
                     antigravity_limit.sink(),
+                    orchestrator_wake.clone(),
                 ],
-                persistence,
+                Arc::clone(&persistence),
                 claude_agent,
                 codex_agent,
             )
@@ -476,11 +547,13 @@ fn main() -> ExitCode {
         // platform state dir is discoverable. A missing file is not fatal
         // (opens empty, so `/projects` returns empty and the first project
         // command creates the file); a corrupt/invalid/newer-schema file IS
-        // fatal (abort startup so a misconfigured VPS is obvious). Desktop
+        // fatal (abort startup so a misconfigured VPS is obvious). A project
+        // folder that cannot be resolved is fatal only without --desktop
+        // (`LaunchFlags::project_roots`). Desktop
         // shared-live never reaches here: it builds its own registry once at
         // desktop setup and calls `serve_router` directly.
         let registry = if let Some(ref projects_file) = cfg.projects_file {
-            match ProjectRegistry::open_durable(projects_file, RootCheck::Strict) {
+            match ProjectRegistry::open_durable(projects_file, launch.project_roots()) {
                 Ok(registry) => {
                     info!(
                         "loaded {} project(s) from '{}'",
@@ -510,6 +583,25 @@ fn main() -> ExitCode {
             );
             Arc::new(ProjectRegistry::new())
         };
+        // `--browser-host`: agent browser tabs on a Chromium of this host.
+        #[cfg(unix)]
+        if let Some(options) = launch.browser_host {
+            if let Err(error) = termul_manager_lib::web::hosted_browser::install(
+                options,
+                &data_paths.state_dir,
+                &ws_relay,
+                &persistence,
+                &registry,
+            )
+            .await
+            {
+                warn!("troupe-server: browser host not started: {error}");
+            }
+        }
+        #[cfg(not(unix))]
+        if launch.browser_host.is_some() {
+            warn!("troupe-server: --browser-host is not available on this OS yet");
+        }
         // The MCP server list is one host-wide store value; a host that kept
         // one list per project file merges them into it once.
         termul_manager_lib::host_mcp::mcp_install::install_live(Arc::clone(&store));
@@ -534,8 +626,11 @@ fn main() -> ExitCode {
             .collect();
         termul_manager_lib::orchestrator::install(
             Arc::clone(&acp),
+            Arc::clone(&ws_relay),
+            orchestrator_wake,
             cfg.service_account_state_dir(),
             acp_install.clone(),
+            Some(store.clone()),
             sweep_roots,
             tokio::runtime::Handle::current(),
         );
@@ -567,7 +662,11 @@ fn main() -> ExitCode {
         // steer the loop even on an argv-pinned install. A bad signature
         // keeps the current binary running (verify-before-swap), so an
         // unattended server is never bricked by a failed update attempt.
-        spawn_periodic_update_loop(&data_paths.state_dir);
+        // The desktop app bundle owns the binary, so a desktop server never
+        // swaps itself.
+        if !launch.desktop {
+            spawn_periodic_update_loop(&data_paths.state_dir);
+        }
         match serve(
             acp,
             pty,
@@ -582,6 +681,7 @@ fn main() -> ExitCode {
             acp_install,
             store,
             web_auth,
+            launch.desktop,
         )
         .await
         {
@@ -592,6 +692,24 @@ fn main() -> ExitCode {
             }
         }
     })
+}
+
+/// The Rune desktop app proves it runs on this host, as this user, by
+/// reading the owner-only credential file `web::host_local` writes here.
+fn issue_host_local_credential(
+    auth: &termul_manager_lib::web::auth::WebAuth,
+    state_dir: &Path,
+) {
+    match termul_manager_lib::web::host_local::issue(state_dir) {
+        Ok((credential, path)) => {
+            auth.set_host_local_credential(credential);
+            info!(
+                "troupe-server: host-local credential written to {}",
+                path.display()
+            );
+        }
+        Err(error) => warn!("troupe-server: no host-local clients this run: {error}"),
+    }
 }
 
 /// Durable plaintext-transport warning for gated public binds (AGENTS.md
@@ -694,6 +812,22 @@ fn run_setup_mode(
          Open this one-time URL to configure the server (valid for this boot only):\n\
          \n    {setup_url}{host_hint}\n"
     );
+    // Render a scannable terminal QR ONLY on an interactive TTY when a
+    // reachable LAN IPv4 address is detected (never print QR art into daemon
+    // logs, and never draw an unscannable 0.0.0.0 / 127.0.0.1 QR).
+    if bind_mode == BindMode::All && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        if let Some(lan_ip) = termul_manager_lib::server_qr::detect_lan_ipv4() {
+            let lan_setup_url = format!("http://{lan_ip}:{}/?setup={setup_token}", cfg.port);
+            let color = termul_manager_lib::server_qr::terminal_color_enabled(false);
+            if let Ok(qr) = termul_manager_lib::server_qr::render_terminal_qr(&lan_setup_url, color)
+            {
+                println!(
+                    "Or scan from a phone on the same network (http://{lan_ip}:{}/):\n\n{qr}\n",
+                    cfg.port
+                );
+            }
+        }
+    }
     info!("troupe-server: setup mode — configure the server at {setup_url}");
 
     let state = setup::SetupState::new(
@@ -746,9 +880,7 @@ fn build_update_options(default_channel: Option<UpdateChannel>) -> Result<Update
     let channel = match channel {
         Some(c) => c,
         None => {
-            return Err(
-                "TROUPE_SERVER_UPDATE_CHANNEL is unset or not stable/insider/nightly".to_owned(),
-            )
+            return Err("TROUPE_SERVER_UPDATE_CHANNEL is unset or not stable/nightly".to_owned())
         }
     };
     update_options_for_channel(channel)
@@ -950,6 +1082,8 @@ fn usage() -> &'static str {
 USAGE:
     troupe-server [OPTIONS]
     troupe-server onboard          Guided setup + background launch
+    troupe-server qr [OPTIONS]     Show a scannable QR code for connecting a phone
+    troupe-server openapi          Print the OpenAPI spec to stdout
     troupe-server --check-update   One-shot self-update
 
 OPTIONS:
@@ -1048,14 +1182,35 @@ OPTIONS:
                                   warning is logged at startup).
 
   Experimental:
+    --browser-host                Serve the agent browser tool from a Chrome,
+                                  Edge or Chromium on this host (headless,
+                                  driven over a pipe). Off by default. Tabs
+                                  cannot reach loopback or private addresses.
+                                  [env: TROUPE_CHROMIUM_PATH picks the binary]
+    --browser-host-allow-internal Let browser-host tabs reach loopback and
+                                  private networks.
+    --browser-host-no-sandbox     Run Chromium without its sandbox, which it
+                                  needs when the server runs as root.
     --experimental-rune-client    Serve the Rune web client preview at /rune/
-                                  and redirect /?ui=rune there. Needs
-                                  --rune-web-dir; off by default, when /rune/
-                                  answers 404 and /?ui=rune is the React client.
-                                  [env: TROUPE_EXPERIMENTAL_RUNE_CLIENT=true|1]
+                                  even when TROUPE_EXPERIMENTAL_RUNE_CLIENT is
+                                  false. The client is on whenever a bundle
+                                  exists (--rune-web-dir, or the one a nightly
+                                  build embeds); /?ui=rune then switches this
+                                  device to it and /?ui=react switches back.
+                                  [env: TROUPE_EXPERIMENTAL_RUNE_CLIENT=true|1,
+                                  false|0 turns the client off]
     --rune-web-dir <DIR>          The built Rune web bundle (index.html, *.js,
-                                  *_bg.wasm, fonts) to serve at /rune/.
+                                  *_bg.wasm, fonts) to serve at /rune/, in
+                                  place of an embedded one.
                                   [env: TROUPE_RUNE_WEB_DIR]
+
+  Desktop app:
+    --desktop                     Run as the Rune desktop app's server on the
+                                  Tauri app's data directory: import the
+                                  retired termul-data.json and the legacy chat
+                                  history, and check the OS keychain. Needs an
+                                  explicit loopback --host; never self-updates.
+    --parent-pid <PID>            Stop gracefully when process PID exits.
 
   Security & updates:
     --allow-remote-writes         Admit non-loopback peers on all guarded write
@@ -1109,6 +1264,15 @@ OPTIONS:
                                   logout. Non-TTY stdin prints the resolved
                                   default command + mechanism tip and exits 0
                                   without launching.
+    qr [OPTIONS]                  Display a scannable terminal QR code for
+                                  opening this server on a phone or tablet.
+                                  Embeds #token=... when auth is active (TTY
+                                  only; pass --no-token for non-TTY output).
+                                  Run `troupe-server qr --help` for options.
+    openapi [OPTIONS]             Print the OpenAPI 3.1 spec to stdout.
+                                  Default yaml; `--format json` for JSON.
+                                  Needs no running server.
+                                  Run `troupe-server openapi --help` for options.
 
     -h, --help                    Show this help
     -V, --version                 Show the version
@@ -1127,10 +1291,11 @@ ENVIRONMENT:
     TROUPE_SERVER_ALLOW_REMOTE_WRITES  true|1 enables --allow-remote-writes
     TROUPE_WEB_AUTH_TOKEN         Fallback for --web-auth-token
     TROUPE_ALLOWED_ORIGINS        Fallback for --allowed-origins (comma-separated)
-    TROUPE_EXPERIMENTAL_RUNE_CLIENT  true|1 enables --experimental-rune-client
+    TROUPE_EXPERIMENTAL_RUNE_CLIENT  true|1 enables --experimental-rune-client,
+                                  false|0 turns the Rune web client off
     TROUPE_RUNE_WEB_DIR           Fallback for --rune-web-dir
     TROUPE_SERVER_UPDATE_ENABLED  true gates the periodic self-update loop
-    TROUPE_SERVER_UPDATE_CHANNEL  stable|insider|nightly (required for periodic loop)
+    TROUPE_SERVER_UPDATE_CHANNEL  stable|nightly (required for periodic loop)
     TROUPE_SERVER_UPDATE_INTERVAL_SECS  periodic loop interval [default: 21600]
     Every TROUPE_* variable above also accepts its old TERMUL_* name;
     a TROUPE_* value that is not blank wins when both are set.
@@ -1151,6 +1316,12 @@ EXAMPLES:
 
     # Guided setup (auto-detects systemd or setsid, survives SSH logout)
     troupe-server onboard
+
+    # Show a scannable QR code in an interactive terminal
+    troupe-server qr
+
+    # Print the OpenAPI spec of this binary
+    troupe-server openapi
 
     # One-shot self-update check
     troupe-server --check-update

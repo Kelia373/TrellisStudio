@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use super::import_steps::finish_history_import;
 
 use crate::acp::legacy_models::{
-    advertises_model_config_option, resolve_models, send_with_legacy_models,
-    LEGACY_MODEL_SWITCH_UNSUPPORTED,
+    advertises_model_config_option, resolve_models, send_legacy_set_model, send_with_legacy_models,
 };
 use agent_client_protocol::schema::v1::PromptResponse;
 
@@ -283,6 +282,9 @@ pub(super) async fn run_command_loop(
                                 // supplies every id, so no parent walk.
                                 if let Some(origin) = &child_origin {
                                     state.seed_child_route(origin, &session_id.0);
+                                    if origin.auto_approve {
+                                        state.auto_approve(session_id.0.clone());
+                                    }
                                 }
                             }
 
@@ -295,8 +297,12 @@ pub(super) async fn run_command_loop(
                                     .lock()
                                     .set_model_config_id(session_id.0.clone(), id);
                             }
-                            if resolved.legacy_only {
-                                req_state.lock().mark_legacy_models(session_id.0.clone());
+                            if let (true, Some(models)) =
+                                (resolved.legacy_only, resolved.models.clone())
+                            {
+                                req_state
+                                    .lock()
+                                    .mark_legacy_models(session_id.0.clone(), models);
                             }
 
                             let event = SessionCreatedEvent {
@@ -320,6 +326,9 @@ pub(super) async fn run_command_loop(
                                     models: resolved.models,
                                     config_options: response.config_options,
                                     cwd: quick_chat_id.map(|_| cwd),
+                                    antigravity_tier: response.meta.as_ref().and_then(
+                                        crate::acp::antigravity_agent::antigravity_tier_name,
+                                    ),
                                 }),
                             );
                         }
@@ -344,6 +353,7 @@ pub(super) async fn run_command_loop(
                 additional_directories,
                 mcp_servers,
                 import_history,
+                child_origin,
                 reply,
             } => {
                 let slot = reply_slot(reply);
@@ -383,7 +393,7 @@ pub(super) async fn run_command_loop(
                     // The reservation acquired by the command loop is held for
                     // the whole reopen; the RAII guard releases it on every
                     // outcome (success, agent error, timeout, early return).
-                    let _reopen_reservation = reopen_reservation;
+                    let reopen_reservation = reopen_reservation;
                     // Reinstall the durable writer BEFORE sending session/load
                     // so POST-window live events (the follow-up prompt's
                     // chunks, status updates, last_seq-derived title-gen) are
@@ -396,13 +406,16 @@ pub(super) async fn run_command_loop(
                     // from the on-disk catalog before the agent starts
                     // streaming. Idempotent (no-op if already installed) and
                     // non-fatal (unknown/ephemeral id surfaces SessionNotFound,
-                    // logged + skipped).
-                    if let Some(persistence) = &req_persistence {
-                        if let Err(error) = persistence.reopen_writer(&session_id.0).await {
-                            log::warn!(
-                                "[acp] session {} reopen_writer failed: {error} (continuing load)",
-                                crate::logging::redact_session_id(&session_id.0)
-                            );
+                    // logged + skipped). Orchestrated child sessions are
+                    // ephemeral and skip durable writer reinstall.
+                    if child_origin.is_none() {
+                        if let Some(persistence) = &req_persistence {
+                            if let Err(error) = persistence.reopen_writer(&session_id.0).await {
+                                log::warn!(
+                                    "[acp] session {} reopen_writer failed: {error} (continuing load)",
+                                    crate::logging::redact_session_id(&session_id.0)
+                                );
+                            }
                         }
                     }
                     if answer_reopen_of_held_session(&req_state, &session_id.0, "load", &task_slot)
@@ -425,7 +438,7 @@ pub(super) async fn run_command_loop(
                     } else {
                         ReplayWindowGuard::try_new(req_state.clone(), session_id.0.to_string())
                     };
-                    let Some(_replay_guard) = replay_guard else {
+                    let Some(replay_guard) = replay_guard else {
                         log::warn!(
                             "[acp] session {} load rejected: prompt turn active or history import open (ACP_REOPEN_TURN_ACTIVE)",
                             crate::logging::redact_session_id(&session_id.0)
@@ -455,6 +468,27 @@ pub(super) async fn run_command_loop(
                         send_with_legacy_models(&req_cx, request),
                     )
                     .await;
+                    if let Ok(outcome) = &result {
+                        if let Some(id) =
+                            events::model_config_id_from_options(outcome.config_options.as_deref())
+                        {
+                            req_state
+                                .lock()
+                                .set_model_config_id(session_id.0.clone(), id);
+                        }
+                        // Seed an orchestrated child's route only AFTER
+                        // `session/load` succeeds so its replayed history was
+                        // dropped by the replay window above and never
+                        // duplicated into the chat.
+                        if let Some(origin) = &child_origin {
+                            let mut state = req_state.lock();
+                            state.mark_ephemeral(session_id.0.clone());
+                            state.seed_child_route(origin, &session_id.0);
+                            if origin.auto_approve {
+                                state.auto_approve(session_id.0.clone());
+                            }
+                        }
+                    }
                     if import_history && result.is_ok() {
                         if let Err(error) = finish_history_import(
                             &req_state,
@@ -465,11 +499,18 @@ pub(super) async fn run_command_loop(
                             result = Err(error);
                         }
                     }
-                    if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
-                        persistence
-                            .record_session_model(&session_id.0, outcome.models.as_ref())
-                            .await;
+                    if child_origin.is_none() {
+                        if let (Ok(outcome), Some(persistence)) = (&result, &req_persistence) {
+                            persistence
+                                .record_session_model(&session_id.0, outcome.models.as_ref())
+                                .await;
+                        }
                     }
+                    // Release both guards before waking the caller so an
+                    // immediate `SendPrompt` cannot race their drop and hit
+                    // `ACP_TURN_IN_PROGRESS`.
+                    drop(replay_guard);
+                    drop(reopen_reservation);
                     send_reply(&task_slot, result);
                 });
             }
@@ -744,6 +785,7 @@ pub(super) async fn run_command_loop(
                 // The prompt turn takes over from any work the agent did on
                 // its own in this session.
                 if driver_state.lock().unprompted().end(&session_id.0) {
+                    host_plan_server.end_unprompted_work(&agent_id.0, &session_id.0);
                     crate::acp::events::emit_agent_working(&sinks, &agent_id, &session_id.0, false);
                 }
                 // A new prompt clears the commands that ended since the last.
@@ -784,8 +826,9 @@ pub(super) async fn run_command_loop(
                 // routed to this accepted prompt's session, even when the agent
                 // reuses an MCP child created for an older session.
                 host_plan_server.begin_turn(&agent_id.0, &session_id.0);
-                // The user's prompt turn ends a browser Stop for the session.
+                // The user's prompt turn ends a browser or Comu Stop for the session.
                 crate::browser_automation::user_turn(&session_id.0);
+                crate::comu::user_turn(&session_id.0);
                 // Story 1.8 T3.2: capture the client turn-id to echo on prompt_complete.
                 let turn_turn_id = turn_id.clone();
                 let spawn_result = cx.spawn(async move {
@@ -1264,6 +1307,7 @@ pub(super) async fn run_command_loop(
                     no_turn
                 };
                 if stopped_working {
+                    host_plan_server.end_unprompted_work(&agent_id.0, &session_id.0);
                     crate::acp::events::emit_agent_working(&sinks, &agent_id, &session_id.0, false);
                 }
                 let _ = reply.send(result.map_err(|e| e.to_string()));
@@ -1299,6 +1343,7 @@ pub(super) async fn run_command_loop(
             AcpCommand::UpsertSubagent {
                 record,
                 content,
+                allow_resume,
                 reply,
             } => {
                 let slot = reply_slot(reply);
@@ -1311,11 +1356,12 @@ pub(super) async fn run_command_loop(
                     let now = crate::acp::session_persistence::now_millis();
                     let updates = {
                         let mut state = req_state.lock();
-                        super::native_subagents::orchestrated_updates(
+                        super::native_subagents::orchestrated_updates_with(
                             &mut state,
                             record,
                             content.as_deref(),
                             now,
+                            allow_resume,
                         )
                     };
                     let result = super::native_subagents::deliver_routed(
@@ -1387,10 +1433,11 @@ pub(super) async fn run_command_loop(
                     // the option value id the renderer picked.
                     //
                     // Issue #822: a session whose models came only from the legacy
-                    // `models` field is read-only. The pinned schema defines no
-                    // `session/set_model`, and a config-option call with the
-                    // guessed id `"model"` would only yield an agent error, so
-                    // fail fast without sending anything.
+                    // `models` field has no Model config option to set; it switches
+                    // with the legacy `session/set_model` request instead (Hermes
+                    // Agent). On success the updated list is fanned out as
+                    // `models_update`, so every client and the durable log (the
+                    // reload controls and the session index model) see it.
                     let (config_id, legacy_only) = {
                         let state = req_state.lock();
                         (
@@ -1399,11 +1446,36 @@ pub(super) async fn run_command_loop(
                         )
                     };
                     if legacy_only {
-                        log::info!(
-                            "[acp] session {} set_model rejected: models are legacy-only (read-only)",
-                            crate::logging::redact_session_id(&session_id.0)
-                        );
-                        send_reply(&task_slot, Err(LEGACY_MODEL_SWITCH_UNSUPPORTED.to_string()));
+                        let result = send_legacy_set_model(&req_cx, &session_id.0, &model_id).await;
+                        match &result {
+                            Ok(()) => {
+                                log::info!(
+                                    "[acp] session {} switched model via legacy session/set_model",
+                                    crate::logging::redact_session_id(&session_id.0)
+                                );
+                                let models = req_state
+                                    .lock()
+                                    .switch_legacy_model(&session_id.0, &model_id);
+                                if let Some(models) = models {
+                                    let event = events::ModelsUpdateEvent {
+                                        agent_id: req_agent_id,
+                                        session_id: session_id.clone(),
+                                        models,
+                                    };
+                                    events::fan_out(
+                                        &req_sinks,
+                                        Some(event.session_id.0.as_str()),
+                                        events::EVENT_MODELS_UPDATE,
+                                        &event,
+                                    );
+                                }
+                            }
+                            Err(_) => log::warn!(
+                                "[acp] session {} legacy session/set_model failed",
+                                crate::logging::redact_session_id(&session_id.0)
+                            ),
+                        }
+                        send_reply(&task_slot, result);
                         return;
                     }
                     let config_id = config_id.unwrap_or_else(|| "model".to_string());
@@ -1691,6 +1763,7 @@ pub(super) async fn run_command_loop(
                             (state.begin_close_session(&session_id.0), stopped_working)
                         };
                         if stopped_working {
+                            req_plan_server.end_unprompted_work(&req_agent_id.0, &session_id.0);
                             crate::acp::events::emit_agent_working(
                                 &req_sinks,
                                 &req_agent_id,

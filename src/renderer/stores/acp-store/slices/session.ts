@@ -46,6 +46,7 @@ import {
 } from '@/lib/plan-session'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useProjectStore } from '@/stores/project-store'
+import { followQuickLaunch } from '@/stores/quick-chat-store'
 import {
   agentChatTabId,
   findPaneContainingTab,
@@ -97,6 +98,7 @@ import {
   withSessionResumeError,
   withSwitchMarker
 } from '../helpers'
+import { noteHistoryHead } from '../history-head'
 import {
   forgetHostReports,
   hostReportAfter,
@@ -180,7 +182,14 @@ function installableTranscript(
   options: { headAnchored: boolean }
 ): { messages: ChatMessage[]; toolCalls: ToolCall[]; switches: AgentSwitchRecord[] } {
   noteHistoryWatermark(sessionId, payload)
-  return projectTranscript(payload, options)
+  const installed = projectTranscript(payload, options)
+  // A head-anchored payload with no earlier agent bands starts the chat: its
+  // first message is the history's head (Notes reads this to tell a missing
+  // source from one in older, unloaded history).
+  if (options.headAnchored && installed.switches.length === 0) {
+    noteHistoryHead(sessionId, installed.messages[0]?.id)
+  }
+  return installed
 }
 
 /** Restored tool calls with their subagent records lifted, as live ingest does. */
@@ -2130,7 +2139,11 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       // conversations their transcript again. No skill paths are at hand here,
       // so a skill pill reads `(name)`. The original (token) blocks stay as the
       // display so the timeline keeps chips.
-      const wireBlocks = await retryWireBlocks(lastUserBlocks, [])
+      const wireBlocks = await retryWireBlocks(
+        lastUserBlocks,
+        [],
+        get().sessions[sessionId]?.projectId
+      )
       const only = wireBlocks.length === 1 ? wireBlocks[0] : null
       await runPromptTurn(
         set,
@@ -2215,7 +2228,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
       const msgs = get().messages[sessionId] ?? []
       let lastUserBlocks: ContentBlock[] | null = null
       for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === 'user') {
+        if (msgs[i].role === 'user' && !msgs[i].subagentUpdate) {
           lastUserBlocks = msgs[i].blocks
           break
         }
@@ -2237,6 +2250,12 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         initialText: null,
         initialBlocks: lastUserBlocks ?? failed.launchFirstTurnBlocks ?? null,
         adoptSession: (from, to) => {
+          // A quick chat lives in the quick view, not a pane: the view (and
+          // its route) follows the placeholder, as on its first launch.
+          if (failed.kind === 'quick') {
+            followQuickLaunch(from, to)
+            return
+          }
           // Only remap when the tab is still open: remapAgentChatSession's
           // no-pane fallback would ADD an uninvited new tab for a session the
           // user deliberately closed mid-retry.

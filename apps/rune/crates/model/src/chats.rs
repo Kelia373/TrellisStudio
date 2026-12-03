@@ -11,7 +11,9 @@ pub struct Chat {
     pub session_id: String,
     #[serde(default)]
     pub project_id: Option<String>,
-    #[serde(default)]
+    /// A chat nobody has prompted yet comes with `"title": null`, which reads as
+    /// `UNTITLED_HOST_TITLE` (`fromPersistedSessionSummary`).
+    #[serde(default = "untitled", deserialize_with = "null_as_untitled")]
     pub title: String,
     /// Epoch milliseconds.
     #[serde(default)]
@@ -19,6 +21,30 @@ pub struct Chat {
     /// The folder the chat's agent runs in.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Epoch milliseconds.
+    #[serde(default)]
+    pub created_at: f64,
+    /// `quick` for a quick chat.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub discovered: bool,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+}
+
+fn untitled() -> String {
+    "Untitled Chat".to_owned()
+}
+
+fn null_as_untitled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Option::<String>::deserialize(d).map(|title| title.unwrap_or_else(|| "Untitled Chat".to_owned()))
 }
 
 impl Chat {

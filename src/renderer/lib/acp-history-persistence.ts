@@ -163,7 +163,8 @@ export interface SessionPayload {
   commandsSeq?: number
   /**
    * The session's latest controls, folded from its newest
-   * `config_options_update` / `mode_update` records over `session_created`.
+   * `config_options_update` / `mode_update` / `models_update` records over
+   * `session_created`.
    * Each is absent when the fold has none, and all are absent on older hosts.
    */
   configOptions?: SessionConfigOption[]
@@ -422,7 +423,7 @@ export function toPersistedSessionSummaries(
 }
 
 export function deriveTitle(messages: ChatMessage[], fallbackTitle: string): string {
-  const firstUser = messages.find((message) => message.role === 'user')
+  const firstUser = messages.find((message) => message.role === 'user' && !message.subagentUpdate)
   if (firstUser) {
     // Stored display text may carry private-use pill sentinels (command/skill/
     // file tokens) — sanitize to readable text so a command-first message

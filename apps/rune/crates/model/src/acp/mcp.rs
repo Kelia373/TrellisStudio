@@ -46,6 +46,7 @@ impl McpError {
     pub(super) fn rejected(&self) -> Effect {
         Effect::ActionRejected {
             message: self.shown(),
+            request: None,
         }
     }
 }
@@ -169,7 +170,7 @@ pub(super) fn id_of(server: &Object) -> &str {
 fn probe_config(server: &Object) -> Object {
     let mut config = server.clone();
     for key in ["id", "enabled", "catalog"] {
-        config.remove(key);
+        config.shift_remove(key);
     }
     config
 }
@@ -197,7 +198,8 @@ impl State {
         self.mcp_servers.iter().find(|server| id_of(server) == id)
     }
 
-    pub(super) fn mcp_deletions(&self, id: &str) -> u64 {
+    /// `mcpServerDeletionCount`.
+    pub fn mcp_deletions(&self, id: &str) -> u64 {
         self.book.mcp.deletions.get(id).copied().unwrap_or(0)
     }
 

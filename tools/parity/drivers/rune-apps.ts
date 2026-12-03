@@ -66,7 +66,9 @@ export type RuneAppName = keyof typeof RUNE_APPS
  * The surfaces the Rune shell draws today: the frame, the rail's projects and
  * the side panel frame (R5a), the tab bar's `+` menu (R5b), and the rail's
  * overlays, the theme picker, the shortcut menu and the phone shell (R5c),
- * and the chat transcript (R6b). `chat.table-zoom` waits: its click is a CSS selector, which
+ * the chat transcript (R6b), the git Changes panel, diff tab, history, commit diff and their overlays (R9a),
+ * the snapshots page with its three dialogs and the Report a Bug dialog (R9f).
+ * `chat.table-zoom` waits: its click is a CSS selector, which
  * the Rune drivers act on at React's recorded point, after React scrolled the table into view.
  * Every other surface waits on the unit that ports its content, named by its
  * area in `RUNE_UNIT_BY_AREA`.
@@ -92,7 +94,36 @@ export const RUNE_SHELL_SURFACES: ReadonlySet<string> = new Set([
   'phone.project-sheet',
   'phone.recents-actions',
   'terminal.new-tab-menu',
-  'chat.transcript'
+  'chat.transcript',
+  'composer.mention',
+  'composer.slash',
+  'composer.add-menu',
+  'git.changes',
+  'git.diff',
+  'git.branch-menu',
+  'git.create-branch',
+  'git.switch-with-changes',
+  'git.discard-confirm',
+  'git.stash-menu',
+  'git.stash-dialog',
+  'git.history',
+  'git.history-scope',
+  'git.history-author',
+  'git.commit-diff',
+  'github.panel',
+  'palette.open',
+  'settings.app',
+  'settings.app-preferences',
+  'settings.app-terminal',
+  'settings.app-ai-agents',
+  'settings.app-shortcuts',
+  'settings.app-about',
+  'phone.journey-mobile-header-palette-parity',
+  'snapshots.page',
+  'snapshots.create',
+  'snapshots.delete',
+  'snapshots.restore',
+  'dialogs.report-bug'
 ])
 
 const RUNE_UNIT_BY_AREA: Record<AreaId, string> = {

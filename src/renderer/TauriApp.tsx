@@ -11,6 +11,7 @@ import { useAntigravityLimitProbe } from '@/components/chat/antigravity-account/
 import { useClaudeLimitActions } from '@/components/chat/claude-account/limit-actions'
 import { useCodexLimitActions } from '@/components/chat/codex-account/limit-actions'
 import { useCodexLimitProbe } from '@/components/chat/codex-account/limit-probe'
+import { ComuConsentCardHost } from '@/components/comu/ComuConsentCardHost'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { ExternalLinkConfirmHost } from '@/components/external-link/ExternalLinkConfirm'
 import { GlobalContextMenu } from '@/components/GlobalContextMenu'
@@ -18,6 +19,7 @@ import { McpOAuthPasteDialogHost } from '@/components/settings/McpOAuthPasteDial
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAcpUpdateChecks } from '@/hooks/use-acp-update-checks'
+import { useAgentOverlayLoader } from '@/hooks/use-agent-overlay'
 import { useAutomationProposals } from '@/hooks/use-automation-proposals'
 import { usePreventDevToolsShortcuts } from '@/hooks/use-prevent-devtools-shortcuts'
 import { usePreventNativeContextMenu } from '@/hooks/use-prevent-native-context-menu'
@@ -196,6 +198,8 @@ export default function TauriApp(): React.JSX.Element {
   const whatsNew = useWhatsNew()
   // Background Update Check: advisory only, never auto-applies (Q8/Q10).
   useAcpUpdateChecks()
+  // Agent names, logos and brand colours from Troupe's registry. Both roots.
+  useAgentOverlayLoader()
 
   useEffect(() => {
     if (!isWindowStateReady) return
@@ -237,6 +241,7 @@ export default function TauriApp(): React.JSX.Element {
                 for pending consents no visible chat-panel card hosts; the
                 in-pane strip and in-chat card own the prompt otherwise. */}
               <BrowserConsentCardHost />
+              <ComuConsentCardHost />
               <RouterProvider router={router} future={{ v7_startTransition: true }} />
               <WhatsNewModal
                 isOpen={whatsNew.isOpen}

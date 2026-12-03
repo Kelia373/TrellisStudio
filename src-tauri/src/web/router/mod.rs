@@ -165,9 +165,10 @@ impl AppState {
 /// the `/health` `setupRequired` flag into a real probe. `None` (the desktop
 /// shared-live host and the in-process channel state) keeps both off.
 ///
-/// `rune_web_dir` is the experimental Rune web client's bundle directory
-/// ([`ServerConfig::rune_web_dir`](crate::web::config::ServerConfig::rune_web_dir));
-/// `None` answers `/rune/*` with 404 (see [`assets::rune`]).
+/// `rune_client` is the experimental Rune web client
+/// ([`ServerConfig::rune_client`](crate::web::config::ServerConfig::rune_client));
+/// [`assets::rune::RuneClient::Off`] answers `/rune/*` with 404. `/health`
+/// reports whether it is on as `runeClient`.
 #[allow(clippy::too_many_arguments)]
 pub fn router(
     acp: Arc<AcpManager>,
@@ -190,7 +191,7 @@ pub fn router(
     host_allow: HostAllowList,
     connections: ConnectionRuntime,
     server_admin: Option<ServerAdminContext>,
-    rune_web_dir: Option<std::path::PathBuf>,
+    rune_client: assets::rune::RuneClient,
 ) -> Router {
     let r = Router::new()
         .route("/health", get(health_check))
@@ -405,6 +406,16 @@ pub fn router(
                 },
             },
         ))
+        .merge(crate::web::comu_api::comu_router(
+            crate::web::comu_api::ComuRouteState {
+                service: crate::comu::policy::installed(),
+                token_gated: web_auth.is_some(),
+                write_flags: crate::web::capabilities::WriteFlags {
+                    allow_remote_writes,
+                    shared_live_writes_denied,
+                },
+            },
+        ))
         .merge(crate::web::automation_api::automation_router(
             crate::web::automation_api::AutomationRouteState {
                 service: crate::automation::service::installed(),
@@ -415,6 +426,9 @@ pub fn router(
                 },
             },
         ))
+        // HTML preview: open/update/close are bearer-gated ("/html-preview/");
+        // /preview/<token>/* is authorized by the session token in the path.
+        .merge(crate::web::html_preview_api::html_preview_router())
         // Canvas web routes: open/close/persistence (IpcBody) and the
         // same-origin /canvas/<id>/* bundle. Merged BEFORE the static fallback
         // so the SPA mount cannot shadow them. The API routes are bearer-gated
@@ -452,9 +466,12 @@ pub fn router(
     } else {
         r = r.fallback(assets::serve_embedded);
     }
-    // Plan R5: the experimental Rune web client answers `/rune/*` (and
-    // `/?ui=rune`) before the React fallback can.
-    r = assets::rune::layer(r, rune_web_dir);
+    // The experimental Rune web client answers `/rune/*` and picks the
+    // client for `/` (the `troupe_ui` cookie, `?ui=`) before the React
+    // fallback can.
+    let rune_client_on = host_routes::RuneClientOn(rune_client.is_on());
+    r = assets::rune::layer(r, rune_client);
+    r = r.layer(axum::Extension(rune_client_on));
     // PWA: the disk ServeDir sets no Cache-Control, so shell/PWA files would
     // fall under heuristic caching and stall service-worker updates. The
     // layer marks them `no-cache, must-revalidate`; on the embedded path it
@@ -633,9 +650,20 @@ pub fn router_with_static(
     // Canvas routes parity (test/dev variant): the boundary is wired so
     // open's doc-path validation behavior matches production.
     let mut r = r
+        .merge(crate::web::html_preview_api::html_preview_router())
         .merge(crate::web::browser_policy_api::browser_policy_router(
             crate::web::browser_policy_api::PolicyRouteState {
                 service: crate::acp::browser_policy::installed(),
+                token_gated: web_auth.is_some(),
+                write_flags: crate::web::capabilities::WriteFlags {
+                    allow_remote_writes,
+                    shared_live_writes_denied,
+                },
+            },
+        ))
+        .merge(crate::web::comu_api::comu_router(
+            crate::web::comu_api::ComuRouteState {
+                service: crate::comu::policy::installed(),
                 token_gated: web_auth.is_some(),
                 write_flags: crate::web::capabilities::WriteFlags {
                     allow_remote_writes,

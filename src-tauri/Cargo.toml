@@ -1,6 +1,6 @@
 [package]
 name = "termul-manager"
-version = "0.5.0"
+version = "0.6.0"
 description = "Project-aware terminal that treats workspaces as first-class citizens"
 authors = ["gnoviawan", "mannnrachman (Tauri port)"]
 edition = "2021"
@@ -45,6 +45,11 @@ default = []
 # "default `cargo build` / `tauri build` do NOT bundle the standalone server
 # binary" invariant.
 standalone-server = []
+# Embeds the Rune web bundle (apps/rune/target/web-troupe/, built by the pinned
+# Rune checkout's scripts/web-build.sh) and serves it at /rune/. Nightly builds
+# turn it on; stable builds leave it off. A release build with the feature
+# and no bundle fails in build.rs.
+rune-web = []
 # Forwards to `tauri/custom-protocol`, which makes the Tauri build script
 # embed `frontendDist` instead of loading `devUrl`. The Tauri CLI (`tauri
 # build`) enables it itself; raw `cargo build --release` packagers must pass
@@ -68,8 +73,9 @@ required-features = ["conformance"]
 tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
-# unstable is required for child/multi-webview support used by BrowserTabManager
-tauri = { version = "2.12.3", features = ["unstable", "devtools", "tray-icon"] }
+# unstable is required for child/multi-webview support used by BrowserTabManager;
+# image-png enables JsImage::Bytes PNG decoding for clipboard-manager writeImage.
+tauri = { version = "2.12.3", features = ["unstable", "devtools", "tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-os = "2"
 tauri-plugin-store = "2"
 notify = "8"
@@ -113,6 +119,9 @@ portable-pty = "0.9"
 anyhow = "1"
 tokio = { version = "1", features = ["full", "test-util"] }
 parking_lot = "0.12"
+# Native window ids of the Computer Use screen-edge indicator
+# (comu_screen_overlay). Already in the tree via tauri.
+raw-window-handle = "0.6"
 futures = "0.3"
 futures-concurrency = "7"
 async-process = "2"
@@ -162,6 +171,9 @@ figcraft-mcp = { git = "https://github.com/gnoviawan/figcraft", tag = "termul-v0
 # a `ui.key` call as the command its key runs (`acp/host_mcp/canvas_policy.rs`).
 # Same tag as figcraft-mcp; a test checks the lock holds one figcraft-engine.
 figcraft-engine = { git = "https://github.com/gnoviawan/figcraft", tag = "termul-v0.6.0" }
+# Troupe Comu local Computer Use engine (MIT crates extracted from trycua/cua).
+# Pinned by `troupe-*` release tag, checked by `scripts/comu/check-comu-pin.mjs`.
+troupe-comu-engine = { git = "https://github.com/naddrzz/troupe-comu", tag = "troupe-v0.1.1" }
 # OAuth2 — needed for the `TokenResponse` trait used by the MCP OAuth flow
 # (rmcp's `auth` feature pulls this transitively, but we use it directly).
 oauth2 = "5.0"
@@ -228,6 +240,8 @@ async-trait = "0.1"
 # green when the bundle is absent; the release build fails clearly via
 # build.rs when it is missing.
 rust-embed = { version = "8.12", features = ["mime-guess"] }
+# Decodes `/rune/<file>` URL segments (already in the tree through `url`).
+percent-encoding = "2"
 
 # Standalone `troupe-server` self-update (opt-in, default off): verifies
 # downloaded binary signatures against the same minisign keypair the desktop
@@ -251,6 +265,10 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 # tokio utilities for agentation SSE broadcast + graceful shutdown (issue #451).
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["compat", "rt"] }
+
+# Compact terminal QR rendering for `troupe-server qr` and interactive setup mode.
+# default-features = false keeps it pure Rust with zero image/SVG dependencies.
+qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 tauri = { version = "2.12.3", features = ["test"] }

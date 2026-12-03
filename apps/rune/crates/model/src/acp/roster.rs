@@ -97,6 +97,7 @@ impl State {
             }
         }
         fx.push(Effect::RequestBrowserPolicyResync);
+        fx.push(Effect::RequestComuPolicyResync);
         fx.push(Effect::RequestAutomationResync);
     }
 
@@ -112,6 +113,9 @@ impl State {
         match kind.and_then(Value::as_str) {
             Some("browser_policy_changed") => {
                 return fx.push(Effect::PublishBrowserPolicyChange { payload });
+            }
+            Some("comu_policy_changed") => {
+                return fx.push(Effect::PublishComuPolicyChange { payload });
             }
             Some("automation_changed") => {
                 return fx.push(Effect::PublishAutomationChange { payload });
@@ -143,7 +147,7 @@ impl State {
                 let Some(event) = parse::<super::agents::AgentFailureEvent>(&payload, fx) else {
                     return;
                 };
-                let message = match event.message.as_str() {
+                let message = match event.message.as_deref().unwrap_or_default() {
                     "" if kind == "agent_crashed" => "Agent crashed".to_owned(),
                     "" => "Agent error".to_owned(),
                     message => message.to_owned(),

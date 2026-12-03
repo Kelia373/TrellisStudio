@@ -21,7 +21,7 @@ use troupe_protocol::ws::{
 use crate::cursor::{Cursor, Held, HeldItem, Verdict};
 use crate::ledger::{Carrier, Ledger, is_in_progress_receipt};
 use crate::link::{LinkEffect, LinkEvent, LinkMachine, Liveness, Status};
-use crate::machine::{CallId, Config, Effect, Event, Machine, SocketEvent};
+use crate::machine::{CallId, Config, Effect, Event, HostLocalCredential, Machine, SocketEvent};
 
 #[path = "ws_watch.rs"]
 mod watch;
@@ -48,12 +48,21 @@ pub enum Command {
         scope: String,
     },
     /// Send one request. A `ledgered` one carries a `commandId` and survives a
-    /// reconnect; use it for every mutating request the host ledgers.
+    /// reconnect; use it for every mutating request the host ledgers. A ledgered
+    /// `send_prompt` with a `turnId` carries that as its `commandId`, as the host
+    /// requires.
     Call {
         call: CallId,
         kind: WsRequestType,
         payload: Value,
         ledgered: bool,
+    },
+    /// Send one unledgered request whose `type` name is not in `WsRequestType`
+    /// (for example the browser host's `browser_tab_*` pane requests).
+    RawCall {
+        call: CallId,
+        kind: String,
+        payload: Value,
     },
 }
 
@@ -100,6 +109,13 @@ pub enum Output {
     },
     /// A frame this machine does not own (canvas calls).
     Unhandled(Box<WsServerFrame>),
+    /// A server event whose `type` is not yet in `WsEventType` (browser pane/agent events).
+    RawEvent {
+        sid: Option<String>,
+        seq: u64,
+        kind: String,
+        payload: Value,
+    },
 }
 
 type Fx = Effects<Effect<Output>>;
@@ -151,6 +167,7 @@ enum Purpose {
     Watch(WatchKey),
     Unwatch,
     Call(CallId),
+    RawCall(CallId, String),
 }
 
 pub struct WsClient {
@@ -240,6 +257,7 @@ impl WsClient {
                         protocol_version: WS_PROTOCOL_VERSION,
                         device_id: self.config.device_id.clone(),
                         client_instance_id: self.config.client_instance_id.clone(),
+                        host_local_token: self.config.host_local.as_ref().and_then(HostLocalCredential::read),
                     };
                     let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
                     self.send(
@@ -344,7 +362,11 @@ impl WsClient {
                 payload,
                 ledgered,
             } => {
-                if !self.ledger.add(call, kind, payload, ledgered) {
+                let added = match prompt_command_id(kind, &payload, ledgered) {
+                    Some(turn_id) => self.ledger.add_as(call, kind, payload, turn_id),
+                    None => self.ledger.add(call, kind, payload, ledgered),
+                };
+                if !added {
                     log::error!("[client] call handle {call} is already in use");
                     let error = WsError {
                         code: "duplicate_call".into(),
@@ -355,6 +377,45 @@ impl WsClient {
                     return fx.push(Effect::Output(Output::Reply { call, result }));
                 }
                 self.flush_calls(now, fx);
+            }
+            Command::RawCall {
+                call,
+                kind,
+                payload,
+            } => {
+                let Some(socket) = self.link.live() else {
+                    let error = WsError {
+                        code: "closed".into(),
+                        message: format!("the socket is not live for {kind}"),
+                        details: None,
+                    };
+                    return fx.push(Effect::Output(Output::Reply {
+                        call,
+                        result: Err(error),
+                    }));
+                };
+                self.next_request += 1;
+                let id = format!("r{}", self.next_request);
+                let frame = json!({ "id": id, "type": kind, "payload": payload });
+                match serde_json::to_string(&frame) {
+                    Ok(text) => {
+                        self.inflight
+                            .insert(id, Purpose::RawCall(call, kind));
+                        fx.push(Effect::Send { socket, text });
+                    }
+                    Err(e) => {
+                        log::error!("[client] could not encode {kind}: {e}");
+                        let error = WsError {
+                            code: "encode_failed".into(),
+                            message: e.to_string(),
+                            details: None,
+                        };
+                        fx.push(Effect::Output(Output::Reply {
+                            call,
+                            result: Err(error),
+                        }));
+                    }
+                }
             }
         }
     }
@@ -400,7 +461,20 @@ impl WsClient {
     }
 
     fn down(&mut self, fx: &mut Fx) {
-        self.inflight.clear();
+        let inflight = std::mem::take(&mut self.inflight);
+        for purpose in inflight.into_values() {
+            if let Purpose::RawCall(call, kind) = purpose {
+                let error = WsError {
+                    code: "closed".into(),
+                    message: format!("the socket closed before {kind} was answered"),
+                    details: None,
+                };
+                fx.push(Effect::Output(Output::Reply {
+                    call,
+                    result: Err(error),
+                }));
+            }
+        }
         for session in self.sessions.values_mut() {
             session.sync = Sync::Offline;
         }
@@ -426,6 +500,9 @@ impl WsClient {
         let frame = match serde_json::from_str::<WsServerFrame>(text) {
             Ok(frame) => frame,
             Err(e) => {
+                if self.raw_event_frame(text, fx) {
+                    return;
+                }
                 log::warn!("[client] unreadable /ws frame ({} bytes): {e}", text.len());
                 return;
             }
@@ -445,6 +522,62 @@ impl WsClient {
                 fx.push(Effect::Output(Output::Unhandled(Box::new(other))));
             }
         }
+    }
+
+    /// Fallback for `/ws` frames whose event `type` is outside `WsEventType` (such as
+    /// `browser_agent_tab`, `browser_stop_changed`, `browser_tab_updated`, `browser_tab_closed`).
+    /// Also handles `"events"` batches that mix known and raw events without dropping the batch.
+    fn raw_event_frame(&mut self, text: &str, fx: &mut Fx) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return false;
+        };
+        if value.get("type").and_then(Value::as_str) == Some("events")
+            && let Some(events) = value.get("events").and_then(Value::as_array)
+        {
+            for item in events {
+                if let Ok(event) = serde_json::from_value::<WsEvent>(item.clone()) {
+                    self.event(event, fx);
+                } else {
+                    self.emit_raw_event(item, fx);
+                }
+            }
+            return true;
+        }
+        self.emit_raw_event(&value, fx)
+    }
+
+    fn emit_raw_event(&mut self, value: &Value, fx: &mut Fx) -> bool {
+        let Some(kind) = value.get("type").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(payload) = value.get("payload").cloned() else {
+            return false;
+        };
+        let sid = value.get("sid").and_then(Value::as_str).map(str::to_owned);
+        let seq = value.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        if let Some(session_id) = sid.as_deref()
+            && seq > 0
+            && let Some(session) = self.sessions.get_mut(session_id)
+            && matches!(session.sync, Sync::Live)
+        {
+            match session.cursor.judge(seq) {
+                Verdict::Duplicate => return true,
+                Verdict::Apply => session.cursor.last_seq = seq,
+                Verdict::Gap => {
+                    if let Some(socket) = self.link.live() {
+                        self.recover(socket, session_id, Held::default(), fx);
+                        return true;
+                    }
+                }
+            }
+        }
+        fx.push(Effect::Output(Output::RawEvent {
+            sid,
+            seq,
+            kind: kind.to_owned(),
+            payload,
+        }));
+        true
     }
 
     fn reply(&mut self, reply: WsReply, now: f64, fx: &mut Fx) {
@@ -517,6 +650,9 @@ impl WsClient {
                 } else if self.ledger.take(call).is_some() {
                     fx.push(Effect::Output(Output::Reply { call, result }));
                 }
+            }
+            Purpose::RawCall(call, _) => {
+                fx.push(Effect::Output(Output::Reply { call, result }));
             }
         }
     }
@@ -756,4 +892,12 @@ impl WsClient {
             },
         }
     }
+}
+
+/// The host takes a prompt's `turnId` as its `commandId` and refuses any other.
+fn prompt_command_id(kind: WsRequestType, payload: &Value, ledgered: bool) -> Option<String> {
+    if !ledgered || kind != WsRequestType::SendPrompt {
+        return None;
+    }
+    payload.get("turnId").and_then(Value::as_str).map(str::to_owned)
 }

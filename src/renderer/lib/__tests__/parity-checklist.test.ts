@@ -513,6 +513,25 @@ describe('Parity Checklist Automation', () => {
     })
   })
 
+  // Troupe registry overlay parity. One `/ws` request serves the desktop
+  // channel carrier and the browser socket; `acp-transport-carriers.test.ts`
+  // runs `getAgentOverlay` over both carriers against the same fake host.
+  describe('ACP agent overlay parity', () => {
+    it('declares get_acp_agent_overlay as a read in the /ws contract', () => {
+      expect(readWsProtocol()).toMatch(/get_acp_agent_overlay: \['read', null\]/)
+    })
+
+    it('the host routes it to the catalog service on every carrier', () => {
+      const dispatch = readFileSync(
+        join(LIB_DIR, '..', '..', '..', 'src-tauri', 'src', 'web', 'ws', 'dispatch.rs'),
+        'utf-8'
+      )
+      expect(dispatch).toMatch(
+        /"get_acp_agent_overlay" => handle_get_acp_agent_overlay\(id, acp_catalog\)/
+      )
+    })
+  })
+
   // CAP-6 / Story 9: ACP Install parity. The host-owned verified-atomic
   // install ships on two carriers: HTTP `POST /acp/install` (web) and the
   // `/ws` request `install_acp_agent` (desktop channel and web). This block
@@ -1452,6 +1471,50 @@ describe('Parity Checklist Automation', () => {
       expect(command).toMatch(/pub async fn read_media_bytes\b/)
       expect(command).toMatch(/read_media\(/)
       expect(readFileSync(LibRust, 'utf-8')).toMatch(/commands::read_media_bytes\b/)
+    })
+  })
+
+  describe('HTML preview parity (live .html view)', () => {
+    const SrcTauri = join(LIB_DIR, '..', '..', '..', 'src-tauri', 'src')
+    const read = (...parts: string[]): string => readFileSync(join(SrcTauri, ...parts), 'utf-8')
+    const FACADE = {
+      open: { command: 'html_preview_open', route: '/html-preview/open' },
+      update: { command: 'html_preview_update', route: '/html-preview/update' },
+      close: { command: 'html_preview_close', route: '/html-preview/close' }
+    } as const
+
+    it('html-preview-api.ts sends every method to the command on desktop and the route on the web', () => {
+      const content = readFileSync(join(LIB_DIR, 'html-preview-api.ts'), 'utf-8')
+      expect(content).toMatch(/isTauriContext\(\)/)
+      for (const { command, route } of Object.values(FACADE)) {
+        expect(content).toContain(`'${command}'`)
+        expect(content).toContain(`'${route}'`)
+      }
+    })
+
+    it('both transports wrap the one shared registry', () => {
+      const web = read('web', 'html_preview_api.rs')
+      const commands = read('commands', 'html_preview.rs')
+      for (const { command, route } of Object.values(FACADE)) {
+        expect(web).toContain(`"${route}"`)
+        expect(commands).toContain(`pub async fn ${command}(`)
+        expect(read('lib.rs')).toContain(`commands::${command},`)
+      }
+      for (const transport of [web, commands]) {
+        expect(transport).toMatch(/registry\(\)\.open\(/)
+        expect(transport).toMatch(/registry\(\)\.update\(/)
+        expect(transport).toMatch(/registry\(\)\.close\(/)
+      }
+    })
+
+    it('every listener serves the preview pages: the desktop loopback and both web routers', () => {
+      const loopback = read('canvas', 'static_server.rs')
+      expect(loopback).toContain('get(crate::html_preview::serve_session_root)')
+      expect(loopback).toContain('get(crate::html_preview::serve_session_file)')
+      const router = read('web', 'router', 'mod.rs')
+      const merges = router.match(/html_preview_api::html_preview_router\(\)/g) ?? []
+      expect(merges, 'router() and router_with_static() both merge the routes').toHaveLength(2)
+      expect(read('web', 'router', 'gate.rs')).toContain('"/html-preview/",')
     })
   })
 
@@ -2436,6 +2499,7 @@ describe('Antigravity Accounts parity', () => {
   const REQUESTS = [
     'list_antigravity_accounts',
     'list_antigravity_usage',
+    'check_antigravity_usage',
     'set_default_antigravity_account',
     'set_project_antigravity_account',
     'set_chat_antigravity_account',
@@ -2467,6 +2531,40 @@ describe('Antigravity Accounts parity', () => {
       expect(invokeTransport).toContain(`'antigravity_accounts_${suffix}'`)
       expect(lib).toContain(`acp::commands::antigravity_accounts_${suffix}`)
     }
+  })
+
+  it('only the Check usage button of an account row starts a usage check', () => {
+    const RENDERER = join(LIB_DIR, '..')
+    const sources = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name)
+        if (entry.isDirectory()) return entry.name === '__tests__' ? [] : sources(path)
+        return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [path] : []
+      })
+    const callers = sources(RENDERER)
+      .filter((file) => /\b(checkUsage|checkAntigravityUsage)\b/.test(readFileSync(file, 'utf-8')))
+      .map((file) => file.slice(RENDERER.length + 1))
+      .sort()
+    expect(callers).toEqual([
+      'components/settings/provider/AntigravityProviderSettings.tsx',
+      'hooks/use-antigravity-accounts.ts',
+      'lib/acp-transport/types.ts',
+      'lib/acp-transport/ws-transport.ts',
+      'lib/antigravity-accounts-api.ts',
+      'lib/test-utils/invoke-acp-transport.ts'
+    ])
+  })
+
+  it('the Antigravity host code never calls Google itself', () => {
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const path = join(dir, entry.name)
+        return entry.isDirectory() ? files(path) : entry.name.endsWith('.rs') ? [path] : []
+      })
+    const offenders = files(join(SRC_TAURI, 'acp'))
+      .filter((file) => file.includes('antigravity'))
+      .filter((file) => /googleapis\.com|cloudcode-pa/.test(readFileSync(file, 'utf-8')))
+    expect(offenders).toEqual([])
   })
 
   it('a signed-out refusal reads the same on the /ws code and the desktop invoke prefix', () => {
@@ -3757,5 +3855,169 @@ describe('First-run onboarding parity (desktop, web, shared-live browser, phone)
     expect(onboarding).toBeGreaterThan(tokenScreen)
     expect(onboarding).toBeLessThan(layout.indexOf('<MobileWorkspaceShell'))
     expect(onboarding).toBeLessThan(layout.indexOf('<ShellFrame'))
+  })
+})
+
+describe('Standalone troupe-server QR parity (CLI, Web tool strip, Settings -> Server, desktop gate)', () => {
+  const SRC_TAURI = join(LIB_DIR, '..', '..', '..', 'src-tauri', 'src')
+  const components = join(LIB_DIR, '..', 'components')
+  const readRust = (...parts: string[]): string => readFileSync(join(SRC_TAURI, ...parts), 'utf-8')
+  const readUi = (...parts: string[]): string => readFileSync(join(components, ...parts), 'utf-8')
+
+  it('the standalone server exposes standaloneServer on /health, lanHost on /server/config, and the qr CLI', () => {
+    expect(readRust('web', 'router', 'host_routes.rs')).toMatch(
+      /standalone_server:\s*state\.server_admin\.is_some\(\)/
+    )
+    expect(readRust('web', 'router', 'server_config.rs')).toMatch(/lan_host:\s*Option<String>/)
+    expect(readRust('server_main.rs')).toMatch(/server_qr::run\(&raw_args\[1\.\.\]/)
+    expect(readRust('server_qr.rs')).toMatch(/target\.has_token && !is_tty/)
+  })
+
+  it('the Web UI mounts ServerQrPopover in the tool strip (explicitly desktop-gated) and ServerQrPanel in Settings -> Server', () => {
+    const popover = readUi('ServerQrPopover.tsx')
+    expect(popover).toMatch(/if \(isTauriContext\(\) \|\| !isStandalone\) return null/)
+    expect(readUi('shell', 'tool-strip', 'ShellToolStrip.tsx')).toMatch(/<ServerQrPopover \/>/)
+    const serverSection = readFileSync(
+      join(LIB_DIR, '..', 'pages', 'app-preferences', 'server-section.tsx'),
+      'utf-8'
+    )
+    expect(serverSection).toMatch(/if \(isTauriContext\(\)\) return null/)
+    expect(serverSection).toMatch(/<ServerQrPanel/)
+  })
+})
+
+describe('Troupe Comu parity (desktop, web, shared-live, standalone server)', () => {
+  const SRC_TAURI = join(LIB_DIR, '..', '..', '..', 'src-tauri', 'src')
+  const PolicyFacade = join(LIB_DIR, 'comu-policy-api.ts')
+  const ConsentFacade = PolicyFacade
+  const RouterRust = join(SRC_TAURI, 'web', 'router', 'mod.rs')
+  const RouteRust = join(SRC_TAURI, 'web', 'comu_api.rs')
+  const CommandsRust = join(SRC_TAURI, 'commands', 'comu.rs')
+  const LibRust = join(SRC_TAURI, 'lib.rs')
+  const ServerMainRust = join(SRC_TAURI, 'server_main.rs')
+  const ModelRust = join(SRC_TAURI, 'comu', 'policy', 'model.rs')
+  const ServiceRust = join(SRC_TAURI, 'comu', 'policy', 'mod.rs')
+  const SourcesRust = join(SRC_TAURI, 'web', 'watch', 'sources.rs')
+  const ContractTs = join(LIB_DIR, '..', '..', 'shared', 'types', 'comu.types.ts')
+
+  const OPERATIONS = [
+    {
+      method: 'getProject',
+      command: 'comu_policy_get_project',
+      route: '/host/comu/policy/project',
+      backendCall: '.project_view('
+    },
+    {
+      method: 'getApp',
+      command: 'comu_policy_get_app',
+      route: '/host/comu/policy/app',
+      backendCall: '.app_view('
+    },
+    {
+      method: 'applyProject',
+      command: 'comu_policy_apply_project',
+      route: '/host/comu/policy/project',
+      backendCall: '.apply_project('
+    },
+    {
+      method: 'applyApp',
+      command: 'comu_policy_apply_app',
+      route: '/host/comu/policy/app',
+      backendCall: '.apply_app('
+    },
+    {
+      method: 'getPermissions',
+      command: 'comu_permissions_status',
+      route: '/host/comu/permissions',
+      backendCall: 'comu::os_permissions_status('
+    },
+    {
+      method: 'requestPermission',
+      command: 'comu_request_permission',
+      route: '/host/comu/permissions/request',
+      backendCall: 'comu::request_os_permission('
+    }
+  ] as const
+
+  for (const op of OPERATIONS) {
+    it(`${op.method} goes through ${op.command} on desktop and ${op.route} on web`, () => {
+      const facade = readFileSync(PolicyFacade, 'utf-8')
+      expect(facade).toContain(`${op.method}:`)
+      expect(facade).toContain(`'${op.command}'`)
+      expect(facade).toContain('COMU_BASE')
+      expect(facade).toMatch(/isTauriContext\(\) \? desktopComuPolicyApi : webComuPolicyApi/)
+      expect(readFileSync(RouteRust, 'utf-8')).toContain(`"${op.route}"`)
+    })
+
+    it(`${op.command} is registered in lib.rs and shares backend call ${op.backendCall} with ${op.route}`, () => {
+      const commands = readFileSync(CommandsRust, 'utf-8')
+      expect(commands).toContain(`pub async fn ${op.command}(`)
+      expect(commands).toContain(op.backendCall)
+      expect(readFileSync(LibRust, 'utf-8')).toContain(`commands::${op.command},`)
+      expect(readFileSync(RouteRust, 'utf-8')).toContain(op.backendCall)
+    })
+  }
+
+  it('consent and Stop facade branches cleanly across desktop commands and remote endpoints', () => {
+    const consent = readFileSync(ConsentFacade, 'utf-8')
+    expect(consent).toMatch(/invokeIpc<null>\('browser_ticket_respond'/)
+    expect(consent).toMatch(/getAcpTransport\(\)\.respondPermission\(/)
+    expect(consent).toMatch(/invokeIpc<boolean>\('comu_stop'/)
+    expect(consent).toMatch(/postJsonOnce<boolean>\('\/host\/comu\/stop'/)
+    expect(readFileSync(CommandsRust, 'utf-8')).toContain('pub async fn comu_stop(')
+    expect(readFileSync(LibRust, 'utf-8')).toContain('commands::comu_stop,')
+    expect(readFileSync(RouteRust, 'utf-8')).toContain('"/host/comu/stop"')
+  })
+
+  it('router/mod.rs merges comu_router in BOTH router variants under bearer-gated /host/ and main-webview guard', () => {
+    const router = readFileSync(RouterRust, 'utf-8')
+    expect(router.split('comu_router(').length - 1).toBe(2)
+    expect(readFileSync(CommandsRust, 'utf-8')).toMatch(/webview\.label\(\) != "main"/)
+  })
+
+  it('the TypeScript policy operations and Rust wire operations are the exact same set', () => {
+    const rust = readFileSync(ModelRust, 'utf-8')
+    const ts = readFileSync(ContractTs, 'utf-8')
+    const variants: Record<string, string> = {
+      set_enabled: 'SetEnabled',
+      set_cursor_enabled: 'SetCursorEnabled',
+      set_screen_indicator_enabled: 'SetScreenIndicatorEnabled',
+      set_ask_before_driving_apps: 'SetAskBeforeDrivingApps',
+      set_ask_before_foreground_desktop: 'SetAskBeforeForegroundDesktop',
+      set_ask_before_clipboard_read: 'SetAskBeforeClipboardRead',
+      add_app: 'AddApp',
+      remove_app: 'RemoveApp'
+    }
+    for (const [name, variant] of Object.entries(variants)) {
+      expect(ts, name).toContain(`op: '${name}'`)
+      expect(rust, name).toContain(variant)
+    }
+    const tsOps = new Set([...ts.matchAll(/op: '([a-z_]+)'/g)].map((m) => m[1]))
+    expect(tsOps).toEqual(new Set(Object.keys(variants)))
+  })
+
+  it('comu_policy_changed events fan out from ComuPolicyService through agents watch to roster watch', () => {
+    expect(readFileSync(ServiceRust, 'utf-8')).toContain('"acp:comu_policy_changed"')
+    expect(readFileSync(SourcesRust, 'utf-8')).toMatch(
+      /AGENT_TRANSIENT_EVENTS[^;]*"comu_policy_changed"/s
+    )
+    const roster = readFileSync(
+      join(LIB_DIR, '..', 'stores', 'acp-store', 'agent-roster-watch.ts'),
+      'utf-8'
+    )
+    expect(roster).toContain("'comu_policy_changed'")
+    expect(roster).toContain('publishComuPolicyChange')
+  })
+
+  it('mounts ComuConsentCardHost in both renderer roots and keeps standalone server headless', () => {
+    expect(readFileSync(join(LIB_DIR, '..', 'TauriApp.tsx'), 'utf-8')).toContain(
+      '<ComuConsentCardHost />'
+    )
+    expect(readFileSync(join(LIB_DIR, '..', 'App.tsx'), 'utf-8')).toContain(
+      '<ComuConsentCardHost />'
+    )
+    expect(readFileSync(LibRust, 'utf-8')).toContain('comu::set_comu_host(')
+    expect(readFileSync(ServerMainRust, 'utf-8')).not.toContain('comu::set_comu_host(')
+    expect(readFileSync(PolicyFacade, 'utf-8')).toContain("from './log-api'")
   })
 })

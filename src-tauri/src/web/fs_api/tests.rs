@@ -1730,3 +1730,15 @@ async fn mkdir_remote_refused_when_no_project_is_registered() {
     assert_eq!(body.code.as_deref(), Some("OUTSIDE_PROJECT_ROOT"));
     assert!(!target.exists());
 }
+
+#[test]
+fn listed_paths_drop_the_windows_verbatim_prefix() {
+    assert_eq!(without_verbatim_prefix(r"\\?\C:\Users\me"), r"C:\Users\me");
+    assert_eq!(without_verbatim_prefix(r"\\?\UNC\server\share\dir"), r"\\server\share\dir");
+    // Not a drive or UNC path: left as it is.
+    assert_eq!(without_verbatim_prefix(r"\\?\Volume{abc}\dir"), r"\\?\Volume{abc}\dir");
+    assert_eq!(without_verbatim_prefix(r"C:\Users"), r"C:\Users");
+    assert_eq!(without_verbatim_prefix("/home/me"), "/home/me");
+    let entry = entry_dto(Path::new(r"\\?\C:\work"), "src".into(), None);
+    assert!(!entry.path.starts_with(r"\\?\"), "a picker row shows the plain path: {}", entry.path);
+}

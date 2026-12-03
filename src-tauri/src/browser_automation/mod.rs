@@ -18,6 +18,8 @@
 pub mod budgets;
 pub mod core;
 pub mod engine;
+#[cfg(unix)]
+pub mod hosted;
 
 #[cfg(test)]
 pub use self::core::boundary::BROWSER_CALL_FAILED_PREFIX;
@@ -73,7 +75,9 @@ pub trait BrowserHost: Send + Sync {
         agent_id: &'a str,
         call: BrowserCall,
         deadline: Deadline,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Success, BrowserError>> + Send + 'a>>;
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Success, BrowserError>> + Send + 'a>,
+    >;
     fn end_session(&self, session_id: &str);
     /// `browser_tab_create`: the registry validates the label, builds the
     /// webview and admits the tab once the engine confirmed it.
@@ -89,6 +93,20 @@ pub trait BrowserHost: Send + Sync {
     fn destroy_tab<'a>(&'a self, _label: &'a str) -> HostFuture<'a, ()> {
         Box::pin(async {})
     }
+    /// Native PNG screenshot of a browser tab's visible viewport.
+    fn capture_tab_screenshot<'a>(
+        &'a self,
+        _label: &'a str,
+    ) -> HostFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async { Err("browser host is not available".to_string()) })
+    }
+    /// Drain queued annotation/action messages from the injected overlay's DOM outbox.
+    fn drain_annotation_outbox<'a>(
+        &'a self,
+        _label: &'a str,
+    ) -> HostFuture<'a, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// Stop: latch the session until the user's next prompt turn. Returns
     /// false when it was already stopped. Hosts that drive no tabs have
     /// nothing to stop.
@@ -97,6 +115,34 @@ pub trait BrowserHost: Send + Sync {
     }
     /// The user submitted a prompt in the session: clears Stop.
     fn user_turn(&self, _session_id: &str) {}
+    /// The owning `(session_id, project_id)` of a live agent tab, if any.
+    /// Mirrors `core::tabs::TabRegistry::resolve`: only a live `agent-<uuid>`
+    /// tab resolves, never falling back to another tab.
+    fn agent_tab_owner(&self, _label: &str) -> Option<(String, String)> {
+        None
+    }
+    /// The registry's current view of tab `label` (with any dialog
+    /// blocking it), for a pane that re-attaches.
+    fn tab_view(&self, _label: &str) -> Option<TabView> {
+        None
+    }
+    /// Whether the user stopped `session_id`'s agent browsing (latched
+    /// until the user's next turn).
+    fn session_stopped(&self, _session_id: &str) -> bool {
+        false
+    }
+    /// The user answered script dialog `dialog_id` blocking tab `label` on
+    /// the browser pane: OK (with `text` for a prompt) or Cancel. Errors
+    /// when that dialog no longer blocks the tab.
+    fn answer_tab_dialog<'a>(
+        &'a self,
+        _label: &'a str,
+        _dialog_id: u64,
+        _accept: bool,
+        _text: Option<String>,
+    ) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("browser host is not available".to_string()) })
+    }
     /// The registered engine's frozen capability table and traits.
     fn engine_facts(&self) -> EngineFacts;
 }
@@ -191,6 +237,54 @@ pub async fn create_tab(
 pub async fn destroy_tab(label: &str) {
     if let Some(host) = browser_host() {
         host.destroy_tab(label).await;
+    }
+}
+
+/// The owning `(session_id, project_id)` of a live agent tab, if any.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn agent_tab_owner(label: &str) -> Option<(String, String)> {
+    browser_host().and_then(|host| host.agent_tab_owner(label))
+}
+
+/// The current view of tab `label`, if the host knows it.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn tab_view(label: &str) -> Option<TabView> {
+    browser_host().and_then(|host| host.tab_view(label))
+}
+
+/// Whether the user stopped `session_id`'s agent browsing.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn session_stopped(session_id: &str) -> bool {
+    browser_host().is_some_and(|host| host.session_stopped(session_id))
+}
+
+/// The browser pane's answer to the script dialog blocking `label`.
+#[cfg_attr(windows, allow(dead_code))]
+pub async fn answer_tab_dialog(
+    label: &str,
+    dialog_id: u64,
+    accept: bool,
+    text: Option<String>,
+) -> Result<(), String> {
+    match browser_host() {
+        Some(host) => host.answer_tab_dialog(label, dialog_id, accept, text).await,
+        None => Err("browser host is not available".to_string()),
+    }
+}
+
+/// Capture a native PNG screenshot of a browser tab's visible viewport.
+pub async fn capture_tab_screenshot(label: &str) -> Result<Vec<u8>, String> {
+    match browser_host() {
+        Some(host) => host.capture_tab_screenshot(label).await,
+        None => Err("browser host is not available".to_string()),
+    }
+}
+
+/// Drain queued annotation/action items written by the overlay's DOM outbox bridge.
+pub async fn drain_annotation_outbox(label: &str) -> Result<Vec<Value>, String> {
+    match browser_host() {
+        Some(host) => host.drain_annotation_outbox(label).await,
+        None => Ok(Vec::new()),
     }
 }
 

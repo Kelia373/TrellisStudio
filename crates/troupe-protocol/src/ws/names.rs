@@ -79,6 +79,10 @@ wire_enum! {
         // 'background' }`, answered with the host's `AcpRegistrySnapshot`
         // (`source: 'cache'` when the registry was unreachable).
         FetchAcpRegistrySnapshot = "fetch_acp_registry_snapshot",
+        // Troupe's own registry overlay: `{}` → `{ overrides, source,
+        // fetchedAt? }`, the display names, logos and brand colours the
+        // renderer draws agents with. A read.
+        GetAcpAgentOverlay = "get_acp_agent_overlay",
         // MCP catalog (spine AD-1): `{ query?, cursor?, limit? }` → one
         // `McpCatalogPage` of the host's converted registry snapshot. A read.
         SearchMcpCatalog = "search_mcp_catalog",
@@ -233,9 +237,12 @@ wire_enum! {
         // Accounts with `AntigravityAccountsSnapshot` and `AntigravityAccountUsage`
         // (one `model` window per quota bucket). `list` → the snapshot.
         ListAntigravityAccounts = "list_antigravity_accounts",
-        // `{ force? }` → `{ usage: AntigravityAccountUsage[] }`. Cached 5 min on
-        // the host. A forced read still reuses one younger than 60 s.
+        // `{ force? }` → `{ usage: AntigravityAccountUsage[] }`: the last check of
+        // each Account. Never starts a check.
         ListAntigravityUsage = "list_antigravity_usage",
+        // `{ accountId, config }` → `{ usage: AntigravityAccountUsage }`: runs the
+        // agent's own `/usage` for that Account, or joins the check running now.
+        CheckAntigravityUsage = "check_antigravity_usage",
         SetDefaultAntigravityAccount = "set_default_antigravity_account",
         SetProjectAntigravityAccount = "set_project_antigravity_account",
         // `{ projectId, sessionId, accountId | null, expectedAccountId? }` →
@@ -267,6 +274,42 @@ wire_enum! {
         CanvasMount = "canvas_mount",
         CanvasUnmount = "canvas_unmount",
         CanvasReply = "canvas_reply",
+        // SSH for the host-local client of `troupe-server --desktop` (the
+        // Rune desktop app), named after the Tauri commands, with their
+        // arguments as the payload (`{ request }`, `{ profileId }`,
+        // `{ sessionId, trust, fingerprint? }`, ...). Only a `host_local`
+        // connection may send them. Session progress, host-key questions and
+        // transfer progress arrive on the `ssh` watch. A payload can carry a
+        // password or passphrase.
+        SshListProfiles = "ssh_list_profiles",
+        SshSaveProfile = "ssh_save_profile",
+        SshDeleteProfile = "ssh_delete_profile",
+        SshDuplicateProfile = "ssh_duplicate_profile",
+        SshImportConfig = "ssh_import_config",
+        SshInspectKey = "ssh_inspect_key",
+        SshListKeys = "ssh_list_keys",
+        SshSessionOpen = "ssh_session_open",
+        SshSessionRespondHostKey = "ssh_session_respond_host_key",
+        SshSessionCancel = "ssh_session_cancel",
+        SshSessionClose = "ssh_session_close",
+        SshSessionList = "ssh_session_list",
+        SftpListDir = "sftp_list_dir",
+        SftpRealpath = "sftp_realpath",
+        SftpDownload = "sftp_download",
+        SftpUpload = "sftp_upload",
+        SftpDelete = "sftp_delete",
+        SftpMkdir = "sftp_mkdir",
+        SftpRename = "sftp_rename",
+        SftpReadFile = "sftp_read_file",
+        SftpWriteFile = "sftp_write_file",
+        SftpCreateFile = "sftp_create_file",
+        // Remote access controls for the host-local client: the LAN
+        // listener, the tunnel and the remote token. Each answers the
+        // listeners' status, whose URLs carry the remote token.
+        ListenersStatus = "listeners_status",
+        ListenersSetLan = "listeners_set_lan",
+        ListenersSetTunnel = "listeners_set_tunnel",
+        ListenersRotateToken = "listeners_rotate_token",
     }
 }
 
@@ -284,6 +327,7 @@ wire_enum! {
         ToolCall = "tool_call",
         ModeUpdate = "mode_update",
         ConfigOptionsUpdate = "config_options_update",
+        ModelsUpdate = "models_update",
         SessionInfoUpdate = "session_info_update",
         UsageUpdate = "usage_update",
         PermissionRequest = "permission_request",
@@ -314,9 +358,11 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// A watch a connection can hold. `projects`, `chat_history`, `agents` and
-    /// `chat_activity` have the empty scope; `fs` and `terminals` are scoped
-    /// to a project id, `store` to a store key.
+    /// A watch a connection can hold. `projects`, `chat_history`, `agents`,
+    /// `chat_activity` and `ssh` have the empty scope; `fs` and `terminals`
+    /// are scoped to a project id, `store` to a store key,
+    /// `browser_screencast` to a tab id. Only a `host_local` connection may
+    /// watch `ssh`.
     pub enum WsWatchName {
         Projects = "projects",
         ChatHistory = "chat_history",
@@ -324,6 +370,8 @@ wire_enum! {
         Fs = "fs",
         Store = "store",
         Terminals = "terminals",
+        Ssh = "ssh",
+        BrowserScreencast = "browser_screencast",
         ChatActivity = "chat_activity",
     }
 }

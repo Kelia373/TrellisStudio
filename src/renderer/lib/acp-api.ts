@@ -33,7 +33,9 @@ import {
   type AgentIdleWindowStatus,
   type CommandCallOptions,
   getAcpTransport,
-  type SubagentSettingsAgentView,
+  type SubagentApprovals,
+  type SubagentProfile,
+  type SubagentProfileView,
   type SubagentSettingsInput,
   type SubagentSettingsView
 } from '@/lib/acp-transport'
@@ -52,7 +54,9 @@ import { webServerMcpOAuth } from '@/lib/web-server-api'
 
 export type {
   AgentIdleWindowStatus,
-  SubagentSettingsAgentView,
+  SubagentApprovals,
+  SubagentProfile,
+  SubagentProfileView,
   SubagentSettingsInput,
   SubagentSettingsView
 }
@@ -208,7 +212,7 @@ export interface ToolCallLocation {
   line?: number
 }
 
-/** One stretch of text a subagent wrote between two of its tool calls. */
+/** One stretch of text a subagent wrote between two of its tool calls, or a follow-up from its parent agent. */
 export interface SubagentMessage {
   /** Timeline seq of the chunk that opened it; orders it among the subagent's tool calls. */
   seq: number
@@ -216,6 +220,8 @@ export interface SubagentMessage {
   text: string
   /** ACP `messageId` of its chunks, when the agent sent one. */
   messageId?: string
+  /** Parent agent name when this message was sent to the subagent via `subagent_send`. */
+  sender?: string
 }
 
 export interface ToolCall {
@@ -550,6 +556,8 @@ export interface MessageChunkEvent {
   messageId?: string
   /** Subagent dispatch that wrote this chunk; its text stays out of the main reply. */
   parentToolCallId?: string
+  /** Host-stamped parent agent name for a `subagent_send` follow-up. */
+  sender?: string
 }
 export interface ToolCallEvent {
   agentId: AgentId
@@ -576,6 +584,15 @@ export interface ModeUpdateEvent {
   sessionId: SessionId
   currentModeId: string
   availableModes?: SessionMode[]
+}
+/**
+ * `acp:models_update`: the model of a session whose models come only from the
+ * legacy `models` field changed (Hermes Agent). Carries the whole list.
+ */
+export interface ModelsUpdateEvent {
+  agentId: AgentId
+  sessionId: SessionId
+  models: SessionModelState
 }
 export interface ConfigOptionsUpdateEvent {
   agentId: AgentId
@@ -842,6 +859,7 @@ export const ACP_EVENTS = {
   planUpdate: 'acp:plan_update',
   commandsUpdate: 'acp:commands_update',
   modeUpdate: 'acp:mode_update',
+  modelsUpdate: 'acp:models_update',
   configOptionsUpdate: 'acp:config_options_update',
   permissionRequest: 'acp:permission_request',
   questionRequest: 'acp:question_request',
@@ -869,6 +887,8 @@ export const ACP_EVENTS = {
   browserAgentTab: 'acp:browser_agent_tab',
   browserTicketClosed: 'acp:browser_ticket_closed',
   browserStopChanged: 'acp:browser_stop_changed',
+  comuSessionActive: 'acp:comu_session_active',
+  comuStopChanged: 'acp:comu_stop_changed',
   /** An agent tab's URL, title, loading state or epoch changed. The
    *  desktop pane mirrors the Tauri event of the same name instead. */
   browserTabUpdated: 'acp:browser_tab_updated',
@@ -886,6 +906,20 @@ export interface BrowserTicketClosedEvent {
 export interface BrowserStopChangedEvent {
   sessionId: string
   stopped: boolean
+}
+
+/** Computer Use became active (`active: true`) or ended (`active: false`) in a session. */
+export interface ComuSessionActiveEvent {
+  sessionId: string
+  active: boolean
+  seq?: number
+}
+
+/** Computer Use Stop latched (`stopped: true`) or cleared on the next user turn. */
+export interface ComuStopChangedEvent {
+  sessionId: string
+  stopped: boolean
+  seq?: number
 }
 
 /** Agent browser tab lifecycle — the host asks the desktop renderer to open
@@ -1051,6 +1085,7 @@ export async function startMcpOAuth(
   if (popup) popup.opener = null
   let authUrl: string
   let redirectUri: string
+  let startGeneration: number | undefined
   try {
     const result = await webServerMcpOAuth.start(projectId, serverUrl)
     if (!result.success) {
@@ -1059,16 +1094,18 @@ export async function startMcpOAuth(
     if (signal?.aborted) throw oauthCancelled()
     authUrl = result.data.authUrl
     redirectUri = result.data.redirectUri
+    startGeneration = result.data.tokenGeneration
   } catch (err) {
     popup?.close()
     throw err
   }
   if (popup) popup.location.href = authUrl
   onAuthUrl?.(authUrl, redirectUri)
-  // Wait for OAuth completion by polling the status endpoint until the token
-  // is stored. Either the host's `/oauth/callback` (a browser on the host's
-  // machine) or a pasted redirect (`complete`) stores it; once `hasToken` is
-  // true, the flow is complete.
+  // Wait for OAuth completion by polling the status endpoint until a fresh
+  // token is stored. Either the host's `/oauth/callback` (a browser on the
+  // host's machine) or a pasted redirect (`complete`) stores it; comparing
+  // `tokenGeneration` against the start snapshot prevents a pre-existing stale
+  // token from ending a re-sign-in flow early.
   const POLL_INTERVAL_MS = 1000
   const POLL_TIMEOUT_MS = 300_000 // 5 min — matches OAUTH_FLOW_TIMEOUT_SECS
   const deadline = Date.now() + POLL_TIMEOUT_MS
@@ -1079,10 +1116,20 @@ export async function startMcpOAuth(
       const status = await webServerMcpOAuth.status(projectId, serverUrl, signal)
       if (signal?.aborted) throw oauthCancelled()
       if (status.success && status.data?.hasToken) {
-        return
+        const currentGeneration = status.data.tokenGeneration
+        const isFreshToken =
+          startGeneration === undefined ||
+          currentGeneration === undefined ||
+          currentGeneration > startGeneration
+        if (isFreshToken) {
+          return
+        }
       }
     }
-    throw new Error('OAuth flow timed out — user did not complete authorization in time')
+    throw new McpOAuthError(
+      'OAuth flow timed out — user did not complete authorization in time',
+      'OAUTH_TIMEOUT'
+    )
   } catch (err) {
     // A cancelled or timed-out sign-in closes its provider window.
     popup?.close()

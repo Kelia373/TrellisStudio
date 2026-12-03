@@ -37,7 +37,8 @@ pub struct AgentFailureEvent {
     pub agent_id: String,
     #[serde(default)]
     pub session_id: Option<String>,
-    pub message: String,
+    #[serde(default)]
+    pub message: Option<String>,
     #[serde(default)]
     pub code: Option<Value>,
     #[serde(default)]
@@ -50,6 +51,7 @@ pub struct AgentFailureEvent {
 #[serde(rename_all = "camelCase")]
 pub struct AgentDisconnectedEvent {
     pub agent_id: String,
+    #[serde(default)]
     pub reason: String,
 }
 
@@ -106,6 +108,19 @@ const PROVIDER_FAILURES: [(&str, &str); 3] = [
     ),
 ];
 
+/// `describeProviderFailure` for a known provider code, else `None`.
+pub(crate) fn describe_provider_failure(provider: Option<&str>, own: &str) -> Option<String> {
+    let (code, plain) = PROVIDER_FAILURES
+        .iter()
+        .find(|(code, _)| Some(*code) == provider)?;
+    let trimmed = own.trim();
+    Some(if trimmed.is_empty() || trimmed == *code {
+        (*plain).to_owned()
+    } else {
+        format!("{plain} ({trimmed})")
+    })
+}
+
 impl ErrorDetail {
     fn of(event: &AgentFailureEvent) -> Self {
         let code = js::finite(event.code.as_ref()).filter(|code| code.fract() == 0.0);
@@ -122,20 +137,22 @@ impl ErrorDetail {
         }
     }
 
-    /// `describeProviderFailure` when the provider named one, else `own`.
-    fn describe(&self, own: &str) -> String {
+    /// `describeProviderFailure` when the provider named one, else `own`;
+    /// `None` (`undefined`) for a failure without a message.
+    fn describe(&self, own: Option<&str>) -> Option<Option<String>> {
+        let own = own?;
         let Some((code, plain)) = PROVIDER_FAILURES
             .iter()
             .find(|(code, _)| Some(*code) == self.provider)
         else {
-            return own.to_owned();
+            return Some(Some(own.to_owned()));
         };
         let trimmed = own.trim();
-        if trimmed.is_empty() || trimmed == *code {
+        Some(Some(if trimmed.is_empty() || trimmed == *code {
             (*plain).to_owned()
         } else {
             format!("{plain} ({trimmed})")
-        }
+        }))
     }
 
     /// `isAdapterPlanLimit`: a Codex plan or rate limit.
@@ -279,7 +296,7 @@ impl State {
             );
         }
         for id in ended {
-            self.book.active_wire_turns.remove(&id);
+            self.forget_prompt_turn(&id);
         }
     }
 
@@ -299,7 +316,7 @@ impl State {
     fn fail_live_sessions(
         &mut self,
         agent_id: &str,
-        message: &str,
+        message: Option<&str>,
         detail: &ErrorDetail,
         dead: bool,
     ) {
@@ -310,7 +327,7 @@ impl State {
             if dead {
                 session.status = SessionStatus::Error;
             }
-            session.last_error = Some(message.to_owned());
+            session.last_error = message.map(|message| Some(message.to_owned()));
             session.last_error_code = Some(detail.code);
             session.last_error_data = detail.data.clone().map(Some);
             session.active_turn = false;
@@ -326,12 +343,15 @@ impl State {
         fx: &mut Vec<Effect>,
     ) {
         let session_id = event.session_id.as_deref().filter(|id| !id.is_empty());
+        if self.collector_failed(session_id, &event, "The ACP agent reported an error") {
+            return;
+        }
         self.end_prompt_tracking(&event.agent_id, session_id);
         let detail = ErrorDetail::of(&event);
         let Some(id) = session_id else {
             self.agent_status
                 .insert(event.agent_id.clone(), json!("error"));
-            self.fail_live_sessions(&event.agent_id, &event.message, &detail, false);
+            self.fail_live_sessions(&event.agent_id, event.message.as_deref(), &detail, false);
             return;
         };
         let config_id = self.session_agent_config_id(id);
@@ -360,10 +380,13 @@ impl State {
                 updated_at: None,
                 source: "reported".into(),
             });
-            usage.rate_limit = Some(rejected_rate_limit(&event.message, detail.data.as_ref()));
+            usage.rate_limit = Some(rejected_rate_limit(
+                event.message.as_deref().unwrap_or_default(),
+                detail.data.as_ref(),
+            ));
             usage.updated_at = Some(env.now);
         }
-        session.last_error = Some(detail.describe(&event.message));
+        session.last_error = detail.describe(event.message.as_deref());
         session.last_error_code = Some(detail.code);
         session.last_error_data = detail.data.clone().map(Some);
         session.active_turn = false;
@@ -381,6 +404,9 @@ impl State {
     ) {
         let agent_id = event.agent_id.as_str();
         let session_id = event.session_id.as_deref().filter(|id| !id.is_empty());
+        if self.collector_failed(session_id, &event, "The ACP agent crashed") {
+            return;
+        }
         self.end_prompt_tracking(agent_id, session_id);
         let detail = ErrorDetail::of(&event);
         self.agent_status
@@ -394,14 +420,14 @@ impl State {
         if let Some(id) = named {
             let session = self.sessions.get_mut(id).expect("checked above");
             session.status = SessionStatus::Error;
-            session.last_error = Some(detail.describe(&event.message));
+            session.last_error = detail.describe(event.message.as_deref());
             session.last_error_code = Some(detail.code);
             session.last_error_data = detail.data.clone().map(Some);
             session.active_turn = false;
             session.open_turn_id = None;
             finalize_streaming(self.messages.get_mut(id));
         } else {
-            self.fail_live_sessions(agent_id, &event.message, &detail, true);
+            self.fail_live_sessions(agent_id, event.message.as_deref(), &detail, true);
         }
         let mut crashed = self.agent_session_ids(agent_id);
         if let Some(id) = session_id
@@ -422,6 +448,10 @@ impl State {
         fx: &mut Vec<Effect>,
     ) {
         let agent_id = event.agent_id.as_str();
+        for session_id in self.oneshot_sessions_of(agent_id) {
+            let gone = Err("Error: The ACP agent disconnected".to_owned());
+            self.settle_collector(&session_id, gone);
+        }
         self.forget_agent_auth(agent_id);
         let gone = self.agent_session_ids(agent_id);
         if event.reason == "crashed" {
@@ -436,6 +466,32 @@ impl State {
         self.drop_agent_launch_state(agent_id);
         let mut retired = Vec::new();
         let mut emptied = Vec::new();
+        // A one-shot's temporary session, or a warm one with no transcript,
+        // goes, transcript and all; a warm one that held a chat stays.
+        let dropped: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| s.agent_id == agent_id && s.status != SessionStatus::Closed)
+            .filter(|s| {
+                self.is_oneshot_session(&s.id)
+                    || (self.book.ephemeral_sessions.contains(&s.id)
+                        && self.messages.get(&s.id).is_none_or(Vec::is_empty))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &dropped {
+            self.sessions.remove(id);
+            emptied.push(id.clone());
+        }
+        let gone_ephemeral: Vec<String> = self
+            .sessions
+            .values()
+            .filter(|s| s.agent_id == agent_id && s.status != SessionStatus::Closed)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in gone_ephemeral.iter().chain(&dropped) {
+            self.book.ephemeral_sessions.remove(id);
+        }
         for (id, session) in &mut self.sessions {
             if session.agent_id != agent_id || session.status == SessionStatus::Closed {
                 continue;
@@ -468,6 +524,25 @@ impl State {
         for id in emptied {
             fx.push(Effect::DropSessionTranscript { session_id: id });
         }
+    }
+
+    /// A one-shot's session failed: its collector takes the error, and
+    /// nothing else happens to the chat.
+    fn collector_failed(
+        &mut self,
+        session_id: Option<&str>,
+        event: &AgentFailureEvent,
+        fallback: &str,
+    ) -> bool {
+        let Some(session_id) = session_id else {
+            return false;
+        };
+        let message = event
+            .message
+            .as_deref()
+            .filter(|message| !message.is_empty())
+            .unwrap_or(fallback);
+        self.settle_collector(session_id, Err(format!("Error: {message}")))
     }
 
     /// The agent's sessions, closed ones included.

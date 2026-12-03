@@ -7,7 +7,7 @@ use axum::{
     extract::{ConnectInfo, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,7 @@ use crate::web::ws::AppState;
 pub(super) async fn health_check(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    rune_client: Option<Extension<RuneClientOn>>,
 ) -> impl IntoResponse {
     // The same predicate `/ws`, `/terminal/ws` and the write routes use.
     let allow = crate::web::capabilities::write_decision(
@@ -62,6 +63,8 @@ pub(super) async fn health_check(
             allow_remote_writes: allow,
             case_insensitive_paths: PATHS_CASE_INSENSITIVE_BY_TARGET,
             setup_required: false,
+            standalone_server: state.server_admin.is_some(),
+            rune_client: rune_client.is_some_and(|Extension(RuneClientOn(on))| on),
         }),
     )
 }
@@ -81,7 +84,18 @@ pub(crate) struct HealthBody {
     /// always reports `false` — see [`health_check`].
     #[schemars(description = r#"`true` only while the server runs in first-run setup mode; `false` once it is configured."#)]
     setup_required: bool,
+    /// `true` when served by standalone `troupe-server`; `false` on the
+    /// desktop shared-live host.
+    #[schemars(description = r#"`true` when served by standalone `troupe-server`; `false` on desktop shared-live remote."#)]
+    standalone_server: bool,
+    /// `true` when this host serves the Rune web client at `/rune/`.
+    #[schemars(description = r#"`true` when this host serves the experimental Rune web client at `/rune/`, so `/?ui=rune` switches this device to it."#)]
+    rune_client: bool,
 }
+
+/// Whether the router serves the Rune web client, for `/health`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RuneClientOn(pub bool);
 
 /// `GET /host/agent-idle-window` — the live idle-chat window. Same `IpcResult`
 /// envelope as the other host reads so the web client can parse it with

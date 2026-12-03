@@ -160,6 +160,10 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         "mark_chat_read" => handle_mark_chat_read(id, &req.payload, relay),
         // The canvas gateway's renderer leg (`canvas.rs`): mounts this
         // connection holds and its answers to forwarded canvas calls.
+        // The browser pane (`browser_pane.rs`), served by `--browser-host`.
+        pane if browser_pane::is_pane_request(pane) => {
+            browser_pane::handle(id, pane, &req.payload, env).await
+        }
         "canvas_mount" => handle_canvas_mount(id, &req.payload, env),
         "canvas_unmount" => handle_canvas_unmount(id, &req.payload, env),
         "canvas_reply" => handle_canvas_reply(id, &req.payload, env),
@@ -185,6 +189,14 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         "add_claude_account" => handle_add_claude_account(id, &req.payload, acp).await,
         "rename_claude_account" => handle_rename_claude_account(id, &req.payload, acp).await,
         "remove_claude_account" => handle_remove_claude_account(id, &req.payload, acp).await,
+        // SSH profiles, keys, sessions and SFTP (`ssh.rs`), under the Tauri
+        // command names; `host_local` connections only.
+        t if SSH_WS_REQUESTS.contains(&t) => handle_ssh_request(id, t, &req.payload, env).await,
+        // LAN listener, tunnel and remote token (`listeners.rs`);
+        // `host_local` connections only.
+        t if LISTENERS_WS_REQUESTS.contains(&t) => {
+            handle_listeners_request(id, t, &req.payload, env).await
+        }
         "start_claude_link_login" => handle_start_claude_link_login(id, &req.payload, acp).await,
         "finish_claude_link_login" => handle_finish_claude_link_login(id, &req.payload, acp).await,
         "cancel_claude_login" => handle_cancel_claude_login(id, &req.payload, acp).await,
@@ -204,7 +216,8 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         }
         // Antigravity Accounts: the Codex Account surface for Google logins.
         "list_antigravity_accounts" => handle_list_antigravity_accounts(id, acp).await,
-        "list_antigravity_usage" => handle_list_antigravity_usage(id, &req.payload, acp).await,
+        "list_antigravity_usage" => handle_list_antigravity_usage(id, acp),
+        "check_antigravity_usage" => handle_check_antigravity_usage(id, &req.payload, acp).await,
         "set_default_antigravity_account" => {
             handle_set_default_antigravity_account(id, &req.payload, acp).await
         }
@@ -243,6 +256,7 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         "fetch_acp_registry_snapshot" => {
             handle_fetch_acp_registry_snapshot(id, &req.payload, acp_catalog).await
         }
+        "get_acp_agent_overlay" => handle_get_acp_agent_overlay(id, acp_catalog).await,
         // MCP catalog (spine AD-1): host-side paged search over the bundled
         // registry snapshot. Shares its service with `GET /mcp-catalog/search`.
         "search_mcp_catalog" => {

@@ -8,6 +8,9 @@ import {
   dispatchOutcomes,
   drawId,
   emit,
+  factoryKey,
+  heldReplies,
+  hostPayloads,
   type Manifest,
   manifestEntry,
   mcpReplies,
@@ -17,6 +20,7 @@ import {
   platform,
   recordVector,
   sessionPayloads,
+  setReplies,
   sourcesOutsideWorkflow,
   storeText,
   type Vector,
@@ -73,16 +77,18 @@ vi.mock(`${renderer}/lib/acp-history-persistence`, async (importOriginal) => {
     queueSessionPayloadDelete: (sessionId: string) =>
       agentCommand({ kind: 'deleteSessionPayload', sessionId }),
     // A payload read is the model's `readSessionPayload` effect; it answers
-    // `context.payloads`.
-    loadSessionPayload: async (id: string) => {
+    // `context.payloads` the way an agent command answers its reply.
+    loadSessionPayload: (id: string) => {
       emit({ kind: 'readSessionPayload', sessionId: id })
-      const payload = sessionPayloads.get(id)
-      if (typeof payload === 'object' && payload !== null && 'reject' in payload) {
-        throw new Error(String(payload.reject))
-      }
-      return payload ?? null
+      return answer(sessionPayloads.get(id) ?? null)
     },
-    loadSessionPayloadTail: async () => null
+    loadSessionPayloadTail: async () => null,
+    // The host re-read is the model's `reloadSessionPayload` effect; it
+    // answers `context.hostPayloads`.
+    reloadSessionPayloadFromHost: (id: string) => {
+      emit({ kind: 'reloadSessionPayload', sessionId: id })
+      return answer(hostPayloads.get(id) ?? null)
+    }
   }
 })
 vi.mock(`${renderer}/lib/acp-agents-persistence`, async (importOriginal) => ({
@@ -110,12 +116,18 @@ vi.mock(`${renderer}/lib/api`, async (importOriginal) => ({
     read: async () => ({ success: false }),
     write: async () => ({ success: true }),
     writeDebounced: async () => ({ success: true }),
-    delete: async () => ({ success: true }),
+    // A delete is the model's `deletePersisted` effect.
+    delete: async (key: string) => {
+      emit({ kind: 'deletePersisted', key })
+      return { success: true }
+    },
     flushPendingWrites: async () => undefined
   }
 }))
-// One tree holds a chat tab per `context.openChatTabs` session; the index
-// prune's tab removal is the model's `closeChatTab` effect.
+// One pane holds a chat tab per `context.openChatTabs` session, none of them
+// active; the index prune's tab removal is the model's `closeChatTab` effect,
+// a tab brought forward its `revealChatTab`, and a remapped tab its
+// `remapChatTab`.
 vi.mock(`${renderer}/stores/workspace-store`, () => ({
   getAllLeafPanes: () => [
     {
@@ -127,19 +139,17 @@ vi.mock(`${renderer}/stores/workspace-store`, () => ({
     }
   ],
   getAllTreeRoots: () => [{}],
-  // A consent ticket asks for its chat tab; the vector keeps the ask, as the
-  // model's `revealChatTab` effect, and finds no pane.
-  findPaneContainingTab: (_root: unknown, tabId: string) => {
-    emit({ kind: 'revealChatTab', sessionId: tabId.replace(/^chat-/, '') })
-    return null
-  },
+  findPaneContainingTab: (_root: unknown, tabId: string) =>
+    openChatTabs.has(tabId.replace(/^chat-/, ''))
+      ? { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
+      : null,
   agentChatTabId: (sessionId: string) => `chat-${sessionId}`,
   browserTabId: (tabId: string) => `browser-${tabId}`,
   getAgentChatSessionIdsInAllTrees: () => new Set(openChatTabs),
   useWorkspaceStore: {
     subscribe: () => () => {},
     getState: () => ({
-      addAgentChatTab: () => {},
+      addAgentChatTab: (sessionId: string) => emit({ kind: 'revealChatTab', sessionId }),
       // An agent's browser tab opens and closes as one workspace effect; the
       // browser session store beside it follows the tab.
       openAgentBrowserTab: (tabId: string, url?: string) =>
@@ -148,7 +158,11 @@ vi.mock(`${renderer}/stores/workspace-store`, () => ({
         tabId.startsWith('browser-')
           ? emit({ kind: 'closeAgentBrowserTab', tabId: tabId.replace(/^browser-/, '') })
           : emit({ kind: 'closeChatTab', sessionId: tabId.replace(/^chat-/, '') }),
-      remapAgentChatSession: () => {},
+      remapAgentChatSession: (from: string, to: string) => {
+        openChatTabs.delete(from)
+        openChatTabs.add(to)
+        emit({ kind: 'remapChatTab', from, to })
+      },
       root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
     })
   }
@@ -162,9 +176,17 @@ vi.mock(`${renderer}/stores/browser-control-store`, () => ({
     getState: () => ({
       trackAgentTab: (tabId: string, sessionId: string) =>
         emit({ kind: 'trackAgentTab', tabId, sessionId }),
-      untrackAgentTab: (tabId: string) => emit({ kind: 'untrackAgentTab', tabId })
+      untrackAgentTab: (tabId: string) => emit({ kind: 'untrackAgentTab', tabId }),
+      setStopped: (sessionId: string, stopped: boolean) =>
+        emit({ kind: 'setBrowserStopped', sessionId, stopped })
     })
   }
+}))
+// A consent answer is an agent command; its reply is the answer's result.
+vi.mock(`${renderer}/lib/browser-consent-api`, async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  answerBrowserConsent: (ticket: { requestId: string }, optionId: string, agentId: string) =>
+    agentCommand({ kind: 'answerBrowserConsent', requestId: ticket.requestId, optionId, agentId })
 }))
 // The roster watch hands policy and automation hints to their own modules.
 vi.mock(`${renderer}/lib/browser-policy-api`, async (importOriginal) => ({
@@ -172,6 +194,11 @@ vi.mock(`${renderer}/lib/browser-policy-api`, async (importOriginal) => ({
   requestBrowserPolicyResync: () => emit({ kind: 'requestBrowserPolicyResync' }),
   publishBrowserPolicyChange: (payload: unknown) =>
     emit({ kind: 'publishBrowserPolicyChange', payload })
+}))
+vi.mock(`${renderer}/lib/comu-policy-api`, async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  requestComuPolicyResync: () => emit({ kind: 'requestComuPolicyResync' }),
+  publishComuPolicyChange: (payload: unknown) => emit({ kind: 'publishComuPolicyChange', payload })
 }))
 vi.mock(`${renderer}/lib/automation-api`, async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -226,19 +253,37 @@ function dispatchPrompt(
     return Promise.reject(new Error('ACP_TURN_IN_PROGRESS: a prompt turn is already in progress'))
   }
   if ('error' in fields) return Promise.reject(new Error(String(fields.error)))
+  if ('uncertain' in fields) {
+    return Promise.reject(new AcpTransportError(String(fields.uncertain), 'connection lost'))
+  }
   if ('agentDead' in fields) {
     return Promise.reject(new Error('agent thread is no longer running'))
   }
   return Promise.resolve(outcome)
 }
-// An agent command answers the next `context.agentReplies` entry: `{ reject }`
-// fails it, `{ hold: true }` leaves it in flight, anything else is the reply.
+// An agent command answers the next `context.agentReplies` entry.
 function agentCommand(effect: Record<string, unknown>): Promise<unknown> {
   emit(effect)
-  const reply = agentReplies.shift() ?? null
+  return answer(agentReplies.shift() ?? null)
+}
+// `{ reject }` fails (an `AcpTransportError` with `code`), `{ hold: true }`
+// stays in flight for the rest of the vector, and `{ hold: true, release }`
+// until a `releaseHeld` step answers it with `release`. Anything else is the
+// reply.
+function answer(reply: unknown): Promise<unknown> {
   if (typeof reply === 'object' && reply !== null) {
-    if ('reject' in reply) return Promise.reject(new Error(String(reply.reject)))
-    if ('hold' in reply) return new Promise(() => {})
+    if ('reject' in reply) {
+      const message = String(reply.reject)
+      return Promise.reject(
+        'code' in reply ? new AcpTransportError(String(reply.code), message) : new Error(message)
+      )
+    }
+    if ('hold' in reply) {
+      if (!('release' in reply)) return new Promise(() => {})
+      return new Promise((resolve, reject) =>
+        heldReplies.push(() => answer(reply.release).then(resolve, reject))
+      )
+    }
   }
   return Promise.resolve(reply)
 }
@@ -277,6 +322,16 @@ function mcpCommand(
   }
   return Promise.resolve(reply as never)
 }
+// The stored Factory key check is the model's `readFactoryKeyStatus` effect.
+vi.mock(`${renderer}/lib/factory-key-api`, async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  factoryKeyApi: {
+    status: () => {
+      emit({ kind: 'readFactoryKeyStatus' })
+      return answer(factoryKey.stored)
+    }
+  }
+}))
 vi.mock(`${renderer}/lib/acp-auth-method-memory`, async (importOriginal) => ({
   ...(await importOriginal<object>()),
   saveAuthMethodMemory: async (methods: unknown) => emit({ kind: 'persistAuthMethods', methods })
@@ -286,10 +341,18 @@ vi.mock(`${renderer}/lib/acp-api`, async (importOriginal) => {
   return {
     ...actual,
     answerMcpInstall: (request: unknown) => mcpCommand({ kind: 'answerMcpInstall', request }),
+    // The durable switch marker answers the next `context.agentReplies` entry.
+    acpRecordAgentSwitch: (sessionId: string, marker: unknown) =>
+      agentCommand({ kind: 'recordAgentSwitch', sessionId, marker }),
     acpApi: {
       ...actual.acpApi,
-      sendPrompt: (agentId: string, sessionId: string, text: string, turnId: string) =>
-        dispatchPrompt(agentId, sessionId, [{ type: 'text', text }], turnId),
+      sendPrompt: (
+        agentId: string,
+        sessionId: string,
+        text: string,
+        turnId: string,
+        displayBlocks?: unknown[]
+      ) => dispatchPrompt(agentId, sessionId, [{ type: 'text', text }], turnId, displayBlocks),
       sendPromptBlocks: dispatchPrompt,
       spawnAgent: (config: unknown, projectId: unknown, sessionId?: string) =>
         agentCommand({
@@ -299,6 +362,65 @@ vi.mock(`${renderer}/lib/acp-api`, async (importOriginal) => {
           ...(sessionId ? { sessionId } : {})
         }),
       killAgent: (agentId: string) => agentCommand({ kind: 'killAgent', agentId }),
+      listSessions: (agentId: string, cwd?: string, cursor?: string, projectId?: string) =>
+        agentCommand({
+          kind: 'listSessions',
+          agentId,
+          ...(cwd === undefined ? {} : { cwd }),
+          ...(cursor === undefined ? {} : { cursor }),
+          ...(projectId === undefined ? {} : { projectId })
+        }),
+      // The `kind` option is `sessionKind`: `kind` names the effect.
+      newSession: (
+        agentId: string,
+        cwd: string,
+        mcpServers: unknown[],
+        { kind, ...options }: Record<string, unknown> = {}
+      ) =>
+        agentCommand({
+          kind: 'newSession',
+          agentId,
+          cwd,
+          mcpServers,
+          ...options,
+          ...(kind === undefined ? {} : { sessionKind: kind })
+        }),
+      loadSession: (
+        agentId: string,
+        sessionId: string,
+        cwd: string,
+        additionalDirectories: unknown[],
+        mcpServers: unknown[]
+      ) =>
+        agentCommand({
+          kind: 'loadSession',
+          agentId,
+          sessionId,
+          cwd,
+          additionalDirectories,
+          mcpServers
+        }),
+      resumeSession: (
+        agentId: string,
+        sessionId: string,
+        cwd: string,
+        additionalDirectories: unknown[],
+        mcpServers: unknown[]
+      ) =>
+        agentCommand({
+          kind: 'resumeSession',
+          agentId,
+          sessionId,
+          cwd,
+          additionalDirectories,
+          mcpServers
+        }),
+      promoteSession: (agentId: string, sessionId: string) =>
+        agentCommand({ kind: 'promoteSession', agentId, sessionId }),
+      disposeEphemeralSession: (agentId: string, sessionId: string) =>
+        agentCommand({ kind: 'disposeEphemeralSession', agentId, sessionId }),
+      importAgentSession: (input: Record<string, unknown>) =>
+        agentCommand({ kind: 'importAgentSession', ...input }),
       closeSession: (agentId: string, sessionId: string) =>
         agentCommand({ kind: 'closeAgentSession', agentId, sessionId }),
       deleteAgentSession: (agentId: string, sessionId: string) =>
@@ -322,10 +444,14 @@ vi.mock(`${renderer}/lib/acp-api`, async (importOriginal) => {
         agentCommand({ kind: 'respondElicitation', agentId, requestId, action }),
       cancelPrompt: async (agentId: string, sessionId: string) =>
         emit({ kind: 'cancelPrompt', agentId, sessionId }),
-      setMode: async (agentId: string, sessionId: string, modeId: string) =>
-        emit({ kind: 'setMode', agentId, sessionId, modeId }),
-      setModel: async (agentId: string, sessionId: string, modelId: string) =>
-        emit({ kind: 'setModel', agentId, sessionId, modelId }),
+      setMode: (agentId: string, sessionId: string, modeId: string) => {
+        emit({ kind: 'setMode', agentId, sessionId, modeId })
+        return answer(setReplies.shift() ?? null)
+      },
+      setModel: (agentId: string, sessionId: string, modelId: string) => {
+        emit({ kind: 'setModel', agentId, sessionId, modelId })
+        return answer(setReplies.shift() ?? null)
+      },
       setConfigOption: async (
         agentId: string,
         sessionId: string,
@@ -362,6 +488,7 @@ vi.mock(`${renderer}/stores/acp-store/composer-options`, async (importOriginal) 
 }))
 
 const { McpOAuthError } = await import('../../../src/renderer/lib/acp-api')
+const { AcpTransportError } = await import('../../../src/renderer/lib/acp-transport/types')
 const { acpRecorder, acpScenarios } = await import('./stores/acp')
 
 const ACP_OUT = join(OUT_DIR, 'acp')
