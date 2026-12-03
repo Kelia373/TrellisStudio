@@ -9,7 +9,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
             image.as_raw(),
             width,
             height,
-            image::ExtendedColorType::Rgba8.into(),
+            image::ExtendedColorType::Rgba8,
         )
         .unwrap();
     out

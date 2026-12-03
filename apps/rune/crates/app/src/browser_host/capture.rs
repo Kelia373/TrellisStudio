@@ -82,7 +82,7 @@ pub(crate) fn crop_png_bytes(bytes: &[u8], rect: CaptureRect, zoom_factor: f64) 
             cropped.as_raw(),
             sw,
             sh,
-            image::ExtendedColorType::Rgba8.into(),
+            image::ExtendedColorType::Rgba8,
         )
         .ok()?;
     Some(out)
@@ -642,7 +642,7 @@ impl State {
     ) {
         if let Some(rt) = self.browser.panes.get_mut(tab_id) {
             rt.annotation_outbox_inflight = false;
-            if matches!(result, Err(_)) {
+            if result.is_err() {
                 rt.annotation_next_poll_ms = now_u64() + 500;
             }
         }
