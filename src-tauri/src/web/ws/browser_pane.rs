@@ -328,10 +328,7 @@ fn authorize_tab(
             "tab belongs to another project".to_string(),
         ));
     }
-    if !caller_principal(env)
-        .as_deref()
-        .is_some_and(is_write_auth_class)
-    {
+    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
@@ -343,8 +340,7 @@ fn authorize_tab(
             "tab belongs to another project".to_string(),
         ));
     }
-    let subscribed =
-        !owner.project_only && !env.subscriptions.clients_for(&owner.session_id).is_empty();
+    let subscribed = !owner.project_only && !env.subscriptions.clients_for(&owner.session_id).is_empty();
     let principal = caller_principal(env);
     if !owner.allows(
         subscribed,
@@ -419,10 +415,7 @@ async fn open(
     env: &HandlerEnv,
 ) -> PaneResult {
     let payload = payload?;
-    if !caller_principal(env)
-        .as_deref()
-        .is_some_and(is_write_auth_class)
-    {
+    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
         return Err((
             WsErrorCode::Forbidden,
             "browser requires authenticated write access".into(),
@@ -562,7 +555,12 @@ async fn navigate(
                 WsErrorCode::NotFound,
                 "the preview session is closed".to_string(),
             ))?,
-        _ => return Err((WsErrorCode::Unsupported, "give url or preview".to_string())),
+        _ => {
+            return Err((
+                WsErrorCode::Unsupported,
+                "give url or preview".to_string(),
+            ))
+        }
     };
     tabs.navigate(&payload.tab_id, &url)
         .await
@@ -666,7 +664,9 @@ fn screencast_watch_allowed_with_host(
         .tab_owner(scope)
         .filter(|owner| owner.project_only)
         .map(|owner| owner.project_id);
-    if let Err((code, message)) = authorize_tab(&host, scope, None, project_claim.as_deref(), env) {
+    if let Err((code, message)) =
+        authorize_tab(&host, scope, None, project_claim.as_deref(), env)
+    {
         return Err(Box::new(WsReply::err(id, code, message)));
     }
     Ok(host)

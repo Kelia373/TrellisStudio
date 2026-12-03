@@ -69,8 +69,7 @@ impl State {
         let agent_controlled = self.browser_read_only(tab_id);
         // An HTML preview pane draws no find bar, so the page keeps its own Find shortcut.
         let embedded = self.browser.panes.get(tab_id).is_some_and(|rt| rt.embedded);
-        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded
-        {
+        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded {
             self.browser_open_find(tab_id);
             return KeyDisposition::Handled;
         }
@@ -120,12 +119,7 @@ impl State {
     }
 
     /// Executes an item from the browser pane context menu.
-    pub(crate) fn browser_context_action(
-        &mut self,
-        tab_id: &str,
-        action: ContextAction,
-        tx: &mut Tx,
-    ) {
+    pub(crate) fn browser_context_action(&mut self, tab_id: &str, action: ContextAction, tx: &mut Tx) {
         match action {
             ContextAction::Back => self.browser_history(tab_id, "back"),
             ContextAction::Forward => self.browser_history(tab_id, "forward"),
@@ -152,8 +146,7 @@ impl State {
                     .filter(|u| !u.is_empty())
                 {
                     tx.copy(url);
-                    self.toasts
-                        .push(self.now, ToastKind::Info, "Page address copied", None);
+                    self.toasts.push(self.now, ToastKind::Info, "Page address copied", None);
                 }
             }
             ContextAction::FindInPage => self.browser_open_find(tab_id),
@@ -308,8 +301,8 @@ impl State {
         let rt = self.browser.panes.get(browser_tab_id);
         let read_only = self.browser_read_only(browser_tab_id);
         let crashed = tab_state.is_some_and(|tb| tb.crashed);
-        let touch_mode =
-            phone || tab_state.is_some_and(|tb| tb.viewport_preset == ViewportPreset::Mobile);
+        let touch_mode = phone
+            || tab_state.is_some_and(|tb| tb.viewport_preset == ViewportPreset::Mobile);
 
         let url_edit = rt
             .map(|r| &r.url_edit)

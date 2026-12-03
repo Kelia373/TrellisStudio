@@ -319,11 +319,7 @@ impl State {
         }
     }
 
-    pub(super) fn browser_zoom_reply(
-        &mut self,
-        tab_id: &str,
-        result: Result<Option<Value>, WsError>,
-    ) {
+    pub(super) fn browser_zoom_reply(&mut self, tab_id: &str, result: Result<Option<Value>, WsError>) {
         match result {
             Ok(Some(v)) => {
                 if let Some(applied) = v.get("zoomFactor").and_then(Value::as_f64) {
@@ -375,12 +371,7 @@ impl State {
         let Some(host_tab_id) = self.browser_host_tab(tab_id) else {
             return;
         };
-        if let Some(find) = self
-            .browser
-            .panes
-            .get_mut(tab_id)
-            .and_then(|rt| rt.find.as_mut())
-        {
+        if let Some(find) = self.browser.panes.get_mut(tab_id).and_then(|rt| rt.find.as_mut()) {
             find.sent = query.to_owned();
             if query.is_empty() {
                 find.current = 0;
@@ -432,11 +423,8 @@ impl State {
             return;
         }
         if let Some(host_tab_id) = self.browser_host_tab(tab_id) {
-            let payload = self.browser_tab_payload(
-                tab_id,
-                &host_tab_id,
-                json!({ "query": "", "clear": true }),
-            );
+            let payload =
+                self.browser_tab_payload(tab_id, &host_tab_id, json!({ "query": "", "clear": true }));
             self.raw_call(
                 "browser_tab_find",
                 payload,
@@ -461,12 +449,7 @@ impl State {
                 return;
             }
         };
-        let Some(find) = self
-            .browser
-            .panes
-            .get_mut(tab_id)
-            .and_then(|rt| rt.find.as_mut())
-        else {
+        let Some(find) = self.browser.panes.get_mut(tab_id).and_then(|rt| rt.find.as_mut()) else {
             return;
         };
         // A reply to an older query than the bar now holds is stale.
@@ -488,12 +471,7 @@ impl State {
 
     /// Primes the prompt field when a new dialog shows; forgets it when gone.
     pub(super) fn browser_dialog_changed(&mut self, tab_id: &str) {
-        let dialog = self
-            .browser
-            .session
-            .tabs
-            .get(tab_id)
-            .and_then(|t| t.dialog.clone());
+        let dialog = self.browser.session.tabs.get(tab_id).and_then(|t| t.dialog.clone());
         let Some(rt) = self.browser.panes.get_mut(tab_id) else {
             return;
         };
@@ -556,11 +534,7 @@ impl State {
         );
     }
 
-    pub(super) fn browser_dialog_reply(
-        &mut self,
-        _tab_id: &str,
-        result: Result<Option<Value>, WsError>,
-    ) {
+    pub(super) fn browser_dialog_reply(&mut self, _tab_id: &str, result: Result<Option<Value>, WsError>) {
         if let Err(e) = result {
             log::warn!("[browser] browser_tab_dialog failed: {}", e.code);
             self.toast_error("Couldn't answer the page dialog", &e.message);
@@ -606,21 +580,13 @@ impl State {
             self.browser_cancel_file_pick(tab_id);
             return;
         }
-        let Some(pick) = self
-            .browser
-            .panes
-            .get(tab_id)
-            .and_then(|rt| rt.file_pick.clone())
-        else {
+        let Some(pick) = self.browser.panes.get(tab_id).and_then(|rt| rt.file_pick.clone()) else {
             return;
         };
         let root = self.browser_project_root(tab_id).unwrap_or_default();
         let files = resolve_chosen_files(&root, &pick.edit.text);
         if files.is_empty() {
-            self.toast_error(
-                "Enter a file path",
-                "Name one or more files in this project.",
-            );
+            self.toast_error("Enter a file path", "Name one or more files in this project.");
             return;
         }
         if files.len() > MAX_CHOSEN_FILES {
@@ -652,16 +618,8 @@ impl State {
     ) {
         match result {
             Ok(v) => {
-                let n = v
-                    .as_ref()
-                    .and_then(|v| v.get("count"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let title = if n == 1 {
-                    "1 file chosen".to_owned()
-                } else {
-                    format!("{n} files chosen")
-                };
+                let n = v.as_ref().and_then(|v| v.get("count")).and_then(Value::as_u64).unwrap_or(0);
+                let title = if n == 1 { "1 file chosen".to_owned() } else { format!("{n} files chosen") };
                 self.toasts.push(self.now, ToastKind::Info, title, None);
             }
             Err(e) => {
@@ -706,11 +664,7 @@ impl State {
             .agent_tab_session(browser_tab_id)
             .or_else(|| host.and_then(|h| self.browser.control.agent_tab_session(h)))
             .or_else(|| rt.and_then(|r| r.session_id.as_deref()));
-        let session_of = |v: &Value| {
-            v.get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
+        let session_of = |v: &Value| v.get("sessionId").and_then(Value::as_str).map(str::to_owned);
         let ticket = pending
             .values()
             .find(|v| owner.is_some() && session_of(v).as_deref() == owner)
@@ -728,15 +682,11 @@ impl State {
 
     /// Notes when the hosted ticket first showed; returns how long until it arms.
     pub(super) fn browser_track_consent(&mut self) -> Option<std::time::Duration> {
-        let hosted = self.browser_consent_host().and_then(|(_, t)| {
-            t.get("requestId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
+        let hosted = self
+            .browser_consent_host()
+            .and_then(|(_, t)| t.get("requestId").and_then(Value::as_str).map(str::to_owned));
         let pending = &self.chat.acp.pending_browser_consents;
-        self.browser
-            .consent_shown
-            .retain(|id, _| pending.contains_key(id));
+        self.browser.consent_shown.retain(|id, _| pending.contains_key(id));
         let id = hosted?;
         let now = self.now;
         let shown = *self.browser.consent_shown.entry(id).or_insert(now);
