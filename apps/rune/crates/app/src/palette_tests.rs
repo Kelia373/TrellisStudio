@@ -90,6 +90,23 @@ fn the_pinned_list_shows_on_top_and_a_pin_writes_it_over_the_read_revision() {
 }
 
 #[test]
+fn computer_use_settings_is_a_navigation_command_and_opens_its_page() {
+    let mut rt = desktop();
+    let rows = rows(&rt.state, false);
+    let at = rows.iter().position(|r| r.id == "open-comu-preferences").expect("the command row");
+    assert_eq!(rows[at].label, "Computer Use Settings");
+    assert_eq!(rows[at].description.as_deref(), Some("Configure Troupe Comu allowed apps, cursor, and system permissions"));
+    assert_eq!(rows[at - 1].id, "open-app-preferences", "it follows App Preferences as in React");
+    rt.update_if(|s, _| {
+        s.run_command("open-comu-preferences");
+        true
+    });
+    rt.frame(0.016);
+    assert!(rt.state.overlays.is_open(crate::settings_view::APP));
+    assert_eq!(rt.state.settings_page().id, crate::settings_comu::PAGE);
+}
+
+#[test]
 fn the_phone_palette_offers_new_project_and_hides_the_canvas_and_shortcut_menu() {
     let rt = desktop();
     let ids = |phone: bool| rows(&rt.state, phone).into_iter().map(|r| r.id).collect::<Vec<_>>();

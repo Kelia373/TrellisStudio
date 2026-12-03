@@ -24,7 +24,7 @@ use crate::{Host, State};
 const ACTIVE_PROJECT_KEY: &str = "active-project";
 const PREFS_KEY: &str = "project-prefs";
 /// The code the link fails an unledgered call with when its socket drops.
-const CLOSED: &str = "closed";
+pub(crate) const CLOSED: &str = "closed";
 
 /// A key every device shares, written last-writer-wins on the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +59,8 @@ pub(crate) enum Pending {
     ReadShared(Shared),
     /// This device's recent palette commands.
     ReadRecentCommands,
+    /// This device's diff layout (`git/diff-view-mode`).
+    ReadDiffMode,
     WriteShared(Shared),
     ListChats,
     /// An index reload the ACP store asked for (`RefreshSessionIndex`).
@@ -579,6 +581,10 @@ impl State {
             Pending::ReadRecentCommands => match result {
                 Ok(reply) => self.recent_commands_loaded(stored_value(reply)),
                 Err(e) => self.recent_commands_unread(&e.code),
+            },
+            Pending::ReadDiffMode => match result {
+                Ok(reply) => self.diff_mode_loaded(stored_value(reply)),
+                Err(e) => self.diff_mode_unread(&e.code),
             },
             Pending::ReadShared(shared) => match result {
                 Ok(reply) => {

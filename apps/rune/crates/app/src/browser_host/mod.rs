@@ -3,21 +3,18 @@
 
 mod chrome;
 mod controls;
+mod debug_console;
+mod start_page;
+mod state;
 mod view;
-
-pub use controls::{FilePick, FindBar};
-
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
 
 use client::ws::Command;
 use model::browser::{
-    BrowserLoadError, BrowserTabView, ControlEvent, ControlState, SessionEvent, SessionState,
-    ViewportPreset, normalize_browser_input_url, resolve_viewport_dimensions, step_control,
-    step_session,
+    BrowserLoadError, BrowserTabView, ControlEvent, SessionEvent, ViewportPreset,
+    normalize_browser_input_url, resolve_viewport_dimensions, step_control, step_session,
 };
 use model::workspace::Event as WorkspaceEvent;
-use rune::{Pixels, PointerPress, TextEdit};
+use rune::TextEdit;
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsWatchName};
 use ui::browser::{decode_base64_jpeg_capped, frame_cap};
@@ -26,146 +23,8 @@ use crate::State;
 use crate::editor_host::epoch_ms;
 use crate::sync::Pending;
 
-/// Pending `/ws` calls made by the browser pane host.
-#[derive(Clone, Debug, PartialEq)]
-pub enum BrowserWsPending {
-    Open { tab_id: String },
-    Attach { tab_id: String, host_tab_id: String },
-    Navigate { tab_id: String },
-    History { tab_id: String },
-    Clipboard { tab_id: String, action: String },
-    Close { host_tab_id: String },
-    Resize { tab_id: String },
-    Input,
-    Console { tab_id: String },
-    Zoom { tab_id: String },
-    Find { tab_id: String, query: String },
-    Dialog { tab_id: String },
-    FileChooser { tab_id: String },
-}
-
-/// One console message observed in a host browser tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BrowserConsoleEntry {
-    pub seq: u64,
-    pub level: String,
-    pub text: String,
-    pub source: Option<String>,
-}
-
-/// Live runtime state of one browser pane tab.
-pub struct PaneRuntime {
-    pub pixels: Pixels,
-    pub has_frame: bool,
-    pub project_id: String,
-    pub session_id: Option<String>,
-    pub host_tab_id: Option<String>,
-    pub watching: bool,
-    pub opening: bool,
-    pub last_size: Option<(u32, u32, bool)>,
-    pub measured: (f32, f32),
-    pub status_note: Option<String>,
-    pub url_edit: TextEdit,
-    pub url_dirty: bool,
-    /// The in-page find bar, while open.
-    pub find: Option<FindBar>,
-    /// The prompt dialog's answer field.
-    pub prompt_edit: TextEdit,
-    /// Whether `prompt_edit` was primed for the dialog now shown.
-    pub dialog_seen: bool,
-    /// The file chooser the context menu opened, while open.
-    pub file_pick: Option<FilePick>,
-    /// The zoom factor last sent to the page, re-sent after a load since
-    /// the host applies it to the document.
-    pub applied_zoom: f64,
-    /// A pane another view draws (an HTML file's preview), not a workspace tab: the
-    /// workspace's tab reconciling leaves it alone and its owner closes it.
-    pub embedded: bool,
-    /// The latest navigation asked for while `browser_tab_open` was on its way (the
-    /// `browser_tab_navigate` fields, `url` or `preview`); sent once the host tab exists.
-    pub queued_nav: Option<Value>,
-    /// Console messages the host observed in the page, oldest first.
-    pub console: Vec<BrowserConsoleEntry>,
-    /// The host log cursor already read.
-    pub console_cursor: u64,
-    /// The next time (State::now, seconds) the owning view may poll the console.
-    pub console_next_poll: f64,
-}
-
-impl PaneRuntime {
-    pub(super) fn new(project_id: String, url: &str) -> Self {
-        Self {
-            pixels: Pixels::new(),
-            has_frame: false,
-            project_id,
-            session_id: None,
-            host_tab_id: None,
-            watching: false,
-            opening: false,
-            last_size: None,
-            measured: (0.0, 0.0),
-            status_note: None,
-            url_edit: TextEdit::new(url),
-            url_dirty: false,
-            find: None,
-            prompt_edit: TextEdit::new(""),
-            dialog_seen: false,
-            file_pick: None,
-            applied_zoom: 1.0,
-            embedded: false,
-            queued_nav: None,
-            console: Vec::new(),
-            console_cursor: 0,
-            console_next_poll: 0.0,
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct BrowserUi {
-    pub session: SessionState,
-    pub control: ControlState,
-    pub panes: BTreeMap<String, PaneRuntime>,
-    /// Currently focused browser tab id (for IME, keyboard shortcuts, and clipboard).
-    pub focused: Option<String>,
-    /// Open right-click context menu `(tab_id, pointer_press)`.
-    pub menu: Option<(String, PointerPress)>,
-    /// Where in the viewport (its own points) the latest context menu opened.
-    pub menu_point: Option<(f32, f32)>,
-    /// Visible browser tab ids captured during the latest `view` pass.
-    pub(crate) visible_now: RefCell<BTreeSet<String>>,
-    /// Visible browser tab ids as of the last `pump_browsers` sync.
-    pub(crate) reported_visible: BTreeSet<String>,
-    /// Whether the app was rendered in phone layout on the latest `view` pass.
-    pub(crate) phone_now: RefCell<bool>,
-    /// Strings queued to write to the system clipboard on the next `pump_browsers(tx)`.
-    pub(crate) pending_copy: Vec<String>,
-    /// External URLs queued to open in the system browser on the next `pump_browsers(tx)`.
-    pub(crate) pending_open_url: Vec<String>,
-    /// When (State::now, ms) each consent ticket first showed in a pane strip;
-    /// its answers arm [`controls::CONSENT_ARM_DELAY_MS`] later.
-    pub(crate) consent_shown: BTreeMap<String, f64>,
-    /// Embedded panes drawn in the latest `view` pass; `sync_browser_panes` adds them to
-    /// the visible set.
-    pub(crate) embedded_now: RefCell<BTreeSet<String>>,
-    /// Panes closed while their `browser_tab_open` was on its way, with the owner
-    /// `(projectId, sessionId)` the host needs to close the tab its reply names.
-    pub(crate) closed_opening: BTreeMap<String, (String, Option<String>)>,
-}
-
-impl BrowserUi {
-    /// Finds the local tab id backing a server `host_tab_id`.
-    #[must_use]
-    pub fn tab_for_host(&self, host_tab_id: &str) -> Option<String> {
-        if self.panes.contains_key(host_tab_id) {
-            return Some(host_tab_id.to_owned());
-        }
-        self.panes
-            .iter()
-            .find(|(_, rt)| rt.host_tab_id.as_deref() == Some(host_tab_id))
-            .map(|(id, _)| id.clone())
-    }
-}
+use state::PaneRuntime;
+pub(crate) use state::{BrowserConsoleEntry, BrowserUi, BrowserWsPending};
 
 pub(super) fn now_u64() -> u64 {
     epoch_ms().max(0.0) as u64
@@ -197,6 +56,8 @@ impl State {
         log::info!("[browser] opened pane tab");
         if !initial_url.is_empty() {
             self.request_browser_open(&tab_id, &initial_url);
+        } else {
+            self.browser_refresh_local_servers();
         }
     }
 
@@ -729,7 +590,10 @@ impl State {
                     }
                 }
                 Ok(None) => {}
-                Err(e) => log::warn!("[browser] browser_tab_clipboard({action}) failed: {}", e.code),
+                Err(e) => log::warn!(
+                    "[browser] browser_tab_clipboard({action}) failed: {}",
+                    e.code
+                ),
             },
             BrowserWsPending::Console { tab_id } => {
                 if let Ok(Some(v)) = result {
@@ -760,9 +624,17 @@ impl State {
                 }
             }
             BrowserWsPending::Zoom { tab_id } => self.browser_zoom_reply(&tab_id, result),
-            BrowserWsPending::Find { tab_id, query } => self.browser_find_reply(&tab_id, &query, result),
+            BrowserWsPending::Find { tab_id, query } => {
+                self.browser_find_reply(&tab_id, &query, result)
+            }
             BrowserWsPending::Dialog { tab_id } => self.browser_dialog_reply(&tab_id, result),
-            BrowserWsPending::FileChooser { tab_id } => self.browser_file_chooser_reply(&tab_id, result),
+            BrowserWsPending::FileChooser { tab_id } => {
+                self.browser_file_chooser_reply(&tab_id, result)
+            }
+            BrowserWsPending::DebugEval { tab_id, expression } => {
+                self.browser_debug_eval_reply(&tab_id, &expression, result);
+            }
+            BrowserWsPending::LocalServers => self.browser_local_servers_reply(result),
             BrowserWsPending::Close { .. }
             | BrowserWsPending::Resize { .. }
             | BrowserWsPending::Input => {
@@ -963,6 +835,6 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod controls_tests;
+#[cfg(test)]
+mod tests;

@@ -245,11 +245,21 @@ async fn history(
         .await
         .map(|_| ())
         .map_err(|e| format!("hard reload failed ({:?})", e.kind)),
+        "stop" => CdpTransport::call(
+            tabs.as_ref(),
+            &payload.tab_id,
+            CdpMethod::PageStopLoading,
+            json!({}),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("stop failed ({:?})", e.kind)),
         "query" => Ok(()),
         _ => {
             return Err((
                 WsErrorCode::Unsupported,
-                "history action must be back, forward, reload, hardReload or query".to_string(),
+                "history action must be back, forward, reload, hardReload, stop or query"
+                    .to_string(),
             ))
         }
     };

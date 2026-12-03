@@ -419,6 +419,42 @@ const KNOWN_REASONS: [&str; 15] = [
     "storage_failed",
 ];
 
+/// One local development server the host detected by probing loopback ports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalDevServer {
+    pub host: String,
+    pub port: u16,
+    pub url: String,
+    pub label: String,
+}
+
+/// Rows the page debug console keeps.
+pub const DEBUG_CONSOLE_ROWS: usize = 80;
+
+/// Appends a debug console row, dropping the oldest past [`DEBUG_CONSOLE_ROWS`].
+pub fn push_debug_row<T>(rows: &mut Vec<T>, row: T) {
+    rows.push(row);
+    let excess = rows.len().saturating_sub(DEBUG_CONSOLE_ROWS);
+    rows.drain(..excess);
+}
+
+/// Formats a recent-page timestamp as the short relative age the browser
+/// start page shows (`now`, minutes, hours, days), matching the React client.
+#[must_use]
+pub fn format_recent_age(now_ms: u64, visited_ms: u64) -> String {
+    let elapsed = now_ms.saturating_sub(visited_ms);
+    let minutes = elapsed / 60_000;
+    if minutes < 1 {
+        "now".to_owned()
+    } else if minutes < 60 {
+        format!("{minutes}m ago")
+    } else if minutes < 60 * 24 {
+        format!("{}h ago", minutes / 60)
+    } else {
+        format!("{}d ago", minutes / (60 * 24))
+    }
+}
+
 #[must_use]
 pub fn parse_policy_failure(code: &str, error: &str) -> BrowserPolicyFailure {
     if let Some((head, tail)) = error.split_once(": ")

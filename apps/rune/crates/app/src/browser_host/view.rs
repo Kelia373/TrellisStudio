@@ -2,9 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use model::browser::ViewportPreset;
+use model::browser::{ViewportPreset, resolve_viewport_dimensions};
 use model::workspace::Tab;
-use rune::{Cx, El, KeyEvent, Pixels, PointerPress, TextEdit, Tx, col, icon, row, text, text_input};
+use rune::{
+    Cx, El, KeyEvent, Pixels, PointerPress, TextEdit, Tx, col, icon, row, text, text_input,
+};
 use serde_json::Value;
 use theme::Tokens;
 use theme::icons as i;
@@ -237,7 +239,9 @@ impl State {
                     .browser
                     .panes
                     .iter()
-                    .filter(|(id, rt)| !rt.embedded && rt.project_id == active_project && !open_tabs.contains(*id))
+                    .filter(|(id, rt)| {
+                        !rt.embedded && rt.project_id == active_project && !open_tabs.contains(*id)
+                    })
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in gone {
@@ -309,6 +313,8 @@ impl State {
         let id_back = id.clone();
         let id_fwd = id.clone();
         let id_reload = id.clone();
+        let id_copy = id.clone();
+        let id_device = id.clone();
 
         // An agent-controlled tab gets React's read-only agent toolbar: no
         // editable address and every navigation control disabled, until the
@@ -331,18 +337,19 @@ impl State {
                         .color(c.muted_foreground),
                 )
         } else {
-            text_input(&url_edit, sans(12.0, 400.0, 18.0))
+            {
+                let input = text_input(&url_edit, sans(12.0, 400.0, 18.0))
                 .single_line()
                 .key(format!("browser-url-input-{id}"))
                 .role("textbox")
                 .label("Address bar")
-                .placeholder("Enter URL or localhost port…".to_owned(), c.muted_foreground)
+                    .placeholder(
+                        "Enter a URL or localhost port…".to_owned(),
+                        c.muted_foreground,
+                    )
                 .color(c.foreground)
                 .grow(1.0)
-                .px(8.0)
-                .py(4.0)
-                .radius(6.0)
-                .fill(c.secondary.alpha(0.5))
+                    .min_w(0.0)
                 .on_submit(move |s: &mut State, _tx: &mut Tx| {
                     let raw = s
                         .browser
@@ -357,7 +364,34 @@ impl State {
                     let rt = s.browser.panes.get_mut(&id_edit).expect("browser pane");
                     rt.url_dirty = true;
                     &mut rt.url_edit
-                })
+                    });
+                let has_url = tab_state.is_some_and(|tb| !tb.url.trim().is_empty());
+                let https = tab_state.is_some_and(|tb| tb.url.starts_with("https://"));
+                let mut copy =
+                    ui::shell::rail_button(t, &i::COPY, "Copy address", 22.0, 11.0, false)
+                        .key(format!("browser-copy-address-{id}"));
+                copy = if has_url {
+                    copy.on_press(move |s: &mut State| s.browser_copy_address(&id_copy))
+                } else {
+                    copy.opacity(0.35).focusable(false)
+                };
+                row()
+                    .key(format!("browser-url-well-{id}"))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .px(6.0)
+                    .py(3.0)
+                    .gap(4.0)
+                    .items_center()
+                    .radius(6.0)
+                    .fill(c.secondary.alpha(0.5))
+                    .child(
+                        icon(if https { &i::LOCK } else { &i::GLOBE }, 11.0)
+                            .color(c.muted_foreground),
+                    )
+                    .child(input)
+                    .child(copy)
+            }
         };
 
         let nav_button = |glyph: &'static rune::Icon, label: &str, key: String| {
@@ -368,13 +402,47 @@ impl State {
                 b
             }
         };
+        let loading = tab_state.is_some_and(|tb| tb.loading);
+        let can_go_back = tab_state.is_some_and(|tb| tb.can_go_back);
+        let can_go_forward = tab_state.is_some_and(|tb| tb.can_go_forward);
+        let has_page = tab_state.is_some_and(|tb| !tb.url.trim().is_empty());
         let mut back = nav_button(&i::ARROW_LEFT, "Back", format!("browser-back-{id}"));
         let mut fwd = nav_button(&i::ARROW_RIGHT, "Forward", format!("browser-forward-{id}"));
-        let mut reload = nav_button(&i::ROTATE_CW, "Reload", format!("browser-reload-{id}"));
+        let mut reload = nav_button(
+            if loading { &i::X } else { &i::ROTATE_CW },
+            if loading { "Stop loading" } else { "Reload" },
+            format!("browser-reload-{id}"),
+        );
+        if !can_go_back {
+            back = back.opacity(0.4).focusable(false);
+        }
+        if !can_go_forward {
+            fwd = fwd.opacity(0.4).focusable(false);
+        }
+        if !loading && !has_page {
+            reload = reload.opacity(0.4).focusable(false);
+        }
         if !read_only {
+            if can_go_back {
             back = back.on_press(move |s: &mut State| s.browser_history(&id_back, "back"));
+            }
+            if can_go_forward {
             fwd = fwd.on_press(move |s: &mut State| s.browser_history(&id_fwd, "forward"));
-            reload = reload.on_press(move |s: &mut State| s.browser_history(&id_reload, "reload"));
+            }
+            if loading || has_page {
+                reload = reload.on_press(move |s: &mut State| {
+                    if s.browser
+                        .session
+                        .tabs
+                        .get(&id_reload)
+                        .is_some_and(|tb| tb.loading)
+                    {
+                        s.browser_stop_loading(&id_reload);
+                    } else {
+                        s.browser_history(&id_reload, "reload");
+                    }
+                });
+            }
         }
 
         let mut bar = row()
@@ -405,6 +473,27 @@ impl State {
             );
         }
         let mut bar = bar.child(back).child(fwd).child(reload).child(url_field);
+        if !read_only {
+            let preset = tab_state
+                .map(|tb| tb.viewport_preset)
+                .unwrap_or(ViewportPreset::Desktop);
+            let glyph = match preset {
+                ViewportPreset::Desktop => &i::MONITOR,
+                ViewportPreset::Tablet => &i::TABLET,
+                ViewportPreset::Mobile => &i::SMARTPHONE,
+            };
+            let device = ui::shell::rail_button(
+                t,
+                glyph,
+                &format!("Switch responsive viewport ({})", preset.as_str()),
+                26.0,
+                13.0,
+                preset != ViewportPreset::Desktop,
+            )
+            .key(format!("browser-device-toggle-{id}"))
+            .on_press(move |s: &mut State| s.browser_cycle_viewport_preset(&id_device));
+            bar = bar.child(device);
+        }
         if let Some(pill) = self.browser_zoom_pill(t, &id, layer) {
             bar = bar.child(pill);
         }
@@ -414,7 +503,27 @@ impl State {
             && let Some(rt) = rt
             && (rt.host_tab_id.is_some() || rt.has_frame)
         {
-            Self::pane_surface(t, &id, &rt.pixels, touch_mode, read_only)
+            let preset = tab_state
+                .map(|tb| tb.viewport_preset)
+                .unwrap_or(ViewportPreset::Desktop);
+            let fixed_size = if preset == ViewportPreset::Desktop {
+                None
+            } else {
+                {
+                    let dims = resolve_viewport_dimensions(
+                        preset,
+                        tab_state
+                            .map(|tb| tb.viewport_orientation)
+                            .unwrap_or_default(),
+                        tab_state.and_then(|tb| tb.custom_viewport_width),
+                    );
+                    match (dims.target_width, dims.target_height) {
+                        (Some(w), Some(h)) => Some((w, h)),
+                        _ => None,
+                    }
+                }
+            };
+            Self::pane_surface(t, &id, &rt.pixels, touch_mode, read_only, fixed_size)
         } else {
             let note = if crashed {
                 "The browser page stopped unexpectedly. Press Reload to restore it."
@@ -427,6 +536,9 @@ impl State {
                     })
                     .unwrap_or("Enter a URL above to browse inside Troupe.")
             };
+            if tab_state.is_some_and(|tb| tb.url.trim().is_empty()) && !crashed {
+                self.browser_start_page(t, &id, phone)
+            } else {
             col()
                 .key(format!("browser-empty-{id}"))
                 .w_full()
@@ -440,6 +552,7 @@ impl State {
                         .font(sans(13.0, 400.0, 20.0))
                         .color(c.muted_foreground),
                 )
+            }
         };
 
         // The page's dialog sits over this tab's viewport only.
@@ -448,8 +561,14 @@ impl State {
             .w_full()
             .grow(1.0)
             .min_w(0.0)
-            .min_h(0.0)
-            .child(viewport);
+            .min_h(0.0);
+        if tab_state.is_some_and(|tb| tb.viewport_preset != ViewportPreset::Desktop) && !crashed {
+            stage = stage.center();
+        }
+        let mut stage = stage.child(viewport);
+        if let Some(console) = self.browser_debug_console(t, &id, phone) {
+            stage = stage.child(console);
+        }
         if !crashed && let Some(overlay) = self.browser_dialog_overlay(t, &id, phone) {
             stage = stage.child(overlay);
         }
@@ -463,20 +582,28 @@ impl State {
                 .fill(c.background)
                 .child(bar)
                 .children(self.browser_consent_strip(t, &id, phone))
+                .children(self.browser_viewport_bar(t, &id, phone))
                 .children(self.browser_find_bar(t, &id, phone))
                 .child(stage),
         )
     }
 
     /// The live page of the pane `id`: its screencast, taking pointer and keys.
-    pub(crate) fn pane_surface(t: &'static Tokens, id: &str, pixels: &Pixels, touch_mode: bool, read_only: bool) -> El {
+    pub(crate) fn pane_surface(
+        t: &'static Tokens,
+        id: &str,
+        pixels: &Pixels,
+        touch_mode: bool,
+        read_only: bool,
+        fixed_size: Option<(u32, u32)>,
+    ) -> El {
         surface(
             PaneSurfaceProps {
                 tab_id: id,
                 pixels,
                 touch_mode,
                 read_only,
-                fixed_size: None,
+                fixed_size: fixed_size.map(|(w, h)| (w as f32, h as f32)),
             },
             t,
             PaneCallbacks {

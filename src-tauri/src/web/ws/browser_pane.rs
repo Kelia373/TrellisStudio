@@ -28,6 +28,10 @@ use super::*;
 #[path = "browser_pane_controls.rs"]
 mod controls;
 
+#[cfg(all(unix, debug_assertions))]
+#[path = "browser_pane_debug.rs"]
+mod debug;
+
 #[cfg(unix)]
 use crate::browser_host::{self, input::PaneInput, is_write_auth_class, BrowserHost, TabOwner};
 
@@ -144,6 +148,7 @@ pub(super) fn is_pane_request(type_: &str) -> bool {
     matches!(
         type_,
         "browser_tab_open"
+            | "browser_list_local_servers"
             | "browser_tab_attach"
             | "browser_tab_close"
             | "browser_tab_navigate"
@@ -157,6 +162,7 @@ pub(super) fn is_pane_request(type_: &str) -> bool {
             | "browser_tab_file_chooser"
             | "browser_tab_screenshot"
             | "browser_tab_console"
+            | "browser_tab_debug_eval"
     )
 }
 
@@ -196,6 +202,7 @@ async fn handle_with_host(
 ) -> WsReply {
     let reply = match type_ {
         "browser_tab_open" => open(host, parse(payload), env).await,
+        "browser_list_local_servers" => local_servers(parse(payload), env).await,
         "browser_tab_attach" => attach(host, parse(payload), env),
         "browser_tab_close" => close(host, parse(payload), env).await,
         "browser_tab_navigate" => navigate(host, parse(payload), env).await,
@@ -209,6 +216,13 @@ async fn handle_with_host(
         | "browser_tab_dialog"
         | "browser_tab_file_chooser"
         | "browser_tab_screenshot" => controls::dispatch(host, type_, payload, env).await,
+        #[cfg(debug_assertions)]
+        "browser_tab_debug_eval" => debug::eval(host, parse(payload), env).await,
+        #[cfg(not(debug_assertions))]
+        "browser_tab_debug_eval" => Err((
+            WsErrorCode::Unsupported,
+            "the debug console is disabled in release builds".to_string(),
+        )),
         _ => Err((
             WsErrorCode::Unsupported,
             "unknown browser pane request".to_string(),
@@ -225,6 +239,44 @@ async fn handle_with_host(
 
 #[cfg(unix)]
 type PaneResult = Result<Value, (WsErrorCode, String)>;
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalServersPayload {}
+
+/// How long one start-page probe answers repeat requests, so a client asking
+/// in a loop cannot turn the server into a loopback port scanner.
+#[cfg(unix)]
+const LOCAL_SERVERS_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The desktop start page's probe (`commands::browser`): same ports, both
+/// loopback families, same labels. Writers only, like `browser_tab_open`;
+/// one probe at a time, cached for [`LOCAL_SERVERS_TTL`].
+#[cfg(unix)]
+async fn local_servers(
+    payload: Result<LocalServersPayload, (WsErrorCode, String)>,
+    env: &HandlerEnv,
+) -> PaneResult {
+    static CACHE: tokio::sync::Mutex<Option<(std::time::Instant, Value)>> =
+        tokio::sync::Mutex::const_new(None);
+    payload?;
+    if !caller_principal(env).as_deref().is_some_and(is_write_auth_class) {
+        return Err((
+            WsErrorCode::Forbidden,
+            "browser requires authenticated write access".into(),
+        ));
+    }
+    let mut cache = CACHE.lock().await;
+    if let Some((at, servers)) = cache.as_ref() {
+        if at.elapsed() < LOCAL_SERVERS_TTL {
+            return Ok(servers.clone());
+        }
+    }
+    let servers = json!({ "servers": crate::commands::browser::list_local_dev_servers().await });
+    *cache = Some((std::time::Instant::now(), servers.clone()));
+    Ok(servers)
+}
 
 #[cfg(unix)]
 fn parse<T: serde::de::DeserializeOwned>(payload: &Value) -> Result<T, (WsErrorCode, String)> {

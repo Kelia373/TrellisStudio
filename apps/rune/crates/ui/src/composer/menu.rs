@@ -4,6 +4,9 @@
 //! categories, its Conversations panel the project's other chats, and its Explorer panel one
 //! folder of the project (`/fs/ls`).
 
+use std::collections::BTreeMap;
+
+use model::selector as sel;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -42,6 +45,21 @@ pub enum Row {
     File(Entry),
     /// The Explorer folder itself, as a folder pill.
     UseFolder(Entry),
+    /// A session config option's value (`SlashConfigItem`): picking it sets the option.
+    Config {
+        config_id: String,
+        value_id: String,
+        selected: bool,
+    },
+    /// A legacy session mode (`SlashModeItem`), listed when the agent has no config options.
+    Mode { mode_id: String, selected: bool },
+}
+
+impl Row {
+    /// A config or mode row the agent runs on now (`item.selected`).
+    pub fn selected(&self) -> bool {
+        matches!(self, Row::Config { selected: true, .. } | Row::Mode { selected: true, .. })
+    }
 }
 
 /// A file or folder of the project (`MentionMatch`); a folder's `abs_path` ends in `/`.
@@ -144,8 +162,8 @@ fn matches(filter: &str, fields: &[&str]) -> bool {
     f.is_empty() || fields.iter().any(|x| x.to_lowercase().contains(&f))
 }
 
-/// `buildSlashSections` without the config and mode rows: skills, then the agent's commands
-/// that do not name an installed skill.
+/// `buildSlashSections`' skills and commands: skills, then the agent's commands that do not
+/// name an installed skill. [`option_sections`] adds the config and mode rows after them.
 pub fn slash_sections(commands: &[Value], skills: &[Skill], filter: &str) -> Vec<Section> {
     let installed: Vec<String> = skills
         .iter()
@@ -193,6 +211,71 @@ pub fn slash_sections(commands: &[Value], skills: &[Skill], filter: &str) -> Vec
         .collect();
     if !command_items.is_empty() {
         sections.push(Section::of(Some("Commands".into()), command_items));
+    }
+    sections
+}
+
+/// `KNOWN_CATEGORY_HEADINGS`, else the option's own name.
+fn heading_for(option: &Value) -> String {
+    match option.get("category").and_then(Value::as_str) {
+        Some(sel::MODE_CATEGORY) => "Mode".to_owned(),
+        Some(sel::MODEL_CATEGORY) => "Model".to_owned(),
+        Some(sel::THOUGHT_LEVEL_CATEGORY) => "Thinking Level".to_owned(),
+        _ => option.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    }
+}
+
+/// `buildSlashSections`' config and mode rows: each config option as its own section (Model,
+/// Thinking Level, ...), in the agent's order; with no config options, the legacy modes as one
+/// Mode section. `live` holds each option's current value (a pending pick over the advertised
+/// one), which marks the selected row.
+pub fn option_sections(options: &[Value], live: &BTreeMap<String, String>, modes: Option<&Value>, filter: &str) -> Vec<Section> {
+    let options = sel::drop_duplicate_singleton_config_options(options);
+    let mut sections = Vec::new();
+    if !options.is_empty() {
+        for option in &options {
+            let Some(id) = option.get("id").and_then(Value::as_str) else { continue };
+            let name = option.get("name").and_then(Value::as_str).unwrap_or_default();
+            let current = live.get(id).cloned().or_else(|| sel::stored_config_value(option));
+            let items: Vec<Item> = sel::flatten_config_option_values(option)
+                .into_iter()
+                .filter(|v| matches(filter, &[&v.name, v.description.as_deref().unwrap_or(""), name]))
+                .map(|v| Item {
+                    label: v.name,
+                    description: v.description,
+                    row: Row::Config {
+                        config_id: id.to_owned(),
+                        selected: current.as_deref() == Some(v.value.as_str()),
+                        value_id: v.value,
+                    },
+                })
+                .collect();
+            if !items.is_empty() {
+                sections.push(Section::of(Some(heading_for(option)), items));
+            }
+        }
+        return sections;
+    }
+    let Some(modes) = modes else { return sections };
+    let current = modes.get("currentModeId").and_then(Value::as_str);
+    let items: Vec<Item> = modes
+        .get("availableModes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let mode_id = m.get("id").and_then(Value::as_str)?.to_owned();
+            let label = m.get("name").and_then(Value::as_str).unwrap_or(&mode_id).to_owned();
+            let description = m.get("description").and_then(Value::as_str).map(str::to_owned);
+            matches(filter, &[&label, description.as_deref().unwrap_or("")]).then(|| Item {
+                label,
+                description,
+                row: Row::Mode { selected: current == Some(mode_id.as_str()), mode_id },
+            })
+        })
+        .collect();
+    if !items.is_empty() {
+        sections.push(Section::of(Some("Mode".into()), items));
     }
     sections
 }

@@ -129,6 +129,8 @@ pub struct ComposerUi {
     /// The folders the mention menu's Explorer read, by absolute path.
     pub listings: BTreeMap<String, Listing>,
     pub agents: Vec<AgentConfig>,
+    /// The `acp/agents` read came back (even empty): the selector shows, with its setup list.
+    pub agents_read: bool,
     /// The launcher's agent (`agents/last-selected`), by config id.
     pub picked: Option<String>,
     /// The `agents/last-selected` read came back, so a launch starts the saved agent.
@@ -257,7 +259,9 @@ impl State {
                 };
                 let root = self.root_of(host).unwrap_or_default();
                 let skills = self.composer.skills.get(&root).cloned().unwrap_or_default();
-                menu::slash_sections(&commands, &skills, &trigger.query)
+                let mut sections = menu::slash_sections(&commands, &skills, &trigger.query);
+                sections.extend(self.slash_option_sections(host, &trigger.query));
+                sections
             }
             TriggerKind::Mention => {
                 let panel = self.draft(host).map(|d| d.panel.clone()).unwrap_or_default();
@@ -436,6 +440,7 @@ impl State {
                 return self.drill(host, Panel::Explorer(root), tx);
             }
             Row::Dir(entry) => return self.drill(host, Panel::Explorer(entry.folder()), tx),
+            Row::Config { .. } | Row::Mode { .. } => return self.slash_option_pick(host, trigger.range, &item.row, tx),
         };
         log::info!("[composer] pill {:?} into {}", pill_kind(&pill), host.key());
         let draft = self.draft_mut(host);
