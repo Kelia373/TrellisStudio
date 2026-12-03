@@ -140,23 +140,27 @@ impl State {
         w.submitting = false;
         w.answers = Some(answers);
         let (origin, hostname) = page_location();
-        let token = self.first_run.config.as_ref().and_then(|c| c.token.clone());
-        let found = share::share_url(&origin, &hostname, Some(&config), lan_host.as_deref(), token.as_deref());
         let admits = self.first_run.writes == Writes::Admitted;
         self.about.allow_writes = share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
-        self.about.qr = match &found {
-            Share::Ready { share_url, .. } => share::qr_modules(share_url).map(|(side, dark)| {
-                let pixels = rune::Pixels::new();
-                let px = (side * QR_SCALE) as u32;
-                pixels.set(px, px, share::qr_rgba(side, &dark, QR_SCALE));
-                pixels
-            }),
-            Share::Unavailable(_) => None,
-        };
-        if let Share::Ready { has_token, .. } = &found {
-            log::info!("[ServerQrPanel] connect link ready (hasToken={has_token})");
+        self.about.share = None;
+        self.about.qr = None;
+        if self.first_run.writes != Writes::Refused {
+            let token = self.first_run.config.as_ref().and_then(|c| c.token.clone());
+            let found = share::share_url(&origin, &hostname, Some(&config), lan_host.as_deref(), token.as_deref());
+            self.about.qr = match &found {
+                Share::Ready { share_url, .. } => share::qr_modules(share_url).map(|(side, dark)| {
+                    let pixels = rune::Pixels::new();
+                    let px = (side * QR_SCALE) as u32;
+                    pixels.set(px, px, share::qr_rgba(side, &dark, QR_SCALE));
+                    pixels
+                }),
+                Share::Unavailable(_) => None,
+            };
+            if let Share::Ready { has_token, .. } = &found {
+                log::info!("[ServerQrPanel] connect link ready (hasToken={has_token})");
+            }
+            self.about.share = Some(found);
         }
-        self.about.share = Some(found);
         self.about.config = Some(config);
         self.about.load = Load::Ready;
     }
@@ -436,7 +440,7 @@ fn form(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Opti
 pub(crate) fn groups(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
     let c = &t.colors;
     let mut out = Vec::new();
-    if s.about.config.is_some() {
+    if s.about.config.is_some() && s.first_run.writes != Writes::Refused {
         let panel = col().key("server-qr").w_full().px(16.0).py(12.0).child(qr_panel(s, t, phone));
         out.push(described(
             t,

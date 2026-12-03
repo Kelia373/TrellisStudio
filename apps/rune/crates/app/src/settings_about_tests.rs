@@ -1,4 +1,6 @@
 use client::http::{HttpError, Method};
+use client::Config;
+use model::setup::Writes;
 use rune::Runtime;
 use serde_json::json;
 
@@ -63,10 +65,11 @@ fn config(host: &str) -> serde_json::Value {
 
 #[test]
 fn desktop_about_names_the_build_version_not_the_crate_placeholder() {
+    crate::settings_about::set_build_version("9.8.7");
     let rt = about((1280.0, 800.0), false);
     let label = label_of(&rt, "check-updates").expect("the version card");
-    assert_eq!(label, format!("Troupe v{}", crate::settings_about::build_version()));
-    assert!(!shows(&rt, &format!("Rune client {}", env!("CARGO_PKG_VERSION"))), "no 'Rune client 0.0.1' line");
+    assert_eq!(label, "Troupe v9.8.7");
+    assert!(!shows(&rt, "0.0.1"), "the troupe-app crate placeholder is never shown");
     assert!(rt.state.about.sent.is_empty(), "the desktop reads no server settings");
     assert!(!present(&rt, "server-card"));
 }
@@ -83,6 +86,8 @@ fn report_a_bug_in_about_opens_the_report_dialog() {
 #[test]
 fn the_application_log_row_copies_the_server_log_on_the_web() {
     let mut rt = about((1280.0, 800.0), true);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
     assert!(present(&rt, "application-log"));
     assert!(present(&rt, "logs-notice"), "the web says where the log lives");
     tap(&mut rt, "copy-log-button");
@@ -94,6 +99,7 @@ fn the_application_log_row_copies_the_server_log_on_the_web() {
         true
     });
     assert!(rt.state.toasts.visible().iter().any(|t| t.title == "Log contents copied"));
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("line one\n"));
     assert!(!rt.state.about.copying_log);
 }
 
@@ -119,6 +125,39 @@ fn web_about_loads_the_server_settings_and_draws_the_connect_qr() {
     assert!(shows(&rt, "http://192.168.1.4:8195"), "the LAN address a phone can reach");
     assert!(shows(&rt, "Nightly"), "the release channel");
     assert!(rt.state.about.qr.is_some());
+}
+
+#[test]
+fn a_read_only_web_client_gets_no_connect_qr_or_copy_link() {
+    let mut s = loaded();
+    s.first_run.gate = Gate::Ok;
+    s.first_run.writes = Writes::Refused;
+    s.first_run.config = Some(Config {
+        base_url: "http://192.168.1.4:8195".into(),
+        token: Some("stored-test-token".into()),
+        device_id: "device".into(),
+        client_instance_id: "client".into(),
+        seed: 0,
+        host_local: None,
+    });
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    rt.update_if(|s, _| {
+        s.open_settings(Some("about"));
+        true
+    });
+    settle(&mut rt);
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert_eq!(rt.state.about.load, Load::Ready);
+    assert!(rt.state.about.config.is_some(), "the server form still loads");
+    assert!(rt.state.about.share.is_none(), "no token-bearing share URL is built");
+    assert!(rt.state.about.qr.is_none(), "no pairing QR bitmap is built");
+    for key in ["server-qr", "server-qr-card", "server-copy-link"] {
+        assert!(!present(&rt, key), "{key}");
+    }
+    assert!(!shows(&rt, "Connect another device"));
+    assert!(!shows(&rt, "Copy link"));
+    assert!(!shows(&rt, "stored-test-token"), "the token is never visible text");
+    assert!(present(&rt, "server-card"), "the read-only client keeps the server form");
 }
 
 #[test]
