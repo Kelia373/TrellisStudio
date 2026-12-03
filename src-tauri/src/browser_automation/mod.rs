@@ -272,6 +272,7 @@ pub fn tab_view(label: &str) -> Option<TabView> {
 }
 
 /// The console page of pane browser tab `label`, when a host is registered.
+#[cfg_attr(windows, allow(dead_code, reason = "the browser pane socket is unix-only"))]
 pub async fn tab_console(label: &str, cursor: u64, limit: usize) -> Result<TabConsolePage, String> {
     match browser_host() {
         Some(host) => host.tab_console(label, cursor, limit).await,
