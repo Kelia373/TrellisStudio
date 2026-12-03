@@ -112,3 +112,11 @@ fn context_selection_has_no_partial_patch() {
     view.set_selection(Some(LineRange::line(0, LineRef::new(Side::New, 1))));
     assert!(selected_patch(&view, 0, 0, "foo.txt", false).is_none());
 }
+
+#[test]
+fn partial_patch_refuses_nonfinal_context_without_newline() {
+    use rune_kit::diff::{DiffState, LineRange};
+    let mut view = DiffState::new(parse("--- a/foo.txt\n+++ b/foo.txt\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n"));
+    view.set_selection(Some(LineRange::line(0, LineRef::new(Side::New, 1))));
+    assert!(selected_patch(&view, 0, 0, "foo.txt", false).is_none());
+}

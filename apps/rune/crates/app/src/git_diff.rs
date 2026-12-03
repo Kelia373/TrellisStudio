@@ -112,6 +112,7 @@ fn hunk_annotation(s: &State, t: &'static Tokens, view_id: &str, cwd: &str, path
         return col();
     };
     let selected = s.git.diff_views.get(view_id).and_then(|diff| hunk::selected_patch(&diff.view, action.file, action.hunk, path, staged));
+    let invalid_selection = s.git.diff_views.get(view_id).is_some_and(|diff| diff.view.selection().is_some()) && selected.is_none();
     let verb = match (staged, selected.is_some()) {
         (true, true) => "Unstage selected lines",
         (false, true) => "Stage selected lines",
@@ -119,7 +120,7 @@ fn hunk_annotation(s: &State, t: &'static Tokens, view_id: &str, cwd: &str, path
         (false, false) => "Stage",
     };
     let (cwd, path, patch) = (cwd.to_owned(), path.to_owned(), selected.unwrap_or_else(|| action.patch.clone()));
-    let button = hunk::button(t, verb, s.git.busy()).key(format!("git-hunk-{view_id}-{index}")).on_press(move |s: &mut State| {
+    let button = hunk::button(t, verb, s.git.busy() || invalid_selection).key(format!("git-hunk-{view_id}-{index}")).on_press(move |s: &mut State| {
         if staged {
             s.git_unstage_hunk(cwd.clone(), path.clone(), patch.clone());
         } else {

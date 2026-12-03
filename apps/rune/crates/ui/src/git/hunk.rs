@@ -247,6 +247,7 @@ pub fn selected_patch(view: &rune_kit::diff::DiffState, file: usize, hunk: usize
     let h = hunks.get(hunk)?;
     let (mut old, mut new, mut changes) = (0, 0, 0);
     let mut body = String::new();
+    let mut context_without_newline = false;
     for (i, line) in h.lines.iter().enumerate() {
         let selected = (a.min(b)..=a.max(b)).contains(&(offset + i));
         let prefix = match line.kind {
@@ -264,6 +265,8 @@ pub fn selected_patch(view: &rune_kit::diff::DiffState, file: usize, hunk: usize
             LineKind::Added if staged => ' ',
             LineKind::Added => continue,
         };
+        if context_without_newline { return None; }
+        context_without_newline = prefix == ' ' && line.no_newline;
         if prefix != '+' {
             old += 1;
         }
