@@ -120,8 +120,7 @@ fn ask_waits_for_the_links_then_starts_a_linked_chat_with_its_question_as_a_draf
     assert_eq!(draft.edit.text, "Summarize this issue and point me to the code it involves.");
     assert!(prompts(&s).is_empty(), "Ask leaves its question unsent");
     let (_, write) = links_call(&s, WsRequestType::StoreWrite).expect("the link is saved");
-    let saved = &write["value"];
-    let saved = saved.get("value").unwrap_or(saved);
+    let saved = model::persistence::unwrap_stored(write["value"].clone());
     assert_eq!(saved[0]["sessionId"], "chat-ask");
     assert_eq!(saved[0]["action"], "ask");
     assert_eq!(saved[0]["itemId"], "github.com/acme/app#12");
