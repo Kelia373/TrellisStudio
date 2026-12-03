@@ -262,7 +262,8 @@ pub fn about(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) ->
         out.extend(crate::settings_server::groups(s, t, phone, layer));
     } else {
         out.push(version_card(t));
-        out.extend(experimental(t));
+        // The classic app's way back when it opened this Rune, otherwise the client switch's.
+        out.extend(experimental(t).or_else(|| crate::client_switch::OFFERED.then(|| crate::client_switch::about_group(s, t))));
     }
     out.push(logs(s, t, web, layer));
     out.push(reset(t));

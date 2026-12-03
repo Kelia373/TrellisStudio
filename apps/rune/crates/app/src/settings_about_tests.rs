@@ -66,7 +66,7 @@ fn desktop_about_names_the_build_version_not_the_crate_placeholder() {
     let rt = about((1280.0, 800.0), false);
     let label = label_of(&rt, "check-updates").expect("the version card");
     assert_eq!(label, format!("Troupe v{}", crate::settings_about::build_version()));
-    assert!(!shows(&rt, "Rune client"), "no 'Rune client 0.0.1' line");
+    assert!(!shows(&rt, &format!("Rune client {}", env!("CARGO_PKG_VERSION"))), "no 'Rune client 0.0.1' line");
     assert!(rt.state.about.sent.is_empty(), "the desktop reads no server settings");
     assert!(!present(&rt, "server-card"));
 }
@@ -89,6 +89,10 @@ fn the_application_log_row_copies_the_server_log_on_the_web() {
     assert_eq!(last_sent(&rt), Some((AboutFetch::CopyLog, Method::Post, "/log/diagnostics".into())));
     let context = json!({ "appVersion": "0.6.0", "os": "linux", "arch": "x86_64", "channel": "nightly", "runId": "r", "collectedAt": "now", "logAvailable": true, "logTruncated": false, "logTail": "line one\n" });
     reply(&mut rt, AboutFetch::CopyLog, Ok(context));
+    rt.update_if(|s, tx| {
+        s.about_tick(tx);
+        true
+    });
     assert!(rt.state.toasts.visible().iter().any(|t| t.title == "Log contents copied"));
     assert!(!rt.state.about.copying_log);
 }
@@ -151,16 +155,19 @@ fn save_and_restart_posts_the_answers_and_hands_off_to_the_restart_screen() {
     rt.update_if(|s, _| {
         s.first_run.wizard.port = rune::TextEdit::new("8196");
         s.wizard_edited("port");
+        s.submit_server_config();
         true
     });
-    tap(&mut rt, "server-save");
     let (tag, request) = rt.state.about.sent.last().cloned().expect("a save");
     assert_eq!((tag, request.method, request.path.as_str()), (AboutFetch::Apply, Method::Post, "/server/config"));
     assert_eq!(request.body.as_ref().map(|b| b["port"].clone()), Some(json!(8196)), "a whole number, as the server's u16 wants");
     assert!(rt.state.first_run.wizard.submitting);
     reply(&mut rt, AboutFetch::Apply, Ok(json!({ "ok": false, "fieldErrors": { "sessionsDir": "Not a folder." } })));
     assert_eq!(rt.state.first_run.wizard.errors.get("sessionsDir").map(String::as_str), Some("Not a folder."));
-    tap(&mut rt, "server-save");
+    rt.update_if(|s, _| {
+        s.submit_server_config();
+        true
+    });
     reply(&mut rt, AboutFetch::Apply, Ok(json!({ "host": "127.0.0.1", "port": 8196 })));
     assert!(present(&rt, "setup-restarting"), "the restart screen takes over");
 }

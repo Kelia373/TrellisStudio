@@ -61,7 +61,7 @@ fn write_admission_follows_the_url_the_link_carries() {
 fn the_qr_code_has_a_quiet_zone_and_finder_patterns() {
     let (side, dark) = qr_modules("http://192.168.1.4:8195/").expect("fits");
     assert_eq!(dark.len(), side * side);
-    assert!((side - 2 * QUIET - 21) % 4 == 0, "a QR side is 21 + 4n modules");
+    assert!((side - 2 * QUIET - 21).is_multiple_of(4), "a QR side is 21 + 4n modules");
     assert!(dark[..QUIET * side].iter().all(|d| !d), "the top quiet zone is light");
     assert!(dark[QUIET * side + QUIET], "the top-left finder pattern starts dark");
     let rgba = qr_rgba(side, &dark, 2);
