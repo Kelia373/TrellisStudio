@@ -9,11 +9,11 @@ import { ClaudeLimitWarning } from '@/components/chat/claude-account/ClaudeLimit
 import { CodexAccountChip } from '@/components/chat/codex-account/CodexAccountChip'
 import { CodexLimitWarning } from '@/components/chat/codex-account/CodexLimitWarning'
 import { Paperclip } from '@/components/icons'
+import { useAcpStoreVisible } from '@/hooks/use-acp-visible-store'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
 import { useAttachmentDropZone } from '@/hooks/use-attachment-drop-zone'
 import { useMentionRecents } from '@/hooks/use-mention-recents'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
-import { useVisibleSnapshot } from '@/hooks/use-visible-snapshot'
 import type {
   AvailableCommand,
   ContentBlock,
@@ -26,9 +26,9 @@ import { isComposerOpensOnFocusEnabled } from '@/lib/composer-fold-flag'
 import { cn } from '@/lib/utils'
 import {
   type AcpSession,
+  type ChatMessage,
   type PendingPermission,
   type QueuedPrompt,
-  useAcpMessages,
   useSessionUsage
 } from '@/stores/acp-store'
 import type { OptionValues } from '@/stores/acp-store/composer-options'
@@ -201,6 +201,7 @@ interface ChatInputBarProps {
 }
 
 const NO_CONFIG_OPTIONS: SessionConfigOption[] = []
+const EMPTY_COMPOSER_MESSAGES: ChatMessage[] = []
 
 export function ChatInputBar({
   session,
@@ -274,10 +275,14 @@ export function ChatInputBar({
     }),
     [session.status, session.activeTurn, session.opencodeNotice?.compaction]
   )
-  // Render gate (multi-project perf): the live subscription stays, but the
-  // derived value freezes while the host panel is hidden (the composer only
-  // reads `messages` for the context-usage ring's bootstrap filter).
-  const messages = useVisibleSnapshot(isVisible, useAcpMessages(session.id))
+  // Render gate (multi-project perf): while the host panel is hidden the store
+  // does not notify this selector at all, so a background stream costs the
+  // hidden composer no render (the composer only reads `messages` for the
+  // context-usage ring's bootstrap filter).
+  const messages = useAcpStoreVisible(
+    (s) => s.messages?.[session.id] ?? EMPTY_COMPOSER_MESSAGES,
+    isVisible
+  )
   const {
     currentAgentConfigId,
     agentName: modeAgentName,

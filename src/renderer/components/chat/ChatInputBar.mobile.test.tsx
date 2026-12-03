@@ -132,7 +132,9 @@ vi.mock('@/stores/acp-store', () => {
       'session-1': { agentId: mockSessionAgentId.current, switching: mockSwitching.current }
     },
     configToLiveAgent: mockConfigToLiveAgent.current,
-    sessionIndex: []
+    sessionIndex: [],
+    // The composer reads `messages[sessionId]` (visibility-gated selector).
+    messages: { 'session-1': mockMessages.current }
   })
   const useAcpStore = (selector: (s: Record<string, unknown>) => unknown) => selector(state())
   useAcpStore.getState = state
