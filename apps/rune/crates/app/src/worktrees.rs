@@ -45,6 +45,8 @@ pub enum WorktreeFetch {
     Remove { project: String, path: String },
     /// `/worktree/create-symlinks` after the switcher's create (non-blocking).
     SwitcherSymlinks,
+    /// `/worktree/resolve-base-branch` for a GitHub Start working's new worktree.
+    HandoffBase,
 }
 
 /// The error a request with no host link settles with.
@@ -379,6 +381,7 @@ impl State {
             WorktreeFetch::Include { progress } => self.launch_include_copied(&progress, result),
             WorktreeFetch::Remove { project, path } => self.launch_worktree_removed(&project, &path, result),
             WorktreeFetch::SwitcherSymlinks => self.switcher_symlinked(result),
+            WorktreeFetch::HandoffBase => self.github_handoff_base(result),
         }
     }
 

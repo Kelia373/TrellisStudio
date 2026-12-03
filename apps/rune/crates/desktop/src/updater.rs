@@ -22,6 +22,8 @@ use rune::{AppHandle, Tx};
 use troupe_app::{State, UpdaterHooks};
 use troupe_update::{Asset, Installed};
 
+use crate::switch_back::{Classic, Pending};
+
 /// The updater key (`plugins.updater.pubkey` in `src-tauri/tauri.conf.json`); a test keeps the
 /// two equal.
 pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZFNDdGQUQ5NTc4M0Q5OTIKUldTUzJZTlgyZnBIYmdObmg3dFc0QS9PN3F5N2Y5dUNoTy94dWcvTmNxam10Y25tS240dm0ySnYK";
@@ -35,7 +37,7 @@ const STAGING_PREFIX: &str = ".update-";
 /// Where an install goes: beside the classic app's installs, or beside this exe.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
-    Classic { root: PathBuf, classic_exe: PathBuf },
+    Classic { root: PathBuf, classic: Classic },
     Standalone { exe: PathBuf },
 }
 
@@ -68,7 +70,7 @@ enum Ready {
 /// What starts once the app has quit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Relaunch {
-    Classic(PathBuf),
+    Classic(Pending),
     Rune(PathBuf),
 }
 
@@ -109,20 +111,20 @@ pub fn current_version() -> String {
 }
 
 /// The mode for this start: classic when the classic app opened it.
-pub fn mode_for(data_dir: &Path, classic_exe: Option<PathBuf>, exe: Option<PathBuf>) -> Option<Mode> {
-    match classic_exe {
-        Some(classic_exe) => Some(Mode::Classic { root: data_dir.join("rune"), classic_exe }),
+pub fn mode_for(data_dir: &Path, classic: Option<Classic>, exe: Option<PathBuf>) -> Option<Mode> {
+    match classic {
+        Some(classic) => Some(Mode::Classic { root: data_dir.join("rune"), classic }),
         None => exe.map(|exe| Mode::Standalone { exe }),
     }
 }
 
 /// Offers the updater; call before the app runs. Off where no archive is published.
-pub fn install(data_dir: &Path, classic_exe: Option<PathBuf>) {
+pub fn install(data_dir: &Path, classic: Option<Classic>) {
     if troupe_update::platform_key().is_none() {
         log::info!("[updater] no Rune build for this computer; no updater");
         return;
     }
-    let Some(mode) = mode_for(data_dir, classic_exe, std::env::current_exe().ok()) else { return };
+    let Some(mode) = mode_for(data_dir, classic, std::env::current_exe().ok()) else { return };
     if let Mode::Standalone { exe } = &mode {
         remove_leftovers(exe);
     }
@@ -310,7 +312,12 @@ pub fn swap_in(exe: &Path, staging: &Path) -> anyhow::Result<()> {
 fn install_now(s: &mut State, tx: &mut Tx) {
     let (Some(mode), Some(ready)) = (MODE.get(), lock(&READY).clone()) else { return };
     let relaunch = match (mode, ready) {
-        (Mode::Classic { classic_exe, .. }, Ready::Classic) => Ok(Relaunch::Classic(classic_exe.clone())),
+        // The classic exe (or its AppImage) the switch back would start; its handoff opens the
+        // newest install.
+        (Mode::Classic { classic, .. }, Ready::Classic) => classic
+            .target()
+            .map(|exe| Relaunch::Classic(Pending { exe, stale: classic.stale.clone() }))
+            .map_err(|why| anyhow::anyhow!("{why}")),
         (Mode::Standalone { exe }, Ready::Standalone { staging }) => swap_in(exe, &staging).map(|()| Relaunch::Rune(exe.clone())),
         _ => Err(anyhow::anyhow!("the download does not match this install")),
     };
@@ -332,7 +339,7 @@ fn install_now(s: &mut State, tx: &mut Tx) {
 pub fn launch_pending() {
     let Some(relaunch) = lock(&PENDING).take() else { return };
     let result = match &relaunch {
-        Relaunch::Classic(exe) => crate::switch_back::launch(exe),
+        Relaunch::Classic(pending) => crate::switch_back::launch(pending),
         Relaunch::Rune(exe) => Command::new(exe)
             .env(UPDATE_WAIT_ENV, "1")
             .stdin(Stdio::null())

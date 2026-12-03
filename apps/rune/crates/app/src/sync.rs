@@ -148,6 +148,8 @@ pub(crate) enum Pending {
     AccountChip(Box<crate::composer_accounts::ChipCall>),
     /// A limit dock's `set_*_resume`.
     LimitResume(Box<crate::limits::ResumeCall>),
+    /// A project's GitHub chat links read or write.
+    GithubLinks(crate::github_handoff::LinksCall),
 }
 
 /// A device read: not answered yet, or answered (`None` when the key is empty).
@@ -425,6 +427,7 @@ impl State {
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
                 crate::host::Fetch::Github(task) => self.github_replied(task, result),
+                crate::host::Fetch::GithubHandoff(tag) => self.github_handoff_fetched(tag, result),
                 crate::host::Fetch::History(tag) => self.history_replied(tag, result),
                 crate::host::Fetch::Settings(tag) => self.idle_replied(tag, result),
                 crate::host::Fetch::Policy(tag) => self.policy_fetched(tag, result),
@@ -435,6 +438,7 @@ impl State {
                 crate::host::Fetch::Mcp(effect) => self.mcp_fetched(*effect, result),
                 crate::host::Fetch::McpPoll(url) => self.mcp_polled(&url, result),
                 crate::host::Fetch::BugReport(step) => self.bug_report_fetched(step, result),
+                crate::host::Fetch::About(tag) => self.about_fetched(tag, result),
                 crate::host::Fetch::Catalog(tag) => self.catalog_fetched(tag, result),
                 crate::host::Fetch::Automation(tag) => self.automation_replied(tag, result),
                 crate::host::Fetch::Canvas(tag) => self.canvas_fetched(tag, result),
@@ -703,6 +707,7 @@ impl State {
             Pending::SessionCommand(effect) => self.session_command_settled(*effect, result),
             Pending::AccountChip(call) => self.account_chip_answered(*call, result),
             Pending::LimitResume(call) => self.limit_resume_answered(*call, result),
+            Pending::GithubLinks(call) => self.github_links_replied(call, result),
             Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
             Pending::ListChats => self.chats_listed(result),
             Pending::IndexReload(effect) => self.index_reloaded(*effect, result),

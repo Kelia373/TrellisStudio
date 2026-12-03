@@ -1,11 +1,11 @@
-//! Settings, About on the desktop: the version card (`VersionCard`: "Troupe vX", the status
+//! Settings, About on the desktop (`settings_about`): the version card (`VersionCard`: "Troupe vX", the status
 //! line, one action and the band under it) and the Updates group (`UpdatesGroup`: the release
 //! channel, with Stable shown disabled until Stable Rune builds exist, and the Nightly notice).
 
 use model::updater::{self, Action, CHANNELS, Card, Dot, STABLE_HINT};
 use rune::{El, Tx, col, el, row, text};
 use theme::Tokens;
-use ui::settings::{Tone, card, described, letter_tile, segmented, setting, toned_notice};
+use ui::settings::{Tone, card, described, segmented, setting, toned_notice};
 use ui::type_::sans;
 use ui::{Button, ButtonSize, ButtonVariant};
 
@@ -88,14 +88,14 @@ pub fn version_card(s: &State, t: &'static Tokens, hooks: &UpdaterHooks) -> El {
         .gap(6.0)
         .items_end()
         .child(text("Troupe").font(sans(14.0, 500.0, 20.0)).color(c.foreground))
-        .child(text(format!("v{}", (hooks.version)())).font(ui::type_::mono(12.0, 400.0, 16.0)).color(c.secondary_foreground));
+        .child(text(format!("v{}", (hooks.version)())).key("app-version").font(ui::type_::mono(12.0, 400.0, 16.0)).color(c.secondary_foreground));
     let mut head = row()
         .key("version-row")
         .w_full()
         .padding(16.0)
         .gap(12.0)
         .items_center()
-        .child(letter_tile(t, "Troupe", 40.0))
+        .child(crate::settings_about::mark(t))
         .child(col().key("words").grow(1.0).min_w(0.0).gap(2.0).child(title).child(status));
     if let Some(b) = &m.button {
         head = head.child(action_button(t, b));
@@ -127,7 +127,7 @@ pub fn version_card(s: &State, t: &'static Tokens, hooks: &UpdaterHooks) -> El {
         }
         out = out.child(band);
     }
-    card(t, "version-card", vec![out])
+    described(t, "version", "Version", "Current build and update status.", vec![], vec![card(t, "version-card", vec![out])])
 }
 
 /// `UpdatesGroup`: the release channel, then the Nightly notice.

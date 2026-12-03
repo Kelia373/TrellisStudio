@@ -515,6 +515,7 @@ fn confirms(s: &State, t: &Tokens, layer: &mut Vec<El>) {
             .on_press(move |s: &mut State| {
                 s.close(DELETE_CHAT);
                 s.chats.remove(&id);
+                s.github_unlink_chat(&id);
                 s.host_command(
                     WsRequestType::DeleteSession,
                     json!({ "sessionId": id }),

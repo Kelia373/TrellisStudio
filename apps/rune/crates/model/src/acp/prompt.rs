@@ -175,9 +175,12 @@ impl State {
         self.run_prompt_turn(session_id, turn, env, fx);
     }
 
-    /// The guard of a read-only GitHub chat, from the newest turn that
-    /// carried it. The chat's link (`github-chat-links-store`) is not ported.
+    /// The guard of a read-only GitHub chat: its link's when this client
+    /// linked it, else the newest turn that carried it (`readOnlyGuardOf`).
     fn read_only_guard(&self, session_id: &str) -> Option<String> {
+        if let Some(guard) = self.book.read_only_guards.get(session_id) {
+            return Some(guard.clone());
+        }
         self.messages
             .get(session_id)?
             .iter()
