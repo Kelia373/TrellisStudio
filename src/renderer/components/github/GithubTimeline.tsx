@@ -15,7 +15,7 @@ import {
 } from '@/components/icons'
 import { cn } from '@/lib/utils'
 import { GithubMarkdown } from './GithubComment'
-import { GithubAuthorLink, GithubAvatar, LabelChip, relativeAgo } from './github-status'
+import { GithubAuthorLink, GithubAvatar, LabelChip, relativeAgo, STATE_FILL } from './github-status'
 import { plainPreview } from './plain-preview'
 
 type TimelineEntry =
@@ -58,8 +58,6 @@ function timelineEntries(detail: GithubItemDetail): TimelineEntry[] {
 
 /** Grey event badge (label and assignee changes). */
 const QUIET_BADGE = 'border border-border bg-muted text-muted-foreground'
-/** Solid grey: an issue closed as not planned. */
-const GREY_BADGE = 'bg-muted-foreground text-background'
 
 /** The time as github.com prints it ("3h ago"), the full date on hover. */
 function When({ iso }: { iso: string }): React.JSX.Element {
@@ -88,6 +86,7 @@ export function GithubTimeline({
   scope: string
 }): React.JSX.Element {
   const { item } = detail
+  const lastClosedId = [...detail.timeline].reverse().find((event) => event.kind === 'closed')?.id
   return (
     <ol aria-label="Conversation" className="flex min-w-0 flex-col">
       <TimelineRow rail={<GithubAvatar login={item.author} size="lg" />}>
@@ -134,9 +133,10 @@ export function GithubTimeline({
             event={entry.event}
             closedTone={
               item.kind === 'pr'
-                ? 'bg-destructive-fill text-destructive-foreground'
-                : detail.stateReason === 'not_planned'
-                  ? GREY_BADGE
+                ? STATE_FILL.closed
+                : // Only the latest close can carry the item's current reason.
+                  detail.stateReason === 'not_planned' && entry.event.id === lastClosedId
+                  ? STATE_FILL.grey
                   : undefined
             }
           />
@@ -280,13 +280,9 @@ const EVENT_LOOK: Record<
   unlabeled: { Icon: Tag, verb: 'removed', badge: QUIET_BADGE },
   assigned: { Icon: User, verb: 'assigned', badge: QUIET_BADGE },
   unassigned: { Icon: User, verb: 'unassigned', badge: QUIET_BADGE },
-  closed: { Icon: CircleCheck, verb: 'closed this', badge: 'bg-done-fill text-done-foreground' },
-  merged: { Icon: GitMerge, verb: 'merged this', badge: 'bg-done-fill text-done-foreground' },
-  reopened: {
-    Icon: CircleDot,
-    verb: 'reopened this',
-    badge: 'bg-success-fill text-success-foreground'
-  }
+  closed: { Icon: CircleCheck, verb: 'closed this', badge: STATE_FILL.done },
+  merged: { Icon: GitMerge, verb: 'merged this', badge: STATE_FILL.done },
+  reopened: { Icon: CircleDot, verb: 'reopened this', badge: STATE_FILL.open }
 }
 
 function EventRow({

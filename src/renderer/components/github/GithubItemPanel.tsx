@@ -32,7 +32,7 @@ import { GithubLinkedChats, useGithubLinkedChats } from './GithubLinkedChats'
 import { GithubMergeControls } from './GithubMergeControls'
 import { GithubReviewThreads } from './GithubReviewThreads'
 import { GithubTimeline } from './GithubTimeline'
-import { relativeAgo } from './github-status'
+import { GithubHostContext, relativeAgo } from './github-status'
 import { useGithubPoll } from './use-github-poll'
 
 const ITEM_POLL_MS = 2 * 60_000
@@ -221,121 +221,126 @@ export function GithubItemPanel({
     useGithubStore.getState().comment(itemRef, { kind: 'conversation' }, body)
 
   return (
-    <div
-      ref={measureRef}
-      className="flex h-full min-h-0 flex-col bg-background"
-      // The pinned composer stays above the keyboard where the layout viewport does not shrink (iOS).
-      style={
-        pinComposer && osk.isOskOpen && osk.keyboardHeight > 0
-          ? { paddingBottom: `var(--termul-keyboard-height, ${osk.keyboardHeight}px)` }
-          : undefined
-      }
-    >
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div
-          className={cn('mx-auto flex gap-8 px-4 py-4 sm:px-6', wide ? 'max-w-6xl' : 'max-w-3xl')}
-        >
-          <div className="flex min-w-0 flex-1 flex-col gap-4">
-            <GithubItemHeader
-              itemRef={itemRef}
-              detail={data}
-              refreshing={refreshing}
-              onRefresh={refresh}
-              onEditLabels={() => setEditing('labels')}
-              onEditAssignees={() => setEditing('assignees')}
-            />
-            {!wide && meta('rows')}
-            <GithubHandoffBar
-              itemRef={itemRef}
-              detail={data}
-              // Fix CI acts on the current head's failures only.
-              checks={checksStale ? null : checks.data}
-            />
+    // Logins on this page belong to the repository's host (github.com or Enterprise).
+    <GithubHostContext.Provider value={data.repo.host}>
+      <div
+        ref={measureRef}
+        className="flex h-full min-h-0 flex-col bg-background"
+        // The pinned composer stays above the keyboard where the layout viewport does not shrink (iOS).
+        style={
+          pinComposer && osk.isOskOpen && osk.keyboardHeight > 0
+            ? { paddingBottom: `var(--termul-keyboard-height, ${osk.keyboardHeight}px)` }
+            : undefined
+        }
+      >
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div
+            className={cn('mx-auto flex gap-8 px-4 py-4 sm:px-6', wide ? 'max-w-6xl' : 'max-w-3xl')}
+          >
+            <div className="flex min-w-0 flex-1 flex-col gap-4">
+              <GithubItemHeader
+                itemRef={itemRef}
+                detail={data}
+                refreshing={refreshing}
+                onRefresh={refresh}
+                onEditLabels={() => setEditing('labels')}
+                onEditAssignees={() => setEditing('assignees')}
+              />
+              {!wide && meta('rows')}
+              <GithubHandoffBar
+                itemRef={itemRef}
+                detail={data}
+                // Fix CI acts on the current head's failures only.
+                checks={checksStale ? null : checks.data}
+              />
 
-            {detail.status === 'error' && (
-              <p
-                role="status"
-                className="flex items-start gap-1.5 rounded-lg bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
-              >
-                <AlertTriangle size={14} aria-hidden="true" className="mt-px shrink-0" />
-                {detail.errorCode === 'GH_RATE_LIMITED'
-                  ? 'GitHub rate limit reached.'
-                  : "Couldn't refresh."}{' '}
-                Showing what was loaded {relativeAgo(data.fetchedAt)}.
-              </p>
+              {detail.status === 'error' && (
+                <p
+                  role="status"
+                  className="flex items-start gap-1.5 rounded-lg bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+                >
+                  <AlertTriangle size={14} aria-hidden="true" className="mt-px shrink-0" />
+                  {detail.errorCode === 'GH_RATE_LIMITED'
+                    ? 'GitHub rate limit reached.'
+                    : "Couldn't refresh."}{' '}
+                  Showing what was loaded {relativeAgo(data.fetchedAt)}.
+                </p>
+              )}
+
+              <ItemTabs tabs={tabs} active={tab} onChange={setTab}>
+                {tab === 'conversation' && (
+                  <div className="flex min-w-0 flex-col gap-5">
+                    {pr && <GithubLinkedChats chats={linkedChats} />}
+                    <GithubTimeline detail={data} scope={key} />
+                    {pr && (
+                      <GithubMergeControls
+                        itemRef={itemRef}
+                        detail={data}
+                        pr={pr}
+                        refreshing={refreshing}
+                      />
+                    )}
+                    {!isMobile && (
+                      <GithubCommentComposer
+                        label="Add a comment"
+                        submitLabel="Comment"
+                        placeholder="Leave a comment (Markdown)"
+                        onSubmit={postComment}
+                      />
+                    )}
+                  </div>
+                )}
+                {tab === 'checks' && (
+                  <GithubChecksList cwd={cwd} repo={repo} checks={shownChecks} />
+                )}
+                {tab === 'threads' && pr && (
+                  <GithubReviewThreads
+                    threads={pr.reviewThreads}
+                    onReply={(threadId, body) =>
+                      useGithubStore
+                        .getState()
+                        .comment(itemRef, { kind: 'review_thread', threadId }, body)
+                    }
+                  />
+                )}
+                {tab === 'threads' && pr?.reviewThreads.length === 0 && (
+                  <p className="text-sm text-muted-foreground">No review threads.</p>
+                )}
+                {tab === 'linked' && (
+                  <GithubLinkedChats
+                    chats={linkedChats}
+                    empty={
+                      <p className="text-sm text-muted-foreground">
+                        No agent chats started from this issue yet. Start working or Ask opens one.
+                      </p>
+                    }
+                  />
+                )}
+              </ItemTabs>
+            </div>
+            {wide && (
+              <aside aria-label="Details" className="w-64 shrink-0 pt-1">
+                {meta('sidebar')}
+              </aside>
             )}
-
-            <ItemTabs tabs={tabs} active={tab} onChange={setTab}>
-              {tab === 'conversation' && (
-                <div className="flex min-w-0 flex-col gap-5">
-                  {pr && <GithubLinkedChats chats={linkedChats} />}
-                  <GithubTimeline detail={data} scope={key} />
-                  {pr && (
-                    <GithubMergeControls
-                      itemRef={itemRef}
-                      detail={data}
-                      pr={pr}
-                      refreshing={refreshing}
-                    />
-                  )}
-                  {!isMobile && (
-                    <GithubCommentComposer
-                      label="Add a comment"
-                      submitLabel="Comment"
-                      placeholder="Leave a comment (Markdown)"
-                      onSubmit={postComment}
-                    />
-                  )}
-                </div>
-              )}
-              {tab === 'checks' && <GithubChecksList cwd={cwd} repo={repo} checks={shownChecks} />}
-              {tab === 'threads' && pr && (
-                <GithubReviewThreads
-                  threads={pr.reviewThreads}
-                  onReply={(threadId, body) =>
-                    useGithubStore
-                      .getState()
-                      .comment(itemRef, { kind: 'review_thread', threadId }, body)
-                  }
-                />
-              )}
-              {tab === 'threads' && pr?.reviewThreads.length === 0 && (
-                <p className="text-sm text-muted-foreground">No review threads.</p>
-              )}
-              {tab === 'linked' && (
-                <GithubLinkedChats
-                  chats={linkedChats}
-                  empty={
-                    <p className="text-sm text-muted-foreground">
-                      No agent chats started from this issue yet. Start working or Ask opens one.
-                    </p>
-                  }
-                />
-              )}
-            </ItemTabs>
           </div>
-          {wide && (
-            <aside aria-label="Details" className="w-64 shrink-0 pt-1">
-              {meta('sidebar')}
-            </aside>
-          )}
         </div>
+        {pinComposer && (
+          <div
+            ref={dockRef}
+            className="shrink-0 border-t border-border bg-background px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2"
+          >
+            <GithubCommentComposer
+              pinned
+              label="Add a comment"
+              submitLabel="Comment"
+              placeholder="Comment (Markdown)"
+              onSubmit={postComment}
+            />
+          </div>
+        )}
       </div>
-      {pinComposer && (
-        <div
-          ref={dockRef}
-          className="shrink-0 border-t border-border bg-background px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2"
-        >
-          <GithubCommentComposer
-            pinned
-            label="Add a comment"
-            submitLabel="Comment"
-            placeholder="Comment (Markdown)"
-            onSubmit={postComment}
-          />
-        </div>
-      )}
-    </div>
+    </GithubHostContext.Provider>
   )
 }
 
