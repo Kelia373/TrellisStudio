@@ -15,7 +15,6 @@ import { openChangesTab } from '@/components/shell/column-tab-focus'
 import { TermulMark } from '@/components/TermulMark'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { useAcpStoreVisible } from '@/hooks/use-acp-visible-store'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
 import { RECONNECT_GRACE_MS, useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { useDockClearance } from '@/hooks/use-dock-clearance'
@@ -23,7 +22,6 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useInterfaceOverlayOpen } from '@/hooks/use-native-webview-occlusion'
 import { useOskViewport } from '@/hooks/use-osk-viewport'
 import type { AvailableCommand, ContentBlock, PlanEntry, SessionId, ToolCall } from '@/lib/acp-api'
-import type { AgentSwitchRecord } from '@/lib/acp-history-persistence'
 import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
 import { retryWireBlocks } from '@/lib/composer/retry-wire'
@@ -64,12 +62,16 @@ import { BrowserConsentCard } from './BrowserConsentCard'
 import { ChatEmptyState } from './ChatEmptyState'
 import { ChatErrorNotice } from './ChatErrorNotice'
 import { ChatInputBar } from './ChatInputBar'
-import { ChatMessageList } from './ChatMessageList'
 import { ChatStartContextRow } from './ChatStartContextRow'
-import { ChatStatusChips } from './ChatStatusChips'
 import { CHAT_GUTTER_X, COMPOSER_CARD_CLASS, STATUS_RAIL_GUTTER_X } from './chat-layout'
+import {
+  ChatTimelineView,
+  LiveChatStatusChips,
+  LiveSubagentSurface,
+  useChatTimelineEmpty,
+  useLastUserBlocks
+} from './chat-live-sections'
 import { ChatStartFooter, ChatStartGlow, ChatTimelineStage } from './chat-start-morph'
-import { buildTimeline, consolidateThoughtGroups, spliceReloadMarker } from './chat-timeline'
 import { ClaudeLimitNotice } from './claude-account/ClaudeLimitNotice'
 import { isAtLimit, useClaudeLimit } from './claude-account/use-claude-limit'
 import { CodexLimitNotice } from './codex-account/CodexLimitNotice'
@@ -85,7 +87,6 @@ import { PlanPanel } from './PlanPanel'
 import { PromptReconcileNotice } from './PromptReconcileNotice'
 import { ReloadChatConfirmDialog } from './ReloadChatConfirmDialog'
 import { StoppedChatDock } from './StoppedChatDock'
-import { SubagentSurfaceProvider } from './SubagentSurface'
 import { useAdoptedLaunchSession } from './use-adopted-launch-session'
 import { useApprovalDock } from './use-approval-dock'
 import { useChatRehydrate } from './use-chat-rehydrate'
@@ -100,9 +101,6 @@ function messageText(blocks: ContentBlock[]): string {
 }
 
 const EMPTY_COMMANDS: AvailableCommand[] = []
-const EMPTY_MESSAGES: ChatMessage[] = []
-const EMPTY_TOOL_CALLS: ToolCall[] = []
-const EMPTY_AGENT_SWITCHES: AgentSwitchRecord[] = []
 const EMPTY_PLAN: PlanEntry[] = []
 
 /**
@@ -150,20 +148,11 @@ export function AgentChatPanel({
   isVisible = true
 }: AgentChatPanelProps): React.JSX.Element {
   const session = useAcpSession(sessionId)
-  // Multi-project perf (render gate): `useAcpStoreVisible` suppresses the
-  // store notify while this tab is hidden — the subscription stays live, but
-  // a hidden panel pays ZERO render work per stream flush. Each selector
-  // returns the last-visible value while hidden (freeze contract, same as
-  // the previous useVisibleSnapshot wrapper) and re-syncs in the single
-  // commit that runs when the tab becomes active again.
-  const messages = useAcpStoreVisible((s) => s.messages[sessionId] ?? EMPTY_MESSAGES, isVisible)
-  const toolCalls = useAcpStoreVisible((s) => s.toolCalls[sessionId] ?? EMPTY_TOOL_CALLS, isVisible)
-  // Durable agent-switch markers (CAP-2): feed the timeline so the borderless
-  // separator renders at its seq position.
-  const agentSwitches = useAcpStoreVisible(
-    (s) => s.agentSwitches[sessionId] ?? EMPTY_AGENT_SWITCHES,
-    isVisible
-  )
+  // The transcript (messages, tool calls, switch markers) is read by the
+  // sections in `chat-live-sections.tsx`, not here: a stream flush re-renders
+  // the message list and status rail, never this panel and its composer.
+  // Their selectors are visibility-gated (`useAcpStoreVisible`): a hidden
+  // panel pays no render work per flush and re-syncs when its tab shows.
   // token names in the last user message (skill paths are not persisted with
   // the message — see the spec's Never: no new ContentBlock type).
   // Skills live at {project.path}/.agents/skills/ which is gitignored and
@@ -629,12 +618,7 @@ export function AgentChatPanel({
   // the original blocks so retrying re-sends structured attachments (images,
   // resource/file-ref), not just the concatenated text; an attachment-only
   // prompt (no text) is still retryable via the blocks.
-  const lastUserBlocks = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user' && !messages[i].subagentUpdate) return messages[i].blocks
-    }
-    return null
-  }, [messages])
+  const lastUserBlocks = useLastUserBlocks(sessionId, isVisible)
   const lastUserText = lastUserBlocks ? messageText(lastUserBlocks) : ''
   const canRetryLastUserTurn = Boolean(
     lastUserBlocks?.some((b) => b.type !== 'text' || (b.text ?? '').trim().length > 0)
@@ -755,43 +739,14 @@ export function AgentChatPanel({
           },
     [quickChat, session, projects]
   )
-  const reloadMark = useAcpStore((s) => s.agentReloadMarks?.[sessionId] ?? null)
-  const timeline = useMemo(() => {
-    const items = consolidateThoughtGroups(buildTimeline(messages, toolCalls, agentSwitches))
-    // The worktree-creation progress row is a first-class timeline item
-    // injected right after the FIRST user message (index 0 when no user
-    // message exists — restart-without-prompt launches). `groupTurnActivity`
-    // emits it top-level like a switch marker. The row lives for the
-    // session's lifetime: `worktreeProgressId` and the op record are
-    // deliberately retained (never persisted) so the done row keeps rendering.
-    const progressId = session?.worktreeProgressId
-    if (progressId) {
-      const firstUser = items.findIndex(
-        (item) =>
-          item.kind === 'message' && item.message.role === 'user' && !item.message.subagentUpdate
-      )
-      items.splice(firstUser >= 0 ? firstUser + 1 : 0, 0, {
-        kind: 'worktree',
-        key: `worktree:${progressId}`,
-        progressId
-      })
-    }
-    if (reloadMark) {
-      spliceReloadMarker(
-        items,
-        reloadMark,
-        `reload:${sessionId}:${reloadMark.afterMessageId ?? 'start'}`
-      )
-    }
-    return items
-  }, [messages, toolCalls, agentSwitches, session?.worktreeProgressId, reloadMark, sessionId])
   // Keep the bottom cue visible for the complete turn, including while thought,
   // tool, and agent-message surfaces stream their own local progress.
   // Agent work outside a prompt turn (a turn Claude Code started itself after a
   // background task finished) shows the same cue, Stop and queue as a turn.
   const showRunningIndicator = sessionTurnBusy(session ?? undefined)
   // Same rule as ChatMessageList's empty state.
-  const isEmptyChat = timeline.length === 0 && !showRunningIndicator
+  const isEmptyChat =
+    useChatTimelineEmpty(sessionId, isVisible, session?.worktreeProgressId) && !showRunningIndicator
   // The first-send morph (chat-start-morph.tsx) switches at once under reduced motion.
   const reducedMotion = useReducedMotion() ?? false
 
@@ -828,12 +783,10 @@ export function AgentChatPanel({
   // floats below the plan bar with no gutter, so it never shifts the layout.
   const [statusRailShown, setStatusRailShown] = useState(false)
   const statusRail = session ? (
-    <ChatStatusChips
+    <LiveChatStatusChips
       sessionId={session.id}
       cwd={session.cwd}
       projectId={session.projectId}
-      toolCalls={toolCalls}
-      messages={messages}
       turnActive={session.activeTurn}
       hideChanges={quickChat}
       onOpenGitChanges={
@@ -1065,9 +1018,10 @@ export function AgentChatPanel({
         hero={<ChatEmptyState sessionId={session.id} />}
       >
         <SkillFilesProvider projectRoot={skillsProjectRoot}>
-          <ChatMessageList
-            items={timeline}
+          <ChatTimelineView
             sessionId={session.id}
+            isVisible={isVisible}
+            worktreeProgressId={session.worktreeProgressId}
             showRunningIndicator={showRunningIndicator}
             filePathContext={filePathContext}
             onEditMessage={seedComposer}
@@ -1243,16 +1197,14 @@ export function AgentChatPanel({
   )
 
   return (
-    <SubagentSurfaceProvider
+    <LiveSubagentSurface
       sessionId={session.id}
       agentId={session.agentId}
-      toolCalls={toolCalls}
-      messages={messages}
       turnActive={session.activeTurn}
       filePathContext={filePathContext}
       isVisible={isVisible}
     >
       {chat}
-    </SubagentSurfaceProvider>
+    </LiveSubagentSurface>
   )
 }
