@@ -47,6 +47,9 @@ mod logging;
 pub mod mcp_catalog;
 mod media_bytes;
 mod migrations;
+// macOS: lift WKWebView's 60 fps pacing so the UI runs at the panel's rate.
+#[cfg(target_os = "macos")]
+mod native_frame_rate;
 mod path_validation;
 // Console-window hiding + Windows kill-on-close Job Objects for spawned processes.
 mod link_preview;
@@ -1476,6 +1479,7 @@ pub fn run() {
                     if let Err(e) = window.set_title_bar_style(tauri::TitleBarStyle::Overlay) {
                         log::warn!("[macOS] Failed to set overlay title bar style: {}", e);
                     }
+                    native_frame_rate::unlock_native_refresh_rate(&window);
                 }
             }
             #[cfg(not(target_os = "macos"))]
