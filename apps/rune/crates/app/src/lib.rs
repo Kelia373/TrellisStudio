@@ -686,6 +686,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);
     }
+    changed |= state.workspace.sync_rename_focus(focused.as_deref());
     state.workspace.reveal_active_tabs(tx);
     state.persist_workspace();
     changed

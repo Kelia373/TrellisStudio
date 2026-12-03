@@ -111,12 +111,19 @@ pub struct TabRename {
     pub terminal: String,
     pub original: String,
     pub edit: TextEdit,
+    /// The input's element key, watched so a blur commits like `onBlur={handleSave}`.
+    pub field: String,
+    /// The input held focus at least once: before then its model flag starts false.
+    pub focus_seen: bool,
 }
 
 /// The aggregate bulk-close confirmation (`useBulkTabClose`): every target, how many
 /// terminals and dirty editors it covers, and whether its saves are on the wire.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BulkClose {
+    /// The project these captured tabs belong to. A project switch must never let them
+    /// resolve against the newly visible project's tree.
+    pub project: String,
     pub tabs: Vec<Tab>,
     pub terminal_count: usize,
     pub dirty_paths: Vec<String>,
@@ -270,9 +277,9 @@ impl Workspace {
 
     /// Show `project_id`: its parked tree, else the tree its record holds (`hydrated`).
     pub fn activate(&mut self, project_id: &str, hydrated: Option<Hydrated>) {
-        if let Some(leaving) = self.project().map(str::to_owned)
-            && leaving != project_id
-        {
+        let leaving = self.project().map(str::to_owned);
+        let switching = leaving.as_deref().is_some_and(|id| id != project_id);
+        if switching && let Some(leaving) = leaving {
             let files = std::mem::take(&mut self.files);
             self.parked_files.insert(leaving, files);
         }
@@ -289,6 +296,9 @@ impl Workspace {
         self.menu = None;
         self.confirm_close = None;
         self.confirm_terminal = None;
+        if switching {
+            self.bulk_close = None;
+        }
         self.step(Event::ActivateProject(project_id.to_owned(), tree));
         self.step(Event::HideAgentLauncher);
         self.seen_active_tabs.clear();
@@ -430,7 +440,19 @@ impl Workspace {
         let mut edit = TextEdit::new(current);
         edit.anchor = 0;
         edit.focus = current.len();
-        self.rename = Some(TabRename { terminal: terminal.to_owned(), original: current.to_owned(), edit });
+        let tab_id = store::leaves(&self.store.tree.root)
+            .iter()
+            .flat_map(|leaf| leaf.tabs.iter())
+            .find(|tab| matches!(tab, Tab::Terminal { terminal_id, .. } if terminal_id == terminal))
+            .map(|tab| tab.id().to_owned())
+            .unwrap_or_else(|| format!("term-{terminal}"));
+        self.rename = Some(TabRename {
+            terminal: terminal.to_owned(),
+            original: current.to_owned(),
+            edit,
+            field: format!("tab-rename-{tab_id}"),
+            focus_seen: false,
+        });
     }
 
     /// Return commits a non-blank, changed name (`renameTerminal`); Escape cancels.
@@ -440,6 +462,21 @@ impl Workspace {
         if commit && !name.is_empty() && name != rename.original {
             self.requests.push(Request::RenameTerminal { terminal_id: rename.terminal, name: name.to_owned() });
         }
+    }
+
+    /// Reconcile the inline rename with keyboard focus after input has run. Once the field
+    /// has held focus, leaving it commits through the same path as Return.
+    pub fn sync_rename_focus(&mut self, focused: Option<&str>) -> bool {
+        let Some(rename) = &mut self.rename else { return false };
+        let field = Some(rename.field.as_str());
+        if rename.edit.focused && focused == field {
+            rename.focus_seen = true;
+        }
+        if !rename.focus_seen || (rename.edit.focused && focused == field) {
+            return false;
+        }
+        self.end_rename(true);
+        true
     }
 
     /// `Close Other …` / `Close All …`: close these targets through one aggregate
@@ -472,7 +509,13 @@ impl Workspace {
                 });
                 return;
             }
-            self.bulk_close = Some(BulkClose { tabs, terminal_count, dirty_paths, saving: false });
+            self.bulk_close = Some(BulkClose {
+                project: self.store.active_project_id.clone(),
+                tabs,
+                terminal_count,
+                dirty_paths,
+                saving: false,
+            });
             return;
         }
         self.close_tabs_now(&tabs);
@@ -486,15 +529,32 @@ impl Workspace {
         }
     }
 
+    fn clear_stale_bulk_close(&mut self) {
+        let stale = self
+            .bulk_close
+            .as_ref()
+            .is_some_and(|bulk| bulk.project != self.store.active_project_id);
+        if stale {
+            self.bulk_close = None;
+            self.logs.push(Effect::Log {
+                level: Level::Warn,
+                source: "WorkspaceLayout.bulkClose".to_owned(),
+                message: "discarded a bulk close belonging to another project".to_owned(),
+            });
+        }
+    }
+
     /// The aggregate dialog's confirm. Dirty editors save first; everything else closes now.
     pub fn bulk_close_confirm(&mut self) {
+        self.clear_stale_bulk_close();
         let Some(bulk) = self.bulk_close.as_mut() else { return };
         if bulk.saving {
             return;
         }
         if bulk.dirty_paths.is_empty() {
-            let bulk = self.bulk_close.take().unwrap_or(BulkClose { tabs: Vec::new(), terminal_count: 0, dirty_paths: Vec::new(), saving: false });
-            self.close_tabs_now(&bulk.tabs);
+            if let Some(bulk) = self.bulk_close.take() {
+                self.close_tabs_now(&bulk.tabs);
+            }
             return;
         }
         bulk.saving = true;
@@ -503,12 +563,14 @@ impl Workspace {
 
     /// The aggregate dialog's Don't Save: every target closes, dropping the dirty drafts it covered.
     pub fn bulk_close_discard(&mut self) {
+        self.clear_stale_bulk_close();
         if let Some(bulk) = self.bulk_close.take() {
             self.close_tabs_now(&bulk.tabs);
         }
     }
 
     pub fn bulk_close_cancel(&mut self) {
+        self.clear_stale_bulk_close();
         if self.bulk_close.as_ref().is_some_and(|bulk| !bulk.saving) {
             self.bulk_close = None;
         }
@@ -516,6 +578,7 @@ impl Workspace {
 
     /// Every bulk save landed: the confirmed tabs close together.
     pub fn bulk_close_saved(&mut self) {
+        self.clear_stale_bulk_close();
         if let Some(bulk) = self.bulk_close.take() {
             self.close_tabs_now(&bulk.tabs);
         }
