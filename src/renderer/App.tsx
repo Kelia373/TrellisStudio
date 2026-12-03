@@ -87,6 +87,7 @@ import { useAppliedUiZoomSync } from './hooks/use-ui-zoom'
 import { useUpdateCheck } from './hooks/use-updater'
 import { useVisibilityState } from './hooks/use-visibility-state'
 import { useWorktreeBranchRenamed } from './hooks/use-worktree-branch-renamed'
+import { useRuneFallbackNotice } from './pages/app-preferences/rune-fallback-notice'
 
 // Hook to prevent Alt key from showing the default browser menu bar.
 // Only needed on Windows — on macOS, Alt/Option is used for typing special characters.
@@ -185,6 +186,7 @@ function AppEffects(): null {
   useUpdateCheck()
   useUpdateToast()
   useRenameNotice()
+  useRuneFallbackNotice()
   useVisibilityState()
   useTerminalExitNotification()
   useTerminalIdleNotification()
