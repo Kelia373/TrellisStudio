@@ -152,6 +152,7 @@ describe('reviewPrPrompt', () => {
     expect(prompt.instructions).toBe(
       'Review pull request acme/app#15.\n' +
         'Read it with `gh pr view 15 --repo acme/app --comments`, `gh pr diff 15 --repo acme/app` and `gh pr checks 15 --repo acme/app`.\n' +
+        'Review the PR head abc123. The local checkout may be on another branch: take the change from `gh pr diff`, and read local files only as surrounding context.\n' +
         'Report correctness bugs, risky changes and missing tests, most severe first, each with its file and line.\n' +
         'Do not post the review or any comment to GitHub, and do not change files.'
     )

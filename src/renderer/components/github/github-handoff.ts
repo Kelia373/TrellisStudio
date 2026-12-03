@@ -189,9 +189,17 @@ async function handOff(
     return
   }
 
+  // A review reads one head: after a push, Review starts over on the new code.
+  const headSha = action === 'review' ? detail.pr?.headSha : undefined
   if (REOPENED.has(action)) {
     const existing = (useGithubChatLinksStore.getState().byProject[projectId] ?? [])
-      .filter((l) => l.itemId === itemId && l.action === action && sessionExists(l.sessionId))
+      .filter(
+        (l) =>
+          l.itemId === itemId &&
+          l.action === action &&
+          sessionExists(l.sessionId) &&
+          (!headSha || !l.headSha || l.headSha === headSha)
+      )
       .at(-1)
     if (existing) {
       openAgentChatInOwnProject(existing.sessionId, `github.handoff.${action}`)
@@ -257,7 +265,8 @@ async function handOff(
     action,
     itemId,
     item: { repo: detail.repo, kind: itemRef.kind, number: itemRef.number },
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
+    ...(headSha ? { headSha } : {})
   })
 
   try {

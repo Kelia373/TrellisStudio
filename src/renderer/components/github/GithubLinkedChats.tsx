@@ -11,7 +11,7 @@ import {
 } from '@/stores/github-chat-links-store'
 
 const ACTION_LABEL: Record<GithubHandoffAction, string> = {
-  start: 'Start',
+  start: 'Start working',
   ask: 'Ask',
   review: 'Review',
   fix_ci: 'Fix CI',
@@ -78,6 +78,14 @@ export function GithubLinkedChats({
               <span className="shrink-0 font-medium text-foreground">
                 {ACTION_LABEL[link.action]}
               </span>
+              {link.headSha && (
+                <code
+                  title={`Reviewed commit ${link.headSha}`}
+                  className="shrink-0 rounded bg-muted px-1 font-mono text-2xs text-muted-foreground"
+                >
+                  {link.headSha.slice(0, 7)}
+                </code>
+              )}
               <span className="min-w-0 flex-1 truncate text-muted-foreground">
                 {title || 'Agent chat'}
               </span>

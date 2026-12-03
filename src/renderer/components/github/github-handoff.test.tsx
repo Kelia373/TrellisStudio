@@ -239,6 +239,28 @@ describe('runGithubHandoff', () => {
     expect(seams.openAgentChatInOwnProject).toHaveBeenCalledWith('chat-1', 'github.handoff.ask')
   })
 
+  it('Review reopens its chat on the same head and starts over after a push', async () => {
+    const ctx = { projectId: 'p1', itemRef: itemRef('pr'), detail: detail('pr', pull()) }
+    await runGithubHandoff(ctx, { action: 'review' })
+    expect(useGithubChatLinksStore.getState().byProject.p1).toMatchObject([
+      { sessionId: 'chat-1', action: 'review', headSha: 'abc123' }
+    ])
+    useAcpStore.setState({ sessionIndex: [{ id: 'chat-1', title: 'Review' } as never] })
+
+    await runGithubHandoff(ctx, { action: 'review' })
+    expect(launch.launchChat).toHaveBeenCalledTimes(1)
+    expect(seams.openAgentChatInOwnProject).toHaveBeenCalledWith('chat-1', 'github.handoff.review')
+
+    const pushed = { ...ctx, detail: detail('pr', pull({ headSha: 'def456' })) }
+    await runGithubHandoff(pushed, { action: 'review' })
+    expect(launch.launchChat).toHaveBeenCalledTimes(2)
+    expect(useGithubChatLinksStore.getState().byProject.p1?.at(-1)).toMatchObject({
+      sessionId: 'chat-2',
+      action: 'review',
+      headSha: 'def456'
+    })
+  })
+
   it('Fix CI checks the PR out in the new worktree and sends the failure evidence', async () => {
     api.checkoutPr.mockResolvedValue(
       ok({
