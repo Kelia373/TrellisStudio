@@ -18,6 +18,7 @@ describe('appPrefCategories', () => {
       'browser',
       'comu',
       'shortcuts',
+      'experimental',
       'about'
     ])
   })

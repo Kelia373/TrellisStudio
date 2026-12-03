@@ -129,6 +129,10 @@ pub(crate) fn rows(s: &State, phone: bool) -> Vec<Row> {
         out.push(command("open-shortcut-menu", Tools, "Open Shortcut Menu", "View and edit common keyboard shortcuts", &["keyboard", "shortcuts", "hotkeys", "keys"]));
     }
     out.push(command("report-bug", Tools, "Report a Bug", "File a GitHub issue with diagnostics and screenshots", &["bug", "report", "issue", "github", "feedback", "diagnostics"]));
+    if crate::client_switch::OFFERED {
+        let (id, label) = (crate::client_switch::PALETTE_ID, crate::client_switch::LABEL);
+        out.push(command(id, Navigation, label, "Open the classic client on this device", &["classic", "react", "rune", "switch", "client", "experimental", "old"]));
+    }
     out
 }
 
@@ -220,6 +224,7 @@ fn glyph(id: &str) -> &'static rune::Icon {
         "change-color-theme" => "Palette",
         "open-shortcut-menu" => "Keyboard",
         "report-bug" => "Bug",
+        crate::client_switch::PALETTE_ID => "ArrowRightLeft",
         _ => "Terminal",
     };
     theme::icons::named(name).expect("bundled icon")
@@ -520,6 +525,7 @@ impl State {
             "open-canvas" => self.open_project_canvas(),
             "new-browser-tab" => self.open_browser_tab(None, None),
             "report-bug" => self.open_bug_report(),
+            crate::client_switch::PALETTE_ID => self.switch_to_classic(),
             _ => {
                 if let Some(project) = id.strip_prefix("project-") {
                     self.select_project(project);

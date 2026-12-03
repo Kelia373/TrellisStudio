@@ -20,6 +20,9 @@ mod agent_auth_tests;
 mod agent_host;
 mod agent_icons;
 mod agent_switch;
+mod client_switch;
+#[cfg(test)]
+mod client_switch_tests;
 #[cfg(test)]
 mod agent_switch_tests;
 #[cfg(test)]

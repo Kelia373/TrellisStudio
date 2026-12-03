@@ -163,16 +163,18 @@ pub fn shortcuts(s: &State, t: &'static Tokens) -> Vec<El> {
     out
 }
 
-pub fn about(t: &'static Tokens) -> Vec<El> {
+pub fn about(s: &State, t: &'static Tokens) -> Vec<El> {
     let c = &t.colors;
+    // Built first: the first split section on the page draws no hairline.
+    let experimental = crate::client_switch::OFFERED.then(|| crate::client_switch::about_group(s, t));
+    let server = s.server_version().map_or_else(|| "termul-server".to_owned(), |v| format!("termul-server {v}"));
     let version = setting(
         t,
         "server-version",
-        &format!("termul-server {}", env!("CARGO_PKG_VERSION")),
+        &server,
         "The web client is served by the termul-server and updates together with it. Reload the page after the server updates.",
         None,
     );
-    // Built first: the first split section on the page draws no hairline.
     let version = described(t, "version", "Version", "Current server build.", vec![], vec![card(t, "version-card", vec![version])]);
     let logs = described(
         t,
@@ -229,5 +231,5 @@ pub fn about(t: &'static Tokens) -> Vec<El> {
                 .on_press(|s: &mut State| s.overlays.open(RESET_ALL)),
         );
     let reset = described(t, "reset", "Reset", "Restore all preferences and shortcuts to defaults.", vec![], vec![card(t, "reset-card", vec![reset])]);
-    vec![version, logs, reset]
+    experimental.into_iter().chain([version, logs, reset]).collect()
 }

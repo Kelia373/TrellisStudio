@@ -17,7 +17,8 @@ const DESKTOP_ONLY_ANCHORS = new Set([
 const WEB_ONLY_ANCHORS = new Set([
   rowId('server-qr'),
   rowId('server-config'),
-  rowId('server-version')
+  rowId('server-version'),
+  rowId('try-rune')
 ])
 
 const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
@@ -363,6 +364,13 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     label: 'Keyboard shortcuts',
     description: 'Customize keyboard shortcuts to match your workflow.',
     keywords: ['hotkeys', 'bindings', 'keybindings']
+  },
+  {
+    categoryId: 'experimental',
+    label: 'Try the Rune client',
+    description: 'Open the new Rune client on this device.',
+    keywords: ['rune', 'experimental', 'beta', 'preview', 'new client', 'classic'],
+    anchorId: rowId('try-rune')
   },
   {
     categoryId: 'about',
