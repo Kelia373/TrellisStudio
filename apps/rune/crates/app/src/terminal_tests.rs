@@ -297,3 +297,47 @@ fn a_failed_layout_read_is_read_again_before_any_save() {
     s.apply(crate::tests::read_reply(call, json!({ "terminals": [{ "id": "react-1", "name": "x", "shell": "" }] })));
     assert!(s.terms.layouts.contains_key("p-a"), "the layout is known now, so saves can run");
 }
+
+fn spawn_calls(s: &crate::State) -> Vec<(u64, serde_json::Value)> {
+    s.terms
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            client::terminal::Command::Call { call, kind: troupe_protocol::terminal::WebTerminalRequestType::Spawn, payload, .. } => Some((*call, payload.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_restored_tab_whose_pty_is_gone_gets_a_fresh_shell_in_the_same_tab() {
+    let saved = json!({ "activeTerminalId": "pty-1", "terminals": [{ "id": "pty-1", "name": "server", "shell": "zsh", "cwd": "/saved/dir" }] });
+    let mut s = alpha_with_layout(saved);
+    let pane = s.workspace.tree().active_pane_id.clone();
+    s.workspace.step(model::workspace::Event::AddTerminalTab("pty-1".into(), Some(pane)));
+    s.terms.sessions.restore(90, "p-a", "pty-1");
+    // The host answers `list_preserved` with nothing: the quit took its PTYs with it.
+    s.terminal_restored(90, Ok(json!({ "projectId": "p-a", "terminals": [] })));
+    let spawns = spawn_calls(&s);
+    let (call, payload) = spawns.last().expect("a fresh shell is asked for");
+    assert_eq!((payload["cwd"].as_str(), payload["shell"].as_str()), (Some("/saved/dir"), Some("zsh")), "the saved folder and shell");
+    assert_eq!(s.terms.restarts.get(call).map(String::as_str), Some("pty-1"));
+    s.terminal_output(client::terminal::Output::Reply {
+        call: *call,
+        result: Ok(json!({ "id": "pty-9", "shell": "zsh", "cwd": "/saved/dir", "pid": 11, "cols": 40, "rows": 20, "claim": "c9" })),
+    });
+    assert!(s.shows_terminal("pty-9"), "the tab moved to the new shell");
+    assert!(!s.shows_terminal("pty-1"), "the dead id is gone");
+    assert_eq!(s.terms.names.get("pty-9").map(String::as_str), Some("server"), "under its saved name, not a raw id");
+}
+
+#[test]
+fn a_failed_list_preserved_also_respawns_the_restored_tab() {
+    let mut s = alpha_with_layout(json!({ "terminals": [{ "id": "pty-1", "name": "x" }] }));
+    let pane = s.workspace.tree().active_pane_id.clone();
+    s.workspace.step(model::workspace::Event::AddTerminalTab("pty-1".into(), Some(pane)));
+    s.terms.sessions.restore(91, "p-a", "pty-1");
+    let err = client::terminal::TermError { code: "closed".into(), message: String::new() };
+    s.terminal_restored(91, Err(err));
+    assert_eq!(spawn_calls(&s).len(), 1);
+}

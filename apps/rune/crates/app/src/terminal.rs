@@ -73,6 +73,8 @@ pub struct TerminalUi {
     pub(crate) assist_seq: u64,
     /// Restarts waiting for their new PTY: the spawn call and the terminal it replaces.
     pub restarts: BTreeMap<CallId, String>,
+    /// The saved tab name a respawned restored tab takes, by the spawn call.
+    pub restored_names: BTreeMap<CallId, String>,
     pub history: crate::command_history::HistoryUi,
     /// The command editor's sessions, drafts and completions.
     pub editor: crate::command_editor::EditorUi,
@@ -208,12 +210,14 @@ impl State {
                     Err(e) => {
                         self.terms.sessions.spawn_failed(call);
                         self.terms.restarts.remove(&call);
+                        self.terms.restored_names.remove(&call);
                         log::error!("[term] unreadable spawn reply: {e}");
                     }
                 },
                 Err(e) => {
                     self.terms.sessions.spawn_failed(call);
                     self.terms.restarts.remove(&call);
+                    self.terms.restored_names.remove(&call);
                     log::error!("[term] spawn failed: {} {}", e.code, e.message);
                     self.toast_error("Couldn't open a terminal", &e.message);
                 }
@@ -243,6 +247,7 @@ impl State {
 
     fn terminal_spawned(&mut self, call: CallId, s: SpawnedTerminal) {
         let restarted = self.terms.restarts.remove(&call);
+        let restored_name = self.terms.restored_names.remove(&call);
         let spawned = Spawned { id: s.id.clone(), shell: s.shell, cwd: s.cwd, pid: s.pid, cols: s.cols, rows: s.rows, claim: s.claim.clone() };
         let Some((session, pane)) = self.terms.sessions.spawned(call, spawned) else { return };
         let (project, cols, rows) = (session.project_id.clone(), session.cols, session.rows);
@@ -259,7 +264,12 @@ impl State {
         self.terminal_attach(&s.id, &s.claim, cols, rows);
         self.snapshot_terminal_named(call, &s.id);
         match restarted {
-            Some(old) => self.terminal_restarted(&old, &s.id),
+            Some(old) => {
+                self.terminal_restarted(&old, &s.id);
+                if let Some(name) = restored_name {
+                    self.terms.names.insert(s.id, name);
+                }
+            }
             None => {
                 self.workspace.step(WorkspaceEvent::AddTerminalTab(s.id, pane));
             }
@@ -297,7 +307,8 @@ impl State {
     /// The `list_preserved` reply for a restored tab: re-attach its PTY when the host still
     /// runs it, as React's restore does.
     fn terminal_restored(&mut self, call: CallId, result: Result<Value, client::terminal::TermError>) {
-        let terminal_id = self.terms.sessions.restoring.get(&call).map(|r| r.terminal_id.clone()).unwrap_or_default();
+        let (restore_project, terminal_id) =
+            self.terms.sessions.restoring.get(&call).map(|r| (r.project_id.clone(), r.terminal_id.clone())).unwrap_or_default();
         let found = match result {
             Ok(data) => preserved_entry(&data, &terminal_id),
             Err(e) => {
@@ -307,6 +318,7 @@ impl State {
         };
         let Some(session) = self.terms.sessions.restored(call, found) else {
             log::info!("[term] restored tab {terminal_id} has no preserved PTY to attach");
+            self.respawn_restored_terminal(&restore_project, &terminal_id);
             return;
         };
         let (id, claim, cols, rows, pid) = (session.id.clone(), session.claim.clone(), session.cols, session.rows, session.pid);
@@ -318,6 +330,33 @@ impl State {
         let saved = self.terms.layouts.get(&project).and_then(|l| model::persistence::terminal_layout::saved_name(l, &id));
         if let Some(name) = saved {
             self.terms.names.insert(id, name);
+        }
+    }
+
+    /// A restored tab whose PTY the host no longer runs (the app quit and took its own server
+    /// with it): a fresh shell in the same tab, in the folder and shell the saved layout holds
+    /// and under the saved name, as React's `restoreFromLayout` re-spawns it.
+    fn respawn_restored_terminal(&mut self, project: &str, id: &str) {
+        if self.workspace.project() != Some(project) || self.terms.restarts.values().any(|old| old == id) {
+            return;
+        }
+        let Some(pane) = model::workspace::leaves(self.workspace.root())
+            .into_iter()
+            .find(|leaf| leaf.tabs.iter().any(|tab| matches!(tab, Tab::Terminal { terminal_id, .. } if terminal_id == id)))
+            .map(|leaf| leaf.id.clone())
+        else {
+            return;
+        };
+        let saved = self.terms.layouts.get(project);
+        let cwd = saved.and_then(|l| model::persistence::terminal_layout::saved_cwd(l, id));
+        let shell = saved.and_then(|l| model::persistence::terminal_layout::saved_shell(l, id));
+        let name = saved.and_then(|l| model::persistence::terminal_layout::saved_name(l, id));
+        log::info!("[term] respawning restored tab {id}");
+        if let Some(call) = self.spawn_terminal_with(Some(pane), cwd, shell) {
+            self.terms.restarts.insert(call, id.to_owned());
+            if let Some(name) = name {
+                self.terms.restored_names.insert(call, name);
+            }
         }
     }
 
