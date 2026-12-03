@@ -539,14 +539,14 @@ impl State {
         }
     }
 
-    /// `removeLaunchWorktree`: a called-off launch's new worktree (and its `chat/` branch) goes.
-    /// Not forced: git refuses when the user changed or added files in it meanwhile.
+    /// `removeLaunchWorktree`: a called-off launch's new worktree (and its `chat/` branch) goes,
+    /// forced, as the desktop's `worktreeApi.remove(root, path, true)`.
     pub(crate) fn remove_launch_worktree(&mut self, project: &str, root: &str, path: &str) {
         log::info!("[launch] removing the worktree of a called-off launch");
         let request = HttpRequest {
             method: Method::Post,
             path: "/worktree/remove".into(),
-            body: Some(json!({ "projectPath": root, "worktreePath": path, "force": false })),
+            body: Some(json!({ "projectPath": root, "worktreePath": path, "force": true })),
             command_id: Some(crate::ids::uuid()),
         };
         self.worktree_request(request, WorktreeFetch::Remove { project: project.to_owned(), path: path.to_owned() });
