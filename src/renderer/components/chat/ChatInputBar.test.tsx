@@ -179,10 +179,6 @@ vi.mock('@/hooks/use-server-admits-remote-writes', () => ({
   useServerAdmitsRemoteWrites: () => true
 }))
 
-// The chat transcript the composer reads (`useAcpMessages`): the prompt
-// history suite seeds user prompts here; every other suite keeps it empty.
-const { composerMessages } = vi.hoisted(() => ({ composerMessages: { current: [] as unknown[] } }))
-
 // Mobile dock tests flip this; every other suite runs the desktop shell.
 const { mobileRef } = vi.hoisted(() => ({ mobileRef: { current: false } }))
 vi.mock('@/hooks/use-mobile-web-shell', async (importActual) => ({
@@ -283,7 +279,9 @@ vi.mock('@/stores/acp-store', () => {
         ? (mockAgentConfigs.current.find((c) => c.id === agentConfigId)?.icon ?? null)
         : null,
     useSessionUsage: () => null,
-    useAcpMessages: () => composerMessages.current,
+    // The composer reads its chat's transcript from the store state
+    // (`messages`); the prompt history suite seeds `mockMessages`.
+    useAcpMessages: (sessionId: string) => mockMessages.current[sessionId] ?? [],
     // Story 1.8: ChatInputBar reads the global MCP server count for the
     // read-only MCP badge; Story 4 added the switcher's seams above
     // (agentConfigs/switching/arm/cancel/cancelPrompt/saveAgentConfig).
@@ -3146,14 +3144,16 @@ describe('ChatInputBar prompt history (ArrowUp / ArrowDown)', () => {
   beforeEach(() => {
     if (!hadClientRects) rangeProto.getClientRects = () => [] as unknown as DOMRectList
     if (!hadBoundingRect) rangeProto.getBoundingClientRect = () => new DOMRect()
-    composerMessages.current = [
-      userPrompt('m1', 'first prompt'),
-      { id: 'a1', role: 'agent', blocks: [{ type: 'text', text: 'reply' }], streaming: false },
-      userPrompt('m2', 'second prompt')
-    ]
+    mockMessages.current = {
+      'session-1': [
+        userPrompt('m1', 'first prompt'),
+        { id: 'a1', role: 'agent', blocks: [{ type: 'text', text: 'reply' }], streaming: false },
+        userPrompt('m2', 'second prompt')
+      ]
+    }
   })
   afterEach(() => {
-    composerMessages.current = []
+    mockMessages.current = {}
     mobileRef.current = false
     if (!hadClientRects) delete rangeProto.getClientRects
     if (!hadBoundingRect) delete rangeProto.getBoundingClientRect
@@ -3249,7 +3249,9 @@ describe('ChatInputBar prompt history (ArrowUp / ArrowDown)', () => {
     pressComposerKey('ArrowUp')
     await waitFor(() => expect(getComposerValue()).toBe('second prompt'))
     // A queued prompt lands mid-browse: the position does not shift.
-    composerMessages.current = [...composerMessages.current, userPrompt('m3', 'third prompt')]
+    mockMessages.current = {
+      'session-1': [...(mockMessages.current['session-1'] ?? []), userPrompt('m3', 'third prompt')]
+    }
     pressComposerKey('ArrowUp')
     await waitFor(() => expect(getComposerValue()).toBe('first prompt'))
     expect(screen.getByText('History 2/2')).toBeInTheDocument()
@@ -3276,7 +3278,7 @@ describe('ChatInputBar prompt history (ArrowUp / ArrowDown)', () => {
   })
 
   it('does nothing when the chat has no prompts yet', async () => {
-    composerMessages.current = []
+    mockMessages.current = {}
     await renderReady()
 
     pressComposerKey('ArrowUp')
