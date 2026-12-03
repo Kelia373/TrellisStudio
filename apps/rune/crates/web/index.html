@@ -30,14 +30,45 @@ async function softwareWebGpu(gpu, waitMs) {
 }
 // END softwareWebGpu
 
-try {
-    // The wasm downloads while the adapter answers.
-    const wasm = fetch(new URL('./app_bg.wasm', import.meta.url));
-    if (globalThis.RUNE_CPU_FIRST === undefined && await softwareWebGpu(globalThis.navigator?.gpu, 1500)) {
-        globalThis.RUNE_CPU_FIRST = 'only';
-        console.warn('troupe: WebGPU is a software fallback adapter; the page draws on the CPU');
+// Rune reads `RUNE_CPU_FIRST` once, as its canvas starts, which is before a slow adapter has
+// answered. So the page starts Rune at once and gates only the GPU hand-over: Rune's own adapter
+// request (made after its first CPU frames) waits for the probe and gets no adapter when it is a
+// software one, which keeps Rune on its CPU canvas. A probe that answers before the canvas starts
+// also pins `RUNE_CPU_FIRST` to `only`, so Rune never asks. Returns the probe's answer.
+// BEGIN gateWebGpu
+function gateWebGpu(gpu, waitMs, onSoftware) {
+    if (!gpu || typeof gpu.requestAdapter !== 'function') return Promise.resolve(false);
+    const request = gpu.requestAdapter.bind(gpu);
+    const software = softwareWebGpu({ requestAdapter: () => request() }, waitMs).then((found) => {
+        if (found) onSoftware();
+        return found;
+    });
+    gpu.requestAdapter = (options) => software.then((found) => (found ? null : request(options)));
+    return software;
+}
+// END gateWebGpu
+
+// The wasm downloads, compiles and starts right away, in parallel with the probe: the first CPU
+// frame waits for nothing. A page that set `RUNE_CPU_FIRST` itself keeps its choice.
+// BEGIN startPage
+async function startPage({ init, wasm, gpu, global }) {
+    if (global.RUNE_CPU_FIRST === undefined) {
+        gateWebGpu(gpu, 1500, () => {
+            if (global.RUNE_CPU_FIRST === undefined) global.RUNE_CPU_FIRST = 'only';
+            console.warn('troupe: WebGPU is a software fallback adapter; the page draws on the CPU');
+        });
     }
-    await init({ module_or_path: wasm });
+    await init({ module_or_path: wasm() });
+}
+// END startPage
+
+try {
+    await startPage({
+        init,
+        wasm: () => fetch(new URL('./app_bg.wasm', import.meta.url)),
+        gpu: globalThis.navigator?.gpu,
+        global: globalThis,
+    });
     document.querySelector('#status').remove();
 } catch (error) {
     document.querySelector('#status').textContent = String(error);
