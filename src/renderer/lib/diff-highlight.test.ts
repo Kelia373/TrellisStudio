@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  _resetDiffHighlightCacheForTesting,
   DIFF_HIGHLIGHT_MAX_CHARS,
   DIFF_HIGHLIGHT_MAX_LINES,
   highlightDiffText,
+  peekDiffHighlight,
   resolveDiffLanguage
 } from './diff-highlight'
 
@@ -107,5 +109,33 @@ describe('highlightDiffText', () => {
     const lines = await highlightDiffText('const x = 1\r\nconst y = 2\r\n', 'typescript')
     expect(lines?.[0].map((t) => t.content).join('')).toBe('const x = 1')
     expect(lines?.[1].map((t) => t.content).join('')).toBe('const y = 2')
+  })
+})
+
+describe('highlight cache', () => {
+  it('reuses one result per text, language and theme, and serves it synchronously', async () => {
+    _resetDiffHighlightCacheForTesting()
+    const text = 'const cached = 1\nexport { cached }'
+    expect(peekDiffHighlight(text, 'typescript', 'termul')).toBeUndefined()
+    const first = highlightDiffText(text, 'typescript', 'termul')
+    expect(highlightDiffText(text, 'typescript', 'termul')).toBe(first)
+    const lines = await first
+    expect(lines).not.toBeNull()
+    expect(peekDiffHighlight(text, 'typescript', 'termul')).toBe(lines)
+    // Another theme is its own entry.
+    expect(peekDiffHighlight(text, 'typescript', 'other-theme')).toBeUndefined()
+  })
+
+  it('answers plain text synchronously without caching it', () => {
+    expect(peekDiffHighlight('hello', 'plaintext')).toBeNull()
+    expect(peekDiffHighlight('hello', 'not-a-real-lang')).toBeNull()
+  })
+
+  it('evicts the least recently used texts past its bound', async () => {
+    _resetDiffHighlightCacheForTesting()
+    const texts = Array.from({ length: 100 }, (_, i) => `const v${i} = ${i}`)
+    await Promise.all(texts.map((text) => highlightDiffText(text, 'typescript', 'termul')))
+    expect(peekDiffHighlight(texts[0], 'typescript', 'termul')).toBeUndefined()
+    expect(peekDiffHighlight(texts[99], 'typescript', 'termul')).not.toBeUndefined()
   })
 })
