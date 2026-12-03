@@ -142,9 +142,18 @@ fn properties(t: &'static Tokens, src: &str) -> El {
     list
 }
 
-/// The toolbar of a Markdown file (`EditorToolbar`): its folder and name, and the
-/// Preview / Source switch.
-pub(super) fn toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, preview: bool) -> El {
+/// The toolbar of a Markdown file (`EditorToolbar`): its folder and name, the
+/// Preview / Source switch, the outline toggle, and the phone shell's Save button.
+pub(super) fn toolbar<S: 'static>(
+    t: &'static Tokens,
+    lens: Lens<S>,
+    path: &str,
+    preview: bool,
+    phone: bool,
+    dirty: bool,
+    saving: bool,
+    toc_open: bool,
+) -> El {
     let picked = path.to_owned();
     let switch = crate::Segmented::new("View mode", &["Preview", "Source"], usize::from(!preview)).build(
         t,
@@ -152,12 +161,20 @@ pub(super) fn toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str,
         false,
         move |s: &mut S, i| lens(s).set_preview(&picked, i == 0),
     );
-    bar(t, path, switch)
+    bar(t, lens, path, switch, phone, dirty, saving, Some(toc_open))
 }
 
 /// The toolbar of an HTML file: Preview / Split / Source, without Split on a phone, where
 /// a split file shows its preview (`EditorToolbar`'s mobile shell).
-pub(super) fn html_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, mode: HtmlMode, phone: bool) -> El {
+pub(super) fn html_toolbar<S: 'static>(
+    t: &'static Tokens,
+    lens: Lens<S>,
+    path: &str,
+    mode: HtmlMode,
+    phone: bool,
+    dirty: bool,
+    saving: bool,
+) -> El {
     let modes: Vec<HtmlMode> = HtmlMode::ALL.into_iter().filter(|m| !phone || *m != HtmlMode::Split).collect();
     let labels: Vec<&str> = modes.iter().map(|m| m.label()).collect();
     let shown = mode.on_phone(phone);
@@ -168,11 +185,20 @@ pub(super) fn html_toolbar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: 
             lens(s).set_html_mode(&picked, *mode);
         }
     });
-    bar(t, path, switch)
+    bar(t, lens, path, switch, phone, dirty, saving, None)
 }
 
-/// The toolbar row: the file's folder and name, then `switch`.
-fn bar(t: &'static Tokens, path: &str, switch: El) -> El {
+/// The toolbar row: the file's folder and name, then `switch` and the shell actions.
+fn bar<S: 'static>(
+    t: &'static Tokens,
+    lens: Lens<S>,
+    path: &str,
+    switch: El,
+    phone: bool,
+    dirty: bool,
+    saving: bool,
+    toc_open: Option<bool>,
+) -> El {
     let c = &t.colors;
     let mut parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     let name = parts.pop().unwrap_or(path).to_owned();
@@ -195,7 +221,53 @@ fn bar(t: &'static Tokens, path: &str, switch: El) -> El {
         .fill(c.background)
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border)
         .child(crumbs)
-        .child(switch)
+        .child({
+            let mut actions = row().items_center().gap(6.0).child(switch);
+            if let Some(open) = toc_open {
+                if !phone {
+                    actions = actions.child(el().w(1.0).h(16.0).fill(c.border).a11y_hidden());
+                }
+                actions = actions.child(super::outline::toggle(t, lens, path, phone, open));
+            }
+            actions.child(save_button(t, lens, path, phone, dirty, saving))
+        })
+}
+
+/// The mobile shell's explicit Save (`EditorToolbar`): 44 px touch target, disabled until
+/// the buffer is dirty and while its write is in flight.
+fn save_button<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, phone: bool, dirty: bool, saving: bool) -> El {
+    if !phone {
+        return el();
+    }
+    let c = &t.colors;
+    let enabled = dirty && !saving;
+    let ink = if dirty { c.foreground } else { c.muted_foreground };
+    let label = format!("Save {}", path.rsplit(['/', '\\']).next().unwrap_or(path));
+    let saved = path.to_owned();
+    let mut button = row()
+        .disabled(!enabled)
+        .key(format!("editor-save-{path}"))
+        .role("button")
+        .label(label)
+        .min_w(44.0)
+        .h(44.0)
+        .px(12.0)
+        .center()
+        .gap(4.0)
+        .radius(8.0)
+        .help(if dirty { "Save file".to_owned() } else { "No unsaved changes".to_owned() })
+        .child(rune::icon(&theme::icons::SAVE, 12.0).color(ink).a11y_hidden())
+        .child(text("Save").font(sans(15.0, 400.0, 20.0)).color(ink));
+    if enabled {
+        button = button
+            .hover(c.secondary)
+            .focusable(true)
+            .focus_ring(2.0, 0.0, c.focus_ring)
+            .on_press(move |s: &mut S| lens(s).save(&saved));
+    } else {
+        button = button.opacity(0.6).focusable(false);
+    }
+    button
 }
 
 impl Editors {

@@ -95,9 +95,26 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
     }
     let html = pane.html.then(|| pane.html_mode.on_phone(host.phone));
     if pane.markdown {
-        body = body.child(super::markdown::toolbar(t, lens, path, pane.preview));
+        body = body.child(super::markdown::toolbar(
+            t,
+            lens,
+            path,
+            pane.preview,
+            host.phone,
+            doc.is_dirty(),
+            doc.saving.is_some(),
+            editors.toc.open,
+        ));
     } else if pane.html {
-        body = body.child(super::markdown::html_toolbar(t, lens, path, pane.html_mode, host.phone));
+        body = body.child(super::markdown::html_toolbar(
+            t,
+            lens,
+            path,
+            pane.html_mode,
+            host.phone,
+            doc.is_dirty(),
+            doc.saving.is_some(),
+        ));
     }
     if html == Some(HtmlMode::Preview) {
         return Some(body.child(html_pane(s, t, path, host, false)));
@@ -125,6 +142,7 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
             if let Some(pane) = editors.panes.get_mut(&measured) {
                 pane.columns = columns;
                 pane.page = ((h / LINE) as usize).saturating_sub(1).max(1);
+                pane.width = w;
             }
             if let Some(doc) = editors.docs.docs.get_mut(&measured) {
                 doc.editor.set_wrap(columns);
@@ -147,6 +165,27 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
         let source = col().key(format!("editor-split-source-{path}")).w_frac(0.5).h_full().min_w(0.0).child(surface);
         let split = row().key(format!("editor-split-{path}")).w_full().grow(1.0).min_h(0.0).child(source).child(html_pane(s, t, path, host, true));
         return Some(body.child(split));
+    }
+    if pane.markdown && editors.toc.open {
+        let narrow = host.phone || (pane.width > 0.0 && pane.width < super::outline::NARROW_PANE);
+        let content = if narrow {
+            row()
+                .key(format!("editor-toc-strip-layout-{path}"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(surface)
+                .child(super::outline::strip(editors, doc, lens, t, path))
+        } else {
+            row()
+                .key(format!("editor-toc-layout-{path}"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(surface)
+                .child(super::outline::panel(editors, doc, lens, t, path))
+        };
+        return Some(body.child(content));
     }
     Some(body.child(surface))
 }

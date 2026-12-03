@@ -191,6 +191,7 @@ fn open_html(phone: bool) -> Runtime<Editors> {
     e.open(path, None);
     let read = Read { content: "<p>hi</p>".into(), modified_at: 1.0, content_hash: Some(sha256_hex("<p>hi</p>")) };
     e.step(Event::Loaded { path: path.to_owned(), result: Ok(read) });
+    e.effects.clear();
     let view: fn(&Editors, &mut rune::Cx<Editors>) -> El = if phone { |s, cx| html_view(s, cx, true) } else { |s, cx| html_view(s, cx, false) };
     let mut rt = Runtime::new(e, view, (1000.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -254,4 +255,42 @@ fn a_markdown_preview_asks_the_apps_store_for_its_images_by_file() {
     assert!(asked.borrow().contains(&(path.to_owned(), "assets/turntable.png".to_owned())));
     let broken = rt.elements().iter().any(|e| e.label.as_deref() == Some("Turntable"));
     assert!(broken, "without a picture the image shows its alt text");
+}
+
+fn tap(rt: &mut Runtime<Editors>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element keyed {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.frame(0.032);
+}
+
+#[test]
+fn a_phone_editor_shows_save_and_pressing_it_writes_the_dirty_buffer() {
+    let path = "/p/site/index.html";
+    let mut rt = open_html(true);
+    assert!(rt.find(&format!("editor-save-{path}")).is_some(), "phone Save button");
+    assert!(rt.state.effects.is_empty(), "clean: the button is disabled");
+    rt.update(|e, _| {
+        e.focused = Some(path.to_owned());
+        e.key(path, &KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
+    });
+    rt.frame(0.016);
+    tap(&mut rt, &format!("editor-save-{path}"));
+    assert!(matches!(rt.state.effects.first(), Some(Effect::Write { path: p, .. }) if p == path));
+}
+
+#[test]
+fn a_markdown_file_has_an_outline_panel_whose_rows_jump_and_whose_toggle_hides_it() {
+    let path = "/p/outline.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    assert!(rt.find(&format!("toc-panel-{path}")).is_some(), "wide pane outline");
+    assert!(rt.find(&format!("editor-outline-toggle-{path}")).is_some(), "toolbar outline toggle");
+    assert!(rt.find(&format!("toc-row-{path}-2:Install:0")).is_some(), "nested heading row");
+    tap(&mut rt, &format!("toc-row-{path}-2:Install:0"));
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (3, 1));
+    assert_eq!(rt.state.focused.as_deref(), Some(path));
+    tap(&mut rt, &format!("editor-outline-toggle-{path}"));
+    assert!(rt.find(&format!("toc-panel-{path}")).is_none(), "toggle hides the panel");
+    assert!(!rt.state.toc.open);
 }
