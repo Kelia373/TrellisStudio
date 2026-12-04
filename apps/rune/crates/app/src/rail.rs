@@ -91,6 +91,10 @@ pub struct RailUi {
     pub collapsed_drawn: std::cell::Cell<bool>,
     /// The working copies the collapsed rail watches for its project cards' diff stat.
     pub stat_watches: std::collections::BTreeSet<String>,
+    /// The project or group drag in flight, including its short snap-back lift.
+    pub drag: Option<crate::rail_drag::ProjectDrag>,
+    /// Last-layout rail row geometry for drag hit testing.
+    pub drag_geometry: crate::rail_drag::DragGeometry,
 }
 
 impl State {

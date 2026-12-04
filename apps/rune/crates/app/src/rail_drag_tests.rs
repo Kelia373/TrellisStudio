@@ -1,0 +1,331 @@
+use client::ws::Command;
+use rune::Runtime;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::State;
+use crate::tests::{connected, projects_frame, read_reply, runtime_at, runtime_with};
+use client::ws::Output;
+use troupe_protocol::ws::WsRequestType;
+
+fn desktop() -> Runtime<State> {
+    runtime_at((1280.0, 800.0))
+}
+
+/// `loaded`, with a `Work` group (`g-1`) holding alpha and beta in the project prefs.
+fn grouped() -> Runtime<State> {
+    let mut s = connected();
+    for call in [1, 2, 4, 5] {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(read_reply(3, json!({
+        "projects": {},
+        "groups": [{ "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false }],
+        "order": ["p-a", "p-b", "p-c"]
+    })));
+    s.apply(projects_frame());
+    let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "How does the web client decide", "lastActivityAt": 0.0 });
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([chat]))) });
+    runtime_with(s, (1280.0, 800.0))
+}
+
+/// `loaded` with the rail collapsed to its narrow density.
+fn collapsed() -> Runtime<State> {
+    let mut s = connected();
+    s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
+    for call in 2..=5 {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(projects_frame());
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
+    runtime_with(s, (1280.0, 800.0))
+}
+
+fn order(rt: &Runtime<State>) -> Vec<&str> {
+    rt.state
+        .projects
+        .store
+        .projects
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect()
+}
+
+fn prefs_writes(rt: &Runtime<State>) -> Vec<Value> {
+    rt.state
+        .sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { kind, payload, .. }
+                if *kind == WsRequestType::StoreWrite
+                    && payload["key"].as_str().is_some_and(|k| k.ends_with("/project-prefs")) =>
+            {
+                Some(payload.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn center(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+    rt.find(key).unwrap_or_else(|| panic!("no element keyed {key}"))
+}
+
+/// Press `from`, move to `to` in steps with frames between them, run `during` before the release.
+fn drag(rt: &mut Runtime<State>, from: (f32, f32), to: (f32, f32), during: impl FnOnce(&Runtime<State>)) {
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    for step in 1..=8 {
+        let k = step as f32 / 8.0;
+        rt.pointer_move(from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+        rt.frame(0.016);
+    }
+    during(rt);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.016);
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..40 {
+        rt.frame(0.016);
+    }
+}
+
+#[test]
+fn a_subthreshold_release_clicks_the_project_without_persisting() {
+    let mut rt = desktop();
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-a"));
+    let from = center(&rt, "project-item-p-b");
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    rt.pointer_move(from.0, from.1 + 1.0);
+    rt.frame(0.032);
+    rt.pointer_up(from.0, from.1 + 1.0);
+    rt.frame(0.048);
+    rt.frame(0.064);
+    assert!(rt.state.rail.drag.is_none(), "no drag survives a click");
+    assert_eq!(
+        rt.state.active_project().map(|p| p.id.as_str()),
+        Some("p-b"),
+        "a press inside the threshold is the row's click"
+    );
+    assert!(prefs_writes(&rt).is_empty(), "a click writes nothing");
+}
+
+#[test]
+fn dragging_a_project_down_reorders_and_persists() {
+    let mut rt = desktop();
+    let from = center(&rt, "project-item-p-a");
+    let beta = center(&rt, "project-item-p-b");
+    let to = (from.0, beta.1 + 12.0);
+    drag(&mut rt, from, to, |rt| {
+        let drag = rt.state.rail.drag.as_ref().expect("the drag is in flight");
+        assert!(drag.moving, "the pointer crossed the threshold");
+    });
+    assert_eq!(order(&rt), ["p-b", "p-a", "p-c"], "alpha dropped below beta");
+    let writes = prefs_writes(&rt);
+    assert_eq!(writes.len(), 1, "one project-prefs write");
+    assert_eq!(writes[0]["value"]["data"]["order"], json!(["p-b", "p-a", "p-c"]));
+}
+
+#[test]
+fn dragging_a_project_up_reorders_and_persists() {
+    let mut rt = desktop();
+    let from = center(&rt, "project-item-p-c");
+    let alpha = center(&rt, "project-item-p-a");
+    let to = (from.0, alpha.1 - 10.0);
+    drag(&mut rt, from, to, |_| {});
+    assert_eq!(order(&rt), ["p-c", "p-a", "p-b"]);
+    assert_eq!(prefs_writes(&rt).len(), 1);
+}
+
+#[test]
+fn a_release_without_a_order_change_writes_nothing() {
+    let mut rt = desktop();
+    let from = center(&rt, "project-item-p-b");
+    let to = (from.0, from.1 + 4.0);
+    drag(&mut rt, from, to, |_| {});
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"]);
+    assert!(prefs_writes(&rt).is_empty(), "a no-op drop is not a write");
+}
+
+#[test]
+fn a_release_outside_the_rail_restores_without_persisting() {
+    let mut rt = desktop();
+    let from = center(&rt, "project-item-p-a");
+    let beta = center(&rt, "project-item-p-b");
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    for step in 1..=8 {
+        let k = step as f32 / 8.0;
+        rt.pointer_move(from.0 + (1100.0 - from.0) * k, from.1 + (beta.1 + 12.0 - from.1) * k);
+        rt.frame(0.016);
+    }
+    rt.pointer_up(1100.0, beta.1 + 12.0);
+    settle(&mut rt);
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the order is untouched");
+    assert!(prefs_writes(&rt).is_empty(), "a cancelled drop never writes");
+}
+
+#[test]
+fn the_lift_drops_after_the_snap_back_settles() {
+    let mut rt = desktop();
+    let from = center(&rt, "project-item-p-a");
+    let beta = center(&rt, "project-item-p-b");
+    drag(&mut rt, from, (from.0, beta.1 + 12.0), |_| {});
+    rt.frame(0.1);
+    let Some(Lift::Settling { settle_at, fallback_at }) = rt.state.rail.drag.as_ref().map(|d| d.lift) else {
+        panic!("the lift stays up for the snap-back");
+    };
+    assert!(settle_at < fallback_at, "the snap-back estimate beats the fallback");
+    // `Runtime::new` wires no spec poll, so drive the timer the poll drives in the app.
+    let (changed, wake) = tick(&mut rt.state, settle_at - 0.01);
+    assert!(!changed && wake.is_some(), "the lift holds until the snap-back is due");
+    let (changed, wake) = tick(&mut rt.state, settle_at + 0.01);
+    assert!(changed && wake.is_none(), "the settle timer clears the lift");
+    assert!(rt.state.rail.drag.is_none());
+}
+
+#[test]
+fn the_fallback_clears_a_lift_whose_row_is_gone() {
+    let mut rt = desktop();
+    let from = center(&rt, "project-item-p-a");
+    let beta = center(&rt, "project-item-p-b");
+    drag(&mut rt, from, (from.0, beta.1 + 12.0), |_| {});
+    rt.frame(0.1);
+    let Some(Lift::Settling { fallback_at, .. }) = rt.state.rail.drag.as_ref().map(|d| d.lift) else {
+        panic!("settling");
+    };
+    // The row leaves the tree mid-settle (its project was removed elsewhere): only the
+    // React-compatible 1.2 s fallback may clear the lift.
+    rt.state.projects.store.projects.retain(|p| p.id != "p-a");
+    let (changed, wake) = tick(&mut rt.state, fallback_at - 0.5);
+    assert!(!changed && wake == Some(fallback_at), "a missing row waits for the fallback");
+    let (changed, _) = tick(&mut rt.state, fallback_at + 0.01);
+    assert!(changed);
+    assert!(rt.state.rail.drag.is_none());
+}
+
+#[test]
+fn a_project_dragged_into_a_group_joins_it_and_persists() {
+    let mut rt = grouped();
+    assert!(crate::tests::present(&rt, "rail-group-g-1"));
+    let from = center(&rt, "project-item-p-c");
+    let beta = center(&rt, "project-item-p-b");
+    let to = (beta.0, beta.1 + 4.0);
+    drag(&mut rt, from, to, |_| {});
+    let group = &rt.state.projects.store.groups[0];
+    assert_eq!(group.project_ids, ["p-a", "p-b", "p-c"], "gamma joins the group at the end");
+    assert_eq!(
+        rt.state.projects.store.projects.iter().filter(|p| !group.project_ids.contains(&p.id)).count(),
+        0
+    );
+    assert_eq!(prefs_writes(&rt).len(), 1);
+}
+
+#[test]
+fn reordering_within_a_group_commits_the_group_order() {
+    let mut rt = grouped();
+    let from = center(&rt, "project-item-p-a");
+    let beta = center(&rt, "project-item-p-b");
+    let to = (from.0, beta.1 + 8.0);
+    drag(&mut rt, from, to, |_| {});
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-b", "p-a"]);
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the registry order is untouched");
+    assert_eq!(prefs_writes(&rt).len(), 1);
+}
+
+#[test]
+fn a_project_dragged_out_of_a_group_lands_in_the_root() {
+    let mut rt = grouped();
+    let from = center(&rt, "project-item-p-a");
+    let gamma = center(&rt, "project-item-p-c");
+    let to = (gamma.0, gamma.1 + 8.0);
+    drag(&mut rt, from, to, |_| {});
+    let group = &rt.state.projects.store.groups[0];
+    assert_eq!(group.project_ids, ["p-b"], "alpha left the group");
+    assert_eq!(order(&rt), ["p-c", "p-a", "p-b"], "the root order leads, grouped beta keeps its place after");
+    assert_eq!(prefs_writes(&rt).len(), 1);
+}
+
+#[test]
+fn a_drag_in_the_collapsed_rail_reorders_and_persists() {
+    let mut rt = collapsed();
+    let from = center(&rt, "project-item-p-a");
+    let gamma = center(&rt, "project-item-p-c");
+    let to = (from.0, gamma.1 + 8.0);
+    drag(&mut rt, from, to, |_| {});
+    assert_eq!(order(&rt), ["p-b", "p-c", "p-a"]);
+    assert_eq!(prefs_writes(&rt).len(), 1);
+}
+
+#[test]
+fn a_drag_started_on_a_chat_row_never_reorders_projects() {
+    let mut rt = desktop();
+    let from = center(&rt, "rail-chat-chat-1");
+    let beta = center(&rt, "project-item-p-b");
+    let to = (from.0, beta.1 + 30.0);
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    for step in 1..=8 {
+        let k = step as f32 / 8.0;
+        rt.pointer_move(from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+        rt.frame(0.016);
+    }
+    rt.pointer_up(to.0, to.1);
+    settle(&mut rt);
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"]);
+    assert!(prefs_writes(&rt).is_empty());
+}
+
+/// `loaded`, with two groups.
+fn two_groups() -> Runtime<State> {
+    let mut s = connected();
+    for call in [1, 2, 4, 5] {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(read_reply(3, json!({
+        "projects": {},
+        "groups": [
+            { "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false },
+            { "id": "g-2", "name": "Play", "projectIds": [], "isCollapsed": false }
+        ],
+        "order": ["p-a", "p-b", "p-c"]
+    })));
+    s.apply(projects_frame());
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
+    runtime_with(s, (1280.0, 800.0))
+}
+
+#[test]
+fn groups_reorder_by_their_headers() {
+    let mut rt = two_groups();
+    let from = center(&rt, "rail-group-g-2");
+    let first = center(&rt, "rail-group-g-1");
+    let to = (from.0, first.1 - 8.0);
+    drag(&mut rt, from, to, |_| {});
+    let ids: Vec<&str> = rt.state.projects.store.groups.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(ids, ["g-2", "g-1"], "Play moves above Work");
+    assert_eq!(prefs_writes(&rt).len(), 1);
+}
+
+#[test]
+fn archived_entries_survive_a_group_reorder() {
+    // `merge_visible_order` keeps entries the rail never draws (archived or not yet arrived).
+    let original = vec!["p-x".to_string(), "p-a".to_string(), "p-archived".to_string(), "p-b".to_string()];
+    let visible = vec!["p-a".to_string(), "p-b".to_string()];
+    let reordered = vec!["p-b".to_string(), "p-a".to_string()];
+    assert_eq!(
+        merge_visible_order(&original, &visible, &reordered),
+        vec!["p-x".to_string(), "p-b".to_string(), "p-archived".to_string(), "p-a".to_string()]
+    );
+}
+
+#[test]
+fn reinsert_adjusts_the_index_for_the_removed_row() {
+    let order = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    assert_eq!(reinsert_order(&order, "a", 2), vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+    assert_eq!(reinsert_order(&order, "c", 0), vec!["c".to_string(), "a".to_string(), "b".to_string()]);
+    assert_eq!(reinsert_order(&order, "b", 1), order);
+}

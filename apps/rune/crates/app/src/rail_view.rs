@@ -94,7 +94,12 @@ pub fn body(
         let folded = group.is_collapsed == Some(true);
         if collapsed {
             for project in members {
-                projects = projects.children(project_rows(s, t, project, true, still));
+                projects = projects.child(crate::rail_drag::project_frame(
+                    s,
+                    t,
+                    &project.id,
+                    project_rows(s, t, project, true, still),
+                ));
             }
             continue;
         }
@@ -110,13 +115,23 @@ pub fn body(
         if !folded {
             block = block.pb(4.0).fill(t.colors.row_hover);
             for project in members {
-                block = block.children(project_rows(s, t, project, false, still));
+                block = block.child(crate::rail_drag::project_frame(
+                        s,
+                        t,
+                        &project.id,
+                        project_rows(s, t, project, false, still),
+                    ));
             }
         }
-        grouped = grouped.child(block);
+        grouped = grouped.child(crate::rail_drag::group_frame(s, &group.id, block));
     }
     for project in ungrouped {
-        projects = projects.children(project_rows(s, t, project, collapsed, still));
+        projects = projects.child(crate::rail_drag::project_frame(
+                s,
+                t,
+                &project.id,
+                project_rows(s, t, project, collapsed, still),
+            ));
     }
     if !collapsed {
         projects = projects.child(crate::rail_archive::projects_tail(s, t));
@@ -233,7 +248,7 @@ pub fn body(
         .child(shell::rail_header(t, collapsed, toggle))
         .child(body.scroll(rune::ScrollSpec {
             stick_bottom: false,
-        }))
+        }).on_layout_tx(crate::rail_drag::watch_rail))
         .child(footer)
 }
 
@@ -280,6 +295,7 @@ fn group_row(s: &State, t: &'static Tokens, group: &Group, folded: bool) -> El {
         icon(glyph("ChevronDown"), 12.0).color(c.muted_foreground)
     };
     let id = group.id.clone();
+    let drag_id = group.id.clone();
     let e = row()
         .key(format!("rail-group-{}", group.id))
         .role("button")
@@ -321,6 +337,7 @@ fn group_row(s: &State, t: &'static Tokens, group: &Group, folded: bool) -> El {
     .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
         s.open_group_menu(&menu_id, at)
     })
+    .on_drag(crate::rail_drag::group_drag(drag_id))
 }
 
 /// A project row and, expanded, its chats under it unless the user folded them.
@@ -360,6 +377,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
             let switch = project.id.clone();
             let hover_id = project.id.clone();
             let card_id = project.id.clone();
+            let drag_id = project.id.clone();
             // A press on the open project's row also folds or unfolds its chats.
             let toggles = is_active && !chats.is_empty() && !collapsed;
             let mut project_row = shell::project_row(
@@ -397,6 +415,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
             .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
                 s.open_project_menu(&menu_id, at)
             })
+            .on_drag(crate::rail_drag::project_drag(drag_id))
         }
     };
     let mut out = vec![row_el];
