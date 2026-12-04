@@ -684,6 +684,12 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
         ("browser_tab_clipboard", json!({ "tabId": USER_TAB, "action": "copy", "projectId": "proj-1" })),
         ("browser_tab_dialog", json!({ "tabId": USER_TAB, "dialogId": 1, "action": "accept", "projectId": "proj-1" })),
         ("browser_tab_screenshot", json!({ "tabId": USER_TAB, "projectId": "proj-1" })),
+        ("browser_tab_annotation_inject", json!({ "tabId": USER_TAB, "projectId": "proj-1" })),
+        ("browser_tab_annotation_cmd", json!({
+            "tabId": USER_TAB, "projectId": "proj-1",
+            "command": { "type": "set_active", "active": true }
+        })),
+        ("browser_tab_annotation_outbox", json!({ "tabId": USER_TAB, "projectId": "proj-1" })),
     ] {
         let reply = handle_with_host("ok".into(), req_type, &payload, &owner_env, &rig.host).await;
         assert_eq!(err_code(&reply), "not_found", "owner passes authz on {req_type}");
@@ -712,6 +718,32 @@ async fn project_only_tab_enforces_principal_project_and_controls() {
     )
     .await;
     assert_eq!(err_code(&big_find), "unsupported");
+
+    let big_command = handle_with_host(
+        "bc".into(),
+        "browser_tab_annotation_cmd",
+        &json!({
+            "tabId": USER_TAB,
+            "projectId": "proj-1",
+            "command": {
+                "type": "clear",
+                "ids": (0..33).map(|n| format!("id-{n}")).collect::<Vec<_>>()
+            }
+        }),
+        &owner_env,
+        &rig.host,
+    )
+    .await;
+    assert_eq!(err_code(&big_command), "unsupported");
+    let unknown_outbox_field = handle_with_host(
+        "uo".into(),
+        "browser_tab_annotation_outbox",
+        &json!({ "tabId": USER_TAB, "projectId": "proj-1", "script": "alert(1)" }),
+        &owner_env,
+        &rig.host,
+    )
+    .await;
+    assert_eq!(err_code(&unknown_outbox_field), "unsupported");
 
     #[cfg(debug_assertions)]
     {
@@ -820,6 +852,9 @@ async fn project_only_tab_requires_project_claim_and_auth_class() {
             "browser_tab_input",
             "browser_tab_history",
             "browser_tab_screenshot",
+            "browser_tab_annotation_inject",
+            "browser_tab_annotation_cmd",
+            "browser_tab_annotation_outbox",
         ] {
             let mut payload = json!({
                 "tabId": USER_TAB, "url": "https://example.com", "action": "reload",
@@ -828,17 +863,26 @@ async fn project_only_tab_requires_project_claim_and_auth_class() {
             if let Some(project) = claim {
                 payload["projectId"] = json!(project);
             }
+            payload["command"] = json!({ "type": "set_active", "active": true });
             let obj = payload.as_object_mut().unwrap();
             match req_type {
                 "browser_tab_navigate" => {
                     obj.remove("action");
                     obj.remove("event");
+                    obj.remove("command");
                 }
                 "browser_tab_input" => {
                     obj.remove("action");
                     obj.remove("url");
+                    obj.remove("command");
                 }
                 "browser_tab_history" => {
+                    obj.remove("url");
+                    obj.remove("event");
+                    obj.remove("command");
+                }
+                "browser_tab_annotation_cmd" => {
+                    obj.remove("action");
                     obj.remove("url");
                     obj.remove("event");
                 }
@@ -846,6 +890,7 @@ async fn project_only_tab_requires_project_claim_and_auth_class() {
                     obj.remove("action");
                     obj.remove("url");
                     obj.remove("event");
+                    obj.remove("command");
                 }
             }
             let reply = handle_with_host("r".into(), req_type, &payload, &env, &rig.host).await;
@@ -924,6 +969,20 @@ fn agent_tab_refuses_user_driving_until_the_agent_is_stopped() {
         for (req_type, payload) in &reading {
             let reply = handle_with_host("r".into(), req_type, payload, &env, &rig.host).await;
             assert_eq!(err_code(&reply), "not_found", "read stays allowed: {req_type}");
+        }
+
+        // The annotation overlay never runs in an agent tab, even after Stop:
+        // its pins and DOM bridge would become a page-controlled user channel.
+        for (req_type, payload) in [
+            ("browser_tab_annotation_inject", json!({ "tabId": AGENT_TAB })),
+            ("browser_tab_annotation_cmd", json!({
+                "tabId": AGENT_TAB,
+                "command": { "type": "set_active", "active": true }
+            })),
+            ("browser_tab_annotation_outbox", json!({ "tabId": AGENT_TAB })),
+        ] {
+            let reply = handle_with_host("an".into(), req_type, &payload, &env, &rig.host).await;
+            assert_eq!(err_code(&reply), "forbidden", "agent annotation refused: {req_type}");
         }
 
         // The pane asks the automation host's Stop gate, which Stop latches.
