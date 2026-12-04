@@ -111,6 +111,9 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(key.key, Key::Escape) && s.close_top() {
         return true;
     }
+    if matches!(key.key, Key::Escape) && s.close_peek() {
+        return true;
+    }
     if matches!(key.key, Key::Escape) && s.close_launcher_overlay() {
         return true;
     }

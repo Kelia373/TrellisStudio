@@ -1,7 +1,8 @@
 //! The collapsed rail's hover panels (`RailHoverPanel`, a Radix hover card): a project's chat
 //! peek and a project's icon card. Each opens [`OPEN_DELAY`] after the pointer comes to rest on
 //! its trigger and closes [`CLOSE_DELAY`] after the pointer leaves both the trigger and the
-//! panel, so the pointer can cross the gap between them. One panel shows at a time.
+//! panel, so the pointer can cross the gap between them. Keyboard focus on a trigger opens and
+//! closes it the same way, and Escape closes it at once. One panel shows at a time.
 
 /// `RAIL_HOVER_OPEN_DELAY`: the rail's hover intent, in seconds.
 pub const OPEN_DELAY: f64 = 0.4;
@@ -25,6 +26,11 @@ pub struct Peek {
     pending: Option<(Target, f64)>,
     /// When the shown panel closes, once the pointer left it and its trigger.
     closing: Option<f64>,
+    /// The trigger keyboard focus is on, so a focus move reads as entering and leaving.
+    focused: Option<Target>,
+    /// The chat peek's own "Show more" (`RailChatGroup` with no `expandedKey`): apart from the
+    /// collapsed rail's, and gone when the peek closes.
+    shown_all: bool,
 }
 
 impl Peek {
@@ -55,6 +61,32 @@ impl Peek {
         }
     }
 
+    /// Keyboard focus is now on `target`'s trigger, or on none: Radix's trigger `onFocus` and
+    /// `onBlur` open and close as the pointer entering and leaving it does.
+    pub fn focus(&mut self, target: Option<Target>, now: f64) {
+        if target == self.focused {
+            return;
+        }
+        if let Some(old) = self.focused.take() {
+            self.hover(old, false, now);
+        }
+        if let Some(new) = target.clone() {
+            self.hover(new, true, now);
+        }
+        self.focused = target;
+    }
+
+    /// Whether the chat peek lists all its chats ("Show less").
+    #[must_use]
+    pub fn shown_all(&self) -> bool {
+        self.shown_all
+    }
+
+    /// The chat peek's "Show N more" / "Show less".
+    pub fn toggle_shown_all(&mut self) {
+        self.shown_all = !self.shown_all;
+    }
+
     /// The pointer entered (`on`) or left the shown panel.
     pub fn panel_hover(&mut self, on: bool, now: f64) {
         if self.shown.is_none() {
@@ -63,9 +95,10 @@ impl Peek {
         self.closing = if on { None } else { Some(now + CLOSE_DELAY) };
     }
 
-    /// Closes at once (a chat opened from the peek, the rail expanded).
+    /// Closes at once (a chat opened from the peek, the rail expanded, Escape). Focus stays
+    /// where it was, so it does not reopen the panel until it moves.
     pub fn close(&mut self) {
-        *self = Self::default();
+        *self = Self { focused: self.focused.take(), ..Self::default() };
     }
 
     /// Drops a shown or pending panel whose target `keep` rejects (its project removed, or no
@@ -75,6 +108,7 @@ impl Peek {
         if self.shown.as_ref().is_some_and(|t| !keep(t)) {
             self.shown = None;
             self.closing = None;
+            self.shown_all = false;
             dropped = true;
         }
         if self.pending.as_ref().is_some_and(|(t, _)| !keep(t)) {
@@ -99,6 +133,10 @@ impl Peek {
             } else {
                 self.pending = Some((target, at));
             }
+        }
+        if self.shown != before {
+            // The peek's chat list unmounts with it, and its "Show more" with that.
+            self.shown_all = false;
         }
         self.shown != before
     }

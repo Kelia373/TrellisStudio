@@ -1,7 +1,7 @@
 use client::ws::Output;
 use model::git::DiffStat;
 use model::rail_peek::{OPEN_DELAY, Target};
-use rune::Runtime;
+use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use troupe_protocol::ws::WsWatchName;
 
@@ -49,10 +49,21 @@ fn rest_on(rt: &mut Runtime<State>, key: &str, at: f64) {
     tick(rt, at + OPEN_DELAY);
 }
 
+/// Moves the pointer off the rail and its panels.
+fn leave(rt: &mut Runtime<State>) {
+    rt.pointer_move(1000.0, 700.0);
+    rt.frame(0.1);
+}
+
 fn tick(rt: &mut Runtime<State>, now: f64) {
+    tick_focused(rt, now, None);
+}
+
+/// [`tick`] with keyboard focus on the element keyed `focused`.
+fn tick_focused(rt: &mut Runtime<State>, now: f64, focused: Option<&str>) {
     rt.update_if(|s, _| {
         s.now = now;
-        s.rail_peek_tick(now).0
+        s.rail_peek_tick(now, focused).0
     });
     rt.frame(0.2);
 }
@@ -184,4 +195,88 @@ fn the_expanded_rail_opens_no_hover_panel() {
     rest_on(&mut rt, "project-item-p-a", 5.0);
     assert_eq!(rt.state.rail.peek.shown(), None);
     assert!(!present(&rt, "rail-project-card"));
+}
+
+#[test]
+fn keyboard_focus_on_a_collapsed_chat_opens_the_peek_and_escape_closes_it() {
+    let mut rt = collapsed(3, json!({}));
+    tick_focused(&mut rt, 10.0, Some("rail-chat-chat-1"));
+    tick_focused(&mut rt, 10.3, Some("rail-chat-chat-1"));
+    assert!(!present(&rt, "rail-chat-peek"), "after the same intent delay as hover");
+    tick_focused(&mut rt, 10.0 + OPEN_DELAY, Some("rail-chat-chat-1"));
+    assert_eq!(rt.state.rail.peek.shown(), Some(&Target::Chats("p-a".into())));
+    // Focus moving along the same list keeps it; Escape closes it at once.
+    tick_focused(&mut rt, 11.0, Some("rail-chat-chat-2"));
+    assert!(present(&rt, "rail-chat-peek"));
+    // The app's key hook (`keys::on_key`), as the window routes an unhandled Escape.
+    let escape = KeyEvent { key: Key::Escape, mods: Mods::default() };
+    rt.update_if(|s, tx| crate::keys::on_key(s, &escape, tx));
+    rt.frame(0.016);
+    assert_eq!(rt.state.rail.peek.shown(), None);
+    tick_focused(&mut rt, 12.0, Some("rail-chat-chat-2"));
+    assert_eq!(rt.state.rail.peek.next(), None, "resting focus does not reopen it");
+}
+
+#[test]
+fn focus_on_a_project_icon_opens_its_card_and_blur_closes_it() {
+    let mut rt = collapsed(1, json!({}));
+    tick_focused(&mut rt, 10.0, Some("project-item-p-b"));
+    tick_focused(&mut rt, 10.0 + OPEN_DELAY, Some("project-item-p-b"));
+    assert_eq!(rt.state.rail.peek.shown(), Some(&Target::Card("p-b".into())));
+    tick_focused(&mut rt, 11.0, None);
+    tick_focused(&mut rt, 11.2, None);
+    assert_eq!(rt.state.rail.peek.shown(), None);
+}
+
+#[test]
+fn the_peeks_show_more_is_its_own_and_resets_when_the_peek_closes() {
+    let mut rt = collapsed(7, json!({}));
+    rest_on(&mut rt, "rail-chat-chat-0", 10.0);
+    tap(&mut rt, "rail-peek-show-more-p-a");
+    assert!(present(&rt, "rail-peek-chat-chat-6"));
+    assert_eq!(label(&rt, "rail-peek-show-more-p-a"), "Show less");
+    // The collapsed rail's own list stays folded.
+    assert!(!rt.state.rail.shown_all.contains("p-a"));
+    assert!(!present(&rt, "rail-chat-chat-6"));
+    rt.state.rail.peek.close();
+    leave(&mut rt);
+    rest_on(&mut rt, "rail-chat-chat-0", 20.0);
+    assert_eq!(label(&rt, "rail-peek-show-more-p-a"), "Show 2 more");
+    // And the collapsed rail's "···" leaves the peek folded.
+    rt.state.rail.peek.close();
+    leave(&mut rt);
+    rt.state.rail.shown_all.insert("p-a".into());
+    rt.frame(0.2);
+    rest_on(&mut rt, "rail-chat-chat-0", 30.0);
+    assert_eq!(label(&rt, "rail-peek-show-more-p-a"), "Show 2 more");
+}
+
+#[test]
+fn another_projects_or_a_project_menu_does_not_hold_the_peek() {
+    let mut rt = collapsed(3, json!({}));
+    rest_on(&mut rt, "rail-chat-chat-0", 10.0);
+    rt.state.now = 10.5;
+    leave(&mut rt);
+    // A project menu, or a chat menu for a chat outside the peeked project, holds nothing.
+    rt.state.rail.project = Some("p-a".into());
+    rt.state.overlays.open(crate::rail::PROJECT_MENU);
+    rt.state.rail.chat = Some("elsewhere".into());
+    rt.state.overlays.open(crate::rail::CHAT_MENU);
+    tick(&mut rt, 11.0);
+    assert_eq!(rt.state.rail.peek.shown(), None);
+}
+
+#[test]
+fn a_chat_menu_on_one_of_the_peeked_projects_rows_holds_the_peek() {
+    let mut rt = collapsed(3, json!({}));
+    rest_on(&mut rt, "rail-chat-chat-0", 20.0);
+    rt.state.now = 20.5;
+    leave(&mut rt);
+    rt.state.rail.chat = Some("chat-1".into());
+    rt.state.overlays.open(crate::rail::CHAT_MENU);
+    tick(&mut rt, 21.0);
+    assert_eq!(rt.state.rail.peek.shown(), Some(&Target::Chats("p-a".into())));
+    rt.state.overlays.close(crate::rail::CHAT_MENU);
+    tick(&mut rt, 21.1);
+    assert_eq!(rt.state.rail.peek.shown(), None);
 }

@@ -23,24 +23,37 @@ fn a_rail_drawn_expanded_drops_a_pending_panel() {
     s.peek_hover(Target::Card("p".into()), true);
     assert!(s.rail.peek.next().is_some());
     s.rail.collapsed_drawn.set(false);
-    let (changed, next) = s.rail_peek_tick(1.1);
+    let (changed, next) = s.rail_peek_tick(1.1, None);
     assert!(changed);
     assert_eq!(next, None);
     assert_eq!(s.rail.peek.shown(), None);
 }
 
 #[test]
-fn an_open_row_menu_holds_the_peek() {
+fn a_project_menu_does_not_hold_the_project_card() {
     let mut s = with_project();
     s.peek_hover(Target::Card("p".into()), true);
-    s.rail_peek_tick(1.0);
+    s.rail_peek_tick(1.0, None);
     assert!(s.rail.peek.shown().is_some());
     s.peek_panel_hover(false);
+    s.rail.project = Some("p".into());
     s.overlays.open(crate::rail::PROJECT_MENU);
-    s.rail_peek_tick(2.0);
-    assert!(s.rail.peek.shown().is_some());
-    s.overlays.close(crate::rail::PROJECT_MENU);
-    s.rail_peek_tick(2.1);
+    s.rail_peek_tick(2.0, None);
+    assert_eq!(s.rail.peek.shown(), None);
+}
+
+#[test]
+fn an_archived_project_drops_its_shown_and_pending_panels() {
+    let mut s = with_project();
+    s.peek_hover(Target::Card("p".into()), true);
+    s.rail_peek_tick(1.0, None);
+    assert_eq!(s.rail.peek.shown(), Some(&Target::Card("p".into())));
+    s.now = 1.0;
+    s.peek_hover(Target::Chats("p".into()), true);
+    s.projects.store.projects[0].is_archived = Some(true);
+    let (changed, next) = s.rail_peek_tick(1.1, None);
+    assert!(changed);
+    assert_eq!(next, None);
     assert_eq!(s.rail.peek.shown(), None);
 }
 
@@ -48,10 +61,10 @@ fn an_open_row_menu_holds_the_peek() {
 fn a_removed_project_drops_its_shown_panel() {
     let mut s = with_project();
     s.peek_hover(Target::Card("p".into()), true);
-    s.rail_peek_tick(1.0);
+    s.rail_peek_tick(1.0, None);
     assert_eq!(s.rail.peek.shown(), Some(&Target::Card("p".into())));
     s.projects.store.projects.clear();
-    let (changed, next) = s.rail_peek_tick(1.1);
+    let (changed, next) = s.rail_peek_tick(1.1, None);
     assert!(changed);
     assert_eq!(next, None);
     assert_eq!(s.rail.peek.shown(), None);
@@ -64,11 +77,11 @@ fn a_removed_project_drops_its_pending_panel() {
     s.peek_hover(Target::Card("p".into()), true);
     assert!(s.rail.peek.next().is_some());
     s.projects.store.projects.clear();
-    let (changed, next) = s.rail_peek_tick(1.1);
+    let (changed, next) = s.rail_peek_tick(1.1, None);
     assert!(changed);
     assert_eq!(next, None);
     assert_eq!(s.rail.peek.next(), None);
-    assert_eq!(s.rail_peek_tick(2.0).0, false);
+    assert!(!s.rail_peek_tick(2.0, None).0);
     assert_eq!(s.rail.peek.shown(), None);
 }
 
@@ -76,7 +89,7 @@ fn a_removed_project_drops_its_pending_panel() {
 fn a_chat_peek_with_no_chats_left_is_dropped() {
     let mut s = with_project();
     s.peek_hover(Target::Chats("p".into()), true);
-    let (changed, _) = s.rail_peek_tick(1.0);
+    let (changed, _) = s.rail_peek_tick(1.0, None);
     assert!(changed);
     assert_eq!(s.rail.peek.shown(), None);
     assert_eq!(s.rail.peek.next(), None);

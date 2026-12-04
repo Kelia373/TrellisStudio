@@ -695,7 +695,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_html_preview = state.pump_html_previews(now);
     let next_terminal_layout = state.terminal_layout_tick();
     let (live_changed, next_live) = state.rail_live_tick(now);
-    let (peek_changed, next_peek) = state.rail_peek_tick(now);
+    let (peek_changed, next_peek) = state.rail_peek_tick(now, focused.as_deref());
     changed |= peek_changed;
     state.rail_read_marker();
     let next_read = state.rail_read_tick(now);

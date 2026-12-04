@@ -93,3 +93,51 @@ fn retain_drops_a_rejected_shown_or_pending_target() {
     assert!(p.retain(|_| false));
     assert_eq!(p.next(), None);
 }
+
+#[test]
+fn focus_on_a_trigger_opens_after_the_delay_and_moving_it_off_closes() {
+    let mut p = Peek::default();
+    p.focus(Some(chats("a")), 0.0);
+    assert!(!p.tick(OPEN_DELAY - 0.01, false));
+    assert!(p.tick(OPEN_DELAY, false));
+    assert_eq!(p.shown(), Some(&chats("a")));
+    // Focus moving within the same trigger is no change.
+    p.focus(Some(chats("a")), 1.0);
+    assert_eq!(p.next(), None);
+    p.focus(None, 1.0);
+    assert!(p.tick(1.0 + CLOSE_DELAY, false));
+    assert_eq!(p.shown(), None);
+}
+
+#[test]
+fn escape_closes_a_focused_panel_and_it_stays_closed_while_focus_rests() {
+    let mut p = Peek::default();
+    p.focus(Some(chats("a")), 0.0);
+    p.tick(OPEN_DELAY, false);
+    p.close();
+    assert_eq!(p.shown(), None);
+    p.focus(Some(chats("a")), 1.0);
+    assert_eq!(p.next(), None);
+    // Focus leaving and coming back opens it again.
+    p.focus(None, 2.0);
+    p.focus(Some(chats("a")), 2.0);
+    assert_eq!(p.next(), Some(2.0 + OPEN_DELAY));
+}
+
+#[test]
+fn the_peeks_show_more_resets_when_the_peek_closes() {
+    let mut p = Peek::default();
+    p.hover(chats("a"), true, 0.0);
+    p.tick(OPEN_DELAY, false);
+    p.toggle_shown_all();
+    assert!(p.shown_all());
+    p.hover(chats("a"), false, 1.0);
+    p.tick(1.0 + CLOSE_DELAY, false);
+    assert!(!p.shown_all());
+    p.hover(chats("a"), true, 2.0);
+    p.tick(2.0 + OPEN_DELAY, false);
+    assert!(!p.shown_all());
+    p.toggle_shown_all();
+    p.close();
+    assert!(!p.shown_all());
+}

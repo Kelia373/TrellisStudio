@@ -561,7 +561,8 @@ pub(crate) fn hidden_count(total: usize, pinned: Option<usize>) -> usize {
 pub(crate) fn chat_list(s: &State, t: &'static Tokens, key: &str, chats: Vec<&Chat>, nested: bool, peek: bool) -> Vec<El> {
     let open = crate::view::active_chat_session(s);
     let pinned = open.as_deref().and_then(|id| chats.iter().position(|c| c.session_id == id));
-    let all = s.rail.shown_all.contains(key);
+    // The peek's list keeps its own "Show more", which goes with the peek (no `expandedKey`).
+    let all = if peek { s.rail.peek.shown_all() } else { s.rail.shown_all.contains(key) };
     let hidden = hidden_count(chats.len(), pinned);
     let mut out: Vec<El> = chats
         .iter()
@@ -602,7 +603,9 @@ fn show_more(t: &'static Tokens, key: &str, hidden: usize, all: bool, nested: bo
                 .single_line(),
         )
         .on_press(move |s: &mut State| {
-            if !s.rail.shown_all.remove(&list) {
+            if peek {
+                s.rail.peek.toggle_shown_all();
+            } else if !s.rail.shown_all.remove(&list) {
                 s.rail.shown_all.insert(list.clone());
             }
         })

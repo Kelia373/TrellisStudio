@@ -22,18 +22,52 @@ impl State {
         self.rail.peek.panel_hover(on, now);
     }
 
+    /// Escape closes the shown hover panel at once (Radix `onEscapeKeyDown`). True when one was
+    /// shown.
+    pub(crate) fn close_peek(&mut self) -> bool {
+        if self.rail.peek.shown().is_none() {
+            return false;
+        }
+        self.rail.peek.close();
+        log::debug!("[rail] hover panel closed by Escape");
+        true
+    }
+
+    /// The collapsed-rail trigger the focused element (by key) belongs to: a project icon opens
+    /// its card, a chat icon or the "···" its project's chat peek.
+    fn focused_trigger(&self, focused: Option<&str>) -> Option<Target> {
+        let key = focused?;
+        if let Some(id) = key.strip_prefix("project-item-") {
+            return Some(Target::Card(id.to_owned()));
+        }
+        if let Some(id) = key.strip_prefix("rail-show-more-") {
+            return Some(Target::Chats(id.to_owned()));
+        }
+        let sid = key.strip_prefix("rail-chat-")?;
+        let project = self
+            .projects
+            .store
+            .projects
+            .iter()
+            .find(|p| self.rail_project_chats(p).iter().any(|c| c.session_id == sid))?;
+        Some(Target::Chats(project.id.clone()))
+    }
+
     /// Opens and closes the hover panels that came due, and keeps the diff-stat watches on the
-    /// open projects while the rail is collapsed. Returns whether a panel changed and when to
-    /// run again.
-    pub(crate) fn rail_peek_tick(&mut self, now: f64) -> (bool, Option<f64>) {
+    /// open projects while the rail is collapsed. `focused` is the focused element's key, whose
+    /// trigger opens its panel as hovering does. Returns whether a panel changed and when to run
+    /// again.
+    pub(crate) fn rail_peek_tick(&mut self, now: f64, focused: Option<&str>) -> (bool, Option<f64>) {
         let collapsed = self.rail.collapsed_drawn.get();
         let mut changed = false;
+        let trigger = if collapsed { self.focused_trigger(focused) } else { None };
+        self.rail.peek.focus(trigger, now);
         if !collapsed && (self.rail.peek.shown().is_some() || self.rail.peek.next().is_some()) {
             self.rail.peek.close();
             changed = true;
         }
-        // A panel whose project went away (or has no chats left to peek at) has no trigger or
-        // panel on screen to fire the pointer leave, so drop it here.
+        // A panel whose project went away (archived, or removed, or has no chats left to peek
+        // at) has no trigger or panel on screen to fire the pointer leave, so drop it here.
         let mut peek = std::mem::take(&mut self.rail.peek);
         let dropped = peek.retain(|t| self.peek_target_drawable(t));
         self.rail.peek = peek;
@@ -41,8 +75,7 @@ impl State {
             log::debug!("[rail] hover panel dropped: its project or chats are gone");
             changed = true;
         }
-        // A row menu opened from a panel keeps the panel up meanwhile.
-        let hold = self.overlays.is_open(crate::rail::CHAT_MENU) || self.overlays.is_open(crate::rail::PROJECT_MENU);
+        let hold = self.peek_held();
         if self.rail.peek.tick(now, hold) {
             log::debug!("[rail] hover panel {}", if self.rail.peek.shown().is_some() { "opened" } else { "closed" });
             changed = true;
@@ -51,11 +84,26 @@ impl State {
         (changed, self.rail.peek.next_wake(now, hold))
     }
 
-    /// Whether `target`'s panel can still draw: its project is open and, for the chat peek, it
-    /// has chats shown (`RailProjectChats` unmounts with no cards or a hidden list).
+    /// A chat menu opened on one of the chat peek's project's rows keeps the peek up meanwhile
+    /// (`open={peekOpen || chatMenuOpen}` in that project's `RailProjectChats`). The project
+    /// card and other projects' menus hold nothing.
+    fn peek_held(&self) -> bool {
+        let Some(Target::Chats(id)) = self.rail.peek.shown() else { return false };
+        if !self.overlays.is_open(crate::rail::CHAT_MENU) {
+            return false;
+        }
+        let Some(sid) = self.rail.chat.as_deref() else { return false };
+        let Some(project) = self.projects.store.projects.iter().find(|p| p.id == *id) else { return false };
+        self.rail_project_chats(project).iter().any(|c| c.session_id == sid)
+    }
+
+    /// Whether `target`'s panel can still draw: its project is drawn on the rail (present and
+    /// not archived) and, for the chat peek, it has chats shown (`RailProjectChats` unmounts
+    /// with no cards or a hidden list).
     fn peek_target_drawable(&self, target: &Target) -> bool {
         let (Target::Chats(id) | Target::Card(id)) = target;
-        let Some(project) = self.projects.store.projects.iter().find(|p| p.id == *id) else { return false };
+        let drawn = self.projects.store.projects.iter().find(|p| p.id == *id && p.is_archived != Some(true));
+        let Some(project) = drawn else { return false };
         match target {
             Target::Card(_) => true,
             Target::Chats(_) => {
