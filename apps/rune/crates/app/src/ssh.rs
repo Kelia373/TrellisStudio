@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use model::ssh::sftp::{self, Entry};
-use model::ssh::{Effect, HostKeyPrompt, Opened, Profile, SessionEnd, SessionError, Transfer};
+use model::ssh::{Effect, HOSTS_TAB, HostKeyPrompt, Opened, Profile, SessionEnd, SessionError, Transfer};
 use rune::{FileDialogOptions, TextEdit, Tx};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsRequestType, WsWatchName};
@@ -422,6 +422,45 @@ impl State {
         }
         log::info!("[ssh] leaving the workspace for a project action");
         self.close_ssh_workspace();
+    }
+
+    /// The workspace tab shortcuts while SSH owns the main area
+    /// (`use-workspace-keyboard.ts`): close and cycle act on the SSH tabs, and New tab
+    /// returns to Hosts so the user picks the host to connect to. Like classic, an open
+    /// agent launcher keeps the shortcut for itself.
+    pub(crate) fn ssh_workspace_shortcut(&mut self, id: &str) -> bool {
+        if !self.ssh.model.workspace_open
+            || !self.ssh_available()
+            || self.workspace.tree().agent_launcher_pane_id.is_some()
+        {
+            return false;
+        }
+        let handled = match id {
+            "closeTab" => {
+                let tab = self.ssh.model.active_tab.clone();
+                if tab != HOSTS_TAB {
+                    self.ssh_request_close(&tab);
+                }
+                true
+            }
+            "nextTerminal" => {
+                self.ssh.model.cycle_tab(true);
+                true
+            }
+            "prevTerminal" => {
+                self.ssh.model.cycle_tab(false);
+                true
+            }
+            "newTerminal" => {
+                self.ssh.model.set_active_tab(HOSTS_TAB);
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            log::info!("[ssh] workspace shortcut handled in the SSH tabs");
+        }
+        handled
     }
 
     pub(crate) fn ssh_connect(&mut self, profile_id: &str) {

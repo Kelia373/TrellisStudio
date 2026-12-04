@@ -40,6 +40,7 @@ pub(super) fn now_u64() -> u64 {
 impl State {
     /// Opens a new browser tab in `pane` (or the active pane), optionally navigating to `url`.
     pub fn open_browser_tab(&mut self, pane: Option<String>, url: Option<String>) {
+        self.leave_ssh_workspace_if_open();
         let Some(project_id) = self.active_project().map(|p| p.id.clone()) else {
             self.toast_error("Browser unavailable", "Select a project first.");
             return;

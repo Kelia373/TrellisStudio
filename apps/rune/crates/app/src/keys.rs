@@ -210,6 +210,9 @@ impl State {
         if let Some(fixed) = QUICK.iter().chain(OTHER.iter()).find(|q| **q == id) {
             self.keys.fired.push(fixed);
         }
+        if self.ssh_workspace_shortcut(id) {
+            return;
+        }
         match id {
             "sidebarToggle" => {
                 let expanded = self.layout.record.rail_expanded;
