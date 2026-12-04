@@ -36,6 +36,8 @@ mod composer_fold_tests;
 #[cfg(test)]
 mod composer_slash_tests;
 #[cfg(test)]
+mod composer_focus_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -77,6 +79,7 @@ mod composer;
 mod composer_agents;
 mod composer_attach;
 mod composer_fold;
+mod composer_focus;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -612,6 +615,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Before `sync_new_chat`, so the launcher New chat opened gets its focus this poll.
     changed |= state.run_workspace_requests();
     state.sync_new_chat(tx);
+    state.composer_focus_on_show(tx);
     state.launcher_warm();
     state.link_previews_tick();
     state.project_icons_tick();

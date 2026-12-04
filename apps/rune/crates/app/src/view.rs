@@ -78,6 +78,8 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     ui::overlay::history::sync(s.overlays.depth());
     let size = cx.layout_size(ROOT);
     let phone = size.is_some_and(|[w, _]| w <= PHONE_MAX_WIDTH);
+    // A chat that shows on the phone shell leaves focus alone (`composer_focus`).
+    s.composer.focus_on_show.phone.set(phone);
     let window = size.map_or((1280.0, 800.0), |[w, h]| (w, h));
     let root = row().key(ROOT).w_full().h_full().fill(t.colors.background);
     if let Some(screen) = crate::first_run_view::screen(s, t, phone, layer) {
