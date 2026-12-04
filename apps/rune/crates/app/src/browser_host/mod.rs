@@ -395,15 +395,21 @@ impl State {
             .tabs
             .get(tab_id)
             .is_some_and(|t| t.loading);
-        let loaded = was_loading && !view.loading;
+        let prev_epoch = self.browser.session.tabs.get(tab_id).map(|t| t.epoch);
+        // A new epoch is a new document even when the host never reported it
+        // loading (a fast same-tab replacement): the old focus report, outbox
+        // poll and overlay injection all belonged to the previous document.
+        let epoch_changed = prev_epoch.is_some_and(|prev| prev != view.epoch);
         let loading_now = view.loading;
+        let new_document = loading_now || epoch_changed;
+        let loaded = !loading_now && (was_loading || epoch_changed);
         step_session(
             &mut self.browser.session,
             SessionEvent::ApplyView(view),
             now_u64(),
         );
         self.browser_dialog_changed(tab_id);
-        if loading_now && let Some(rt) = self.browser.panes.get_mut(tab_id) {
+        if new_document && let Some(rt) = self.browser.panes.get_mut(tab_id) {
             rt.annotation_injected = false;
             rt.annotation_outbox_inflight = false;
             rt.page_takes_text = None;

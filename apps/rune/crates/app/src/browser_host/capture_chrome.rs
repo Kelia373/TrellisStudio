@@ -49,7 +49,7 @@ fn small_button(
 
 impl State {
     /// Runs the annotate-mode letter shortcut `key` (C comment, R rectangle,
-    /// M ruler, P pause, H hide pins) and reports whether it was one. React
+    /// M ruler, P pause, H hide pins outside ruler mode) and reports whether it was one. React
     /// skips them when a modifier is held or the focused target is an input,
     /// textarea or editable region. Rune sees page focus only through the
     /// overlay's outbox reports, so a letter is a shortcut only once a report
@@ -73,6 +73,18 @@ impl State {
         let rune::Key::Text(typed) = &key.key else {
             return false;
         };
+        let ruler = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .is_some_and(|tab| tab.annotate_tool == AnnotateTool::Ruler);
+        // In ruler mode the page overlay owns H and V: its window keydown adds
+        // a horizontal or vertical guide (agentation-toolbar entry.tsx), so the
+        // key reaches the page instead of hiding pins.
+        if ruler && matches!(typed.as_str(), "h" | "H" | "v" | "V") {
+            return false;
+        }
         match typed.as_str() {
             "c" | "C" => self.browser_select_annotation_tool(tab_id, AnnotateTool::Comment),
             "r" | "R" => self.browser_select_annotation_tool(tab_id, AnnotateTool::Rectangle),

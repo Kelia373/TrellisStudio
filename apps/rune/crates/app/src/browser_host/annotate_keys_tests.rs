@@ -233,3 +233,85 @@ fn a_late_outbox_reply_from_the_previous_document_is_dropped() {
     assert_eq!(s.browser.panes[&tab].page_takes_text, Some(false));
     assert!(!s.browser.panes[&tab].annotation_outbox_inflight);
 }
+
+#[test]
+fn a_new_epoch_without_loading_forgets_the_old_documents_focus_report() {
+    let (mut s, tab) = annotating_tab();
+    let mut tx = rune::Tx::default();
+    // Epoch 1 reports nothing editable, with a poll still in flight.
+    let call = poll(&mut s, &tab);
+    reply(&mut s, call, json!({ "items": [], "editable": false }));
+    let _inflight = poll(&mut s, &tab);
+    assert_eq!(s.browser.panes[&tab].page_takes_text, Some(false));
+    assert!(s.browser.panes[&tab].annotation_outbox_inflight);
+
+    // The replacement document arrives as epoch 2 with no loading phase.
+    push_view(
+        &mut s,
+        json!({ "tabId": "host-tab-1", "url": "http://127.0.0.1:8199/test", "title": "Test",
+                "loading": false, "agentControlled": false, "epoch": 2 }),
+    );
+    assert_eq!(s.browser.session.tabs[&tab].epoch, Some(2));
+    assert_eq!(s.browser.panes[&tab].page_takes_text, None);
+    assert!(!s.browser.panes[&tab].annotation_outbox_inflight);
+    assert_eq!(
+        count(&s, "browser_tab_annotation_inject"),
+        1,
+        "the overlay is injected into the new document"
+    );
+
+    // Typing "c" into the new document's autofocus input reaches the page.
+    assert_eq!(
+        s.browser_key_event(&tab, &letter("c"), true, &mut tx),
+        KeyDisposition::Forward
+    );
+    assert_eq!(tool(&s, &tab), AnnotateTool::Comment);
+    assert_eq!(count(&s, "browser_tab_annotation_cmd"), 0);
+}
+
+#[test]
+fn in_ruler_mode_h_and_v_reach_the_overlay_and_pins_stay_visible() {
+    let (mut s, tab) = annotating_tab();
+    let mut tx = rune::Tx::default();
+    let call = poll(&mut s, &tab);
+    reply(&mut s, call, json!({ "items": [], "editable": false }));
+    assert_eq!(
+        s.browser_key_event(&tab, &letter("m"), true, &mut tx),
+        KeyDisposition::Handled
+    );
+    assert_eq!(tool(&s, &tab), AnnotateTool::Ruler);
+    s.sync.sent.clear();
+
+    // The overlay's own keydown adds the guide (H horizontal, V vertical).
+    for c in ["h", "H", "v", "V"] {
+        assert_eq!(
+            s.browser_key_event(&tab, &letter(c), true, &mut tx),
+            KeyDisposition::Forward,
+            "{c} reaches the page overlay"
+        );
+    }
+    assert_eq!(pins_and_pause(&s, &tab), (false, false));
+    assert_eq!(count(&s, "browser_tab_annotation_cmd"), 0);
+    assert_eq!(tool(&s, &tab), AnnotateTool::Ruler);
+}
+
+#[test]
+fn in_comment_mode_h_toggles_hide_pins() {
+    let (mut s, tab) = annotating_tab();
+    let mut tx = rune::Tx::default();
+    let call = poll(&mut s, &tab);
+    reply(&mut s, call, json!({ "items": [], "editable": false }));
+    assert_eq!(tool(&s, &tab), AnnotateTool::Comment);
+    assert_eq!(
+        s.browser_key_event(&tab, &letter("h"), true, &mut tx),
+        KeyDisposition::Handled
+    );
+    assert_eq!(pins_and_pause(&s, &tab), (true, false));
+    assert_eq!(count(&s, "browser_tab_annotation_cmd"), 1);
+    // V is no shortcut outside ruler mode.
+    assert_eq!(
+        s.browser_key_event(&tab, &letter("v"), true, &mut tx),
+        KeyDisposition::Forward
+    );
+    assert_eq!(pins_and_pause(&s, &tab), (true, false));
+}
