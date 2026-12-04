@@ -572,11 +572,18 @@ impl State {
                 }
             },
             BrowserWsPending::Navigate { tab_id, generation } => {
-                if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
+                // A reply from an older generation was overtaken by a later reload: its
+                // failure must not mark the page the newer navigate loaded.
+                let current = self.browser.panes.get_mut(&tab_id).is_none_or(|rt| {
                     rt.reload_committed(generation, result.is_ok());
-                }
+                    rt.console_generation == generation
+                });
                 if let Err(e) = result {
                     log::warn!("[browser] browser_tab_navigate failed: {}", e.code);
+                    if !current {
+                        log::info!("[browser] ignoring a superseded navigate failure");
+                        return;
+                    }
                     let host = self
                         .browser
                         .session

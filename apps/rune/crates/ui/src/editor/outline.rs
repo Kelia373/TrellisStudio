@@ -197,10 +197,26 @@ fn heading_row<S: 'static>(
             .on_press(move |s: &mut S| lens(s).toggle_toc_collapsed(&toggle_path, &toggle_key))
             .child(icon(chevron, 12.0).color(c.muted_foreground).a11y_hidden());
     }
+    let key_path = path.to_owned();
+    let key_heading = key.clone();
+    let (parent, collapsed) = (item.parent, item.collapsed);
     let mut e = row()
         .key(format!("toc-row-{path}-{}", item.heading.key))
         .role("button")
         .label(text_value.clone())
+        // `OutlineList`'s ArrowLeft collapses an open parent, ArrowRight opens a closed one;
+        // other keys (and Left/Right on a leaf) bubble to the list's roving focus.
+        .on_key(move |s: &mut S, ev: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            let toggles = match ev.key {
+                rune::Key::Left => parent && !collapsed,
+                rune::Key::Right => parent && collapsed,
+                _ => false,
+            };
+            if toggles {
+                lens(s).toggle_toc_collapsed(&key_path, &key_heading);
+            }
+            toggles
+        })
         .h(28.0)
         .w_full()
         .pl(6.0 + depth * 12.0)
@@ -228,6 +244,12 @@ fn heading_row<S: 'static>(
                 .min_w(0.0)
                 .grow(1.0),
         );
+    if parent {
+        // `aria-expanded` on the row: the disclosure state reaches the accessible tree.
+        e = e.expanded(!collapsed);
+    }
+    // The roving tab stop sits on the active heading, as `OutlineList`'s `focusIndex`.
+    e = e.focus_selected(active);
     if item.collapsed && item.hidden > 0 {
         e = e.child(
             text(item.hidden.to_string())
@@ -411,6 +433,10 @@ pub(super) fn panel<S: 'static>(
             .pb(8.0)
             .child(
                 col()
+                    .key(format!("toc-rows-{path}"))
+                    .role("list")
+                    .label("On this page")
+                    .focus_group()
                     .w_full()
                     .border_sides([0.0, 0.0, 0.0, 1.0], c.border)
                     .children(list_rows),
@@ -573,7 +599,15 @@ pub(super) fn strip<S: 'static>(
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .children(list_rows),
+                .child(
+                    col()
+                        .key(format!("toc-strip-rows-{path}"))
+                        .role("list")
+                        .label("On this page")
+                        .focus_group()
+                        .w_full()
+                        .children(list_rows),
+                ),
         );
     }
     strip

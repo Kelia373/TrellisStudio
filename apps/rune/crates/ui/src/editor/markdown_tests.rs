@@ -332,3 +332,65 @@ fn a_read_only_buffer_keeps_the_phone_save_button_disabled() {
     tap(&mut rt, &format!("editor-save-{path}"));
     assert!(rt.state.effects.iter().all(|e| !matches!(e, Effect::Write { .. })), "a read-only buffer is not written");
 }
+
+fn row_info(rt: &Runtime<Editors>, key: &str) -> Option<rune::ElementInfo> {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn focused_key(rt: &Runtime<Editors>) -> Option<String> {
+    rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+}
+
+fn press(rt: &mut Runtime<Editors>, key: Key) {
+    rt.key(KeyEvent { key, mods: Mods::default() });
+    rt.frame(0.016);
+    rt.frame(0.032);
+}
+
+#[test]
+fn a_focused_outline_parent_collapses_with_left_and_expands_with_right() {
+    let path = "/p/keys.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    let parent = format!("toc-row-{path}-1:Guide:0");
+    let child = format!("toc-row-{path}-2:Install:0");
+    let focus = parent.clone();
+    rt.update(move |_, tx| tx.focus(focus, true));
+    rt.frame(0.016);
+    assert_eq!(focused_key(&rt).as_deref(), Some(parent.as_str()));
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true));
+
+    press(&mut rt, Key::Left);
+    assert!(row_info(&rt, &child).is_none(), "Left hides the children");
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(false));
+    assert_eq!(focused_key(&rt).as_deref(), Some(parent.as_str()), "focus stays on the parent");
+    press(&mut rt, Key::Left);
+    assert!(row_info(&rt, &child).is_none(), "Left on a collapsed parent does nothing");
+
+    press(&mut rt, Key::Right);
+    assert!(row_info(&rt, &child).is_some(), "Right shows the children again");
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true));
+    press(&mut rt, Key::Right);
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true), "Right on an open parent does nothing");
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (1, 1), "disclosure keys never jump");
+}
+
+#[test]
+fn outline_arrows_move_focus_and_a_leaf_ignores_left_and_right() {
+    let path = "/p/leaf.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    let parent = format!("toc-row-{path}-1:Guide:0");
+    let child = format!("toc-row-{path}-2:Install:0");
+    let focus = parent.clone();
+    rt.update(move |_, tx| tx.focus(focus, true));
+    rt.frame(0.016);
+    press(&mut rt, Key::Down);
+    assert_eq!(focused_key(&rt).as_deref(), Some(child.as_str()), "Down moves to the next heading");
+    assert_eq!(row_info(&rt, &child).expect("leaf row").expanded, None, "a leaf has no aria-expanded");
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Right);
+    assert_eq!(focused_key(&rt).as_deref(), Some(child.as_str()));
+    assert!(row_info(&rt, &child).is_some());
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true), "a leaf's arrows leave its parent open");
+    press(&mut rt, Key::Up);
+    assert_eq!(focused_key(&rt).as_deref(), Some(parent.as_str()), "Up moves back");
+}

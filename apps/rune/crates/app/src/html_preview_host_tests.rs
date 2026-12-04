@@ -439,3 +439,22 @@ fn a_new_document_entry_polled_before_the_commit_shows_once_its_tab_view_arrives
     console_reply(&mut s, 1, json!([{ "seq": 2, "epoch": 2, "level": "log", "text": "more" }]), 2);
     assert_eq!(console_texts(&s, &tab), [(1, "new".to_owned()), (2, "more".to_owned())]);
 }
+
+#[test]
+fn an_older_reload_failing_after_a_newer_one_committed_leaves_no_load_error() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    s.browser_show_preview(&tab, "token", 2);
+    s.browser_show_preview(&tab, "token", 3);
+    let newer = nth_call(&s, "browser_tab_navigate", 1);
+    s.apply(client::ws::Output::Reply { call: newer, result: Ok(Some(json!({}))) });
+    assert!(s.browser.session.tabs[&tab].load_error.is_none());
+    fail_navigate(&mut s, 0);
+    assert!(s.browser.session.tabs[&tab].load_error.is_none(), "reload B stays successful");
+
+    // A failure of the current generation still shows.
+    s.browser_show_preview(&tab, "token", 4);
+    fail_navigate(&mut s, 2);
+    let error = s.browser.session.tabs[&tab].load_error.clone().expect("current reload's failure");
+    assert_eq!(error.code, "not_found");
+    assert_eq!(error.message, "the preview session is closed");
+}
