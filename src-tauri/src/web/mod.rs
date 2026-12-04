@@ -1,4 +1,3 @@
-pub mod push;
 //! Web ACP Agent runtime — headless server + browser client support.
 //!
 //! This module owns the transport-neutral seams the `acp` dispatcher emits
@@ -15,6 +14,7 @@ pub mod push;
 //! Auth / sandbox land in later stories. The WS relay protocol (envelope, seq,
 //! event log, cursor, tiers) is [`ws`] (Story 1.4).
 
+pub mod push;
 pub mod agent_reaper;
 #[cfg(test)]
 mod agent_reaper_tests;

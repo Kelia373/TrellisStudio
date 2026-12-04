@@ -46,11 +46,6 @@ impl VapidKey {
                 tracing::info!("created host VAPID key");
                 #[cfg(unix)]
                 fs::File::open(&dir)?.sync_all()?;
-                Ok(()) => tracing::info!("created host VAPID key"),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
-                    Err(e) => return Err(e.into()),
-                }
-                fs::File::open(&dir)?.sync_all()?;
                 Ok(())
             })();
             let _ = fs::remove_file(temp);
