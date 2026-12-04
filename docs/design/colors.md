@@ -28,18 +28,19 @@ The default dark theme (`termul`) paints neutrals from an explicit ramp. Other t
 | `ring` | Theme ink (keycap highlight, not focus) | Bone |
 | `focus-ring` | Keyboard focus edge | A tint of `ring` lifted until it reaches 4:1 on card, background and popover |
 
-The default light theme (`termul-light`) uses Interfere neutrals. The page is `#fcfcfc`, and cards and popovers are white `#ffffff`, so raised panes separate by elevation (`--elevation-*`, Interfere s-default / s-large / s-extra-large) as well as `border-border`. Brand is the same blue family as Troupe dark: fill `#0d74ce` with white text, hover `#0e6abe`, pressed `#0e60ae`. `--primary` text resolves to `#026ec6`: the AA solver darkens `#0d74ce` so it also clears 4.5:1 on the `secondary` wash (`#0d74ce` on `#f0f0f0` is about 4.3:1). `--accent` is the brand fill, not maroon. Status hues stay. Other families keep derived surfaces.
+The default light theme (`termul-light`) uses pure neutral grays (chroma 0, no blue cast). The main panel, cards and popovers are white `#ffffff`, and the rail sits one step down on `#f5f5f5`, split by a 0.5px hairline. Raised items stay white and take their edge from a tactile shadow ring drawn in the ink `#171717` (`--keycap-shadow`, `--shadow-control`, `--elevation-*`), not from a fill change. Brand is the same blue family as Troupe dark: fill `#0d74ce` with white text, hover `#0e6abe`, pressed `#0e60ae`. `--primary` text resolves to `#026ec6`: the AA solver darkens `#0d74ce` so it also clears 4.5:1 on the `secondary` wash (`#0d74ce` on `#f0f0f0` is about 4.3:1). `--accent` is the brand fill, not maroon. Status hues stay. Other families keep derived surfaces.
 
 | Token | Role | Source |
 | --- | --- | --- |
-| `background`, `terminal-bg` | Page canvas | Interfere page `#fcfcfc` |
+| `background`, `terminal-bg` | Main panel and terminal | White `#ffffff` |
 | `card`, `popover` | Raised panels | Container `#ffffff` |
-| `sidebar-background` | Sidebar and shell | `#f6f6f6` |
+| `sidebar-background` | Rail and shell | `#f5f5f5` |
 | `secondary` | Hover wash | `#f0f0f0` |
-| `muted` | Quiet well | `#f2f2f2` |
-| `border` / `input` | Hairline / input edge | `#ededed` / `#d9d9d9` |
-| `foreground` | Primary copy | gray-12 `#202020` |
-| `secondary-foreground`, `muted-foreground` | Secondary and muted copy | gray-11 `#646464` (5.5:1 on the shell) |
+| `muted` | Quiet well, composer tray | `#f3f3f3` |
+| `border` / `input` | 0.5px hairline / input edge | `#e3e3e3` / `#e0e0e0` |
+| `foreground` | Primary copy | `#171717` (17.9:1 on white) |
+| `secondary-foreground` | Row labels, tab titles | `#4d4d4d` (7.8:1 on the rail) |
+| `muted-foreground` | Meta, timestamps, icons | `#6b6b6b` (4.9:1 on the rail) |
 
 `--primary`, `--success`, `--warning`, and `--destructive` are text-on-card tokens (AA-shifted). Solid primary / success / destructive buttons use `bg-primary-fill` / `bg-success-fill` / `bg-destructive-fill` with matching `*-foreground`. Solid warning buttons use `bg-warning text-warning-foreground`. Do not use `--accent` for new state. In Troupe themes it is the solid brand fill. Selection, hover and focus are neutral (see State). Washes stay on the text token (`bg-primary/10 text-primary`).
 
