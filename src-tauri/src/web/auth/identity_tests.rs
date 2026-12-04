@@ -8,6 +8,7 @@ fn identity_restart_reset_and_fail_closed() {
     assert_eq!(first.public_spki, second.public_spki);
     assert_eq!(first.generation, 1);
     let reset = HostIdentity::reset(dir.path()).unwrap();
+    assert_eq!(reset.id, first.id);
     assert_ne!(reset.public_spki, first.public_spki);
     assert_eq!(reset.generation, 2);
     assert_eq!(DeviceRegistry::load(dir.path()).unwrap().devices.len(), 0);
