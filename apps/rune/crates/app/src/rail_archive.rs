@@ -83,6 +83,9 @@ pub fn empty_projects(t: &'static Tokens) -> El {
 /// What belongs after the active project rows: the empty guidance when the registry has no
 /// projects at all, otherwise the archived section when it has archived rows.
 pub fn projects_tail(s: &State, t: &'static Tokens) -> El {
+    if s.status != Status::Live || !s.projects.store.is_loaded {
+        return el();
+    }
     if s.projects.store.projects.is_empty() {
         return empty_projects(t);
     }

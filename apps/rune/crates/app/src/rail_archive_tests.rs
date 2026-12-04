@@ -78,6 +78,12 @@ fn text_shown(rt: &Runtime<State>, text: &str) -> bool {
 }
 
 #[test]
+fn the_empty_guidance_waits_for_the_projects_load() {
+    let rt = runtime_with(crate::tests::connected(), (1280.0, 800.0));
+    assert!(!present(&rt, "rail-empty-projects"));
+}
+
+#[test]
 fn the_empty_rail_guides_the_first_project() {
     let rt = desktop_with(vec![]);
     assert!(present(&rt, "rail-empty-projects"));
