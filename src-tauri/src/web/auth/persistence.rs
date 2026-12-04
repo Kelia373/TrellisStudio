@@ -1,0 +1,51 @@
+use std::{fs, io::{self, Write}, path::{Path, PathBuf}};
+use serde::{Serialize, de::DeserializeOwned};
+
+#[derive(Debug)]
+pub enum Error { Io(io::Error), Corrupt, UnknownVersion, UnsafePath, Crypto, MissingDevice }
+impl From<io::Error> for Error { fn from(e: io::Error) -> Self { Self::Io(e) } }
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn remote(dir: &Path) -> Result<PathBuf> {
+    let path = dir.join("remote");
+    match fs::symlink_metadata(&path) {
+        Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(Error::UnsafePath),
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&path)?,
+        Err(e) => return Err(e.into()),
+    }
+    Ok(path)
+}
+pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let file = super::open_token_file(path)?;
+    super::validate_token_file(path, &file).map_err(|_| Error::UnsafePath)?;
+    let value: serde_json::Value = serde_json::from_reader(file).map_err(|_| Error::Corrupt)?;
+    if value.get("version").and_then(|v| v.as_u64()) != Some(1) { return Err(Error::UnknownVersion); }
+    serde_json::from_value(value).map_err(|_| Error::Corrupt)
+}
+fn create(path: &Path) -> io::Result<fs::File> {
+    #[cfg(windows)] { super::create_owner_only_file(path) }
+    #[cfg(not(windows))] {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        options.open(path)
+    }
+}
+pub(crate) fn write<T: Serialize>(path: &Path, value: &T, first: bool) -> Result<()> {
+    if let Ok(m) = fs::symlink_metadata(path) { if !m.is_file() || m.file_type().is_symlink() { return Err(Error::UnsafePath); } }
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut file = create(&temp)?;
+        let bytes = serde_json::to_vec(value).map_err(|_| Error::Corrupt)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if first { fs::hard_link(&temp, path)?; } else { fs::rename(&temp, path)?; }
+        #[cfg(unix)] fs::File::open(path.parent().ok_or(Error::UnsafePath)?)?.sync_all()?;
+        Ok(())
+    })();
+    let _ = fs::remove_file(temp);
+    if result.is_err() { log::warn!("Remote state persistence failed"); }
+    result
+}
