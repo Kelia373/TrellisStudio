@@ -103,6 +103,7 @@ pub(in crate::web::ws) struct ConnState {
     /// Device presence, held for the connection's life: dropped with the read
     /// loop, so presence goes away exactly when the connection does.
     presence: Option<PresenceGuard>,
+    pub(super) challenge: Option<crate::web::auth::challenge::Challenge>,
 }
 
 impl ConnState {
@@ -117,6 +118,7 @@ impl ConnState {
             access,
             subscriptions,
             presence: None,
+            challenge: None,
         }
     }
 
@@ -335,10 +337,20 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
             "pre-auth: send an `authenticate` request first",
         );
     }
+    let mut payload = request.payload.clone();
+    let v2 = payload.get("version").is_some();
+    let signed = if v2 {
+        if payload["version"].as_u64() != Some(2) { return WsReply::err_with_code(id, "AUTH_VERSION", "Unsupported auth version"); }
+        let result = conn.challenge.as_mut().ok_or(crate::web::auth::challenge::Error::Unavailable).and_then(|c| c.authenticate(&payload));
+        match result {
+            Ok((device, reply)) => { payload["deviceId"] = json!(device.id); payload["protocolVersion"] = json!(WS_PROTOCOL_VERSION); Some((device, reply)) },
+            Err(e) => { warn!(code = e.code(), "Signed challenge refused"); return WsReply::err_with_code(id, e.code(), e.code()); }
+        }
+    } else { None };
     // Handshake checks run FIRST — on gated and ungated hosts alike — so a
     // stale tab learns it must reload even when its token is also wrong. A
     // refusal leaves the connection pre-auth.
-    let validated = match validate_authenticate_handshake(&request.payload) {
+    let validated = match validate_authenticate_handshake(&payload) {
         Ok(validated) => validated,
         Err(refusal) => {
             warn!(
@@ -356,7 +368,7 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     // token is refused `unauthorized`; the connection stays pre-auth and open so
     // the client may retry. Ungated servers (`web_auth: None`) accept any token
     // once the handshake checks pass.
-    if let Some(gate) = env.web_auth.as_deref() {
+    if let Some(gate) = env.web_auth.as_deref().filter(|_| !v2) {
         let presented = request.payload["token"].as_str().unwrap_or("");
         if !gate.accepts(presented) {
             // Durable boundary event (AGENTS.md logging policy). NEVER log the
@@ -406,6 +418,12 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     // First authenticate wins; the connection is authed from here on.
     let _ = conn.identity.set(validated);
     conn.authed = true;
+    if let Some((_, mut reply)) = signed {
+        reply["historyMode"] = json!(env.history_mode);
+        reply["runtimePolicy"] = json!(resolved_runtime_policy());
+        reply["protocolVersion"] = json!(WS_PROTOCOL_VERSION);
+        return WsReply::ok(id, Some(reply));
+    }
     ok_with_payload(
         id,
         &AcpAuthenticateReply {

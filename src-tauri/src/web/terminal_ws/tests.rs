@@ -27,6 +27,7 @@ fn string_field_rejects_empty_and_missing() {
 #[test]
 fn context_authorize_and_detach_roundtrip() {
     let mut ctx = ConnectionContext {
+        challenge: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
@@ -178,7 +179,9 @@ fn capability_policy(
 }
 
 pub(super) fn gate_test_ctx(authed: bool) -> ConnectionContext {
+        challenge: None,
     ConnectionContext {
+        challenge: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
@@ -416,6 +419,7 @@ async fn connection_detach_aborts_attachment_and_clears_authorization() {
     // generation teardown inside attachment tasks) requires a live
     // PtyManager seam and is covered in CI integration, not here.
     let mut ctx = ConnectionContext {
+        challenge: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
