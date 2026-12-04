@@ -19,7 +19,7 @@ fn annotation_sanitizer_keeps_only_copy_and_crop_fields() {
     let out = sanitize_annotation(&annotation_payload(), "ann-1").unwrap();
     assert_eq!(out["id"], "ann-1");
     assert_eq!(out["comment"], "Move this");
-    assert_eq!(out["boundingBox"]["width"], 30);
+    assert_eq!(out["boundingBox"]["width"].as_f64(), Some(30.0));
     assert!(out.get("nearbyText").is_none());
     assert!(out.get("computedStyles").is_none());
     assert!(out.get("url").is_none());
@@ -46,14 +46,14 @@ fn action_sanitizer_accepts_the_overlay_shapes() {
     })).unwrap() });
     let out = sanitize_action(&area).unwrap();
     assert_eq!(out["kind"], "screenshot_area");
-    assert_eq!(out["rect"]["height"], 40);
+    assert_eq!(out["rect"]["height"].as_f64(), Some(40.0));
 
     let guides = json!({ "output": serde_json::to_string(&json!({
         "kind": "guides_changed", "stream": "s", "revision": 2, "viewportHeight": 700,
         "guides": [{"id":"g1","axis":"vertical","positionPx":100,"deltaPx":-2,"targetSelector":"main","commented":false}]
     })).unwrap() });
     let out = sanitize_action(&guides).unwrap();
-    assert_eq!(out["guides"][0]["positionPx"], 100);
+    assert_eq!(out["guides"][0]["positionPx"].as_f64(), Some(100.0));
 
     let removed = json!({ "output": serde_json::to_string(&json!({
         "kind": "annotations_removed", "ids": ["a", "b"]
