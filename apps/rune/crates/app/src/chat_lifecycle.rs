@@ -124,10 +124,6 @@ impl State {
         if !self.notes_ready_for(session_id, &last_prompt) {
             return;
         }
-        self.chat.reader.dismissed_error.remove(session_id);
-        if let Some(error) = error {
-            self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
-        }
         // The wire is built now from the last prompt; the model uses it if that prompt is still
         // the last one once the chat reopens.
         let wire = self
@@ -139,8 +135,17 @@ impl State {
             .map(|display| model::acp::RetryWire {
                 display: display.to_vec(),
                 wire: ui::composer::retry_wire_blocks_with_notes(display, &[], self.notes_of(session_id)),
-            })
-            .filter(|retry| !retry.wire.is_empty());
+            });
+        // A prompt that was only a deleted note's pill leaves nothing to send: say so and keep
+        // the error notice, as the live Retry does.
+        if wire.as_ref().is_some_and(|retry| retry.wire.is_empty()) {
+            self.toast_error("Nothing left to retry", "The prompt only mentioned a note that was deleted.");
+            return;
+        }
+        self.chat.reader.dismissed_error.remove(session_id);
+        if let Some(error) = error {
+            self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
+        }
         self.acp_step(Event::RetryCrashedSession(session_id.to_owned(), wire));
     }
 
