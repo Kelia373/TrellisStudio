@@ -308,6 +308,50 @@ pub fn find_note<'a>(notes: &'a [ThreadNote], id: &str) -> Option<&'a ThreadNote
     notes.iter().find(|n| n.id == id)
 }
 
+/// Dots closer than this (a fraction of the thread) count as one spot (`STACK_FRACTION`).
+pub const RAIL_STACK_FRACTION: f32 = 0.01;
+
+/// One minimap rail dot (`RailDot`): its note, message, place in the thread (0 top, 1
+/// bottom) and how many dots above it share its spot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RailDot {
+    pub note_id: String,
+    pub message_id: String,
+    pub fraction: f32,
+    pub stack: usize,
+}
+
+/// `noteRailDots`: one dot per live excerpt note whose message is loaded, placed at its
+/// message's index among `message_ids`, top to bottom, with colliding dots stacked. `live`
+/// pairs each note with its resolved source message.
+#[must_use]
+pub fn rail_dots(message_ids: &[&str], live: &[(&ThreadNote, String)]) -> Vec<RailDot> {
+    let total = message_ids.len().max(1) as f32;
+    let mut placed: Vec<RailDot> = live
+        .iter()
+        .filter(|(note, _)| note.kind == NoteKind::Excerpt)
+        .filter_map(|(note, message_id)| {
+            let index = message_ids.iter().position(|id| *id == message_id)?;
+            let fraction = ((index as f32 + 0.5) / total).clamp(0.0, 1.0);
+            Some(RailDot { note_id: note.id.clone(), message_id: message_id.clone(), fraction, stack: 0 })
+        })
+        .collect();
+    placed.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+    let mut anchor: Option<(String, f32)> = None;
+    let mut stack = 0;
+    for dot in &mut placed {
+        let collides = anchor.as_ref().is_some_and(|(id, f)| *id == dot.message_id || dot.fraction - f < RAIL_STACK_FRACTION);
+        if collides {
+            stack += 1;
+        } else {
+            anchor = Some((dot.message_id.clone(), dot.fraction));
+            stack = 0;
+        }
+        dot.stack = stack;
+    }
+    placed
+}
+
 #[cfg(test)]
 #[path = "notes_tests.rs"]
 mod tests;

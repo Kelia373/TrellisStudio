@@ -238,7 +238,23 @@ pub fn retry_wire_blocks(display: &[Value], skills: &[(String, String)]) -> Vec<
 }
 
 /// `retry_wire_blocks` plus the current `<troupe-note>` envelopes of its live note pills.
+/// A pill whose note was deleted is dropped from the wire (`liveNoteIds`).
 pub fn retry_wire_blocks_with_notes(display: &[Value], skills: &[(String, String)], notes: &[model::notes::ThreadNote]) -> Vec<Value> {
+    let pruned: Vec<Value> = display
+        .iter()
+        .map(|block| match block.get("text").and_then(Value::as_str).filter(|_| block["type"] == "text") {
+            Some(text) => {
+                let kept = wire::replace_note_tokens(text, |title, id| {
+                    if notes.iter().any(|note| note.id == id) { super::doc::note_token(title, id) } else { String::new() }
+                });
+                let mut block = block.clone();
+                block["text"] = Value::String(kept);
+                block
+            }
+            None => block.clone(),
+        })
+        .collect();
+    let display = pruned.as_slice();
     let mut blocks = retry_wire_blocks(display, skills);
     if has_pill_tokens(display) {
         let token_text = display_token_text(display);

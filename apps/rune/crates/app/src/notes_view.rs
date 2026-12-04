@@ -2,6 +2,7 @@
 //! the chat's note cards newest-on-top, excerpt wells that jump back to their source message,
 //! comment editing, deletion with undo, and the foot's quick-add field.
 
+use model::note_markdown::{CheckItem, NoteSegment};
 use model::notes::{self, NoteColor, NoteKind, ThreadNote};
 use rune::{Color, El, Key, col, el, row, text, text_input};
 use theme::Tokens;
@@ -148,7 +149,7 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
             );
         body = body.child(field).child(buttons);
     } else if !note.comment.is_empty() {
-        body = body.child(ui::markdown::prose::<State>(t, &format!("note-md-{id}"), &note.comment, false, &Hooks::default()));
+        body = body.child(note_markdown(t, chat, &id, &note.comment, phone));
     } else if note.kind == NoteKind::Freeform {
         body = body.child(
             text("Empty note")
@@ -283,3 +284,120 @@ pub fn panel(s: &State, t: &'static Tokens, chat: Option<&str>, phone: bool) -> 
 
 /// The phone sheet title's chat notes.
 pub const NOTES_SHEET: &str = "phone-notes";
+
+/// `NoteMarkdown`: the body's prose as Markdown, with checklist lines as live checkboxes.
+fn note_markdown(t: &'static Tokens, chat: &str, id: &str, source: &str, phone: bool) -> El {
+    let mut out = col().w_full().gap(4.0);
+    for (n, segment) in model::note_markdown::note_segments(source).into_iter().enumerate() {
+        out = out.child(match segment {
+            NoteSegment::Prose(md) => ui::markdown::prose::<State>(t, &format!("note-md-{id}-{n}"), &md, false, &Hooks::default()),
+            NoteSegment::Checklist(items) => col().w_full().children(items.into_iter().map(|item| check_row(t, chat, id, item, phone))),
+        });
+    }
+    out
+}
+
+/// `ChecklistItem`: a 13px box (filled with a check when done), then the item's text; the
+/// whole row toggles, and grows to a 44px target on the phone.
+fn check_row(t: &'static Tokens, chat: &str, id: &str, item: CheckItem, phone: bool) -> El {
+    let c = &t.colors;
+    let mut mark = row().size(13.0, 13.0).mt(3.5).radius(3.0).center();
+    mark = if item.checked {
+        mark.fill(c.primary_fill).border(0.5, c.primary_fill).child(rune::icon(&i::CHECK, 10.0).color(c.primary_foreground).a11y_hidden())
+    } else {
+        mark.fill(c.background).border(0.5, c.field_border)
+    };
+    let len = item.text.len();
+    let mut words = text(item.text).font(sans(if phone { 15.0 } else { 14.0 }, 400.0, 20.0)).color(c.foreground).wrap().min_w(0.0).grow(1.0);
+    if item.checked {
+        words = words.color(c.muted_foreground).strike(0, len, Some(c.muted_foreground));
+    }
+    let (chat, note, line) = (chat.to_owned(), id.to_owned(), item.line);
+    row()
+        .key(format!("note-check-{id}-{line}"))
+        .role("checkbox")
+        .label(if item.checked { "Mark as not done" } else { "Mark as done" })
+        .checked(item.checked)
+        .focusable(true)
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .py(if phone { 12.0 } else { 0.0 })
+        .child(mark)
+        .child(words)
+        .on_press(move |s: &mut State| s.note_toggle_item(&chat, &note, line))
+}
+
+/// The track's inset from the top and bottom of the chat viewport (`RAIL_INSET_PX`).
+const RAIL_INSET: f32 = 24.0;
+const RAIL_WIDTH: f32 = 24.0;
+/// Each later dot on a shared spot steps down this far (`STACK_OFFSET_PX`).
+const STACK_OFFSET: f32 = 7.0;
+
+/// `NoteMinimapRail`: a thin track on the chat's left edge with one dot per live excerpt note,
+/// placed where its message sits in the loaded thread; a dot jumps to its excerpt. None while
+/// the chat has no live excerpt notes.
+pub(crate) fn minimap_rail(s: &State, t: &'static Tokens, chat: &str) -> Option<El> {
+    let notes = s.notes_of(chat);
+    if !notes.iter().any(|n| n.kind == NoteKind::Excerpt) {
+        return None;
+    }
+    let messages = s.chat.acp.messages.get(chat).map_or(&[][..], Vec::as_slice);
+    let ids: Vec<&str> = messages.iter().map(|m| m.id.as_str()).collect();
+    let live: Vec<(&ThreadNote, String)> = notes
+        .iter()
+        .filter_map(|note| match source_of(s, chat, note) {
+            notes::NoteSource::Live { message_id } => Some((note, message_id)),
+            _ => None,
+        })
+        .collect();
+    let dots = notes::rail_dots(&ids, &live);
+    if dots.is_empty() {
+        return None;
+    }
+    // Spots (an anchor dot and the dots stacked under it) laid out by flex weights: the gap
+    // before each spot grows by the distance from the previous one.
+    let mut spots: Vec<(f32, Vec<&notes::RailDot>)> = Vec::new();
+    for dot in &dots {
+        match spots.last_mut() {
+            Some((_, group)) if dot.stack > 0 => group.push(dot),
+            _ => spots.push((dot.fraction, vec![dot])),
+        }
+    }
+    let c = &t.colors;
+    let mut rail = col()
+        .key(format!("note-rail-{chat}"))
+        .label("Note positions in this chat")
+        .w(RAIL_WIDTH)
+        .pin(Some(0.0), Some(RAIL_INSET), None, Some(RAIL_INSET))
+        .child(el().w(1.0).fill(c.border).pin(Some(RAIL_WIDTH / 2.0 - 0.5), Some(0.0), None, Some(0.0)).a11y_hidden());
+    let mut at = 0.0;
+    for (fraction, group) in spots {
+        rail = rail.child(el().w(RAIL_WIDTH).grow(fraction - at).min_h(0.0));
+        at = fraction;
+        let height = RAIL_WIDTH + STACK_OFFSET * (group.len() - 1) as f32;
+        let mut spot = el().w(RAIL_WIDTH).h(height).mt(-RAIL_WIDTH / 2.0);
+        for (n, dot) in group.into_iter().enumerate() {
+            let Some(note) = notes::find_note(notes, &dot.note_id) else { continue };
+            spot = spot.child(rail_dot(t, chat, note).pin(Some(0.0), Some(STACK_OFFSET * n as f32), None, None));
+        }
+        rail = rail.child(spot);
+    }
+    Some(rail.child(el().w(RAIL_WIDTH).grow((1.0 - at).max(0.0)).min_h(0.0)))
+}
+
+fn rail_dot(t: &'static Tokens, chat: &str, note: &ThreadNote) -> El {
+    let title = notes::note_title(note);
+    let (jump_chat, jump_id) = (chat.to_owned(), note.id.clone());
+    row()
+        .key(format!("note-rail-dot-{}", note.id))
+        .role("button")
+        .label(format!("Jump to note: {title}"))
+        .help(title)
+        .size(RAIL_WIDTH, RAIL_WIDTH)
+        .center()
+        .radius(RAIL_WIDTH / 2.0)
+        .focusable(true)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(color(t, note)).border(2.0, t.colors.background).a11y_hidden())
+        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| s.note_jump(&jump_chat, &jump_id, tx))
+}

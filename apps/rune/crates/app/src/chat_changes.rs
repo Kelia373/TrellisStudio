@@ -89,6 +89,8 @@ pub struct ChatSelection {
     pub hover: bool,
     /// The chat whose transcript the last frame laid out under the held selection.
     pub laid_out: RefCell<Option<String>>,
+    /// The last frame laid out the phone shell, which has no Notes panel to open.
+    pub phone: Cell<bool>,
 }
 
 impl ChatSelection {

@@ -228,10 +228,33 @@ impl State {
         };
         log::info!("[notes] excerpt note added ({} chars)", note.excerpt.as_deref().unwrap_or("").chars().count());
         self.mutate_notes(&held.session, |list| list.insert(0, note));
+        let phone = self.chat.selection.phone.get();
         self.chat.selection.drop_held();
         self.chat.selection.hover = false;
         tx.clear_text_selection();
+        // `useSaveExcerptNote`: show the Notes panel, or confirm with a toast on the phone
+        // shell, which has no panel.
+        if phone {
+            self.toasts.push(self.now, ToastKind::Message, "Saved to Notes", None);
+        } else {
+            self.open_notes_panel();
+        }
         true
+    }
+
+    /// Flips the checklist item on `line` of a note's body (`toggleChecklistLine`).
+    pub(crate) fn note_toggle_item(&mut self, chat: &str, note_id: &str, line: usize) {
+        let now = crate::ids::now_ms();
+        self.mutate_notes(chat, |list| {
+            if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
+                let next = model::note_markdown::toggle_checklist_line(&note.comment, line);
+                if next != note.comment {
+                    note.comment = next;
+                    note.updated_at = now;
+                }
+            }
+        });
+        log::debug!("[notes] checklist item toggled");
     }
 
     pub(crate) fn note_start_edit(&mut self, note_id: &str) {

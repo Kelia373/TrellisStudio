@@ -124,7 +124,7 @@ fn the_visible_chat_reads_its_folder_and_again_after_its_tools_change() {
 fn select(rt: &mut Runtime<State>, text: &str) {
     let context = Context { text: text.into(), language: Some("rust".into()) };
     rt.update_if(|s, _| {
-        s.transcript_selected(CHAT, Some(ui::chat::Selected { context: context.clone(), dragging: false }));
+        s.transcript_selected(CHAT, Some(ui::chat::Selected { context: context.clone(), dragging: false, source: None }));
         true
     });
     settle(rt);

@@ -10,8 +10,9 @@ use crate::type_::sans;
 
 pub const BUTTON_HEIGHT: f32 = 32.0;
 const BUTTON_GAP: f32 = 6.0;
-/// About half the button's width plus a margin: keeps the centred button inside the list.
-const EDGE_INSET: f32 = 150.0;
+/// About half the "Add to context | Save to Notes" bar's width plus a margin: keeps the
+/// centred bar inside the list (`clampBarCentre`).
+const EDGE_INSET: f32 = 200.0;
 
 /// The shortcut as the button's hint shows it.
 #[must_use]
@@ -61,7 +62,8 @@ pub fn anchor(boxes: &[[f32; 4]], transcript: [f32; 4], height: f32) -> Option<(
         return None;
     }
     let centre = (left + right) / 2.0;
-    let x = if lw > EDGE_INSET * 2.0 { centre.clamp(lx + EDGE_INSET, lx + lw - EDGE_INSET) } else { centre };
+    // A list too narrow for the bar centres it (`clampBarCentre`).
+    let x = if lw > EDGE_INSET * 2.0 { centre.clamp(lx + EDGE_INSET, lx + lw - EDGE_INSET) } else { lx + lw / 2.0 };
     let below = top - ly < height + BUTTON_GAP;
     let y = if below { bottom + BUTTON_GAP } else { top - height - BUTTON_GAP };
     Some((x, y))
@@ -143,7 +145,9 @@ mod tests {
         // Near the top: under the selection instead.
         assert_eq!(anchor(&[[300.0, 60.0, 20.0, 16.0]], list, BUTTON_HEIGHT), Some((310.0, 82.0)));
         // At the left edge: pulled in by the inset.
-        assert_eq!(anchor(&[[100.0, 300.0, 10.0, 16.0]], list, BUTTON_HEIGHT).unwrap().0, 190.0);
+        assert_eq!(anchor(&[[100.0, 300.0, 10.0, 16.0]], list, BUTTON_HEIGHT).unwrap().0, 100.0 + EDGE_INSET);
+        // A list narrower than the bar: centred in it.
+        assert_eq!(anchor(&[[120.0, 300.0, 10.0, 16.0]], [100.0, 50.0, 300.0, 400.0], BUTTON_HEIGHT).unwrap().0, 250.0);
         // Scrolled away, or nothing selected.
         assert_eq!(anchor(&[[300.0, 500.0, 10.0, 16.0]], list, BUTTON_HEIGHT), None);
         assert_eq!(anchor(&[], list, BUTTON_HEIGHT), None);

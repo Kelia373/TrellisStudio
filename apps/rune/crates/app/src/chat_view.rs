@@ -135,6 +135,11 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
     if let Some(plan) = plan_panel(s, t, session_id, phone) {
         chat = chat.child(plan);
     }
+    // The notes minimap rail on the chat's left edge (`NoteMinimapRail`).
+    let body = match crate::notes_view::minimap_rail(s, t, session_id).filter(|_| s.chat.loaded.contains(session_id)) {
+        Some(rail) => col().key(format!("chat-notes-rail-{session_id}")).w_full().grow(1.0).min_h(0.0).child(body).child(rail),
+        None => body,
+    };
     // The status rail at the chat's top right: the commands its agent left running and the
     // files it changed.
     let body = match status_rail(s, t, session_id, phone) {
@@ -272,6 +277,7 @@ pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State
     let Some(held) = s.chat.selection.held.as_ref() else { return };
     let transcript = cx.layout(&format!("chat-transcript-{}", held.session));
     s.chat.selection.laid_out.replace(transcript.map(|_| held.session.clone()));
+    s.chat.selection.phone.set(phone);
     // Shown once the press making the selection lets go; after a clear only for the press
     // on the button that cleared it.
     if held.dragging || (held.cleared && !s.chat.selection.hover) || !composer_shown(s, &held.session) {

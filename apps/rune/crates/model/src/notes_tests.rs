@@ -65,3 +65,15 @@ fn comments_validate_against_the_react_cap() {
     assert!(!valid_comment("  "));
     assert!(!valid_comment(&"x".repeat(MAX_COMMENT_CHARS + 1)));
 }
+
+#[test]
+fn rail_dots_place_live_excerpts_and_stack_collisions() {
+    let excerpt = |id: &str| ThreadNote { kind: NoteKind::Excerpt, excerpt: Some("x".into()), ..note(id, 1.0) };
+    let (a, b, c, free) = (excerpt("a"), excerpt("b"), excerpt("c"), note("free", 1.0));
+    let ids = ["m0", "m1", "m2", "m3"];
+    let live = vec![(&c, "m3".to_owned()), (&a, "m1".to_owned()), (&b, "m1".to_owned()), (&free, "m0".to_owned()), (&a, "gone".to_owned())];
+    let dots = rail_dots(&ids, &live);
+    let got: Vec<(&str, f32, usize)> = dots.iter().map(|d| (d.note_id.as_str(), d.fraction, d.stack)).collect();
+    assert_eq!(got, vec![("a", 0.375, 0), ("b", 0.375, 1), ("c", 0.875, 0)]);
+    assert!(rail_dots(&[], &live).is_empty());
+}
