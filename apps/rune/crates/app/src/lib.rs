@@ -26,6 +26,8 @@ mod client_switch_tests;
 #[cfg(test)]
 mod agent_switch_tests;
 #[cfg(test)]
+mod rail_archive_tests;
+#[cfg(test)]
 mod composer_selector_tests;
 #[cfg(test)]
 mod composer_accounts_tests;
@@ -160,6 +162,7 @@ mod new_project_view;
 mod new_project_tests;
 mod rail;
 mod rail_actions;
+mod rail_archive;
 mod rail_forms;
 mod rail_live;
 mod rail_read;
@@ -764,6 +767,10 @@ pub fn spec(launch: Launch) -> AppSpec<State> {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
+        scenes: &[
+            ("rail-archived", rail_archive::archived_scene),
+            ("rail-empty", rail_archive::empty_scene),
+        ],
         min_size: Some((360.0, 400.0)),
         ..AppSpec::new("Troupe", (1280.0, 800.0), State::default, view)
     }

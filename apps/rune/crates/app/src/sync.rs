@@ -78,6 +78,8 @@ pub(crate) enum Pending {
     /// A delete, archive or folder change that can find the project busy; true for the
     /// busy dialog's cascade resend.
     ProjectCommand(Box<crate::project_busy::ProjectCommand>, Option<u64>),
+    /// `update_project { isArchived: false }` for this project.
+    RestoreProject(String),
     /// `set_default_project` for this project.
     SetDefault(String),
     /// `add_project`: select the new project once the host has it.
@@ -266,6 +268,9 @@ impl State {
             );
         }
         self.list_chats();
+        // ProjectSidebar reads the detected shells once on mount; the rail's Default shell
+        // submenu and the terminal menus share that list.
+        self.fetch_shells();
         self.ssh_begin();
         self.layout_step(LayoutEvent::StartHydrate);
         self.palette_link_reset();
@@ -784,6 +789,7 @@ impl State {
                 }
             }
             Pending::ProjectCommand(command, resent) => self.project_command_replied(*command, resent, result),
+            Pending::RestoreProject(project) => self.project_restored(&project, result),
             Pending::SetDefault(project) => self.default_project_set(&project, result),
             Pending::Host(what) => {
                 if let Err(e) = result {
@@ -794,6 +800,7 @@ impl State {
             Pending::AddProject(id) => {
                 // A new project's creation run reports its own failure.
                 let ran = self.new_project_registered(&id, result.as_ref().map(|_| ()).map_err(|e| e.message.clone()));
+                let imported = self.group_import_registered(&id, result.is_ok());
                 match result {
                     Ok(_) => {
                         self.sync.select_when_listed = Some(id.clone());
@@ -803,7 +810,9 @@ impl State {
                     }
                     Err(e) => {
                         log::warn!("[app] add_project failed: {}: {}", e.code, e.message);
-                        if !ran {
+                        if imported {
+                            self.toast_error("Error", &format!("Failed to create project from folder: {}", e.message));
+                        } else if !ran {
                             self.toast_error("Failed to create the project", &e.message);
                         }
                     }
@@ -851,6 +860,7 @@ impl State {
                 self.sync.select_when_listed = Some(id);
             }
         }
+        self.group_imports_listed();
     }
 
     pub fn projects_step(&mut self, event: ProjectEvent) {

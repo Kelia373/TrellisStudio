@@ -25,6 +25,8 @@ pub const NEW_PROJECT: &str = "new-project";
 pub const NEW_GROUP: &str = "new-group";
 /// A group row's context menu (`GroupContextMenuContent`).
 pub const GROUP_MENU: &str = "group-menu";
+/// Its "Add project" submenu.
+pub const GROUP_ADD_MENU: &str = "group-add-project-menu";
 pub const DELETE_GROUP: &str = "delete-group";
 /// A chat row's "More actions" menu (`RailChatMenu`).
 pub const CHAT_MENU: &str = "chat-menu";
@@ -74,6 +76,8 @@ pub struct RailUi {
     pub hovered_project: Option<String>,
     /// The chat lists opened past their first rows ("Show N more"), by list key.
     pub shown_all: std::collections::BTreeSet<String>,
+    /// The Archived section is open (`showArchived` in `ProjectSidebar`).
+    pub show_archived: bool,
     /// The project logos asked for this session (`project_icons`).
     pub icon_attempts: crate::project_icons::Attempts,
     /// Live work: the host's chat activity and recent terminal output (`rail_live`).

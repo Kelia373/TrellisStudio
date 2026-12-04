@@ -118,6 +118,9 @@ pub fn body(
     for project in ungrouped {
         projects = projects.children(project_rows(s, t, project, collapsed, still));
     }
+    if !collapsed {
+        projects = projects.child(crate::rail_archive::projects_tail(s, t));
+    }
 
     let mut body = col()
         .w_full()
