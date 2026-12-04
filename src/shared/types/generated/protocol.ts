@@ -1117,7 +1117,6 @@ export type WsEventType =
   | 'commands_update'
   | 'plan_update'
   | 'auth_required'
-  | 'authChallenge'
   | 'user_prompt'
   | 'agent_switch'
   | 'local_title_generated'
@@ -1135,6 +1134,7 @@ export type WsEventType =
   | 'claude_limit_action'
   | 'codex_limit_action'
   | 'antigravity_limit_action'
+  | 'authChallenge'
 
 export const WsEventTypeValues = [
   'agent_spawned',
@@ -1155,7 +1155,6 @@ export const WsEventTypeValues = [
   'commands_update',
   'plan_update',
   'auth_required',
-  'authChallenge',
   'user_prompt',
   'agent_switch',
   'local_title_generated',
@@ -1172,7 +1171,8 @@ export const WsEventTypeValues = [
   'browser_ticket_closed',
   'claude_limit_action',
   'codex_limit_action',
-  'antigravity_limit_action'
+  'antigravity_limit_action',
+  'authChallenge'
 ] as const
 
 /**

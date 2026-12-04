@@ -2339,7 +2339,6 @@
         "commands_update",
         "plan_update",
         "auth_required",
-        "authChallenge",
         "user_prompt",
         "agent_switch",
         "local_title_generated",
@@ -2356,7 +2355,8 @@
         "browser_ticket_closed",
         "claude_limit_action",
         "codex_limit_action",
-        "antigravity_limit_action"
+        "antigravity_limit_action",
+        "authChallenge"
       ],
       "type": "string"
     },

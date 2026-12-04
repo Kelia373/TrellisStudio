@@ -232,7 +232,8 @@ describe('generated constants', () => {
       'browser_ticket_closed',
       'claude_limit_action',
       'codex_limit_action',
-      'antigravity_limit_action'
+      'antigravity_limit_action',
+      'authChallenge'
     ])
   })
 })

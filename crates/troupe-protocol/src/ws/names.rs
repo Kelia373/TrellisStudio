@@ -337,7 +337,6 @@ wire_enum! {
         CommandsUpdate = "commands_update",
         PlanUpdate = "plan_update",
         AuthRequired = "auth_required",
-        AuthChallenge = "authChallenge",
         UserPrompt = "user_prompt",
         AgentSwitch = "agent_switch",
         LocalTitleGenerated = "local_title_generated",
@@ -355,6 +354,7 @@ wire_enum! {
         ClaudeLimitAction = "claude_limit_action",
         CodexLimitAction = "codex_limit_action",
         AntigravityLimitAction = "antigravity_limit_action",
+        AuthChallenge = "authChallenge",
     }
 }
 
