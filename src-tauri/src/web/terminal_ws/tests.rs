@@ -1736,3 +1736,28 @@ async fn attach_with_a_foreign_log_epoch_replays_everything_with_reset() {
     assert!(chunk_seqs(&frame).iter().all(|seq| *seq > last));
     assert_eq!(reply["reset"], false);
 }
+
+#[tokio::test]
+async fn challenge_socket_sends_no_terminal_data_before_authentication() {
+    let state = gate_test_state(Some("s3cret"));
+    let dir = tempfile::tempdir().unwrap();
+    state.web_auth.as_ref().unwrap().challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    let (mut peer, task) = serve_carrier(&state);
+    let frame = tokio::time::timeout(Duration::from_secs(10), peer.next_frame()).await.unwrap().unwrap();
+    let Message::Text(text) = frame else { panic!("expected challenge"); };
+    let challenge: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(challenge["type"], "authChallenge");
+    assert_eq!(challenge["payload"]["carrier"], "terminal/ws");
+    assert!(tokio::time::timeout(Duration::from_millis(100), peer.next_frame()).await.is_err());
+    peer.send_json(&json!({"id":"early","type":"attach","payload":{"terminalId":"secret"}}));
+    let denied = terminal_reply(&mut peer, "early").await;
+    assert_eq!(denied["success"], false);
+    assert!(tokio::time::timeout(Duration::from_millis(100), peer.next_frame()).await.is_err());
+    let mut payload = auth_payload(Some("s3cret"));
+    payload["token"] = json!("s3cret");
+    peer.send_json(&json!({"id":"auth","type":"authenticate","payload":payload}));
+    let reply = terminal_reply(&mut peer, "auth").await;
+    assert_eq!(reply["success"], true);
+    assert_eq!(reply, json!({"id":"auth","success":true,"data":{}}));
+    task.abort();
+}

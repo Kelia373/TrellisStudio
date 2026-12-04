@@ -163,10 +163,10 @@ where
         Some(dir) => match crate::web::auth::challenge::Challenge::new(dir.clone(), "terminal/ws") {
             Ok(c) => {
                 let frame = json!({"type":"authChallenge","payload":c.payload()});
-                if tx.send(Message::Text(frame.to_string().into())).await.is_err() { return; }
+                if tx.send(Message::Text(frame.to_string().into())).await.is_err() { event_task.abort(); write_task.abort(); return; }
                 Some(c)
             },
-            Err(_) => { warn!("Signed terminal challenge unavailable"); return; }
+            Err(_) => { warn!("Signed terminal challenge unavailable"); event_task.abort(); write_task.abort(); return; }
         },
         None => None,
     };
