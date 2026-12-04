@@ -116,6 +116,7 @@ impl State {
             self.toast_error("Canvas unavailable", "This project has no folder.");
             return;
         };
+        self.leave_quick_view("open-canvas");
         if !self.canvas_host.opening_project.insert(project_id.clone()) {
             return;
         }

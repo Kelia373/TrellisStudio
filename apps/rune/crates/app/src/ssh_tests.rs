@@ -201,8 +201,13 @@ fn a_rail_chat_row_leaves_the_ssh_workspace_and_opens_its_tab() {
 #[test]
 fn the_rails_canvas_leaves_the_ssh_workspace_and_opens_its_tab() {
     let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        true
+    });
     tap(&mut rt, "rail-canvas");
     assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(rt.state.new_chat.quick, None, "the quick chat view does not cover the canvas");
     assert!(!present(&rt, "ssh-workspace"), "the project workspace is visible again");
     assert!(
         project_tabs(&rt.state).iter().any(|tab| matches!(tab, model::workspace::Tab::Canvas { project_id, .. } if project_id == "p-a")),
@@ -213,8 +218,13 @@ fn the_rails_canvas_leaves_the_ssh_workspace_and_opens_its_tab() {
 #[test]
 fn the_rails_automations_leaves_the_ssh_workspace_and_opens_its_tab() {
     let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        true
+    });
     tap(&mut rt, "rail-automations");
     assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(rt.state.new_chat.quick, None, "the quick chat view does not cover Automations");
     assert!(!present(&rt, "ssh-workspace"), "the project workspace is visible again");
     assert!(
         project_tabs(&rt.state).iter().any(|tab| matches!(tab, model::workspace::Tab::Automations { project_id, .. } if project_id == "p-a")),

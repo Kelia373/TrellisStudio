@@ -587,6 +587,7 @@ impl State {
         let Some(id) = self.active_project().map(|p| p.id.clone()) else {
             return;
         };
+        self.leave_quick_view("open-automations");
         self.workspace
             .step(model::workspace::Event::AddAutomationsTab(id, None));
     }
