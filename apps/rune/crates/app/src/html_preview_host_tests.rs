@@ -375,16 +375,67 @@ fn a_newer_document_before_the_navigate_reply_ends_the_wait() {
     assert_eq!(console_texts(&s, &tab), [(2, "new".to_owned())]);
 }
 
-#[test]
-fn a_failed_reload_navigate_shows_the_console_again() {
-    let (mut s, tab) = preview_with_unknown_epoch();
-    s.browser_show_preview(&tab, "token", 2);
-    let navigate = nth_call(&s, "browser_tab_navigate", 0);
+fn fail_navigate(s: &mut State, position: usize) {
+    let navigate = nth_call(s, "browser_tab_navigate", position);
     s.apply(client::ws::Output::Reply {
         call: navigate,
         result: Err(troupe_protocol::ws::WsError { code: "not_found".into(), message: "the preview session is closed".into(), details: None }),
     });
+}
+
+/// A `tab_updated` of the preview host tab at `url` and document `epoch`.
+fn push_view(s: &mut State, url: &str, epoch: u64) {
+    s.apply(client::ws::Output::WatchDelta {
+        watch: troupe_protocol::ws::WsWatchName::BrowserScreencast,
+        scope: "host-tab".into(),
+        delta: json!({
+            "event": "tab_updated",
+            "tabId": "host-tab",
+            "tab": { "tabId": "host-tab", "url": url, "title": "", "loading": false, "agentControlled": false, "epoch": epoch }
+        }),
+    });
+}
+
+#[test]
+fn a_failed_reload_navigate_shows_the_held_entries_of_the_page_that_stayed() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    s.browser_show_preview(&tab, "token", 2);
     s.request_browser_console(&tab);
-    console_reply(&mut s, 0, json!([{ "seq": 1, "epoch": 1, "level": "log", "text": "still here" }]), 1);
-    assert_eq!(console_texts(&s, &tab), [(1, "still here".to_owned())]);
+    console_reply(&mut s, 0, json!([{ "seq": 1, "epoch": 1, "level": "log", "text": "held" }]), 1);
+    assert!(console_texts(&s, &tab).is_empty());
+    fail_navigate(&mut s, 0);
+    assert_eq!(console_texts(&s, &tab), [(1, "held".to_owned())]);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 1, json!([{ "seq": 2, "epoch": 1, "level": "log", "text": "still here" }]), 2);
+    assert_eq!(console_texts(&s, &tab), [(1, "held".to_owned()), (2, "still here".to_owned())]);
+}
+
+#[test]
+fn a_failed_reload_with_a_known_epoch_shows_that_document_again() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    push_view(&mut s, "http://127.0.0.1:1/preview/token/index.html?r=1", 1);
+    s.browser_show_preview(&tab, "token", 2);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 0, json!([{ "seq": 1, "epoch": 1, "level": "log", "text": "held" }]), 1);
+    assert!(console_texts(&s, &tab).is_empty());
+    fail_navigate(&mut s, 0);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 1, json!([{ "seq": 2, "epoch": 1, "level": "log", "text": "later" }]), 2);
+    assert_eq!(console_texts(&s, &tab), [(1, "held".to_owned()), (2, "later".to_owned())]);
+}
+
+#[test]
+fn a_new_document_entry_polled_before_the_commit_shows_once_its_tab_view_arrives() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    s.browser_show_preview(&tab, "token", 2);
+    let navigate = nth_call(&s, "browser_tab_navigate", 0);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 0, json!([{ "seq": 1, "epoch": 2, "level": "log", "text": "new" }]), 1);
+    s.apply(client::ws::Output::Reply { call: navigate, result: Ok(Some(json!({}))) });
+    assert!(console_texts(&s, &tab).is_empty(), "nothing yet tells which document epoch 2 is");
+    push_view(&mut s, "http://127.0.0.1:1/preview/token/index.html?r=2", 2);
+    assert_eq!(console_texts(&s, &tab), [(1, "new".to_owned())]);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 1, json!([{ "seq": 2, "epoch": 2, "level": "log", "text": "more" }]), 2);
+    assert_eq!(console_texts(&s, &tab), [(1, "new".to_owned()), (2, "more".to_owned())]);
 }

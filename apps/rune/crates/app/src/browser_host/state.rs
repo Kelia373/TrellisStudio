@@ -97,6 +97,10 @@ pub struct PaneRuntime {
     /// Which entries the latest preview reload keeps out (those of the document
     /// it replaced).
     pub console_reload: ReloadGate,
+    /// Entries a pending reload keeps out until it settles, oldest first.
+    pub console_held: Vec<BrowserConsoleEntry>,
+    /// The `reload` value of the latest preview shown in this host tab.
+    pub console_last_reload: Option<u64>,
 }
 
 impl PaneRuntime {
@@ -131,6 +135,8 @@ impl PaneRuntime {
             console_generation: 0,
             console_epoch: None,
             console_reload: ReloadGate::Open,
+            console_held: Vec::new(),
+            console_last_reload: None,
         }
     }
 }

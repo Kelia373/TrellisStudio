@@ -123,7 +123,7 @@ impl State {
             rt.console.clear();
             rt.console_generation += 1;
             let known = host_epoch.into_iter().chain(rt.console_epoch).max();
-            rt.console_reload = ReloadGate::for_reload(known, rt.console_generation);
+            rt.start_reload(known, reload);
         }
         let nav = json!({ "preview": { "token": token, "reload": reload } });
         self.browser_navigate_with(tab_id, nav, "about:blank");
@@ -393,6 +393,7 @@ impl State {
                 let newest = rt.console_epoch.map_or(epoch, |seen| seen.max(epoch));
                 rt.console_epoch = Some(newest);
                 rt.console.retain(|entry| entry.epoch.is_some_and(|entry_epoch| entry_epoch >= newest));
+                rt.reload_view(&updated_url, epoch);
             }
             if !rt.url_dirty && !updated_url.is_empty() {
                 rt.url_edit = TextEdit::new(&updated_url);
@@ -486,6 +487,8 @@ impl State {
                         rt.console_generation += 1;
                         rt.console_epoch = None;
                         rt.console_reload = ReloadGate::Open;
+                        rt.console_held.clear();
+                        rt.console_last_reload = None;
                         let generation = rt.console_generation;
                         if let Some(nav) = rt.queued_nav.take() {
                             let payload = self.browser_tab_payload(&tab_id, &host_tab_id, nav);
