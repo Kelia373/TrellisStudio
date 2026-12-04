@@ -346,18 +346,23 @@ fn finite_number(value: &Value, min: f64, max: f64) -> Option<f64> {
         .filter(|n| n.is_finite() && (min..=max).contains(n))
 }
 
+fn free_text_chars_allowed(s: &str) -> bool {
+    s.chars()
+        .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+}
+
 fn string_field(value: &Value, key: &str, max: usize) -> Option<String> {
     value
         .get(key)?
         .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+        .filter(|s| !s.is_empty() && s.len() <= max && free_text_chars_allowed(s))
         .map(str::to_owned)
 }
 
 fn opt_string_field(value: &Value, key: &str, max: usize) -> Option<String> {
     value.get(key).and_then(|v| {
         v.as_str()
-            .filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+            .filter(|s| !s.is_empty() && s.len() <= max && free_text_chars_allowed(s))
             .map(str::to_owned)
     })
 }

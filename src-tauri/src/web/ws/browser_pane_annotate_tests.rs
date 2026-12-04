@@ -82,6 +82,38 @@ fn outbox_items_require_the_host_nonce_and_acknowledge_valid_ones() {
 }
 
 #[test]
+fn multiline_comment_is_preserved_byte_for_byte_and_acknowledged() {
+    let comment = "First line\nSecond line\r\nThird\tline";
+    let mut payload = annotation_payload();
+    payload["comment"] = json!(comment);
+    let out = sanitize_annotation(&payload, "ann-multiline").unwrap();
+    assert_eq!(out["comment"], comment);
+
+    let envelope = json!({
+        "reqId": "r-multiline", "nonce": "secret", "kind": "annotation", "payload": payload
+    });
+    let (ack, item) = process_outbox_item(envelope, "secret").unwrap();
+    assert_eq!(ack["ok"], true);
+    assert_eq!(item.unwrap()["annotation"]["comment"], comment);
+}
+
+#[test]
+fn nul_or_escape_in_a_comment_is_still_rejected() {
+    for comment in ["before\0after", "before\u{1b}after"] {
+        let mut payload = annotation_payload();
+        payload["comment"] = json!(comment);
+        assert!(sanitize_annotation(&payload, "ann-control").is_none());
+
+        let envelope = json!({
+            "reqId": "r-control", "nonce": "secret", "kind": "annotation", "payload": payload
+        });
+        let (ack, item) = process_outbox_item(envelope, "secret").unwrap();
+        assert_eq!(ack["ok"], false);
+        assert!(item.is_none());
+    }
+}
+
+#[test]
 fn command_size_and_clear_ids_are_bounded() {
     let mut ids = Vec::new();
     for n in 0..MAX_CLEAR_IDS + 1 {
