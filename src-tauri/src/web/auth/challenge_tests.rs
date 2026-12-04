@@ -26,9 +26,9 @@ fn typed_refusals() {
     assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::Revoked);
     let (mut c, r, mut p) = fixture(); p["credential"] = json!("unknown");
     assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::UnknownCredential);
-    let (mut c, mut r, p) = fixture(); r.devices[0].public_spki = "other".into();
+    let (mut c, r, mut p) = fixture(); p["publicSpki"] = json!("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfPJ7GI0DT36KUjgDBLUaw8CJaeJ38hs1pgtI_EdmmXgHd1UQ247QQCk9msafdDDbun2t5jzpgimeBLedInhz0Q");
     assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::WrongKey);
-    for key in ["malformed", "MCowBQYDK2VwAyEA"] {
+    for key in ["malformed", "MCowBQYDK2VwAyEAO2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik"] {
         let (mut c, r, mut p) = fixture(); p["publicSpki"] = json!(key);
         assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::InvalidKey);
     }
