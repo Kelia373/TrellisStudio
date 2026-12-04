@@ -35,7 +35,7 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
     let editing = s.chat.notes.editing.as_deref() == Some(&note.id);
     let source = source_of(s, chat, note);
     // An unloaded source pages older history in (`jumpToNote`).
-    let can_jump = matches!(source, notes::NoteSource::Live { .. } | notes::NoteSource::Unloaded);
+    let can_jump = matches!(source, notes::NoteSource::Live { .. }) || (matches!(source, notes::NoteSource::Unloaded) && note.source_message_id.is_some());
     let title = notes::note_title(note);
     let id = note.id.clone();
     let mut head = row()

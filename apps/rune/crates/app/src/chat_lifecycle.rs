@@ -106,13 +106,13 @@ impl State {
         let Some(session) = self.chat.acp.sessions.get(session_id) else { return };
         let resume_failed = session.status == SessionStatus::Closed
             && model::acp::queries::is_resume_failure_error(session.last_error.as_ref().and_then(Option::as_deref));
-        self.chat.reader.dismissed_error.remove(session_id);
+        let error = session.last_error.clone().flatten();
         if resume_failed {
+            self.chat.reader.dismissed_error.remove(session_id);
             return self.resume_stopped_chat(session_id);
         }
-        if let Some(error) = session.last_error.clone().flatten() {
-            self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
-        }
+        // The prompt goes again: wait for its note record before touching the error notice, so
+        // a not-ready return leaves the notice and its Retry in place.
         let last_prompt = self
             .chat
             .acp
@@ -123,6 +123,10 @@ impl State {
             .unwrap_or_default();
         if !self.notes_ready_for(session_id, &last_prompt) {
             return;
+        }
+        self.chat.reader.dismissed_error.remove(session_id);
+        if let Some(error) = error {
+            self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }
         // The wire is built now from the last prompt; the model uses it if that prompt is still
         // the last one once the chat reopens.
