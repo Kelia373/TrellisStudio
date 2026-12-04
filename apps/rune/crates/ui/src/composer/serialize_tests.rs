@@ -321,6 +321,45 @@ fn note_pills_parse_label_and_send_the_react_wire_shape() {
 }
 
 #[test]
+fn note_contexts_cap_in_utf16_units_like_react() {
+    let note = |id: &str, kind, excerpt: Option<&str>, comment: &str| model::notes::ThreadNote {
+        id: id.into(),
+        chat_id: "chat".into(),
+        kind,
+        color: model::notes::NoteColor::Amber,
+        excerpt: excerpt.map(Into::into),
+        comment: comment.into(),
+        ..model::notes::ThreadNote::default()
+    };
+    let emoji = "\u{1f600}".repeat(5_000);
+    let js_len = |text: &str| text.encode_utf16().count();
+    let pills = |a: &str, b: &str| format!("{} {}", super::doc::note_token(a, a), super::doc::note_token(b, b));
+    // Two 5,000-emoji notes are 20,000 UTF-16 units: React shares the 16,000 budget and
+    // sends 7,998 + 7,998 (`resolveNoteContexts` run on the same input).
+    let freeform = model::notes::NoteKind::Freeform;
+    let notes = [note("A", freeform, None, &emoji), note("B", freeform, None, &emoji)];
+    let blocks = super::send::resolve_note_contexts(&pills("A", "B"), &notes);
+    let lens: Vec<usize> = blocks.iter().map(|b| js_len(b["text"].as_str().unwrap_or_default())).collect();
+    assert_eq!(lens, [7_998, 7_998]);
+    assert_eq!(lens.iter().sum::<usize>(), 15_996);
+    assert!(lens.iter().sum::<usize>() <= super::send::NOTE_CONTEXT_CHARS);
+    let text = blocks[0]["text"].as_str().unwrap_or_default();
+    assert!(text.ends_with("\u{1f600}…\n\n[This note was shortened to fit the message: 2187 characters left out.]\n</troupe-note>"), "{text}");
+    // An excerpt note shares the same way: 7,997 + 7,998 in React.
+    let excerpt = model::notes::NoteKind::Excerpt;
+    let notes = [note("E", excerpt, Some(&emoji), ""), note("B", freeform, None, &emoji)];
+    let blocks = super::send::resolve_note_contexts(&pills("E", "B"), &notes);
+    let lens: Vec<usize> = blocks.iter().map(|b| js_len(b["text"].as_str().unwrap_or_default())).collect();
+    assert_eq!(lens, [7_997, 7_998]);
+    let text = blocks[0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("2199 characters left out"), "{text}");
+    // An odd budget never splits a surrogate pair: the cut lands on a char boundary.
+    let body = super::send::note_envelope_body(&note("A", freeform, None, &emoji), 101);
+    assert!(js_len(&body) <= 101, "{body}");
+    assert!(body.starts_with("\u{1f600}"), "{body}");
+}
+
+#[test]
 fn note_labels_are_capped_and_control_bytes_never_enter_a_token() {
     let token = super::doc::note_token("  one\u{e010}\n[two]  ".repeat(8).as_str(), "note_2-x");
     let inner = &token[3..token.len() - 3];

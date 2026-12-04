@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use model::notes::js_len;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -294,17 +295,31 @@ pub fn file_mention_blocks(value: &str) -> Vec<Value> {
 }
 
 
-/// `NOTE_CONTEXT_CHARS`: total note characters one send carries across all note pills.
+/// `NOTE_CONTEXT_CHARS`: total note characters (UTF-16 units, JS `length`) one send carries across all note pills.
 pub const NOTE_CONTEXT_CHARS: usize = 16_000;
 
+/// The longest prefix of `text` within `max` UTF-16 units, ending on a char boundary
+/// (never half a surrogate pair).
+fn js_prefix(text: &str, max: usize) -> &str {
+    let mut units = 0;
+    for (at, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > max {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+/// `clip`: `text` cut to `max` UTF-16 units, an ellipsis marking the cut.
 fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+    if js_len(text) <= max {
         return text.to_owned();
     }
     if max == 0 {
         return String::new();
     }
-    format!("{}…", text.chars().take(max - 1).collect::<String>().trim_end())
+    format!("{}…", js_prefix(text, max - 1).trim_end())
 }
 
 /// `fairShares`: split `budget` max-min fairly across items of `sizes`.
@@ -328,7 +343,7 @@ pub fn fair_shares(sizes: &[usize], budget: usize) -> Vec<usize> {
 
 fn format_note_body(note: &model::notes::ThreadNote, excerpt: &str, comment: &str, cut: usize) -> String {
     let mut lines = Vec::<String>::new();
-    if note.kind == model::notes::NoteKind::Excerpt && note.excerpt.is_some() {
+    if note.kind == model::notes::NoteKind::Excerpt && note.excerpt.as_deref().is_some_and(|e| !e.is_empty()) {
         lines.push(match note.source_author.as_deref().filter(|a| !a.is_empty()) {
             Some(author) => format!("Excerpt (from {author}):"),
             None => "Excerpt:".to_owned(),
@@ -349,7 +364,7 @@ fn format_note_body(note: &model::notes::ThreadNote, excerpt: &str, comment: &st
             lines.push(excerpt.to_owned());
             lines.push(fence);
         } else {
-            lines.extend(excerpt.lines().map(|line| format!("> {line}")));
+            lines.extend(excerpt.split('\n').map(|line| format!("> {line}")));
         }
     }
     if !comment.is_empty() {
@@ -366,30 +381,31 @@ fn format_note_body(note: &model::notes::ThreadNote, excerpt: &str, comment: &st
     lines.join("\n")
 }
 
-/// `noteEnvelopeBody`: the excerpt/source/comment body in at most `limit` chars, shortened never dropped.
+/// `noteEnvelopeBody`: the excerpt/source/comment body in at most `limit` UTF-16 units, shortened never dropped.
 pub fn note_envelope_body(note: &model::notes::ThreadNote, limit: usize) -> String {
     let excerpt = if note.kind == model::notes::NoteKind::Excerpt { note.excerpt.as_deref().unwrap_or("") } else { "" };
     let comment = note.comment.trim();
     let full = format_note_body(note, excerpt, comment, 0);
-    if full.chars().count() <= limit {
+    if js_len(&full) <= limit {
         return full;
     }
     // Fair-share the text room after the fixed labels and line quoting. Iterate because a
     // shortened body carries its closing count line too.
-    let fixed = format_note_body(note, "", "", excerpt.chars().count() + comment.chars().count()).chars().count();
-    let quote_lines = if !note.is_code { excerpt.lines().count() * 2 } else { 0 };
+    let fixed = js_len(&format_note_body(note, "", "", js_len(excerpt) + js_len(comment)));
+    // React's `excerpt.split('\n').length * 2`, for code and empty excerpts too.
+    let quote_lines = excerpt.split('\n').count() * 2;
     let mut room = limit.saturating_sub(fixed + quote_lines);
     let mut body = full;
     for _ in 0..4 {
-        let shares = fair_shares(&[excerpt.chars().count(), comment.chars().count()], room);
+        let shares = fair_shares(&[js_len(excerpt), js_len(comment)], room);
         let kept_excerpt = clip(excerpt, shares[0]);
         let kept_comment = clip(comment, shares[1]);
-        let cut = excerpt.chars().count() + comment.chars().count() - kept_excerpt.chars().count() - kept_comment.chars().count();
+        let cut = js_len(excerpt) + js_len(comment) - js_len(&kept_excerpt) - js_len(&kept_comment);
         body = format_note_body(note, &kept_excerpt, &kept_comment, cut.max(1));
-        if body.chars().count() <= limit || room == 0 {
+        if js_len(&body) <= limit || room == 0 {
             break;
         }
-        room = room.saturating_sub(body.chars().count().saturating_sub(limit));
+        room = room.saturating_sub(js_len(&body).saturating_sub(limit));
     }
     body
 }
@@ -421,15 +437,15 @@ pub fn resolve_note_contexts(value: &str, notes: &[model::notes::ThreadNote]) ->
     if live.is_empty() {
         return Vec::new();
     }
-    let sizes: Vec<usize> = live.iter().map(|(_, _, text)| text.chars().count()).collect();
+    let sizes: Vec<usize> = live.iter().map(|(_, _, text)| js_len(text)).collect();
     let shares = fair_shares(&sizes, NOTE_CONTEXT_CHARS);
     live.iter()
         .enumerate()
         .map(|(i, ((label, id), note, text))| {
-            let text = if text.chars().count() <= shares[i] {
+            let text = if js_len(text) <= shares[i] {
                 text.clone()
             } else {
-                let wrapper = note_envelope(label, id, "").chars().count();
+                let wrapper = js_len(&note_envelope(label, id, ""));
                 note_envelope(label, id, &note_envelope_body(note, shares[i].saturating_sub(wrapper)))
             };
             serde_json::json!({ "type": "text", "text": text })
