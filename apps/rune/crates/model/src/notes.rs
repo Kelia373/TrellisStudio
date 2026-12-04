@@ -212,7 +212,7 @@ pub fn retain_newest(notes: &[ThreadNote], max: usize) -> Vec<ThreadNote> {
     let mut order: Vec<(usize, f64)> = notes.iter().enumerate().map(|(i, n)| (i, n.created_at)).collect();
     order.sort_by(|(ai, ac), (bi, bc)| ac.total_cmp(bc).then(bi.cmp(ai)));
     let evicted: std::collections::BTreeSet<usize> = order.into_iter().take(excess).map(|(i, _)| i).collect();
-    notes.iter().enumerate().filter_map(|(i, n)| (!evicted.contains(&i)).then(|| n.clone())).collect()
+    notes.iter().enumerate().filter(|(i, _)| !evicted.contains(i)).map(|(_, n)| n.clone()).collect()
 }
 
 /// `sanitizeThreadNotes` of the persisted `{version: 1, notes}` object.
