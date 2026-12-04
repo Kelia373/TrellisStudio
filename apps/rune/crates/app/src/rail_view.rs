@@ -13,7 +13,7 @@ use ui::type_::sans;
 
 use crate::rail::{Paint, Rename};
 use crate::rail_forms::rename_field;
-use crate::{State, ids, keys, rail_menus, theme_picker};
+use crate::{State, keys, rail_menus, theme_picker};
 
 /// How many chats a list shows before its "Show N more" row (`RAIL_CHAT_LIMIT`).
 const CHAT_LIMIT: usize = 5;
@@ -311,7 +311,8 @@ fn group_row(s: &State, t: &'static Tokens, group: &Group, folded: bool) -> El {
 /// A project row and, expanded, its chats under it unless the user folded them.
 fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: bool) -> Vec<El> {
     let is_active = s.active_project().is_some_and(|a| a.id == project.id);
-    let chats: Vec<&Chat> = s.chats.of_project(&project.id).collect();
+    // `useProjectChats`: scoped by the project's worktree pick.
+    let chats: Vec<&Chat> = s.rail_project_chats(project);
     let hidden = s.layout.record.chats_hidden_by_project.get(&project.id) == Some(&true);
     let id = project.id.clone();
     let menu_id = project.id.clone();
@@ -335,7 +336,10 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
             } else {
                 chats_toggle(t, project, icon, !hidden, hovered)
             };
-            let trailing = (!collapsed).then(|| row_actions(s, t, project, is_active, hovered));
+            let status = crate::rail_live_view::row_status(s, project, &chats, hidden);
+            let marks = crate::rail_live_view::status_marks(t, project, &status);
+            let row_label = crate::rail_live_view::project_label(project, is_active, status.crashed);
+            let trailing = (!collapsed).then(|| row_actions(s, t, project, is_active, hovered, marks));
             let pick = s.layout.record.worktree_pick_by_project.get(&project.id).map(String::as_str);
             let worktree = model::worktrees::active_worktree(project, pick).map(model::worktrees::worktree_label);
             let switch = project.id.clone();
@@ -353,6 +357,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
                 move |s: &mut State| s.open_worktree_switcher(&switch),
             )
             .key(key)
+            .label(row_label)
             .on_hover_change(move |s: &mut State, on: bool, _tx: &mut Tx| {
                 if on {
                     s.rail.hovered_project = Some(hover_id.clone());
@@ -440,8 +445,9 @@ fn row_action(t: &'static Tokens, key: String, glyph_name: &str, label: String, 
 }
 
 /// A project row's trailing actions (`ProjectItem`): "More actions" and "Project settings"
-/// while hovered, then the new-chat `+`, which the open project keeps at rest.
-fn row_actions(s: &State, t: &'static Tokens, project: &Project, is_active: bool, hovered: bool) -> El {
+/// while hovered, the status marks (always shown), then the new-chat `+`, which the open
+/// project keeps at rest.
+fn row_actions(s: &State, t: &'static Tokens, project: &Project, is_active: bool, hovered: bool, marks: Option<El>) -> El {
     let (more_id, settings_id, chat_in) = (project.id.clone(), project.id.clone(), project.id.clone());
     let more_key = if menu_open_on(s, &project.id) {
         crate::rail::PROJECT_MENU_TRIGGER.to_owned()
@@ -465,6 +471,9 @@ fn row_actions(s: &State, t: &'static Tokens, project: &Project, is_active: bool
                 )
                 .on_press(move |s: &mut State| s.open_project_settings(Some(&settings_id), None)),
             );
+    }
+    if let Some(marks) = marks {
+        actions = actions.child(marks);
     }
     actions.child(
         row_action(
@@ -544,8 +553,10 @@ fn show_more(t: &'static Tokens, key: &str, hidden: usize, all: bool, nested: bo
         })
 }
 
-/// A chat row (`ProjectChatRow`): a 12 px bot glyph on the label column, the title, and its
-/// age; hovered, a "More actions" button takes the age's place.
+/// A chat row (`RailProjectChatRow`): the agent glyph (or a multi-agent stack) on the label
+/// column, the title, and the live trail (`ChatRowTrail`: running spinner, needs-you or
+/// finished dot, else the age); hovered, a "More actions" button takes the trail's place. The
+/// tooltip and accessible name say the live state.
 fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool) -> El {
     let c = &t.colors;
     let hovered = s.rail.hovered_chat.as_deref() == Some(chat.session_id.as_str())
@@ -575,31 +586,31 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool) -> El {
         .opacity(if hovered { 1.0 } else { 0.0 })
         .child(icon(glyph("MoreHorizontal"), 14.0).color(c.muted_foreground))
         .on_press(move |s: &mut State| s.open_chat_dropdown(&more_id));
+    let facts = crate::rail_live_view::chat_facts(s, chat);
     let trailing = if hovered {
         more
     } else {
-        el().child(
-            text(ids::age(ids::now_ms(), chat.last_activity_at))
-                .font(sans(12.0, 400.0, 16.0))
-                .color(c.muted_foreground),
-        )
-        .child(more.absolute(0.0, -2.0))
+        el().child(ui::shell::rail_chat_trail(t, facts.state, &facts.age).key("rail-chat-trail"))
+            .child(more.absolute(0.0, -2.0))
     };
+    // The stack's cutouts take the row's surface: the keycap, the hover wash, or the rail.
+    let surface = if open || hovered { c.row_hover_solid } else { c.background };
     // The open chat sits on the keycap surface (`RailChatRow` `open`).
-    row()
+    let e = row()
         .fill(if open { c.row_hover } else { rune::Color::TRANSPARENT })
         .key(format!("rail-chat-{}", chat.session_id))
         .role("button")
-        .label(chat.label().to_owned())
+        .label(crate::rail_live_view::chat_label(chat, &facts))
         .w_full()
         .h(30.0)
         .pl(34.0)
         .pr(12.0)
-        .gap(10.0)
+        // The 14 px icon box and an 8 px gap keep the title on x 56.
+        .gap(8.0)
         .items_center()
         .radius(8.0)
         .hover(c.row_hover)
-        .child(crate::agent_icons::view(s, t, &crate::agent_icons::chat_data(s, &chat.session_id), 12.0))
+        .child(crate::rail_live_view::chat_icon(s, t, chat, surface, 12.0))
         .child(
             text(chat.label().to_owned())
                 .font(sans(12.0, 400.0, 16.0))
@@ -620,7 +631,8 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool) -> El {
         .on_press(move |s: &mut State| s.open_chat(&open_id))
         .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
             s.open_chat_menu(&menu_id, at)
-        })
+        });
+    crate::rail_live_view::with_tooltip(e, chat, &facts)
 }
 
 #[cfg(test)]

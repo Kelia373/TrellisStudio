@@ -235,7 +235,7 @@ impl State {
         // arrive on this watch rather than on a session log. Settings can start
         // an account sign-in before a workspace record exists, so it is part of
         // the connection's first subscriptions.
-        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory, WsWatchName::Agents] {
+        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory, WsWatchName::Agents, WsWatchName::ChatActivity] {
             self.send(Command::Watch {
                 watch,
                 scope: String::new(),
@@ -522,6 +522,8 @@ impl State {
                 scope,
                 delta: state,
             } => self.browser_screencast_frame(&scope, &state),
+            Output::WatchState { watch: WsWatchName::ChatActivity, state, .. } => self.chat_activity_watched(Some(state), None),
+            Output::WatchDelta { watch: WsWatchName::ChatActivity, delta, .. } => self.chat_activity_watched(None, Some(delta)),
             Output::WatchState { watch: WsWatchName::Ssh, state, .. } => self.ssh_watched(Some(state), None),
             Output::WatchDelta { watch: WsWatchName::Ssh, delta, .. } => self.ssh_watched(None, Some(delta)),
             Output::WatchRefused { watch, error, .. } => {

@@ -182,6 +182,7 @@ impl State {
                     }
                     self.command_editor_screen(&id);
                     self.notify_terminal_output(&id, now);
+                    self.rail_terminal_output(&id, now);
                     self.github_sign_in_output(&id);
                     redrawn.push(id)
                 }

@@ -11,6 +11,7 @@ pub mod acp;
 pub mod automations;
 pub mod browser;
 pub mod bug_report;
+pub mod chat_activity;
 pub mod chats;
 pub mod compact;
 pub mod editor;
