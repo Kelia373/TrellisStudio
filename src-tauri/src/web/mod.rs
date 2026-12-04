@@ -1,3 +1,4 @@
+pub mod push;
 //! Web ACP Agent runtime — headless server + browser client support.
 //!
 //! This module owns the transport-neutral seams the `acp` dispatcher emits

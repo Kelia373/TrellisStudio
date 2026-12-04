@@ -1,0 +1,14 @@
+use super::sender::*;
+#[test]
+fn endpoints() {
+    for value in ["http://example.com", "https://example.com:8443", "https://127.0.0.1", "https://10.0.0.5", "https://192.168.1.2", "https://[::1]", "https://[fd00::1]"] {
+        assert!(validate_endpoint(value).is_err(), "{value}");
+    }
+    assert!(validate_endpoint("https://example.com/push").is_ok());
+}
+#[test]
+fn responses() {
+    assert_eq!(classify(410, None), Outcome::Gone);
+    assert_eq!(classify(201, None), Outcome::Delivered);
+    assert_eq!(classify(429, Some("120")), Outcome::RetryAfter(std::time::Duration::from_secs(120)));
+}
