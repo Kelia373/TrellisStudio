@@ -230,6 +230,41 @@
       "required": ["version", "hostId", "publicSpki", "nonce", "expiresAt", "carrier"],
       "type": "object"
     },
+    "AuthDevice": {
+      "properties": {
+        "access": {
+          "type": "string"
+        },
+        "approval": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "approval", "access"],
+      "type": "object"
+    },
+    "AuthHost": {
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "publicSpki": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "displayName", "publicSpki", "generation"],
+      "type": "object"
+    },
     "BackgroundCommand": {
       "description": "A command the agent left running after its tool call or turn ended.",
       "oneOf": [
@@ -507,6 +542,23 @@
         }
       },
       "required": ["version", "clientInstanceId"],
+      "type": "object"
+    },
+    "DeviceAuthenticateReply": {
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/AuthDevice"
+        },
+        "host": {
+          "$ref": "#/$defs/AuthHost"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["version", "host", "device"],
       "type": "object"
     },
     "FsWatchChangeDelta": {

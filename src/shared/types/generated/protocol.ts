@@ -120,6 +120,19 @@ export type AuthChallenge = {
   version: number
 }
 
+export type AuthDevice = {
+  access: string
+  approval: string
+  id: string
+}
+
+export type AuthHost = {
+  displayName: string
+  generation: number
+  id: string
+  publicSpki: string
+}
+
 /** A command the agent left running after its tool call or turn ended. */
 export type BackgroundCommand = {
   command: string | null
@@ -245,6 +258,12 @@ export type DeviceAuthenticatePayload = {
   publicSpki?: string
   signature?: string
   token?: string
+  version: number
+}
+
+export type DeviceAuthenticateReply = {
+  device: AuthDevice
+  host: AuthHost
   version: number
 }
 

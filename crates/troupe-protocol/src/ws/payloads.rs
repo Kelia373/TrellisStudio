@@ -458,3 +458,28 @@ pub struct DeviceAuthenticatePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<u64>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthHost {
+    pub id: String,
+    pub display_name: String,
+    pub public_spki: String,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthDevice {
+    pub id: String,
+    pub approval: String,
+    pub access: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthenticateReply {
+    pub version: u32,
+    pub host: AuthHost,
+    pub device: AuthDevice,
+}
