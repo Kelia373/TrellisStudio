@@ -45,7 +45,11 @@ pub fn classify(status: u16, retry_after: Option<&str>) -> Outcome {
         200..=299 => Outcome::Delivered,
         404 | 410 => Outcome::Gone,
         429 => Outcome::RetryAfter(Duration::from_secs(
-            retry_after.and_then(|s| s.parse().ok()).unwrap_or(60))),
+            retry_after.and_then(|s| s.parse().ok().or_else(|| {
+                chrono::DateTime::parse_from_rfc2822(s).ok().map(|date| {
+                    (date.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64
+                })
+            })).unwrap_or(60))),
         code => Outcome::Rejected(code),
     }
 }

@@ -1,0 +1,37 @@
+use super::vapid::*;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+#[test]
+fn persistent_key_and_signed_jwt() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").unwrap();
+    assert_eq!(key.public_key(), VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").unwrap().public_key());
+    let authorization = key.authorization(&reqwest::Url::parse("https://example.com/push").unwrap()).unwrap();
+    let token = authorization.strip_prefix("vapid t=").unwrap().split(", k=").next().unwrap();
+    let parts: Vec<_> = token.split('.').collect();
+    assert_eq!(B64.decode(parts[0]).unwrap(), br#"{"typ":"JWT","alg":"ES256"}"#);
+    let public = VerifyingKey::from_sec1_bytes(&B64.decode(key.public_key()).unwrap()).unwrap();
+    public.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &Signature::from_slice(&B64.decode(parts[2]).unwrap()).unwrap()).unwrap();
+}
+#[test]
+fn corrupt_and_unknown_version_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").unwrap();
+    let path = dir.path().join("remote/vapid.json");
+    std::fs::write(&path, b"invalid").unwrap();
+    assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::Corrupt)));
+    std::fs::write(&path, br#"{"version":2,"privatePkcs8":"","subject":"mailto:a@example.com"}"#).unwrap();
+    assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::UnknownVersion)));
+}
+#[cfg(unix)]
+#[test]
+fn owner_only_and_symlink_rejected() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").unwrap();
+    let path = dir.path().join("remote/vapid.json");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    std::fs::rename(&path, dir.path().join("key.json")).unwrap();
+    symlink(dir.path().join("key.json"), &path).unwrap();
+    assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::UnsafeFile)));
+}

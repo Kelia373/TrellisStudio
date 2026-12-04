@@ -12,3 +12,7 @@ fn responses() {
     assert_eq!(classify(201, None), Outcome::Delivered);
     assert_eq!(classify(429, Some("120")), Outcome::RetryAfter(std::time::Duration::from_secs(120)));
 }
+#[test]
+fn past_http_date_retries_immediately() {
+    assert_eq!(classify(429, Some("Wed, 21 Oct 2015 07:28:00 GMT")), Outcome::RetryAfter(std::time::Duration::ZERO));
+}

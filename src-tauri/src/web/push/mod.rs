@@ -7,3 +7,7 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[cfg(test)]
 mod sender_tests;
+#[cfg(test)]
+mod crypto_tests;
+#[cfg(test)]
+mod vapid_tests;

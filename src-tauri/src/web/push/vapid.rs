@@ -4,6 +4,13 @@ use p256::{ecdsa::{signature::Signer, Signature, SigningKey}, pkcs8::{DecodePriv
 use serde::{Deserialize, Serialize};
 use super::Error;
 
+#[derive(Debug)]
+pub enum PersistenceError { UnsafeFile, Corrupt, UnknownVersion }
+impl std::fmt::Display for PersistenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "VAPID persistence: {self:?}") }
+}
+impl std::error::Error for PersistenceError {}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored { version: u32, private_pkcs8: String, subject: String }
@@ -21,7 +28,7 @@ impl VapidKey {
         let dir = state.join("remote");
         fs::create_dir_all(&dir)?;
         let path = dir.join("vapid.json");
-        if !path.exists() {
+        if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             let key = SigningKey::random(&mut OsRng);
             let stored = Stored { version: 1, private_pkcs8: B64.encode(key.to_pkcs8_der()?.as_bytes()), subject: subject.into() };
             let temp = dir.join(format!(".vapid-{}.tmp", B64.encode(key.verifying_key().to_encoded_point(false).as_bytes())));
@@ -31,15 +38,15 @@ impl VapidKey {
                 use std::os::unix::fs::OpenOptionsExt;
                 opts.mode(0o600);
             }
-            #[cfg(not(unix))]
-            return Err("owner-only VAPID persistence is not implemented on this platform".into());
             let mut file = opts.open(&temp)?;
             let result = (|| -> Result<(), Error> {
                 file.write_all(&serde_json::to_vec(&stored)?)?;
                 file.sync_all()?;
-                // Hard-link publication is atomic and never replaces a concurrent winner.
-                match fs::hard_link(&temp, &path) {
-                    Ok(()) => tracing::info!("created host VAPID key"),
+                fs::rename(&temp, &path)?;
+                tracing::info!("created host VAPID key");
+                #[cfg(unix)]
+                fs::File::open(&dir)?.sync_all()?;
+                Ok(()) => tracing::info!("created host VAPID key"),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
                     Err(e) => return Err(e.into()),
                 }
@@ -50,14 +57,14 @@ impl VapidKey {
             result?;
         }
         let metadata = fs::symlink_metadata(&path)?;
-        if !metadata.is_file() { return Err("unsafe VAPID file".into()); }
+        if !metadata.is_file() { return Err(PersistenceError::UnsafeFile.into()); }
         #[cfg(unix)] {
             use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o077 != 0 { return Err("unsafe VAPID permissions".into()); }
+            if metadata.permissions().mode() & 0o077 != 0 { return Err(PersistenceError::UnsafeFile.into()); }
         }
-        let stored: Stored = serde_json::from_slice(&fs::read(path)?)?;
-        if stored.version != 1 { return Err("unsupported VAPID version".into()); }
-        Ok(Self { key: SigningKey::from_pkcs8_der(&B64.decode(stored.private_pkcs8)?)?, subject: stored.subject })
+        let stored: Stored = serde_json::from_slice(&fs::read(path)?).map_err(|_| PersistenceError::Corrupt)?;
+        if stored.version != 1 { return Err(PersistenceError::UnknownVersion.into()); }
+        Ok(Self { key: SigningKey::from_pkcs8_der(&B64.decode(stored.private_pkcs8).map_err(|_| PersistenceError::Corrupt)?).map_err(|_| PersistenceError::Corrupt)?, subject: stored.subject })
     }
 
     pub fn authorization(&self, endpoint: &reqwest::Url) -> Result<String, Error> {

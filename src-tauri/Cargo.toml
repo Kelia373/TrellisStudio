@@ -270,8 +270,9 @@ tokio-util = { version = "0.7", features = ["compat", "rt"] }
 # default-features = false keeps it pure Rust with zero image/SVG dependencies.
 qrcode = { version = "0.14", default-features = false }
 
-web-push-native = { version = "=0.4.0", default-features = false }
-p256 = { version = "0.13.2", features = ["ecdsa", "pkcs8"] }
+hkdf = "0.12"
+aes-gcm = "0.10"
+p256 = { version = "0.13.2", features = ["ecdsa", "pkcs8", "ecdh"] }
 
 [dev-dependencies]
 tauri = { version = "2.12.3", features = ["test"] }
