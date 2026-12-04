@@ -23,6 +23,8 @@ pub struct NotesUi {
     reading: BTreeSet<String>,
     unreadable: BTreeSet<String>,
     writing: BTreeSet<String>,
+    /// The chat `notes_tick` last saw open: opening another one retries a failed read.
+    opened: Option<String>,
     /// The quick-add draft by chat.
     pub drafts: BTreeMap<String, TextEdit>,
     /// The note open for editing, and edit fields by note id.
@@ -67,8 +69,17 @@ impl State {
     /// Whether a send or retry naming note pills can resolve them: the chat's note record
     /// has been read (or cannot be). Until then it starts the read, says so and returns false,
     /// so a pill is never dropped as "deleted" just because its record is still loading.
+    ///
+    /// A record whose read failed sends as React does: `findThreadNote` finds no note, so
+    /// `pruneNoteTokens` drops the pill (`use-chat-composer.ts` buildPromptParts). The read is
+    /// retried (as React's next `hydrateThreadNotes` does) so a later send can resolve it.
     pub(crate) fn notes_ready_for(&mut self, chat: &str, token_text: &str) -> bool {
-        if !token_text.contains(ui::composer::doc::NOTE_START) || self.chat.notes.read.contains(chat) || self.chat.notes.unreadable.contains(chat) {
+        if !token_text.contains(ui::composer::doc::NOTE_START) || self.chat.notes.read.contains(chat) {
+            return true;
+        }
+        if self.chat.notes.unreadable.contains(chat) {
+            log::warn!("[notes] send with note pills while the note record is unreadable");
+            self.retry_notes(chat);
             return true;
         }
         self.ensure_notes(chat);
@@ -77,8 +88,16 @@ impl State {
         false
     }
 
+    /// `hydrateThreadNotes` after a failure: forget the failed read and read again.
+    pub(crate) fn retry_notes(&mut self, chat: &str) {
+        if self.chat.notes.unreadable.remove(chat) {
+            log::info!("[notes] retrying an unreadable note record");
+        }
+        self.ensure_notes(chat);
+    }
+
     pub(crate) fn ensure_notes(&mut self, chat: &str) {
-        if self.host.is_none()
+        if self.status != client::link::Status::Live
             || self.chat.notes.read.contains(chat)
             || self.chat.notes.reading.contains(chat)
             || self.chat.notes.unreadable.contains(chat)
@@ -91,7 +110,16 @@ impl State {
     }
 
     pub(crate) fn notes_tick(&mut self) {
-        if let Some(chat) = crate::view::active_chat_session(self) {
+        let active = crate::view::active_chat_session(self);
+        if active != self.chat.notes.opened {
+            self.chat.notes.opened = active.clone();
+            // `useThreadNotes` re-runs `hydrateThreadNotes` when a chat opens: a failed read
+            // is tried again then, not latched for the session.
+            if let Some(chat) = &active {
+                self.retry_notes(chat);
+            }
+        }
+        if let Some(chat) = active {
             self.ensure_notes(&chat);
             // `useNoteSources`: re-anchor an excerpt when its exact text shows under another
             // message id (a compacted or resent source), but never prove absence from a window.
@@ -187,6 +215,8 @@ impl State {
     fn mutate_notes(&mut self, chat: &str, mutate: impl FnOnce(&mut Vec<ThreadNote>)) -> bool {
         if self.chat.notes.unreadable.contains(chat) {
             self.toast_error("Notes unavailable", "This note record could not be read, so Rune will not overwrite it.");
+            // React's `update` calls `hydrateThreadNotes`, which reads again after a failure.
+            self.retry_notes(chat);
             return false;
         }
         self.ensure_notes(chat);
@@ -451,3 +481,7 @@ impl State {
         self.layout_step(model::shell_layout::Event::SetSidePanelVisible(json!(true)));
     }
 }
+
+#[cfg(test)]
+#[path = "notes_tests.rs"]
+mod tests;
