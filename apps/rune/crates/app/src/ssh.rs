@@ -414,6 +414,16 @@ impl State {
         self.ssh.model.select_profile(None);
     }
 
+    /// Leave the SSH workspace when it owns the main area, so a project-pane action lands in
+    /// the mounted project tree. No-op when no SSH workspace is open.
+    pub(crate) fn leave_ssh_workspace_if_open(&mut self) {
+        if !self.ssh.model.workspace_open {
+            return;
+        }
+        log::info!("[ssh] leaving the workspace for a project action");
+        self.close_ssh_workspace();
+    }
+
     pub(crate) fn ssh_connect(&mut self, profile_id: &str) {
         let tab = self.ssh_attempt_id();
         log::info!("[ssh] opening a session for host {profile_id}");

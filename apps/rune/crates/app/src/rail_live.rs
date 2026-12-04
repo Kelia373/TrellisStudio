@@ -189,6 +189,7 @@ impl State {
     /// The needs-you count's press (`openOutsideNeedsYou`, `openNeedsYou`): opens the first
     /// request the rows do not show, switching to its project first; with none, the project.
     pub(crate) fn open_needs_you(&mut self, project_id: &str, session_id: Option<&str>) {
+        self.leave_ssh_workspace_if_open();
         let Some(session_id) = session_id else {
             log::info!("[rail] needs-you pressed with no hidden request: opening the project");
             self.select_project(project_id);

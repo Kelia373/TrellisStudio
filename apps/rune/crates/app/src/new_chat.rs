@@ -44,6 +44,7 @@ impl State {
     /// `openNewChat`: the launcher for `project` (the active one when None) in `pane` (the
     /// active pane when None). No project at all opens a quick chat instead.
     pub fn open_new_chat(&mut self, project: Option<&str>, pane: Option<String>, reason: &str) {
+        self.leave_ssh_workspace_if_open();
         let project = project
             .map(str::to_owned)
             .or_else(|| self.active_project().map(|p| p.id.clone()))
