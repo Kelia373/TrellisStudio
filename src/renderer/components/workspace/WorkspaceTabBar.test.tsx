@@ -406,6 +406,20 @@ describe('WorkspaceTabBar', () => {
       })
     })
 
+    it('does not chase the active tab when the pane rerenders without an activeTabId change', async () => {
+      const tabs = editorTabs()
+      const { rerender } = render(
+        <WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/b.ts" />
+      )
+      await flushShellEffect()
+      scrollIntoViewCalls.length = 0
+
+      rerender(<WorkspaceTabBar paneId="pane-a" tabs={[...tabs]} activeTabId="edit-/b.ts" />)
+      await flushShellEffect()
+
+      expect(scrollIntoViewCalls).toHaveLength(0)
+    })
+
     it('does not scroll a pane whose activeTabId did not change', async () => {
       const paneATabs: WorkspaceTab[] = [
         { type: 'editor', id: 'edit-/a.ts', filePath: '/a.ts' },
