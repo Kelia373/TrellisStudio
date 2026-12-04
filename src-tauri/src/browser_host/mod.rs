@@ -247,16 +247,19 @@ impl BrowserHost {
         self.annotation_contexts.lock().get(label).copied()
     }
 
-    /// Record (`Some`) or forget (`None`) the overlay's execution context.
-    pub fn set_annotation_context(&self, label: &str, context: Option<i64>) {
+    /// Record the execution context that just mounted the overlay.
+    pub fn set_annotation_context(&self, label: &str, context: i64) {
+        self.annotation_contexts
+            .lock()
+            .insert(label.to_string(), context);
+    }
+
+    /// Forget `context` after a call into it failed, unless a newer
+    /// injection already recorded another one.
+    pub fn forget_annotation_context(&self, label: &str, context: i64) {
         let mut contexts = self.annotation_contexts.lock();
-        match context {
-            Some(id) => {
-                contexts.insert(label.to_string(), id);
-            }
-            None => {
-                contexts.remove(label);
-            }
+        if contexts.get(label) == Some(&context) {
+            contexts.remove(label);
         }
     }
 

@@ -159,7 +159,7 @@ async fn inject(
         if mounted.is_ok_and(|out| out.get("ok").and_then(Value::as_bool) == Some(true)) {
             return Ok(json!({ "ok": true }));
         }
-        host.set_annotation_context(&payload.tab_id, None);
+        host.forget_annotation_context(&payload.tab_id, context);
     }
     let context =
         super::controls::isolated_world_context(&tabs, &payload.tab_id, ANNOTATE_WORLD).await?;
@@ -173,7 +173,7 @@ async fn inject(
             "annotation overlay injection failed".to_string(),
         ));
     }
-    host.set_annotation_context(&payload.tab_id, Some(context));
+    host.set_annotation_context(&payload.tab_id, context);
     Ok(json!({ "ok": true }))
 }
 
@@ -225,7 +225,7 @@ async fn drain_overlay(
         Ok(_) => Vec::new(),
         Err(_) => {
             log::debug!("[ws] browser_tab_annotation_outbox overlay context is gone");
-            host.set_annotation_context(tab_id, None);
+            host.forget_annotation_context(tab_id, context);
             Vec::new()
         }
     }
@@ -259,7 +259,7 @@ async fn send_overlay_command(
     if out.is_ok_and(|out| out.get("ok").and_then(Value::as_bool) == Some(true)) {
         Ok(json!({}))
     } else {
-        host.set_annotation_context(tab_id, None);
+        host.forget_annotation_context(tab_id, context);
         Err(not_injected())
     }
 }
@@ -576,7 +576,7 @@ fn sanitize_action(payload: &Value) -> Option<Value> {
 /// Whether the overlay is mounted in the context this call runs in.
 const OVERLAY_MOUNTED: &str = r#"function() {
   var api = window.__TROUPE_ANNOTATE__;
-  return { ok: Boolean(api && typeof api.dispatch === 'function') };
+  return { ok: Boolean(api && typeof api.dispatch === 'function' && typeof api.mounted === 'function' && api.mounted()) };
 }"#;
 
 /// Take every envelope the overlay queued for the host, from its own state.
@@ -591,7 +591,7 @@ const OVERLAY_DRAIN: &str = r#"function() {
 /// recorded isolated context; the command is a native CDP argument object.
 const OVERLAY_COMMAND: &str = r#"function(p) {
   var api = window.__TROUPE_ANNOTATE__;
-  if (!api || typeof api.dispatch !== 'function' || !p || !p.command) return { ok: false };
+  if (!p || !p.command || !(api && typeof api.dispatch === 'function' && typeof api.mounted === 'function' && api.mounted())) return { ok: false };
   try {
     api.dispatch(p.command);
     return { ok: true };
@@ -610,13 +610,13 @@ fn injection_script(tab_id: &str, nonce: &str) -> String {
     format!(
         r#"function() {{
   var api = window.__TROUPE_ANNOTATE__;
-  if (api && typeof api.dispatch === 'function') return {{ ok: true, already: true }};
+  if (api && typeof api.dispatch === 'function' && typeof api.mounted === 'function' && api.mounted()) return {{ ok: true, already: true }};
   if (!document.body) return {{ ok: false }};
   window.__TERMUL_TAB_ID__ = {tab};
   window.__TERMUL_ANNOTATION_MODE__ = true;
 {wrapped}
   api = window.__TROUPE_ANNOTATE__;
-  return {{ ok: Boolean(api && typeof api.dispatch === 'function'), already: false }};
+  return {{ ok: Boolean(api && typeof api.dispatch === 'function' && typeof api.mounted === 'function' && api.mounted()), already: false }};
 }}"#
     )
 }

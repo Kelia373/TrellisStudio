@@ -756,6 +756,21 @@ describe('TroupeAnnotationOverlay', () => {
     expect(nextQueue[0].sessionId).toBe('sess-from-late-ack')
   })
 
+  it('reports a detached overlay as not mounted and rebuilds it on the next mount', () => {
+    const { overlay } = setupOverlay()
+    const api = () =>
+      (window as unknown as { __TROUPE_ANNOTATE__: { mounted: () => boolean } }).__TROUPE_ANNOTATE__
+    expect(api().mounted()).toBe(true)
+
+    document.documentElement.replaceChild(document.createElement('body'), document.body)
+    expect(api().mounted()).toBe(false)
+
+    const fresh = mountOverlay('test-nonce')
+    expect(fresh).not.toBe(overlay)
+    expect(api().mounted()).toBe(true)
+    expect(document.getElementById('termul-agentation-host')).not.toBeNull()
+  })
+
   describe('host bridge isolation (#2401)', () => {
     function pageWorldApi() {
       return (
