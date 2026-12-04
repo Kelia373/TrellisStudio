@@ -35,8 +35,7 @@ impl State {
 
     /// The collapsed-rail trigger the focused element (by key) belongs to: a project icon opens
     /// its card, a chat icon or the "···" its project's chat peek.
-    fn focused_trigger(&self, focused: Option<&str>) -> Option<Target> {
-        let key = focused?;
+    fn focused_trigger(&self, key: &str) -> Option<Target> {
         if let Some(id) = key.strip_prefix("project-item-") {
             return Some(Target::Card(id.to_owned()));
         }
@@ -60,7 +59,9 @@ impl State {
     pub(crate) fn rail_peek_tick(&mut self, now: f64, focused: Option<&str>) -> (bool, Option<f64>) {
         let collapsed = self.rail.collapsed_drawn.get();
         let mut changed = false;
-        let trigger = if collapsed { self.focused_trigger(focused) } else { None };
+        // The trigger with the focused element's own key: moving between two chat icons of one
+        // project is a blur then a focus, as React's bubbled focus events make it.
+        let trigger = if collapsed { focused.and_then(|key| Some((self.focused_trigger(key)?, key.to_owned()))) } else { None };
         self.rail.peek.focus(trigger, now);
         if !collapsed && (self.rail.peek.shown().is_some() || self.rail.peek.next().is_some()) {
             self.rail.peek.close();

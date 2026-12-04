@@ -4,6 +4,11 @@ fn chats(id: &str) -> Target {
     Target::Chats(id.to_owned())
 }
 
+/// Focus on the element keyed `key` inside project `id`'s chat peek trigger.
+fn on(id: &str, key: &str) -> Option<(Target, String)> {
+    Some((chats(id), key.to_owned()))
+}
+
 #[test]
 fn a_panel_opens_after_the_hover_intent_and_not_before() {
     let mut p = Peek::default();
@@ -97,13 +102,17 @@ fn retain_drops_a_rejected_shown_or_pending_target() {
 #[test]
 fn focus_on_a_trigger_opens_after_the_delay_and_moving_it_off_closes() {
     let mut p = Peek::default();
-    p.focus(Some(chats("a")), 0.0);
+    p.focus(on("a", "c1"), 0.0);
     assert!(!p.tick(OPEN_DELAY - 0.01, false));
     assert!(p.tick(OPEN_DELAY, false));
     assert_eq!(p.shown(), Some(&chats("a")));
-    // Focus moving within the same trigger is no change.
-    p.focus(Some(chats("a")), 1.0);
+    // The same element again is no change.
+    p.focus(on("a", "c1"), 1.0);
     assert_eq!(p.next(), None);
+    // Another element of the same trigger keeps the shown panel up.
+    p.focus(on("a", "c2"), 1.0);
+    assert!(!p.tick(1.0 + CLOSE_DELAY, false));
+    assert_eq!(p.shown(), Some(&chats("a")));
     p.focus(None, 1.0);
     assert!(p.tick(1.0 + CLOSE_DELAY, false));
     assert_eq!(p.shown(), None);
@@ -112,16 +121,43 @@ fn focus_on_a_trigger_opens_after_the_delay_and_moving_it_off_closes() {
 #[test]
 fn escape_closes_a_focused_panel_and_it_stays_closed_while_focus_rests() {
     let mut p = Peek::default();
-    p.focus(Some(chats("a")), 0.0);
+    p.focus(on("a", "c1"), 0.0);
     p.tick(OPEN_DELAY, false);
     p.close();
     assert_eq!(p.shown(), None);
-    p.focus(Some(chats("a")), 1.0);
+    p.focus(on("a", "c1"), 1.0);
     assert_eq!(p.next(), None);
+    assert!(!p.tick(1.0 + OPEN_DELAY, false), "focus resting on the same element does not reopen it");
     // Focus leaving and coming back opens it again.
     p.focus(None, 2.0);
-    p.focus(Some(chats("a")), 2.0);
+    p.focus(on("a", "c1"), 2.0);
     assert_eq!(p.next(), Some(2.0 + OPEN_DELAY));
+}
+
+#[test]
+fn after_escape_focus_moving_to_a_sibling_element_reopens_the_peek() {
+    let mut p = Peek::default();
+    p.focus(on("a", "c1"), 0.0);
+    p.tick(OPEN_DELAY, false);
+    p.close();
+    // Tab to the project's next chat icon: a blur then a focus on the same trigger.
+    p.focus(on("a", "c2"), 1.0);
+    assert_eq!(p.next(), Some(1.0 + OPEN_DELAY));
+    assert!(!p.tick(1.0 + OPEN_DELAY - 0.01, false));
+    assert!(p.tick(1.0 + OPEN_DELAY, false));
+    assert_eq!(p.shown(), Some(&chats("a")));
+}
+
+#[test]
+fn focus_moving_between_sibling_elements_restarts_the_open_delay() {
+    let mut p = Peek::default();
+    p.focus(on("a", "c1"), 0.0);
+    p.focus(on("a", "c2"), 0.2);
+    assert!(!p.tick(OPEN_DELAY, false), "not at the first element's deadline");
+    assert_eq!(p.shown(), None);
+    assert!(!p.tick(0.2 + OPEN_DELAY - 0.01, false));
+    assert!(p.tick(0.2 + OPEN_DELAY, false));
+    assert_eq!(p.shown(), Some(&chats("a")));
 }
 
 #[test]

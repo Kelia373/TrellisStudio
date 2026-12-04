@@ -215,6 +215,14 @@ fn keyboard_focus_on_a_collapsed_chat_opens_the_peek_and_escape_closes_it() {
     assert_eq!(rt.state.rail.peek.shown(), None);
     tick_focused(&mut rt, 12.0, Some("rail-chat-chat-2"));
     assert_eq!(rt.state.rail.peek.next(), None, "resting focus does not reopen it");
+    tick_focused(&mut rt, 12.0 + OPEN_DELAY, Some("rail-chat-chat-2"));
+    assert!(!present(&rt, "rail-chat-peek"));
+    // Tab to a sibling chat icon of the same project: the peek opens again after the delay.
+    tick_focused(&mut rt, 13.0, Some("rail-chat-chat-0"));
+    tick_focused(&mut rt, 13.3, Some("rail-chat-chat-0"));
+    assert!(!present(&rt, "rail-chat-peek"));
+    tick_focused(&mut rt, 13.0 + OPEN_DELAY, Some("rail-chat-chat-0"));
+    assert!(present(&rt, "rail-chat-peek"));
 }
 
 #[test]

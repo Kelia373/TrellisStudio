@@ -26,8 +26,10 @@ pub struct Peek {
     pending: Option<(Target, f64)>,
     /// When the shown panel closes, once the pointer left it and its trigger.
     closing: Option<f64>,
-    /// The trigger keyboard focus is on, so a focus move reads as entering and leaving.
-    focused: Option<Target>,
+    /// The trigger keyboard focus is on and the focused element's key, so a focus move, even
+    /// between two elements of one trigger (two chat icons of a project), reads as leaving one
+    /// and entering the other.
+    focused: Option<(Target, String)>,
     /// The chat peek's own "Show more" (`RailChatGroup` with no `expandedKey`): apart from the
     /// collapsed rail's, and gone when the peek closes.
     shown_all: bool,
@@ -61,19 +63,22 @@ impl Peek {
         }
     }
 
-    /// Keyboard focus is now on `target`'s trigger, or on none: Radix's trigger `onFocus` and
-    /// `onBlur` open and close as the pointer entering and leaving it does.
-    pub fn focus(&mut self, target: Option<Target>, now: f64) {
-        if target == self.focused {
+    /// Keyboard focus is now on the element keyed by the pair's string, inside the pair's
+    /// target's trigger, or on none: Radix's trigger `onFocus` and `onBlur` open and close as the
+    /// pointer entering and leaving it does. React bubbles focus from the trigger's children, so
+    /// focus moving to another element of the same trigger is a blur then a focus: it restarts
+    /// the open delay and reopens a panel Escape closed.
+    pub fn focus(&mut self, focused: Option<(Target, String)>, now: f64) {
+        if focused == self.focused {
             return;
         }
-        if let Some(old) = self.focused.take() {
+        if let Some((old, _)) = self.focused.take() {
             self.hover(old, false, now);
         }
-        if let Some(new) = target.clone() {
+        if let Some((new, _)) = focused.clone() {
             self.hover(new, true, now);
         }
-        self.focused = target;
+        self.focused = focused;
     }
 
     /// Whether the chat peek lists all its chats ("Show less").
