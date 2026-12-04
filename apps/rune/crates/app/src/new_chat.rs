@@ -88,6 +88,7 @@ impl State {
     /// `openNewQuickChat`: the quick chat launcher in the main area, its composer focused. A
     /// launcher already on screen keeps its draft.
     pub fn open_new_quick_chat(&mut self, reason: &str) {
+        self.leave_ssh_workspace_if_open();
         if self.new_chat.quick == Some(QuickView::Launcher) {
             log::info!("[new-chat] reason={reason} focused the quick chat launcher");
         } else {

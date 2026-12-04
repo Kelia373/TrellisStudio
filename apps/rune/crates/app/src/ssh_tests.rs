@@ -279,3 +279,390 @@ fn chat_menu_project_actions_leave_the_ssh_workspace() {
     assert!(!rt.state.ssh.model.workspace_open, "Open terminal here closes the SSH workspace");
     assert_eq!(rt.state.terms.sessions.spawning.len(), 1, "the terminal spawn targets the mounted project tree");
 }
+
+#[test]
+fn the_quick_chats_plus_leaves_the_ssh_workspace_and_shows_the_launcher() {
+    let mut rt = ssh_workspace();
+    tap(&mut rt, "rail-new-quick-chat");
+    assert!(
+        !rt.state.ssh.model.workspace_open,
+        "the SSH workspace closes"
+    );
+    assert!(
+        !present(&rt, "ssh-workspace"),
+        "the quick view is not covered by SSH"
+    );
+    assert!(
+        present(&rt, "quick-chat-main"),
+        "the quick chat launcher is visible"
+    );
+    assert_eq!(
+        rt.state.new_chat.quick,
+        Some(crate::new_chat::QuickView::Launcher)
+    );
+}
+
+#[test]
+fn the_palettes_new_quick_chat_leaves_the_ssh_workspace_and_shows_the_launcher() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.run_command("new-quick-chat");
+        true
+    });
+    rt.frame(0.1);
+    assert!(
+        !rt.state.ssh.model.workspace_open,
+        "the SSH workspace closes"
+    );
+    assert!(
+        !present(&rt, "ssh-workspace"),
+        "the quick view is not covered by SSH"
+    );
+    assert!(
+        present(&rt, "quick-chat-main"),
+        "the quick chat launcher is visible"
+    );
+}
+
+#[test]
+fn the_palettes_new_terminal_leaves_the_ssh_workspace_before_spawning() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.run_command("new-terminal");
+        true
+    });
+    rt.frame(0.1);
+    assert!(
+        !rt.state.ssh.model.workspace_open,
+        "the SSH workspace closes"
+    );
+    assert!(
+        !present(&rt, "ssh-workspace"),
+        "the project workspace is visible again"
+    );
+    assert_eq!(
+        rt.state.terms.sessions.spawning.len(),
+        1,
+        "the terminal spawn targets the mounted project tree"
+    );
+}
+
+#[test]
+fn the_palettes_new_browser_tab_leaves_the_ssh_workspace_before_adding_the_tab() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.run_command("new-browser-tab");
+        true
+    });
+    rt.frame(0.1);
+    assert!(
+        !rt.state.ssh.model.workspace_open,
+        "the SSH workspace closes"
+    );
+    assert!(
+        !present(&rt, "ssh-workspace"),
+        "the project workspace is visible again"
+    );
+    assert!(
+        project_tabs(&rt.state)
+            .iter()
+            .any(|tab| matches!(tab, model::workspace::Tab::Browser { .. })),
+        "the browser tab is in the mounted project tree"
+    );
+}
+
+#[test]
+fn the_palettes_new_terminal_leaves_the_quick_chat_view_as_classic_does() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        s.run_command("new-terminal");
+        true
+    });
+    rt.frame(0.1);
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(
+        rt.state.new_chat.quick, None,
+        "the quick chat view does not cover the new terminal"
+    );
+    assert_eq!(
+        rt.state.terms.sessions.spawning.len(),
+        1,
+        "the terminal spawn targets the mounted project tree"
+    );
+}
+
+#[test]
+fn the_palettes_new_browser_tab_leaves_the_quick_chat_view_as_classic_does() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        s.run_command("new-browser-tab");
+        true
+    });
+    rt.frame(0.1);
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(
+        rt.state.new_chat.quick, None,
+        "the quick chat view does not cover the new browser tab"
+    );
+    assert!(
+        project_tabs(&rt.state)
+            .iter()
+            .any(|tab| matches!(tab, model::workspace::Tab::Browser { .. })),
+        "the browser tab is in the mounted project tree"
+    );
+}
+
+#[test]
+fn the_terminal_and_browser_shortcuts_leave_the_ssh_workspace_before_adding_tabs() {
+    for id in ["worktreeOpenTerminal", "newBrowserTab"] {
+        let mut rt = ssh_workspace();
+        rt.update_if(|s, tx| {
+            s.fire(id, tx);
+            true
+        });
+        rt.frame(0.1);
+        assert!(
+            !rt.state.ssh.model.workspace_open,
+            "{id} closes the SSH workspace"
+        );
+        assert!(
+            !present(&rt, "ssh-workspace"),
+            "{id} shows the project workspace again"
+        );
+        match id {
+            "worktreeOpenTerminal" => assert_eq!(
+                rt.state.terms.sessions.spawning.len(),
+                1,
+                "a terminal spawn starts"
+            ),
+            _ => assert!(
+                project_tabs(&rt.state)
+                    .iter()
+                    .any(|tab| matches!(tab, model::workspace::Tab::Browser { .. })),
+                "a browser tab opens"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_terminal_notification_click_for_the_active_project_leaves_the_ssh_workspace() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.terms.sessions.spawn(42, "p-a", None);
+        s.terms.sessions.spawned(
+            42,
+            model::terminal::Spawned {
+                id: "pty-1".into(),
+                shell: "/bin/bash".into(),
+                cwd: "/w/alpha".into(),
+                pid: 7,
+                cols: 80,
+                rows: 24,
+                claim: "c".into(),
+            },
+        );
+        s.workspace.step(model::workspace::Event::AddTerminalTab(
+            "pty-1".into(),
+            None,
+        ));
+        s.notification_clicked(&model::notify::Target::Terminal("pty-1".into()).encode());
+        true
+    });
+    rt.frame(0.1);
+    assert!(
+        !rt.state.ssh.model.workspace_open,
+        "the SSH workspace closes"
+    );
+    assert!(
+        !present(&rt, "ssh-workspace"),
+        "the terminal tab is visible in the project workspace"
+    );
+    let pane = rt.state.workspace.tree().active_pane_id.clone();
+    let leaf =
+        model::workspace::find_leaf(rt.state.workspace.root(), &pane).expect("the active pane");
+    let active = leaf
+        .tabs
+        .iter()
+        .find(|tab| Some(tab.id()) == leaf.active_tab_id.as_deref());
+    assert!(
+        matches!(active, Some(model::workspace::Tab::Terminal { terminal_id, .. }) if terminal_id == "pty-1"),
+        "the clicked terminal tab is selected"
+    );
+}
+
+fn open_two_sessions(s: &mut State) -> Vec<String> {
+    s.ssh_connect("p1");
+    s.ssh_connect("p1");
+    s.ssh
+        .model
+        .sessions
+        .iter()
+        .map(|session| session.id.clone())
+        .collect()
+}
+
+#[test]
+fn the_close_tab_shortcut_closes_the_active_ssh_tab_not_a_hidden_project_tab() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        open_two_sessions(s);
+        true
+    });
+    rt.frame(0.1);
+    let project_before = project_tabs(&rt.state).len();
+    let active = rt.state.ssh.model.active_tab.clone();
+    assert_ne!(active, model::ssh::HOSTS_TAB);
+
+    rt.update_if(|s, tx| {
+        s.fire("closeTab", tx);
+        true
+    });
+    rt.frame(0.1);
+    assert!(
+        rt.state.ssh.model.workspace_open,
+        "the remaining SSH tab keeps the workspace open"
+    );
+    assert!(
+        present(&rt, "ssh-workspace"),
+        "the SSH workspace is still what is drawn"
+    );
+    assert_eq!(
+        rt.state.ssh.model.sessions.len(),
+        1,
+        "one SSH session tab closes"
+    );
+    assert!(
+        !rt.state
+            .ssh
+            .model
+            .sessions
+            .iter()
+            .any(|session| session.id == active),
+        "the active SSH tab closed"
+    );
+    assert_eq!(
+        project_tabs(&rt.state).len(),
+        project_before,
+        "no hidden project tab closes"
+    );
+    assert_eq!(
+        sent(&rt.state, WsRequestType::SshSessionCancel).len(),
+        1,
+        "the connecting SSH session is cancelled"
+    );
+}
+
+#[test]
+fn the_close_tab_shortcut_on_the_hosts_tab_leaves_every_tab_alone() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        open_two_sessions(s);
+        s.ssh.model.set_active_tab(model::ssh::HOSTS_TAB);
+        true
+    });
+    rt.frame(0.1);
+    let project_before = project_tabs(&rt.state).len();
+    rt.update_if(|s, tx| {
+        s.fire("closeTab", tx);
+        true
+    });
+    rt.frame(0.1);
+    assert_eq!(rt.state.ssh.model.active_tab, model::ssh::HOSTS_TAB);
+    assert_eq!(
+        rt.state.ssh.model.sessions.len(),
+        2,
+        "Hosts has no close action"
+    );
+    assert_eq!(
+        project_tabs(&rt.state).len(),
+        project_before,
+        "no hidden project tab closes"
+    );
+    assert!(sent(&rt.state, WsRequestType::SshSessionCancel).is_empty());
+}
+
+#[test]
+fn the_tab_cycle_shortcuts_move_through_the_ssh_tabs() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        open_two_sessions(s);
+        true
+    });
+    let ids = rt
+        .state
+        .ssh
+        .model
+        .sessions
+        .iter()
+        .map(|session| session.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(rt.state.ssh.model.active_tab, ids[1]);
+
+    rt.update_if(|s, tx| {
+        s.fire("nextTerminal", tx);
+        true
+    });
+    assert_eq!(
+        rt.state.ssh.model.active_tab,
+        model::ssh::HOSTS_TAB,
+        "next wraps from the last session to Hosts"
+    );
+    rt.update_if(|s, tx| {
+        s.fire("prevTerminal", tx);
+        true
+    });
+    assert_eq!(
+        rt.state.ssh.model.active_tab, ids[1],
+        "previous wraps from Hosts to the last session"
+    );
+    rt.update_if(|s, tx| {
+        s.fire("prevTerminal", tx);
+        true
+    });
+    assert_eq!(
+        rt.state.ssh.model.active_tab, ids[0],
+        "previous moves to the neighbouring session"
+    );
+    rt.frame(0.1);
+    assert!(
+        present(&rt, "ssh-workspace"),
+        "the SSH workspace stays on screen"
+    );
+}
+
+#[test]
+fn the_new_chat_shortcut_selects_the_ssh_hosts_tab() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        open_two_sessions(s);
+        true
+    });
+    rt.frame(0.1);
+    rt.update_if(|s, tx| {
+        s.fire("newTerminal", tx);
+        true
+    });
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.ssh.model.active_tab,
+        model::ssh::HOSTS_TAB,
+        "New tab picks a host while SSH is open"
+    );
+    assert!(
+        rt.state.ssh.model.workspace_open,
+        "the SSH workspace stays open"
+    );
+    assert_eq!(
+        rt.state.workspace.launcher_pane(),
+        None,
+        "the hidden project launcher does not open"
+    );
+    assert!(
+        present(&rt, "ssh-workspace"),
+        "the SSH workspace stays on screen"
+    );
+}

@@ -124,8 +124,10 @@ impl State {
     /// (`handleCreateTerminalInPane`): a login shell in the active working copy (the active
     /// tab's worktree, else the switcher pick, else the project folder).
     pub(crate) fn new_terminal(&mut self, pane: Option<String>) {
+        self.leave_ssh_workspace_if_open();
         // No working copy path: the spawn's own default folder, as `getDefaultCwdForProject`.
         let Ok(cwd) = self.working_copy_cwd("Opening a terminal") else { return };
+        self.leave_quick_view("new-terminal");
         self.spawn_terminal_in(pane, cwd);
     }
 
