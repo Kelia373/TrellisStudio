@@ -78,6 +78,8 @@ pub struct RailUi {
     pub icon_attempts: crate::project_icons::Attempts,
     /// Live work: the host's chat activity and recent terminal output (`rail_live`).
     pub live: crate::rail_live::Live,
+    /// The read markers this client sent (`chat-read-sync.ts`).
+    pub read: crate::rail_read::ReadMarks,
 }
 
 impl State {

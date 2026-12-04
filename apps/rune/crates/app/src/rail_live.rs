@@ -78,7 +78,7 @@ impl State {
 
     /// The chats on screen (`viewingSessionIds`): the open quick chat alone, none under its
     /// launcher, else every pane's active chat. A shown chat never shows its own unread dot.
-    fn viewing(&self) -> BTreeSet<String> {
+    pub(crate) fn viewing(&self) -> BTreeSet<String> {
         match &self.new_chat.quick {
             Some(crate::new_chat::QuickView::Chat(id)) => return BTreeSet::from([id.clone()]),
             Some(_) => return BTreeSet::new(),

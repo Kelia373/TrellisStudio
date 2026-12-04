@@ -113,6 +113,8 @@ pub(crate) enum Pending {
     SavedPicks(String),
     /// A subagent's `stop_subagent`, by the record's id.
     StopSubagent(String),
+    /// A `mark_chat_read` for a chat's turn end, on its `attempt`th resend.
+    ChatRead { session_id: String, point: model::chat_activity::TurnEnd, attempt: usize },
     /// A browser consent answer, with the ticket to restore if the host refuses it.
     BrowserConsent(Box<Value>),
     /// An agent, session or switch command the model sent; its reply goes back to the model.
@@ -689,6 +691,7 @@ impl State {
             Pending::Prompt { session_id, turn_id } => self.prompt_settled(session_id, turn_id, result),
             Pending::Answer(answer) => self.answer_settled(*answer, result),
             Pending::StopSubagent(id) => self.subagent_stop_settled(id, result),
+            Pending::ChatRead { session_id, point, attempt } => self.chat_read_replied(session_id, point, attempt, result),
             Pending::BrowserConsent(ticket) => self.browser_consent_settled(*ticket, result),
             Pending::Control(effect) => self.control_settled(*effect, result),
             Pending::ComposerOptions(effect) => self.composer_options_read(*effect, result),
