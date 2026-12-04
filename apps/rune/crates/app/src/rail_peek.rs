@@ -32,6 +32,15 @@ impl State {
             self.rail.peek.close();
             changed = true;
         }
+        // A panel whose project went away (or has no chats left to peek at) has no trigger or
+        // panel on screen to fire the pointer leave, so drop it here.
+        let mut peek = std::mem::take(&mut self.rail.peek);
+        let dropped = peek.retain(|t| self.peek_target_drawable(t));
+        self.rail.peek = peek;
+        if dropped {
+            log::debug!("[rail] hover panel dropped: its project or chats are gone");
+            changed = true;
+        }
         // A row menu opened from a panel keeps the panel up meanwhile.
         let hold = self.overlays.is_open(crate::rail::CHAT_MENU) || self.overlays.is_open(crate::rail::PROJECT_MENU);
         if self.rail.peek.tick(now, hold) {
@@ -40,6 +49,19 @@ impl State {
         }
         self.sync_stat_watches(collapsed);
         (changed, self.rail.peek.next_wake(now, hold))
+    }
+
+    /// Whether `target`'s panel can still draw: its project is open and, for the chat peek, it
+    /// has chats shown (`RailProjectChats` unmounts with no cards or a hidden list).
+    fn peek_target_drawable(&self, target: &Target) -> bool {
+        let (Target::Chats(id) | Target::Card(id)) = target;
+        let Some(project) = self.projects.store.projects.iter().find(|p| p.id == *id) else { return false };
+        match target {
+            Target::Card(_) => true,
+            Target::Chats(_) => {
+                self.layout.record.chats_hidden_by_project.get(id) != Some(&true) && !self.rail_project_chats(project).is_empty()
+            }
+        }
     }
 
     /// The working copies the collapsed rail's project cards read their diff stat from: every

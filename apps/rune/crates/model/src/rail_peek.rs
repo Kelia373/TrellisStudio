@@ -68,6 +68,22 @@ impl Peek {
         *self = Self::default();
     }
 
+    /// Drops a shown or pending panel whose target `keep` rejects (its project removed, or no
+    /// chats left to peek at), as React unmounts the trigger with it. True when anything dropped.
+    pub fn retain(&mut self, keep: impl Fn(&Target) -> bool) -> bool {
+        let mut dropped = false;
+        if self.shown.as_ref().is_some_and(|t| !keep(t)) {
+            self.shown = None;
+            self.closing = None;
+            dropped = true;
+        }
+        if self.pending.as_ref().is_some_and(|(t, _)| !keep(t)) {
+            self.pending = None;
+            dropped = true;
+        }
+        dropped
+    }
+
     /// Opens or closes what came due. `hold` keeps the shown panel up past its close (a row
     /// menu opened from it). True when what shows changed.
     pub fn tick(&mut self, now: f64, hold: bool) -> bool {

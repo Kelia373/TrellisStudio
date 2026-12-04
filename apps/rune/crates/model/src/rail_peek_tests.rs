@@ -79,3 +79,17 @@ fn a_held_close_that_is_already_due_asks_for_no_wake() {
     p.hover(chats("b"), true, 2.0);
     assert_eq!(p.next_wake(2.0, true), Some(2.0 + OPEN_DELAY));
 }
+
+#[test]
+fn retain_drops_a_rejected_shown_or_pending_target() {
+    let mut p = Peek::default();
+    p.hover(Target::Card("a".into()), true, 0.0);
+    p.tick(OPEN_DELAY, false);
+    p.hover(Target::Card("b".into()), true, 1.0);
+    assert!(!p.retain(|_| true));
+    assert!(p.retain(|t| *t != Target::Card("a".into())));
+    assert_eq!(p.shown(), None);
+    assert_eq!(p.next(), Some(1.0 + OPEN_DELAY));
+    assert!(p.retain(|_| false));
+    assert_eq!(p.next(), None);
+}
