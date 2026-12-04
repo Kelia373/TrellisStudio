@@ -515,6 +515,7 @@ impl State {
 
     /// Switches to `id`, closes the phone drawer and returns to the workspace.
     pub fn select_project(&mut self, id: &str) {
+        self.leave_ssh_workspace_if_open();
         // A newer pick replaces the switch a deferred open waited on (`projectSwitch.request`
         // keeps only the latest `afterCommit`): its terminal or chat never opens later.
         if self.worktrees.switcher.terminal_when_shown.as_ref().is_some_and(|(project, _)| project != id) {

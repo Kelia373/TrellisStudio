@@ -1,11 +1,12 @@
-use rune::TextEdit;
+use rune::{Runtime, TextEdit};
+use client::{Config, HostLocalCredential};
 use client::ws::{Command, Output};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsRequestType, WsWatchName};
 
 use crate::State;
 use crate::ssh::{DELETE_HOST, REMOTE_CONFIRM, RemoteConfirm};
-use crate::tests::showing_alpha;
+use crate::tests::{present, read_reply, runtime_with, showing_alpha, tap};
 
 fn sent(s: &State, kind: WsRequestType) -> Vec<(u64, Value, bool)> {
     s.sync
@@ -18,16 +19,48 @@ fn sent(s: &State, kind: WsRequestType) -> Vec<(u64, Value, bool)> {
         .collect()
 }
 
+fn hosts() -> Vec<model::ssh::Profile> {
+    serde_json::from_value(json!([
+        { "id": "p1", "name": "prod", "host": "prod.example", "port": 22, "username": "deploy", "authMethod": "key", "portForwards": [] },
+        { "id": "p2", "name": "stage", "host": "stage.example", "port": 2222, "username": "deploy", "authMethod": "agent", "portForwards": [] }
+    ]))
+    .unwrap()
+}
+
 fn with_hosts() -> State {
     let mut s = showing_alpha();
-    s.ssh.model.set_profiles(
-        serde_json::from_value(json!([
-            { "id": "p1", "name": "prod", "host": "prod.example", "port": 22, "username": "deploy", "authMethod": "key", "portForwards": [] },
-            { "id": "p2", "name": "stage", "host": "stage.example", "port": 2222, "username": "deploy", "authMethod": "agent", "portForwards": [] }
-        ]))
-        .unwrap(),
-    );
+    s.ssh.model.set_profiles(hosts());
     s
+}
+
+fn ssh_workspace() -> Runtime<State> {
+    let mut s = showing_alpha();
+    let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "How does the web client decide", "lastActivityAt": 0.0 });
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([chat]))) });
+    s.apply(read_reply(7, Value::Null));
+    s.apply(read_reply(8, Value::Null));
+    s.install_new_chat("chat-0", "agent-1");
+    s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-0".into(), None));
+    s.ssh.model.set_profiles(hosts());
+    s.first_run.config = Some(Config {
+        base_url: "http://localhost".into(),
+        token: None,
+        device_id: "device".into(),
+        client_instance_id: "client".into(),
+        seed: 0,
+        host_local: Some(HostLocalCredential::new(|| None)),
+    });
+    s.ssh.model.select_profile(Some("p1"));
+    let rt = runtime_with(s, (1280.0, 800.0));
+    assert!(present(&rt, "ssh-workspace"), "the SSH workspace owns the main area first");
+    rt
+}
+
+fn project_tabs(s: &State) -> Vec<model::workspace::Tab> {
+    model::workspace::leaves(s.workspace.root())
+        .into_iter()
+        .flat_map(|leaf| leaf.tabs.iter().cloned())
+        .collect()
 }
 
 fn delta(s: &mut State, delta: Value) {
@@ -140,4 +173,109 @@ fn an_upload_conflict_from_a_stale_listing_requires_explicit_replace() {
     let (_, replace, _) = sent(&s, WsRequestType::SftpUpload).pop().unwrap();
     assert_eq!(replace["request"]["overwrite"], true);
     assert_eq!(replace["request"]["remotePath"], "/home/new.txt");
+}
+
+#[test]
+fn the_rails_new_chat_leaves_the_ssh_workspace_and_shows_the_launcher() {
+    let mut rt = ssh_workspace();
+    let pane = rt.state.workspace.tree().active_pane_id.clone();
+    let launcher = ui::workspace::launcher_key(&pane);
+    tap(&mut rt, "rail-new-chat");
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert!(!present(&rt, "ssh-workspace"), "the project workspace is visible again");
+    assert!(present(&rt, &launcher), "the launcher is visible in the project pane");
+}
+
+#[test]
+fn a_rail_chat_row_leaves_the_ssh_workspace_and_opens_its_tab() {
+    let mut rt = ssh_workspace();
+    tap(&mut rt, "rail-chat-chat-1");
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert!(!present(&rt, "ssh-workspace"), "the project workspace is visible again");
+    assert!(
+        project_tabs(&rt.state).iter().any(|tab| matches!(tab, model::workspace::Tab::AgentChat { session_id, .. } if session_id == "chat-1")),
+        "chat-1 is open in the mounted project tree"
+    );
+}
+
+#[test]
+fn the_rails_canvas_leaves_the_ssh_workspace_and_opens_its_tab() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        true
+    });
+    tap(&mut rt, "rail-canvas");
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(rt.state.new_chat.quick, None, "the quick chat view does not cover the canvas");
+    assert!(!present(&rt, "ssh-workspace"), "the project workspace is visible again");
+    assert!(
+        project_tabs(&rt.state).iter().any(|tab| matches!(tab, model::workspace::Tab::Canvas { project_id, .. } if project_id == "p-a")),
+        "the canvas tab is open in the mounted project tree"
+    );
+}
+
+#[test]
+fn the_rails_automations_leaves_the_ssh_workspace_and_opens_its_tab() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        true
+    });
+    tap(&mut rt, "rail-automations");
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(rt.state.new_chat.quick, None, "the quick chat view does not cover Automations");
+    assert!(!present(&rt, "ssh-workspace"), "the project workspace is visible again");
+    assert!(
+        project_tabs(&rt.state).iter().any(|tab| matches!(tab, model::workspace::Tab::Automations { project_id, .. } if project_id == "p-a")),
+        "the Automations tab is open in the mounted project tree"
+    );
+}
+
+#[test]
+fn a_project_row_leaves_the_ssh_workspace() {
+    let mut rt = ssh_workspace();
+    tap(&mut rt, "project-item-p-b");
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert!(!present(&rt, "ssh-workspace"), "the project workspace is visible again");
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"));
+}
+
+#[test]
+fn a_needs_you_mark_leaves_the_ssh_workspace_and_opens_its_chat() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.open_needs_you("p-a", Some("chat-1"));
+        true
+    });
+    rt.frame(0.1);
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert!(
+        project_tabs(&rt.state).iter().any(|tab| matches!(tab, model::workspace::Tab::AgentChat { session_id, .. } if session_id == "chat-1")),
+        "chat-1 is open in the mounted project tree"
+    );
+}
+
+#[test]
+fn chat_menu_project_actions_leave_the_ssh_workspace() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.open_chat_in_split("chat-1");
+        true
+    });
+    rt.frame(0.1);
+    assert!(!rt.state.ssh.model.workspace_open, "Open in split closes the SSH workspace");
+    assert!(
+        project_tabs(&rt.state).iter().any(|tab| matches!(tab, model::workspace::Tab::AgentChat { session_id, .. } if session_id == "chat-1")),
+        "chat-1 is open in the mounted project tree"
+    );
+
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.open_terminal_at("p-a", "/w/alpha".into());
+        true
+    });
+    rt.frame(0.1);
+    assert!(!rt.state.ssh.model.workspace_open, "Open terminal here closes the SSH workspace");
+    assert_eq!(rt.state.terms.sessions.spawning.len(), 1, "the terminal spawn targets the mounted project tree");
 }

@@ -13,6 +13,7 @@ impl State {
     /// in (or moves to) a new split right of the active pane. A chat of another project, or
     /// of none, does not open.
     pub(crate) fn open_chat_in_split(&mut self, session_id: &str) {
+        self.leave_ssh_workspace_if_open();
         let owner = self.chats.get(session_id).and_then(|c| c.project_id.clone());
         let Some(owner) = owner else {
             log::info!("[rail] rejected placement of a chat with no project");
