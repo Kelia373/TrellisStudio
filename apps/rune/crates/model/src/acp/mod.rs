@@ -423,6 +423,21 @@ pub struct Book {
     pub(crate) mcp: McpBook,
 }
 
+impl State {
+    /// `isHistoryHeadLoaded`: the loaded window starts at the session's durable head.
+    pub fn history_complete(&self, session_id: &str) -> bool {
+        let Some(head) = self.messages.get(session_id).and_then(|m| m.first()) else {
+            return false;
+        };
+        self.book.at_oldest.get(session_id) == Some(&head.id)
+    }
+
+    /// Whether an older-history page is in flight for `session_id`.
+    pub fn loading_older(&self, session_id: &str) -> bool {
+        self.book.loading_older.contains(session_id)
+    }
+}
+
 impl Book {
     pub(crate) fn next_report(&mut self) -> u64 {
         self.report_seq += 1;

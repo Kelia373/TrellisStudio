@@ -144,6 +144,8 @@ mod limits;
 mod new_chat;
 #[cfg(test)]
 mod new_chat_tests;
+mod notes;
+mod notes_view;
 mod notify;
 #[cfg(test)]
 mod notify_tests;
@@ -200,6 +202,8 @@ mod settings_about;
 mod settings_about_tests;
 mod settings_server;
 mod settings_shortcuts;
+mod updater;
+mod updater_view;
 mod settings_subagent_picker;
 mod settings_subagents;
 #[cfg(test)]
@@ -249,6 +253,7 @@ pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use explorer_host::{Openers as ExplorerOpeners, set_openers as set_explorer_openers};
 pub use settings_about::{LogActions, set_build_version, set_log_actions, set_switch_back};
+pub use updater::{UpdaterHooks, set_updater};
 pub use view::view;
 
 /// What the window shows.
@@ -388,6 +393,8 @@ pub struct State {
     pub import_ui: import_chats::ImportChatsUi,
     /// The desktop What's New check and modal.
     pub whats_new: whats_new::WhatsNewUi,
+    /// The desktop updater (`updater`); idle on the web.
+    pub updater: model::updater::Updater,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -475,6 +482,7 @@ impl Default for State {
             notify: notify::NotifyUi::default(),
             import_ui: import_chats::ImportChatsUi::default(),
             whats_new: whats_new::WhatsNewUi::default(),
+            updater: model::updater::Updater::default(),
             waker: None,
         }
     }
@@ -626,6 +634,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.subagents_tick();
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());
+    state.notes_tick();
+    changed |= state.poll_note_jump(tx);
     let focused = tx.focused().map(str::to_owned);
     changed |= state.composer_fold_tick(focused.as_deref(), tx);
     changed |= state.drain_attachments();

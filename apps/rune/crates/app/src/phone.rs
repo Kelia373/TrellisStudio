@@ -476,6 +476,16 @@ pub fn sheets(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec
             // The desktop draws these two as a popover and a menu.
             crate::github::PICKER if window.0 <= ui::shell::PHONE_MAX_WIDTH => crate::github_view::picker_sheet(s, t, window, layer),
             crate::github::ITEM_MENU if window.0 <= ui::shell::PHONE_MAX_WIDTH => crate::github_item_view::item_sheet(s, t, window, layer),
+            crate::notes_view::NOTES_SHEET => {
+                // The quick chat view draws over the workspace: its chat is the one shown.
+                let chat = match &s.new_chat.quick {
+                    Some(crate::new_chat::QuickView::Chat(session_id)) => Some(session_id.clone()),
+                    _ => crate::view::active_chat_session(s),
+                };
+                sheet(crate::notes_view::NOTES_SHEET, "Notes".to_owned(), s)
+                    .child(crate::notes_view::panel(s, t, chat.as_deref(), true))
+                    .build(t, window, layer)
+            }
             crate::git::GIT_SHEET => {
                 sheet(crate::git::GIT_SHEET, "Git changes".to_owned(), s)
                     .child(crate::git_view::phone_panel(s, t, window, layer))
@@ -513,6 +523,12 @@ fn more_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec
         rows.push(mobile::sheet_row(t, glyph("FolderOpen"), "Files", false).key("more-files").on_press(|s: &mut State| {
             s.close(MORE);
             s.open_files();
+        }));
+    }
+    if crate::view::active_chat_session(s).is_some() {
+        rows.push(mobile::sheet_row(t, glyph("Note"), "Notes", false).key("more-notes").on_press(|s: &mut State| {
+            s.overlays.close(MORE);
+            s.overlays.open(crate::notes_view::NOTES_SHEET);
         }));
     }
     rows.push(mobile::sheet_row(t, glyph("Search"), "Command palette", false).on_press(|s: &mut State| {

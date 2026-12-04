@@ -53,6 +53,8 @@ pub struct ChatUi {
     pub changes: crate::chat_changes::ChatChanges,
     /// The transcript's selection that "Add to context" would add.
     pub selection: crate::chat_changes::ChatSelection,
+    /// Thread notes read and edited for visible chats.
+    pub notes: crate::notes::NotesUi,
     /// Resumes, the reload confirm and the reconnect graces.
     pub lifecycle: crate::chat_lifecycle::Lifecycle,
     /// What the user typed into each agent MCP install card, by request.
