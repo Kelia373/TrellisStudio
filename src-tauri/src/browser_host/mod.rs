@@ -187,6 +187,10 @@ pub struct BrowserHost {
     /// Secret the injected annotation overlay must quote in its DOM outbox.
     /// It never enters page-accessible JavaScript globals or logs.
     annotation_bridge_nonce: String,
+    /// The isolated-world execution context that mounted each tab's
+    /// annotation overlay. Commands and outbox drains are bound to it, so
+    /// nothing crosses the DOM the page shares.
+    annotation_contexts: Mutex<HashMap<String, i64>>,
     #[cfg(test)]
     test_live_tabs: Mutex<std::collections::HashSet<String>>,
 }
@@ -216,6 +220,7 @@ impl BrowserHost {
             grants: Mutex::new(Vec::new()),
             tabs: Mutex::new(Weak::new()),
             annotation_bridge_nonce: uuid::Uuid::new_v4().simple().to_string(),
+            annotation_contexts: Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_live_tabs: Mutex::new(std::collections::HashSet::new()),
         })
@@ -235,6 +240,24 @@ impl BrowserHost {
     /// pane annotation endpoint before an outbox item is trusted.
     pub fn annotation_bridge_nonce(&self) -> &str {
         &self.annotation_bridge_nonce
+    }
+
+    /// The execution context that mounted `label`'s annotation overlay.
+    pub fn annotation_context(&self, label: &str) -> Option<i64> {
+        self.annotation_contexts.lock().get(label).copied()
+    }
+
+    /// Record (`Some`) or forget (`None`) the overlay's execution context.
+    pub fn set_annotation_context(&self, label: &str, context: Option<i64>) {
+        let mut contexts = self.annotation_contexts.lock();
+        match context {
+            Some(id) => {
+                contexts.insert(label.to_string(), id);
+            }
+            None => {
+                contexts.remove(label);
+            }
+        }
     }
 
     /// Record the stable owner and project of a user tab before it opens.
@@ -413,6 +436,7 @@ impl BrowserSource for BrowserHost {
 
     fn tab_closed(&self, label: &str) {
         self.grants.lock().retain(|(l, _)| l != label);
+        self.annotation_contexts.lock().remove(label);
         self.tab_owners.lock().remove(label);
         self.user_project.lock().remove(label);
         #[cfg(test)]

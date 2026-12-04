@@ -128,13 +128,31 @@ fn command_size_and_clear_ids_are_bounded() {
 }
 
 #[test]
-fn injection_script_carries_no_plain_nonce_marker_and_uses_the_dom_bridge() {
+fn injection_script_carries_no_plain_nonce_marker_and_no_dom_command_bridge() {
     let script = injection_script("tab-test", "nonce-test");
-    assert!(script.contains("troupe-annotate-command"));
     assert!(script.contains("__TERMUL_TAB_ID__"));
     assert!(
         script.contains("nonce-test"),
         "the nonce is closed over for the overlay transport, never written to window"
     );
     assert!(!script.contains("__TERMUL_AGENTATION_NONCE__"));
+    // Commands no longer travel through the shared DOM: no attribute, no
+    // event, no listener a page script could feed.
+    for script in [script.as_str(), OVERLAY_COMMAND, OVERLAY_MOUNTED] {
+        assert!(!script.contains("data-troupe-command"));
+        assert!(!script.contains("troupe-annotate-command"));
+        assert!(!script.contains("addEventListener('troupe"));
+    }
+    // The mounted check reads this world's globals, not a page-forgeable
+    // element id.
+    assert!(!script.contains("getElementById('termul-agentation-host')"));
+}
+
+#[test]
+fn overlay_command_calls_dispatch_directly_in_the_recorded_context() {
+    assert!(OVERLAY_COMMAND.contains("window.__TROUPE_ANNOTATE__"));
+    assert!(OVERLAY_COMMAND.contains("api.dispatch(p.command)"));
+    assert!(!OVERLAY_COMMAND.contains("setAttribute"));
+    assert!(!OVERLAY_COMMAND.contains("dispatchEvent"));
+    assert_ne!(ANNOTATE_WORLD, "troupe-pane-controls");
 }

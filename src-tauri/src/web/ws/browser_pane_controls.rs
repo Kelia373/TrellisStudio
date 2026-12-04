@@ -150,7 +150,12 @@ pub(super) async fn dispatch(
     }
 }
 
-async fn isolated_context(tabs: &Tabs, tab_id: &str) -> Result<i64, (WsErrorCode, String)> {
+/// A fresh lookup of the main frame's `world_name` isolated world context.
+pub(super) async fn isolated_world_context(
+    tabs: &Tabs,
+    tab_id: &str,
+    world_name: &str,
+) -> Result<i64, (WsErrorCode, String)> {
     let tree = CdpTransport::call(tabs, tab_id, CdpMethod::PageGetFrameTree, json!({}))
         .await
         .map_err(|e| (WsErrorCode::Unsupported, format!("frame tree failed ({:?})", e.kind)))?;
@@ -161,7 +166,7 @@ async fn isolated_context(tabs: &Tabs, tab_id: &str) -> Result<i64, (WsErrorCode
         tabs,
         tab_id,
         CdpMethod::PageCreateIsolatedWorld,
-        json!({ "frameId": frame_id, "worldName": "troupe-pane-controls" }),
+        json!({ "frameId": frame_id, "worldName": world_name }),
     )
     .await
     .map_err(|e| (WsErrorCode::Unsupported, format!("isolated world failed ({:?})", e.kind)))?;
@@ -175,7 +180,19 @@ pub(super) async fn isolated_eval(
     function_declaration: &str,
     arg: Value,
 ) -> Result<Value, (WsErrorCode, String)> {
-    let context_id = isolated_context(tabs, tab_id).await?;
+    let context_id = isolated_world_context(tabs, tab_id, "troupe-pane-controls").await?;
+    call_in_context(tabs, tab_id, context_id, function_declaration, arg).await
+}
+
+/// Call `function_declaration` with `arg` in one known execution context.
+/// Fails when that context no longer exists (the document navigated).
+pub(super) async fn call_in_context(
+    tabs: &Tabs,
+    tab_id: &str,
+    context_id: i64,
+    function_declaration: &str,
+    arg: Value,
+) -> Result<Value, (WsErrorCode, String)> {
     let out = CdpTransport::call(
         tabs,
         tab_id,

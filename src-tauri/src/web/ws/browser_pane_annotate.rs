@@ -2,8 +2,10 @@
 //!
 //! The desktop client injects the same Shadow-DOM annotation bundle into a
 //! native webview. The browser host has no webview object, so these routes run
-//! that bundle inside the tab's isolated CDP world and speak to it through a
-//! small DOM event bridge on the overlay host element. Commands are typed and
+//! that bundle inside its own isolated CDP world, record the execution context
+//! that mounted it, and call `window.__TROUPE_ANNOTATE__` in that context
+//! only. Nothing travels through the DOM the page shares, so page script can
+//! neither forge commands nor acknowledgements. Commands are typed and
 //! bounded here; no route accepts script source. Outbox entries must quote the
 //! host's per-process bridge nonce (compared in constant time), and page data
 //! is reduced to the fields the client's copy queue needs before it crosses
@@ -34,6 +36,9 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_GUIDES: usize = 64;
 const MAX_REMOVED_IDS: usize = 128;
 const MAX_COORD: f64 = 100_000.0;
+/// The isolated world that hosts the overlay. Its own name, so no other
+/// host helper shares its JavaScript globals.
+const ANNOTATE_WORLD: &str = "troupe-annotate-overlay";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -140,14 +145,33 @@ async fn inject(
         payload.project_id.as_deref(),
         env,
     )?;
+    if let Some(context) = host.annotation_context(&payload.tab_id) {
+        let mounted = super::controls::call_in_context(
+            &tabs,
+            &payload.tab_id,
+            context,
+            OVERLAY_MOUNTED,
+            json!({}),
+        )
+        .await;
+        if mounted.is_ok_and(|out| out.get("ok").and_then(Value::as_bool) == Some(true)) {
+            return Ok(json!({ "ok": true }));
+        }
+        host.set_annotation_context(&payload.tab_id, None);
+    }
+    let context =
+        super::controls::isolated_world_context(&tabs, &payload.tab_id, ANNOTATE_WORLD).await?;
     let script = injection_script(&payload.tab_id, host.annotation_bridge_nonce());
-    let out = super::controls::isolated_eval(&tabs, &payload.tab_id, &script, json!({})).await?;
+    let out = super::controls::call_in_context(&tabs, &payload.tab_id, context, &script, json!({}))
+        .await?;
     if out.get("ok").and_then(Value::as_bool) != Some(true) {
+        log::warn!("[ws] browser_tab_annotation_inject overlay did not mount");
         return Err((
             WsErrorCode::Unsupported,
             "annotation overlay injection failed".to_string(),
         ));
     }
+    host.set_annotation_context(&payload.tab_id, Some(context));
     Ok(json!({ "ok": true }))
 }
 
@@ -179,28 +203,39 @@ async fn command(host: &Arc<BrowserHost>, raw_payload: &Value, env: &HandlerEnv)
             "malformed annotation command".to_string(),
         )
     })?;
-    send_overlay_command(&tabs, &payload.tab_id, command).await
+    send_overlay_command(host, &tabs, &payload.tab_id, command).await
 }
 
+fn not_injected() -> (WsErrorCode, String) {
+    (
+        WsErrorCode::NotFound,
+        "annotation overlay is not injected".to_string(),
+    )
+}
+
+/// Call the overlay's `dispatch` in the context that mounted it. A context
+/// that is gone (the document navigated) is forgotten; the client then
+/// injects again, which mounts a fresh overlay.
 async fn send_overlay_command(
+    host: &Arc<BrowserHost>,
     tabs: &Arc<crate::browser_automation::engine::chromium::Tabs>,
     tab_id: &str,
     command: Value,
 ) -> PaneResult {
-    let out = super::controls::isolated_eval(
+    let context = host.annotation_context(tab_id).ok_or_else(not_injected)?;
+    let out = super::controls::call_in_context(
         tabs,
         tab_id,
+        context,
         OVERLAY_COMMAND,
         json!({ "command": command }),
     )
-    .await?;
-    if out.get("ok").and_then(Value::as_bool) == Some(true) {
+    .await;
+    if out.is_ok_and(|out| out.get("ok").and_then(Value::as_bool) == Some(true)) {
         Ok(json!({}))
     } else {
-        Err((
-            WsErrorCode::NotFound,
-            "annotation overlay is not injected".to_string(),
-        ))
+        host.set_annotation_context(tab_id, None);
+        Err(not_injected())
     }
 }
 
@@ -252,7 +287,7 @@ async fn outbox(
     }
     let mut ack_failures = 0usize;
     for ack in acks {
-        if send_overlay_command(&tabs, &payload.tab_id, ack)
+        if send_overlay_command(host, &tabs, &payload.tab_id, ack)
             .await
             .is_err()
         {
@@ -520,47 +555,42 @@ fn sanitize_action(payload: &Value) -> Option<Value> {
     }
 }
 
-/// Dispatch one typed command through the overlay host element. The injection
-/// owns the listener in whichever isolated world mounted the overlay, so this
-/// also works when Chromium hands a later `createIsolatedWorld` call a fresh
-/// context. The command itself travels as a native CDP argument object.
+/// Whether the overlay is mounted in the context this call runs in.
+const OVERLAY_MOUNTED: &str = r#"function() {
+  var api = window.__TROUPE_ANNOTATE__;
+  return { ok: Boolean(api && typeof api.dispatch === 'function') };
+}"#;
+
+/// Dispatch one typed command straight into the overlay. Runs only in the
+/// recorded isolated context; the command is a native CDP argument object.
 const OVERLAY_COMMAND: &str = r#"function(p) {
-  var host = document.getElementById('termul-agentation-host');
-  if (!host || !p || !p.command) return { ok: false };
+  var api = window.__TROUPE_ANNOTATE__;
+  if (!api || typeof api.dispatch !== 'function' || !p || !p.command) return { ok: false };
   try {
-    host.setAttribute('data-troupe-command', JSON.stringify(p.command));
-    host.dispatchEvent(new Event('troupe-annotate-command'));
+    api.dispatch(p.command);
     return { ok: true };
   } catch (_) {
     return { ok: false };
   }
 }"#;
 
+/// The overlay bundle, mounted in the isolated world this runs in. The
+/// mounted check reads this world's own globals, never the shared DOM, so a
+/// page element cannot pose as an overlay that is already there.
 fn injection_script(tab_id: &str, nonce: &str) -> String {
     let toolbar = include_str!("../../../resources/agentation-toolbar.js");
     let wrapped = crate::browser_tab_manager::wrap_agentation_toolbar_script(toolbar, Some(nonce));
     let tab = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"function() {{
-  if (document.getElementById('termul-agentation-host')) return {{ ok: true, already: true }};
+  var api = window.__TROUPE_ANNOTATE__;
+  if (api && typeof api.dispatch === 'function') return {{ ok: true, already: true }};
   if (!document.body) return {{ ok: false }};
   window.__TERMUL_TAB_ID__ = {tab};
   window.__TERMUL_ANNOTATION_MODE__ = true;
 {wrapped}
-  var host = document.getElementById('termul-agentation-host');
-  if (!host || !window.__TROUPE_ANNOTATE__) return {{ ok: false }};
-  host.addEventListener('troupe-annotate-command', function() {{
-    var raw = host.getAttribute('data-troupe-command');
-    host.removeAttribute('data-troupe-command');
-    if (!raw) return;
-    try {{
-      var cmd = JSON.parse(raw);
-      if (window.__TROUPE_ANNOTATE__ && typeof window.__TROUPE_ANNOTATE__.dispatch === 'function') {{
-        window.__TROUPE_ANNOTATE__.dispatch(cmd);
-      }}
-    }} catch (_) {{}}
-  }});
-  return {{ ok: true, already: false }};
+  api = window.__TROUPE_ANNOTATE__;
+  return {{ ok: Boolean(api && typeof api.dispatch === 'function'), already: false }};
 }}"#
     )
 }
