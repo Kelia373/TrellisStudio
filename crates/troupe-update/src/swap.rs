@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 
 /// Sibling path: `<binary>.new` / `<binary>.old` (ASCII suffix append).
 pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -55,7 +55,7 @@ pub fn atomic_swap(binary_path: &Path, new_bytes: &[u8]) -> Result<PathBuf> {
             Ok(()) => {}
             Err(restore_err) => {
                 eprintln!(
-                    "self-update: CRITICAL — promote {} -> {} failed ({e}) \
+                    "troupe-server self-update: CRITICAL — promote {} -> {} failed ({e}) \
                      AND restore {} -> {} also failed ({restore_err}); \
                      no binary at {} — recover the `.old` file manually",
                     new_path.display(),
@@ -89,6 +89,117 @@ pub fn restore_previous(binary_path: &Path, old_path: &Path) -> Result<()> {
         )
     })?;
     make_executable(binary_path, prev_mode)?;
+    Ok(())
+}
+
+/// What `replace_file` did at a path, so a rollback can undo exactly that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Swapped {
+    /// A file was there; it now sits at `backup` (`<path>.old`).
+    Replaced { backup: PathBuf },
+    /// Nothing was there; the file is new.
+    Created,
+}
+
+/// The file name for messages; never the folder, which can carry a user name.
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_owned())
+}
+
+/// `atomic_swap` for a client that redacts paths (Rune's own updater): the same `.new` ->
+/// fsync -> `.old` -> promote order, but every message names only the file, nothing is printed,
+/// and the result says whether a file was replaced or created so `rollback` can undo it.
+pub fn replace_file(path: &Path, new_bytes: &[u8]) -> Result<Swapped> {
+    let name = file_label(path);
+    let new_path = sibling(path, ".new");
+    let old_path = sibling(path, ".old");
+    let prev_mode = preserved_mode(path);
+
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&new_path)?;
+        file.write_all(new_bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&new_path);
+        return Err(anyhow!(e).context(format!("cannot write the new {name}")));
+    }
+
+    if old_path.exists() {
+        if let Err(e) = std::fs::remove_file(&old_path) {
+            let _ = std::fs::remove_file(&new_path);
+            return Err(anyhow!(e).context(format!("cannot remove an earlier {name}.old")));
+        }
+    }
+
+    let existed = path.exists();
+    if existed {
+        if let Err(e) = std::fs::rename(path, &old_path) {
+            let _ = std::fs::remove_file(&new_path);
+            return Err(anyhow!(e).context(format!("cannot move {name} aside")));
+        }
+    }
+
+    if let Err(e) = std::fs::rename(&new_path, path) {
+        let _ = std::fs::remove_file(&new_path);
+        if existed {
+            if let Err(restore) = std::fs::rename(&old_path, path) {
+                bail!(
+                    "CRITICAL: cannot put {name} in place ({e}) or put the previous one back \
+                     ({restore}); recover {name}.old by hand"
+                );
+            }
+        }
+        return Err(anyhow!(e).context(format!("cannot put the new {name} in place")));
+    }
+
+    set_mode(path, prev_mode).with_context(|| format!("cannot make {name} executable"))?;
+    Ok(if existed {
+        Swapped::Replaced { backup: old_path }
+    } else {
+        Swapped::Created
+    })
+}
+
+/// Undoes one `replace_file`: a created file is deleted; a replaced one has the new file
+/// removed first (Windows will not rename over an existing file) and its backup renamed back.
+/// Every failure is returned, naming only the file.
+pub fn rollback(path: &Path, swapped: &Swapped) -> Result<()> {
+    let name = file_label(path);
+    let remove_new = || match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(anyhow!(e).context(format!("cannot remove the new {name}")))
+        }
+        _ => Ok(()),
+    };
+    match swapped {
+        Swapped::Created => remove_new(),
+        Swapped::Replaced { backup } => {
+            if !backup.exists() {
+                bail!("the previous {name} is gone");
+            }
+            let prev_mode = preserved_mode(backup);
+            remove_new()?;
+            std::fs::rename(backup, path)
+                .map_err(|e| anyhow!(e).context(format!("cannot put the previous {name} back")))?;
+            set_mode(path, prev_mode).with_context(|| format!("cannot make {name} executable"))
+        }
+    }
+}
+
+/// `make_executable` without the path in its error.
+#[cfg(unix)]
+fn set_mode(path: &Path, prev_mode: Option<u32>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = prev_mode.unwrap_or(0o755);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o100))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _prev_mode: Option<u32>) -> std::io::Result<()> {
     Ok(())
 }
 

@@ -127,3 +127,38 @@ fn a_standalone_install_swaps_files_and_keeps_old_ones() {
     assert!(!old.exists());
     assert!(exe.is_file());
 }
+
+/// A staging folder with `VERSION` and `troupe-rune`, where `troupe-rune` cannot be written
+/// (its `.new` is a folder), so the swap fails after `VERSION` went in.
+fn failing_swap(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let exe = dir.join("troupe-rune");
+    fs::write(&exe, b"old rune").unwrap();
+    fs::create_dir(dir.join("troupe-rune.new")).unwrap();
+    let staging = dir.join(".update-9.9.1");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("VERSION"), b"9.9.1").unwrap();
+    fs::write(staging.join("troupe-rune"), b"new rune").unwrap();
+    (exe, staging)
+}
+
+#[test]
+fn a_failed_swap_deletes_a_file_the_update_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, staging) = failing_swap(dir.path());
+    let message = format!("{:#}", swap_in(&exe, &staging).unwrap_err());
+    assert!(message.starts_with("cannot replace troupe-rune: cannot write the new troupe-rune: "), "{message}");
+    assert!(!dir.path().join("VERSION").exists());
+    assert!(!dir.path().join("VERSION.old").exists());
+    assert_eq!(fs::read(&exe).unwrap(), b"old rune");
+}
+
+#[test]
+fn a_failed_swap_puts_a_replaced_file_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, staging) = failing_swap(dir.path());
+    fs::write(dir.path().join("VERSION"), b"0.6.121").unwrap();
+    assert!(swap_in(&exe, &staging).is_err());
+    assert_eq!(fs::read(dir.path().join("VERSION")).unwrap(), b"0.6.121");
+    assert!(!dir.path().join("VERSION.old").exists());
+    assert_eq!(fs::read(&exe).unwrap(), b"old rune");
+}

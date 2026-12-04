@@ -19,12 +19,15 @@ pub use archive::{
 };
 pub use origin::validate_binary_url;
 pub use signature::{resolve_public_key, verify_signature};
-pub use swap::{atomic_swap, restore_previous};
+pub use swap::{atomic_swap, replace_file, restore_previous, rollback, Swapped};
 pub use version::{compare_versions, is_newer, normalize_version};
 
 #[cfg(test)]
 #[path = "archive_tests.rs"]
 mod archive_tests;
+#[cfg(test)]
+#[path = "swap_tests.rs"]
+mod swap_tests;
 #[cfg(test)]
 #[path = "version_tests.rs"]
 mod version_tests;

@@ -20,7 +20,7 @@ use std::time::Duration;
 use model::updater::{Phase, Step};
 use rune::{AppHandle, Tx};
 use troupe_app::{State, UpdaterHooks};
-use troupe_update::{Asset, Installed};
+use troupe_update::{Asset, Installed, Swapped};
 
 use crate::switch_back::{Classic, Pending};
 
@@ -275,8 +275,9 @@ pub fn stage(exe: &Path, version: &str, asset: &Asset, bytes: &[u8], key: &minis
     Ok(staging)
 }
 
-/// Swaps each staged file over its namesake beside the exe, keeping `<name>.old`; a failure
-/// puts back the files already swapped.
+/// Swaps each staged file over its namesake beside the exe, keeping `<name>.old`. A failure
+/// undoes the files already swapped: a replaced file gets its `.old` back, a file the update
+/// added is deleted. A rollback failure is logged and added to the returned error.
 pub fn swap_in(exe: &Path, staging: &Path) -> anyhow::Result<()> {
     use anyhow::Context as _;
     let dir = exe.parent().ok_or_else(|| anyhow::anyhow!("the app has no folder"))?;
@@ -286,21 +287,28 @@ pub fn swap_in(exe: &Path, staging: &Path) -> anyhow::Result<()> {
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     names.sort();
-    let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut done: Vec<(String, PathBuf, Swapped)> = Vec::new();
     for name in names {
         let target = dir.join(&name);
         let result = std::fs::read(staging.join(&name))
             .with_context(|| format!("cannot read the new {name}"))
-            .and_then(|bytes| troupe_update::atomic_swap(&target, &bytes));
+            .and_then(|bytes| troupe_update::replace_file(&target, &bytes));
         match result {
-            Ok(old) => done.push((target, old)),
+            Ok(swapped) => done.push((name, target, swapped)),
             Err(e) => {
-                for (target, old) in done.into_iter().rev() {
-                    if old.exists() {
-                        let _ = troupe_update::restore_previous(&target, &old);
+                let mut stuck = Vec::new();
+                for (done_name, target, swapped) in done.into_iter().rev() {
+                    if let Err(undo) = troupe_update::rollback(&target, &swapped) {
+                        log::error!("[updater] cannot roll back {done_name}: {}", redact(&format!("{undo:#}")));
+                        stuck.push(done_name);
                     }
                 }
-                return Err(e.context(format!("cannot replace {name}")));
+                let e = e.context(format!("cannot replace {name}"));
+                if stuck.is_empty() {
+                    return Err(e);
+                }
+                stuck.reverse();
+                return Err(e.context(format!("could not undo {}; reinstall Rune", stuck.join(", "))));
             }
         }
     }
