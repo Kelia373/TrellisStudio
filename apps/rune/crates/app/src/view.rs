@@ -120,6 +120,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     crate::snapshots_view::dialogs(s, t, phone, layer);
     crate::ssh_view::dialogs(s, t, layer);
     crate::bug_report::build(s, t, phone, layer);
+    crate::whats_new::build(s, t, layer);
     s.browser_layer(t, layer);
     ui::canvas::view::unmount_confirms(s, |s: &State| &s.canvases, |s: &mut State| &mut s.canvases, t, layer);
     s.sync_canvas_slots(cx, phone, !layer.is_empty());

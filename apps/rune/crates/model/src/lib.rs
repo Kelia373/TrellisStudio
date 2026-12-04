@@ -34,6 +34,7 @@ pub mod shortcuts;
 pub mod snapshots;
 pub mod ssh;
 pub mod terminal;
+pub mod whats_new;
 pub mod workspace;
 pub mod working_copies;
 pub mod worktrees;

@@ -217,6 +217,7 @@ impl State {
             self.new_project_link_replaced();
         }
         self.host = Some(host);
+        self.whats_new_start();
         self.begin();
         self.link_previews_tick();
     }
@@ -421,6 +422,7 @@ impl State {
             match tag {
                 crate::host::Fetch::Skills(root) => self.skills_listed(root, result),
                 crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
+                crate::host::Fetch::ReleaseNotes => self.whats_new_fetched(result),
                 crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
                 crate::host::Fetch::ProjectIcon { project, path } => self.project_icon_fetched(project, path, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),

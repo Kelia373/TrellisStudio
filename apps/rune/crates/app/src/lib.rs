@@ -176,7 +176,10 @@ mod project_accounts;
 mod project_accounts_tests;
 mod rail_view;
 mod settings;
+#[cfg(target_arch = "wasm32")]
+mod settings_agent_icon_web;
 mod settings_agents;
+mod settings_agents_custom;
 mod settings_accounts;
 mod settings_browser;
 #[cfg(test)]
@@ -224,6 +227,7 @@ mod view;
 mod worktree_launch;
 #[cfg(test)]
 mod worktree_launch_tests;
+pub mod whats_new;
 mod worktree_switcher;
 mod worktrees;
 mod worktrees_view;
@@ -382,6 +386,8 @@ pub struct State {
     pub notify: notify::NotifyUi,
     /// The Import chats dialog.
     pub import_ui: import_chats::ImportChatsUi,
+    /// The desktop What's New check and modal.
+    pub whats_new: whats_new::WhatsNewUi,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -468,6 +474,7 @@ impl Default for State {
             busy: project_busy::BusyUi::default(),
             notify: notify::NotifyUi::default(),
             import_ui: import_chats::ImportChatsUi::default(),
+            whats_new: whats_new::WhatsNewUi::default(),
             waker: None,
         }
     }
@@ -571,6 +578,7 @@ pub fn reload(state: &mut State) {
 
 fn setup(state: &mut State, wake: Waker) {
     state.waker = Some(wake.clone());
+    state.whats_new_start();
     ui::overlay::history::install(wake.clone());
     state.chat.images = Some(chat_images::ChatImages::new(wake.clone()));
     state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
@@ -614,6 +622,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.link_previews_tick();
     state.project_icons_tick();
     state.read_agents();
+    state.custom_agent_icon_tick();
     state.subagents_tick();
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());

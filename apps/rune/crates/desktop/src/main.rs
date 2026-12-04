@@ -19,6 +19,7 @@ mod paths;
 mod refusal;
 mod services;
 mod switch_back;
+mod whats_new;
 mod window;
 
 use std::sync::Mutex;
@@ -40,6 +41,7 @@ fn main() {
     let log_file = logs::init(&paths.log_dir);
     services::set_log_file(log_file.clone());
     troupe_app::set_build_version(env!("CARGO_PKG_VERSION"));
+    whats_new::install(&paths.data_dir);
     troupe_app::set_log_actions(troupe_app::LogActions {
         copy: services::copy_log,
         save_as: |_, tx| services::export_log(tx),
