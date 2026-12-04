@@ -13,8 +13,8 @@ mod view;
 
 use client::ws::Command;
 use model::browser::{
-    BrowserTabView, ControlEvent, SessionEvent, ViewportPreset,
-    normalize_browser_input_url, resolve_viewport_dimensions, step_control, step_session,
+    BrowserTabView, ControlEvent, SessionEvent, ViewportPreset, normalize_browser_input_url,
+    resolve_viewport_dimensions, step_control, step_session,
 };
 use model::workspace::Event as WorkspaceEvent;
 use rune::TextEdit;
@@ -26,8 +26,8 @@ use crate::State;
 use crate::editor_host::epoch_ms;
 use crate::sync::Pending;
 
-use state::PaneRuntime;
 pub(crate) use state::{BrowserUi, BrowserWsPending};
+use state::{PaneRuntime, moves_page_focus};
 
 pub(super) fn now_u64() -> u64 {
     epoch_ms().max(0.0) as u64
@@ -337,6 +337,12 @@ impl State {
         if self.browser_read_only(tab_id) {
             return;
         }
+        if moves_page_focus(&event)
+            && let Some(rt) = self.browser.panes.get_mut(tab_id)
+        {
+            rt.page_focus_seq += 1;
+            rt.page_takes_text = None;
+        }
         let Some(host_tab_id) = self
             .browser
             .panes
@@ -400,6 +406,7 @@ impl State {
         if loading_now && let Some(rt) = self.browser.panes.get_mut(tab_id) {
             rt.annotation_injected = false;
             rt.annotation_outbox_inflight = false;
+            rt.page_takes_text = None;
             rt.guide_revision = None;
         }
         if loaded {
@@ -457,6 +464,7 @@ impl State {
                         rt.last_size = None;
                         rt.annotation_injected = false;
                         rt.annotation_outbox_inflight = false;
+                        rt.page_takes_text = None;
                     }
                     step_session(
                         &mut self.browser.session,
@@ -685,6 +693,8 @@ impl State {
     }
 }
 
+#[cfg(test)]
+mod annotate_keys_tests;
 #[cfg(test)]
 mod controls_tests;
 #[cfg(test)]

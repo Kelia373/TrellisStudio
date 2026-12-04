@@ -1,8 +1,8 @@
 //! Browser screenshot capture and annotation-mode control: the socket calls,
 //! overlay outbox replies, cropping and clipboard writes behind the toolbar.
 
-use image::ImageEncoder;
 use base64::Engine;
+use image::ImageEncoder;
 use model::browser::{
     AnnotateTool, AnnotationKind, PendingAnnotationItem, RulerAxis, RulerGuideItem, SessionEvent,
     copyable_ruler_guides, format_annotations_for_clipboard, step_session,
@@ -78,12 +78,7 @@ pub(crate) fn crop_png_bytes(bytes: &[u8], rect: CaptureRect, zoom_factor: f64) 
     let cropped = image::imageops::crop_imm(&image, sx, sy, sw, sh).to_image();
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(
-            cropped.as_raw(),
-            sw,
-            sh,
-            image::ExtendedColorType::Rgba8,
-        )
+        .write_image(cropped.as_raw(), sw, sh, image::ExtendedColorType::Rgba8)
         .ok()?;
     Some(out)
 }
@@ -453,15 +448,14 @@ impl State {
     ) {
         // A reply for a document the tab has since left belongs to that
         // document: the overlay it injected is gone with the page.
-        let stale = epoch
-            .is_some_and(|sent| {
-                self.browser
-                    .session
-                    .tabs
-                    .get(tab_id)
-                    .and_then(|tab| tab.epoch)
-                    .is_some_and(|now| now != sent)
-            });
+        let stale = epoch.is_some_and(|sent| {
+            self.browser
+                .session
+                .tabs
+                .get(tab_id)
+                .and_then(|tab| tab.epoch)
+                .is_some_and(|now| now != sent)
+        });
         if stale {
             return;
         }
@@ -584,13 +578,18 @@ impl State {
             .tabs
             .get(tab_id)
             .and_then(|tab| tab.epoch);
-        rt.annotation_outbox_epoch = epoch;
+        let focus_seq = rt.page_focus_seq;
+        rt.annotation_outbox_poll += 1;
+        let poll = rt.annotation_outbox_poll;
         let payload = self.browser_tab_payload(tab_id, &host_tab_id, json!({}));
         self.raw_call(
             "browser_tab_annotation_outbox",
             payload,
             Pending::Browser(BrowserWsPending::AnnotationOutbox {
                 tab_id: tab_id.to_owned(),
+                epoch,
+                poll,
+                focus_seq,
             }),
         );
     }
@@ -665,16 +664,37 @@ impl State {
         }
     }
 
-    fn browser_annotation_outbox_reply(
+    pub(super) fn browser_annotation_outbox_reply(
         &mut self,
         tab_id: &str,
+        sent_epoch: Option<u64>,
+        poll: u64,
+        focus_seq: u64,
         result: Result<Option<Value>, troupe_protocol::ws::WsError>,
     ) {
-        if let Some(rt) = self.browser.panes.get_mut(tab_id) {
+        let current_epoch = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .and_then(|tab| tab.epoch);
+        let Some(rt) = self.browser.panes.get_mut(tab_id) else {
+            return;
+        };
+        if rt.annotation_outbox_poll == poll {
             rt.annotation_outbox_inflight = false;
             if result.is_err() {
                 rt.annotation_next_poll_ms = now_u64() + 500;
             }
+        }
+        // Items the overlay posted on a document the tab has since left
+        // belong to that document's queue, not the current one. The epoch
+        // travels with the request: a navigation lets a new poll start
+        // before the old one answers, so the pane's state cannot say which
+        // document a reply came from.
+        if sent_epoch != current_epoch {
+            log::info!("[browser] dropping annotation outbox from a replaced document");
+            return;
         }
         let Ok(Some(value)) = result else {
             if let Err(e) = result {
@@ -682,24 +702,10 @@ impl State {
             }
             return;
         };
-        // Items the overlay posted on a document the tab has since left
-        // belong to that document's queue, not the current one.
-        let stale = self
-            .browser
-            .panes
-            .get(tab_id)
-            .and_then(|rt| rt.annotation_outbox_epoch)
-            .is_some_and(|sent| {
-                self.browser
-                    .session
-                    .tabs
-                    .get(tab_id)
-                    .and_then(|tab| tab.epoch)
-                    .is_some_and(|now| now != sent)
-            });
-        if stale {
-            log::info!("[browser] dropping annotation outbox from a replaced document");
-            return;
+        // Focus may have moved since this poll was sent; the next poll says
+        // where it went.
+        if focus_seq == rt.page_focus_seq {
+            rt.page_takes_text = value.get("editable").and_then(Value::as_bool);
         }
         let items = value
             .get("items")
@@ -735,12 +741,21 @@ impl State {
         result: Result<Option<Value>, troupe_protocol::ws::WsError>,
     ) -> bool {
         match pending {
-            BrowserWsPending::AnnotationInject { tab_id, tool, epoch } => {
+            BrowserWsPending::AnnotationInject {
+                tab_id,
+                tool,
+                epoch,
+            } => {
                 self.browser_annotation_inject_reply(&tab_id, &tool, epoch, result);
                 true
             }
-            BrowserWsPending::AnnotationOutbox { tab_id } => {
-                self.browser_annotation_outbox_reply(&tab_id, result);
+            BrowserWsPending::AnnotationOutbox {
+                tab_id,
+                epoch,
+                poll,
+                focus_seq,
+            } => {
+                self.browser_annotation_outbox_reply(&tab_id, epoch, poll, focus_seq, result);
                 true
             }
             BrowserWsPending::Screenshot {

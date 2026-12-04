@@ -174,6 +174,45 @@ fn outbox_drain_reads_the_overlay_state_never_a_dom_attribute() {
 }
 
 #[test]
+fn outbox_drain_reports_whether_focus_takes_text() {
+    // Rune gates its annotate letter shortcuts (C/R/M/P/H) on this flag, as
+    // React skips them in inputs, textareas and editable regions. Focus in
+    // the overlay (its comment textarea) or in a frame counts as typing.
+    for needle in [
+        "document.activeElement",
+        "shadowRoot.activeElement",
+        "'termul-agentation-host'",
+        "isContentEditable",
+        "tag === 'INPUT'",
+        "tag === 'TEXTAREA'",
+        "tag === 'IFRAME'",
+        "editable: editable",
+    ] {
+        assert!(OVERLAY_DRAIN.contains(needle), "drain focus check: {needle}");
+    }
+
+    let (items, editable) = parse_drain(json!({
+        "items": [{ "reqId": "r1", "nonce": "n", "kind": "action", "payload": {} }],
+        "editable": true
+    }));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["reqId"], "r1");
+    assert_eq!(editable, Some(true));
+
+    let (items, editable) = parse_drain(json!({ "items": [], "editable": false }));
+    assert!(items.is_empty());
+    assert_eq!(editable, Some(false));
+
+    // A malformed result yields no items and an unknown focus, so the client
+    // keeps letters going to the page.
+    assert_eq!(parse_drain(json!([1, 2])), (Vec::new(), None));
+    assert_eq!(
+        parse_drain(json!({ "items": "x", "editable": "yes" })),
+        (Vec::new(), None)
+    );
+}
+
+#[test]
 fn a_page_forged_envelope_without_the_host_nonce_gets_no_annotation_or_ack() {
     // The nonce now lives only in the isolated world; a page script that
     // fabricates an envelope can only guess it.

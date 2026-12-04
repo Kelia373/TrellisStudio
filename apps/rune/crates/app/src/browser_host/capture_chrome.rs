@@ -48,6 +48,42 @@ fn small_button(
 }
 
 impl State {
+    /// Runs the annotate-mode letter shortcut `key` (C comment, R rectangle,
+    /// M ruler, P pause, H hide pins) and reports whether it was one. React
+    /// skips them when a modifier is held or the focused target is an input,
+    /// textarea or editable region. Rune sees page focus only through the
+    /// overlay's outbox reports, so a letter is a shortcut only once a report
+    /// for the current focus says nothing there takes text (the overlay's
+    /// own comment field counts as text); otherwise it reaches the page.
+    pub(crate) fn browser_annotate_letter(&mut self, tab_id: &str, key: &rune::KeyEvent) -> bool {
+        let annotating = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .is_some_and(|tab| tab.annotate_mode);
+        let page_idle = self
+            .browser
+            .panes
+            .get(tab_id)
+            .is_some_and(|rt| rt.page_takes_text == Some(false));
+        if !annotating || !page_idle || key.mods.cmd || key.mods.ctrl || key.mods.alt {
+            return false;
+        }
+        let rune::Key::Text(typed) = &key.key else {
+            return false;
+        };
+        match typed.as_str() {
+            "c" | "C" => self.browser_select_annotation_tool(tab_id, AnnotateTool::Comment),
+            "r" | "R" => self.browser_select_annotation_tool(tab_id, AnnotateTool::Rectangle),
+            "m" | "M" => self.browser_select_annotation_tool(tab_id, AnnotateTool::Ruler),
+            "p" | "P" => self.browser_toggle_annotation_pause(tab_id),
+            "h" | "H" => self.browser_toggle_pins_hidden(tab_id),
+            _ => return false,
+        }
+        true
+    }
+
     /// `Screenshot` popover: area capture and visible-viewport capture.
     pub(super) fn browser_capture_menu(
         &self,

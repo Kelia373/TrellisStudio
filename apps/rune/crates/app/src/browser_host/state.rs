@@ -82,6 +82,15 @@ pub enum BrowserWsPending {
     },
     AnnotationOutbox {
         tab_id: String,
+        /// The document epoch the poll was sent on; a reply for another
+        /// document is dropped.
+        epoch: Option<u64>,
+        /// [`PaneRuntime::annotation_outbox_poll`] of this request; only the
+        /// latest poll's reply frees the in-flight slot.
+        poll: u64,
+        /// [`PaneRuntime::page_focus_seq`] when the poll was sent; a focus
+        /// report older than the latest focus-moving input is not trusted.
+        focus_seq: u64,
     },
     Screenshot {
         tab_id: String,
@@ -133,8 +142,17 @@ pub struct PaneRuntime {
     pub annotation_injected: bool,
     /// A `browser_tab_annotation_outbox` request is in flight.
     pub annotation_outbox_inflight: bool,
-    /// The document epoch the in-flight outbox poll was sent on, if any.
-    pub annotation_outbox_epoch: Option<u64>,
+    /// Counts outbox polls sent, so a late reply to an older poll cannot
+    /// free the slot of the one now in flight.
+    pub annotation_outbox_poll: u64,
+    /// Whether the page's focused element takes typed text (an input,
+    /// textarea, editable region, frame, or the overlay's comment field), as
+    /// the overlay outbox last reported. `None` until a report arrives for
+    /// the current focus; annotate letter shortcuts only fire on `Some(false)`.
+    pub page_takes_text: Option<bool>,
+    /// Bumped by each forwarded input that can move page focus (pointer or
+    /// touch press, a non-text key), which also clears `page_takes_text`.
+    pub page_focus_seq: u64,
     /// Next `now_u64()` millisecond at which the overlay outbox may be polled.
     pub annotation_next_poll_ms: u64,
     /// Latest applied ruler-guide stream snapshot `(stream, revision)`.
@@ -169,7 +187,9 @@ impl PaneRuntime {
             debug_entries: Vec::new(),
             annotation_injected: false,
             annotation_outbox_inflight: false,
-            annotation_outbox_epoch: None,
+            annotation_outbox_poll: 0,
+            page_takes_text: None,
+            page_focus_seq: 0,
             annotation_next_poll_ms: 0,
             guide_revision: None,
         }
@@ -223,5 +243,25 @@ impl BrowserUi {
             .iter()
             .find(|(_, rt)| rt.host_tab_id.as_deref() == Some(host_tab_id))
             .map(|(id, _)| id.clone())
+    }
+}
+
+/// Whether forwarding `event` to the page can move its focus: a pointer or
+/// touch press, or a key that types no visible character (Tab, Enter, Space,
+/// arrows), since those can activate controls. Typed letters keep focus where
+/// it is, so they leave the last focus report valid.
+pub(super) fn moves_page_focus(event: &Value) -> bool {
+    let field = |name: &str| event.get(name).and_then(Value::as_str).unwrap_or("");
+    match field("kind") {
+        "pointer" => field("action") == "down",
+        "touch" => field("action") == "start",
+        "key" => {
+            field("action") == "down"
+                && !event
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_whitespace))
+        }
+        _ => false,
     }
 }

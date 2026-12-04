@@ -208,27 +208,42 @@ async fn command(host: &Arc<BrowserHost>, raw_payload: &Value, env: &HandlerEnv)
     send_overlay_command(host, &tabs, &payload.tab_id, command).await
 }
 
-/// Take the overlay's queued envelopes from the context that mounted it.
-/// The queue is that isolated world's own JavaScript state, so a page script
-/// can neither read the nonce the envelopes carry nor add one. No overlay, or
-/// a context gone with its document, yields nothing.
+/// Take the overlay's queued envelopes from the context that mounted it,
+/// and whether the focused element takes typed text. The queue is that
+/// isolated world's own JavaScript state, so a page script can neither read
+/// the nonce the envelopes carry nor add one. No overlay, or a context gone
+/// with its document, yields nothing and an unknown focus.
 async fn drain_overlay(
     host: &Arc<BrowserHost>,
     tabs: &Arc<crate::browser_automation::engine::chromium::Tabs>,
     tab_id: &str,
-) -> Vec<Value> {
+) -> (Vec<Value>, Option<bool>) {
     let Some(context) = host.annotation_context(tab_id) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     match super::controls::call_in_context(tabs, tab_id, context, OVERLAY_DRAIN, json!({})).await {
-        Ok(Value::Array(items)) => items,
-        Ok(_) => Vec::new(),
+        Ok(out) => parse_drain(out),
         Err(_) => {
             log::debug!("[ws] browser_tab_annotation_outbox overlay context is gone");
             host.forget_annotation_context(tab_id, context);
-            Vec::new()
+            (Vec::new(), None)
         }
     }
+}
+
+/// Splits the drain helper's `{ items, editable }` result. The flag only
+/// gates the client's annotate letter shortcuts; a page faking focus can at
+/// most keep its own keystrokes.
+fn parse_drain(out: Value) -> (Vec<Value>, Option<bool>) {
+    let editable = out.get("editable").and_then(Value::as_bool);
+    let items = match out {
+        Value::Object(mut map) => match map.remove("items") {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    (items, editable)
 }
 
 fn not_injected() -> (WsErrorCode, String) {
@@ -283,7 +298,7 @@ async fn outbox(
         payload.project_id.as_deref(),
         env,
     )?;
-    let raw_items = drain_overlay(host, &tabs, &payload.tab_id).await;
+    let (raw_items, editable) = drain_overlay(host, &tabs, &payload.tab_id).await;
     let mut items = Vec::new();
     let mut acks = Vec::new();
     for (index, raw) in raw_items.into_iter().enumerate() {
@@ -315,7 +330,11 @@ async fn outbox(
     if ack_failures > 0 {
         log::warn!("[ws] browser_tab_annotation_outbox ack delivery failed count={ack_failures}");
     }
-    Ok(json!({ "items": items }))
+    let mut reply = json!({ "items": items });
+    if let Some(editable) = editable {
+        reply["editable"] = json!(editable);
+    }
+    Ok(reply)
 }
 
 #[derive(Debug, Deserialize)]
@@ -582,9 +601,20 @@ const OVERLAY_MOUNTED: &str = r#"function() {
 /// Take every envelope the overlay queued for the host, from its own state.
 const OVERLAY_DRAIN: &str = r#"function() {
   var api = window.__TROUPE_ANNOTATE__;
-  if (!api || typeof api.drain !== 'function') return [];
-  var drained = api.drain();
-  return Array.isArray(drained) ? drained : [];
+  var drained = api && typeof api.drain === 'function' ? api.drain() : [];
+  var a = document.activeElement;
+  var editable = false;
+  while (a) {
+    if (a.id === 'termul-agentation-host') { editable = true; break; }
+    if (!(a.shadowRoot && a.shadowRoot.activeElement)) break;
+    a = a.shadowRoot.activeElement;
+  }
+  if (!editable && a && a !== document.body && a !== document.documentElement) {
+    var tag = String(a.tagName || '').toUpperCase();
+    editable = a.isContentEditable === true || tag === 'INPUT' || tag === 'TEXTAREA' ||
+      tag === 'IFRAME' || tag === 'FRAME' || tag === 'OBJECT' || tag === 'EMBED';
+  }
+  return { items: Array.isArray(drained) ? drained : [], editable: editable };
 }"#;
 
 /// Dispatch one typed command straight into the overlay. Runs only in the

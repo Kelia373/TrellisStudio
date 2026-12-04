@@ -70,7 +70,8 @@ impl State {
         let agent_controlled = self.browser_read_only(tab_id);
         // An HTML preview pane draws no find bar, so the page keeps its own Find shortcut.
         let embedded = self.browser.panes.get(tab_id).is_some_and(|rt| rt.embedded);
-        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded {
+        if key.is_command('f') && !key.mods.shift && !key.mods.alt && !agent_controlled && !embedded
+        {
             self.browser_open_find(tab_id);
             return KeyDisposition::Handled;
         }
@@ -94,39 +95,8 @@ impl State {
             self.browser_history(tab_id, "reload");
             return KeyDisposition::Handled;
         }
-        // Annotate-mode tool keys act on the overlay instead of reaching the page.
-        let annotating = self
-            .browser
-            .session
-            .tabs
-            .get(tab_id)
-            .is_some_and(|tab| tab.annotate_mode);
-        if annotating && !agent_controlled && !key.mods.cmd && !key.mods.ctrl && !key.mods.alt
-            && let rune::Key::Text(typed) = &key.key
-        {
-            match typed.as_str() {
-                "c" | "C" => {
-                    self.browser_select_annotation_tool(tab_id, model::browser::AnnotateTool::Comment);
-                    return KeyDisposition::Handled;
-                }
-                "r" | "R" => {
-                    self.browser_select_annotation_tool(tab_id, model::browser::AnnotateTool::Rectangle);
-                    return KeyDisposition::Handled;
-                }
-                "m" | "M" => {
-                    self.browser_select_annotation_tool(tab_id, model::browser::AnnotateTool::Ruler);
-                    return KeyDisposition::Handled;
-                }
-                "p" | "P" => {
-                    self.browser_toggle_annotation_pause(tab_id);
-                    return KeyDisposition::Handled;
-                }
-                "h" | "H" => {
-                    self.browser_toggle_pins_hidden(tab_id);
-                    return KeyDisposition::Handled;
-                }
-                _ => {}
-            }
+        if !agent_controlled && self.browser_annotate_letter(tab_id, key) {
+            return KeyDisposition::Handled;
         }
         if key.is_command('c') && !key.mods.shift && !key.mods.alt {
             self.browser_clipboard(tab_id, "copy", None);
@@ -174,7 +144,12 @@ impl State {
     }
 
     /// Executes an item from the browser pane context menu.
-    pub(crate) fn browser_context_action(&mut self, tab_id: &str, action: ContextAction, tx: &mut Tx) {
+    pub(crate) fn browser_context_action(
+        &mut self,
+        tab_id: &str,
+        action: ContextAction,
+        tx: &mut Tx,
+    ) {
         match action {
             ContextAction::Back => self.browser_history(tab_id, "back"),
             ContextAction::Forward => self.browser_history(tab_id, "forward"),
@@ -201,7 +176,8 @@ impl State {
                     .filter(|u| !u.is_empty())
                 {
                     tx.copy(url);
-                    self.toasts.push(self.now, ToastKind::Info, "Page address copied", None);
+                    self.toasts
+                        .push(self.now, ToastKind::Info, "Page address copied", None);
                 }
             }
             ContextAction::FindInPage => self.browser_open_find(tab_id),
@@ -390,8 +366,8 @@ impl State {
         let rt = self.browser.panes.get(browser_tab_id);
         let read_only = self.browser_read_only(browser_tab_id);
         let crashed = tab_state.is_some_and(|tb| tb.crashed);
-        let touch_mode = phone
-            || tab_state.is_some_and(|tb| tb.viewport_preset == ViewportPreset::Mobile);
+        let touch_mode =
+            phone || tab_state.is_some_and(|tb| tb.viewport_preset == ViewportPreset::Mobile);
 
         let url_edit = rt
             .map(|r| &r.url_edit)
@@ -428,31 +404,31 @@ impl State {
         } else {
             {
                 let input = text_input(&url_edit, sans(12.0, 400.0, 18.0))
-                .single_line()
-                .key(format!("browser-url-input-{id}"))
-                .role("textbox")
-                .label("Address bar")
+                    .single_line()
+                    .key(format!("browser-url-input-{id}"))
+                    .role("textbox")
+                    .label("Address bar")
                     .placeholder(
                         "Enter a URL or localhost port…".to_owned(),
                         c.muted_foreground,
                     )
-                .color(c.foreground)
-                .grow(1.0)
+                    .color(c.foreground)
+                    .grow(1.0)
                     .min_w(0.0)
-                .on_submit(move |s: &mut State, _tx: &mut Tx| {
-                    let raw = s
-                        .browser
-                        .panes
-                        .get(&id_nav)
-                        .map(|r| r.url_edit.text.clone())
-                        .unwrap_or_default();
-                    s.browser_navigate(&id_nav, &raw);
-                })
-                .on_edit(move |s: &mut State| {
-                    s.ensure_browser_tab(&id_edit);
-                    let rt = s.browser.panes.get_mut(&id_edit).expect("browser pane");
-                    rt.url_dirty = true;
-                    &mut rt.url_edit
+                    .on_submit(move |s: &mut State, _tx: &mut Tx| {
+                        let raw = s
+                            .browser
+                            .panes
+                            .get(&id_nav)
+                            .map(|r| r.url_edit.text.clone())
+                            .unwrap_or_default();
+                        s.browser_navigate(&id_nav, &raw);
+                    })
+                    .on_edit(move |s: &mut State| {
+                        s.ensure_browser_tab(&id_edit);
+                        let rt = s.browser.panes.get_mut(&id_edit).expect("browser pane");
+                        rt.url_dirty = true;
+                        &mut rt.url_edit
                     });
                 let has_url = tab_state.is_some_and(|tb| !tb.url.trim().is_empty());
                 let https = tab_state.is_some_and(|tb| tb.url.starts_with("https://"));
@@ -513,10 +489,10 @@ impl State {
         }
         if !read_only {
             if can_go_back {
-            back = back.on_press(move |s: &mut State| s.browser_history(&id_back, "back"));
+                back = back.on_press(move |s: &mut State| s.browser_history(&id_back, "back"));
             }
             if can_go_forward {
-            fwd = fwd.on_press(move |s: &mut State| s.browser_history(&id_fwd, "forward"));
+                fwd = fwd.on_press(move |s: &mut State| s.browser_history(&id_fwd, "forward"));
             }
             if loading || has_page {
                 reload = reload.on_press(move |s: &mut State| {
@@ -583,19 +559,17 @@ impl State {
             .on_press(move |s: &mut State| s.browser_cycle_viewport_preset(&id_device));
             bar = bar.child(device);
             bar = bar.child(self.browser_capture_menu(t, &id, phone, layer));
-            let mut annotate = ui::shell::rail_button(
-                t,
-                &i::PEN_TOOL,
-                "Annotate page",
-                26.0,
-                13.0,
-                false,
-            )
-            .key(format!("browser-annotate-{id}"));
+            let mut annotate =
+                ui::shell::rail_button(t, &i::PEN_TOOL, "Annotate page", 26.0, 13.0, false)
+                    .key(format!("browser-annotate-{id}"));
             annotate = if has_page {
                 let id_annotate = id.clone();
                 annotate.on_press(move |s: &mut State| {
-                    s.browser_enter_annotate(&id_annotate, model::browser::AnnotateTool::Comment, false);
+                    s.browser_enter_annotate(
+                        &id_annotate,
+                        model::browser::AnnotateTool::Comment,
+                        false,
+                    );
                 })
             } else {
                 annotate.opacity(0.4).focusable(false)
@@ -656,19 +630,19 @@ impl State {
             if tab_state.is_some_and(|tb| tb.url.trim().is_empty()) && !crashed {
                 self.browser_start_page(t, &id, phone)
             } else {
-            col()
-                .key(format!("browser-empty-{id}"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .center()
-                .gap(8.0)
-                .child(icon(&i::GLOBE, 28.0).color(c.muted_foreground))
-                .child(
-                    text(note.to_owned())
-                        .font(sans(13.0, 400.0, 20.0))
-                        .color(c.muted_foreground),
-                )
+                col()
+                    .key(format!("browser-empty-{id}"))
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .center()
+                    .gap(8.0)
+                    .child(icon(&i::GLOBE, 28.0).color(c.muted_foreground))
+                    .child(
+                        text(note.to_owned())
+                            .font(sans(13.0, 400.0, 20.0))
+                            .color(c.muted_foreground),
+                    )
             }
         };
 
