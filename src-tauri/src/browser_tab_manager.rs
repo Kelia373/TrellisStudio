@@ -791,17 +791,6 @@ async fn mount_overlay(tab_id: &str, nonce: &str, endpoint: Option<&str>) -> Res
     Ok(())
 }
 
-pub(crate) fn wrap_agentation_toolbar_script(
-    toolbar_script: &str,
-    bridge_nonce: Option<&str>,
-) -> String {
-    let encoded_nonce = match bridge_nonce {
-        Some(n) if !n.is_empty() => serde_json::to_string(n).unwrap_or_else(|_| "null".into()),
-        _ => "null".to_string(),
-    };
-    format!("(function(__troupeBridgeNonce){{\n{toolbar_script}\n}})({encoded_nonce});")
-}
-
 #[cfg(test)]
 #[path = "browser_tab_manager_tests.rs"]
 mod tests;

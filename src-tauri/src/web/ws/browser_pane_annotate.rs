@@ -605,7 +605,7 @@ const OVERLAY_COMMAND: &str = r#"function(p) {
 /// page element cannot pose as an overlay that is already there.
 fn injection_script(tab_id: &str, nonce: &str) -> String {
     let toolbar = include_str!("../../../resources/agentation-toolbar.js");
-    let wrapped = crate::browser_tab_manager::wrap_agentation_toolbar_script(toolbar, Some(nonce));
+    let wrapped = wrap_agentation_toolbar_script(toolbar, Some(nonce));
     let tab = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"function() {{
@@ -619,6 +619,16 @@ fn injection_script(tab_id: &str, nonce: &str) -> String {
   return {{ ok: Boolean(api && typeof api.dispatch === 'function'), already: false }};
 }}"#
     )
+}
+
+/// The bundle inside an IIFE whose parameter carries the bridge nonce, so
+/// the bundle closes over it and it is never a window property.
+fn wrap_agentation_toolbar_script(toolbar_script: &str, bridge_nonce: Option<&str>) -> String {
+    let encoded_nonce = match bridge_nonce {
+        Some(n) if !n.is_empty() => serde_json::to_string(n).unwrap_or_else(|_| "null".into()),
+        _ => "null".to_string(),
+    };
+    format!("(function(__troupeBridgeNonce){{\n{toolbar_script}\n}})({encoded_nonce});")
 }
 
 #[cfg(test)]

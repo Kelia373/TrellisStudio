@@ -194,3 +194,14 @@ fn a_page_forged_envelope_without_the_host_nonce_gets_no_annotation_or_ack() {
     assert_eq!(ack["reqId"], "ov-1");
     assert!(item.is_some());
 }
+
+#[test]
+fn wrap_agentation_toolbar_script_passes_nonce_via_closure_only() {
+    let wrapped = wrap_agentation_toolbar_script("/* bundle */", Some("nonce-xyz"));
+    assert!(wrapped.starts_with("(function(__troupeBridgeNonce){"));
+    assert!(wrapped.ends_with("})(\"nonce-xyz\");"));
+    assert!(!wrapped.contains("window.__TERMUL_AGENTATION_NONCE__"));
+
+    let no_nonce = wrap_agentation_toolbar_script("/* bundle */", None);
+    assert!(no_nonce.ends_with("})(null);"));
+}
