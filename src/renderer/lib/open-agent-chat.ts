@@ -6,7 +6,7 @@ import { releaseFocusNotOfProject } from '@/lib/release-stale-focus'
 import { sessionProjectId, useAcpStore } from '@/stores/acp-store'
 import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
 import { useProjectStore } from '@/stores/project-store'
-import { useSSHStore } from '@/stores/ssh-store'
+import { leaveSshWorkspaceIfOpen, useSSHStore } from '@/stores/ssh-store'
 import {
   agentChatTabId,
   findPaneById,
@@ -74,6 +74,9 @@ export function openAgentChatInOwnProject(
   source: string,
   placement?: AgentChatPlacement
 ): OpenAgentChatOutcome {
+  // The SSH workspace owns the main area while open; leaving it is required
+  // before the chat's project tree (or the active one) can be put on screen.
+  leaveSshWorkspaceIfOpen()
   const acp = useAcpStore.getState()
   // A quick or older chat has no project tree. It opens in the quick view,
   // never as a tab in the active project.
