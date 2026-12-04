@@ -15,6 +15,10 @@ const mockTogglePaneFullscreen = vi.fn()
 const mockCloseFileIfIdle = vi.fn(() => true)
 const mockRemoveBrowserTab = vi.fn()
 const mockCloseAgentChat = vi.hoisted(() => vi.fn())
+const scrollIntoViewCalls: Array<{
+  element: Element
+  options: boolean | ScrollIntoViewOptions | undefined
+}> = []
 
 // Story 8 (web honesty): the tab-bar globe button (New Browser Tab) is
 // desktop-only. Mutable ref defaults to desktop so the existing browser-tab
@@ -212,6 +216,13 @@ vi.mock('@/lib/api', async () => {
 vi.mock('@/components/ui/context-menu', () => import('@/lib/test-utils/context-menu'))
 
 beforeEach(() => {
+  scrollIntoViewCalls.length = 0
+  Element.prototype.scrollIntoView = function (
+    this: Element,
+    options?: boolean | ScrollIntoViewOptions
+  ): void {
+    scrollIntoViewCalls.push({ element: this, options })
+  }
   mockSetActiveTab.mockReset()
   mockSetActivePane.mockReset()
   mockReorderTabsInPane.mockReset()
@@ -308,6 +319,120 @@ describe('WorkspaceTabBar', () => {
     expect(tabEl.querySelector('.keycap')).toBeTruthy()
     // The bar draws one 0.5px bottom hairline; the tab draws none.
     expect(container.querySelector('.h-11')).toHaveClass('border-b-[0.5px]')
+  })
+
+  describe('active tab reveal', () => {
+    const editorTabs = (): WorkspaceTab[] => [
+      { type: 'editor', id: 'edit-/a.ts', filePath: '/a.ts' },
+      { type: 'editor', id: 'edit-/b.ts', filePath: '/b.ts' },
+      { type: 'editor', id: 'edit-/c.ts', filePath: '/c.ts' }
+    ]
+
+    it('scrolls the newly active tab into view when Ctrl+Tab cycling changes activeTabId', async () => {
+      const tabs = editorTabs()
+      const { rerender } = render(
+        <WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/a.ts" />
+      )
+      await flushShellEffect()
+      scrollIntoViewCalls.length = 0
+
+      rerender(<WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/b.ts" />)
+      await flushShellEffect()
+
+      const tabEl = screen.getByText('b.ts').closest('[role="tab"]') as HTMLElement
+      expect(scrollIntoViewCalls).toHaveLength(1)
+      expect(scrollIntoViewCalls[0].element).toBe(tabEl)
+      expect(scrollIntoViewCalls[0].options).toEqual({
+        inline: 'nearest',
+        block: 'nearest',
+        behavior: 'smooth'
+      })
+      expect(tabEl.className).toContain('scroll-mx-8')
+    })
+
+    it('reveals an already-open editor tab when reopening its file reactivates it', async () => {
+      const tabs = editorTabs()
+      const { rerender } = render(
+        <WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/b.ts" />
+      )
+      await flushShellEffect()
+      scrollIntoViewCalls.length = 0
+
+      rerender(<WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/a.ts" />)
+      await flushShellEffect()
+
+      expect(scrollIntoViewCalls).toHaveLength(1)
+      expect(scrollIntoViewCalls[0].element).toBe(
+        screen.getByText('a.ts').closest('[role="tab"]') as HTMLElement
+      )
+    })
+
+    it('reveals a newly appended active tab at the end of the strip', async () => {
+      const initialTabs = editorTabs().slice(0, 2)
+      const { rerender } = render(
+        <WorkspaceTabBar paneId="pane-a" tabs={initialTabs} activeTabId="edit-/a.ts" />
+      )
+      await flushShellEffect()
+      scrollIntoViewCalls.length = 0
+
+      const tabs = editorTabs()
+      rerender(<WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/c.ts" />)
+      await flushShellEffect()
+
+      expect(scrollIntoViewCalls).toHaveLength(1)
+      expect(scrollIntoViewCalls[0].element).toBe(
+        screen.getByText('c.ts').closest('[role="tab"]') as HTMLElement
+      )
+      expect(scrollIntoViewCalls[0].options).toMatchObject({ inline: 'nearest', block: 'nearest' })
+    })
+
+    it('uses instant scrolling under reduced motion', async () => {
+      framerMotionTestState.reducedMotion.current = true
+      const tabs = editorTabs()
+      const { rerender } = render(
+        <WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/a.ts" />
+      )
+      await flushShellEffect()
+      scrollIntoViewCalls.length = 0
+
+      rerender(<WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/b.ts" />)
+      await flushShellEffect()
+
+      expect(scrollIntoViewCalls).toHaveLength(1)
+      expect(scrollIntoViewCalls[0].options).toEqual({
+        inline: 'nearest',
+        block: 'nearest',
+        behavior: 'auto'
+      })
+    })
+
+    it('does not scroll a pane whose activeTabId did not change', async () => {
+      const paneATabs: WorkspaceTab[] = [
+        { type: 'editor', id: 'edit-/a.ts', filePath: '/a.ts' },
+        { type: 'editor', id: 'edit-/b.ts', filePath: '/b.ts' }
+      ]
+      const paneBTabs: WorkspaceTab[] = [
+        { type: 'editor', id: 'edit-/x.ts', filePath: '/x.ts' },
+        { type: 'editor', id: 'edit-/y.ts', filePath: '/y.ts' }
+      ]
+      const paneA = render(
+        <WorkspaceTabBar paneId="pane-a" tabs={paneATabs} activeTabId="edit-/a.ts" />
+      )
+      const paneB = render(
+        <WorkspaceTabBar paneId="pane-b" tabs={paneBTabs} activeTabId="edit-/x.ts" />
+      )
+      await flushShellEffect()
+      scrollIntoViewCalls.length = 0
+
+      paneA.rerender(<WorkspaceTabBar paneId="pane-a" tabs={paneATabs} activeTabId="edit-/b.ts" />)
+      await flushShellEffect()
+
+      const paneAActive = paneA.container.querySelector('[role="tab"][aria-selected="true"]')
+      const paneBActive = paneB.container.querySelector('[role="tab"][aria-selected="true"]')
+      expect(scrollIntoViewCalls).toHaveLength(1)
+      expect(scrollIntoViewCalls[0].element).toBe(paneAActive)
+      expect(scrollIntoViewCalls[0].element).not.toBe(paneBActive)
+    })
   })
 
   it('reserves the close slot on every tab and reveals it on the active tab', async () => {

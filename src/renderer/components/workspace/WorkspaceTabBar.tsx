@@ -115,6 +115,18 @@ export function WorkspaceTabBar({
     return () => window.removeEventListener('resize', checkOverflow)
   }, [tabs.length])
 
+  useEffect(() => {
+    if (!activeTabId) return
+    const activeTab = tabsContainerRef.current?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]'
+    )
+    activeTab?.scrollIntoView?.({
+      inline: 'nearest',
+      block: 'nearest',
+      behavior: reducedMotion ? 'auto' : 'smooth'
+    })
+  }, [activeTabId, reducedMotion])
+
   const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     if (tabsContainerRef.current) {
       e.preventDefault()
