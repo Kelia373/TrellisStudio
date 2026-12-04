@@ -48,6 +48,7 @@ pub mod host_allow;
 #[cfg(unix)]
 pub mod hosted_browser;
 pub mod host_local;
+pub mod host_policy;
 #[cfg(test)]
 mod host_local_tests;
 pub mod host_secrets;
@@ -209,6 +210,7 @@ pub async fn serve(
                 store: Arc::clone(&store),
                 state_dir: cfg.service_account_state_dir(),
                 allow_remote_writes: cfg.allow_remote_writes,
+                remote_policy: host_policy::current(),
                 rune_client: cfg.rune_client.clone(),
             },
         ))));

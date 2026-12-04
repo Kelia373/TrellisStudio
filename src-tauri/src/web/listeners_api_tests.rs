@@ -19,6 +19,23 @@ use crate::web::store::{StorePolicy, WebStore};
 const AGENT: &str = "agent-kept-alive";
 
 fn listeners(dir: &Path, acp: &Arc<AcpManager>) -> Listeners {
+    listeners_with_policy(dir, acp, crate::web::host_policy::RemotePolicy::Unrestricted)
+}
+
+fn listeners_with_policy(
+    dir: &Path,
+    acp: &Arc<AcpManager>,
+    remote_policy: crate::web::host_policy::RemotePolicy,
+) -> Listeners {
+    listeners_with_posture(dir, acp, false, remote_policy)
+}
+
+fn listeners_with_posture(
+    dir: &Path,
+    acp: &Arc<AcpManager>,
+    allow_remote_writes: bool,
+    remote_policy: crate::web::host_policy::RemotePolicy,
+) -> Listeners {
     Listeners::new(ListenerParts {
         acp: Arc::clone(acp),
         pty: crate::web::test_pty_manager(),
@@ -28,7 +45,8 @@ fn listeners(dir: &Path, acp: &Arc<AcpManager>) -> Listeners {
         acp_install: None,
         store: Arc::new(WebStore::open(dir.join("store.json"), StorePolicy::default()).unwrap()),
         state_dir: dir.to_path_buf(),
-        allow_remote_writes: false,
+        allow_remote_writes,
+        remote_policy,
         rune_client: crate::web::assets::rune::RuneClient::Off,
     })
 }
@@ -204,4 +222,45 @@ async fn a_stalled_download_cannot_hold_the_lan_listener_open() {
     assert!(stopped.lan.is_none());
     assert!(acp.list_agents().contains(&AgentId(AGENT.to_string())));
     drop(stream);
+}
+
+#[tokio::test]
+async fn off_blocks_lan_and_tunnel_start_with_the_typed_admin_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = running_agent();
+    let listeners = listeners_with_policy(
+        dir.path(),
+        &acp,
+        crate::web::host_policy::RemotePolicy::Off,
+    );
+
+    let lan = listeners.start_lan(0).await.unwrap_err();
+    assert!(matches!(
+        lan,
+        crate::web::listeners_api::RemoteStartError::Policy(_)
+    ));
+    assert_eq!(lan.code(), "REMOTE_POLICY_OFF");
+    assert_eq!(lan.to_string(), "Turned off by your administrator");
+
+    let tunnel = listeners.start_tunnel().await.unwrap_err();
+    assert!(matches!(
+        tunnel,
+        crate::web::listeners_api::RemoteStartError::Policy(_)
+    ));
+    assert_eq!(tunnel.to_string(), "Turned off by your administrator");
+}
+
+#[tokio::test]
+async fn view_only_forces_read_only_even_with_allow_remote_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = running_agent();
+    let listeners = listeners_with_posture(
+        dir.path(),
+        &acp,
+        true,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+
+    let status = listeners.status().await;
+    assert!(!status.remote_writes);
 }
