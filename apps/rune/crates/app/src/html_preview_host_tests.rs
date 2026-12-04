@@ -287,3 +287,104 @@ fn unread_entries_of_the_document_a_reload_replaces_never_reappear() {
         [(2, "new document")]
     );
 }
+
+/// The `position`-th `kind` call sent so far.
+fn nth_call(s: &State, kind: &str, position: usize) -> u64 {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            client::ws::Command::RawCall { call, kind: k, .. } if k == kind => Some(*call),
+            _ => None,
+        })
+        .nth(position)
+        .unwrap_or_else(|| panic!("{kind} call {position} sent"))
+}
+
+/// A preview pane with a host tab and no document epoch reported yet.
+fn preview_with_unknown_epoch() -> (State, String) {
+    let mut s = opened();
+    shown(&s, &[PATH]);
+    s.pump_html_previews(0.0);
+    let tab = s.html_previews.previews[PATH].tab.clone();
+    s.browser.panes.get_mut(&tab).expect("embedded pane").host_tab_id = Some("host-tab".into());
+    (s, tab)
+}
+
+fn console_reply(s: &mut State, position: usize, entries: Value, cursor: u64) {
+    let call = nth_call(s, "browser_tab_console", position);
+    s.apply(client::ws::Output::Reply {
+        call,
+        result: Ok(Some(json!({ "entries": entries, "cursor": cursor, "more": false, "dropped": 0 }))),
+    });
+}
+
+fn console_texts(s: &State, tab: &str) -> Vec<(u64, String)> {
+    s.browser.panes[tab].console.iter().map(|e| (e.seq, e.text.clone())).collect()
+}
+
+#[test]
+fn a_reload_with_no_known_epoch_hides_the_replaced_document_until_the_navigate_commits() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    s.browser_show_preview(&tab, "token", 2);
+    let navigate = nth_call(&s, "browser_tab_navigate", 0);
+
+    // Before the commit the host still reads the replaced document.
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 0, json!([{ "seq": 1, "epoch": 1, "level": "warn", "text": "old unread" }]), 1);
+    assert!(console_texts(&s, &tab).is_empty(), "nothing tells the replaced document apart yet");
+    assert_eq!(s.browser.panes[&tab].console_cursor, 1);
+
+    s.apply(client::ws::Output::Reply { call: navigate, result: Ok(Some(json!({}))) });
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 1, json!([{ "seq": 2, "epoch": 2, "level": "log", "text": "new" }]), 2);
+    assert_eq!(console_texts(&s, &tab), [(2, "new".to_owned())]);
+}
+
+#[test]
+fn after_a_commit_with_no_epoch_seen_only_the_newest_document_shows() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    s.browser_show_preview(&tab, "token", 2);
+    let navigate = nth_call(&s, "browser_tab_navigate", 0);
+    s.apply(client::ws::Output::Reply { call: navigate, result: Ok(Some(json!({}))) });
+
+    s.request_browser_console(&tab);
+    console_reply(
+        &mut s,
+        0,
+        json!([
+            { "seq": 1, "epoch": 1, "level": "warn", "text": "old unread" },
+            { "seq": 2, "epoch": 2, "level": "log", "text": "new" }
+        ]),
+        2,
+    );
+    assert_eq!(console_texts(&s, &tab), [(2, "new".to_owned())]);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 1, json!([{ "seq": 3, "epoch": 2, "level": "log", "text": "more" }]), 3);
+    assert_eq!(console_texts(&s, &tab), [(2, "new".to_owned()), (3, "more".to_owned())]);
+}
+
+#[test]
+fn a_newer_document_before_the_navigate_reply_ends_the_wait() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    s.browser_show_preview(&tab, "token", 2);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 0, json!([{ "seq": 1, "epoch": 1, "level": "warn", "text": "old unread" }]), 1);
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 1, json!([{ "seq": 2, "epoch": 2, "level": "log", "text": "new" }]), 2);
+    assert_eq!(console_texts(&s, &tab), [(2, "new".to_owned())]);
+}
+
+#[test]
+fn a_failed_reload_navigate_shows_the_console_again() {
+    let (mut s, tab) = preview_with_unknown_epoch();
+    s.browser_show_preview(&tab, "token", 2);
+    let navigate = nth_call(&s, "browser_tab_navigate", 0);
+    s.apply(client::ws::Output::Reply {
+        call: navigate,
+        result: Err(troupe_protocol::ws::WsError { code: "not_found".into(), message: "the preview session is closed".into(), details: None }),
+    });
+    s.request_browser_console(&tab);
+    console_reply(&mut s, 0, json!([{ "seq": 1, "epoch": 1, "level": "log", "text": "still here" }]), 1);
+    assert_eq!(console_texts(&s, &tab), [(1, "still here".to_owned())]);
+}

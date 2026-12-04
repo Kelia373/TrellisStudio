@@ -2,6 +2,7 @@
 //! browser host (`browser_tab_*` `/ws` requests and the `browser_screencast` watch).
 
 mod chrome;
+mod console_gate;
 mod controls;
 mod debug_console;
 mod start_page;
@@ -23,8 +24,11 @@ use crate::State;
 use crate::editor_host::epoch_ms;
 use crate::sync::Pending;
 
+use console_gate::ReloadGate;
 use state::PaneRuntime;
-pub(crate) use state::{BrowserConsoleEntry, BrowserUi, BrowserWsPending};
+#[cfg(test)]
+pub(crate) use state::BrowserConsoleEntry;
+pub(crate) use state::{BrowserUi, BrowserWsPending};
 
 pub(super) fn now_u64() -> u64 {
     epoch_ms().max(0.0) as u64
@@ -118,7 +122,8 @@ impl State {
         if let Some(rt) = self.browser.panes.get_mut(tab_id) {
             rt.console.clear();
             rt.console_generation += 1;
-            rt.console_reload_epoch = host_epoch.into_iter().chain(rt.console_epoch).max();
+            let known = host_epoch.into_iter().chain(rt.console_epoch).max();
+            rt.console_reload = ReloadGate::for_reload(known, rt.console_generation);
         }
         let nav = json!({ "preview": { "token": token, "reload": reload } });
         self.browser_navigate_with(tab_id, nav, "about:blank");
@@ -145,13 +150,12 @@ impl State {
         let Some(rt) = self.browser.panes.get_mut(tab_id) else { return };
         match rt.host_tab_id.clone() {
             Some(host_tab_id) => {
+                let generation = rt.console_generation;
                 let payload = self.browser_tab_payload(tab_id, &host_tab_id, nav);
                 self.raw_call(
                     "browser_tab_navigate",
                     payload,
-                    Pending::Browser(BrowserWsPending::Navigate {
-                        tab_id: tab_id.to_owned(),
-                    }),
+                    Pending::Browser(BrowserWsPending::Navigate { tab_id: tab_id.to_owned(), generation }),
                 );
             }
             None if rt.opening => rt.queued_nav = Some(nav),
@@ -481,13 +485,14 @@ impl State {
                         rt.console_cursor = 0;
                         rt.console_generation += 1;
                         rt.console_epoch = None;
-                        rt.console_reload_epoch = None;
+                        rt.console_reload = ReloadGate::Open;
+                        let generation = rt.console_generation;
                         if let Some(nav) = rt.queued_nav.take() {
                             let payload = self.browser_tab_payload(&tab_id, &host_tab_id, nav);
                             self.raw_call(
                                 "browser_tab_navigate",
                                 payload,
-                                Pending::Browser(BrowserWsPending::Navigate { tab_id: tab_id.clone() }),
+                                Pending::Browser(BrowserWsPending::Navigate { tab_id: tab_id.clone(), generation }),
                             );
                         }
                         if let Some(tab_val) = v.get("tab")
@@ -563,7 +568,10 @@ impl State {
                     );
                 }
             },
-            BrowserWsPending::Navigate { tab_id } => {
+            BrowserWsPending::Navigate { tab_id, generation } => {
+                if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
+                    rt.reload_committed(generation, result.is_ok());
+                }
                 if let Err(e) = result {
                     log::warn!("[browser] browser_tab_navigate failed: {}", e.code);
                     let host = self
@@ -614,48 +622,11 @@ impl State {
                 ),
             },
             BrowserWsPending::Console { tab_id, generation } => {
-                if let Ok(Some(v)) = result {
-                    let entries = v.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
-                    if let Some(rt) = self.browser.panes.get_mut(&tab_id)
-                        && rt.console_generation == generation
-                    {
-                        let before = rt.console_cursor;
-                        if let Some(cursor) = v.get("cursor").and_then(Value::as_u64) {
-                            rt.console_cursor = rt.console_cursor.max(cursor);
-                        }
-                        for entry in entries {
-                            let seq = entry.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                            let epoch = entry.get("epoch").and_then(Value::as_u64);
-                            let newest_before = rt.console_epoch;
-                            if let Some(epoch) = epoch {
-                                rt.console_epoch = Some(rt.console_epoch.map_or(epoch, |seen| seen.max(epoch)));
-                            }
-                            let older_than_known = epoch.is_some_and(|epoch| newest_before.is_some_and(|newest| epoch < newest));
-                            let stale_document = older_than_known
-                                || match (rt.console_reload_epoch, epoch) {
-                                    (Some(reload), Some(epoch)) => epoch <= reload,
-                                    // The host always tags entries; without the tag this reply
-                                    // cannot prove it is not the document the reload replaced.
-                                    (Some(_), None) => true,
-                                    (None, _) => false,
-                                };
-                            if seq <= before || stale_document {
-                                continue;
-                            }
-                            rt.console.push(BrowserConsoleEntry {
-                                seq,
-                                epoch,
-                                level: entry.get("level").and_then(Value::as_str).unwrap_or("log").to_owned(),
-                                text: entry.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                                source: entry.get("source").and_then(Value::as_str).map(str::to_owned),
-                            });
-                            rt.console_cursor = rt.console_cursor.max(seq);
-                        }
-                        if rt.console.len() > 500 {
-                            let extra = rt.console.len() - 500;
-                            rt.console.drain(..extra);
-                        }
-                    }
+                if let Ok(Some(v)) = result
+                    && let Some(rt) = self.browser.panes.get_mut(&tab_id)
+                    && rt.console_generation == generation
+                {
+                    rt.apply_console_reply(&v);
                 }
             }
             BrowserWsPending::Zoom { tab_id } => self.browser_zoom_reply(&tab_id, result),

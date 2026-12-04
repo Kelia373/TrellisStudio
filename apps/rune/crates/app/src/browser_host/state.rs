@@ -7,6 +7,7 @@ use model::browser::{ControlState, LocalDevServer, SessionState};
 use rune::{Pixels, PointerPress, TextEdit};
 use serde_json::Value;
 
+use super::console_gate::ReloadGate;
 use super::controls::{FilePick, FindBar};
 
 /// Pending `/ws` calls made by the browser pane host.
@@ -14,7 +15,8 @@ use super::controls::{FilePick, FindBar};
 pub enum BrowserWsPending {
     Open { tab_id: String },
     Attach { tab_id: String, host_tab_id: String },
-    Navigate { tab_id: String },
+    /// `generation` is the pane's console generation when the navigate was sent.
+    Navigate { tab_id: String, generation: u64 },
     History { tab_id: String },
     Clipboard { tab_id: String, action: String },
     Close { host_tab_id: String },
@@ -92,9 +94,9 @@ pub struct PaneRuntime {
     /// Host `seq` survives navigation, so this is the local lower bound even
     /// when a commit projection and a console reply arrive out of order.
     pub console_epoch: Option<u64>,
-    /// The document epoch current when the latest preview navigation started;
-    /// entries of it or an earlier document belong to the page just replaced.
-    pub console_reload_epoch: Option<u64>,
+    /// Which entries the latest preview reload keeps out (those of the document
+    /// it replaced).
+    pub console_reload: ReloadGate,
 }
 
 impl PaneRuntime {
@@ -128,7 +130,7 @@ impl PaneRuntime {
             console_next_poll: 0.0,
             console_generation: 0,
             console_epoch: None,
-            console_reload_epoch: None,
+            console_reload: ReloadGate::Open,
         }
     }
 }
