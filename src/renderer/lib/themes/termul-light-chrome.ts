@@ -76,6 +76,8 @@ function termulLightChrome(): ThemeChrome {
       '--control-fill': CONTAINER,
       '--control-fill-hover': `color-mix(in oklab, ${CONTAINER}, ${INK} 4%)`,
       '--shadow-control': S_CONTROL,
+      /** Rail and tool strip sit one step below the white main panel. */
+      '--rail-ground': SHELL,
       /** Status rail floats over the chat: the control ring plus one menu-level drop. */
       '--rail-fill': CONTAINER,
       '--rail-edge': `${INK}14`,

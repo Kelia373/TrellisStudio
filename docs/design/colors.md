@@ -34,7 +34,8 @@ The default light theme (`termul-light`) uses pure neutral grays (chroma 0, no b
 | --- | --- | --- |
 | `background`, `terminal-bg` | Main panel and terminal | White `#ffffff` |
 | `card`, `popover` | Raised panels | Container `#ffffff` |
-| `sidebar-background` | Rail and shell | `#f5f5f5` |
+| `--rail-ground` (component token) | Rail and tool strip | `#f5f5f5` |
+| `sidebar-background` | Settings and other sidebars | `#f5f5f5` |
 | `secondary` | Hover wash | `#f0f0f0` |
 | `muted` | Quiet well, composer tray | `#f3f3f3` |
 | `border` / `input` | 0.5px hairline / input edge | `#e3e3e3` / `#e0e0e0` |
@@ -59,6 +60,7 @@ Full CSS values (not `"L C H"`), set per theme through `ThemeChrome.tokens`. Eve
 | `--control-fill`, `--control-fill-hover`, `--shadow-control` | The raised secondary control: `secondary` / `outline` buttons (`bg-control-fill shadow-control hover:bg-control-fill-hover`). Dark: a 0.5px `popover-edge` outline and a black 1px drop. Light: a 1px ink ring at 8% and a 1px drop at 12%. |
 | `--popover-edge` | The 0.5px edge of popovers and panels: `popover` mixed with 19.5% `foreground` (`outline-popover-edge`). |
 | `--rail-hover-panel-shadow` | `shadow-rail-hover-panel`: the drop of the V2 panel surface (model picker, mode menu, rail hover panels). |
+| `--rail-ground` | The Rail and tool strip ground (`bg-rail-ground`). Defaults to the page; Troupe Light sets it one step below the white panel. Cutouts on the Rail use it too, and `--rail-row-hover-solid` is the row wash flattened on it. |
 | `--keycap-fill`, `--keycap-shadow`, `--rail-keycap-fill`, `--rail-keycap-shadow` | The `.keycap` surface, and its Rail variant inside `[data-rail-surface]`. |
 
 Terminal ANSI colors and selection do not follow `--primary`. Troupe pins them in `termul-terminal.ts` (`palette.terminal`), so a brand change never alters terminal output.

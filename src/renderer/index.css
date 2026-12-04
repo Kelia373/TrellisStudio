@@ -353,6 +353,14 @@
       oklch(var(--foreground)) var(--row-hover-strength),
       oklch(var(--background))
     );
+    /* The same wash flattened over the Rail ground (--rail-ground), for a
+       cutout that must match a hovered Rail row. Equals --row-hover-solid
+       wherever the Rail ground is the page. */
+    --rail-row-hover-solid: color-mix(
+      in oklab,
+      oklch(var(--foreground)) var(--row-hover-strength),
+      var(--rail-ground)
+    );
 
     /* Rail keycap fill: the `.keycap` surface inside the Rail
        (`[data-rail-surface]`). Computed from existing tokens, not a theme
@@ -448,6 +456,7 @@
     --control-fill: oklch(var(--muted));
     --control-fill-hover: color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 5%);
     --shadow-control: 0 0 0 0.5px var(--popover-edge), 0 1px 2px rgb(0 0 0 / 0.5);
+    --rail-ground: oklch(var(--background));
     --rail-fill: oklch(var(--muted));
     --rail-edge: color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 15%);
     --shadow-rail: 0 0 0 0.5px var(--rail-edge), 0 1px 2px rgb(0 0 0 / 0.5);
