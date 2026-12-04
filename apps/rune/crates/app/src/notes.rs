@@ -37,6 +37,8 @@ pub struct NotesUi {
     /// The flashed message and its note colour until `flash_until`.
     pub flash: Option<(String, NoteColor)>,
     pub flash_until: f64,
+    /// The live "Saved to Notes" toast: saving again restarts it instead of stacking.
+    pub saved_toast: Option<u64>,
 }
 
 impl NotesUi {
@@ -232,12 +234,27 @@ impl State {
         self.chat.selection.drop_held();
         self.chat.selection.hover = false;
         tx.clear_text_selection();
-        // `useSaveExcerptNote`: show the Notes panel, or confirm with a toast on the phone
-        // shell, which has no panel.
+        // `useSaveExcerptNote`: show the chat's Notes panel, or confirm with a toast on the
+        // phone shell, which has no panel. A quick chat has no project and no panel.
+        let project = self
+            .chat
+            .acp
+            .sessions
+            .get(&held.session)
+            .and_then(|session| session.rest.get("projectId"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let Some(project) = project else { return true };
         if phone {
-            self.toasts.push(self.now, ToastKind::Message, "Saved to Notes", None);
+            if let Some(old) = self.chat.notes.saved_toast.take() {
+                self.toasts.dismiss(old);
+            }
+            let toast = self.toasts.push(self.now, ToastKind::Message, "Saved to Notes", None);
+            self.toasts.lasts(toast, 2.0, self.now);
+            self.chat.notes.saved_toast = Some(toast);
         } else {
-            self.open_notes_panel();
+            self.open_notes_panel(project);
         }
         true
     }
@@ -289,6 +306,7 @@ impl State {
         });
         let toast = self.toasts.push(self.now, ToastKind::Message, "Note deleted", Some("Undo is available for a few seconds"));
         self.toasts.action(toast, "Undo");
+        self.toasts.lasts(toast, UNDO_SECONDS, self.now);
         self.chat.notes.deleted.insert(toast, (chat.to_owned(), note, at));
     }
 
@@ -393,8 +411,8 @@ impl State {
         true
     }
 
-    pub(crate) fn open_notes_panel(&mut self) {
-        let Some(project) = self.active_project().map(|p| p.id.clone()) else { return };
+    /// `openNotesTab`: Notes in the right panel of `project`, keeping focus where it is.
+    pub(crate) fn open_notes_panel(&mut self, project: String) {
         self.layout_step(model::shell_layout::Event::SetLastColumnTab(project, json!(model::shell_layout::Tab::Notes)));
         self.layout_step(model::shell_layout::Event::SetSidePanelVisible(json!(true)));
     }
