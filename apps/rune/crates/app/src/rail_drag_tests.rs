@@ -244,6 +244,26 @@ fn a_placement_rejects_chats_of_no_or_another_project_and_a_gone_pane_opens_in_p
 }
 
 #[test]
+fn a_placement_before_the_workspace_record_loads_changes_nothing() {
+    let mut s = crate::tests::showing_alpha();
+    let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "First", "lastActivityAt": 0.0 });
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([chat]))) });
+    assert!(!s.workspace_settled(), "alpha's workspace record has not arrived");
+    let before = s.workspace.root().clone();
+    let pane = first_pane_of(&s);
+    s.open_chat_placed("chat-1", &pane, Position::Right, "pane-dnd");
+    s.open_chat_in_split("chat-1");
+    assert_eq!(s.workspace.root(), &before, "the placeholder tree is untouched");
+    assert!(s.toasts.visible().is_empty(), "not another project's chat: no toast");
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    assert!(s.workspace_settled());
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-1").is_none(), "nothing was placed");
+    s.open_chat_placed("chat-1", &first_pane_of(&s), Position::Center, "pane-dnd");
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-1").is_some(), "settled: it opens");
+}
+
+#[test]
 fn a_drag_from_the_chat_peek_closes_it_but_keeps_its_row_until_the_drop() {
     let mut s = crate::tests::showing_alpha();
     let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "First", "lastActivityAt": 0.0 });

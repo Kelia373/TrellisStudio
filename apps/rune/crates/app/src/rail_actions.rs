@@ -19,7 +19,8 @@ impl State {
     /// `openAgentChatPlaced(id, source, { paneId, zone })`, shared by "Open in split" and a
     /// rail chat dropped on a pane: the centre takes the tab into `pane`, an edge splits it off
     /// that side. An open tab moves from the pane it is in (no duplicate); a target pane that
-    /// is gone opens the chat in place. A chat of another project, or of none, does not open.
+    /// is gone opens the chat in place. A chat of another project, or of none, does not open,
+    /// and nothing is placed while the project's workspace record is still loading.
     pub(crate) fn open_chat_placed(&mut self, session_id: &str, pane: &str, position: Position, source: &str) {
         self.leave_ssh_workspace_if_open();
         let owner = self.chats.get(session_id).and_then(|c| c.project_id.clone());
@@ -34,6 +35,11 @@ impl State {
         if active != Some(owner.as_str()) || self.workspace.project().is_some_and(|p| p != owner) {
             log::info!("[rail] {source}: rejected placement of another project's chat");
             self.toasts.push(self.now, ToastKind::Info, "That chat belongs to another project.", None);
+            return;
+        }
+        // A tree still loading is a placeholder the loaded record replaces (`committedPaneProject`).
+        if !self.workspace_settled() {
+            log::info!("[rail] {source}: placement dropped: the workspace has not settled");
             return;
         }
         if model::workspace::find_leaf(self.workspace.root(), pane).is_none() {
