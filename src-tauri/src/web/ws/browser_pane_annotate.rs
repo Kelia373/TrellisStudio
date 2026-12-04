@@ -1,16 +1,18 @@
 //! Annotation overlay control for server-hosted browser panes.
 //!
-//! The desktop client injects the same Shadow-DOM annotation bundle into a
-//! native webview. The browser host has no webview object, so these routes run
-//! that bundle inside its own isolated CDP world, record the execution context
-//! that mounted it, and call `window.__TROUPE_ANNOTATE__` in that context
-//! only. Nothing travels through the DOM the page shares, so page script can
-//! neither forge commands nor acknowledgements. Commands are typed and
-//! bounded here; no route accepts script source. Outbox entries must quote the
-//! host's per-process bridge nonce (compared in constant time), and page data
-//! is reduced to the fields the client's copy queue needs before it crosses
-//! `/ws`. Logs name only the request outcome, never a tab id, URL, selector,
-//! annotation text or nonce.
+//! The desktop client mounts the same Shadow-DOM annotation bundle in a
+//! native webview's isolated script world. The browser host has no webview
+//! object, so these routes run that bundle inside its own isolated CDP world,
+//! record the execution context that mounted it, and call
+//! `window.__TROUPE_ANNOTATE__` in that context only: commands, acks and the
+//! outbox drain (the overlay's own JavaScript state) all go through it.
+//! Nothing travels through the DOM the page shares, so page script can
+//! neither forge commands or acks nor read the bridge nonce. Commands are
+//! typed and bounded here; no route accepts script source. Outbox entries
+//! must still quote the host's per-process bridge nonce (compared in constant
+//! time), and page data is reduced to the fields the client's copy queue
+//! needs before it crosses `/ws`. Logs name only the request outcome, never a
+//! tab id, URL, selector, annotation text or nonce.
 
 use std::sync::Arc;
 
@@ -206,6 +208,29 @@ async fn command(host: &Arc<BrowserHost>, raw_payload: &Value, env: &HandlerEnv)
     send_overlay_command(host, &tabs, &payload.tab_id, command).await
 }
 
+/// Take the overlay's queued envelopes from the context that mounted it.
+/// The queue is that isolated world's own JavaScript state, so a page script
+/// can neither read the nonce the envelopes carry nor add one. No overlay, or
+/// a context gone with its document, yields nothing.
+async fn drain_overlay(
+    host: &Arc<BrowserHost>,
+    tabs: &Arc<crate::browser_automation::engine::chromium::Tabs>,
+    tab_id: &str,
+) -> Vec<Value> {
+    let Some(context) = host.annotation_context(tab_id) else {
+        return Vec::new();
+    };
+    match super::controls::call_in_context(tabs, tab_id, context, OVERLAY_DRAIN, json!({})).await {
+        Ok(Value::Array(items)) => items,
+        Ok(_) => Vec::new(),
+        Err(_) => {
+            log::debug!("[ws] browser_tab_annotation_outbox overlay context is gone");
+            host.set_annotation_context(tab_id, None);
+            Vec::new()
+        }
+    }
+}
+
 fn not_injected() -> (WsErrorCode, String) {
     (
         WsErrorCode::NotFound,
@@ -258,14 +283,7 @@ async fn outbox(
         payload.project_id.as_deref(),
         env,
     )?;
-    let raw_items = crate::browser_automation::drain_annotation_outbox(&payload.tab_id)
-        .await
-        .map_err(|_| {
-            (
-                WsErrorCode::Unsupported,
-                "annotation outbox drain failed".to_string(),
-            )
-        })?;
+    let raw_items = drain_overlay(host, &tabs, &payload.tab_id).await;
     let mut items = Vec::new();
     let mut acks = Vec::new();
     for (index, raw) in raw_items.into_iter().enumerate() {
@@ -559,6 +577,14 @@ fn sanitize_action(payload: &Value) -> Option<Value> {
 const OVERLAY_MOUNTED: &str = r#"function() {
   var api = window.__TROUPE_ANNOTATE__;
   return { ok: Boolean(api && typeof api.dispatch === 'function') };
+}"#;
+
+/// Take every envelope the overlay queued for the host, from its own state.
+const OVERLAY_DRAIN: &str = r#"function() {
+  var api = window.__TROUPE_ANNOTATE__;
+  if (!api || typeof api.drain !== 'function') return [];
+  var drained = api.drain();
+  return Array.isArray(drained) ? drained : [];
 }"#;
 
 /// Dispatch one typed command straight into the overlay. Runs only in the

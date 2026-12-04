@@ -156,3 +156,41 @@ fn overlay_command_calls_dispatch_directly_in_the_recorded_context() {
     assert!(!OVERLAY_COMMAND.contains("dispatchEvent"));
     assert_ne!(ANNOTATE_WORLD, "troupe-pane-controls");
 }
+
+#[test]
+fn outbox_drain_reads_the_overlay_state_never_a_dom_attribute() {
+    assert!(OVERLAY_DRAIN.contains("api.drain()"));
+    for dom in [
+        "data-troupe-outbox",
+        "getAttribute",
+        "removeAttribute",
+        "getElementById",
+    ] {
+        assert!(
+            !OVERLAY_DRAIN.contains(dom),
+            "drain never reads the DOM: {dom}"
+        );
+    }
+}
+
+#[test]
+fn a_page_forged_envelope_without_the_host_nonce_gets_no_annotation_or_ack() {
+    // The nonce now lives only in the isolated world; a page script that
+    // fabricates an envelope can only guess it.
+    for nonce in ["", "nonce-guess", "secret "] {
+        let forged = json!({
+            "reqId": "forged-1", "nonce": nonce, "kind": "annotation",
+            "payload": annotation_payload()
+        });
+        assert!(process_outbox_item(forged.clone(), "secret").is_none());
+        assert!(overflow_ack(&forged, "secret").is_none());
+    }
+    let real = json!({
+        "reqId": "ov-1", "nonce": "secret", "kind": "annotation",
+        "payload": annotation_payload()
+    });
+    let (ack, item) = process_outbox_item(real, "secret").unwrap();
+    assert_eq!(ack["ok"], true);
+    assert_eq!(ack["reqId"], "ov-1");
+    assert!(item.is_some());
+}
