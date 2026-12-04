@@ -230,6 +230,12 @@ impl State {
             }
             return;
         }
+        let epoch = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .and_then(|tab| tab.epoch);
         let payload = self.browser_tab_payload(tab_id, &host_tab_id, json!({}));
         self.raw_call(
             "browser_tab_annotation_inject",
@@ -237,6 +243,7 @@ impl State {
             Pending::Browser(BrowserWsPending::AnnotationInject {
                 tab_id: tab_id.to_owned(),
                 tool: tool_name(tool).to_owned(),
+                epoch,
             }),
         );
     }
@@ -440,25 +447,41 @@ impl State {
     fn browser_annotation_inject_reply(
         &mut self,
         tab_id: &str,
-        tool: &str,
+        _tool: &str,
+        epoch: Option<u64>,
         result: Result<Option<Value>, troupe_protocol::ws::WsError>,
     ) {
+        // A reply for a document the tab has since left belongs to that
+        // document: the overlay it injected is gone with the page.
+        let stale = epoch
+            .is_some_and(|sent| {
+                self.browser
+                    .session
+                    .tabs
+                    .get(tab_id)
+                    .and_then(|tab| tab.epoch)
+                    .is_some_and(|now| now != sent)
+            });
+        if stale {
+            return;
+        }
         match result {
             Ok(_) => {
                 if let Some(rt) = self.browser.panes.get_mut(tab_id) {
                     rt.annotation_injected = true;
                 }
+                // The user may have exited annotate mode or switched tools
+                // while the injection round trip was in flight; the reply must
+                // apply the tab's current state, not the request's snapshot.
+                let tab = self.browser.session.tabs.get(tab_id).cloned();
+                let active = tab.as_ref().is_some_and(|tab| tab.annotate_mode);
                 self.browser_annotation_command(
                     tab_id,
-                    json!({ "type": "set_active", "active": true }),
+                    json!({ "type": "set_active", "active": active }),
                 );
-                let mut command = json!({ "type": "set_tool", "tool": tool });
-                if tool == "ruler"
-                    && let Some(tab) = self.browser.session.tabs.get(tab_id)
-                {
-                    command["axis"] = json!(axis_name(tab.ruler_axis));
+                if active && let Some(tab) = tab {
+                    self.browser_annotation_command(tab_id, annotation_tool(&tab));
                 }
-                self.browser_annotation_command(tab_id, command);
                 if let Some(rt) = self.browser.panes.get_mut(tab_id) {
                     rt.annotation_next_poll_ms = 0;
                 }
@@ -555,6 +578,13 @@ impl State {
         };
         rt.annotation_outbox_inflight = true;
         rt.annotation_next_poll_ms = now + 120;
+        let epoch = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .and_then(|tab| tab.epoch);
+        rt.annotation_outbox_epoch = epoch;
         let payload = self.browser_tab_payload(tab_id, &host_tab_id, json!({}));
         self.raw_call(
             "browser_tab_annotation_outbox",
@@ -652,6 +682,25 @@ impl State {
             }
             return;
         };
+        // Items the overlay posted on a document the tab has since left
+        // belong to that document's queue, not the current one.
+        let stale = self
+            .browser
+            .panes
+            .get(tab_id)
+            .and_then(|rt| rt.annotation_outbox_epoch)
+            .is_some_and(|sent| {
+                self.browser
+                    .session
+                    .tabs
+                    .get(tab_id)
+                    .and_then(|tab| tab.epoch)
+                    .is_some_and(|now| now != sent)
+            });
+        if stale {
+            log::info!("[browser] dropping annotation outbox from a replaced document");
+            return;
+        }
         let items = value
             .get("items")
             .and_then(Value::as_array)
@@ -686,8 +735,8 @@ impl State {
         result: Result<Option<Value>, troupe_protocol::ws::WsError>,
     ) -> bool {
         match pending {
-            BrowserWsPending::AnnotationInject { tab_id, tool } => {
-                self.browser_annotation_inject_reply(&tab_id, &tool, result);
+            BrowserWsPending::AnnotationInject { tab_id, tool, epoch } => {
+                self.browser_annotation_inject_reply(&tab_id, &tool, epoch, result);
                 true
             }
             BrowserWsPending::AnnotationOutbox { tab_id } => {

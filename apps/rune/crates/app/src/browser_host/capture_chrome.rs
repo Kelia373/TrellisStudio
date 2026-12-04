@@ -388,7 +388,7 @@ impl State {
             tab_id,
             AnnotateTool::Comment,
             &i::MESSAGE_SQUARE,
-            if phone { "" } else { "Comment" },
+            "Comment",
             format!("browser-annotation-comment-{tab_id}"),
         );
         let rectangle = self.annotation_tool_button(
@@ -396,7 +396,7 @@ impl State {
             tab_id,
             AnnotateTool::Rectangle,
             &i::SQUARE,
-            if phone { "" } else { "Rectangle" },
+            "Rectangle",
             format!("browser-annotation-rectangle-{tab_id}"),
         );
         let ruler = self.ruler_menu(t, tab_id, layer);

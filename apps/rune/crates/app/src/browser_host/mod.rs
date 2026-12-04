@@ -404,6 +404,29 @@ impl State {
         }
         if loaded {
             self.browser_reapply_zoom(tab_id);
+            // Loading reset the overlay injection; React re-syncs the overlay
+            // when a navigation completes with annotate mode still active.
+            let reinject = self
+                .browser
+                .session
+                .tabs
+                .get(tab_id)
+                .is_some_and(|tab| tab.annotate_mode)
+                && self
+                    .browser
+                    .panes
+                    .get(tab_id)
+                    .is_some_and(|rt| !rt.annotation_injected);
+            if reinject {
+                let tool = self
+                    .browser
+                    .session
+                    .tabs
+                    .get(tab_id)
+                    .map(|tab| tab.annotate_tool)
+                    .unwrap_or_default();
+                self.browser_enter_annotate(tab_id, tool, false);
+            }
         }
         if let Some(rt) = self.browser.panes.get_mut(tab_id)
             && !rt.url_dirty

@@ -233,8 +233,13 @@ async fn outbox(
         })?;
     let mut items = Vec::new();
     let mut acks = Vec::new();
-    for raw in raw_items.into_iter().take(MAX_OUTBOX_ITEMS) {
-        if raw.to_string().len() > MAX_OUTBOX_ITEM_BYTES {
+    for (index, raw) in raw_items.into_iter().enumerate() {
+        // Every drained entry must be answered: the overlay retries a
+        // negatively acknowledged post, but one dropped silently is lost.
+        if index >= MAX_OUTBOX_ITEMS || raw.to_string().len() > MAX_OUTBOX_ITEM_BYTES {
+            if let Some(ack) = overflow_ack(&raw, host.annotation_bridge_nonce()) {
+                acks.push(ack);
+            }
             continue;
         }
         let Some((ack, item)) = process_outbox_item(raw, host.annotation_bridge_nonce()) else {
@@ -268,6 +273,26 @@ struct OutboxEnvelope {
     kind: String,
     #[serde(default)]
     payload: Value,
+}
+
+/// A negative acknowledgement for an entry this drain could not process, so
+/// the overlay keeps it and retries instead of losing it silently. Entries
+/// that fail the nonce check get nothing, exactly like invalid ones.
+fn overflow_ack(raw: &Value, expected_nonce: &str) -> Option<Value> {
+    let env: OutboxEnvelope = serde_json::from_value(raw.clone()).ok()?;
+    if env.req_id.is_empty()
+        || env.req_id.len() > MAX_TAB_REF
+        || expected_nonce.is_empty()
+        || !bool::from(env.nonce.as_bytes().ct_eq(expected_nonce.as_bytes()))
+    {
+        return None;
+    }
+    Some(json!({
+        "type": "outbox_ack",
+        "reqId": env.req_id,
+        "ok": false,
+        "error": "Host outbox overflow; retry",
+    }))
 }
 
 fn process_outbox_item(raw: Value, expected_nonce: &str) -> Option<(Value, Option<Value>)> {

@@ -75,6 +75,7 @@ pub enum BrowserWsPending {
     AnnotationInject {
         tab_id: String,
         tool: String,
+        epoch: Option<u64>,
     },
     AnnotationCmd {
         tab_id: String,
@@ -132,6 +133,8 @@ pub struct PaneRuntime {
     pub annotation_injected: bool,
     /// A `browser_tab_annotation_outbox` request is in flight.
     pub annotation_outbox_inflight: bool,
+    /// The document epoch the in-flight outbox poll was sent on, if any.
+    pub annotation_outbox_epoch: Option<u64>,
     /// Next `now_u64()` millisecond at which the overlay outbox may be polled.
     pub annotation_next_poll_ms: u64,
     /// Latest applied ruler-guide stream snapshot `(stream, revision)`.
@@ -166,6 +169,7 @@ impl PaneRuntime {
             debug_entries: Vec::new(),
             annotation_injected: false,
             annotation_outbox_inflight: false,
+            annotation_outbox_epoch: None,
             annotation_next_poll_ms: 0,
             guide_revision: None,
         }
