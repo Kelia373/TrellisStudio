@@ -211,3 +211,16 @@ fn the_phone_recents_row_says_its_status() {
     assert!(present(&rt, "recent-status"));
     assert!(rt.elements().iter().any(|e| e.label.as_deref().is_some_and(|l| l.starts_with("Chat 0, Needs you, created "))));
 }
+
+#[test]
+fn a_needs_you_press_leaves_snapshots_and_waits_for_a_project_still_loading() {
+    let mut s = seeded(1, json!({ "chat-9": record(false, true, false) }));
+    s.route = crate::Route::Snapshots;
+    // Another project is selected while its workspace loads: the open waits for p-a.
+    s.select_project("p-b");
+    s.route = crate::Route::Snapshots;
+    s.open_needs_you("p-a", Some("chat-9"));
+    assert_eq!(s.route, crate::Route::Workspace);
+    assert_eq!(s.chat.open_when_shown, Some(("p-a".into(), "chat-9".into())));
+    assert_eq!(s.active_project().map(|p| p.id.as_str()), Some("p-a"));
+}

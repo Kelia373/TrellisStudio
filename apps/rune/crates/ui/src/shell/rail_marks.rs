@@ -128,8 +128,9 @@ pub fn phone_chat_status(t: &Tokens, state: LiveState) -> Option<El> {
 /// `RailAgentStack`: the agents of a multi-agent chat inside the 14 px box. `glyph(i, size)`
 /// draws agent `i` at `size`; each glyph in front of another sits on a `cutout` disc of the
 /// row's surface. Six or more show the first four and "+N" after the box, except on the
-/// collapsed rail. The accessible name counts every agent.
-pub fn agent_stack(t: &Tokens, total: usize, collapsed: bool, cutout: Color, glyph: impl Fn(usize, f32) -> El) -> El {
+/// collapsed rail. `overflow_px` is the "+N" text size (15 on the phone). The accessible name
+/// counts every agent.
+pub fn agent_stack(t: &Tokens, total: usize, collapsed: bool, overflow_px: f32, cutout: Color, glyph: impl Fn(usize, f32) -> El) -> El {
     let shown = if total > STACK_MAX { 4 } else { total };
     let (size, slots) = stack_layout(shown);
     let mut boxed = el().size(14.0, 14.0).shrink();
@@ -157,7 +158,7 @@ pub fn agent_stack(t: &Tokens, total: usize, collapsed: bool, cutout: Color, gly
     if overflow > 0 {
         stack = stack.child(
             text(format!("+{overflow}"))
-                .font(sans(12.0, 400.0, 12.0))
+                .font(sans(overflow_px, 400.0, overflow_px))
                 .color(t.colors.muted_foreground)
                 .single_line()
                 .a11y_hidden(),

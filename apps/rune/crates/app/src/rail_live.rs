@@ -195,8 +195,13 @@ impl State {
             return;
         };
         log::info!("[rail] open a needs-you chat outside the visible rows");
+        // The rail also shows over Snapshots: the chat opens on the workspace.
+        self.route = crate::Route::Workspace;
         self.leave_quick_view("project-rail.needs-you");
-        if self.workspace.project() == Some(project_id) {
+        // The direct open needs the project both selected and loaded: while another project's
+        // workspace is still loading, the deferred open waits for this one instead.
+        let selected = self.active_project().is_some_and(|p| p.id == project_id);
+        if selected && self.workspace.project() == Some(project_id) {
             self.workspace.step(model::workspace::Event::AddAgentChatTab(session_id.to_owned(), None));
         } else {
             self.chat.open_when_shown = Some((project_id.to_owned(), session_id.to_owned()));

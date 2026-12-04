@@ -421,7 +421,7 @@ fn recents_row(s: &State, t: &'static Tokens, chat: &Chat) -> El {
         .pr(8.0)
         .gap(12.0)
         .items_center()
-        .child(crate::rail_live_view::chat_icon(s, t, chat, c.background, 14.0))
+        .child(crate::rail_live_view::chat_icon(s, t, chat, c.background, 14.0, true))
         .child(
             text(chat.label().to_owned())
                 .font(sans(16.0, 400.0, 24.0))
