@@ -5,14 +5,24 @@
 use std::collections::BTreeMap;
 
 use model::projects::{Event as ProjectEvent, Group, Project};
-use rune::{Anim, Color, Drag, El, Phase, Shadow, Spring, Tx, col};
-use theme::Tokens;
+use rune::{Drag, Phase, Spring, Tx};
 
 use crate::State;
 
-/// Framer Motion's `PanSession` starts a reorder drag at a straight-line distance of 3 px
-/// (`distanceThreshold = 3`, `>=` in the pinned package).
-pub(crate) const DRAG_THRESHOLD: f32 = 3.0;
+mod view;
+
+pub(crate) use view::{group_frame, project_frame};
+
+/// Rune cancels a click only past this distance on either axis (`CLICK_SLOP` in the pinned
+/// framework). A rail drag uses the same boundary, rather than framer's straight-line 3 px,
+/// so a press never both lifts for a drop and fires the row's click.
+pub(crate) const CLICK_SLOP: f32 = 4.0;
+
+/// Whether pointer travel is far enough that the framework will suppress the click.
+pub(crate) fn past_click_slop(dx: f32, dy: f32) -> bool {
+    dx.abs() > CLICK_SLOP || dy.abs() > CLICK_SLOP
+}
+
 /// The React lift fallback (`DRAG_LIFT_FALLBACK_MS`). Rune has no spring-completion callback,
 /// so the ordinary settle below is an estimate and this remains the backstop.
 pub(crate) const LIFT_FALLBACK_SECS: f64 = 1.2;
@@ -367,21 +377,45 @@ fn inside_rail(geometry: &DragGeometry, point: [f32; 2]) -> bool {
     geometry.rail.is_none_or(|rect| contains(rect, point))
 }
 
+/// Forget group rects a drag can no longer hit: the group went away, or the density now draws
+/// no group containers. Layout reports only add and update rects, so the hit test prunes the
+/// stale half of that stream before it reads it.
+fn prune_group_rects(s: &mut State) {
+    let drawn = s.layout.record.rail_expanded;
+    let live: Vec<String> = s.projects.store.groups.iter().map(|g| g.id.clone()).collect();
+    s.rail
+        .drag_geometry
+        .groups
+        .retain(|id, _| drawn && live.iter().any(|group| group == id));
+}
+
+/// The container a collapsed-rail insertion belongs to. The flattened rows have no group
+/// containers to hit-test, so membership follows the row under the point as React's
+/// `elementFromPoint` lookup does: crossing the previous row's midpoint is not enough to enter
+/// the next container while the point is still inside (or above the top of) the previous row.
 fn container_at_visual_insertion(
     visual: &[VisibleProject],
     insertion: usize,
+    rects: &BTreeMap<String, [f32; 4]>,
+    y: f32,
     projects: &[Project],
     groups: &[Group],
 ) -> (Option<String>, usize) {
-    if let Some(anchor) = visual.get(insertion) {
-        let index = position_in_container(&anchor.id, anchor.group.as_deref(), projects, groups);
-        return (anchor.group.clone(), index);
+    if visual.is_empty() {
+        return (None, 0);
     }
-    if let Some(previous) = visual.last() {
-        let index = position_in_container(&previous.id, previous.group.as_deref(), projects, groups) + 1;
-        return (previous.group.clone(), index);
-    }
-    (None, 0)
+    let (anchor, after) = if insertion == 0 {
+        (&visual[0], false)
+    } else if insertion >= visual.len() {
+        (visual.last().expect("non-empty"), true)
+    } else {
+        let next = &visual[insertion];
+        let before_next = rects.get(&next.id).is_some_and(|rect| y < rect[1]);
+        if before_next { (&visual[insertion - 1], true) } else { (next, false) }
+    };
+    let index = position_in_container(&anchor.id, anchor.group.as_deref(), projects, groups)
+        + usize::from(after);
+    (anchor.group.clone(), index)
 }
 
 /// Recompute the drop target from the pointer and last-layout row/group rectangles.
@@ -392,6 +426,7 @@ pub(crate) fn update_target(s: &mut State) {
     let point = drag.point;
     let collapsed = drag.collapsed;
     let subject = drag.subject.clone();
+    prune_group_rects(s);
     let projects = &s.projects.store.projects;
     let groups = &s.projects.store.groups;
     let geometry = s.rail.drag_geometry.clone();
@@ -403,14 +438,22 @@ pub(crate) fn update_target(s: &mut State) {
             let visual_fallback = visual_ids.iter().position(|mine| mine == id).unwrap_or(0);
             let target_visual = insertion_by_rects(&visual_ids, &geometry.projects, point[1], visual_fallback);
             if collapsed {
-                let (group, index) = container_at_visual_insertion(&visual, target_visual, projects, groups);
+                let (group, index) = container_at_visual_insertion(
+                    &visual,
+                    target_visual,
+                    &geometry.projects,
+                    point[1],
+                    projects,
+                    groups,
+                );
                 (group, index, target_visual)
             } else {
                 let hit_group = geometry
                     .groups
                     .iter()
                     .find(|(_, rect)| contains(**rect, point))
-                    .map(|(id, _)| id.clone());
+                    .map(|(id, _)| id.clone())
+                    .filter(|id| groups.iter().any(|g| &g.id == id));
                 let target_group = hit_group;
                 let ids = container_ids(target_group.as_deref(), projects, groups);
                 let folded = target_group.as_deref().is_some_and(|group| {
@@ -452,6 +495,7 @@ fn current_group(groups: &[Group], project: &str) -> Option<String> {
 }
 
 fn begin_drag(s: &mut State, subject: Subject, press: [f32; 2]) {
+    prune_group_rects(s);
     let collapsed = !s.layout.record.rail_expanded;
     let projects = &s.projects.store.projects;
     let groups = &s.projects.store.groups;
@@ -559,7 +603,7 @@ fn drag_event(s: &mut State, start: Start, d: &mut Drag, tx: &mut Tx) {
                 && drag.subject.id() == start.id()
             {
                 drag.point = point;
-                if !drag.moving && d.dx.hypot(d.dy) >= DRAG_THRESHOLD {
+                if !drag.moving && past_click_slop(d.dx, d.dy) {
                     drag.moving = true;
                     drag.lift = Lift::Held;
                     crossed = true;
@@ -663,135 +707,6 @@ pub(crate) fn tick(s: &mut State, now: f64) -> (bool, Option<f64>) {
     }
     let due = if present { settle_at } else { fallback_at };
     (false, Some(due.min(fallback_at)))
-}
-
-fn shift_preview(
-    ids: &[String],
-    dragged: &str,
-    id: &str,
-    target: usize,
-    amount: f32,
-) -> f32 {
-    let Some(source) = ids.iter().position(|mine| mine == dragged) else {
-        return 0.0;
-    };
-    let Some(row) = ids.iter().position(|mine| mine == id) else {
-        return 0.0;
-    };
-    if row == source {
-        return 0.0;
-    }
-    if target > source && row > source && row < target {
-        -amount
-    } else if target < source && row >= target && row < source {
-        amount
-    } else {
-        0.0
-    }
-}
-
-fn project_offset(s: &State, id: &str) -> f32 {
-    let Some(drag) = s.rail.drag.as_ref().filter(|drag| drag.held()) else {
-        return 0.0;
-    };
-    let Subject::Project { id: dragged, .. } = &drag.subject else {
-        return 0.0;
-    };
-    if dragged == id {
-        return drag.point[1] - drag.press[1];
-    }
-    let visual = visible_projects(&s.projects.store.projects, &s.projects.store.groups, drag.collapsed);
-    let ids: Vec<String> = visual.iter().map(|p| p.id.clone()).collect();
-    let amount = s
-        .rail
-        .drag_geometry
-        .projects
-        .get(dragged)
-        .map_or(31.0, |rect| rect[3])
-        + PROJECT_GAP;
-    shift_preview(&ids, dragged, id, drag.target_visual, amount)
-}
-
-fn group_offset(s: &State, id: &str) -> f32 {
-    let Some(drag) = s.rail.drag.as_ref().filter(|drag| drag.held()) else {
-        return 0.0;
-    };
-    let Subject::Group { id: dragged } = &drag.subject else {
-        return 0.0;
-    };
-    if dragged == id {
-        return drag.point[1] - drag.press[1];
-    }
-    let ids: Vec<String> = s.projects.store.groups.iter().map(|g| g.id.clone()).collect();
-    let amount = s
-        .rail
-        .drag_geometry
-        .groups
-        .get(dragged)
-        .map_or(33.0, |rect| rect[3])
-        + GROUP_GAP;
-    shift_preview(&ids, dragged, id, drag.target_visual, amount)
-}
-
-fn shadow(y: f32, blur: f32, spread: f32, alpha: f32) -> Shadow {
-    Shadow {
-        y,
-        blur,
-        spread,
-        color: Color::BLACK.alpha(alpha),
-        ..Shadow::default()
-    }
-}
-
-/// Wrap a project row and its chats in the unit Reorder.Item drags. The wrapper owns the
-/// lift (opaque background, scale 1.02, Tailwind shadow-md) and the follow-the-pointer offset;
-/// nested chat rows keep their own presses and never start this drag because the gesture handler
-/// lives on the project row itself.
-pub(crate) fn project_frame(
-    s: &State,
-    t: &'static Tokens,
-    project: &str,
-    children: Vec<El>,
-) -> El {
-    let drag = s.rail.drag.as_ref();
-    let dragged = drag.is_some_and(|drag| drag.subject.is_project(project));
-    let lifted = drag.is_some_and(|drag| drag.subject.is_project(project) && drag.lifted_on(project));
-    let held = dragged && drag.is_some_and(ProjectDrag::held);
-    let shadow_alpha = if lifted { SHADOW_ALPHA } else { 0.0 };
-    let watch_id = project.to_owned();
-    let mut frame = col()
-        .key(format!("rail-project-drag-{project}"))
-        .w_full()
-        .gap(1.0)
-        .radius(8.0)
-        .fill(if lifted { t.colors.sidebar_background } else { Color::TRANSPARENT })
-        .scale(if lifted { 1.02 } else { 1.0 })
-        .box_shadow(shadow(4.0, 6.0, -1.0, shadow_alpha))
-        .box_shadow(shadow(2.0, 4.0, -2.0, shadow_alpha))
-        .offset(0.0, project_offset(s, project))
-        .children(children)
-        .on_layout_tx(move |s: &mut State, rect, tx| watch_project(s, &watch_id, rect, tx));
-    if held {
-        frame = frame.offset_motion(Anim::INSTANT);
-    }
-    if lifted {
-        frame = frame.raise();
-    }
-    frame
-}
-
-/// Attach group-block measurement and the reorder preview to the existing group block.
-pub(crate) fn group_frame(s: &State, group: &str, block: El) -> El {
-    let drag = s.rail.drag.as_ref();
-    let held = drag.is_some_and(|drag| drag.subject.is_group(group) && drag.held());
-    let watch_id = group.to_owned();
-    let mut block = block
-        .offset(0.0, group_offset(s, group))
-        .on_layout_tx(move |s: &mut State, rect, tx| watch_group(s, &watch_id, rect, tx));
-    if held {
-        block = block.offset_motion(Anim::INSTANT).raise();
-    }
-    block
 }
 
 #[cfg(test)]

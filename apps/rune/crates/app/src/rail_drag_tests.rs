@@ -41,6 +41,23 @@ fn collapsed() -> Runtime<State> {
     runtime_with(s, (1280.0, 800.0))
 }
 
+/// `grouped`, with the rail collapsed to its narrow density.
+fn grouped_collapsed() -> Runtime<State> {
+    let mut s = connected();
+    s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
+    for call in [2, 4, 5] {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(read_reply(3, json!({
+        "projects": {},
+        "groups": [{ "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false }],
+        "order": ["p-a", "p-b", "p-c"]
+    })));
+    s.apply(projects_frame());
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
+    runtime_with(s, (1280.0, 800.0))
+}
+
 fn order(rt: &Runtime<State>) -> Vec<&str> {
     rt.state
         .projects
@@ -113,6 +130,49 @@ fn a_subthreshold_release_clicks_the_project_without_persisting() {
     assert!(prefs_writes(&rt).is_empty(), "a click writes nothing");
 }
 
+fn move_click_slop(rt: &mut Runtime<State>, dx: f32, dy: f32) -> bool {
+    let from = center(rt, "project-item-p-b");
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    rt.pointer_move(from.0 + dx, from.1 + dy);
+    rt.frame(0.032);
+    let moving = rt.state.rail.drag.as_ref().is_some_and(|d| d.moving);
+    rt.pointer_up(from.0 + dx, from.1 + dy);
+    rt.frame(0.048);
+    rt.frame(0.064);
+    moving
+}
+
+#[test]
+fn a_vertical_move_inside_click_slop_clicks_instead_of_dragging() {
+    let mut rt = desktop();
+    let moving = move_click_slop(&mut rt, 0.0, 3.5);
+    assert!(!moving, "3.5 vertical points stays the row's click");
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"));
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "no reorder");
+    assert!(prefs_writes(&rt).is_empty(), "no prefs write");
+}
+
+#[test]
+fn a_diagonal_move_inside_click_slop_clicks_instead_of_dragging() {
+    let mut rt = desktop();
+    let moving = move_click_slop(&mut rt, 2.5, 2.5);
+    assert!(!moving, "the 3 px straight-line threshold must not engage inside click slop");
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"));
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "no reorder");
+    assert!(prefs_writes(&rt).is_empty(), "no prefs write");
+}
+
+#[test]
+fn a_move_past_click_slop_drags_instead_of_clicking() {
+    let mut rt = desktop();
+    let moving = move_click_slop(&mut rt, 0.0, 5.0);
+    assert!(moving, "five vertical points engages the drag");
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-a"), "the click is suppressed");
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the small drop changes no order");
+    assert!(prefs_writes(&rt).is_empty(), "a no-op drop writes nothing");
+}
+
 #[test]
 fn dragging_a_project_down_reorders_and_persists() {
     let mut rt = desktop();
@@ -144,7 +204,7 @@ fn dragging_a_project_up_reorders_and_persists() {
 fn a_release_without_a_order_change_writes_nothing() {
     let mut rt = desktop();
     let from = center(&rt, "project-item-p-b");
-    let to = (from.0, from.1 + 4.0);
+    let to = (from.0, from.1 + 5.0);
     drag(&mut rt, from, to, |_| {});
     assert_eq!(order(&rt), ["p-a", "p-b", "p-c"]);
     assert!(prefs_writes(&rt).is_empty(), "a no-op drop is not a write");
@@ -261,6 +321,85 @@ fn a_drag_in_the_collapsed_rail_reorders_and_persists() {
 }
 
 #[test]
+fn a_small_downward_drag_on_a_collapsed_groups_last_row_stays_in_it() {
+    let mut rt = grouped_collapsed();
+    let (x, y) = center(&rt, "project-item-p-b");
+    let from = (x, y + 10.0);
+    let to = (x, y + 15.0);
+    drag(&mut rt, from, to, |rt| {
+        assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "five points engages the drag");
+    });
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "beta never leaves Work");
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"]);
+    assert!(prefs_writes(&rt).is_empty(), "a no-op drop inside the same group writes nothing");
+}
+
+#[test]
+fn a_collapsed_root_project_appends_to_the_end_of_a_group() {
+    let mut rt = grouped_collapsed();
+    let from = center(&rt, "project-item-p-c");
+    let beta = center(&rt, "project-item-p-b");
+    let to = (beta.0, beta.1 + 8.0);
+    drag(&mut rt, from, to, |_| {});
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b", "p-c"], "gamma appends to Work");
+    assert_eq!(prefs_writes(&rt).len(), 1);
+}
+
+#[test]
+fn removing_a_group_mid_drag_drops_its_rect_and_the_drop_still_commits() {
+    let mut rt = grouped();
+    let from = center(&rt, "project-item-p-c");
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    rt.pointer_move(from.0, from.1 + 5.0);
+    rt.frame(0.032);
+    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
+    assert!(rt.state.rail.drag_geometry.groups.contains_key("g-1"), "the expanded group reported its rect");
+
+    rt.state.projects_step(ProjectEvent::RemoveGroup("g-1".to_owned(), false));
+    rt.frame(0.048);
+    rt.frame(0.064);
+    assert!(rt.state.projects.store.groups.is_empty(), "the group is gone");
+
+    let alpha = center(&rt, "project-item-p-a");
+    let to = (alpha.0, alpha.1 - 5.0);
+    rt.pointer_move(to.0, to.1);
+    rt.frame(0.080);
+    rt.pointer_up(to.0, to.1);
+    rt.frame(0.096);
+    settle(&mut rt);
+    assert_eq!(order(&rt), ["p-c", "p-a", "p-b"], "gamma drops at the root rows that moved up");
+    assert_eq!(prefs_writes(&rt).len(), 1, "the valid root drop is not silently rejected");
+}
+
+#[test]
+fn a_density_change_mid_drag_drops_expanded_group_rects() {
+    let mut rt = grouped();
+    let stale = rt.state.rail.drag_geometry.groups.get("g-1").copied().expect("the group rect was measured");
+    let from = center(&rt, "project-item-p-c");
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    rt.pointer_move(from.0, from.1 + 5.0);
+    rt.frame(0.032);
+    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
+
+    rt.state.layout.record.rail_expanded = false;
+    rt.frame(0.048);
+    rt.frame(0.064);
+    let at = (stale[0] + stale[2] / 2.0, stale[1] + stale[3].min(45.0));
+    rt.pointer_move(at.0, at.1);
+    rt.frame(0.080);
+
+    let drag = rt.state.rail.drag.as_ref().expect("the drag is still in flight");
+    assert!(drag.target_group.is_none(), "a collapsed rail has no expanded group container to hit");
+    assert!(rt.state.rail.drag_geometry.groups.is_empty(), "undrawn group rects are forgotten");
+    rt.pointer_up(at.0, at.1);
+    settle(&mut rt);
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "the stale rect cannot re-home the root project");
+    assert!(prefs_writes(&rt).is_empty(), "dropping a lone root project in place writes nothing");
+}
+
+#[test]
 fn a_drag_started_on_a_chat_row_never_reorders_projects() {
     let mut rt = desktop();
     let from = center(&rt, "rail-chat-chat-1");
@@ -296,6 +435,38 @@ fn two_groups() -> Runtime<State> {
     s.apply(projects_frame());
     s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
     runtime_with(s, (1280.0, 800.0))
+}
+
+/// `loaded`, collapsed, with gamma in a second group.
+fn two_groups_collapsed() -> Runtime<State> {
+    let mut s = connected();
+    s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
+    for call in [2, 4, 5] {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(read_reply(3, json!({
+        "projects": {},
+        "groups": [
+            { "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false },
+            { "id": "g-2", "name": "Play", "projectIds": ["p-c"], "isCollapsed": false }
+        ],
+        "order": ["p-a", "p-b", "p-c"]
+    })));
+    s.apply(projects_frame());
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
+    runtime_with(s, (1280.0, 800.0))
+}
+
+#[test]
+fn a_collapsed_project_appends_across_groups() {
+    let mut rt = two_groups_collapsed();
+    let from = center(&rt, "project-item-p-c");
+    let beta = center(&rt, "project-item-p-b");
+    let to = (beta.0, beta.1 + 8.0);
+    drag(&mut rt, from, to, |_| {});
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b", "p-c"], "gamma appends to Work");
+    assert!(rt.state.projects.store.groups[1].project_ids.is_empty(), "gamma leaves Play");
+    assert_eq!(prefs_writes(&rt).len(), 1);
 }
 
 #[test]
