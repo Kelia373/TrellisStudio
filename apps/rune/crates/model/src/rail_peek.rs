@@ -93,6 +93,15 @@ impl Peek {
         let pending = self.pending.as_ref().map(|(_, at)| *at);
         [pending, self.closing].into_iter().flatten().reduce(f64::min)
     }
+
+    /// [`Self::next`] after a [`Self::tick`] at `now` with `hold`: a close the hold kept back is
+    /// already due, so it is no wake time (the menu closing redraws and ticks again).
+    #[must_use]
+    pub fn next_wake(&self, now: f64, hold: bool) -> Option<f64> {
+        let pending = self.pending.as_ref().map(|(_, at)| *at);
+        let closing = self.closing.filter(|at| !hold || *at > now);
+        [pending, closing].into_iter().flatten().reduce(f64::min)
+    }
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ impl State {
             changed = true;
         }
         self.sync_stat_watches(collapsed);
-        (changed, self.rail.peek.next())
+        (changed, self.rail.peek.next_wake(now, hold))
     }
 
     /// The working copies the collapsed rail's project cards read their diff stat from: every

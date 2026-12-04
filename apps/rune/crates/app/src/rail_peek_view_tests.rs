@@ -114,6 +114,15 @@ fn resting_on_the_chats_opens_the_peek_with_the_project_row_and_expanded_rows() 
 }
 
 #[test]
+fn opening_a_chat_from_its_collapsed_icon_closes_the_peek() {
+    let mut rt = collapsed(3, json!({}));
+    rest_on(&mut rt, "rail-chat-chat-0", 10.0);
+    assert!(present(&rt, "rail-chat-peek"));
+    tap(&mut rt, "rail-chat-chat-1");
+    assert_eq!(rt.state.rail.peek.shown(), None);
+}
+
+#[test]
 fn the_project_card_shows_the_uncommitted_diff_stat_and_a_crash() {
     let mut rt = collapsed(0, json!({}));
     rt.update_if(|s, _| {

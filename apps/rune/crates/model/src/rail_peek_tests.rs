@@ -66,3 +66,16 @@ fn another_trigger_swaps_the_panel_after_its_own_delay() {
     assert_eq!(p.shown(), None);
     assert_eq!(p.next(), None);
 }
+
+#[test]
+fn a_held_close_that_is_already_due_asks_for_no_wake() {
+    let mut p = Peek::default();
+    p.hover(chats("a"), true, 0.0);
+    p.tick(0.4, false);
+    p.panel_hover(false, 1.0);
+    assert!(!p.tick(2.0, true));
+    assert_eq!(p.next_wake(2.0, true), None);
+    assert_eq!(p.next_wake(2.0, false), Some(1.0 + CLOSE_DELAY));
+    p.hover(chats("b"), true, 2.0);
+    assert_eq!(p.next_wake(2.0, true), Some(2.0 + OPEN_DELAY));
+}

@@ -101,7 +101,11 @@ fn chat_icon_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, still: 
                 s.rail.hovered_chat = None;
             }
         })
-        .on_press(move |s: &mut State| s.open_chat(&open_id))
+        .on_press(move |s: &mut State| {
+            s.open_chat(&open_id);
+            // A chat opened from the collapsed rail closes its peek, as the peek's rows do.
+            s.rail.peek.close();
+        })
         .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| s.open_chat_menu(&menu_id, at))
 }
 
