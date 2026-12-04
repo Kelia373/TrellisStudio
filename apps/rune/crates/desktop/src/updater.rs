@@ -394,14 +394,15 @@ fn remove_leftovers(exe: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        if olds.contains(&name) && path.is_file() {
-            if let Err(e) = std::fs::remove_file(&path) {
-                log::warn!("[updater] cannot remove {name}: {}", e.kind());
-            }
+        let removed = if olds.contains(&name) && path.is_file() {
+            std::fs::remove_file(&path)
         } else if is_staging(&path) {
-            if let Err(e) = std::fs::remove_dir_all(&path) {
-                log::warn!("[updater] cannot remove an old download: {}", e.kind());
-            }
+            std::fs::remove_dir_all(&path)
+        } else {
+            continue;
+        };
+        if let Err(e) = removed {
+            log::warn!("[updater] cannot remove a leftover from an earlier update: {}", e.kind());
         }
     }
 }
