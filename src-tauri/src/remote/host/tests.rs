@@ -381,7 +381,7 @@ async fn status_clears_tunnel_url_when_cloudflared_child_exits() {
     cmd.kill_on_drop(true);
     let child = cmd.spawn().expect("spawn quick-exit child");
     state
-        .attach_tunnel("https://stale.trycloudflare.com".to_string(), child)
+        .attach_tunnel("https://stale.trycloudflare.com".to_string(), Some(child))
         .expect("attach");
 
     // Poll status until the dead-child path clears the tunnel URL. The
@@ -666,7 +666,7 @@ async fn shared_live_with_a_tunnel_requires_the_token_and_shares_it_in_the_url()
     // bare tunnel URL never appears alone, and Debug redacts it.
     let child = long_lived_command().spawn().expect("spawn child");
     state
-        .attach_tunnel("https://abc.trycloudflare.com".to_string(), child)
+        .attach_tunnel("https://abc.trycloudflare.com".to_string(), Some(child))
         .expect("attach");
     let shared = state
         .status()
@@ -1280,4 +1280,35 @@ async fn full_control_requires_the_token_even_on_loopback_without_a_tunnel() {
         reqwest::StatusCode::OK
     );
     let _ = state.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn current_public_url_is_the_attached_stable_url() {
+    let (acp, pty, relay, registry) = lifecycle_fixtures();
+    let (data, _data_dir) = shared_live_fixture();
+    let state = RemoteServerState::new();
+    let _ = state
+        .start(
+            acp,
+            pty,
+            relay,
+            registry,
+            RemoteBindMode::Localhost,
+            true,
+            false,
+            &data,
+            None,
+            None,
+        )
+        .await
+        .expect("start");
+    state
+        .attach_tunnel("https://troupe.example.com".to_string(), None)
+        .expect("attach");
+    assert_eq!(
+        state.current_public_url(),
+        Some("https://troupe.example.com".to_string())
+    );
+    let _ = state.stop().await;
+    assert_eq!(state.current_public_url(), None);
 }

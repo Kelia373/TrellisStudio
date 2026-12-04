@@ -256,6 +256,7 @@ pub mod conformance_support {
     pub use crate::browser_tab_manager::{BrowserBounds, BrowserTabManager};
 }
 pub use pty::PtyManager;
+pub use remote::tunnel_config::TunnelMode;
 pub use trackers::{CwdTracker, ExitCodeTracker, GitTracker, TerminalEventHub};
 use web::{PermissionRendezvous, ProjectRegistry, QuestionRendezvous, WsRelaySink};
 

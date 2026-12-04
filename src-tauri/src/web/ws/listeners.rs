@@ -5,6 +5,7 @@
 //! nothing here logs a reply.
 
 use super::*;
+use crate::remote::TunnelMode;
 use crate::web::listeners_api::ListenersStatus;
 
 /// Every remote access request type.
@@ -16,10 +17,13 @@ pub const LISTENERS_WS_REQUESTS: &[&str] = &[
 ];
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Toggle {
     enabled: bool,
     #[serde(default)]
     port: u16,
+    #[serde(default)]
+    tunnel_mode: Option<TunnelMode>,
 }
 
 fn status_reply(id: String, status: Result<ListenersStatus, String>) -> WsReply {
@@ -45,7 +49,7 @@ pub(super) async fn handle_listeners_request(
     };
     let toggle = || {
         serde_json::from_value::<Toggle>(payload.clone())
-            .map_err(|_| format!("malformed {request_type} payload (want enabled, port?)"))
+            .map_err(|_| format!("malformed {request_type} payload (want enabled, port?, tunnelMode?)"))
     };
     let status = match request_type {
         "listeners_status" => Ok(listeners.status().await),
@@ -58,7 +62,11 @@ pub(super) async fn handle_listeners_request(
             Err(message) => Err(message),
         },
         "listeners_set_tunnel" => match toggle() {
-            Ok(Toggle { enabled: true, .. }) => listeners.start_tunnel().await,
+            Ok(Toggle {
+                enabled: true,
+                tunnel_mode,
+                ..
+            }) => listeners.start_tunnel(tunnel_mode).await,
             Ok(Toggle { enabled: false, .. }) => Ok(listeners.stop_tunnel().await),
             Err(message) => Err(message),
         },
