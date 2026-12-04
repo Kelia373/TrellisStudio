@@ -69,8 +69,8 @@ pub struct NewProjectUi {
     pub runs: Vec<Run>,
     /// Project id → (every importing group, name, folder, answered) for a group import whose
     /// registration or wait for the projects watch is in flight. Several groups can share one
-    /// registration, as `inFlight` shares the promise.
-    pub group_imports: BTreeMap<String, (Vec<String>, String, String, bool)>,
+    /// registration, as `inFlight` shares the promise. The flags are `answered` and `listed`.
+    pub group_imports: BTreeMap<String, (Vec<String>, String, String, bool, bool)>,
     /// Project id → every importing group for an archived existing project whose restore is in flight.
     pub restore_group_imports: BTreeMap<String, Vec<String>>,
     /// Normalized folder → project id while its first import runs (`inFlight`).
@@ -311,6 +311,12 @@ impl State {
             log::info!("[new-project] run {id}: the server changed while it ran");
             self.advance_run(id, Next::Failed(SWITCHED.to_owned()));
         }
+        if !self.new_project.group_imports.is_empty() || !self.new_project.restore_group_imports.is_empty() {
+            self.new_project.group_imports.clear();
+            self.new_project.restore_group_imports.clear();
+            self.new_project.group_import_inflight.clear();
+            self.toast_error("Error", "The server connection changed before the project import finished.");
+        }
         let picker = &mut self.new_project.picker;
         if picker.loading {
             let (session, path) = (picker.session, picker.current.clone());
@@ -486,7 +492,7 @@ impl State {
         // `inFlight`: a second import of the same folder joins the first registration or
         // restore instead of adding a duplicate project.
         if let Some(project) = self.new_project.group_import_inflight.get(&key).cloned() {
-            if let Some((groups, _, _, _)) = self.new_project.group_imports.get_mut(&project) {
+            if let Some((groups, _, _, _, _)) = self.new_project.group_imports.get_mut(&project) {
                 groups.push(group_id.to_owned());
             }
             if let Some(groups) = self.new_project.restore_group_imports.get_mut(&project) {
@@ -529,7 +535,7 @@ impl State {
         self.new_project.group_import_inflight.insert(key, project.clone());
         self.new_project
             .group_imports
-            .insert(project.clone(), (vec![group_id.to_owned()], name.clone(), path.to_owned(), false));
+            .insert(project.clone(), (vec![group_id.to_owned()], name.clone(), path.to_owned(), false, false));
         self.register_project(&project, &name, path, &color);
     }
 
@@ -547,7 +553,11 @@ impl State {
         }
         if self.projects.store.projects.iter().any(|p| p.id == project) {
             self.finish_group_import(project);
-        } else if let Some((_, _, _, answered)) = self.new_project.group_imports.get_mut(project) {
+        } else if let Some((_, _, _, answered, listed)) = self.new_project.group_imports.get_mut(project) {
+            if *listed {
+                self.finish_group_import(project);
+                return true;
+            }
             *answered = true;
         }
         true
@@ -555,11 +565,16 @@ impl State {
 
     /// The projects watch listed registrations group imports wait on.
     pub(crate) fn group_imports_listed(&mut self) {
+        for (project, (_, _, _, _, listed)) in &mut self.new_project.group_imports {
+            if self.projects.store.projects.iter().any(|p| p.id == *project) {
+                *listed = true;
+            }
+        }
         let ready: Vec<String> = self
             .new_project
             .group_imports
             .iter()
-            .filter(|(project, (_, _, _, answered))| *answered && self.projects.store.projects.iter().any(|p| p.id == **project))
+            .filter(|(_, (_, _, _, answered, listed))| *answered && *listed)
             .map(|(project, _)| project.clone())
             .collect();
         for project in ready {
@@ -570,7 +585,7 @@ impl State {
     /// `addProject` resolved: every joined caller moves the project into its group and reports,
     /// and the folder's git worktrees reconcile once.
     fn finish_group_import(&mut self, project: &str) {
-        let Some((groups, name, path, _)) = self.new_project.group_imports.remove(project) else {
+        let Some((groups, name, path, _, _)) = self.new_project.group_imports.remove(project) else {
             return;
         };
         self.new_project.group_import_inflight.retain(|_, id| id != project);
