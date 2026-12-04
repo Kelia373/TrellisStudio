@@ -64,6 +64,19 @@ impl State {
         self.chat.notes.by_chat.get(chat).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether a send or retry naming note pills can resolve them: the chat's note record
+    /// has been read (or cannot be). Until then it starts the read, says so and returns false,
+    /// so a pill is never dropped as "deleted" just because its record is still loading.
+    pub(crate) fn notes_ready_for(&mut self, chat: &str, token_text: &str) -> bool {
+        if !token_text.contains(ui::composer::doc::NOTE_START) || self.chat.notes.read.contains(chat) || self.chat.notes.unreadable.contains(chat) {
+            return true;
+        }
+        self.ensure_notes(chat);
+        log::info!("[notes] send waits for the note record");
+        self.toasts.push(self.now, ToastKind::Message, "Notes are still loading", Some("Try again in a moment"));
+        false
+    }
+
     pub(crate) fn ensure_notes(&mut self, chat: &str) {
         if self.host.is_none()
             || self.chat.notes.read.contains(chat)
@@ -169,10 +182,12 @@ impl State {
         }
     }
 
-    fn mutate_notes(&mut self, chat: &str, mutate: impl FnOnce(&mut Vec<ThreadNote>)) {
+    /// Applies `mutate` and saves; false (with a toast) when the record could not be read and
+    /// must not be overwritten, so callers keep the user's input.
+    fn mutate_notes(&mut self, chat: &str, mutate: impl FnOnce(&mut Vec<ThreadNote>)) -> bool {
         if self.chat.notes.unreadable.contains(chat) {
             self.toast_error("Notes unavailable", "This note record could not be read, so Rune will not overwrite it.");
-            return;
+            return false;
         }
         self.ensure_notes(chat);
         let mut notes = self.notes_of(chat).to_vec();
@@ -180,6 +195,7 @@ impl State {
         let notes = notes::retain_newest(&notes, notes::MAX_NOTES_PER_CHAT);
         self.chat.notes.by_chat.insert(chat.to_owned(), notes);
         self.write_notes(chat);
+        true
     }
 
     /// Quick-add's Enter: one freeform note, neutral, newest on top.
@@ -200,8 +216,9 @@ impl State {
             ..ThreadNote::default()
         };
         log::info!("[notes] freeform note added");
-        self.mutate_notes(chat, |list| list.insert(0, note));
-        self.chat.notes.drafts.insert(chat.to_owned(), TextEdit::new(""));
+        if self.mutate_notes(chat, |list| list.insert(0, note)) {
+            self.chat.notes.drafts.insert(chat.to_owned(), TextEdit::new(""));
+        }
     }
 
     /// Saves the held transcript selection as an excerpt note (`Save to Notes`).
@@ -229,7 +246,9 @@ impl State {
             ..ThreadNote::default()
         };
         log::info!("[notes] excerpt note added ({} chars)", note.excerpt.as_deref().unwrap_or("").chars().count());
-        self.mutate_notes(&held.session, |list| list.insert(0, note));
+        if !self.mutate_notes(&held.session, |list| list.insert(0, note)) {
+            return true;
+        }
         let phone = self.chat.selection.phone.get();
         self.chat.selection.drop_held();
         self.chat.selection.hover = false;
@@ -289,21 +308,23 @@ impl State {
         let Some(edit) = self.chat.notes.edits.get(note_id) else { return };
         let text = edit.text.clone().replace("\r\n", "\n").replace('\r', "\n");
         let now = crate::ids::now_ms();
-        self.mutate_notes(chat, |list| {
+        let saved = self.mutate_notes(chat, |list| {
             if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
                 note.comment = notes::clamp_text(&text, notes::MAX_COMMENT_CHARS);
                 note.updated_at = now;
             }
         });
-        self.note_cancel_edit(note_id);
+        if saved {
+            self.note_cancel_edit(note_id);
+        }
     }
 
     pub(crate) fn note_delete(&mut self, chat: &str, note_id: &str) {
         let Some((at, note)) = self.notes_of(chat).iter().enumerate().find_map(|(i, n)| (n.id == note_id).then(|| (i, n.clone()))) else { return };
         log::info!("[notes] note deleted");
-        self.mutate_notes(chat, |list| {
-            list.retain(|n| n.id != note_id);
-        });
+        if !self.mutate_notes(chat, |list| list.retain(|n| n.id != note_id)) {
+            return;
+        }
         let toast = self.toasts.push(self.now, ToastKind::Message, "Note deleted", Some("Undo is available for a few seconds"));
         self.toasts.action(toast, "Undo");
         self.toasts.lasts(toast, UNDO_SECONDS, self.now);
@@ -314,6 +335,12 @@ impl State {
         let Some((chat, note, at)) = self.chat.notes.deleted.remove(&toast) else { return };
         self.mutate_notes(&chat, |list| {
             if !list.iter().any(|n| n.id == note.id) {
+                // At the cap, make room by the oldest other note, so retention keeps this one.
+                if list.len() >= notes::MAX_NOTES_PER_CHAT
+                    && let Some(oldest) = list.iter().enumerate().min_by(|a, b| a.1.created_at.total_cmp(&b.1.created_at)).map(|(i, _)| i)
+                {
+                    list.remove(oldest);
+                }
                 list.insert(at.min(list.len()), note);
             }
         });
@@ -355,6 +382,7 @@ impl State {
                     }
                 });
                 self.chat.notes.flash = None;
+                self.chat.notes.jump = None;
             }
             notes::NoteSource::Unloaded => {
                 if let Some(target) = note.source_message_id.clone() {
@@ -397,7 +425,13 @@ impl State {
             self.chat.notes.jump_ready = Some((chat, target, color));
             return true;
         }
-        if attempt >= 20 || self.chat.acp.history_complete(&chat) {
+        if attempt >= 20 && !self.chat.acp.history_complete(&chat) {
+            // The paging budget ran out, which does not prove the source is gone.
+            log::info!("[notes] jump stopped after {attempt} pages");
+            self.chat.notes.jump = None;
+            return true;
+        }
+        if self.chat.acp.history_complete(&chat) {
             self.mutate_notes(&chat, |list| {
                 if let Some(note) = list.iter_mut().find(|n| n.id == note_id) {
                     note.source_gone = true;

@@ -99,15 +99,34 @@ pub fn note_segments(source: &str) -> Vec<NoteSegment> {
 
 /// `toggleChecklistLine`: flips the checklist item on `line`; anything else is unchanged.
 #[must_use]
+/// Lines are counted as `note_segments` counts them (CRLF, CR or LF), and each line break is
+/// kept as it was.
 pub fn toggle_checklist_line(source: &str, line: usize) -> String {
-    let mut lines: Vec<String> = source.split('\n').map(str::to_owned).collect();
-    let Some(current) = lines.get(line) else { return source.to_owned() };
-    let trimmed = current.strip_suffix('\r').unwrap_or(current);
-    let Some((prefix, checked, _)) = check_line(trimmed) else { return source.to_owned() };
+    let mut start = 0;
+    let mut n = 0;
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    let mut range = None;
+    while i <= bytes.len() {
+        let end = i == bytes.len() || bytes[i] == b'\n' || bytes[i] == b'\r';
+        if end {
+            if n == line {
+                range = Some((start, i));
+                break;
+            }
+            n += 1;
+            if i + 1 < bytes.len() && bytes[i] == b'\r' && bytes[i + 1] == b'\n' {
+                i += 1;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    let Some((from, to)) = range else { return source.to_owned() };
+    let current = &source[from..to];
+    let Some((prefix, checked, _)) = check_line(current) else { return source.to_owned() };
     let Some(close) = current[prefix..].find(']').map(|at| prefix + at) else { return source.to_owned() };
-    let next = format!("{}[{}]{}", &current[..prefix], if checked { ' ' } else { 'x' }, &current[close + 1..]);
-    lines[line] = next;
-    lines.join("\n")
+    format!("{}{}[{}]{}{}", &source[..from], &current[..prefix], if checked { ' ' } else { 'x' }, &current[close + 1..], &source[to..])
 }
 
 #[cfg(test)]

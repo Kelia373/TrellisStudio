@@ -67,6 +67,16 @@ fn comments_validate_against_the_react_cap() {
 }
 
 #[test]
+fn limits_count_utf16_units_like_react() {
+    let emoji = "\u{1f600}".repeat(MAX_COMMENT_CHARS / 2 + 1);
+    assert!(!valid_comment(&emoji), "each emoji is two UTF-16 units");
+    assert!(valid_comment(&"\u{1f600}".repeat(MAX_COMMENT_CHARS / 2)));
+    let cut = clamp_text(&"\u{1f600}".repeat(4), 4);
+    assert_eq!(cut, "\u{1f600}…", "a pair is never split");
+    assert_eq!(js_len(&cut), 3);
+}
+
+#[test]
 fn rail_dots_place_live_excerpts_and_stack_collisions() {
     let excerpt = |id: &str| ThreadNote { kind: NoteKind::Excerpt, excerpt: Some("x".into()), ..note(id, 1.0) };
     let (a, b, c, free) = (excerpt("a"), excerpt("b"), excerpt("c"), note("free", 1.0));

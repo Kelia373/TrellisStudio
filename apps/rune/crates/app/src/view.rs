@@ -506,7 +506,8 @@ fn tool_strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
             glyph(tab),
             tab.label(),
             visible && selected == Some(tab),
-            !has_path,
+            // Notes needs only the chat, not a folder.
+            !has_path && tab != Tab::Notes,
             changes_badge(s, tab),
         )
         .key(format!("tool-strip-{}", tab.label().to_lowercase()))

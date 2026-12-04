@@ -587,9 +587,13 @@ impl State {
             log::warn!("[composer] send to {session} before its transcript loaded; kept the draft");
             return;
         }
+        let token_text = self.draft(host).map(|draft| field::doc_of(&draft.edit).display_text()).unwrap_or_default();
+        if !self.notes_ready_for(session, &token_text) {
+            return;
+        }
         let Some(draft) = self.draft(host) else { return };
-        let notes = self.notes_of(session).to_vec();
         let mut doc = field::doc_of(&draft.edit);
+        let notes = self.notes_of(session).to_vec();
         // `pruneNoteTokens`: a pill whose note was deleted never reaches the wire or bubble.
         doc.parts.retain(|part| match part {
             ui::composer::doc::Part::Pill(Pill::Note { note_id, .. }) => notes.iter().any(|note| note.id == *note_id),

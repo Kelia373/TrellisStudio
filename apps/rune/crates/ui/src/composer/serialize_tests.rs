@@ -315,6 +315,9 @@ fn note_pills_parse_label_and_send_the_react_wire_shape() {
     let wire = super::retry_wire_blocks_with_notes(&display, &[], &[]);
     assert_eq!(wire.len(), 1, "{wire:?}");
     assert_eq!(wire[0]["text"].as_str().map(str::trim), Some("see"));
+    // A prompt that was only that pill leaves nothing to send.
+    let only = vec![json!({ "type": "text", "text": token.clone() })];
+    assert!(super::retry_wire_blocks_with_notes(&only, &[], &[]).is_empty());
 }
 
 #[test]

@@ -113,6 +113,17 @@ impl State {
         if let Some(error) = session.last_error.clone().flatten() {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }
+        let last_prompt = self
+            .chat
+            .acp
+            .messages
+            .get(session_id)
+            .and_then(|messages| model::acp::queries::last_own_user_prompt_blocks(messages))
+            .map(ui::composer::send::display_token_text)
+            .unwrap_or_default();
+        if !self.notes_ready_for(session_id, &last_prompt) {
+            return;
+        }
         // The wire is built now from the last prompt; the model uses it if that prompt is still
         // the last one once the chat reopens.
         let wire = self
@@ -121,7 +132,11 @@ impl State {
             .messages
             .get(session_id)
             .and_then(|messages| model::acp::queries::last_own_user_prompt_blocks(messages))
-            .map(|display| model::acp::RetryWire { display: display.to_vec(), wire: ui::composer::retry_wire_blocks(display, &[]) });
+            .map(|display| model::acp::RetryWire {
+                display: display.to_vec(),
+                wire: ui::composer::retry_wire_blocks_with_notes(display, &[], self.notes_of(session_id)),
+            })
+            .filter(|retry| !retry.wire.is_empty());
         self.acp_step(Event::RetryCrashedSession(session_id.to_owned(), wire));
     }
 

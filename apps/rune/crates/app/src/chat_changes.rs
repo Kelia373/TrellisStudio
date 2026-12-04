@@ -23,7 +23,7 @@ const REFRESH_DEBOUNCE: f64 = 0.5;
 
 /// Focused keys inside a transcript that a selection shortcut may come from: its rows' toggles
 /// and cards, and the "Add to context" button.
-const TRANSCRIPT_KEYS: [&str; 4] = ["activity-toggle-", "run-", "chat-selection-add", "md-"];
+const TRANSCRIPT_KEYS: [&str; 5] = ["activity-toggle-", "run-", "chat-selection-add", "chat-selection-save-note", "md-"];
 
 /// What made a chat's last git read, and when the next one is due.
 #[derive(Clone, Debug, PartialEq)]

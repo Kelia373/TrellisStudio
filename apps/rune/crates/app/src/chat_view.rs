@@ -559,6 +559,9 @@ impl State {
             return;
         }
         let Some(display) = self.last_user_blocks(session_id) else { return };
+        if !self.notes_ready_for(session_id, &ui::composer::send::display_token_text(&display)) {
+            return;
+        }
         // Skill paths are not kept with the message: frame the pills from the agent's skills
         // list as the composer's send does, and stop if one no longer resolves.
         let skills = self.skill_paths(&crate::composer::Host::Chat(session_id.to_owned()));
@@ -570,6 +573,10 @@ impl State {
             }
         };
         let wire = ui::composer::retry_wire_blocks_with_notes(&display, &framed, self.notes_of(session_id));
+        if wire.is_empty() {
+            self.toast_error("Nothing left to retry", "The prompt only mentioned a note that was deleted.");
+            return;
+        }
         if let Some(error) = self.chat.acp.sessions.get(session_id).and_then(|s| s.last_error.clone().flatten()) {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }

@@ -34,7 +34,8 @@ fn note_card(s: &State, t: &'static Tokens, chat: &str, note: &ThreadNote, phone
     let ink = color(t, note);
     let editing = s.chat.notes.editing.as_deref() == Some(&note.id);
     let source = source_of(s, chat, note);
-    let can_jump = matches!(source, notes::NoteSource::Live { .. });
+    // An unloaded source pages older history in (`jumpToNote`).
+    let can_jump = matches!(source, notes::NoteSource::Live { .. } | notes::NoteSource::Unloaded);
     let title = notes::note_title(note);
     let id = note.id.clone();
     let mut head = row()
@@ -265,8 +266,9 @@ pub fn panel(s: &State, t: &'static Tokens, chat: Option<&str>, phone: bool) -> 
                 .radius(8.0)
                 .border(1.0, c.border)
                 .padding(16.0)
-                .child(text("Drop a selection here").font(sans(12.0, 500.0, 16.0)).color(c.foreground))
-                .child(text("or select chat text and click Save to Notes").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap()),
+                // Dropping a selection here is not supported in Rune yet, so only the button path.
+                .child(text("No notes yet").font(sans(12.0, 500.0, 16.0)).color(c.foreground))
+                .child(text("Select chat text and click Save to Notes").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap()),
         );
     } else {
         for note in notes {

@@ -78,17 +78,28 @@ impl ThreadNote {
     }
 }
 
-/// `clampText`: JavaScript's UTF-16 slice approximated in Unicode scalar values.
+/// JavaScript's `string.length`: UTF-16 code units.
+pub fn js_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// `clampText`: at most `max` UTF-16 units (React's limit), cut with an ellipsis, never
+/// splitting a character.
 pub fn clamp_text(text: &str, max: usize) -> String {
-    let mut chars = text.chars();
-    let out: String = chars.by_ref().take(max).collect();
-    if chars.next().is_some() {
-        let mut cut: String = out.chars().take(max.saturating_sub(1)).collect();
-        cut.push('…');
-        cut
-    } else {
-        out
+    if js_len(text) <= max {
+        return text.to_owned();
     }
+    let mut cut = String::new();
+    let mut units = 0;
+    for c in text.chars() {
+        units += c.len_utf16();
+        if units > max.saturating_sub(1) {
+            break;
+        }
+        cut.push(c);
+    }
+    cut.push('…');
+    cut
 }
 
 fn strip_marker(line: &str) -> &str {
@@ -301,7 +312,7 @@ pub fn resolve_source(
 }
 
 pub fn valid_comment(text: &str) -> bool {
-    !js_trim(text).is_empty() && text.chars().count() <= MAX_COMMENT_CHARS
+    !js_trim(text).is_empty() && js_len(text) <= MAX_COMMENT_CHARS
 }
 
 pub fn find_note<'a>(notes: &'a [ThreadNote], id: &str) -> Option<&'a ThreadNote> {

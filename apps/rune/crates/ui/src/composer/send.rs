@@ -187,7 +187,7 @@ pub fn has_pill_tokens(display: &[Value]) -> bool {
 }
 
 /// The token text of a user message's display blocks: its text blocks joined.
-fn display_token_text(display: &[Value]) -> String {
+pub fn display_token_text(display: &[Value]) -> String {
     display
         .iter()
         .filter(|b| b["type"] == "text")
@@ -260,6 +260,8 @@ pub fn retry_wire_blocks_with_notes(display: &[Value], skills: &[(String, String
         let token_text = display_token_text(display);
         blocks.extend(resolve_note_contexts(&token_text, notes));
     }
+    // A prompt that was only a deleted note's pill leaves nothing to send: no empty block.
+    blocks.retain(|b| b["type"] != "text" || b["text"].as_str().is_some_and(|t| !js_trim(t).is_empty()));
     dedupe(blocks)
 }
 

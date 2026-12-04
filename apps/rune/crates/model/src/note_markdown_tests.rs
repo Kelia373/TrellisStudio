@@ -42,4 +42,9 @@ fn toggles_in_place() {
     assert_eq!(toggle_checklist_line("[] short", 0), "[x] short");
     assert_eq!(toggle_checklist_line(body, 0), body, "a prose line is left alone");
     assert_eq!(toggle_checklist_line(body, 9), body, "out of range is a no-op");
+    // CR and CRLF count as line breaks, as `note_segments` counts them, and stay as they were.
+    let mixed = "- [ ] one\r- [ ] two\r\n- [ ] three";
+    assert_eq!(note_segments(mixed), vec![NoteSegment::Checklist(vec![item(false, 0, "one"), item(false, 1, "two"), item(false, 2, "three")])]);
+    assert_eq!(toggle_checklist_line(mixed, 1), "- [ ] one\r- [x] two\r\n- [ ] three");
+    assert_eq!(toggle_checklist_line(mixed, 2), "- [ ] one\r- [ ] two\r\n- [x] three");
 }
