@@ -17,6 +17,8 @@ use axum::{
 };
 use serde::Serialize;
 
+use crate::web::fs_api::IpcBody;
+
 const GITHUB_RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/gnoviawan/troupe/releases/tags";
 const USER_AGENT: &str = "troupe-release-notes";
 const REQUEST_TIMEOUT_SECS: u64 = 8;
@@ -29,13 +31,6 @@ pub struct ReleaseNotes {
     pub version: String,
     pub notes: Option<String>,
     pub html_url: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ReleaseNotesBody {
-    success: bool,
-    data: Option<ReleaseNotes>,
 }
 
 fn client() -> Result<&'static reqwest::Client, String> {
@@ -85,6 +80,6 @@ pub async fn fetch_release_notes(version: &str) -> Option<ReleaseNotes> {
 
 pub async fn release_notes(Path(version): Path<String>) -> impl IntoResponse {
     let data = fetch_release_notes(&version).await;
-    (StatusCode::OK, Json(ReleaseNotesBody { success: true, data }))
+    (StatusCode::OK, Json(IpcBody::<Option<ReleaseNotes>>::ok(data)))
 }
 
