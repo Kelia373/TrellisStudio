@@ -616,6 +616,13 @@ impl State {
             // text, while each live note's current body rides in its own text block.
             match send {
                 Send::Blocks { mut wire, display } => {
+                    // An attachment send without other pills keeps no display; the bubble
+                    // must still show the pill, not the wire label and envelope.
+                    let display = display.or_else(|| {
+                        let display_text = doc.display_text();
+                        let lead = (!display_text.trim().is_empty()).then(|| serde_json::json!({ "type": "text", "text": display_text }));
+                        Some(lead.into_iter().chain(wire.iter().filter(|b| b["type"] != "text").cloned()).collect())
+                    });
                     wire.extend(note_blocks.clone());
                     Send::Blocks { wire, display }
                 }
