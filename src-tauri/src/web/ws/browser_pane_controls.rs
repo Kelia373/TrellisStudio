@@ -150,6 +150,9 @@ pub(super) async fn dispatch(
     }
 }
 
+/// The isolated world the pane-control helpers run in.
+const PANE_CONTROLS_WORLD: &str = "troupe-pane-controls";
+
 /// A fresh lookup of the main frame's `world_name` isolated world context.
 pub(super) async fn isolated_world_context(
     tabs: &Tabs,
@@ -180,7 +183,7 @@ pub(super) async fn isolated_eval(
     function_declaration: &str,
     arg: Value,
 ) -> Result<Value, (WsErrorCode, String)> {
-    let context_id = isolated_world_context(tabs, tab_id, "troupe-pane-controls").await?;
+    let context_id = isolated_world_context(tabs, tab_id, PANE_CONTROLS_WORLD).await?;
     call_in_context(tabs, tab_id, context_id, function_declaration, arg).await
 }
 
@@ -594,7 +597,7 @@ async fn file_chooser(
         payload.project_id.as_deref(),
         env,
     )?;
-    let context_id = isolated_context(&tabs, &payload.tab_id).await?;
+    let context_id = isolated_world_context(&tabs, &payload.tab_id, PANE_CONTROLS_WORLD).await?;
     let out = CdpTransport::call(
         tabs.as_ref(),
         &payload.tab_id,
