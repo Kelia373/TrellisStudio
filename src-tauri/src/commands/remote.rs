@@ -1,6 +1,7 @@
 use super::{HostAcpCatalogStore, HostAcpInstallStore, IpcResult};
 use crate::pty::PtyManager;
 use crate::remote;
+use crate::web::host_policy;
 use std::sync::Arc;
 use tauri::State;
 
@@ -38,6 +39,13 @@ pub async fn remote_server_start(
     bind_mode: Option<String>,
     allow_writes: Option<bool>,
 ) -> Result<IpcResult<remote::RemoteStatus>, String> {
+    let policy = host_policy::current();
+    if let Err(error) = host_policy::ensure_remote_start_allowed(policy) {
+        return Ok(IpcResult::error(
+            error.to_string(),
+            host_policy::REMOTE_POLICY_OFF_CODE,
+        ));
+    }
     // Omitted → view-only. Full control is an explicit desktop-user opt-in.
     let access = remote::RemoteAccess::from_allow_writes(allow_writes.unwrap_or(false));
     log::info!("remote_server_start: access={}", access.as_str());

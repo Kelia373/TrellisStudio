@@ -150,6 +150,11 @@ fn main() -> ExitCode {
     };
 
     init_tracing();
+    let remote_policy = termul_manager_lib::web::host_policy::load_at_startup();
+    info!(
+        policy = remote_policy.as_str(),
+        "troupe-server: administrator remote-access policy active"
+    );
     // Tracing is only live now, so removed-flag warnings queued during
     // `ServerConfig::from_args` are emitted here, one per flag.
     for warning in &cfg.deprecation_warnings {

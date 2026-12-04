@@ -71,17 +71,41 @@ pub fn ensure_remote_start_allowed(policy: RemotePolicy) -> Result<(), RemotePol
     }
 }
 
-/// Whether a peer may complete bearer-token authentication. Loopback is the
-/// local desktop/server use case and is never remote access for this policy.
-#[must_use]
-pub fn token_auth_allowed_for_peer(peer: std::net::SocketAddr, policy: RemotePolicy) -> bool {
-    peer.ip().is_loopback() || !policy.is_off()
+/// Policy value after the env boundary's fail-closed rule.
+#[cfg(test)]
+pub(crate) fn env_value_or_off(raw: &str) -> RemotePolicy {
+    parse_policy_value(raw).unwrap_or(RemotePolicy::Off)
 }
 
-/// Whether the current host policy allows token authentication for `peer`.
+/// Policy value after the file boundary's fail-closed rule.
+#[cfg(test)]
+pub(crate) fn file_contents_or_off(contents: &str) -> RemotePolicy {
+    parse_policy_toml(contents).unwrap_or(RemotePolicy::Off)
+}
+
+/// Whether an origin may complete bearer-token authentication. A directly
+/// connected loopback peer is the local desktop/server use case and is never
+/// remote access for this policy; a proxied loopback peer is remote until
+/// proven otherwise because the proxy hides the real origin.
 #[must_use]
-pub fn token_auth_allowed(peer: std::net::SocketAddr) -> bool {
-    token_auth_allowed_for_peer(peer, current())
+pub fn token_auth_allowed_for_origin(
+    peer: std::net::SocketAddr,
+    proxied: bool,
+    policy: RemotePolicy,
+) -> bool {
+    (peer.ip().is_loopback() && !proxied) || !policy.is_off()
+}
+
+/// Whether a directly connected peer may complete bearer-token authentication.
+#[must_use]
+pub fn token_auth_allowed_for_peer(peer: std::net::SocketAddr, policy: RemotePolicy) -> bool {
+    token_auth_allowed_for_origin(peer, false, policy)
+}
+
+/// Whether the current host policy allows token authentication for an origin.
+#[must_use]
+pub fn token_auth_allowed(peer: std::net::SocketAddr, proxied: bool) -> bool {
+    token_auth_allowed_for_origin(peer, proxied, current())
 }
 
 /// The process-wide policy. The first read is cached for the process lifetime;

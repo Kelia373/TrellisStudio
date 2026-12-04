@@ -191,13 +191,22 @@ pub async fn serve(
     exit_code_tracker: Arc<ExitCodeTracker>,
     ws_relay: Arc<WsRelaySink>,
     registry: Arc<crate::web::project_registry::ProjectRegistry>,
-    cfg: ServerConfig,
+    mut cfg: ServerConfig,
     acp_catalog: Option<Arc<crate::acp::AcpCatalogService>>,
     acp_install: Option<Arc<crate::acp::install::AcpInstallService>>,
     store: Arc<WebStore>,
     web_auth: Option<Arc<auth::WebAuth>>,
     remote_listeners: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let remote_policy = host_policy::load_at_startup();
+    if remote_policy.forces_view_only() && cfg.allow_remote_writes {
+        warn!(
+            target: "termul::web::host_policy",
+            policy = remote_policy.as_str(),
+            "administrator policy disables remote writes despite --allow-remote-writes"
+        );
+        cfg.allow_remote_writes = false;
+    }
     if remote_listeners {
         ws_relay.set_listeners(Some(Arc::new(listeners_api::Listeners::new(
             listeners_api::ListenerParts {
@@ -210,7 +219,7 @@ pub async fn serve(
                 store: Arc::clone(&store),
                 state_dir: cfg.service_account_state_dir(),
                 allow_remote_writes: cfg.allow_remote_writes,
-                remote_policy: host_policy::current(),
+                remote_policy,
                 rune_client: cfg.rune_client.clone(),
             },
         ))));

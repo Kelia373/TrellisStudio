@@ -431,6 +431,19 @@ async fn handle(
                     );
                     (refusal.terminal_code(), refusal.message)
                 })?;
+            if !crate::web::host_policy::token_auth_allowed(
+                ctx.capability_policy.peer,
+                ctx.capability_policy.proxied,
+            ) {
+                warn!(
+                    "[terminal-ws] authenticate rejected id={} (administrator policy)",
+                    request.id
+                );
+                return Err((
+                    "UNAUTHORIZED",
+                    crate::web::host_policy::ADMIN_OFF_MESSAGE.to_string(),
+                ));
+            }
             // Gated: validate the presented token (constant-time). A wrong
             // or absent token refuses with the single generic UNAUTHORIZED
             // and leaves the connection un-authed (retry allowed) — the same

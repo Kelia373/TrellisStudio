@@ -1356,6 +1356,11 @@ pub fn run() {
             // Startup diagnostic banner (issue #244): version, OS/arch, build
             // channel, session id, and resolved log path on a single line.
             logging::log_startup_banner(&handle);
+            let remote_policy = web::host_policy::load_at_startup();
+            log::info!(
+                "administrator remote-access policy active: {}",
+                remote_policy.as_str()
+            );
             // A leftover 0.4.x uninstaller can delete the shared agent
             // history through the account junctions (#2156).
             #[cfg(windows)]

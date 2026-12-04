@@ -8,9 +8,11 @@ fn env_values_parse() {
 }
 
 #[test]
-fn invalid_env_values_are_rejected() {
+fn invalid_env_values_fail_closed_to_off() {
     assert!(parse_policy_value("sometimes").is_err());
     assert!(parse_policy_value("").is_err());
+    assert_eq!(env_value_or_off("sometimes"), RemotePolicy::Off);
+    assert_eq!(env_value_or_off(""), RemotePolicy::Off);
 }
 
 #[test]
@@ -26,7 +28,7 @@ fn file_values_parse() {
 }
 
 #[test]
-fn invalid_file_values_are_rejected() {
+fn invalid_file_values_fail_closed_to_off() {
     for contents in [
         "remote = \"sometimes\"",
         "remote = sometimes",
@@ -35,6 +37,7 @@ fn invalid_file_values_are_rejected() {
         "remote \"off\"",
     ] {
         assert!(parse_policy_toml(contents).is_err(), "{contents}");
+        assert_eq!(file_contents_or_off(contents), RemotePolicy::Off, "{contents}");
     }
 }
 
@@ -68,4 +71,6 @@ fn only_off_refuses_non_loopback_token_auth() {
     assert!(token_auth_allowed_for_peer(local, RemotePolicy::Off));
     assert!(token_auth_allowed_for_peer(lan, RemotePolicy::ViewOnly));
     assert!(token_auth_allowed_for_peer(lan, RemotePolicy::Unrestricted));
+    assert!(!token_auth_allowed_for_origin(local, true, RemotePolicy::Off));
+    assert!(token_auth_allowed_for_origin(local, true, RemotePolicy::ViewOnly));
 }

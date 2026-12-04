@@ -7,6 +7,7 @@ use super::*;
 use crate::web::capabilities::{
     ws_request_permitted, ws_request_requirement, Capabilities, CapabilityPolicy, Requirement,
 };
+use crate::web::host_policy;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ConnectionAccess {
@@ -37,6 +38,11 @@ impl ConnectionAccess {
 
     pub(super) fn capabilities(&self) -> Capabilities {
         self.capabilities
+    }
+
+    /// Whether the administrator policy lets this origin authenticate remotely.
+    pub(super) fn token_auth_allowed(&self) -> bool {
+        host_policy::token_auth_allowed(self.policy.peer, self.policy.proxied)
     }
 
     /// The connection's own id: ticket answers (first-wins) are attributed to
