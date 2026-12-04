@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use model::workspace::Tab;
 use rune::Tx;
 
-use crate::State;
+use crate::{Route, State};
 use crate::composer::Host;
 use crate::new_chat::QuickView;
 
@@ -25,8 +25,19 @@ pub struct FocusOnShowUi {
 }
 
 impl State {
-    /// The visible project's tabs on screen, one per pane.
+    /// Whether the main area draws something other than the workspace or the quick chat view
+    /// (`main_area`): the Snapshots page or the SSH workspace.
+    fn main_replaced(&self) -> bool {
+        self.route != Route::Workspace || (self.ssh.model.workspace_open && self.ssh_available())
+    }
+
+    /// The visible project's tabs on screen, one per pane. None while another surface replaces
+    /// the workspace (the quick chat view, Snapshots, SSH), as React unmounts the project trees
+    /// then: a chat shows again, and asks focus again, when the workspace comes back.
     fn visible_tabs(&self) -> Vec<&Tab> {
+        if self.main_replaced() || self.new_chat.quick.is_some() {
+            return Vec::new();
+        }
         if self.workspace.record().is_none() || self.workspace.project() != self.active_project().map(|p| p.id.as_str()) {
             return Vec::new();
         }
@@ -53,6 +64,9 @@ impl State {
 
     /// The chat the user looks at: the quick chat over the workspace, else the active pane's.
     fn chat_in_view(&self) -> Option<String> {
+        if self.main_replaced() {
+            return None;
+        }
         match &self.new_chat.quick {
             Some(QuickView::Chat(id)) => Some(id.clone()),
             Some(_) => None,

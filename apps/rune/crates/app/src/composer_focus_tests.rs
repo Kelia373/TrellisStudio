@@ -148,3 +148,46 @@ fn a_chat_that_shows_on_the_phone_leaves_focus_alone() {
     poll(&mut rt);
     assert_eq!(focused(&mut rt), None, "focus would open the keyboard");
 }
+
+#[test]
+fn a_chat_the_quick_view_covered_focuses_its_composer_when_it_shows_again() {
+    let mut rt = showing_chat((1280.0, 800.0));
+    poll(&mut rt);
+    blur(&mut rt);
+    rt.update_if(|s, _| {
+        s.open_new_quick_chat("test");
+        true
+    });
+    rt.frame(0.3);
+    poll(&mut rt);
+    blur(&mut rt);
+
+    rt.update_if(|s, _| {
+        s.leave_quick_view("test");
+        true
+    });
+    rt.frame(0.4);
+    poll(&mut rt);
+    assert_eq!(focused(&mut rt), Some(field("chat-1")), "the workspace replaced the quick view, as React remounts the panel");
+}
+
+#[test]
+fn a_chat_the_snapshots_page_covered_focuses_its_composer_when_it_shows_again() {
+    let mut rt = showing_chat((1280.0, 800.0));
+    poll(&mut rt);
+    blur(&mut rt);
+    rt.update_if(|s, _| {
+        s.route = crate::Route::Snapshots;
+        true
+    });
+    rt.frame(0.3);
+    poll(&mut rt);
+
+    rt.update_if(|s, _| {
+        s.route = crate::Route::Workspace;
+        true
+    });
+    rt.frame(0.4);
+    poll(&mut rt);
+    assert_eq!(focused(&mut rt), Some(field("chat-1")));
+}
