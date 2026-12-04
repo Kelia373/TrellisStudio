@@ -351,7 +351,7 @@ fn free_text_chars_allowed(s: &str) -> bool {
         .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
 }
 
-fn string_field(value: &Value, key: &str, max: usize) -> Option<String> {
+fn free_text_field(value: &Value, key: &str, max: usize) -> Option<String> {
     value
         .get(key)?
         .as_str()
@@ -359,10 +359,18 @@ fn string_field(value: &Value, key: &str, max: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn string_field(value: &Value, key: &str, max: usize) -> Option<String> {
+    value
+        .get(key)?
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
 fn opt_string_field(value: &Value, key: &str, max: usize) -> Option<String> {
     value.get(key).and_then(|v| {
         v.as_str()
-            .filter(|s| !s.is_empty() && s.len() <= max && free_text_chars_allowed(s))
+            .filter(|s| !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control))
             .map(str::to_owned)
     })
 }
@@ -405,7 +413,7 @@ fn sanitize_measurement(value: &Value) -> Option<Value> {
 fn sanitize_annotation(payload: &Value, id: &str) -> Option<Value> {
     let x = number_field(payload, "x", -MAX_COORD, MAX_COORD)?;
     let y = number_field(payload, "y", -MAX_COORD, MAX_COORD)?;
-    let comment = string_field(payload, "comment", MAX_COMMENT)?;
+    let comment = free_text_field(payload, "comment", MAX_COMMENT)?;
     let element = string_field(payload, "element", MAX_SHORT_TEXT)?;
     let element_path = string_field(payload, "elementPath", MAX_SELECTOR)?;
     let kind = match payload.get("kind").and_then(Value::as_str) {
