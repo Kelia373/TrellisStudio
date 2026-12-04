@@ -27,6 +27,16 @@ pub struct RailDrag {
     /// The project whose chat peek a drag started in. Its panel stays mounted, unseen, until
     /// the drag ends, so the row keeps the pointer (an unmounted source would cancel it).
     pub from_peek: Option<String>,
+    /// That peek showed all its chats ("Show N more" pressed). Closing the peek resets its
+    /// expansion, so the retained panel keeps it here, or a row past the first few would go.
+    pub from_peek_all: bool,
+}
+
+impl RailDrag {
+    /// Whether the retained chat peek still lists every chat.
+    pub(crate) fn peek_shows_all(&self) -> bool {
+        self.from_peek.is_some() && self.from_peek_all
+    }
 }
 
 /// Whether `chat`'s row drags: it belongs to the open project.
@@ -65,12 +75,14 @@ impl State {
                     // A drag from the collapsed rail closes its peek (`closePeekAfterDragStart`).
                     if self.rail.collapsed_drawn.get() {
                         self.rail.drag.from_peek = peek_project.map(str::to_owned);
+                        self.rail.drag.from_peek_all = self.rail.peek.shown_all();
                         self.rail.peek.close();
                     }
                 }
             }
             Phase::Up => {
                 self.rail.drag.from_peek = None;
+                self.rail.drag.from_peek_all = false;
                 match self.workspace.end_chat_drag(d.cancelled()) {
                     Some((session, pane, position)) => self.open_chat_placed(&session, &pane, position, "pane-dnd"),
                     None if d.cancelled() => log::info!("[rail] chat drag cancelled"),

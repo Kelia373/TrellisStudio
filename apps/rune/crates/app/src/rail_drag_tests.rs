@@ -295,3 +295,45 @@ fn the_dragged_row_dims_and_shrinks() {
     let after = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-chat-chat-1")).expect("row");
     assert!(after.opacity > 0.98 && (after.scale - 1.0).abs() < 0.005, "restored: {} {} (was {})", after.opacity, after.scale, row.opacity);
 }
+
+#[test]
+fn a_drag_from_an_expanded_chat_peek_keeps_a_row_past_the_first_few_until_the_drop() {
+    let mut s = crate::tests::showing_alpha();
+    let chats: Vec<_> = (0..7)
+        .map(|i| json!({ "sessionId": format!("chat-{i}"), "projectId": "p-a", "title": format!("Chat {i}"), "lastActivityAt": 100.0 - f64::from(i) }))
+        .collect();
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!(chats))) });
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    s.layout.record.rail_expanded = false;
+    s.workspace.step(WorkspaceEvent::AddEditorTab("/w/alpha/a.md".into(), None));
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    settle(&mut rt);
+    let (x, y) = rt.find("rail-chat-chat-0").expect("the collapsed rail's chat icon");
+    rt.state.now = 10.0;
+    rt.pointer_move(x, y);
+    rt.frame(0.1);
+    rt.update_if(|s, _| {
+        s.now = 10.0 + OPEN_DELAY;
+        s.rail_peek_tick(10.0 + OPEN_DELAY, None).0
+    });
+    rt.frame(0.2);
+    assert!(!present(&rt, "rail-peek-chat-chat-6"), "past the first rows until Show more");
+    rt.update_if(|s, _| {
+        s.rail.peek.toggle_shown_all();
+        true
+    });
+    // The panel grows to its new height.
+    for _ in 0..40 {
+        rt.frame(0.016);
+    }
+    assert!(present(&rt, "rail-peek-chat-chat-6"), "shown once the peek lists every chat");
+    let pane = first_pane(&rt);
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.1, 0.5);
+    drag(&mut rt, "rail-peek-chat-chat-6", to, |rt| {
+        assert!(rt.state.rail.peek.shown().is_none(), "the peek closed");
+        assert!(present(rt, "rail-peek-chat-chat-6"), "the dragged row stays for the drop");
+    });
+    assert!(chat_pane(&rt, "chat-6").is_some_and(|p| p != pane), "the drop split off a pane for it");
+    assert!(!rt.state.rail.drag.peek_shows_all(), "the retained expansion goes with the drag");
+}
