@@ -4,6 +4,7 @@ import type { WorkspaceTab } from '@/stores/workspace-store'
 import { framerMotionTestState, resetFramerMotionTestState } from '@/test-utils/mock-framer-motion'
 import type { DragPayload } from '@/types/workspace.types'
 import { KIND_PLURAL_LABELS, type TabContextMenuKind } from './tab-context-menu'
+import { TAB_ENTER_DURATION_MS } from './tabs/tab-list-item'
 import { WorkspaceTabBar } from './WorkspaceTabBar'
 
 const mockSetActiveTab = vi.fn()
@@ -367,7 +368,7 @@ describe('WorkspaceTabBar', () => {
       )
     })
 
-    it('reveals a newly appended active tab at the end of the strip', async () => {
+    it('reveals a newly appended active tab at the end of the strip after its width animation', async () => {
       const initialTabs = editorTabs().slice(0, 2)
       const { rerender } = render(
         <WorkspaceTabBar paneId="pane-a" tabs={initialTabs} activeTabId="edit-/a.ts" />
@@ -375,15 +376,48 @@ describe('WorkspaceTabBar', () => {
       await flushShellEffect()
       scrollIntoViewCalls.length = 0
 
-      const tabs = editorTabs()
-      rerender(<WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/c.ts" />)
+      vi.useFakeTimers()
+      try {
+        const tabs = editorTabs()
+        rerender(<WorkspaceTabBar paneId="pane-a" tabs={tabs} activeTabId="edit-/c.ts" />)
+        await act(async () => {
+          vi.advanceTimersByTime(TAB_ENTER_DURATION_MS - 1)
+        })
+        expect(scrollIntoViewCalls).toHaveLength(0)
+
+        await act(async () => {
+          vi.advanceTimersByTime(1)
+        })
+
+        expect(scrollIntoViewCalls).toHaveLength(1)
+        expect(scrollIntoViewCalls[0].element).toBe(
+          screen.getByText('c.ts').closest('[role="tab"]') as HTMLElement
+        )
+        expect(scrollIntoViewCalls[0].options).toMatchObject({
+          inline: 'nearest',
+          block: 'nearest'
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('scrolls the replacement active tab while the closed tab is still exiting', async () => {
+      const initialTabs = editorTabs().slice(0, 2)
+      const { rerender } = render(
+        <WorkspaceTabBar paneId="pane-a" tabs={initialTabs} activeTabId="edit-/a.ts" />
+      )
+      await flushShellEffect()
+      scrollIntoViewCalls.length = 0
+
+      rerender(<WorkspaceTabBar paneId="pane-a" tabs={[initialTabs[1]]} activeTabId="edit-/b.ts" />)
       await flushShellEffect()
 
+      expect(screen.getByText('a.ts')).toBeInTheDocument()
       expect(scrollIntoViewCalls).toHaveLength(1)
       expect(scrollIntoViewCalls[0].element).toBe(
-        screen.getByText('c.ts').closest('[role="tab"]') as HTMLElement
+        screen.getByText('b.ts').closest('[role="tab"]') as HTMLElement
       )
-      expect(scrollIntoViewCalls[0].options).toMatchObject({ inline: 'nearest', block: 'nearest' })
     })
 
     it('uses instant scrolling under reduced motion', async () => {
