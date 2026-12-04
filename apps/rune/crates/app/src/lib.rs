@@ -163,6 +163,7 @@ mod new_project_tests;
 mod rail;
 mod rail_actions;
 mod rail_archive;
+mod rail_drag;
 mod rail_forms;
 mod rail_live;
 mod rail_read;

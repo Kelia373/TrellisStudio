@@ -8,6 +8,7 @@
 //! record (`model::persistence`) and drains [`Workspace::requests`] for what needs the server.
 //! [`view`] draws it for an app state `S` reached through a lens.
 
+mod chat_drag;
 mod chrome;
 #[cfg(test)]
 mod context_menu_tests;
@@ -15,6 +16,8 @@ mod dnd;
 mod tab_scroll;
 mod view;
 
+#[cfg(test)]
+mod chat_drag_tests;
 #[cfg(test)]
 mod dnd_tests;
 #[cfg(test)]
@@ -27,8 +30,9 @@ use model::workspace::{self as store, Event, PaneNode, Position, ProjectWorkspac
 use model::{Effect, Ids, Level};
 use rune::{PointerPress, TextEdit, Tx};
 
+pub use chat_drag::ChatDrag;
 pub use dnd::{DropTarget, Geometry, Side, zone_at, zone_rect};
-pub use view::{Slots, resized, view};
+pub use view::{Slots, drop_geometry, resized, view};
 
 /// The key of the agent launcher overlay over `pane` (`role="dialog"`, "Agent launcher").
 #[must_use]
@@ -148,6 +152,9 @@ pub struct TabDrag {
     pub target: Option<DropTarget>,
 }
 
+/// Pointer travel before a press becomes a drag.
+pub(crate) const SLOP: f32 = 4.0;
+
 /// A split's shares while its handle is dragged; committed on release.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sizing {
@@ -198,6 +205,8 @@ pub struct Workspace {
     /// The visible project's record has been read and its tree is the store's.
     pub ready: bool,
     pub drag: Option<TabDrag>,
+    /// A rail chat row being dragged over the panes.
+    pub chat_drag: Option<ChatDrag>,
     pub sizing: Option<Sizing>,
     /// The pane whose `+` menu is open.
     pub menu: Option<String>,
@@ -235,6 +244,7 @@ impl Workspace {
             parked_files: BTreeMap::new(),
             ready: false,
             drag: None,
+            chat_drag: None,
             sizing: None,
             menu: None,
             tab_menu: None,
@@ -300,6 +310,7 @@ impl Workspace {
         };
         self.files = files;
         self.drag = None;
+        self.chat_drag = None;
         self.sizing = None;
         self.menu = None;
         self.confirm_close = None;

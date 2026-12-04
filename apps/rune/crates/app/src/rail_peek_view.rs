@@ -89,7 +89,7 @@ fn chat_icon_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, still: 
         boxed = boxed.child(dot);
     }
     let (hover_id, open_id, menu_id) = (chat.session_id.clone(), chat.session_id.clone(), chat.session_id.clone());
-    square(t)
+    let icon_row = square(t)
         .key(format!("rail-chat-{}", chat.session_id))
         .label(crate::rail_live_view::chat_label(chat, &facts))
         .fill(if open { c.row_hover } else { rune::Color::TRANSPARENT })
@@ -106,7 +106,8 @@ fn chat_icon_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, still: 
             // A chat opened from the collapsed rail closes its peek, as the peek's rows do.
             s.rail.peek.close();
         })
-        .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| s.open_chat_menu(&menu_id, at))
+        .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| s.open_chat_menu(&menu_id, at));
+    crate::rail_drag::draggable(s, chat, false, icon_row)
 }
 
 /// The panel surface (`RailHoverPanelContent`): beside `project`'s collapsed row, 4 px above
@@ -180,7 +181,10 @@ pub(crate) fn layer(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     if !s.rail.collapsed_drawn.get() {
         return;
     }
-    match s.rail.peek.shown() {
+    // A drag that started in the chat peek keeps its panel mounted, unseen, until it ends.
+    let dragged_from = s.rail.drag.from_peek.as_ref().filter(|_| s.workspace.chat_drag.is_some()).map(|id| Target::Chats(id.clone()));
+    let hidden_drag_source = dragged_from.is_some();
+    match dragged_from.as_ref().or(s.rail.peek.shown()) {
         Some(Target::Chats(id)) => {
             let Some(project) = s.projects.store.projects.iter().find(|p| p.id == *id) else { return };
             let chats = s.rail_project_chats(project);
@@ -189,11 +193,10 @@ pub(crate) fn layer(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
                 return;
             }
             let trail = worktree_branch(s, t, project).into_iter().collect();
-            layer.push(
-                panel(t, "rail-chat-peek", project)
-                    .child(panel_project_row(s, t, project, trail))
-                    .children(crate::rail_view::chat_list(s, t, &project.id, chats, true, true)),
-            );
+            let panel = panel(t, "rail-chat-peek", project)
+                .child(panel_project_row(s, t, project, trail))
+                .children(crate::rail_view::chat_list(s, t, &project.id, chats, true, true));
+            layer.push(if hidden_drag_source { panel.opacity(0.0).a11y_hidden() } else { panel });
         }
         Some(Target::Card(id)) => {
             let Some(project) = s.projects.store.projects.iter().find(|p| p.id == *id) else { return };

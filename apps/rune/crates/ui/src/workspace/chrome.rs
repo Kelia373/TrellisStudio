@@ -15,7 +15,7 @@ use crate::paint::shadows;
 use crate::type_::sans;
 
 /// How far a pressed tab moves before it drags.
-const SLOP: f32 = 4.0;
+use super::SLOP;
 
 pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)

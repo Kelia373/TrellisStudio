@@ -11,7 +11,7 @@ use theme::icons as i;
 
 use super::chrome;
 use super::dnd::{DropTarget, Geometry, zone_rect};
-use super::{NewTab, Request, Shells, Sizing, TabDrag, Workspace};
+use super::{NewTab, Request, Shells, Sizing, Workspace};
 use crate::overlay::{ConfirmDialog, ConfirmVariant, Menu, MenuItem};
 use crate::shell::TOP_ROW;
 use crate::type_::sans;
@@ -88,8 +88,9 @@ fn split_key(split: &str) -> String {
     format!("split-{split}")
 }
 
-/// The rects of the last layout, for the drag to test.
-fn geometry<S>(ws: &Workspace, cx: &Cx<S>) -> Geometry {
+/// The rects of the last layout, for a drag to test: a tab's, or a rail chat's (the app reads
+/// it each frame; a workspace not drawn last frame has no rects).
+pub fn drop_geometry<S>(ws: &Workspace, cx: &Cx<S>) -> Geometry {
     let mut g = Geometry::default();
     for leaf in model::workspace::leaves(ws.root()) {
         if let Some(rect) = cx.layout(&content_key(&leaf.id)) {
@@ -126,7 +127,7 @@ pub fn view<S: 'static>(
         ws,
         lens,
         t,
-        geometry: Rc::new(geometry(ws, cx)),
+        geometry: Rc::new(drop_geometry(ws, cx)),
         dark: slots.dark,
         tab: slots.tab,
         title: slots.title,
@@ -330,9 +331,8 @@ fn pane<S: 'static>(
             Some(tab) => (ctx.tab)(tab).unwrap_or_else(|| placeholder(ctx, tab)),
             None => col().w_full().grow(1.0).min_h(0.0).center().child(empty()),
         });
-    let dragging = ws.drag.as_ref().filter(|d| d.moving);
-    if let Some(drag) = dragging.filter(|_| !fullscreen) {
-        content = content.child(drop_zone(ctx, &leaf.id, drag, cx));
+    if let Some(target) = ws.drop_target().filter(|_| !fullscreen) {
+        content = content.child(drop_zone(ctx, &leaf.id, target, cx));
     }
     if ws.launcher_pane() == Some(leaf.id.as_str()) {
         content = content.child(launcher_overlay(ctx, &leaf.id));
@@ -434,13 +434,14 @@ fn tab_bar<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, leading: Vec<El>, layer: &
         .children(crate::shell::controls_inset(ctx.caption).filter(|_| ctx.top_right == Some(leaf.id.as_str())))
 }
 
-/// `DropZoneOverlay`: while a tab drags, the zone under the pointer lights up in the pane.
-fn drop_zone<S>(ctx: &Ctx<'_, S>, pane: &str, drag: &TabDrag, cx: &Cx<S>) -> El {
+/// `DropZoneOverlay`: while a tab or a rail chat drags, the zone under the pointer lights up
+/// in the pane.
+fn drop_zone<S>(ctx: &Ctx<'_, S>, pane: &str, target: Option<&DropTarget>, cx: &Cx<S>) -> El {
     let overlay = el()
         .key(format!("drop-zones-{pane}"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .a11y_hidden();
-    let hovered = match &drag.target {
+    let hovered = match target {
         Some(DropTarget::Zone { pane: over, position }) if over == pane => Some(*position),
         _ => None,
     };
