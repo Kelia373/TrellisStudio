@@ -112,6 +112,15 @@ fn file_label(path: &Path) -> String {
 /// fsync -> `.old` -> promote order, but every message names only the file, nothing is printed,
 /// and the result says whether a file was replaced or created so `rollback` can undo it.
 pub fn replace_file(path: &Path, new_bytes: &[u8]) -> Result<Swapped> {
+    replace_file_with(path, new_bytes, set_mode)
+}
+
+/// `replace_file` with the mode setter passed in, so a test can make it fail.
+pub(crate) fn replace_file_with(
+    path: &Path,
+    new_bytes: &[u8],
+    set_mode: impl Fn(&Path, Option<u32>) -> std::io::Result<()>,
+) -> Result<Swapped> {
     let name = file_label(path);
     let new_path = sibling(path, ".new");
     let old_path = sibling(path, ".old");
@@ -156,12 +165,20 @@ pub fn replace_file(path: &Path, new_bytes: &[u8]) -> Result<Swapped> {
         return Err(anyhow!(e).context(format!("cannot put the new {name} in place")));
     }
 
-    set_mode(path, prev_mode).with_context(|| format!("cannot make {name} executable"))?;
-    Ok(if existed {
+    let swapped = if existed {
         Swapped::Replaced { backup: old_path }
     } else {
         Swapped::Created
-    })
+    };
+    // The new file is in place but unusable: undo this file before reporting, since the
+    // caller only rolls back replacements that succeeded.
+    if let Err(e) = set_mode(path, prev_mode) {
+        if let Err(undo) = rollback(path, &swapped) {
+            bail!("CRITICAL: cannot make {name} executable ({e}) or undo it ({undo:#}); reinstall {name}");
+        }
+        return Err(anyhow!(e).context(format!("cannot make {name} executable")));
+    }
+    Ok(swapped)
 }
 
 /// Undoes one `replace_file`: a created file is deleted; a replaced one has the new file

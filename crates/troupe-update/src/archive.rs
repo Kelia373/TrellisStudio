@@ -143,14 +143,16 @@ pub fn verify(bytes: &[u8], asset: &Asset, key: &PublicKey) -> Result<()> {
 
 /// The files an archive may hold, all at its root: the two binaries and `VERSION`.
 fn allowed_entry(name: &str) -> bool {
-    let exe = |stem: &str| {
-        if cfg!(windows) {
-            name == format!("{stem}.exe")
-        } else {
-            name == stem
-        }
-    };
-    exe("troupe-rune") || exe("troupe-server") || name == "VERSION"
+    archive_names().contains(&name)
+}
+
+/// Every file name an archive may hold on this OS: the Rune and server exes and `VERSION`.
+pub fn archive_names() -> [&'static str; 3] {
+    if cfg!(windows) {
+        ["troupe-rune.exe", "troupe-server.exe", "VERSION"]
+    } else {
+        ["troupe-rune", "troupe-server", "VERSION"]
+    }
 }
 
 /// The entry's file name when it is one plain path component the archive may hold.

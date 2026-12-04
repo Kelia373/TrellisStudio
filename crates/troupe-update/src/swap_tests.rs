@@ -85,3 +85,32 @@ fn the_classic_server_keeps_its_critical_prefix() {
     let source = include_str!("swap.rs");
     assert!(source.contains("\"troupe-server self-update: CRITICAL — promote {} -> {} failed ({e}) \\"));
 }
+
+#[cfg(unix)]
+fn refuse_mode(_: &std::path::Path, _: Option<u32>) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mode refused"))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_mode_change_puts_the_replaced_file_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troupe-rune");
+    fs::write(&path, b"old rune").unwrap();
+    let message = format!("{:#}", crate::swap::replace_file_with(&path, b"new rune", refuse_mode).unwrap_err());
+    assert_eq!(message, "cannot make troupe-rune executable: mode refused");
+    assert_eq!(fs::read(&path).unwrap(), b"old rune");
+    assert!(!dir.path().join("troupe-rune.old").exists());
+    assert!(!dir.path().join("troupe-rune.new").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_mode_change_deletes_a_created_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troupe-server");
+    let message = format!("{:#}", crate::swap::replace_file_with(&path, b"new server", refuse_mode).unwrap_err());
+    assert_eq!(message, "cannot make troupe-server executable: mode refused");
+    assert!(!path.exists());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}

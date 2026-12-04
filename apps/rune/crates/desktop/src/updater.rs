@@ -31,8 +31,11 @@ pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYy
 pub const UPDATE_WAIT_ENV: &str = "TROUPE_RUNE_UPDATE_WAIT";
 /// The first check's delay after the window opens.
 const START_CHECK_DELAY: Duration = Duration::from_secs(8);
-/// The files an archive holds, all swapped in by a standalone install.
+/// A standalone download's folder beside the exe is `.update-<version>`.
 const STAGING_PREFIX: &str = ".update-";
+/// Written into a staging folder when the updater makes it; cleanup removes only folders that
+/// hold it, so a user's own `.update-…` folder is never touched.
+const STAGING_MARKER: &str = ".troupe-rune-update";
 
 /// Where an install goes: beside the classic app's installs, or beside this exe.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,10 +268,16 @@ pub fn stage(exe: &Path, version: &str, asset: &Asset, bytes: &[u8], key: &minis
     let dir = exe.parent().ok_or_else(|| anyhow::anyhow!("the app has no folder"))?;
     let staging = dir.join(format!("{STAGING_PREFIX}{version}"));
     if staging.exists() {
+        if !is_staging(&staging) {
+            anyhow::bail!("a folder not made by the updater is in the way of the download");
+        }
         std::fs::remove_dir_all(&staging).context("cannot clear an earlier download")?;
     }
     std::fs::create_dir(&staging).context("cannot create the update folder beside the app")?;
-    if let Err(e) = troupe_update::unpack(bytes, asset.file.ends_with(".zip"), &staging) {
+    let unpacked = std::fs::write(staging.join(STAGING_MARKER), b"")
+        .context("cannot mark the update folder")
+        .and_then(|()| troupe_update::unpack(bytes, asset.file.ends_with(".zip"), &staging));
+    if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
@@ -285,6 +294,7 @@ pub fn swap_in(exe: &Path, staging: &Path) -> anyhow::Result<()> {
         .context("cannot read the update folder")?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name != STAGING_MARKER)
         .collect();
     names.sort();
     let mut done: Vec<(String, PathBuf, Swapped)> = Vec::new();
@@ -369,16 +379,29 @@ pub fn wait_for_previous() {
     }
 }
 
-/// Removes `.old` files and staging folders an earlier update left beside the exe.
+/// A folder `stage` made: named `.update-<semver>` and holding the marker.
+fn is_staging(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let versioned = name.strip_prefix(STAGING_PREFIX).is_some_and(troupe_update::is_version);
+    versioned && path.is_dir() && path.join(STAGING_MARKER).is_file()
+}
+
+/// Removes the `.old` files and staging folders an earlier update left beside the exe: only
+/// `<archive file>.old` and folders `is_staging` recognises.
 fn remove_leftovers(exe: &Path) {
     let Some(dir) = exe.parent() else { return };
+    let olds: Vec<String> = troupe_update::archive_names().iter().map(|n| format!("{n}.old")).collect();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let ours = ["troupe-rune", "troupe-server", "VERSION"].iter().any(|n| name.starts_with(n));
-        if ours && name.ends_with(".old") {
-            let _ = std::fs::remove_file(entry.path());
-        } else if name.starts_with(STAGING_PREFIX) && entry.path().is_dir() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        let path = entry.path();
+        if olds.contains(&name) && path.is_file() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                log::warn!("[updater] cannot remove {name}: {}", e.kind());
+            }
+        } else if is_staging(&path) {
+            if let Err(e) = std::fs::remove_dir_all(&path) {
+                log::warn!("[updater] cannot remove an old download: {}", e.kind());
+            }
         }
     }
 }

@@ -162,3 +162,53 @@ fn a_failed_swap_puts_a_replaced_file_back() {
     assert!(!dir.path().join("VERSION.old").exists());
     assert_eq!(fs::read(&exe).unwrap(), b"old rune");
 }
+
+#[test]
+fn cleanup_removes_only_what_the_updater_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join(troupe_update::rune_exe_name());
+    fs::write(&exe, b"rune").unwrap();
+    let rune_old = dir.path().join(format!("{}.old", troupe_update::rune_exe_name()));
+    fs::write(&rune_old, b"old rune").unwrap();
+    fs::write(dir.path().join("troupe-rune-notes.old"), b"mine").unwrap();
+    fs::create_dir(dir.path().join(".update-notes")).unwrap();
+    fs::write(dir.path().join(".update-notes/todo.txt"), b"mine").unwrap();
+    // Named like a download but without the updater's marker.
+    fs::create_dir(dir.path().join(".update-1.2.3")).unwrap();
+    fs::write(dir.path().join(".update-1.2.3/todo.txt"), b"mine").unwrap();
+    // A real download.
+    let (bytes, sig, ext) = good();
+    let staging = stage(&exe, "9.9.1", &asset_for("9.9.1", &bytes, &sig, ext), &bytes, &test_key()).unwrap();
+    assert!(staging.join(".troupe-rune-update").is_file());
+
+    remove_leftovers(&exe);
+    assert!(!rune_old.exists());
+    assert!(!staging.exists());
+    assert_eq!(fs::read(dir.path().join("troupe-rune-notes.old")).unwrap(), b"mine");
+    assert_eq!(fs::read(dir.path().join(".update-notes/todo.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(dir.path().join(".update-1.2.3/todo.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(&exe).unwrap(), b"rune");
+}
+
+#[test]
+fn a_download_never_clears_a_folder_it_did_not_make() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join(troupe_update::rune_exe_name());
+    fs::create_dir(dir.path().join(".update-9.9.1")).unwrap();
+    fs::write(dir.path().join(".update-9.9.1/todo.txt"), b"mine").unwrap();
+    let (bytes, sig, ext) = good();
+    let message = format!("{:#}", stage(&exe, "9.9.1", &asset_for("9.9.1", &bytes, &sig, ext), &bytes, &test_key()).unwrap_err());
+    assert_eq!(message, "a folder not made by the updater is in the way of the download");
+    assert_eq!(fs::read(dir.path().join(".update-9.9.1/todo.txt")).unwrap(), b"mine");
+}
+
+#[test]
+fn the_marker_is_not_swapped_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join(troupe_update::rune_exe_name());
+    fs::write(&exe, b"old rune").unwrap();
+    let (bytes, sig, ext) = good();
+    let staging = stage(&exe, "9.9.1", &asset_for("9.9.1", &bytes, &sig, ext), &bytes, &test_key()).unwrap();
+    swap_in(&exe, &staging).unwrap();
+    assert!(!dir.path().join(".troupe-rune-update").exists());
+}
