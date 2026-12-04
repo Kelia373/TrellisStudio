@@ -111,6 +111,15 @@ export type AuthCapabilities = {
   [key: string]: unknown
 }
 
+export type AuthChallenge = {
+  carrier: string
+  expiresAt: number
+  hostId: string
+  nonce: string
+  publicSpki: string
+  version: number
+}
+
 /** A command the agent left running after its tool call or turn ended. */
 export type BackgroundCommand = {
   command: string | null
@@ -223,6 +232,20 @@ export type ChatTurnEnd = {
  */
 export type DeleteSessionPayload = {
   sessionId: string
+}
+
+export type DeviceAuthenticatePayload = {
+  clientInstanceId: string
+  credential?: string
+  cursor?: number
+  deviceId?: string
+  name?: string
+  pairingCode?: string
+  platform?: string
+  publicSpki?: string
+  signature?: string
+  token?: string
+  version: number
 }
 
 /** One debounced batch of changed paths under the project root. */

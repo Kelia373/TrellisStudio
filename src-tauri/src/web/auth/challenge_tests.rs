@@ -1,0 +1,37 @@
+use super::*;
+use super::super::registry::Access;
+
+fn fixture() -> (Challenge, DeviceRegistry, Value) {
+    let key = KEY.to_string();
+    let challenge = Challenge { host: HostIdentity { version: 1, id: "host".into(), private_pkcs8: String::new(), public_spki: key.clone(), display_name: "Host".into(), generation: 1 }, dir: PathBuf::new(), carrier: "ws".into(), nonce: "nonce".into(), expires: 30_000, consumed: false };
+    let registry = DeviceRegistry { devices: vec![Device { id: "device".into(), name: "Device".into(), platform: "test".into(), first_seen: 0, last_seen: 0, access: Access::FullControl, approval: Approval::Approved, public_spki: key.clone(), credential_hash: B64.encode(Sha256::digest(b"credential")), revoked: false }], ..Default::default() };
+    (challenge, registry, json!({"version":2,"credential":"credential","publicSpki":key,"signature":SIGNATURE,"clientInstanceId":"tab"}))
+}
+const KEY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li_hp_m47n60p8D54WK84zV2sxXs7LtkBoN79R9Q";
+const SIGNATURE: &str = "-FT-MZbHoou16DqxTQXNjlAzM5erWKxZnFtFN_AqfHm1iHMQZ7r01psIRV0PCn6nVkP3YfWC97amguJQo2Al5w";
+#[test]
+fn literal_transcript_signature_and_replay() {
+    assert_eq!(transcript("host", "ws", "nonce", "credential", KEY), "troupe-auth-v2\nhost\nws\nnonce\n4mW29WRgGh_o3EJ4XNGKhovYAT61iZVg55JIdnpoPms\njtGgpsXmNltbDDu3r4f2zAk81T_u2KUHNAlgL27EoSo");
+    let (mut c, r, p) = fixture();
+    assert_eq!(c.verify(&p, &r, 30_000).unwrap().id, "device");
+    assert_eq!(c.verify(&p, &r, 30_000).unwrap_err(), Error::Replay);
+}
+#[test]
+fn typed_refusals() {
+    let (mut c, r, p) = fixture();
+    assert_eq!(c.verify(&p, &r, 30_001).unwrap_err(), Error::Expired);
+    let (mut c, r, p) = fixture(); c.carrier = "terminal/ws".into();
+    assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::InvalidSignature);
+    let (mut c, mut r, p) = fixture(); r.devices[0].revoked = true;
+    assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::Revoked);
+    let (mut c, r, mut p) = fixture(); p["credential"] = json!("unknown");
+    assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::UnknownCredential);
+    let (mut c, mut r, p) = fixture(); r.devices[0].public_spki = "other".into();
+    assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::WrongKey);
+    for key in ["malformed", "MCowBQYDK2VwAyEA"] {
+        let (mut c, r, mut p) = fixture(); p["publicSpki"] = json!(key);
+        assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::InvalidKey);
+    }
+    let (mut c, r, _) = fixture();
+    assert_eq!(c.verify(&json!({"pairingCode":"code"}), &r, 1).unwrap_err(), Error::PairingUnavailable);
+}

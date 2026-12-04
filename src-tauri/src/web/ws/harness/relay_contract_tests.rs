@@ -257,3 +257,28 @@ async fn unknown_frames_behave_as_on_ws<W: Wire>() {
     );
 }
 on_both_carriers!(unknown_frames_behave_as_on_ws);
+
+#[tokio::test(start_paused = true)]
+async fn signed_challenge_has_no_pre_auth_data_and_legacy_token_still_works() {
+    let mut host = completing_host();
+    let dir = tempfile::tempdir().unwrap();
+    let gate = crate::web::auth::WebAuth::new(crate::web::auth::WebAuthToken::new("legacy-token").unwrap());
+    gate.challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    host.state.web_auth = Some(Arc::new(gate));
+    let mut wire = Peer::open(&host);
+    wire.wait_event("authChallenge").await;
+    wire.read_for(Duration::from_millis(100)).await;
+    assert_eq!(arrivals(&wire), ["event:auth_required", "event:authChallenge"]);
+    assert!(host.relay.presence().device("device-harness").is_none());
+    let denied = request(&mut wire, "sub", "subscribe", json!({"sessionId":SESSION})).await;
+    assert_eq!(denied["ok"], false);
+    wire.read_for(Duration::from_millis(100)).await;
+    assert_eq!(arrivals(&wire), ["event:auth_required", "event:authChallenge", "reply:sub"]);
+    let mut payload = super::wire::authenticate_payload();
+    payload["token"] = json!("legacy-token");
+    let reply = request(&mut wire, "auth", "authenticate", payload).await;
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["payload"]["historyMode"], "live_only");
+    assert!(reply["payload"].get("version").is_none());
+    assert!(reply["payload"].get("device").is_none());
+}

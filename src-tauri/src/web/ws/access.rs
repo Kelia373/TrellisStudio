@@ -31,6 +31,10 @@ impl ConnectionAccess {
         self.capabilities = self.policy.resolve(host_credential);
     }
 
+    pub(super) fn restrict_device(&mut self, view_only: bool) {
+        if view_only { self.capabilities.write = false; self.capabilities.host_local = false; }
+    }
+
     pub(super) fn carrier(&self) -> Carrier {
         self.policy.carrier
     }

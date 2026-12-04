@@ -179,7 +179,6 @@ fn capability_policy(
 }
 
 pub(super) fn gate_test_ctx(authed: bool) -> ConnectionContext {
-        challenge: None,
     ConnectionContext {
         challenge: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),

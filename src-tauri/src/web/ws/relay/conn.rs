@@ -395,7 +395,10 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     );
     // Capabilities are resolved ONCE, here (carrier + deployment flags + peer
     // + the host-local credential), and the device joins presence.
-    conn.access.grant(host_credential_accepted(request, env));
+    conn.access.grant(!v2 && host_credential_accepted(request, env));
+    if let Some((device, _)) = &signed {
+        conn.access.restrict_device(matches!(device.access, crate::web::auth::registry::Access::ViewOnly));
+    }
     let caps = conn.access.capabilities();
     let principal = if !caps.write {
         "remote-read-only"

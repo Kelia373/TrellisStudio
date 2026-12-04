@@ -440,7 +440,7 @@ async fn handle(
                     .authenticate(&payload).map_err(|e| { warn!("Signed terminal challenge refused: {}", e.code()); (e.code(), e.code().to_string()) })?;
                 payload["deviceId"] = json!(device.id);
                 payload["protocolVersion"] = json!(crate::web::ws::WS_PROTOCOL_VERSION);
-                Some(reply)
+                Some((device, reply))
             } else { None };
             // Handshake checks run FIRST (gated and ungated alike) so a stale
             // tab learns it must reload even when its token is also wrong.
@@ -471,6 +471,7 @@ async fn handle(
             }
             ctx.authed = true;
             ctx.capabilities = ctx.capability_policy.resolve(false);
+            if signed.as_ref().is_some_and(|(device, _)| matches!(device.access, crate::web::auth::registry::Access::ViewOnly)) { ctx.capabilities.write = false; }
             ctx.presence = Some(
                 state
                     .relay
@@ -483,7 +484,7 @@ async fn handle(
                 ClientIdentity::log_label(&identity.device_id),
                 ClientIdentity::log_label(&identity.client_instance_id)
             );
-            Ok(signed.unwrap_or_else(|| json!({})))
+            Ok(signed.map(|(_, reply)| reply).unwrap_or_else(|| json!({})))
         }
         ConnectionGate::Allow => match request.type_.as_str() {
             "spawn" => commands::spawn(&request, state, ctx).await,

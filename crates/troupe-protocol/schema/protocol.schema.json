@@ -202,6 +202,34 @@
       },
       "type": "object"
     },
+    "AuthChallenge": {
+      "properties": {
+        "carrier": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hostId": {
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "publicSpki": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["version", "hostId", "publicSpki", "nonce", "expiresAt", "carrier"],
+      "type": "object"
+    },
     "BackgroundCommand": {
       "description": "A command the agent left running after its tool call or turn ended.",
       "oneOf": [
@@ -436,6 +464,49 @@
         }
       },
       "required": ["sessionId"],
+      "type": "object"
+    },
+    "DeviceAuthenticatePayload": {
+      "properties": {
+        "clientInstanceId": {
+          "type": "string"
+        },
+        "credential": {
+          "type": "string"
+        },
+        "cursor": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pairingCode": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "publicSpki": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["version", "clientInstanceId"],
       "type": "object"
     },
     "FsWatchChangeDelta": {
