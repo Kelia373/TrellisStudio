@@ -109,9 +109,16 @@ impl State {
     /// builds the page's URL on its own loopback listener from the token, the one own-port
     /// URL its browser host loads (`browser_tab_navigate {preview}`).
     pub(crate) fn browser_show_preview(&mut self, tab_id: &str, token: &str, reload: u64) {
+        let host_epoch = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .and_then(|tab| tab.epoch);
         if let Some(rt) = self.browser.panes.get_mut(tab_id) {
             rt.console.clear();
             rt.console_generation += 1;
+            rt.console_reload_epoch = host_epoch.into_iter().chain(rt.console_epoch).max();
         }
         let nav = json!({ "preview": { "token": token, "reload": reload } });
         self.browser_navigate_with(tab_id, nav, "about:blank");
@@ -369,6 +376,7 @@ impl State {
         };
         view.tab_id = tab_id.to_owned();
         let updated_url = view.url.clone();
+        let view_epoch = view.epoch;
         let was_loading = self.browser.session.tabs.get(tab_id).is_some_and(|t| t.loading);
         let loaded = was_loading && !view.loading;
         step_session(&mut self.browser.session, SessionEvent::ApplyView(view), now_u64());
@@ -376,11 +384,15 @@ impl State {
         if loaded {
             self.browser_reapply_zoom(tab_id);
         }
-        if let Some(rt) = self.browser.panes.get_mut(tab_id)
-            && !rt.url_dirty
-            && !updated_url.is_empty()
-        {
-            rt.url_edit = TextEdit::new(&updated_url);
+        if let Some(rt) = self.browser.panes.get_mut(tab_id) {
+            if let Some(epoch) = view_epoch {
+                let newest = rt.console_epoch.map_or(epoch, |seen| seen.max(epoch));
+                rt.console_epoch = Some(newest);
+                rt.console.retain(|entry| entry.epoch.is_some_and(|entry_epoch| entry_epoch >= newest));
+            }
+            if !rt.url_dirty && !updated_url.is_empty() {
+                rt.url_edit = TextEdit::new(&updated_url);
+            }
         }
     }
 
@@ -468,6 +480,8 @@ impl State {
                         rt.console.clear();
                         rt.console_cursor = 0;
                         rt.console_generation += 1;
+                        rt.console_epoch = None;
+                        rt.console_reload_epoch = None;
                         if let Some(nav) = rt.queued_nav.take() {
                             let payload = self.browser_tab_payload(&tab_id, &host_tab_id, nav);
                             self.raw_call(
@@ -611,11 +625,26 @@ impl State {
                         }
                         for entry in entries {
                             let seq = entry.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                            if seq <= before {
+                            let epoch = entry.get("epoch").and_then(Value::as_u64);
+                            let newest_before = rt.console_epoch;
+                            if let Some(epoch) = epoch {
+                                rt.console_epoch = Some(rt.console_epoch.map_or(epoch, |seen| seen.max(epoch)));
+                            }
+                            let older_than_known = epoch.is_some_and(|epoch| newest_before.is_some_and(|newest| epoch < newest));
+                            let stale_document = older_than_known
+                                || match (rt.console_reload_epoch, epoch) {
+                                    (Some(reload), Some(epoch)) => epoch <= reload,
+                                    // The host always tags entries; without the tag this reply
+                                    // cannot prove it is not the document the reload replaced.
+                                    (Some(_), None) => true,
+                                    (None, _) => false,
+                                };
+                            if seq <= before || stale_document {
                                 continue;
                             }
                             rt.console.push(BrowserConsoleEntry {
                                 seq,
+                                epoch,
                                 level: entry.get("level").and_then(Value::as_str).unwrap_or("log").to_owned(),
                                 text: entry.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
                                 source: entry.get("source").and_then(Value::as_str).map(str::to_owned),

@@ -33,6 +33,8 @@ pub enum BrowserWsPending {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserConsoleEntry {
     pub seq: u64,
+    /// The host document epoch this message came from.
+    pub epoch: Option<u64>,
     pub level: String,
     pub text: String,
     pub source: Option<String>,
@@ -86,6 +88,13 @@ pub struct PaneRuntime {
     /// The page generation the console shows, bumped by every reload and host
     /// tab so a reply of an earlier page is dropped.
     pub console_generation: u64,
+    /// The newest host document epoch a tab view or console entry has reported.
+    /// Host `seq` survives navigation, so this is the local lower bound even
+    /// when a commit projection and a console reply arrive out of order.
+    pub console_epoch: Option<u64>,
+    /// The document epoch current when the latest preview navigation started;
+    /// entries of it or an earlier document belong to the page just replaced.
+    pub console_reload_epoch: Option<u64>,
 }
 
 impl PaneRuntime {
@@ -118,6 +127,8 @@ impl PaneRuntime {
             console_cursor: 0,
             console_next_poll: 0.0,
             console_generation: 0,
+            console_epoch: None,
+            console_reload_epoch: None,
         }
     }
 }

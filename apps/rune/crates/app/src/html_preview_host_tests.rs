@@ -163,7 +163,7 @@ fn showing_the_preview_again_clears_the_console_and_the_bar_toggle_opens() {
     let tab = s.html_previews.previews[PATH].tab.clone();
     let rt = s.browser.panes.get_mut(&tab).expect("embedded pane");
     rt.host_tab_id = Some("host-tab".into());
-    rt.console.push(crate::browser_host::BrowserConsoleEntry { seq: 1, level: "log".into(), text: "old".into(), source: None });
+    rt.console.push(crate::browser_host::BrowserConsoleEntry { seq: 1, epoch: Some(1), level: "log".into(), text: "old".into(), source: None });
     rt.console_cursor = 1;
     s.browser_show_preview(&tab, "token", 2);
     let rt = &s.browser.panes[&tab];
@@ -212,4 +212,78 @@ fn a_console_reply_from_before_a_reload_is_dropped() {
     });
     assert!(s.browser.panes[&tab].console.is_empty());
     assert_eq!(s.browser.panes[&tab].console_cursor, 0, "a dropped reply moves no cursor");
+}
+
+#[test]
+fn unread_entries_of_the_document_a_reload_replaces_never_reappear() {
+    use client::ws::{Command, Output};
+
+    let mut s = opened();
+    shown(&s, &[PATH]);
+    s.pump_html_previews(0.0);
+    let tab = s.html_previews.previews[PATH].tab.clone();
+    s.browser.panes.get_mut(&tab).expect("embedded pane").host_tab_id = Some("host-tab".into());
+    let push_view = |s: &mut State, epoch: u64| {
+        s.apply(Output::WatchDelta {
+            watch: troupe_protocol::ws::WsWatchName::BrowserScreencast,
+            scope: "host-tab".into(),
+            delta: json!({
+                "event": "tab_updated",
+                "tabId": "host-tab",
+                "tab": {
+                    "tabId": "host-tab",
+                    "url": "http://127.0.0.1/preview/token/index.html",
+                    "title": "",
+                    "loading": true,
+                    "agentControlled": false,
+                    "epoch": epoch
+                }
+            }),
+        });
+    };
+    let console_call = |s: &State, position| {
+        s.sync
+            .sent
+            .iter()
+            .filter_map(|c| match c {
+                Command::RawCall { call, kind, .. } if kind == "browser_tab_console" => Some(*call),
+                _ => None,
+            })
+            .nth(position)
+            .expect("console poll sent")
+    };
+    push_view(&mut s, 1);
+
+    // The reload clears the panel and starts a navigation. This poll is issued
+    // after that start, while the host still reads the replaced document.
+    s.browser_show_preview(&tab, "token", 2);
+    s.request_browser_console(&tab);
+    s.apply(Output::Reply {
+        call: console_call(&s, 0),
+        result: Ok(Some(json!({
+            "entries": [{ "seq": 1, "epoch": 1, "level": "warn", "text": "old unread" }],
+            "cursor": 1,
+            "more": false,
+            "dropped": 0
+        }))),
+    });
+    assert!(s.browser.panes[&tab].console.is_empty(), "the replaced document's unread entry stays out");
+    assert_eq!(s.browser.panes[&tab].console_cursor, 1, "its host log position is still consumed");
+
+    // The host reports the new document commit (epoch 2); its messages show.
+    push_view(&mut s, 2);
+    s.request_browser_console(&tab);
+    s.apply(Output::Reply {
+        call: console_call(&s, 1),
+        result: Ok(Some(json!({
+            "entries": [{ "seq": 2, "epoch": 2, "level": "log", "text": "new document" }],
+            "cursor": 2,
+            "more": false,
+            "dropped": 0
+        }))),
+    });
+    assert_eq!(
+        s.browser.panes[&tab].console.iter().map(|e| (e.seq, e.text.as_str())).collect::<Vec<_>>(),
+        [(2, "new document")]
+    );
 }
