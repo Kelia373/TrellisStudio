@@ -372,6 +372,49 @@ fn the_palettes_new_browser_tab_leaves_the_ssh_workspace_before_adding_the_tab()
 }
 
 #[test]
+fn the_palettes_new_terminal_leaves_the_quick_chat_view_as_classic_does() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        s.run_command("new-terminal");
+        true
+    });
+    rt.frame(0.1);
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(
+        rt.state.new_chat.quick, None,
+        "the quick chat view does not cover the new terminal"
+    );
+    assert_eq!(
+        rt.state.terms.sessions.spawning.len(),
+        1,
+        "the terminal spawn targets the mounted project tree"
+    );
+}
+
+#[test]
+fn the_palettes_new_browser_tab_leaves_the_quick_chat_view_as_classic_does() {
+    let mut rt = ssh_workspace();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        s.run_command("new-browser-tab");
+        true
+    });
+    rt.frame(0.1);
+    assert!(!rt.state.ssh.model.workspace_open, "the SSH workspace closes");
+    assert_eq!(
+        rt.state.new_chat.quick, None,
+        "the quick chat view does not cover the new browser tab"
+    );
+    assert!(
+        project_tabs(&rt.state)
+            .iter()
+            .any(|tab| matches!(tab, model::workspace::Tab::Browser { .. })),
+        "the browser tab is in the mounted project tree"
+    );
+}
+
+#[test]
 fn the_terminal_and_browser_shortcuts_leave_the_ssh_workspace_before_adding_tabs() {
     for id in ["worktreeOpenTerminal", "newBrowserTab"] {
         let mut rt = ssh_workspace();

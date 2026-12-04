@@ -45,6 +45,7 @@ impl State {
             self.toast_error("Browser unavailable", "Select a project first.");
             return;
         };
+        self.leave_quick_view("new-browser-tab");
         let tab_id = format!("browser-{}", self.workspace.ids().next_id());
         let initial_url = url
             .as_deref()

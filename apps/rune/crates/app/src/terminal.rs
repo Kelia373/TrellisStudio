@@ -127,6 +127,7 @@ impl State {
         self.leave_ssh_workspace_if_open();
         // No working copy path: the spawn's own default folder, as `getDefaultCwdForProject`.
         let Ok(cwd) = self.working_copy_cwd("Opening a terminal") else { return };
+        self.leave_quick_view("new-terminal");
         self.spawn_terminal_in(pane, cwd);
     }
 
