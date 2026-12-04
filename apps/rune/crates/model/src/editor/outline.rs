@@ -91,6 +91,19 @@ fn setext_underline(line: &str) -> Option<u8> {
     }
 }
 
+/// Lines taken by a leading YAML front matter block (`---` through a closing `---` or `...`),
+/// as React's `splitFrontmatter` reads it. An unclosed block is ordinary Markdown.
+fn front_matter_len(lines: &[String]) -> usize {
+    if lines.first().map(|l| l.trim_start_matches('\u{feff}')) != Some("---") {
+        return 0;
+    }
+    lines
+        .iter()
+        .skip(1)
+        .position(|l| l == "---" || l == "...")
+        .map_or(0, |close| close + 2)
+}
+
 /// All headings in `text`, before the panel's depth filter.
 #[must_use]
 pub fn headings(text: &Rope) -> Vec<Heading> {
@@ -98,7 +111,8 @@ pub fn headings(text: &Rope) -> Vec<Heading> {
     let mut out = Vec::new();
     let mut open_fence: Option<(char, usize)> = None;
     let mut previous: Option<(usize, String)> = None;
-    for (i, line) in lines.iter().enumerate() {
+    let skip = front_matter_len(&lines);
+    for (i, line) in lines.iter().enumerate().skip(skip) {
         if let Some((ch, run)) = open_fence {
             let trimmed = line.trim();
             let close_len = trimmed.chars().take_while(|c| *c == ch).count();

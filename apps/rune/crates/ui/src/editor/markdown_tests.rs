@@ -294,3 +294,41 @@ fn a_markdown_file_has_an_outline_panel_whose_rows_jump_and_whose_toggle_hides_i
     assert!(rt.find(&format!("toc-panel-{path}")).is_none(), "toggle hides the panel");
     assert!(!rt.state.toc.open);
 }
+
+#[test]
+fn the_outline_footer_top_is_a_focusable_button_that_returns_to_the_first_line() {
+    let path = "/p/top.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    tap(&mut rt, &format!("toc-row-{path}-2:Install:0"));
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (3, 1));
+    let top = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&format!("toc-top-{path}")))
+        .cloned()
+        .expect("outline footer Top button");
+    assert_eq!(top.role, "button");
+    assert_eq!(top.label.as_deref(), Some("Scroll to top"));
+    assert!(top.focusable, "Top takes keyboard focus");
+    tap(&mut rt, &format!("toc-top-{path}"));
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (1, 1));
+}
+
+#[test]
+fn a_read_only_buffer_keeps_the_phone_save_button_disabled() {
+    let path = "/p/site/index.html";
+    let mut rt = open_html(true);
+    rt.update(|e, _| {
+        e.focused = Some(path.to_owned());
+        e.key(path, &KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
+        let doc = e.docs.docs.get_mut(path).unwrap();
+        assert!(doc.is_dirty());
+        doc.draft_conflict = Some(model::editor::Draft { content: "draft".into(), saved_at: 0.0 });
+        assert!(doc.read_only());
+    });
+    rt.frame(0.016);
+    let save = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("editor-save-{path}"))).expect("phone Save");
+    assert!(!save.focusable, "a disabled Save takes no focus");
+    tap(&mut rt, &format!("editor-save-{path}"));
+    assert!(rt.state.effects.iter().all(|e| !matches!(e, Effect::Write { .. })), "a read-only buffer is not written");
+}

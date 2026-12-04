@@ -76,3 +76,17 @@ fn nested_collapsed_parents_count_rows_like_the_react_outline_model() {
         [("One", 4)]
     );
 }
+
+#[test]
+fn leading_yaml_front_matter_contributes_no_headings() {
+    let all = headings(&rope("---\n# Internal metadata\n---\n\n# Public\n"));
+    assert_eq!(
+        all.iter().map(|h| (h.level, h.text.as_str(), h.line)).collect::<Vec<_>>(),
+        [(1, "Public", 4)]
+    );
+    let dots = headings(&rope("---\ntitle: x\n# Hidden\n...\n## Shown\n"));
+    assert_eq!(dots.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["Shown"]);
+    // An unclosed block is not front matter, and a later `---` is a setext/thematic line.
+    let open = headings(&rope("---\n# Kept\n"));
+    assert_eq!(open.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(), ["Kept"]);
+}

@@ -109,6 +109,7 @@ pub fn view_with<S: 'static>(s: &S, get: Get<S>, lens: Lens<S>, t: &'static Toke
         phone: host.phone,
         dirty: doc.is_dirty(),
         saving: doc.saving.is_some(),
+        read_only: doc.read_only(),
     };
     if pane.markdown {
         body = body.child(super::markdown::toolbar(t, lens, path, pane.preview, shell, editors.toc.open));

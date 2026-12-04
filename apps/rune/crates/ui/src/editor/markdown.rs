@@ -148,6 +148,8 @@ pub(super) struct Shell {
     pub phone: bool,
     pub dirty: bool,
     pub saving: bool,
+    /// A locked buffer (an unresolved draft conflict, or not loaded): Save stays disabled.
+    pub read_only: bool,
 }
 
 /// The toolbar of a Markdown file (`EditorToolbar`): its folder and name, the
@@ -223,14 +225,14 @@ fn bar<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, switch: El, sh
 }
 
 /// The mobile shell's explicit Save (`EditorToolbar`): 44 px touch target, disabled until
-/// the buffer is dirty and while its write is in flight.
+/// the buffer is dirty, while its write is in flight, and while the buffer is read-only.
 fn save_button<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, shell: Shell) -> El {
     if !shell.phone {
         return el();
     }
     let c = &t.colors;
-    let enabled = shell.dirty && !shell.saving;
-    let ink = if shell.dirty { c.foreground } else { c.muted_foreground };
+    let enabled = shell.dirty && !shell.saving && !shell.read_only;
+    let ink = if enabled { c.foreground } else { c.muted_foreground };
     let label = format!("Save {}", path.rsplit(['/', '\\']).next().unwrap_or(path));
     let saved = path.to_owned();
     let mut button = row()
@@ -244,7 +246,13 @@ fn save_button<S: 'static>(t: &'static Tokens, lens: Lens<S>, path: &str, shell:
         .center()
         .gap(4.0)
         .radius(8.0)
-        .help(if shell.dirty { "Save file".to_owned() } else { "No unsaved changes".to_owned() })
+        .help(if shell.read_only {
+            "Read-only".to_owned()
+        } else if shell.dirty {
+            "Save file".to_owned()
+        } else {
+            "No unsaved changes".to_owned()
+        })
         .child(rune::icon(&theme::icons::SAVE, 12.0).color(ink).a11y_hidden())
         .child(text("Save").font(sans(15.0, 400.0, 20.0)).color(ink));
     if enabled {

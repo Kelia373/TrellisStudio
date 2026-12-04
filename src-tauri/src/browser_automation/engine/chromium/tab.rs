@@ -12,6 +12,7 @@ use tauri::Url;
 use tokio::sync::{mpsc, oneshot};
 
 use super::browser::Browser;
+use super::console_scope::ConsoleScope;
 use super::perimeter::Policy;
 use super::pipe::CdpEvent;
 use super::BrowserSource;
@@ -40,6 +41,8 @@ pub struct Tab {
     downloads: Mutex<HashMap<String, PathBuf>>,
     /// CDP observation state; console parsing shares the network tracker type.
     observed: Mutex<NetworkTracker>,
+    /// The main frame's page contexts; child-frame console calls stay out.
+    console_scope: Mutex<ConsoleScope>,
 }
 
 impl Tab {
@@ -238,6 +241,7 @@ impl Tabs {
             ended: Mutex::new(Some(ended_rx)),
             downloads: Mutex::new(HashMap::new()),
             observed: Mutex::new(NetworkTracker::default()),
+            console_scope: Mutex::new(ConsoleScope::default()),
         });
         self.open.lock().insert(label.to_string(), tab.clone());
         self.source.tab_opened(label);
@@ -429,7 +433,18 @@ fn on_event(tabs: &Arc<Tabs>, tab: &Arc<Tab>, event: CdpEvent) -> bool {
             }
         }
         "Page.loadEventFired" => tab.events.publish(TabEvent::LoadFinished),
+        "Runtime.executionContextCreated"
+        | "Runtime.executionContextDestroyed"
+        | "Runtime.executionContextsCleared" => {
+            tab.console_scope
+                .lock()
+                .track(&tab.target, &event.method, params);
+        }
         "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded" => {
+            if !tab.console_scope.lock().admits(&event.method, params) {
+                log::trace!("[chromium] console event outside the main frame dropped");
+                return true;
+            }
             let observed = cdp::observe::parse(&mut tab.observed.lock(), "", &event.method, params);
             if let Observed::Console(entry) = observed {
                 tab.events.publish(TabEvent::Console(entry));

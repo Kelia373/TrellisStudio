@@ -450,9 +450,27 @@ pub(super) fn panel<S: 'static>(
                 ),
         )
         .child(
-            text("Top")
-                .font(sans(12.0, 400.0, 16.0))
-                .color(c.muted_foreground),
+            // `OutlineFooter`'s "Scroll to top" button: back to the first line.
+            row()
+                .key(format!("toc-top-{path}"))
+                .role("button")
+                .label("Scroll to top")
+                .h(24.0)
+                .px(6.0)
+                .gap(4.0)
+                .items_center()
+                .radius(6.0)
+                .hover(c.secondary)
+                .focusable(true)
+                .focus_ring(2.0, 0.0, c.focus_ring)
+                .cursor(Cursor::Pointer)
+                .on_press_tx(jump(lens, path.to_owned(), 0))
+                .child(icon(&theme::icons::ARROW_UP, 12.0).color(c.muted_foreground).a11y_hidden())
+                .child(
+                    text("Top")
+                        .font(sans(12.0, 400.0, 16.0))
+                        .color(c.muted_foreground),
+                ),
         );
     row()
         .key(format!("toc-panel-wrap-{path}"))
