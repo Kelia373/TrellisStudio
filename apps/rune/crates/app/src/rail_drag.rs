@@ -70,7 +70,7 @@ impl State {
             Phase::Down => self.workspace.begin_chat_drag(session_id, point),
             Phase::Move => {
                 let geometry = Rc::clone(&self.rail.drag.geometry.borrow());
-                if self.workspace.move_chat_drag(point, d.dx.hypot(d.dy), &geometry) {
+                if self.workspace.move_chat_drag(point, [d.dx, d.dy], &geometry) {
                     log::info!("[rail] {}drag chat", if peek_project.is_some() { "peek " } else { "" });
                     // A drag from the collapsed rail closes its peek (`closePeekAfterDragStart`).
                     if self.rail.collapsed_drawn.get() {

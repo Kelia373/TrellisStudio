@@ -15,7 +15,7 @@ use crate::paint::shadows;
 use crate::type_::sans;
 
 /// How far a pressed tab moves before it drags.
-use super::SLOP;
+use super::past_slop;
 
 pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
@@ -304,7 +304,7 @@ pub(super) fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab, l
                 let fullscreen = ws.tree().fullscreen_pane_id.clone();
                 if let Some(drag) = ws.drag.as_mut() {
                     drag.point = point;
-                    drag.moving |= d.dx.hypot(d.dy) >= SLOP;
+                    drag.moving |= past_slop(d.dx, d.dy);
                     if drag.moving {
                         drag.target = geometry.target(point, fullscreen.as_deref());
                     }

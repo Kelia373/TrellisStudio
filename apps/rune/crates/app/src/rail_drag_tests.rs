@@ -337,3 +337,41 @@ fn a_drag_from_an_expanded_chat_peek_keeps_a_row_past_the_first_few_until_the_dr
     assert!(chat_pane(&rt, "chat-6").is_some_and(|p| p != pane), "the drop split off a pane for it");
     assert!(!rt.state.rail.drag.peek_shows_all(), "the retained expansion goes with the drag");
 }
+
+/// Press `chat-1`'s row and move it by `(dx, dy)`, releasing there; returns whether the drag
+/// had engaged just before the release.
+fn nudge(rt: &mut Runtime<State>, dx: f32, dy: f32) -> bool {
+    let (x, y) = rt.find("rail-chat-chat-1").expect("row");
+    let mut engaged = false;
+    drag(rt, "rail-chat-chat-1", (x + dx, y + dy), |rt| engaged = rt.state.workspace.dragged_chat().is_some());
+    assert!(rt.state.workspace.chat_drag.is_none(), "no drag state outlives the release");
+    engaged
+}
+
+#[test]
+fn a_diagonal_nudge_within_the_click_slop_is_a_click_not_a_drag() {
+    // 4.95 pt of travel, but under 4 pt on each axis: rune's release is a click, so the drag
+    // must not engage (it used to, and the click opened the chat as well).
+    let mut rt = desktop();
+    let before = rt.state.workspace.root().clone();
+    assert!(!nudge(&mut rt, 3.5, 3.5), "no drag within the per-axis slop");
+    assert!(!present(&rt, &format!("drop-zones-{}", first_pane(&rt))), "no drop zones left lit");
+    assert!(chat_pane(&rt, "chat-1").is_some(), "the press is a click and opens the chat once");
+    let tabs = store::leaves(rt.state.workspace.root()).iter().flat_map(|l| l.tabs.iter()).filter(|t| t.id() == "chat-chat-1").count();
+    assert_eq!(tabs, 1);
+    assert_ne!(rt.state.workspace.root(), &before);
+
+    // On the slop exactly (4, 0): still a click.
+    let mut rt = desktop();
+    assert!(!nudge(&mut rt, 4.0, 0.0), "4 pt on one axis is still within the slop");
+    assert!(chat_pane(&rt, "chat-1").is_some(), "a click opens the chat");
+}
+
+#[test]
+fn a_nudge_past_the_slop_on_one_axis_drags_and_opens_nothing() {
+    let mut rt = desktop();
+    let before = rt.state.workspace.root().clone();
+    assert!(nudge(&mut rt, 5.0, 0.0), "5 pt across drags");
+    assert_eq!(chat_pane(&rt, "chat-1"), None, "released inside the row: a drag is not a click");
+    assert_eq!(rt.state.workspace.root(), &before, "and places nothing");
+}

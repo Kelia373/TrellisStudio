@@ -4,7 +4,7 @@
 
 use model::workspace::Position;
 
-use super::{DropTarget, Geometry, SLOP, Workspace};
+use super::{DropTarget, Geometry, Workspace, past_slop};
 
 /// A rail chat row under the pointer (`DragPayload { type: 'chat' }`), from press to release.
 /// No tab exists for it until it lands: the release places the chat (`openAgentChatPlaced`).
@@ -24,17 +24,18 @@ impl Workspace {
         self.chat_drag = Some(ChatDrag { session_id: session_id.to_owned(), point, moving: false, target: None });
     }
 
-    /// The pointer moved `travel` points from the press to `point`: past the slop the row drags
+    /// The pointer moved `travel` (dx, dy) points from the press to `point`: past the slop
+    /// ([`past_slop`], the same test that stops the release being a click) the row drags
     /// and the target under the pointer (from `geometry`, the last layout) lights up. True on
     /// the move that started the drag.
-    pub fn move_chat_drag(&mut self, point: [f32; 2], travel: f32, geometry: &Geometry) -> bool {
+    pub fn move_chat_drag(&mut self, point: [f32; 2], travel: [f32; 2], geometry: &Geometry) -> bool {
         let fullscreen = self.store.tree.fullscreen_pane_id.clone();
         let Some(drag) = self.chat_drag.as_mut() else {
             return false;
         };
         let was = drag.moving;
         drag.point = point;
-        drag.moving |= travel >= SLOP;
+        drag.moving |= past_slop(travel[0], travel[1]);
         if drag.moving {
             drag.target = geometry.target(point, fullscreen.as_deref());
         }
