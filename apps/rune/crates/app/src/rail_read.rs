@@ -31,6 +31,11 @@ pub struct ReadMarks {
     /// The newest point sent per chat: in flight, waiting for a resend, or answered.
     pub(crate) sent: BTreeMap<String, TurnEnd>,
     pub(crate) retries: Vec<Retry>,
+    /// Points whose resends ran out, per chat, while it stays shown and attended. React's
+    /// effect only runs again when something changes; Rune's marker runs every frame, so this
+    /// keeps it from starting the resends over until the chat is shown again or a newer turn
+    /// end arrives.
+    pub(crate) exhausted: BTreeMap<String, TurnEnd>,
 }
 
 /// `isAfter`: no point yet, another epoch, or a later seq in the same one.
@@ -44,15 +49,21 @@ impl State {
     /// sent again.
     pub(crate) fn rail_read_marker(&mut self) {
         if !(self.notify.focused && self.notify.visible) {
+            self.rail.read.exhausted.clear();
             return;
         }
-        for session_id in self.viewing() {
+        let viewing = self.viewing();
+        self.rail.read.exhausted.retain(|id, _| viewing.contains(id));
+        for session_id in viewing {
             let Some(point) = self.rail.live.activity.get(&session_id).filter(|r| r.unread).and_then(|r| r.turn_end.clone()) else {
                 continue;
             };
-            if !is_after(&point, self.rail.read.sent.get(&session_id)) {
+            if !is_after(&point, self.rail.read.sent.get(&session_id))
+                || self.rail.read.exhausted.get(&session_id) == Some(&point)
+            {
                 continue;
             }
+            self.rail.read.exhausted.remove(&session_id);
             self.rail.read.sent.insert(session_id.clone(), point.clone());
             self.send_chat_read(session_id, point, 0);
         }
@@ -67,13 +78,14 @@ impl State {
     }
 
     /// The host's answer to `mark_chat_read`: a failure is logged and resent after a delay, a
-    /// few times; once the resends run out, the next show sends it again.
+    /// few times; once the resends run out, the next show (or a newer turn end) sends again.
     pub(crate) fn chat_read_replied(&mut self, session_id: String, point: TurnEnd, attempt: usize, result: Result<Option<Value>, WsError>) {
         let Err(e) = result else { return };
         log::warn!("[rail] mark_chat_read failed for a chat at seq {}: {}: {}", point.seq, e.code, e.message);
         if attempt == RETRY_DELAYS.len() {
             if self.rail.read.sent.get(&session_id) == Some(&point) {
                 self.rail.read.sent.remove(&session_id);
+                self.rail.read.exhausted.insert(session_id, point);
             }
             return;
         }

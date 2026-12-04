@@ -121,3 +121,32 @@ fn a_failed_mark_is_resent_after_a_second_while_still_unread() {
     assert_eq!(marks(&s).len(), 2);
     assert!(s.rail.read.sent.is_empty());
 }
+
+#[test]
+fn spent_resends_wait_for_the_next_show_or_a_newer_turn_end() {
+    let mut s = watched(json!({ "chat-2": record(false, true, Some(4)) }));
+    show(&mut s, "chat-2");
+    s.rail_read_marker();
+    let fail = |call| Output::Reply { call, result: Err(WsError { code: "TIMEOUT".into(), message: "slow".into(), details: None }) };
+    let mut now = 0.0;
+    for _ in 0..3 {
+        s.apply(fail(marks(&s).last().unwrap().0));
+        let due = s.rail_read_tick(now).unwrap();
+        now = due;
+        s.rail_read_tick(now);
+    }
+    assert_eq!(marks(&s).len(), 4, "the first send and three resends");
+    s.apply(fail(marks(&s)[3].0));
+    for _ in 0..3 {
+        s.rail_read_marker();
+        assert_eq!(s.rail_read_tick(now), None);
+    }
+    assert_eq!(marks(&s).len(), 4, "no new round while the chat stays shown");
+    // Shown again: one new send.
+    s.new_chat.quick = None;
+    s.rail_read_marker();
+    show(&mut s, "chat-2");
+    s.rail_read_marker();
+    assert_eq!(marks(&s).len(), 5);
+    assert_eq!(payloads(&s)[4], json!({ "sessionId": "chat-2", "seq": 4, "logEpoch": "e1" }));
+}
