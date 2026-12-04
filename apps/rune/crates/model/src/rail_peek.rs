@@ -1,0 +1,100 @@
+//! The collapsed rail's hover panels (`RailHoverPanel`, a Radix hover card): a project's chat
+//! peek and a project's icon card. Each opens [`OPEN_DELAY`] after the pointer comes to rest on
+//! its trigger and closes [`CLOSE_DELAY`] after the pointer leaves both the trigger and the
+//! panel, so the pointer can cross the gap between them. One panel shows at a time.
+
+/// `RAIL_HOVER_OPEN_DELAY`: the rail's hover intent, in seconds.
+pub const OPEN_DELAY: f64 = 0.4;
+/// `RAIL_HOVER_CLOSE_DELAY`: the pause before a left panel closes, in seconds.
+pub const CLOSE_DELAY: f64 = 0.1;
+
+/// What a hover panel shows, by project id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The chat peek: the project row and its chats drawn expanded.
+    Chats(String),
+    /// The project icon's card: name, worktree, diff stat and crash.
+    Card(String),
+}
+
+/// The hover panels' state. Times are the app clock in seconds.
+#[derive(Clone, Debug, Default)]
+pub struct Peek {
+    shown: Option<Target>,
+    /// A trigger the pointer rests on, and when its panel opens.
+    pending: Option<(Target, f64)>,
+    /// When the shown panel closes, once the pointer left it and its trigger.
+    closing: Option<f64>,
+}
+
+impl Peek {
+    #[must_use]
+    pub fn shown(&self) -> Option<&Target> {
+        self.shown.as_ref()
+    }
+
+    /// The pointer entered (`on`) or left `target`'s trigger.
+    pub fn hover(&mut self, target: Target, on: bool, now: f64) {
+        let is_shown = self.shown.as_ref() == Some(&target);
+        if on {
+            if is_shown {
+                self.closing = None;
+            } else {
+                self.pending = Some((target, now + OPEN_DELAY));
+                if self.shown.is_some() && self.closing.is_none() {
+                    self.closing = Some(now + CLOSE_DELAY);
+                }
+            }
+            return;
+        }
+        if self.pending.as_ref().is_some_and(|(t, _)| *t == target) {
+            self.pending = None;
+        }
+        if is_shown {
+            self.closing = Some(now + CLOSE_DELAY);
+        }
+    }
+
+    /// The pointer entered (`on`) or left the shown panel.
+    pub fn panel_hover(&mut self, on: bool, now: f64) {
+        if self.shown.is_none() {
+            return;
+        }
+        self.closing = if on { None } else { Some(now + CLOSE_DELAY) };
+    }
+
+    /// Closes at once (a chat opened from the peek, the rail expanded).
+    pub fn close(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Opens or closes what came due. `hold` keeps the shown panel up past its close (a row
+    /// menu opened from it). True when what shows changed.
+    pub fn tick(&mut self, now: f64, hold: bool) -> bool {
+        let before = self.shown.clone();
+        if self.closing.is_some_and(|at| now >= at) && !hold {
+            self.closing = None;
+            self.shown = None;
+        }
+        if let Some((target, at)) = self.pending.take() {
+            if now >= at {
+                self.shown = Some(target);
+                self.closing = None;
+            } else {
+                self.pending = Some((target, at));
+            }
+        }
+        self.shown != before
+    }
+
+    /// When [`Self::tick`] next has work.
+    #[must_use]
+    pub fn next(&self) -> Option<f64> {
+        let pending = self.pending.as_ref().map(|(_, at)| *at);
+        [pending, self.closing].into_iter().flatten().reduce(f64::min)
+    }
+}
+
+#[cfg(test)]
+#[path = "rail_peek_tests.rs"]
+mod tests;

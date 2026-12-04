@@ -79,6 +79,8 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     let size = cx.layout_size(ROOT);
     let phone = size.is_some_and(|[w, _]| w <= PHONE_MAX_WIDTH);
     let window = size.map_or((1280.0, 800.0), |[w, h]| (w, h));
+    // The collapsed rail's hover panels and diff stat watches exist only on the desktop.
+    s.rail.collapsed_drawn.set(!phone && !s.layout.record.rail_expanded);
     let root = row().key(ROOT).w_full().h_full().fill(t.colors.background);
     if let Some(screen) = crate::first_run_view::screen(s, t, phone, layer) {
         // Onboarding's project step opens the new project modal over its screen.
@@ -178,7 +180,7 @@ fn desktop_frame(
 ) -> Vec<El> {
     let expanded = s.layout.record.rail_expanded;
     let side = s.layout.record.side_panel_visible && s.active_project().is_some();
-    let mut parts = vec![rail(s, t, !expanded, s.width(Edge::Rail) as f32, layer)];
+    let mut parts = vec![rail(s, t, !expanded, cx.is_reduced_motion(), s.width(Edge::Rail) as f32, layer)];
     let mut shell_row = row()
         .key("shell-row")
         .grow(1.0)
@@ -231,7 +233,7 @@ fn resize(edge: Edge, sign: f32) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 's
     }
 }
 
-fn rail(s: &State, t: &'static Tokens, collapsed: bool, width: f32, layer: &mut Vec<El>) -> El {
+fn rail(s: &State, t: &'static Tokens, collapsed: bool, still: bool, width: f32, layer: &mut Vec<El>) -> El {
     let width = if collapsed { COLLAPSED_RAIL } else { width };
     let mut nav = col()
         .key("shell-rail")
@@ -241,7 +243,7 @@ fn rail(s: &State, t: &'static Tokens, collapsed: bool, width: f32, layer: &mut 
         .h_full()
         .clip_rounded(0.0)
         .fill(t.colors.background)
-        .child(crate::rail_view::body(s, t, collapsed, (!collapsed).then(|| rail_toggle(t, true)), layer));
+        .child(crate::rail_view::body(s, t, collapsed, still, (!collapsed).then(|| rail_toggle(t, true)), layer));
     if !collapsed {
         nav = nav.child(
             shell::resize_handle(t, "Resize projects rail")

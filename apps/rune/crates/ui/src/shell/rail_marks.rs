@@ -95,6 +95,40 @@ pub fn rail_chat_trail(t: &Tokens, state: LiveState, age: &str) -> El {
     }
 }
 
+/// `RailChatStatusDot`: the collapsed rail's status on a chat icon's bottom-right corner, where
+/// the trail is hidden. A 10 px rail-coloured disc holding an 8 px spinner while a turn runs,
+/// else the 6 px needs-you or finished dot ringed in the rail colour; None when idle. Keyed
+/// `rail-chat-status-<state>`; decorative, since the row's accessible name says the state.
+#[must_use]
+pub fn chat_status_dot(t: &Tokens, state: LiveState, still: bool) -> Option<El> {
+    let c = &t.colors;
+    if state == LiveState::Running {
+        return Some(
+            row()
+                .key("rail-chat-status-running")
+                .absolute(8.0, 8.0)
+                .size(10.0, 10.0)
+                .radius(5.0)
+                .center()
+                .fill(c.background)
+                .a11y_hidden()
+                .child(Spinner::new().size(8.0).decorative().build(c.primary, still)),
+        );
+    }
+    let fill = status_dot_fill(t, state)?;
+    let name = if state == LiveState::NeedsYou { "needs-you" } else { "done" };
+    // The 1.5 px ring in the rail colour keeps the dot apart from the glyph.
+    Some(
+        el().key(format!("rail-chat-status-{name}"))
+            .absolute(8.5, 8.5)
+            .size(9.0, 9.0)
+            .radius(4.5)
+            .fill(fill)
+            .border(1.5, c.background)
+            .a11y_hidden(),
+    )
+}
+
 /// `ChatRowTrail` (the phone drawer's `RecentsStatus`): the running spinner, the "Needs you"
 /// pill, or the "New" mark; nothing when idle.
 pub fn phone_chat_status(t: &Tokens, state: LiveState) -> Option<El> {

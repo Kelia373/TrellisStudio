@@ -165,6 +165,8 @@ mod rail_live;
 mod rail_read;
 mod rail_live_view;
 mod rail_menus;
+mod rail_peek;
+mod rail_peek_view;
 mod mcp_catalog;
 mod mcp_card;
 #[cfg(test)]
@@ -690,12 +692,15 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_html_preview = state.pump_html_previews(now);
     let next_terminal_layout = state.terminal_layout_tick();
     let (live_changed, next_live) = state.rail_live_tick(now);
+    let (peek_changed, next_peek) = state.rail_peek_tick(now);
+    changed |= peek_changed;
     state.rail_read_marker();
     let next_read = state.rail_read_tick(now);
     changed |= live_changed;
     let waits = [
         next_terminal_layout,
         next_live,
+        next_peek,
         next_read,
         next_html_preview,
         state.toasts.next_expiry(),

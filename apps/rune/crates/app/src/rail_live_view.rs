@@ -70,12 +70,17 @@ pub(crate) fn project_label(project: &Project, active: bool, crashed: bool) -> S
 /// or the stack of a chat that ran with two or more. `cutout` is the row's surface; `phone`
 /// draws the stack's "+N" at the phone's 15 px.
 pub(crate) fn chat_icon(s: &State, t: &'static Tokens, chat: &Chat, cutout: rune::Color, size: f32, phone: bool) -> El {
+    chat_icon_in(s, t, chat, cutout, size, phone, false)
+}
+
+/// [`chat_icon`]; `collapsed` (the collapsed rail) drops a big stack's "+N".
+pub(crate) fn chat_icon_in(s: &State, t: &'static Tokens, chat: &Chat, cutout: rune::Color, size: f32, phone: bool, collapsed: bool) -> El {
     let agents = s.chat_agents(&chat.session_id);
     if agents.len() < 2 {
         let data = crate::agent_icons::chat_data(s, &chat.session_id);
         return row().size(14.0, 14.0).shrink().center().child(crate::agent_icons::view(s, t, &data, size));
     }
-    shell::agent_stack(t, agents.len(), false, if phone { 15.0 } else { 12.0 }, cutout, |i, px| {
+    shell::agent_stack(t, agents.len(), collapsed, if phone { 15.0 } else { 12.0 }, cutout, |i, px| {
         let data = crate::agent_icons::agent_ref_data(s, &agents[i], None);
         crate::agent_icons::view(s, t, &data, px)
     })

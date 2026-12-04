@@ -80,6 +80,13 @@ pub struct RailUi {
     pub live: crate::rail_live::Live,
     /// The read markers this client sent (`chat-read-sync.ts`).
     pub read: crate::rail_read::ReadMarks,
+    /// The collapsed rail's hover panels (`rail_peek`).
+    pub peek: model::rail_peek::Peek,
+    /// Whether the last frame drew the desktop rail collapsed (the hover panels and the diff
+    /// stat watches exist only then).
+    pub collapsed_drawn: std::cell::Cell<bool>,
+    /// The working copies the collapsed rail watches for its project cards' diff stat.
+    pub stat_watches: std::collections::BTreeSet<String>,
 }
 
 impl State {
