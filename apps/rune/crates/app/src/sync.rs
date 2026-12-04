@@ -90,6 +90,9 @@ pub(crate) enum Pending {
         record: Option<Value>,
     },
     WriteWorkspace(String),
+    /// A chat's thread-note record.
+    ReadNotes(String),
+    WriteNotes(String),
     /// A session payload the model's history read asked for (`get_session_payload`).
     Payload(Box<model::acp::Effect>),
     /// The agent configs (`acp/agents`).
@@ -148,6 +151,8 @@ pub(crate) enum Pending {
     AccountChip(Box<crate::composer_accounts::ChipCall>),
     /// A limit dock's `set_*_resume`.
     LimitResume(Box<crate::limits::ResumeCall>),
+    /// A project's GitHub chat links read or write.
+    GithubLinks(crate::github_handoff::LinksCall),
 }
 
 /// A device read: not answered yet, or answered (`None` when the key is empty).
@@ -215,6 +220,7 @@ impl State {
             self.new_project_link_replaced();
         }
         self.host = Some(host);
+        self.whats_new_start();
         self.begin();
         self.link_previews_tick();
     }
@@ -419,12 +425,14 @@ impl State {
             match tag {
                 crate::host::Fetch::Skills(root) => self.skills_listed(root, result),
                 crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
+                crate::host::Fetch::ReleaseNotes => self.whats_new_fetched(result),
                 crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
                 crate::host::Fetch::ProjectIcon { project, path } => self.project_icon_fetched(project, path, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
                 crate::host::Fetch::Github(task) => self.github_replied(task, result),
+                crate::host::Fetch::GithubHandoff(tag) => self.github_handoff_fetched(tag, result),
                 crate::host::Fetch::History(tag) => self.history_replied(tag, result),
                 crate::host::Fetch::Settings(tag) => self.idle_replied(tag, result),
                 crate::host::Fetch::Policy(tag) => self.policy_fetched(tag, result),
@@ -435,6 +443,7 @@ impl State {
                 crate::host::Fetch::Mcp(effect) => self.mcp_fetched(*effect, result),
                 crate::host::Fetch::McpPoll(url) => self.mcp_polled(&url, result),
                 crate::host::Fetch::BugReport(step) => self.bug_report_fetched(step, result),
+                crate::host::Fetch::About(tag) => self.about_fetched(tag, result),
                 crate::host::Fetch::Catalog(tag) => self.catalog_fetched(tag, result),
                 crate::host::Fetch::Automation(tag) => self.automation_replied(tag, result),
                 crate::host::Fetch::Canvas(tag) => self.canvas_fetched(tag, result),
@@ -703,6 +712,7 @@ impl State {
             Pending::SessionCommand(effect) => self.session_command_settled(*effect, result),
             Pending::AccountChip(call) => self.account_chip_answered(*call, result),
             Pending::LimitResume(call) => self.limit_resume_answered(*call, result),
+            Pending::GithubLinks(call) => self.github_links_replied(call, result),
             Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
             Pending::ListChats => self.chats_listed(result),
             Pending::IndexReload(effect) => self.index_reloaded(*effect, result),
@@ -795,6 +805,8 @@ impl State {
                 }
             }
             Pending::Payload(effect) => self.history_payload_read(*effect, result),
+            Pending::ReadNotes(chat) => self.notes_loaded(chat, result),
+            Pending::WriteNotes(chat) => self.notes_written(chat, result),
             Pending::WriteWorkspace(project_id) => {
                 if let Err(e) = result {
                     log::warn!(
@@ -843,6 +855,16 @@ impl State {
         self.project_settings_check_target();
     }
 
+    /// Activate a project workspace. A bulk close's writes may still be on the wire when its
+    /// project is left; forget that operation here so its completion cannot resolve a dialog
+    /// opened in the project being entered.
+    pub(crate) fn activate_workspace(&mut self, project_id: &str, hydrated: Option<persistence::Hydrated>) {
+        if self.workspace.project() != Some(project_id) && self.editor_host.bulk.take().is_some() {
+            log::warn!("[editor] abandoned bulk close saves: the project switched while they were in flight");
+        }
+        self.workspace.activate(project_id, hydrated);
+    }
+
     /// Bring the selected project's tree on screen: its parked tree at once, else after its
     /// record is read. The project being left is saved first.
     fn show_active_project(&mut self) {
@@ -859,7 +881,7 @@ impl State {
         self.flush_drafts();
         self.persist_workspace();
         if self.workspace.has_tree(&project_id) {
-            self.workspace.activate(&project_id, None);
+            self.activate_workspace(&project_id, None);
             return;
         }
         self.sync.reading = Some(project_id.clone());
@@ -904,7 +926,7 @@ impl State {
         }
         self.flush_drafts();
         self.persist_workspace();
-        self.workspace.activate(project_id, Some(hydrated));
+        self.activate_workspace(project_id, Some(hydrated));
         if self.active_project().map(|p| p.id.as_str()) != Some(project_id) {
             self.show_active_project();
         }
@@ -942,6 +964,10 @@ impl State {
                 }
                 ui::workspace::Request::DetectShells => self.detect_shells(),
                 ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
+                ui::workspace::Request::RenameTerminal { terminal_id, name } => self.rename_terminal(&terminal_id, &name),
+                ui::workspace::Request::KillTerminal { terminal_id } => self.kill_terminal_process(&terminal_id),
+                ui::workspace::Request::ReloadChat { session_id } => self.reload_chat(&session_id),
+                ui::workspace::Request::SaveAndCloseBulk { token, tabs } => self.save_and_close_bulk(token, tabs),
             }
         }
         asked

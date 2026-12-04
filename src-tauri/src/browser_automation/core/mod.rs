@@ -517,19 +517,43 @@ impl BrowserHost for DesktopBrowserHost {
         Box::pin(async move {
             let value = self
                 .engine
-                .evaluate(
-                    label,
-                    engine::assets::drain_annotation_outbox(
-                        "termul-agentation-host",
-                        "data-troupe-outbox",
-                    ),
-                )
+                .evaluate(label, engine::assets::drain_annotation_outbox())
                 .await
                 .map_err(|err| format!("outbox drain failed: {:?}", err.kind))?;
             Ok(match value {
                 serde_json::Value::Array(items) => items,
                 _ => Vec::new(),
             })
+        })
+    }
+
+    fn mount_annotation_overlay<'a>(
+        &'a self,
+        label: &'a str,
+        nonce: &'a str,
+        endpoint: Option<&'a str>,
+    ) -> HostFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let script = engine::assets::mount_annotation_overlay(label, nonce, endpoint);
+            match self.engine.evaluate(label, script).await {
+                Ok(serde_json::Value::Bool(true)) => Ok(()),
+                Ok(_) => Err("annotation overlay did not mount".to_string()),
+                Err(err) => Err(format!("annotation overlay mount failed: {:?}", err.kind)),
+            }
+        })
+    }
+
+    fn annotation_command<'a>(
+        &'a self,
+        label: &'a str,
+        command: serde_json::Value,
+    ) -> HostFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let script = engine::assets::annotation_command(command);
+            match self.engine.evaluate(label, script).await {
+                Ok(value) => Ok(value == serde_json::Value::Bool(true)),
+                Err(err) => Err(format!("annotation command failed: {:?}", err.kind)),
+            }
         })
     }
 

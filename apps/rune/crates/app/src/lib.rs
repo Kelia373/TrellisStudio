@@ -121,6 +121,10 @@ mod git_history_tests;
 mod git_tests;
 mod git_view;
 mod github;
+mod github_handoff;
+mod github_handoff_pr;
+mod github_handoff_view;
+mod github_checks_view;
 mod github_item_view;
 mod github_logic;
 #[cfg(test)]
@@ -140,6 +144,8 @@ mod limits;
 mod new_chat;
 #[cfg(test)]
 mod new_chat_tests;
+mod notes;
+mod notes_view;
 mod notify;
 #[cfg(test)]
 mod notify_tests;
@@ -172,7 +178,10 @@ mod project_accounts;
 mod project_accounts_tests;
 mod rail_view;
 mod settings;
+#[cfg(target_arch = "wasm32")]
+mod settings_agent_icon_web;
 mod settings_agents;
+mod settings_agents_custom;
 mod settings_accounts;
 mod settings_browser;
 #[cfg(test)]
@@ -188,7 +197,13 @@ mod settings_mcp_dialog;
 mod settings_mcp_json;
 mod settings_pages;
 mod settings_profiles;
+mod settings_about;
+#[cfg(test)]
+mod settings_about_tests;
+mod settings_server;
 mod settings_shortcuts;
+mod updater;
+mod updater_view;
 mod settings_subagent_picker;
 mod settings_subagents;
 #[cfg(test)]
@@ -216,6 +231,7 @@ mod view;
 mod worktree_launch;
 #[cfg(test)]
 mod worktree_launch_tests;
+pub mod whats_new;
 mod worktree_switcher;
 mod worktrees;
 mod worktrees_view;
@@ -236,7 +252,8 @@ pub use host::Host;
 pub use model::notify as notifications;
 pub use notify::{Notifier, set_notifier};
 pub use explorer_host::{Openers as ExplorerOpeners, set_openers as set_explorer_openers};
-pub use settings_shortcuts::set_switch_back;
+pub use settings_about::{LogActions, set_build_version, set_log_actions, set_switch_back};
+pub use updater::{UpdaterHooks, set_updater};
 pub use view::view;
 
 /// What the window shows.
@@ -347,6 +364,8 @@ pub struct State {
     pub(crate) sync: sync::Sync,
     /// The Report a Bug dialog.
     pub bug: bug_report::BugReportUi,
+    /// Settings → About: the web client's server settings and the log copy.
+    pub about: settings_server::AboutUi,
     /// The web client's setup wizard, token screen and first-run onboarding.
     pub first_run: first_run::FirstRun,
     /// The snapshots page, its dialogs and `model::snapshots`.
@@ -372,6 +391,10 @@ pub struct State {
     pub notify: notify::NotifyUi,
     /// The Import chats dialog.
     pub import_ui: import_chats::ImportChatsUi,
+    /// The desktop What's New check and modal.
+    pub whats_new: whats_new::WhatsNewUi,
+    /// The desktop updater (`updater`); idle on the web.
+    pub updater: model::updater::Updater,
     /// The window's waker, kept for `reload`.
     pub(crate) waker: Option<Waker>,
 }
@@ -444,6 +467,7 @@ impl Default for State {
             agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
+            about: settings_server::AboutUi::default(),
             first_run: first_run::FirstRun::default(),
             snapshots: snapshots::SnapshotsUi::default(),
             ssh: ssh::SshUi::default(),
@@ -457,6 +481,8 @@ impl Default for State {
             busy: project_busy::BusyUi::default(),
             notify: notify::NotifyUi::default(),
             import_ui: import_chats::ImportChatsUi::default(),
+            whats_new: whats_new::WhatsNewUi::default(),
+            updater: model::updater::Updater::default(),
             waker: None,
         }
     }
@@ -560,6 +586,7 @@ pub fn reload(state: &mut State) {
 
 fn setup(state: &mut State, wake: Waker) {
     state.waker = Some(wake.clone());
+    state.whats_new_start();
     ui::overlay::history::install(wake.clone());
     state.chat.images = Some(chat_images::ChatImages::new(wake.clone()));
     state.agent_icons = ui::agent_icon::AgentIcons::new(wake.clone());
@@ -603,9 +630,12 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.link_previews_tick();
     state.project_icons_tick();
     state.read_agents();
+    state.custom_agent_icon_tick();
     state.subagents_tick();
     changed |= state.flush_chat();
     state.note_composer_focus(tx.focused());
+    state.notes_tick();
+    changed |= state.poll_note_jump(tx);
     let focused = tx.focused().map(str::to_owned);
     changed |= state.composer_fold_tick(focused.as_deref(), tx);
     changed |= state.drain_attachments();
@@ -644,6 +674,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.history_tick();
     let next_first_run = state.first_run_tick(now);
     state.bug_report_tick(tx);
+    state.about_tick(tx);
     if state.route == Route::Snapshots {
         state.load_snapshots();
     }
@@ -691,6 +722,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     for due in waits.into_iter().flatten() {
         tx.wake_at(due);
     }
+    changed |= state.workspace.sync_rename_focus(focused.as_deref());
+    state.workspace.reveal_active_tabs(tx);
     state.persist_workspace();
     changed
 }

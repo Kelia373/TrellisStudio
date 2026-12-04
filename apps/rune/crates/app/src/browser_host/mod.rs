@@ -1,23 +1,26 @@
 //! Connects the Rune browser pane (`ui::browser` + `model::browser`) to the server's
 //! browser host (`browser_tab_*` `/ws` requests and the `browser_screencast` watch).
 
+mod capture;
+mod capture_chrome;
 mod chrome;
 mod console_gate;
 mod controls;
 mod debug_console;
+mod replies;
 mod start_page;
 mod state;
 mod view;
 
 use client::ws::Command;
 use model::browser::{
-    BrowserLoadError, BrowserTabView, ControlEvent, SessionEvent, ViewportPreset,
-    normalize_browser_input_url, resolve_viewport_dimensions, step_control, step_session,
+    BrowserTabView, ControlEvent, SessionEvent, ViewportPreset, normalize_browser_input_url,
+    resolve_viewport_dimensions, step_control, step_session,
 };
 use model::workspace::Event as WorkspaceEvent;
 use rune::TextEdit;
 use serde_json::{Value, json};
-use troupe_protocol::ws::{WsError, WsWatchName};
+use troupe_protocol::ws::WsWatchName;
 use ui::browser::{decode_base64_jpeg_capped, frame_cap};
 
 use crate::State;
@@ -25,10 +28,10 @@ use crate::editor_host::epoch_ms;
 use crate::sync::Pending;
 
 use console_gate::ReloadGate;
-use state::PaneRuntime;
 #[cfg(test)]
 pub(crate) use state::BrowserConsoleEntry;
 pub(crate) use state::{BrowserUi, BrowserWsPending};
+use state::{PaneRuntime, moves_page_focus};
 
 pub(super) fn now_u64() -> u64 {
     epoch_ms().max(0.0) as u64
@@ -71,7 +74,11 @@ impl State {
         let Some(project_id) = self.active_project().map(|p| p.id.clone()) else {
             return false;
         };
-        step_session(&mut self.browser.session, SessionEvent::CreateTab(tab_id.to_owned(), String::new()), now_u64());
+        step_session(
+            &mut self.browser.session,
+            SessionEvent::CreateTab(tab_id.to_owned(), String::new()),
+            now_u64(),
+        );
         let mut rt = PaneRuntime::new(project_id, "");
         rt.embedded = true;
         self.browser.panes.insert(tab_id.to_owned(), rt);
@@ -86,19 +93,30 @@ impl State {
                 Some(host_tab_id) => self.close_host_tab(host_tab_id, rt.project_id, rt.session_id),
                 // The open reply closes the tab it names (`BrowserWsPending::Open`).
                 None if rt.opening => {
-                    self.browser.closed_opening.insert(id.to_owned(), (rt.project_id, rt.session_id));
+                    self.browser
+                        .closed_opening
+                        .insert(id.to_owned(), (rt.project_id, rt.session_id));
                 }
                 None => {}
             }
         }
-        step_session(&mut self.browser.session, SessionEvent::RemoveTab(id.to_owned()), now_u64());
+        step_session(
+            &mut self.browser.session,
+            SessionEvent::RemoveTab(id.to_owned()),
+            now_u64(),
+        );
         self.browser.reported_visible.remove(id);
         if self.browser.focused.as_deref() == Some(id) {
             self.browser.focused = None;
         }
     }
 
-    fn close_host_tab(&mut self, host_tab_id: String, project_id: String, session_id: Option<String>) {
+    fn close_host_tab(
+        &mut self,
+        host_tab_id: String,
+        project_id: String,
+        session_id: Option<String>,
+    ) {
         let mut payload = json!({ "tabId": host_tab_id });
         if !project_id.is_empty() {
             payload["projectId"] = json!(project_id);
@@ -106,7 +124,11 @@ impl State {
         if let Some(sid) = session_id {
             payload["sessionId"] = json!(sid);
         }
-        self.raw_call("browser_tab_close", payload, Pending::Browser(BrowserWsPending::Close { host_tab_id }));
+        self.raw_call(
+            "browser_tab_close",
+            payload,
+            Pending::Browser(BrowserWsPending::Close { host_tab_id }),
+        );
     }
 
     /// Shows an HTML preview session's page in the embedded pane `tab_id`. The server
@@ -147,7 +169,9 @@ impl State {
     /// before the tab exists it opens one at `open_url` and keeps `nav` for its reply, so
     /// a navigation asked for while the open is on its way is not dropped.
     fn browser_navigate_with(&mut self, tab_id: &str, nav: Value, open_url: &str) {
-        let Some(rt) = self.browser.panes.get_mut(tab_id) else { return };
+        let Some(rt) = self.browser.panes.get_mut(tab_id) else {
+            return;
+        };
         match rt.host_tab_id.clone() {
             Some(host_tab_id) => {
                 let generation = rt.console_generation;
@@ -256,13 +280,22 @@ impl State {
         if !agent_controlled {
             return false;
         }
-        let host_tab = self.browser.panes.get(tab_id).and_then(|rt| rt.host_tab_id.as_deref());
+        let host_tab = self
+            .browser
+            .panes
+            .get(tab_id)
+            .and_then(|rt| rt.host_tab_id.as_deref());
         let session = self
             .browser
             .control
             .agent_tab_session(tab_id)
             .or_else(|| host_tab.and_then(|h| self.browser.control.agent_tab_session(h)))
-            .or_else(|| self.browser.panes.get(tab_id).and_then(|rt| rt.session_id.as_deref()));
+            .or_else(|| {
+                self.browser
+                    .panes
+                    .get(tab_id)
+                    .and_then(|rt| rt.session_id.as_deref())
+            });
         !session.is_some_and(|sid| self.browser.control.is_session_stopped(sid))
     }
 
@@ -277,17 +310,16 @@ impl State {
             .get(tab_id)
             .and_then(|rt| rt.host_tab_id.clone())
         else {
-            if action == "reload" || action == "hardReload" {
-                if let Some(url) = self
+            if (action == "reload" || action == "hardReload")
+                && let Some(url) = self
                     .browser
                     .session
                     .tabs
                     .get(tab_id)
                     .map(|t| t.url.clone())
                     .filter(|u| !u.is_empty())
-                {
-                    self.request_browser_open(tab_id, &url);
-                }
+            {
+                self.request_browser_open(tab_id, &url);
             }
             return;
         };
@@ -333,6 +365,12 @@ impl State {
     pub fn browser_send_input(&mut self, tab_id: &str, event: Value) {
         if self.browser_read_only(tab_id) {
             return;
+        }
+        if moves_page_focus(&event)
+            && let Some(rt) = self.browser.panes.get_mut(tab_id)
+        {
+            rt.page_focus_seq += 1;
+            rt.page_takes_text = None;
         }
         let Some(host_tab_id) = self
             .browser
@@ -381,12 +419,57 @@ impl State {
         view.tab_id = tab_id.to_owned();
         let updated_url = view.url.clone();
         let view_epoch = view.epoch;
-        let was_loading = self.browser.session.tabs.get(tab_id).is_some_and(|t| t.loading);
-        let loaded = was_loading && !view.loading;
-        step_session(&mut self.browser.session, SessionEvent::ApplyView(view), now_u64());
+        let was_loading = self
+            .browser
+            .session
+            .tabs
+            .get(tab_id)
+            .is_some_and(|t| t.loading);
+        let prev_epoch = self.browser.session.tabs.get(tab_id).map(|t| t.epoch);
+        // A new epoch is a new document even when the host never reported it
+        // loading (a fast same-tab replacement): the old focus report, outbox
+        // poll and overlay injection all belonged to the previous document.
+        let epoch_changed = prev_epoch.is_some_and(|prev| prev != view.epoch);
+        let loading_now = view.loading;
+        let new_document = loading_now || epoch_changed;
+        let loaded = !loading_now && (was_loading || epoch_changed);
+        step_session(
+            &mut self.browser.session,
+            SessionEvent::ApplyView(view),
+            now_u64(),
+        );
         self.browser_dialog_changed(tab_id);
+        if new_document && let Some(rt) = self.browser.panes.get_mut(tab_id) {
+            rt.annotation_injected = false;
+            rt.annotation_outbox_inflight = false;
+            rt.page_takes_text = None;
+            rt.guide_revision = None;
+        }
         if loaded {
             self.browser_reapply_zoom(tab_id);
+            // Loading reset the overlay injection; React re-syncs the overlay
+            // when a navigation completes with annotate mode still active.
+            let reinject = self
+                .browser
+                .session
+                .tabs
+                .get(tab_id)
+                .is_some_and(|tab| tab.annotate_mode)
+                && self
+                    .browser
+                    .panes
+                    .get(tab_id)
+                    .is_some_and(|rt| !rt.annotation_injected);
+            if reinject {
+                let tool = self
+                    .browser
+                    .session
+                    .tabs
+                    .get(tab_id)
+                    .map(|tab| tab.annotate_tool)
+                    .unwrap_or_default();
+                self.browser_enter_annotate(tab_id, tool, false);
+            }
         }
         if let Some(rt) = self.browser.panes.get_mut(tab_id) {
             if let Some(epoch) = view_epoch {
@@ -420,6 +503,9 @@ impl State {
                         rt.watching = false;
                         rt.has_frame = false;
                         rt.last_size = None;
+                        rt.annotation_injected = false;
+                        rt.annotation_outbox_inflight = false;
+                        rt.page_takes_text = None;
                     }
                     step_session(
                         &mut self.browser.session,
@@ -453,221 +539,16 @@ impl State {
         }
     }
 
-    /// Handles `/ws` replies for browser pane requests.
-    pub(crate) fn browser_ws_reply(
-        &mut self,
-        pending: BrowserWsPending,
-        result: Result<Option<Value>, WsError>,
-    ) {
-        match pending {
-            BrowserWsPending::Open { tab_id } => {
-                let closed = self.browser.closed_opening.remove(&tab_id);
-                if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
-                    rt.opening = false;
-                }
-                match result {
-                    Ok(Some(v)) => {
-                        let Some(host_tab_id) = v.get("tabId").and_then(Value::as_str).map(str::to_owned) else {
-                            log::warn!("[browser] browser_tab_open reply missing tabId");
-                            return;
-                        };
-                        let Some(rt) = self.browser.panes.get_mut(&tab_id) else {
-                            // The pane closed while the tab opened: nobody claims it, so close it.
-                            if let Some((project_id, session_id)) = closed {
-                                log::info!("[browser] closing a host tab opened for a closed pane");
-                                self.close_host_tab(host_tab_id, project_id, session_id);
-                            }
-                            return;
-                        };
-                        rt.host_tab_id = Some(host_tab_id.clone());
-                        rt.last_size = None;
-                        rt.status_note = None;
-                        rt.console.clear();
-                        rt.console_cursor = 0;
-                        rt.console_generation += 1;
-                        rt.console_epoch = None;
-                        rt.console_reload = ReloadGate::Open;
-                        rt.console_held.clear();
-                        rt.console_last_reload = None;
-                        let generation = rt.console_generation;
-                        if let Some(nav) = rt.queued_nav.take() {
-                            let payload = self.browser_tab_payload(&tab_id, &host_tab_id, nav);
-                            self.raw_call(
-                                "browser_tab_navigate",
-                                payload,
-                                Pending::Browser(BrowserWsPending::Navigate { tab_id: tab_id.clone(), generation }),
-                            );
-                        }
-                        if let Some(tab_val) = v.get("tab")
-                            && let Ok(mut view) = serde_json::from_value::<BrowserTabView>(tab_val.clone())
-                        {
-                            view.tab_id = tab_id.clone();
-                            step_session(&mut self.browser.session, SessionEvent::ApplyView(view), now_u64());
-                        }
-                        log::info!("[browser] opened host tab");
-                        self.sync_browser_watch(&tab_id, true);
-                        self.maybe_resize_browser(&tab_id);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        log::warn!("[browser] browser_tab_open failed: {}", e.code);
-                        if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
-                            rt.status_note = Some(e.message.clone());
-                            rt.queued_nav = None;
-                        }
-                        let host = self
-                            .browser
-                            .session
-                            .tabs
-                            .get(&tab_id)
-                            .map(|t| model::browser::display_host(&t.url))
-                            .unwrap_or_default();
-                        step_session(
-                            &mut self.browser.session,
-                            SessionEvent::SetLoadError(
-                                tab_id,
-                                Some(BrowserLoadError {
-                                    code: e.code,
-                                    host,
-                                    port: None,
-                                    message: e.message,
-                                }),
-                            ),
-                            now_u64(),
-                        );
-                    }
-                }
-            }
-            BrowserWsPending::Attach {
-                tab_id,
-                host_tab_id,
-            } => match result {
-                Ok(reply) => {
-                    log::info!("[browser] re-attached host tab");
-                    if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
-                        rt.host_tab_id = Some(host_tab_id);
-                        rt.watching = false;
-                    }
-                    // The tab as the host holds it now: a dialog the page
-                    // opened while the pane was away shows at once.
-                    if let Some(tab_val) = reply.as_ref().and_then(|r| r.get("tab")) {
-                        self.browser_apply_host_view(&tab_id, tab_val);
-                    }
-                    if self.browser.reported_visible.contains(&tab_id) {
-                        self.sync_browser_watch(&tab_id, true);
-                    }
-                }
-                Err(e) => {
-                    log::warn!("[browser] browser_tab_attach failed: {}", e.code);
-                    if let Some(rt) = self.browser.panes.get_mut(&tab_id) {
-                        rt.host_tab_id = None;
-                        rt.watching = false;
-                        rt.has_frame = false;
-                    }
-                    step_session(
-                        &mut self.browser.session,
-                        SessionEvent::SetCrashed(tab_id, true),
-                        now_u64(),
-                    );
-                }
-            },
-            BrowserWsPending::Navigate { tab_id, generation } => {
-                // A reply from an older generation was overtaken by a later reload: its
-                // failure must not mark the page the newer navigate loaded.
-                let current = self.browser.panes.get_mut(&tab_id).is_none_or(|rt| {
-                    rt.reload_committed(generation, result.is_ok());
-                    rt.console_generation == generation
-                });
-                if let Err(e) = result {
-                    log::warn!("[browser] browser_tab_navigate failed: {}", e.code);
-                    if !current {
-                        log::info!("[browser] ignoring a superseded navigate failure");
-                        return;
-                    }
-                    let host = self
-                        .browser
-                        .session
-                        .tabs
-                        .get(&tab_id)
-                        .map(|t| model::browser::display_host(&t.url))
-                        .unwrap_or_default();
-                    step_session(
-                        &mut self.browser.session,
-                        SessionEvent::SetLoadError(
-                            tab_id,
-                            Some(BrowserLoadError {
-                                code: e.code,
-                                host,
-                                port: None,
-                                message: e.message,
-                            }),
-                        ),
-                        now_u64(),
-                    );
-                }
-            }
-            BrowserWsPending::History { tab_id } => match result {
-                Ok(Some(v)) => {
-                    let back = v.get("canGoBack").and_then(Value::as_bool).unwrap_or(false);
-                    let fwd = v.get("canGoForward").and_then(Value::as_bool).unwrap_or(false);
-                    step_session(
-                        &mut self.browser.session,
-                        SessionEvent::SetNavCapabilities(tab_id, back, fwd),
-                        now_u64(),
-                    );
-                }
-                Ok(None) => {}
-                Err(e) => log::warn!("[browser] browser_tab_history failed: {}", e.code),
-            },
-            BrowserWsPending::Clipboard { action, .. } => match result {
-                Ok(Some(v)) => {
-                    if let Some(text) = v.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                        self.browser.pending_copy.push(text.to_owned());
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => log::warn!(
-                    "[browser] browser_tab_clipboard({action}) failed: {}",
-                    e.code
-                ),
-            },
-            BrowserWsPending::Console { tab_id, generation } => {
-                if let Ok(Some(v)) = result
-                    && let Some(rt) = self.browser.panes.get_mut(&tab_id)
-                    && rt.console_generation == generation
-                {
-                    rt.apply_console_reply(&v);
-                }
-            }
-            BrowserWsPending::Zoom { tab_id } => self.browser_zoom_reply(&tab_id, result),
-            BrowserWsPending::Find { tab_id, query } => {
-                self.browser_find_reply(&tab_id, &query, result)
-            }
-            BrowserWsPending::Dialog { tab_id } => self.browser_dialog_reply(&tab_id, result),
-            BrowserWsPending::FileChooser { tab_id } => {
-                self.browser_file_chooser_reply(&tab_id, result)
-            }
-            BrowserWsPending::DebugEval { tab_id, expression } => {
-                self.browser_debug_eval_reply(&tab_id, &expression, result);
-            }
-            BrowserWsPending::LocalServers => self.browser_local_servers_reply(result),
-            BrowserWsPending::Close { .. }
-            | BrowserWsPending::Resize { .. }
-            | BrowserWsPending::Input => {
-                if let Err(e) = result {
-                    log::warn!("[browser] pane request failed: {}", e.code);
-                }
-            }
-        }
-    }
-
     /// Handles raw server events relevant to browser tabs (`browser_agent_tab`, `browser_stop_changed`).
     pub(crate) fn browser_raw_event(&mut self, _sid: Option<String>, kind: &str, payload: Value) {
         match kind {
             "browser_agent_tab" => {
                 let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
                 let tab_id = payload.get("tabId").and_then(Value::as_str).unwrap_or("");
-                let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let session_id = payload
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 if tab_id.is_empty() {
                     return;
                 }
@@ -676,7 +557,10 @@ impl State {
                         if !session_id.is_empty() {
                             step_control(
                                 &mut self.browser.control,
-                                ControlEvent::TrackAgentTab(tab_id.to_owned(), session_id.to_owned()),
+                                ControlEvent::TrackAgentTab(
+                                    tab_id.to_owned(),
+                                    session_id.to_owned(),
+                                ),
                             );
                         }
                         let project_id = payload
@@ -850,6 +734,8 @@ impl State {
     }
 }
 
+#[cfg(test)]
+mod annotate_keys_tests;
 #[cfg(test)]
 mod controls_tests;
 #[cfg(test)]

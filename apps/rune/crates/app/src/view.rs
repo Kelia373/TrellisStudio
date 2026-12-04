@@ -120,6 +120,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     crate::snapshots_view::dialogs(s, t, phone, layer);
     crate::ssh_view::dialogs(s, t, layer);
     crate::bug_report::build(s, t, phone, layer);
+    crate::whats_new::build(s, t, layer);
     s.browser_layer(t, layer);
     ui::canvas::view::unmount_confirms(s, |s: &State| &s.canvases, |s: &mut State| &mut s.canvases, t, layer);
     s.sync_canvas_slots(cx, phone, !layer.is_empty());
@@ -134,6 +135,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
                 |id| {
                     Some(Box::new(move |s: &mut State| {
                         s.run_undo(id);
+                        s.run_note_undo(id);
                         s.run_refusal_toast(id);
                     }) as Box<dyn Fn(&mut State)>)
                 },
@@ -330,6 +332,13 @@ fn main_area(
                 }
                 _ => None,
             },
+            editor_busy: &|path: &str| {
+                s.editors.docs.docs.get(path).is_some_and(|doc| doc.saving.is_some() || doc.load == model::editor::Load::Loading)
+            },
+            // Rune removes a terminal tab before its kill goes on the wire, so it has no
+            // close-in-flight row to guard yet.
+            terminal_closing: &|_| false,
+            reload_blocked: &|session: &str| s.chat.acp.reload_blocked_reason(session).map(str::to_owned),
             dark: true,
             caption,
         };
@@ -440,6 +449,10 @@ fn side_panel(s: &State, t: &'static Tokens, caption: f32, layer: &mut Vec<El>) 
         }
         Tab::Changes => (crate::git_view::header_actions(s, t, layer), crate::git_view::changes_panel(s, t, false)),
         Tab::Github => (Vec::new(), crate::github_view::panel(s, t, false, layer)),
+        Tab::Notes => {
+            let chat = active_chat_session(s);
+            (Vec::new(), crate::notes_view::panel(s, t, chat.as_deref(), false))
+        }
     };
     actions.push(close);
     actions.extend(shell::controls_inset(caption));
@@ -493,6 +506,7 @@ fn tool_strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
         Tab::Explorer => &i::FOLDER2,
         Tab::Changes => &i::GIT_BRANCH,
         Tab::Github => &i::GITHUB,
+        Tab::Notes => &i::NOTE,
     };
     let views = Tab::ALL.map(|tab| {
         shell::tool_button(
@@ -500,7 +514,8 @@ fn tool_strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
             glyph(tab),
             tab.label(),
             visible && selected == Some(tab),
-            !has_path,
+            // Notes needs only the chat, not a folder.
+            !has_path && tab != Tab::Notes,
             changes_badge(s, tab),
         )
         .key(format!("tool-strip-{}", tab.label().to_lowercase()))

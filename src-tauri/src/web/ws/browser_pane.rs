@@ -28,6 +28,10 @@ use super::*;
 #[path = "browser_pane_controls.rs"]
 mod controls;
 
+#[cfg(unix)]
+#[path = "browser_pane_annotate.rs"]
+mod annotate;
+
 #[cfg(all(unix, debug_assertions))]
 #[path = "browser_pane_debug.rs"]
 mod debug;
@@ -162,6 +166,9 @@ pub(super) fn is_pane_request(type_: &str) -> bool {
             | "browser_tab_file_chooser"
             | "browser_tab_screenshot"
             | "browser_tab_console"
+            | "browser_tab_annotation_inject"
+            | "browser_tab_annotation_cmd"
+            | "browser_tab_annotation_outbox"
             | "browser_tab_debug_eval"
     )
 }
@@ -216,6 +223,9 @@ async fn handle_with_host(
         | "browser_tab_dialog"
         | "browser_tab_file_chooser"
         | "browser_tab_screenshot" => controls::dispatch(host, type_, payload, env).await,
+        "browser_tab_annotation_inject"
+        | "browser_tab_annotation_cmd"
+        | "browser_tab_annotation_outbox" => annotate::dispatch(host, type_, payload, env).await,
         #[cfg(debug_assertions)]
         "browser_tab_debug_eval" => debug::eval(host, parse(payload), env).await,
         #[cfg(not(debug_assertions))]
