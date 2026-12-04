@@ -422,6 +422,7 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     let _ = conn.identity.set(validated);
     conn.authed = true;
     if let Some((_, mut reply)) = signed {
+        reply["capabilities"] = json!({"write":caps.write,"hostLocal":caps.host_local});
         reply["historyMode"] = json!(env.history_mode);
         reply["runtimePolicy"] = json!(resolved_runtime_policy());
         reply["protocolVersion"] = json!(WS_PROTOCOL_VERSION);

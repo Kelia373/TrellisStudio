@@ -337,6 +337,7 @@ wire_enum! {
         CommandsUpdate = "commands_update",
         PlanUpdate = "plan_update",
         AuthRequired = "auth_required",
+        AuthChallenge = "authChallenge",
         UserPrompt = "user_prompt",
         AgentSwitch = "agent_switch",
         LocalTitleGenerated = "local_title_generated",

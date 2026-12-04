@@ -1117,6 +1117,7 @@ export type WsEventType =
   | 'commands_update'
   | 'plan_update'
   | 'auth_required'
+  | 'authChallenge'
   | 'user_prompt'
   | 'agent_switch'
   | 'local_title_generated'
@@ -1154,6 +1155,7 @@ export const WsEventTypeValues = [
   'commands_update',
   'plan_update',
   'auth_required',
+  'authChallenge',
   'user_prompt',
   'agent_switch',
   'local_title_generated',

@@ -484,7 +484,10 @@ async fn handle(
                 ClientIdentity::log_label(&identity.device_id),
                 ClientIdentity::log_label(&identity.client_instance_id)
             );
-            Ok(signed.map(|(_, reply)| reply).unwrap_or_else(|| json!({})))
+            Ok(signed.map(|(_, mut reply)| {
+                reply["capabilities"] = json!({"write":ctx.capabilities.write,"hostLocal":ctx.capabilities.host_local});
+                reply
+            }).unwrap_or_else(|| json!({})))
         }
         ConnectionGate::Allow => match request.type_.as_str() {
             "spawn" => commands::spawn(&request, state, ctx).await,

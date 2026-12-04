@@ -2339,6 +2339,7 @@
         "commands_update",
         "plan_update",
         "auth_required",
+        "authChallenge",
         "user_prompt",
         "agent_switch",
         "local_title_generated",
