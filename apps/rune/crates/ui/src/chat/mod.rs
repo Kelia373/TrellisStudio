@@ -101,6 +101,8 @@ pub struct Reader {
     thoughts_overflow: BTreeSet<String>,
     /// Thought boxes the reader scrolled up from their end.
     thoughts_away: BTreeSet<String>,
+    /// Subagent groups the reader folded or opened, and whether one ran then.
+    subagent_folds: BTreeMap<String, (bool, bool)>,
 }
 
 impl Reader {
@@ -150,6 +152,20 @@ impl Reader {
 
     pub fn is_stopping(&self, subagent_id: &str) -> bool {
         self.stopping.contains(subagent_id)
+    }
+
+    /// `SubagentGroup`'s open state: open while one runs, folded once all settle, else the
+    /// reader's pick until the group starts or stops running again.
+    pub fn is_subagent_group_open(&self, key: &str, live: bool) -> bool {
+        match self.subagent_folds.get(key) {
+            Some(&(open, was_live)) if was_live == live => open,
+            _ => live,
+        }
+    }
+
+    pub fn toggle_subagent_group(&mut self, key: &str, live: bool) {
+        let open = self.is_subagent_group_open(key, live);
+        self.subagent_folds.insert(key.to_owned(), (!open, live));
     }
 
     pub fn is_tool_open(&self, key: &str) -> bool {

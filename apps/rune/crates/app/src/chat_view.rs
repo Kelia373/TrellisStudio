@@ -309,6 +309,17 @@ pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State
     ));
 }
 
+/// The shown chat has a running subagent, whose elapsed time ticks each second.
+pub(crate) fn subagents_ticking(s: &State) -> bool {
+    let Some(session_id) = crate::view::active_chat_session(s) else { return false };
+    let Some(tools) = s.chat.acp.tool_calls.get(&session_id) else { return false };
+    let turn_active = ui::chat::turn_active(&s.chat.acp, &session_id);
+    tools
+        .iter()
+        .filter(|t| t.get("subagent").is_some_and(|v| !v.is_null()))
+        .any(|t| ui::chat::subagents::status(t, turn_active) == ui::chat::subagents::Status::Running)
+}
+
 /// The open subagent's panel (`SubagentSurface`), docked beside the chat.
 fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El> {
     let open = s.chat.reader.subagent_panel(session_id)?;
@@ -321,16 +332,14 @@ fn subagent_panel(s: &State, t: &'static Tokens, session_id: &str) -> Option<El>
     let stopping = status == ui::chat::subagents::Status::Running
         && ui::chat::subagents::subagent_id(tool).is_some_and(|id| s.chat.reader.is_stopping(&id));
     let agent = s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned()));
-    let rec = tool.get("subagent").cloned().unwrap_or_default();
-    let text = |path: &[&str]| {
-        let mut node = Some(&rec);
-        for key in path {
-            node = node.and_then(|value| value.get(*key));
+    let chat_agent = s.chat.acp.sessions.get(session_id).map_or("", |session| session.agent_id.as_str());
+    let glyph = match ui::chat::subagents::glyph_of(tool, chat_agent) {
+        ui::chat::subagents::Glyph::Agent { agent_id, config_id, name } => {
+            crate::agent_icons::view(s, t, &crate::agent_icons::agent_ref_data(s, config_id.unwrap_or(agent_id), name), 16.0)
         }
-        node.and_then(serde_json::Value::as_str)
+        ui::chat::subagents::Glyph::Chat(agent_id) => crate::agent_icons::view(s, t, &crate::agent_icons::agent_ref_data(s, agent_id, None), 16.0),
+        ui::chat::subagents::Glyph::Bot => rune::icon(&theme::icons::BOT, 16.0).color(t.colors.muted_foreground),
     };
-    let glyph_data = crate::agent_icons::agent_ref_data(s, text(&["agent", "configId"]).or(text(&["agent", "agentId"])).unwrap_or_default(), text(&["agent", "name"]));
-    let glyph = crate::agent_icons::view(s, t, &glyph_data, 16.0);
     let spec = ui::chat::subagents::PanelSpec {
         session: session_id,
         tool,
