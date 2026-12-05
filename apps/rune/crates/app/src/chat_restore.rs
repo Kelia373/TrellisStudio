@@ -49,8 +49,6 @@ pub struct ChatRestore {
     started: BTreeMap<String, f64>,
     /// Per chat, why its restore failed (`rehydrateError`), until Retry.
     errors: BTreeMap<String, String>,
-    /// Chats whose automatic resume ran this stop: one attempt per stop.
-    auto: BTreeSet<String>,
     /// Resumable stopped chats whose draft was empty at the last render (`draftEmptyRef`):
     /// the first user edit or paste into one starts its resume.
     empty_drafts: RefCell<BTreeSet<String>>,
@@ -211,10 +209,18 @@ impl State {
         let error = session.last_error.as_ref().and_then(Option::as_deref);
         session.status == SessionStatus::Closed
             && self.chat.loaded.contains(session_id)
-            && acp.session_index.iter().any(|e| e.get("id").and_then(serde_json::Value::as_str) == Some(session_id))
+            && self.in_history(session_id) == Some(true)
             && !acp.launching_session_ids.contains_key(session_id)
             && error != Some(crate::chat_lifecycle::CODEX_SIGNED_OUT)
             && !model::acp::queries::is_resume_failure_error(error)
+    }
+
+    /// `hasHistoryEntry`: whether the host's chat list (or a row the app indexed itself)
+    /// holds the chat; `None` until the host's list has loaded, when absence proves nothing.
+    pub(crate) fn in_history(&self, session_id: &str) -> Option<bool> {
+        let indexed = self.chats.get(session_id).is_some()
+            || self.chat.acp.session_index.iter().any(|e| e.get("id").and_then(serde_json::Value::as_str) == Some(session_id));
+        (indexed || self.chats.is_loaded).then_some(indexed)
     }
 
     /// `useComposerDraftStart`: the first user edit that leaves text in an empty draft, or a
@@ -232,9 +238,12 @@ impl State {
     }
 
     /// `startAutoResume`: the first keystroke or a send into a resumable stopped chat reopens
-    /// it; a send meanwhile queues until the agent is back. One attempt per stop.
+    /// it; a send meanwhile queues until the agent is back. One attempt per stop: while it
+    /// runs a second start joins it, and once it fails the recorded resume error ends the
+    /// resumable stop.
     pub(crate) fn start_auto_resume(&mut self, session_id: &str) {
-        if !self.resumable_stop(session_id) || !self.chat.restore.auto.insert(session_id.to_owned()) {
+        let pending = self.chat.restore.opens.values().any(|why| matches!(why, Why::AutoResume(id) if id == session_id));
+        if pending || !self.resumable_stop(session_id) {
             return;
         }
         // An open already in flight (a rail click) takes this request as one more waiter, so
@@ -265,12 +274,6 @@ impl State {
             self.toasts.push(self.now, ui::overlay::ToastKind::Error, AUTO_RESUME_FAILED_QUEUED, None);
         }
     }
-
-    /// A chat that is live again may stop and auto-resume once more.
-    pub(crate) fn restore_sync(&mut self) {
-        let sessions = &self.chat.acp.sessions;
-        self.chat.restore.auto.retain(|id| sessions.get(id).is_some_and(|s| s.status != SessionStatus::Active));
-    }
 }
 
 /// The tab body of a chat not loaded yet: "Loading chat…", or once its restore failed "Failed
@@ -283,7 +286,8 @@ pub(crate) fn unloaded_body(s: &State, t: &'static Tokens, session_id: &str, pho
             text("Loading chat…").font(sans(13.0, 400.0, 20.0)).color(c.muted_foreground),
         );
     };
-    let indexed = s.chat.acp.session_index.iter().any(|e| e.get("id").and_then(serde_json::Value::as_str) == Some(session_id));
+    // Unavailable only once the host's loaded list lacks the chat; before that, Retry.
+    let indexed = s.in_history(session_id) != Some(false);
     let (title, detail, action, key) = if indexed {
         ("Failed to restore chat.", error.to_owned(), "Retry", "retry")
     } else {

@@ -193,7 +193,6 @@ impl State {
         if self.host.is_some() {
             self.restore_shown_chats(&tabs);
         }
-        self.restore_sync();
     }
 
     /// The payload reply: install the transcript, then follow the log after it.

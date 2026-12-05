@@ -109,6 +109,7 @@ fn a_failed_restore_shows_retry_which_restores_again() {
 fn a_chat_missing_from_the_history_is_unavailable_and_closes_its_tab() {
     let mut rt = shell();
     set(&mut rt, |s| {
+        s.chats.replace(Vec::new());
         add_tab(s, "gone");
         restore(s);
     });
@@ -237,6 +238,7 @@ fn a_seeded_draft_or_an_edit_to_a_kept_draft_does_not_resume() {
 fn close_tab_on_an_unavailable_quick_chat_leaves_the_quick_chat_view() {
     let mut rt = shell();
     set(&mut rt, |s| {
+        s.chats.replace(Vec::new());
         s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("gone".into()));
         restore(s);
     });
@@ -271,4 +273,54 @@ fn a_prompt_queued_during_the_automatic_resume_goes_out_once_the_chat_is_back() 
     let prompts = calls(&rt.state, WsRequestType::SendPrompt);
     assert_eq!(prompts.len(), sent + 1, "the queued prompt goes out once the chat is back");
     assert_eq!(prompts.last().map(|(_, p)| p["agentId"].clone()), Some(json!("agent-2")), "on the resumed agent");
+    // The chat stops again: its next stop resumes automatically too.
+    rt.update_if(|s, _| {
+        let session = s.chat.acp.sessions.get_mut("chat-1").expect("the chat");
+        session.status = SessionStatus::Closed;
+        session.active_turn = false;
+        session.open_turn_id = None;
+        s.draft_mut(&host).edit = rune::TextEdit::new("").rich();
+        true
+    });
+    settle(&mut rt);
+    assert!(rt.state.resumable_stop("chat-1"), "a clean stop again");
+    let reads = payload_reads(&rt.state).len();
+    rt.update_if(|s, _| {
+        s.draft_mut(&host).edit = rune::TextEdit::new("x").rich();
+        s.draft_started(&host, false);
+        true
+    });
+    assert_eq!(payload_reads(&rt.state).len(), reads + 1, "the second stop resumes on its first keystroke");
+}
+
+#[test]
+fn a_failed_restore_offers_retry_until_the_host_chat_list_proves_the_chat_gone() {
+    let mut rt = shell();
+    set(&mut rt, |s| {
+        add_tab(s, "early");
+        restore(s);
+    });
+    let call = read_of(&rt.state, "early").expect("the restore reads the history");
+    reply(&mut rt, call, Err(WsError { code: "internal".into(), message: "store down".into(), details: None }));
+    assert!(present(&rt, "chat-restore-retry-early"), "no chat list yet: absence proves nothing, Retry");
+    assert!(!present(&rt, "chat-restore-close-early"));
+    // The host's list names the chat: still a failed restore, not a missing chat.
+    let chat: model::chats::Chat = serde_json::from_value(json!({ "sessionId": "early", "projectId": "p-a", "title": "t", "lastActivityAt": 1.0 }))
+        .expect("a chat row");
+    set(&mut rt, |s| s.chats.replace(vec![chat.clone()]));
+    assert!(present(&rt, "chat-restore-retry-early"));
+    set(&mut rt, |s| s.chats.replace(Vec::new()));
+    assert!(present(&rt, "chat-restore-close-early"), "a loaded list without the chat: unavailable");
+}
+
+#[test]
+fn picking_from_the_add_menu_into_an_empty_draft_resumes_a_stopped_chat() {
+    let mut rt = stopped_chat();
+    let host = Host::Chat("chat-1".into());
+    let before = payload_reads(&rt.state).len();
+    rt.update_if(|s, tx| {
+        s.composer_add(&host, "@", tx);
+        true
+    });
+    assert_eq!(payload_reads(&rt.state).len(), before + 1, "@ from the add menu starts the resume");
 }

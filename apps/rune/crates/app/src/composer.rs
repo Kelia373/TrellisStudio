@@ -619,6 +619,8 @@ impl State {
                 field::put_pill(&mut draft.edit, a..b, &Pill::Tool { id: id.to_owned() });
             }
         }
+        // The user's own insert, as a keystroke is: it may start a stopped chat's resume.
+        self.draft_started(host, false);
         self.composer_changed(host);
         tx.focus(format!("{}-field", host.key()), true);
     }
