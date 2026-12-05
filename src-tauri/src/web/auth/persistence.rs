@@ -13,7 +13,9 @@ fn validate_unix_dir(path: &Path) -> Result<()> {
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(Error::UnsafePath);
     }
-    if metadata.uid() != libc::geteuid() || metadata.permissions().mode() & 0o022 != 0 {
+    // SAFETY: geteuid has no memory-safety preconditions.
+    let euid = unsafe { libc::geteuid() };
+    if metadata.uid() != euid || metadata.permissions().mode() & 0o022 != 0 {
         return Err(Error::UnsafePath);
     }
     Ok(())
