@@ -31,11 +31,12 @@ pub struct Transcript {
 /// What the store can say about a mentioned chat now.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Plan {
-    /// The loaded transcript covers the whole chain.
+    /// The loaded transcript covers the whole chain (what of it a context can use).
     Loaded(Transcript),
     /// The chain's members, oldest first; `read` are those whose turns the store lacks and
     /// whose durable tails must be read. `loaded` holds the others' own turns as they were at
-    /// plan time: a member that starts replaying before the reads are back keeps them.
+    /// plan time, as far as a context uses them: a member that starts replaying before the
+    /// reads are back keeps them.
     Read { members: Vec<String>, read: Vec<String>, loaded: BTreeMap<String, Transcript> },
 }
 
@@ -147,23 +148,28 @@ fn replaying(state: &State, id: &str) -> bool {
     state.sessions.get(id).is_some_and(|s| s.replaying().is_some())
 }
 
-/// `ownTurns`: a member's own turns from the live store, splice bands stripped. An empty or
-/// replaying list is not its history.
+/// What of a chat's turns its mentioned-chat context can still use, copied
+/// ([`conversation_context_snapshot`](super::handoff::conversation_context_snapshot)): a
+/// snapshot held while reads are out stays bounded however long the chat is.
+fn context_snapshot(messages: &[&ChatMessage], tools: &[&Object]) -> Transcript {
+    let (messages, tools) = super::handoff::conversation_context_snapshot(messages, tools);
+    Transcript { messages, tools, partial: false }
+}
+
+/// `ownTurns`: a member's own turns from the live store, splice bands stripped, as far as a
+/// context uses them. An empty or replaying list is not its history.
 fn own_turns(state: &State, id: &str) -> Option<Transcript> {
     let loaded = state.messages.get(id).filter(|m| !m.is_empty())?;
     if replaying(state, id) {
         return None;
     }
     let tools = state.tool_calls.get(id).map(Vec::as_slice).unwrap_or_default();
-    Some(Transcript {
-        messages: loaded.iter().filter(|m| !m.id.starts_with(SPLICE_PREFIX)).cloned().collect(),
-        tools: tools
-            .iter()
-            .filter(|t| !t.get("toolCallId").and_then(Value::as_str).is_some_and(|i| i.starts_with(SPLICE_PREFIX)))
-            .cloned()
-            .collect(),
-        partial: false,
-    })
+    let messages: Vec<&ChatMessage> = loaded.iter().filter(|m| !m.id.starts_with(SPLICE_PREFIX)).collect();
+    let tools: Vec<&Object> = tools
+        .iter()
+        .filter(|t| !t.get("toolCallId").and_then(Value::as_str).is_some_and(|i| i.starts_with(SPLICE_PREFIX)))
+        .collect();
+    Some(context_snapshot(&messages, &tools))
 }
 
 /// The first half of `readConversationTranscript`: the loaded transcript when its splice
@@ -179,11 +185,8 @@ pub fn plan(state: &State, id: &str) -> Plan {
             loaded.iter().any(|m| m.id.split(SPLICE_PREFIX).skip(1).any(|b| b.starts_with(&band)))
         });
         if covers {
-            return Plan::Loaded(Transcript {
-                messages: loaded.clone(),
-                tools: state.tool_calls.get(id).cloned().unwrap_or_default(),
-                partial: false,
-            });
+            let tools = state.tool_calls.get(id).map(Vec::as_slice).unwrap_or_default();
+            return Plan::Loaded(context_snapshot(&loaded.iter().collect::<Vec<_>>(), &tools.iter().collect::<Vec<_>>()));
         }
     } else if members.len() == 1 {
         return Plan::Read { read: members.clone(), members, loaded: BTreeMap::new() };
@@ -214,14 +217,14 @@ pub fn payload_records(payload: &Value) -> Option<Records> {
     Some((messages, tools))
 }
 
-/// The second half: each member's own turns (the plan's snapshot, else its read tail, `None`
-/// when unreadable), re-stamped into increasing seq bands so the chain keeps its order. `None`
+/// The second half: each member's own turns (the plan's snapshot, moved in, else a copy of its
+/// read tail, which another mentioned chain may share; `None` when unreadable), re-stamped into increasing seq bands so the chain keeps its order. `None`
 /// when no member could be read. The live store is not consulted for turns: a member loaded
 /// at plan time may be replaying by now.
 pub fn assemble(
     state: &State,
     members: &[String],
-    loaded: &BTreeMap<String, Transcript>,
+    mut loaded: BTreeMap<String, Transcript>,
     reads: &BTreeMap<String, Option<Records>>,
 ) -> Option<Transcript> {
     if members.len() == 1 {
@@ -231,7 +234,7 @@ pub fn assemble(
     let parts: Vec<Option<Transcript>> = members
         .iter()
         .map(|m| {
-            loaded.get(m).cloned().or_else(|| {
+            loaded.remove(m).or_else(|| {
                 reads.get(m).cloned().flatten().map(|(messages, tools)| Transcript { messages, tools, partial: false })
             })
         })

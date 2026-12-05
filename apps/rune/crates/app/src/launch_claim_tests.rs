@@ -10,7 +10,7 @@ use crate::composer::Host;
 use crate::tests::{read_reply, showing_alpha};
 
 /// Alpha shown and one agent read.
-fn ready() -> State {
+pub(crate) fn ready() -> State {
     let mut s = showing_alpha();
     s.apply(read_reply(7, Value::Null));
     s.apply(read_reply(8, Value::Null));
@@ -19,7 +19,7 @@ fn ready() -> State {
     s
 }
 
-fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
+pub(crate) fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
     s.sync
         .sent
         .iter()
@@ -30,7 +30,7 @@ fn calls(s: &State, kind: WsRequestType) -> Vec<(u64, Value)> {
         .collect()
 }
 
-fn reply(s: &mut State, kind: WsRequestType, result: Value) {
+pub(crate) fn reply(s: &mut State, kind: WsRequestType, result: Value) {
     let (call, _) = calls(s, kind).pop().unwrap_or_else(|| panic!("no {kind:?} sent"));
     s.apply(Output::Reply { call, result: Ok(Some(result)) });
     s.flush_chat();
@@ -93,36 +93,38 @@ fn a_warm_launch_clears_the_launch_contexts() {
 
 #[test]
 fn an_empty_panes_launcher_resumes_a_waiting_mention_send() {
-    let mut s = ready();
-    let host = Host::Launcher("p-a".into());
+    let s = ready();
     assert!(s.workspace.tree().agent_launcher_pane_id.is_none(), "no launcher id: the empty pane shows it");
-    assert!(model::workspace::leaves(s.workspace.root()).iter().any(|l| l.tabs.is_empty()));
-    let draft = s.draft_mut(&host);
-    draft.edit.insert("see @");
-    let t = ui::composer::field::trigger(&draft.edit).expect("mention");
-    let pill = ui::composer::Pill::Conversation { title: "Build fix".into(), session_id: "chat-2".into() };
-    ui::composer::field::put_pill(&mut draft.edit, t.range, &pill);
-    s.composer_send(&host);
-    assert!(s.composer.launching.is_none() && calls(&s, WsRequestType::SpawnAgent).is_empty(), "Send waits on the read");
-    let records = json!({ "messages": [], "toolCalls": [] });
-    reply(&mut s, WsRequestType::GetSessionPayloadTail, records);
-    assert!(!calls(&s, WsRequestType::SpawnAgent).is_empty(), "the shown launcher's Send resumed and started the agent");
+    let mut rt = crate::tests::runtime_with(s, (1280.0, 800.0));
+    let host = Host::Launcher("p-a".into());
+    mention_send(&mut rt.state, &host);
+    assert!(rt.state.composer.launching.is_none() && calls(&rt.state, WsRequestType::SpawnAgent).is_empty(), "Send waits on the read");
+    reply(&mut rt.state, WsRequestType::GetSessionPayloadTail, json!({ "messages": [], "toolCalls": [] }));
+    assert!(!calls(&rt.state, WsRequestType::SpawnAgent).is_empty(), "the shown launcher's Send resumed and started the agent");
 }
 
 #[test]
 fn the_quick_view_hides_an_empty_panes_launcher_and_drops_its_waiting_send() {
-    let mut s = ready();
+    let mut rt = crate::tests::runtime_with(ready(), (1280.0, 800.0));
     let host = Host::Launcher("p-a".into());
-    let draft = s.draft_mut(&host);
+    mention_send(&mut rt.state, &host);
+    // New quick chat: the quick view replaces the workspace; the empty pane is still there.
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Launcher);
+        true
+    });
+    rt.frame(0.1);
+    reply(&mut rt.state, WsRequestType::GetSessionPayloadTail, json!({ "messages": [], "toolCalls": [] }));
+    assert!(calls(&rt.state, WsRequestType::SpawnAgent).is_empty(), "the hidden launcher starts nothing");
+    assert!(rt.state.draft(&host).is_some_and(|d| !d.edit.text.is_empty()), "its draft is kept");
+    assert!(!rt.state.composer.mention_reads.contains_key(&host), "the dropped Send's read is cleared");
+}
+
+fn mention_send(s: &mut State, host: &Host) {
+    let draft = s.draft_mut(host);
     draft.edit.insert("see @");
     let t = ui::composer::field::trigger(&draft.edit).expect("mention");
     let pill = ui::composer::Pill::Conversation { title: "Build fix".into(), session_id: "chat-2".into() };
     ui::composer::field::put_pill(&mut draft.edit, t.range, &pill);
-    s.composer_send(&host);
-    // New quick chat: the quick view replaces the workspace; the empty pane is still there.
-    s.new_chat.quick = Some(crate::new_chat::QuickView::Launcher);
-    reply(&mut s, WsRequestType::GetSessionPayloadTail, json!({ "messages": [], "toolCalls": [] }));
-    assert!(calls(&s, WsRequestType::SpawnAgent).is_empty(), "the hidden launcher starts nothing");
-    assert!(s.draft(&host).is_some_and(|d| !d.edit.text.is_empty()), "its draft is kept");
-    assert!(!s.composer.mention_reads.contains_key(&host), "the dropped Send's read is cleared");
+    s.composer_send(host);
 }

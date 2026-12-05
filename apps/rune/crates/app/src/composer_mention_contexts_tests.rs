@@ -135,10 +135,12 @@ fn toast_titles(s: &crate::State) -> Vec<String> {
     s.toasts.visible().iter().map(|t| t.title.clone()).collect()
 }
 
-/// A quick launcher whose draft mentions `chat-2`, its Send waiting on the read.
-fn quick_launcher_waiting() -> (crate::State, Host, u64) {
+/// A drawn quick launcher whose draft mentions `chat-2`, its Send waiting on the read.
+fn quick_launcher_waiting() -> (rune::Runtime<crate::State>, Host, u64) {
     let mut s = loaded();
     s.new_chat.quick = Some(crate::new_chat::QuickView::Launcher);
+    let mut rt = crate::tests::runtime_with(s, (1280.0, 800.0));
+    let s = &mut rt.state;
     // The saved agent was read; no agent configs, so a resumed launch stops at "No agent to start".
     s.composer.picked_read = true;
     let host = Host::Launcher(crate::new_chat::QUICK.into());
@@ -147,26 +149,32 @@ fn quick_launcher_waiting() -> (crate::State, Host, u64) {
     let t = trigger(&draft.edit).expect("mention");
     put_pill(&mut draft.edit, t.range, &Pill::Conversation { title: "Build fix".into(), session_id: "chat-2".into() });
     s.composer_send(&host);
-    let call = tail_reads(&s)[0].0;
-    (s, host, call)
+    let call = tail_reads(s)[0].0;
+    (rt, host, call)
 }
 
 #[test]
 fn a_shown_launcher_takes_the_read_back_to_its_send() {
-    let (mut s, host, call) = quick_launcher_waiting();
+    let (mut rt, host, call) = quick_launcher_waiting();
+    let s = &mut rt.state;
     s.apply(Output::Reply { call, result: Ok(Some(payload())) });
     assert!(!s.composer.mention_reads.contains_key(&host), "the contexts were taken");
-    assert!(toast_titles(&s).iter().any(|t| t == "No agent to start"), "the shown launcher's Send resumed");
+    assert!(toast_titles(s).iter().any(|t| t == "No agent to start"), "the shown launcher's Send resumed");
 }
 
 #[test]
 fn dismissing_the_launcher_drops_its_waiting_send() {
-    let (mut s, host, call) = quick_launcher_waiting();
-    s.new_chat.quick = None;
+    let (mut rt, host, call) = quick_launcher_waiting();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = None;
+        true
+    });
+    rt.frame(0.1);
+    let s = &mut rt.state;
     s.apply(Output::Reply { call, result: Ok(Some(payload())) });
     assert!(!s.composer.mention_reads.contains_key(&host), "a late reply resumes nothing");
     assert!(s.composer.launching.is_none());
-    assert!(!toast_titles(&s).iter().any(|t| t == "No agent to start"), "no launch was attempted");
+    assert!(!toast_titles(s).iter().any(|t| t == "No agent to start"), "no launch was attempted");
     assert!(s.draft(&host).is_some_and(|d| !d.edit.text.is_empty()), "the draft is kept");
 }
 

@@ -76,7 +76,7 @@ impl State {
         }
         if reads.is_empty() {
             self.composer.mention_reads.remove(host);
-            return MentionContexts::Ready(Some(self.build_mention_contexts(&refs, &plans, &BTreeMap::new())));
+            return MentionContexts::Ready(Some(self.build_mention_contexts(&refs, plans, &BTreeMap::new())));
         }
         self.composer.mention_read_seq += 1;
         let seq = self.composer.mention_read_seq;
@@ -110,51 +110,39 @@ impl State {
         if read.reads.values().any(Option::is_none) {
             return;
         }
-        let reads: BTreeMap<String, Option<Records>> = read.reads.iter().map(|(k, v)| (k.clone(), v.clone().flatten())).collect();
-        let (refs, plans, token_text) = (read.refs.clone(), read.plans.clone(), read.token_text.clone());
-        let attachments = read.attachments.clone();
-        if let Host::Launcher(project_id) = &host
-            && !self.launcher_shown(project_id)
-        {
+        // Every read is back: the Send resumes from the read itself, nothing copied out of it.
+        let Some(mut read) = self.composer.mention_reads.remove(&host) else { return };
+        // The launchers the last frame drew (`composer_view::composer` records each composer it
+        // draws): a reply landing after its launcher was dismissed or hidden starts no chat.
+        if matches!(host, Host::Launcher(_)) && !self.composer.attach.shown.borrow().contains(&host) {
             log::info!("[mention] the launcher closed while mentioned chats were read; Send dropped");
-            self.composer.mention_reads.remove(&host);
             return;
         }
-        let contexts = self.build_mention_contexts(&refs, &plans, &reads);
         let unchanged = self
             .draft(&host)
-            .is_some_and(|d| field::doc_of(&d.edit).display_text() == token_text && d.attachments == attachments);
+            .is_some_and(|d| field::doc_of(&d.edit).display_text() == read.token_text && d.attachments == read.attachments);
         if !unchanged {
             log::info!("[mention] the draft changed while mentioned chats were read; Send dropped");
-            self.composer.mention_reads.remove(&host);
             return;
         }
-        if let Some(read) = self.composer.mention_reads.get_mut(&host) {
-            read.ready = Some(contexts);
-        }
+        let reads = std::mem::take(&mut read.reads).into_iter().map(|(k, v)| (k, v.flatten())).collect();
+        read.ready = Some(self.build_mention_contexts(&read.refs, std::mem::take(&mut read.plans), &reads));
+        self.composer.mention_reads.insert(host.clone(), read);
         self.composer_send(&host);
-    }
-
-    /// Whether a launcher composer is still on screen: a reply that lands after it was
-    /// dismissed (Escape, the phone's close, New chat, Ctrl+T) must not start a chat.
-    fn launcher_shown(&self, project_id: &str) -> bool {
-        if project_id == crate::new_chat::QUICK {
-            return self.new_chat.quick == Some(crate::new_chat::QuickView::Launcher);
-        }
-        launcher_on_screen(self, project_id)
     }
 
     fn build_mention_contexts(
         &self,
         refs: &[(String, String)],
-        plans: &BTreeMap<String, Plan>,
+        mut plans: BTreeMap<String, Plan>,
         reads: &BTreeMap<String, Option<Records>>,
     ) -> ChatContexts {
         let acp = &self.chat.acp;
+        // Refs are distinct, so each plan is taken once.
         ui::composer::mentions::chat_contexts(refs, |id| {
-            let transcript = match plans.get(id) {
-                Some(Plan::Loaded(t)) => Some(t.clone()),
-                Some(Plan::Read { members, loaded, .. }) => mention_transcript::assemble(acp, members, loaded, reads),
+            let transcript = match plans.remove(id) {
+                Some(Plan::Loaded(t)) => Some(t),
+                Some(Plan::Read { members, loaded, .. }) => mention_transcript::assemble(acp, &members, loaded, reads),
                 None => None,
             };
             if transcript.as_ref().is_some_and(|t| t.partial) {
@@ -163,19 +151,4 @@ impl State {
             (transcript, mention_transcript::agent_name_of(acp, id))
         })
     }
-}
-
-/// What `view.rs` paints: with no quick view up, the visible project's launcher shows while
-/// a pane carries the launcher id (an overlay, or an empty pane it was opened on) or any pane
-/// has no tab (an empty pane's content is the launcher, with or without the id).
-fn launcher_on_screen(s: &State, project_id: &str) -> bool {
-    // The quick view replaces the whole workspace (`view.rs` `main_area` / `workspace_main`).
-    if s.new_chat.quick.is_some() {
-        return false;
-    }
-    if s.workspace.project() != Some(project_id) || s.active_project().map(|p| p.id.as_str()) != Some(project_id) {
-        return false;
-    }
-    s.workspace.tree().agent_launcher_pane_id.is_some()
-        || model::workspace::leaves(s.workspace.root()).iter().any(|leaf| leaf.tabs.is_empty())
 }

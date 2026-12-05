@@ -347,24 +347,23 @@ enum Item<'a> {
 }
 
 /// `mergeByArrival`: seq first, then timestamp, then input order; items
-/// without a seq sort before every item with one.
-fn merge_by_arrival<'a>(messages: &'a [ChatMessage], tools: &'a [Object]) -> Vec<Item<'a>> {
-    let mut stamped: Vec<(Option<f64>, f64, usize, Item<'a>)> = Vec::new();
-    for (index, message) in messages.iter().enumerate() {
-        stamped.push((
-            message.seq,
-            message.timestamp,
-            index,
-            Item::Message(message),
-        ));
+/// without a seq sort before every item with one. Each item comes with its
+/// index in its own list.
+fn merge_by_arrival<'a>(
+    messages: impl IntoIterator<Item = &'a ChatMessage>,
+    tools: impl IntoIterator<Item = &'a Object>,
+) -> Vec<(usize, Item<'a>)> {
+    let mut stamped: Vec<(Option<f64>, f64, usize, usize, Item<'a>)> = Vec::new();
+    for (index, message) in messages.into_iter().enumerate() {
+        stamped.push((message.seq, message.timestamp, index, index, Item::Message(message)));
     }
-    for (index, tool) in tools.iter().enumerate() {
+    for (index, tool) in tools.into_iter().enumerate() {
         if super::plan::is_plan_tool(tool) {
             continue;
         }
         let number = |key: &str| tool.get(key).and_then(Value::as_f64);
         let ts = number("timestamp").unwrap_or(0.0);
-        stamped.push((number("seq"), ts, 1000 + index, Item::Tool(tool)));
+        stamped.push((number("seq"), ts, 1000 + index, index, Item::Tool(tool)));
     }
     stamped.sort_by(|a, b| {
         let by_seq = match (a.0, b.0) {
@@ -380,7 +379,7 @@ fn merge_by_arrival<'a>(messages: &'a [ChatMessage], tools: &'a [Object]) -> Vec
             })
             .then(a.2.cmp(&b.2))
     });
-    stamped.into_iter().map(|(.., item)| item).collect()
+    stamped.into_iter().map(|(.., index, item)| (index, item)).collect()
 }
 
 struct Turn {
@@ -388,79 +387,85 @@ struct Turn {
     lines: Vec<String>,
 }
 
+/// What one item adds to the turns `partitionTurns` builds.
+enum Class {
+    /// Thoughts, streaming and empty messages, think tools, tools with no one-liner.
+    Skip,
+    /// A user message opens a turn, with its text (`None`: no text and no attachment).
+    User(Option<String>),
+    /// A line of the open turn; an agent reply carries its whole text too.
+    Line { line: String, agent_full: Option<String> },
+}
+
+fn classify(item: &Item<'_>, budget: Budget) -> Class {
+    match item {
+        Item::Tool(tool) => {
+            if tool.get("kind").and_then(Value::as_str) == Some("think") {
+                return Class::Skip;
+            }
+            let one_liner = tool_one_liner(tool, budget.max_fragment_chars);
+            if one_liner.is_empty() {
+                return Class::Skip;
+            }
+            Class::Line { line: format!("- {one_liner}"), agent_full: None }
+        }
+        Item::Message(message) => {
+            if message.role == Role::Thought || message.streaming {
+                return Class::Skip;
+            }
+            let full = message_text(message);
+            let text = truncate(&full, budget.max_fragment_chars);
+            let subagent_update = message.rest.get("subagentUpdate").is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+            if message.role == Role::User && !subagent_update {
+                let non_text = message.blocks.iter().any(|block| block.get("type").and_then(Value::as_str) != Some("text"));
+                return Class::User(if !text.is_empty() {
+                    Some(text)
+                } else if non_text {
+                    Some(ATTACHMENT_ONLY.to_owned())
+                } else {
+                    None
+                });
+            }
+            if text.is_empty() {
+                return Class::Skip;
+            }
+            Class::Line { line: format!("Agent: {text}"), agent_full: Some(format!("Agent: {full}")) }
+        }
+    }
+}
+
 /// `partitionTurns`: each user message opens a turn; agent text and tool
 /// one-liners join the open one.
-fn partition_turns(items: &[Item<'_>], budget: Budget) -> Vec<Turn> {
+fn partition_turns(items: &[(usize, Item<'_>)], budget: Budget) -> Vec<Turn> {
     let mut turns: Vec<Turn> = Vec::new();
-    let mut open = false;
     // The last agent line (turn, line, its whole text) and the characters of
     // the lines after it, which share its room.
     let mut last_agent: Option<(usize, usize, String)> = None;
     let mut after_last_agent = 0usize;
-    for item in items {
-        let line = match item {
-            Item::Tool(tool) => {
-                if tool.get("kind").and_then(Value::as_str) == Some("think") {
-                    continue;
+    for (_, item) in items {
+        match classify(item, budget) {
+            Class::Skip => {}
+            Class::User(user_text) => {
+                if let Some(text) = &user_text {
+                    after_last_agent += js::len(text) + "User: \n".len();
                 }
-                let one_liner = tool_one_liner(tool, budget.max_fragment_chars);
-                if one_liner.is_empty() {
-                    continue;
-                }
-                let line = format!("- {one_liner}");
-                after_last_agent += js::len(&line) + 1;
-                line
+                turns.push(Turn { user_text, lines: Vec::new() });
             }
-            Item::Message(message) => {
-                if message.role == Role::Thought || message.streaming {
-                    continue;
-                }
-                let full = message_text(message);
-                let text = truncate(&full, budget.max_fragment_chars);
-                let subagent_update = message.rest.get("subagentUpdate").is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
-                if message.role == Role::User && !subagent_update {
-                    let non_text = message
-                        .blocks
-                        .iter()
-                        .any(|block| block.get("type").and_then(Value::as_str) != Some("text"));
-                    let user_text = if !text.is_empty() {
-                        Some(text)
-                    } else if non_text {
-                        Some(ATTACHMENT_ONLY.to_owned())
-                    } else {
-                        None
-                    };
-                    if let Some(text) = &user_text {
-                        after_last_agent += js::len(text) + "User: \n".len();
-                    }
-                    turns.push(Turn {
-                        user_text,
-                        lines: Vec::new(),
-                    });
-                    open = true;
-                    continue;
-                }
-                if text.is_empty() {
-                    continue;
-                }
-                if !open {
+            Class::Line { line, agent_full } => {
+                if turns.is_empty() {
                     turns.push(Turn { user_text: None, lines: Vec::new() });
-                    open = true;
                 }
                 let turn = turns.len() - 1;
-                last_agent = Some((turn, turns[turn].lines.len(), format!("Agent: {full}")));
-                after_last_agent = 0;
-                format!("Agent: {text}")
+                match agent_full {
+                    Some(full) => {
+                        last_agent = Some((turn, turns[turn].lines.len(), full));
+                        after_last_agent = 0;
+                    }
+                    None => after_last_agent += js::len(&line) + 1,
+                }
+                turns[turn].lines.push(line);
             }
-        };
-        if !open {
-            turns.push(Turn {
-                user_text: None,
-                lines: Vec::new(),
-            });
-            open = true;
         }
-        turns.last_mut().expect("opened above").lines.push(line);
     }
     // `fitBodyBudget` pins up to two user lines, the omission note and the
     // truncation marker ahead of the tail: the whole reply must fit beside them.
@@ -473,6 +478,88 @@ fn partition_turns(items: &[Item<'_>], budget: Budget) -> Vec<Turn> {
     }
     turns.retain(|turn| turn.user_text.is_some() || !turn.lines.is_empty());
     turns
+}
+
+/// The copy of a chat's turns a mentioned-chat context (`buildConversationContext`) still
+/// reads the same from, however long the chat: every item of its last `MAX_TURNS + 1` turns
+/// (one more than a summary shows, for the turn a chain's next member may continue), and of
+/// each earlier turn only what makes it count as a turn, so the omitted-turn note keeps its
+/// count. The first user line, which a summary may pin as the intent, stays whole; the rest
+/// of what an earlier turn keeps (its user message, or the first line of a turn without user
+/// text) becomes a small stub of the same kind at the same place.
+pub fn conversation_context_snapshot(messages: &[&ChatMessage], tools: &[&Object]) -> (Vec<ChatMessage>, Vec<Object>) {
+    /// What of an earlier turn's item the copy keeps: a stub keeps the item's kind and place.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Keep {
+        Whole,
+        /// A user message, with or without text.
+        User { text: bool },
+        /// The line of a turn whose user message has no text.
+        Line,
+    }
+    let items = merge_by_arrival(messages.iter().copied(), tools.iter().copied());
+    // Each turn: where it starts in `items`, its opener and, when that has no text, its first line.
+    let mut turns: Vec<(usize, Vec<(usize, Keep)>, bool)> = Vec::new();
+    let mut anchored = false;
+    for (at, (_, item)) in items.iter().enumerate() {
+        match classify(item, CONVERSATION_CONTEXT_BUDGET) {
+            Class::Skip => {}
+            Class::User(text) => {
+                let keep = if text.is_some() && !anchored { Keep::Whole } else { Keep::User { text: text.is_some() } };
+                anchored |= text.is_some();
+                turns.push((at, vec![(at, keep)], text.is_none()));
+            }
+            Class::Line { .. } => match turns.last_mut() {
+                None => turns.push((at, vec![(at, Keep::Line)], false)),
+                Some((_, kept, wants_line @ true)) => {
+                    kept.push((at, Keep::Line));
+                    *wants_line = false;
+                }
+                Some(_) => {}
+            },
+        }
+    }
+    let tail_from = turns.len().saturating_sub(MAX_TURNS + 1);
+    let from = turns.get(tail_from).map_or(items.len(), |(start, ..)| *start);
+    let earlier = turns[..tail_from].iter().flat_map(|(_, kept, _)| kept.iter().copied());
+    let stub_text = || vec![json!({ "type": "text", "text": "…" })];
+    let (mut out_messages, mut out_tools) = (Vec::new(), Vec::new());
+    for (at, keep) in earlier.chain((from..items.len()).map(|at| (at, Keep::Whole))) {
+        match (&items[at].1, keep) {
+            (Item::Message(m), Keep::Whole) => out_messages.push((*m).clone()),
+            (Item::Tool(t), Keep::Whole) => out_tools.push((*t).clone()),
+            (Item::Message(m), stub) => {
+                let mut rest = Object::new();
+                if let Some(update) = m.rest.get("subagentUpdate") {
+                    rest.insert("subagentUpdate".into(), update.clone());
+                }
+                out_messages.push(ChatMessage {
+                    id: m.id.clone(),
+                    role: m.role,
+                    blocks: if stub == (Keep::User { text: false }) { Vec::new() } else { stub_text() },
+                    streaming: false,
+                    timestamp: m.timestamp,
+                    seq: m.seq,
+                    host_seq: None,
+                    message_id: None,
+                    read_only_guard: None,
+                    rest,
+                });
+            }
+            (Item::Tool(t), _) => {
+                // A titled call of no kind: a one-liner of `…`, at the call's place.
+                let mut stub = Object::new();
+                for key in ["toolCallId", "seq", "timestamp"] {
+                    if let Some(value) = t.get(key) {
+                        stub.insert(key.into(), value.clone());
+                    }
+                }
+                stub.insert("title".into(), json!("…"));
+                out_tools.push(stub);
+            }
+        }
+    }
+    (out_messages, out_tools)
 }
 
 fn turn_section(turn: &Turn) -> String {

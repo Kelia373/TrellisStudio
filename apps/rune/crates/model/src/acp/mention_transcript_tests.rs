@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::mention_transcript::{Plan, agent_name_of, assemble, payload_records, plan, project_scoped_members};
+use super::mention_transcript::{Plan, Transcript, agent_name_of, assemble, payload_records, plan, project_scoped_members};
 use super::types::{ChatMessage, Object};
 use super::{State, build_conversation_context};
 
@@ -80,15 +80,15 @@ fn assemble_restamps_each_member_into_its_own_seq_band() {
     let mut reads = BTreeMap::new();
     reads.insert("a".to_owned(), Some((vec![message("m0", "user", "first", 2.0)], Vec::new())));
     let Plan::Read { loaded, .. } = plan(&state, "b") else { panic!("read") };
-    let t = assemble(&state, &["a".into(), "b".into()], &loaded, &reads).expect("transcript");
+    let t = assemble(&state, &["a".into(), "b".into()], loaded.clone(), &reads).expect("transcript");
     let seqs: Vec<f64> = t.messages.iter().map(|m| m.seq.unwrap_or(-1.0)).collect();
     assert_eq!(seqs, [2.0, 6.0]);
     assert!(!t.partial);
     reads.insert("a".to_owned(), None);
-    let t = assemble(&state, &["a".into(), "b".into()], &loaded, &reads).expect("partial");
+    let t = assemble(&state, &["a".into(), "b".into()], loaded.clone(), &reads).expect("partial");
     assert!(t.partial);
     assert_eq!(t.messages.len(), 1);
-    assert_eq!(assemble(&State::default(), &["z".into()], &BTreeMap::new(), &BTreeMap::new()), None);
+    assert_eq!(assemble(&State::default(), &["z".into()], BTreeMap::new(), &BTreeMap::new()), None);
 }
 
 #[test]
@@ -135,8 +135,83 @@ fn a_loaded_member_that_starts_replaying_keeps_its_plan_time_turns() {
     state.messages.insert("b".into(), Vec::new());
     let mut reads = BTreeMap::new();
     reads.insert("a".to_owned(), Some((vec![message("m0", "user", "first", 1.0)], Vec::new())));
-    let t = assemble(&state, &members, &loaded, &reads).expect("transcript");
+    let t = assemble(&state, &members, loaded, &reads).expect("transcript");
     assert!(!t.partial, "b's turns came from the snapshot");
     let texts: Vec<&str> = t.messages.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(texts, ["m0", "m1"]);
+}
+
+/// `turns` turns of a long-running chat: a pasted user prompt, a big tool call, a long reply,
+/// with a thought, an empty prompt and an agent-only opening mixed in. Seqs from `seq0`.
+fn long_chat(turns: usize, seq0: f64) -> (Vec<ChatMessage>, Vec<Object>) {
+    let (mut messages, mut tools) = (Vec::new(), Vec::new());
+    let mut seq = seq0;
+    let mut next = || {
+        seq += 1.0;
+        seq
+    };
+    messages.push(message("open", "agent", "Resuming where we left off.", next()));
+    for turn in 0..turns {
+        let prompt = if turn % 7 == 3 { String::new() } else { format!("Prompt {turn}: {}", "pasted log line\n".repeat(200)) };
+        messages.push(message(&format!("u{turn}"), "user", &prompt, next()));
+        if turn % 5 == 0 {
+            messages.push(message(&format!("t{turn}"), "thought", "thinking hard", next()));
+        }
+        let mut tool = obj(json!({ "toolCallId": format!("c{turn}"), "title": "Run tests", "kind": "execute", "status": "completed",
+            "rawInput": { "command": format!("cargo test {turn}") }, "rawOutput": "test output\n".repeat(2_000) }));
+        tool.insert("seq".into(), json!(next()));
+        tools.push(tool);
+        messages.push(message(&format!("a{turn}"), "agent", &format!("Reply {turn}: {}", "explained ".repeat(300)), next()));
+    }
+    (messages, tools)
+}
+
+fn bytes(t: &Transcript) -> usize {
+    serde_json::to_vec(&t.messages).map_or(0, |v| v.len()) + serde_json::to_vec(&t.tools).map_or(0, |v| v.len())
+}
+
+fn context(t: &Transcript) -> String {
+    build_conversation_context("Long", &t.messages, &t.tools, Some("Codex"))
+}
+
+#[test]
+fn a_huge_loaded_chat_is_snapshotted_only_as_far_as_its_context_reads() {
+    let mut state = State::default();
+    let (messages, tools) = long_chat(400, 0.0);
+    let full = Transcript { messages: messages.clone(), tools: tools.clone(), partial: false };
+    state.messages.insert("a".into(), messages);
+    state.tool_calls.insert("a".into(), tools);
+    let Plan::Loaded(snapshot) = plan(&state, "a") else { panic!("loaded") };
+    // 14 whole turns (~32 KB of output each) plus a stub per earlier turn, not 400 whole turns.
+    let (_, tail) = long_chat(14, 0.0);
+    let bound = bytes(&Transcript { messages: Vec::new(), tools: tail, partial: false }) * 2;
+    assert!(bytes(&snapshot) < bound, "snapshot {} bytes, full {} bytes", bytes(&snapshot), bytes(&full));
+    assert!(bytes(&full) > 10 * bound);
+    assert_eq!(context(&snapshot), context(&full), "the context reads the same");
+    assert!(context(&full).contains("earlier turns omitted"), "the omitted count and the intent line are kept");
+}
+
+#[test]
+fn a_normal_chat_is_snapshotted_whole_and_a_chain_assembles_as_before() {
+    let mut state = State::default();
+    let (messages, tools) = long_chat(6, 0.0);
+    state.messages.insert("a".into(), messages.clone());
+    state.tool_calls.insert("a".into(), tools.clone());
+    let Plan::Loaded(snapshot) = plan(&state, "a") else { panic!("loaded") };
+    assert_eq!((snapshot.messages, snapshot.tools), (messages, tools), "a chat inside the budget is kept as it is");
+
+    // A chain whose loaded member is long: the assembled context is the one the full turns give.
+    let mut state = State::default();
+    state.session_index = vec![entry("a", "p", None, 1.0), entry("b", "p", Some("a"), 2.0)];
+    let (messages, tools) = long_chat(60, 0.0);
+    state.messages.insert("b".into(), messages.clone());
+    state.tool_calls.insert("b".into(), tools.clone());
+    let Plan::Read { members, loaded, .. } = plan(&state, "b") else { panic!("read") };
+    let mut reads = BTreeMap::new();
+    reads.insert("a".to_owned(), Some(long_chat(3, 0.0)));
+    let full = BTreeMap::from([("b".to_owned(), Transcript { messages, tools, partial: false })]);
+    let before = assemble(&state, &members, full, &reads).expect("full");
+    let after = assemble(&state, &members, loaded, &reads).expect("snapshot");
+    assert!(bytes(&after) < bytes(&before) / 2);
+    assert_eq!(context(&after), context(&before));
 }
