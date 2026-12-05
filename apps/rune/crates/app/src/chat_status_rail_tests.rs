@@ -51,14 +51,19 @@ fn the_subagents_segment_leads_the_rail_with_its_count_mark_and_words() {
     let live = element(&rt, &format!("chat-status-live-{CHAT}")).expect("the live region");
     assert_eq!(live.label.as_deref(), Some("Subagents: 1 working, 1 failed. 1 command running in the background"));
 
-    tap(&mut rt, &format!("chat-background-{CHAT}-segment"));
-    assert_eq!(rt.state.chat.background_open.as_deref(), Some(CHAT));
     tap(&mut rt, &key);
     assert_eq!(rt.state.chat.subagents_open.as_deref(), Some(CHAT));
-    assert_eq!(rt.state.chat.background_open, None, "one panel at a time");
     assert!(present(&rt, "subagent-row-a") && present(&rt, "subagent-row-b"));
-    tap(&mut rt, &format!("chat-background-{CHAT}-segment"));
-    assert_eq!(rt.state.chat.subagents_open, None, "opening Background closes Subagents");
+    // One panel at a time. (A press on another segment while a popover is open first lands
+    // on the popover's outside-press dismissal, so drive the open state directly.)
+    rt.state.chat.background_open = Some(CHAT.into());
+    rt.state.set_subagents_open(CHAT, true);
+    assert_eq!(rt.state.chat.background_open, None, "opening Subagents closes Background");
+    rt.state.chat.changes.open = Some(CHAT.into());
+    rt.state.set_subagents_open(CHAT, true);
+    assert_eq!(rt.state.chat.changes.open, None, "and Changes");
+    rt.state.set_subagents_open(CHAT, false);
+    assert_eq!(rt.state.chat.subagents_open, None);
 }
 
 #[test]
@@ -73,5 +78,9 @@ fn a_new_turn_without_subagents_empties_the_pill_and_closes_its_panel() {
     });
     settle(&mut rt);
     assert!(element(&rt, &format!("chat-subagents-{CHAT}-segment")).is_none(), "the pill leaves");
+    assert_eq!(rt.state.chat.subagents_open.as_deref(), Some(CHAT), "until the next poll");
+    // The app's poll (`subagent_clock_tick`) settles the stale open state.
+    let now = rt.state.now;
+    rt.state.subagent_clock_tick(now, true);
     assert_eq!(rt.state.chat.subagents_open, None, "its panel does not reopen when subagents come back");
 }

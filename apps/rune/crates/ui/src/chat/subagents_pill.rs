@@ -200,9 +200,14 @@ pub struct Spec<'a> {
 
 /// The callbacks: open or close the popover, and ask (or stop asking) before a stop.
 pub struct Actions<S> {
-    pub open: Rc<dyn Fn(&mut S, bool)>,
-    pub ask: Rc<dyn Fn(&mut S, Option<StopAsk>)>,
+    pub open: OnOpen<S>,
+    pub ask: OnAsk<S>,
 }
+
+/// Opens (true) or closes the popover.
+pub type OnOpen<S> = Rc<dyn Fn(&mut S, bool)>;
+/// Asks before a stop (`Some`), or stops asking.
+pub type OnAsk<S> = Rc<dyn Fn(&mut S, Option<StopAsk>)>;
 
 /// `SubagentRowStop`: the phone list's 44-point square beside a row, which asks first.
 fn row_stop<S: 'static>(t: &'static Tokens, state: &S, spec: &Spec<'_>, r: &PillRow<'_>, lenses: Lenses<S>, actions: &Actions<S>) -> Option<El> {
