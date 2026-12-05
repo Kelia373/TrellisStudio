@@ -1,5 +1,5 @@
-//! Restored chat tabs (`useChatRehydrate`, `useIdleStopAutoResume`). Only a pane's shown chat
-//! tab reopens from history; a hidden one waits until it shows, so no agent starts for it in
+//! Restored chat tabs (`useChatRehydrate`, `useIdleStopAutoResume`). Only a chat tab the view
+//! draws reopens from history; a hidden one waits until it shows, so no agent starts for it in
 //! the background. A restore that fails or stalls says so with Retry, a tab whose chat has no
 //! history offers Close tab, and a chat the idle reaper stopped keeps its composer and resumes
 //! on the first keystroke or send.
@@ -65,18 +65,16 @@ impl ChatRestore {
         }
     }
 
+    /// Whether the chat's restore is waiting for its session (the watchdog runs).
+    #[must_use]
+    pub fn restoring(&self, session_id: &str) -> bool {
+        self.started.contains_key(session_id)
+    }
+
     /// The restore failure the chat's tab shows instead of "Loading chat…".
     #[must_use]
     pub fn error(&self, session_id: &str) -> Option<&str> {
         self.errors.get(session_id).map(String::as_str)
-    }
-}
-
-/// The chat tabs on screen: each pane's active tab (`isVisible`).
-pub(crate) fn shown_chat_tab(leaf: &model::workspace::Leaf, tab: &Tab) -> bool {
-    match &leaf.active_tab_id {
-        Some(active) => active == tab.id(),
-        None => leaf.tabs.last().is_some_and(|last| last.id() == tab.id()),
     }
 }
 
@@ -89,30 +87,60 @@ impl State {
         request
     }
 
-    /// Each open chat tab with whether its pane shows it; the quick chat view's chat is open
-    /// and shown as a tab is.
-    pub(crate) fn open_chat_tabs(&self) -> Vec<(String, bool)> {
+    /// The open chat tabs' sessions, the quick chat view's chat among them.
+    pub(crate) fn open_chat_tabs(&self) -> Vec<String> {
         model::workspace::leaves(self.workspace.root())
             .into_iter()
-            .flat_map(|leaf| leaf.tabs.iter().map(move |tab| (tab, shown_chat_tab(leaf, tab))))
-            .filter_map(|(tab, shown)| match tab {
-                Tab::AgentChat { session_id, .. } => Some((session_id.clone(), shown)),
+            .flat_map(|leaf| leaf.tabs.iter().cloned())
+            .chain(self.quick_chat_tab())
+            .filter_map(|tab| match tab {
+                Tab::AgentChat { session_id, .. } => Some(session_id),
                 _ => None,
             })
-            .chain(self.quick_chat_tab().and_then(|tab| match tab {
-                Tab::AgentChat { session_id, .. } => Some((session_id, true)),
-                _ => None,
-            }))
             .collect()
     }
 
-    /// Restores the shown chat tabs not asked for yet. A hidden one must not start an agent in
-    /// the background (`AgentChatPanel`'s `isVisible`): it restores once its pane shows it.
-    pub(crate) fn restore_shown_chats(&mut self, tabs: &[(String, bool)]) {
-        for (session, shown) in tabs {
-            if *shown && !self.chat.requested.contains(session) {
+    /// `useChatRehydrate`'s effect for each open chat tab the last view build drew
+    /// (`ChatUi::drawn`): a tab the workspace marks active but something covers (the quick
+    /// chat view, an SSH workspace) is not drawn, so it starts no agent (`isVisible`). A drawn
+    /// tab whose chat is missing or errored reopens from history, once per attempt; a chat
+    /// that lands `active` resets the attempt, so a later crash reopens it again.
+    pub(crate) fn restore_shown_chats(&mut self, tabs: &[String]) {
+        let drawn = self.drawn_chats();
+        for session in tabs {
+            if !drawn.contains(session) || self.chat.restore.errors.contains_key(session) {
+                continue;
+            }
+            match self.chat.acp.sessions.get(session).map(|x| &x.status) {
+                Some(SessionStatus::Error) | None => {}
+                Some(status) => {
+                    // Only a landed `active` resets: a mid-open `closed` must not re-fire.
+                    if *status == SessionStatus::Active {
+                        self.chat.requested.remove(session);
+                    }
+                    continue;
+                }
+            }
+            if !self.chat.requested.contains(session) {
                 self.restore_chat(session);
             }
+        }
+    }
+
+    /// Closed chat tabs drop their restore (the panel unmounts): no watchdog fires for them,
+    /// a pending open no longer settles into a failure, and a reopened tab starts afresh.
+    pub(crate) fn forget_closed_restores(&mut self, before: &BTreeSet<String>, open: &[String]) {
+        for session in before.iter().filter(|b| !open.contains(b)) {
+            let restore = &mut self.chat.restore;
+            let pending = restore.opens.len();
+            restore.opens.retain(|_, why| !matches!(why, Why::Restore(id) if id == session));
+            let had = restore.started.remove(session).is_some()
+                | restore.errors.remove(session).is_some()
+                | (restore.opens.len() != pending);
+            if had {
+                log::debug!("[chat] a chat tab closed; dropping its restore");
+            }
+            self.chat.requested.remove(session);
         }
     }
 
