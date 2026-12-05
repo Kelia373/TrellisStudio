@@ -119,8 +119,11 @@ describe('ServerSection', () => {
     await waitFor(() =>
       expect(screen.getByRole('form', { name: 'Server settings' })).toBeInTheDocument()
     )
+    const hostSelect = screen.getByLabelText('Where can Troupe be reached?')
+    await waitFor(() => expect(hostSelect).toHaveTextContent('Only this computer'))
     expect(screen.getAllByText('Turned off by your administrator').length).toBeGreaterThan(0)
-    expect(screen.getByRole('switch', { name: 'Let other devices make changes' })).toBeDisabled()
+    expect(hostSelect).toBeDisabled()
+    expect(screen.queryByRole('switch', { name: 'Let other devices make changes' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Copy server link' })).toBeDisabled()
     expect(screen.queryByTestId('server-qr')).toBeNull()
   })
