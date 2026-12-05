@@ -9,7 +9,7 @@ use client::cursor::Cursor;
 use client::ws::Command;
 use model::acp::{self, Effect, Env, Event, HistoryPayload};
 use model::acp::types::{ChatMessage, Object, Session, SessionStatus};
-use model::workspace::Event as WorkspaceEvent;
+use model::workspace::{Event as WorkspaceEvent, Tab};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsEvent, WsEventType};
 
