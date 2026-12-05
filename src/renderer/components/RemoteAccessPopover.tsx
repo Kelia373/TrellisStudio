@@ -5,7 +5,7 @@ import { ToolStrip } from '@/components/shell/tool-strip/ToolStrip'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
-import { remotePolicyAdminText } from '@/hooks/use-server-remote-policy'
+import { remotePolicyAdminText, useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { useTunnelAddress } from '@/hooks/use-tunnel-address'
 import { remoteServerApi } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -37,7 +37,8 @@ export function RemoteAccessPopover(): React.JSX.Element {
   const [allowWritesChoice, setAllowWritesChoice] = useState(false)
 
   const isRunning = remoteStatus?.running ?? false
-  const remotePolicy = remoteStatus?.remotePolicy ?? 'unrestricted'
+  const serverPolicy = useServerRemotePolicy()
+  const remotePolicy = remoteStatus?.remotePolicy ?? serverPolicy
   const remotePolicyText = remotePolicyAdminText(remotePolicy)
   const remoteWritesLocked = remotePolicy !== 'unrestricted'
   const allowWrites = remoteWritesLocked
@@ -120,7 +121,7 @@ export function RemoteAccessPopover(): React.JSX.Element {
             </div>
             <Switch
               checked={isRunning}
-              disabled={remoteBusy || remotePolicy === 'off'}
+              disabled={remoteBusy || remotePolicy !== 'unrestricted'}
               onCheckedChange={(checked) => void handleRemoteToggle(checked)}
               aria-label="Toggle remote terminal access"
             />
@@ -148,6 +149,8 @@ export function RemoteAccessPopover(): React.JSX.Element {
           ) : null}
 
           <TunnelAddressSettings
+            disabled={remotePolicy !== 'unrestricted'}
+            adminText={remotePolicyText}
             running={isRunning}
             {...tunnel}
             loading={tunnel.loading || remoteBusy}

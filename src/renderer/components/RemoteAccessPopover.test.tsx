@@ -216,3 +216,14 @@ describe('RemoteAccessPopover', () => {
     expect(screen.queryByText(/can control this machine/)).toBeNull()
   })
 })
+
+it.each([
+  ['off', 'Turned off by your administrator'],
+  ['view-only', 'Limited to view-only by your administrator']
+] as const)('locks tunnel administration for %s', async (policy, copy) => {
+  vi.mocked(useRemoteStatus).mockReturnValue({ ...RUNNING, running: false, remotePolicy: policy })
+  renderPopover()
+  await openPopover()
+  expect(screen.getByRole('button', { name: 'Save and start tunnel' })).toBeDisabled()
+  expect(screen.getAllByText(copy).length).toBeGreaterThan(0)
+})

@@ -14,7 +14,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { api, tauriRef, remotePolicyRef, retryServerRemotePolicyMock } = vi.hoisted(() => ({
   api: { getServerConfig: vi.fn(), validate: vi.fn(), applyServerConfig: vi.fn() },
   tauriRef: { current: false },
-  remotePolicyRef: { current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' },
+  remotePolicyRef: {
+    current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' | 'unresolved'
+  },
   retryServerRemotePolicyMock: vi.fn()
 }))
 
@@ -145,4 +147,16 @@ describe('ServerSection', () => {
     )
     expect(api.getServerConfig).toHaveBeenCalledTimes(2)
   })
+})
+
+it.each([
+  ['off', 'Turned off by your administrator'],
+  ['view-only', 'Limited to view-only by your administrator'],
+  ['unresolved', null]
+] as const)('locks tunnel administration for %s', async (policy, copy) => {
+  remotePolicyRef.current = policy
+  api.getServerConfig.mockResolvedValue({ success: true, data: { config: CONFIG } })
+  render(<ServerSection />)
+  expect(await screen.findByRole('button', { name: 'Save and start tunnel' })).toBeDisabled()
+  if (copy) expect(screen.getAllByText(copy).length).toBeGreaterThan(0)
 })

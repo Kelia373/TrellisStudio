@@ -39,7 +39,7 @@ import { ServerSetupWizard } from '@/components/setup/ServerSetupWizard'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
-import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
+import { remotePolicyAdminText, useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
 import { shareLinkAllowsWrites } from '@/lib/server-qr-url'
 import { isTauriContext, retryServerRemotePolicy } from '@/lib/tauri-runtime'
@@ -115,7 +115,13 @@ function ServerSectionInner(): React.JSX.Element {
             id={rowId('tunnel-address')}
             className={cn('scroll-mt-4 px-4 py-3', SETTINGS_CARD_CLASS)}
           >
-            <TunnelAddressSettings {...tunnel} onSave={tunnel.save} onRetry={tunnel.retry} />
+            <TunnelAddressSettings
+              {...tunnel}
+              disabled={remotePolicy !== 'unrestricted'}
+              adminText={remotePolicyAdminText(remotePolicy)}
+              onSave={tunnel.save}
+              onRetry={tunnel.retry}
+            />
           </div>
         </SettingsGroup>
       )}
@@ -178,6 +184,7 @@ export function TunnelAddressSettings({
   loading = false,
   error: loadError = null,
   disabled = false,
+  adminText = 'Turned off by your administrator',
   running = false,
   onSave,
   onRetry
@@ -186,6 +193,7 @@ export function TunnelAddressSettings({
   loading?: boolean
   error?: string | null
   running?: boolean
+  adminText?: string | null
   disabled?: boolean
   onSave: (mode: TunnelMode) => Promise<void>
   onRetry?: () => void
@@ -269,9 +277,7 @@ export function TunnelAddressSettings({
   }
   return (
     <div className="space-y-3">
-      {disabled && (
-        <p className="text-sm text-muted-foreground">Turned off by your administrator</p>
-      )}
+      {disabled && adminText && <p className="text-sm text-muted-foreground">{adminText}</p>}
       {running && (
         <p className="text-xs text-muted-foreground">
           Turn remote access off to change the address.
