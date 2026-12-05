@@ -111,6 +111,7 @@ fn a_parked_projects_open_chat_still_counts_for_that_project() {
     // Alpha's tree parks (another project shows); the tree on screen no longer has c2.
     let parked = s.workspace.store.tree.clone();
     s.workspace.store.parked_trees.insert("p-a".into(), parked);
+    s.workspace.store.active_project_id = "p-b".into();
     let tab = crate::phone_recents::open_chat_tabs(&s).into_iter().find(|(_, id)| id == "c2").expect("c2's tab").0;
     s.workspace.step(model::workspace::Event::RemoveTab(tab));
     assert!(crate::phone_recents::open_chat_tabs(&s).iter().all(|(_, id)| id != "c2"));
