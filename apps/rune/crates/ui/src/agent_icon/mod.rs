@@ -600,17 +600,16 @@ impl AgentIcons {
     /// The glyph at `size` points. A pending decode paints the same letter
     /// fallback an invalid or absent SVG does; a successful decode replaces it.
     pub fn view(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
-        let name = self.resolve_memoized(input).display_name;
-        self.view_with(input, size, scale, fallback_colour, dark, || initial(t, name.as_str(), size))
+        let resolved = self.resolve_memoized(input);
+        self.view_with(&resolved, size, scale, fallback_colour, dark, || initial(t, resolved.display_name.as_str(), size))
     }
 
     /// `AgentGlyph`: the agent's icon, else lucide `Bot` where `view` draws the letter tile.
     pub fn view_or_bot(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
-        self.view_with(input, size, scale, fallback_colour, dark, || bot(t, size))
+        self.view_with(&self.resolve_memoized(input), size, scale, fallback_colour, dark, || bot(t, size))
     }
 
-    fn view_with(&self, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool, fallback: impl FnOnce() -> El) -> El {
-        let resolved = self.resolve_memoized(input);
+    fn view_with(&self, resolved: &ResolvedAgentIcon, size: f32, scale: f32, fallback_colour: Color, dark: bool, fallback: impl FnOnce() -> El) -> El {
         if let Some((raw, cache)) = resolved.svg.as_ref().zip(self.cache.as_ref()) {
             if let Some(prepared) = self.prepared_bytes(raw, resolved.brand_color.as_ref(), fallback_colour, dark, scale) {
                 let image = cache.svg(prepared, size, scale);
