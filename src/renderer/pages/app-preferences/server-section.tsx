@@ -28,6 +28,7 @@ import { ServerSetupWizard } from '@/components/setup/ServerSetupWizard'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
 import { shareLinkAllowsWrites } from '@/lib/server-qr-url'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -48,6 +49,7 @@ function ServerSectionInner(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const admitsWrites = useServerAdmitsRemoteWrites()
+  const remotePolicy = useServerRemotePolicy()
   const allowWrites = shareLinkAllowsWrites({
     origin: typeof window !== 'undefined' ? window.location.origin : '',
     hostname: typeof window !== 'undefined' ? window.location.hostname : '',
@@ -101,7 +103,12 @@ function ServerSectionInner(): React.JSX.Element {
             Scan the QR code to open this Troupe server on a phone or tablet.
           </p>
           <div id={rowId('server-qr')} className={cn('scroll-mt-4 px-4 py-3', SETTINGS_CARD_CLASS)}>
-            <ServerQrPanel config={config} lanHost={lanHost} allowWrites={allowWrites} />
+            <ServerQrPanel
+              config={config}
+              lanHost={lanHost}
+              allowWrites={allowWrites}
+              remotePolicy={remotePolicy}
+            />
           </div>
         </SettingsGroup>
       )}

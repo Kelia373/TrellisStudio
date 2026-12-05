@@ -1,3 +1,4 @@
+import type { RemotePolicy } from '@shared/types/ipc.types'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { logFrontendError } from '@/lib/log-api'
 
@@ -31,6 +32,7 @@ type ServerCapabilityState = {
   admitted: boolean
   caseInsensitivePaths: boolean
   standaloneServer: boolean
+  remotePolicy: RemotePolicy
   inFlight: boolean
   resolved: boolean
   /** Bounded backoff retry timer (cleared on success/reset). `null` when no
@@ -45,11 +47,13 @@ type HealthBody = {
   allowRemoteWrites?: unknown
   caseInsensitivePaths?: unknown
   standaloneServer?: unknown
+  remotePolicy?: unknown
 }
 let serverCapability: ServerCapabilityState = {
   admitted: false,
   caseInsensitivePaths: true,
   standaloneServer: false,
+  remotePolicy: 'unrestricted',
   inFlight: false,
   resolved: false,
   retryTimer: null,
@@ -98,6 +102,11 @@ export function isStandaloneServer(): boolean {
   return serverCapability.standaloneServer
 }
 
+/** Administrator remote-access policy reported by the connected server. */
+export function serverRemotePolicy(): RemotePolicy {
+  return serverCapability.remotePolicy
+}
+
 /** Prime the remote-write admission cache from `GET /health`. No-op on desktop
  * (always local → writes admitted). Idempotent while a fetch is in-flight; if
  * the last attempt failed (not resolved or resolved false), a later call retries
@@ -111,6 +120,7 @@ export function primeServerCapability(): void {
       admitted: true,
       caseInsensitivePaths: true,
       standaloneServer: false,
+      remotePolicy: 'unrestricted',
       inFlight: false,
       resolved: true,
       retryTimer: null,
@@ -153,12 +163,17 @@ export function primeServerCapability(): void {
       const admitted = statusOk && body?.allowRemoteWrites === true
       const caseInsensitivePaths = body?.caseInsensitivePaths !== false
       const standaloneServer = statusOk && body?.standaloneServer === true
+      const remotePolicy: RemotePolicy =
+        body?.remotePolicy === 'off' || body?.remotePolicy === 'view-only'
+          ? body.remotePolicy
+          : 'unrestricted'
       if (admitted) {
         clearRetryTimer()
         serverCapability = {
           admitted: true,
           caseInsensitivePaths,
           standaloneServer,
+          remotePolicy,
           inFlight: false,
           resolved: true,
           retryTimer: null,
@@ -172,6 +187,7 @@ export function primeServerCapability(): void {
           admitted: false,
           caseInsensitivePaths,
           standaloneServer,
+          remotePolicy,
           inFlight: false,
           resolved: true,
           retryTimer: null,
@@ -212,6 +228,7 @@ export function primeServerCapability(): void {
         admitted: false,
         caseInsensitivePaths: true,
         standaloneServer: false,
+        remotePolicy: 'unrestricted',
         inFlight: false,
         resolved: false,
         retryTimer: scheduleRetry(nextCount),
@@ -246,6 +263,7 @@ export function __resetServerCapabilityCache(): void {
     admitted: false,
     caseInsensitivePaths: true,
     standaloneServer: false,
+    remotePolicy: 'unrestricted',
     inFlight: false,
     resolved: false,
     retryTimer: null,

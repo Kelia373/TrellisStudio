@@ -53,6 +53,7 @@ import {
 } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { remotePolicyAdminText, useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { webSetupApi } from '@/lib/web-setup-api'
@@ -127,6 +128,9 @@ export function ServerSetupWizard({
   mode,
   initial
 }: ServerSetupWizardProps): React.JSX.Element | null {
+  const remotePolicy = useServerRemotePolicy()
+  const remoteWritesLocked = remotePolicy !== 'unrestricted'
+  const remotePolicyText = remotePolicyAdminText(remotePolicy)
   const [answers, setAnswers] = useState<ServerSetupAnswers | null>(
     initial ? normalizeAnswers(initial) : null
   )
@@ -242,9 +246,12 @@ export function ServerSetupWizard({
     }
     setSubmitting(true)
     try {
+      const submittedAnswers = remoteWritesLocked
+        ? { ...answers, allowRemoteWrites: false }
+        : answers
       // The server's dry run reuses the CLI validators — its per-field
       // errors land inline under each control.
-      const check = await webSetupApi.validate(answers)
+      const check = await webSetupApi.validate(submittedAnswers)
       if (!check.success) {
         setFormError('Could not reach the server. Check the connection and try again.')
         return
@@ -255,8 +262,8 @@ export function ServerSetupWizard({
       }
       const result =
         mode === 'setup'
-          ? await webSetupApi.apply(answers)
-          : await webSetupApi.applyServerConfig(answers)
+          ? await webSetupApi.apply(submittedAnswers)
+          : await webSetupApi.applyServerConfig(submittedAnswers)
       if (!result.success) {
         void logFrontendError({
           level: 'warn',
@@ -375,6 +382,11 @@ export function ServerSetupWizard({
               <p id="server-setup-remote-writes-hint" className="text-xs text-muted-foreground">
                 When off, other devices can watch terminals and browse files but can't type or edit.
               </p>
+              {remotePolicyText ? (
+                <p id="server-setup-remote-writes-policy" className="text-xs text-muted-foreground">
+                  {remotePolicyText}
+                </p>
+              ) : null}
               <FieldError
                 id={fieldErrorId('server-setup-remote-writes')}
                 message={fieldErrors.allowRemoteWrites}
@@ -383,11 +395,12 @@ export function ServerSetupWizard({
             <Switch
               id="server-setup-remote-writes"
               aria-labelledby="server-setup-remote-writes-label"
-              checked={answers.allowRemoteWrites}
+              checked={remoteWritesLocked ? false : answers.allowRemoteWrites}
               onCheckedChange={(checked) => update('allowRemoteWrites', checked)}
-              disabled={submitting}
+              disabled={submitting || remoteWritesLocked}
               aria-describedby={describedBy(
                 'server-setup-remote-writes-hint',
+                remotePolicyText && 'server-setup-remote-writes-policy',
                 fieldErrors.allowRemoteWrites && fieldErrorId('server-setup-remote-writes')
               )}
               aria-invalid={fieldErrors.allowRemoteWrites ? true : undefined}
