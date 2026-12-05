@@ -21,6 +21,8 @@ pub enum Fetch {
     LinkPreview(String),
     /// `/fs/ls` of a folder the mention menu's Explorer shows, under a project root.
     Listing { dir: String, root: String },
+    /// `/host/release-notes/{version}` for the desktop What's New modal.
+    ReleaseNotes,
     /// `/fs/read` of a file an editor tab opened.
     FileRead(String),
     /// `/fs/info` or `/fs/read` of a chat file link's candidate, by request.

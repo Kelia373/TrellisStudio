@@ -73,6 +73,11 @@ pub struct TerminalUi {
     pub(crate) assist_seq: u64,
     /// Restarts waiting for their new PTY: the spawn call and the terminal it replaces.
     pub restarts: BTreeMap<CallId, String>,
+    /// Terminals whose tab closed here and whose focus the next poll hands on.
+    pub closed_focus: Vec<String>,
+    /// Focus as the last close-free poll saw it: Rune's focus rescue runs in the close's own
+    /// commit, so the next poll cannot tell its landing spot from a control the user chose.
+    pub focus_before_close: Option<String>,
     pub history: crate::command_history::HistoryUi,
     /// The command editor's sessions, drafts and completions.
     pub editor: crate::command_editor::EditorUi,
@@ -124,8 +129,10 @@ impl State {
     /// (`handleCreateTerminalInPane`): a login shell in the active working copy (the active
     /// tab's worktree, else the switcher pick, else the project folder).
     pub(crate) fn new_terminal(&mut self, pane: Option<String>) {
+        self.leave_ssh_workspace_if_open();
         // No working copy path: the spawn's own default folder, as `getDefaultCwdForProject`.
         let Ok(cwd) = self.working_copy_cwd("Opening a terminal") else { return };
+        self.leave_quick_view("new-terminal");
         self.spawn_terminal_in(pane, cwd);
     }
 
@@ -182,6 +189,7 @@ impl State {
                     }
                     self.command_editor_screen(&id);
                     self.notify_terminal_output(&id, now);
+                    self.rail_terminal_output(&id, now);
                     self.github_sign_in_output(&id);
                     redrawn.push(id)
                 }
@@ -325,6 +333,40 @@ impl State {
         }
     }
 
+    /// Keyboard focus after a terminal tab closed (`handleClosePane` in React, where the
+    /// remaining pane's terminal takes focus): the active pane's active terminal, unless focus
+    /// already sits somewhere the close did not remove.
+    pub(crate) fn refocus_after_close(&mut self, tx: &mut Tx) {
+        if self.terms.closed_focus.is_empty() {
+            self.terms.focus_before_close = tx.focused().map(str::to_owned);
+            return;
+        }
+        let closed = std::mem::take(&mut self.terms.closed_focus);
+        // Rune rescues focus in the close's own commit, before this poll can run. The key it
+        // rescued to is not a place the user chose: keep focus only where it already was before
+        // the close, and never on the closed terminal's own departing controls.
+        let before = self.terms.focus_before_close.as_deref();
+        let kept = tx.focused().is_some_and(|key| {
+            before == Some(key) && !closed.iter().any(|id| key.contains(id.as_str()))
+        });
+        if kept {
+            return;
+        }
+        let active = self.workspace.tree().active_pane_id.clone();
+        let target = model::workspace::leaves(self.workspace.root())
+            .into_iter()
+            .find(|leaf| leaf.id == active)
+            .and_then(|leaf| leaf.tabs.iter().find(|tab| leaf.active_tab_id.as_deref() == Some(tab.id())))
+            .and_then(|tab| match tab {
+                Tab::Terminal { terminal_id, .. } if self.terms.views.contains_key(terminal_id) => Some(terminal_id.clone()),
+                _ => None,
+            });
+        if let Some(id) = target {
+            self.terms.focused = Some(id.clone());
+            tx.focus_when_shown(format!("terminal-surface-{id}"), false);
+        }
+    }
+
     /// A closed terminal tab kills its PTY, when this client holds it. A tab that went because
     /// the project switched is not closed: its session stays. A shown tab for a PTY this client
     /// does not hold (a saved layout brought it back) asks the host whether it still runs.
@@ -344,6 +386,7 @@ impl State {
         };
         // The user closed these here: the next layout write drops them.
         if !closed.is_empty() {
+            self.terms.closed_focus.extend(closed.iter().cloned());
             self.terms.layout_sync.entry(project.clone()).or_default().removed.extend(closed.iter().cloned());
         }
         if self.terms.host.is_some() {

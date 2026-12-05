@@ -404,11 +404,15 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
         .modal(true, |s: &mut State| s.close(DRAWER))
 }
 
-/// A recents row (`MobileRecentsList`): the bot glyph, the title, the time, and ⋯.
+/// A recents row (`MobileRecentsList`): the agent glyph (or stack), the title, the live status
+/// (`RecentsStatus`: running, Needs you or New), the time, and ⋯.
 fn recents_row(s: &State, t: &'static Tokens, chat: &Chat) -> El {
     let c = &t.colors;
     let id = chat.session_id.clone();
     let open = chat.session_id.clone();
+    let facts = crate::rail_live_view::chat_facts(s, chat);
+    let time = ids::clock_time(chat.last_activity_at);
+    let status = ui::shell::phone_chat_status(t, facts.state).map(|e| e.key("recent-status"));
     row()
         .key(format!("recent-{}", chat.session_id))
         .w_full()
@@ -417,7 +421,7 @@ fn recents_row(s: &State, t: &'static Tokens, chat: &Chat) -> El {
         .pr(8.0)
         .gap(12.0)
         .items_center()
-        .child(crate::agent_icons::view(s, t, &crate::agent_icons::chat_data(s, &chat.session_id), 14.0))
+        .child(crate::rail_live_view::chat_icon(s, t, chat, c.background, 14.0, true))
         .child(
             text(chat.label().to_owned())
                 .font(sans(16.0, 400.0, 24.0))
@@ -427,14 +431,15 @@ fn recents_row(s: &State, t: &'static Tokens, chat: &Chat) -> El {
                 .min_w(0.0)
                 .grow(1.0)
                 .role("button")
-                .label(chat.label().to_owned())
+                .label(crate::rail_live_view::phone_label(chat, &facts, &time))
                 .on_press(move |s: &mut State| {
                     s.close(DRAWER);
                     s.open_chat(&open);
                 }),
         )
+        .children(status)
         .child(
-            text(ids::clock_time(chat.last_activity_at))
+            text(time)
                 .font(sans(16.0, 400.0, 24.0))
                 .color(c.muted_foreground),
         )
