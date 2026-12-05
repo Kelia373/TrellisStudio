@@ -558,10 +558,10 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/server/tunnel", Tag::ServerAdmin, "Save and start the public tunnel")
         .json::<crate::remote::TunnelMode>()
         .ipc::<crate::web::listeners_api::ListenersStatus>()
-        .describe("Standalone only. TunnelMode is tagged by mode: quick, named (tunnelId, credentialsFile, hostname), or external (url). Requires write admission and a loopback Origin when ungated."),
-    ApiRoute::post("/server/tunnel/status", Tag::ServerAdmin, "Read the saved public tunnel and share address")
-        .ipc::<crate::web::listeners_api::ListenersStatus>()
-        .describe("Standalone only. POST preserves Origin for the ungated reverse-proxy guard. Returns tunnelMode, tunnelConfigError, tunnel and listener status. Requires write admission."),
+        .describe("Standalone only. TunnelMode is tagged by mode: quick, named (tunnelId, credentialsFile, hostname), or external (url). Requires the host-local credential from a direct loopback connection; administrator policy can refuse the change."),
+    ApiRoute::post("/server/tunnel/status", Tag::ServerAdmin, "Read the public tunnel state")
+        .ipc::<crate::web::router::server_config::TunnelStatusRead>()
+        .describe("Standalone only. Returns the selected mode, the bare public URL without any bearer-token fragment, and whether the tunnel is running. Any read-authorized client may poll it."),
     ApiRoute::get("/server/config", Tag::ServerAdmin, "The running server's configuration")
         .ipc::<ServerConfigResponse>()
         .describe("Standalone `troupe-server` only."),

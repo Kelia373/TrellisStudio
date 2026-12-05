@@ -408,8 +408,11 @@ fn tunnel_admin_refusal(
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TunnelStatusRead {
+    /// The persisted tunnel selection.
     tunnel_mode: Option<crate::remote::TunnelMode>,
+    /// The bare public tunnel URL, never a share URL with a token fragment.
     tunnel: Option<String>,
+    /// Whether the selected tunnel is currently advertised as running.
     tunnel_running: bool,
 }
 
