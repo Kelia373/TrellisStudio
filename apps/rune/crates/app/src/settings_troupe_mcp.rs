@@ -12,7 +12,8 @@ use model::settings::troupe_mcp::{self as words, Activity, Client, PAGE, REFRESH
 use rune::{El, Tx, col, row, text};
 use serde_json::{Value, json};
 use theme::Tokens;
-use ui::settings::{Tone, card, group, group_with_meta, switch_row_with, toned_notice};
+// A long meta wraps under the title in React's split heading, as `described` draws it.
+use ui::settings::{Tone, card, described, group, group_with_meta, switch_row_with, toned_notice};
 use ui::type_::{mono, sans};
 use ui::{Button, ButtonSize, ButtonVariant};
 
@@ -422,7 +423,7 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
     )])]));
     out.push(group_with_meta(t, "troupe-mcp-endpoint", "Endpoint", &words::endpoint_meta(status), vec![], vec![endpoint(s, t, status)]));
     let approvals = status.allow_approvals;
-    out.push(group_with_meta(t, "troupe-mcp-permissions", "Permissions", "What connected AI may decide for you", vec![], vec![card(t, "troupe-mcp-permissions-card", vec![switch_row_with(
+    out.push(described(t, "troupe-mcp-permissions", "Permissions", "What connected AI may decide for you", vec![], vec![card(t, "troupe-mcp-permissions-card", vec![switch_row_with(
         t,
         "setting-troupe-mcp-approvals",
         words::APPROVALS,
@@ -433,7 +434,7 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
     )])]));
     let summary = words::clients_summary(&status.clients).unwrap_or_default();
     out.push(group_with_meta(t, "troupe-mcp-clients", "Connected AI", &summary, vec![], vec![clients(s, t, status, !view_only)]));
-    out.push(group_with_meta(t, "troupe-mcp-connect", "Connect your AI", words::CONNECT_META, vec![], vec![connect(s, t, status)]));
+    out.push(described(t, "troupe-mcp-connect", "Connect your AI", words::CONNECT_META, vec![], vec![connect(s, t, status)]));
     out
 }
 
