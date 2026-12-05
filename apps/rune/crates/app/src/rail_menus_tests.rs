@@ -285,6 +285,21 @@ fn a_refused_history_delete_keeps_the_row() {
     assert!(present(&rt, "rail-chat-chat-1"));
     let toasts: Vec<String> = rt.state.toasts.visible().iter().map(|t| t.title.clone()).collect();
     assert!(toasts.iter().any(|t| t == "Could not delete that chat. Try again."), "{toasts:?}");
+    assert!(rt.state.rail.deleting.is_empty(), "a refused delete is no longer pending");
+}
+
+#[test]
+fn an_index_reload_closing_a_tab_keeps_the_row() {
+    let mut rt = desktop();
+    // `apply_session_index` closes the tab of a chat a snapshot lacks; nothing was deleted.
+    rt.update_if(|s, _| {
+        s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+        s.run_agent_command(model::acp::Effect::CloseChatTab { session_id: "chat-1".into() });
+        true
+    });
+    rt.frame(0.016);
+    assert!(crate::phone_recents::open_chat_tabs(&rt.state).is_empty(), "the tab closes");
+    assert!(present(&rt, "rail-chat-chat-1"), "the row stays");
 }
 
 fn with_quick_chat() -> Runtime<State> {

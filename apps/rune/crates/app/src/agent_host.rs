@@ -65,11 +65,14 @@ impl State {
                 self.command(WsRequestType::DeleteSession, payload, Pending::SessionCommand(Box::new(effect)));
                 return None;
             }
-            // The history is gone: the row, its GitHub links and its tab go (`removeTab`: the
-            // visible tree first, then a parked project's).
+            // The tab goes (`removeTab`: the visible tree first, then a parked project's). After
+            // a delete the user confirmed, the history is gone, so the row and GitHub links go
+            // too; an index reload that closes a tab leaves both.
             Effect::CloseChatTab { session_id } => {
-                self.chats.remove(session_id);
-                self.github_unlink_chat(session_id);
+                if self.rail.deleting.remove(session_id) {
+                    self.chats.remove(session_id);
+                    self.github_unlink_chat(session_id);
+                }
                 let roots = std::iter::once(self.workspace.root()).chain(self.workspace.store.parked_trees.values().map(|tree| &tree.root));
                 let tab = roots.flat_map(model::workspace::leaves).flat_map(|leaf| leaf.tabs.iter()).find_map(|tab| match tab {
                     model::workspace::Tab::AgentChat { id, session_id: shown, .. } if shown == session_id => Some(id.clone()),
@@ -159,7 +162,8 @@ impl State {
             Err(e) => {
                 log::warn!("[chat] a session close or delete was refused: {}", e.code);
                 // `deleteConversation`'s failure toast: the row stays, so say why.
-                if matches!(effect, Effect::DeleteSessionPayload { .. }) {
+                if let Effect::DeleteSessionPayload { session_id } = &effect {
+                    self.rail.deleting.remove(session_id);
                     self.toast_error("Could not delete that chat. Try again.", "");
                 }
                 self.acp_step(Event::SessionCommandFailed(effect, e.message));
