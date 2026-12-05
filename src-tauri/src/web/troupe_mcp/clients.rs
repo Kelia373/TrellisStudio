@@ -27,6 +27,8 @@ pub const MAX_ACTIVITY: usize = 100;
 pub const ACTIVE_WINDOW: Duration = Duration::from_secs(120);
 /// Longest app name kept; longer ones are cut.
 const MAX_NAME_CHARS: usize = 64;
+/// Longest tool name or chat id kept in the activity log.
+const MAX_FIELD_CHARS: usize = 128;
 /// The name shown for an app that sent none.
 pub const UNNAMED_CLIENT: &str = "Unnamed AI app";
 
@@ -52,11 +54,11 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// Keyed by the cleaned name, so names that differ only in what
+    /// cleaning drops are one app.
     fn key(&self) -> String {
-        let name = self
-            .name
-            .as_deref()
-            .map_or_else(String::new, str::to_lowercase);
+        let name =
+            clean_name(self.name.as_deref()).map_or_else(String::new, |name| name.to_lowercase());
         match (self.transport, self.address) {
             (Transport::Remote, Some(address)) => format!("remote:{address}:{name}"),
             (Transport::Remote, None) => format!("remote::{name}"),
@@ -123,6 +125,15 @@ fn millis(at: SystemTime) -> u64 {
     })
 }
 
+/// `value` without control characters, at most [`MAX_FIELD_CHARS`] long.
+fn clean_field(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_FIELD_CHARS)
+        .collect()
+}
+
 fn clean_name(name: Option<&str>) -> Option<String> {
     let name: String = name?
         .chars()
@@ -157,6 +168,8 @@ impl Registry {
         ok: bool,
         now: SystemTime,
     ) {
+        let tool = clean_field(tool);
+        let thread_id = thread_id.map(|id| clean_field(&id));
         let mut inner = self.inner.lock();
         let id = Self::touch(&mut inner, caller, now);
         let name = match inner
@@ -166,7 +179,7 @@ impl Registry {
         {
             Some((_, entry)) => {
                 entry.client.tool_calls = entry.client.tool_calls.saturating_add(1);
-                entry.client.last_tool = Some(tool.to_string());
+                entry.client.last_tool = Some(tool.clone());
                 entry.client.name.clone()
             }
             None => UNNAMED_CLIENT.to_string(),
@@ -175,7 +188,7 @@ impl Registry {
             at_ms: millis(now),
             client_id: id,
             client_name: name,
-            tool: tool.to_string(),
+            tool,
             thread_id,
             ok,
         });
@@ -204,6 +217,8 @@ impl Registry {
                 .map(|(index, _)| index)
             {
                 let (_, dropped) = inner.clients.remove(oldest);
+                let gone = dropped.client.id.clone();
+                inner.activity.retain(|entry| entry.client_id != gone);
                 log::info!(
                     "[troupe-mcp] dropped {} from the connected list (list full)",
                     dropped.client.name

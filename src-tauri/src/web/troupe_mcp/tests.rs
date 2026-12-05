@@ -543,3 +543,29 @@ async fn every_tool_call_shows_up_in_the_connected_list() {
     assert!(!entry.ok, "a refused call is marked as failed");
     registry.forget(&probe.id);
 }
+
+#[test]
+fn the_bearer_scheme_takes_one_or_more_spaces_and_any_case() {
+    let with = |value: &str| {
+        Request::builder()
+            .header(header::AUTHORIZATION, value)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(super::bearer(&with("Bearer abc")), Some("abc"));
+    assert_eq!(super::bearer(&with("bearer   abc")), Some("abc"));
+    assert_eq!(super::bearer(&with("Basic abc")), None);
+    assert_eq!(super::bearer(&with("Bearer ")), None);
+}
+
+#[test]
+fn a_saved_port_out_of_range_falls_back_to_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(settings::SETTINGS_FILE);
+    std::fs::write(&path, r#"{"enabled": true, "port": 0}"#).unwrap();
+    assert_eq!(settings::load_for_test(&path).port, DEFAULT_PORT);
+    std::fs::write(&path, r#"{"enabled": true, "port": 65535}"#).unwrap();
+    assert_eq!(settings::load_for_test(&path).port, DEFAULT_PORT);
+    std::fs::write(&path, r#"{"enabled": true, "port": 50000}"#).unwrap();
+    assert_eq!(settings::load_for_test(&path).port, 50000);
+}

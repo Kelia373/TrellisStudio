@@ -118,6 +118,24 @@ pub fn update(change: impl FnOnce(&mut McpSettings)) -> Result<McpSettings, Stri
 }
 
 fn load(path: &Path) -> McpSettings {
+    let mut settings = read(path);
+    if !(MIN_PORT..=MAX_PORT).contains(&settings.port) {
+        log::warn!(
+            "[troupe-mcp] the saved port {} is out of range; using {DEFAULT_PORT}",
+            settings.port
+        );
+        settings.port = DEFAULT_PORT;
+    }
+    settings
+}
+
+/// Lowest port the local listener may use: below it ports need admin rights
+/// on most systems.
+pub const MIN_PORT: u16 = 1024;
+/// Highest port it may use, leaving room for the fallbacks.
+pub const MAX_PORT: u16 = u16::MAX - super::local::PORT_FALLBACKS;
+
+fn read(path: &Path) -> McpSettings {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
             log::warn!(

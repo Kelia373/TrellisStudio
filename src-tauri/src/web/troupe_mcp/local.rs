@@ -32,6 +32,8 @@ pub enum LocalError {
     Token(String),
     /// Every port from the preferred one through its fallbacks is taken.
     PortsTaken { first: u16, last: u16 },
+    /// The discovery file the helper reads could not be written.
+    Discovery(String),
 }
 
 impl LocalError {
@@ -41,6 +43,9 @@ impl LocalError {
             Self::Token(reason) => format!("The access token could not be read or created: {reason}"),
             Self::PortsTaken { first, last } => format!(
                 "Ports {first} to {last} are all in use. Pick another port or close the app using it."
+            ),
+            Self::Discovery(reason) => format!(
+                "Troupe MCP could not save where it listens, so the troupe helper can't connect: {reason}"
             ),
         }
     }
@@ -150,6 +155,8 @@ impl LocalListener {
         };
         if let Err(error) = super::discovery::write(state_dir, &endpoint) {
             log::warn!("[troupe-mcp] the helper will not find this listener: {error}");
+            let _ = shutdown.send(());
+            return Err(LocalError::Discovery(error));
         }
         *self.running.lock() = Some(Running {
             preferred,

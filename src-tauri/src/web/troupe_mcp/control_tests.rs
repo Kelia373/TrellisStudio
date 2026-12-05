@@ -101,7 +101,7 @@ async fn turning_it_on_and_off_starts_and_stops_the_local_listener() {
     assert_eq!(local.error, None);
     let listening = local.port.expect("listening");
     assert!(
-        (port..=port + PORT_FALLBACKS).contains(&listening),
+        (port..=port + super::local::PORT_FALLBACKS).contains(&listening),
         "{listening} near {port}"
     );
     let discovery = super::super::discovery::path(dir.path());

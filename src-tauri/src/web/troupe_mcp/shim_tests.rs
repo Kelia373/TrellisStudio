@@ -172,3 +172,65 @@ async fn the_helper_relays_to_the_local_listener_with_the_discovered_token() {
         "stopping removes the discovery file"
     );
 }
+
+#[tokio::test]
+async fn a_session_opens_once_troupe_starts_after_an_offline_initialize() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let _switch = super::tests::SWITCH.lock().await;
+    settings::set_enabled_for_test(true);
+    let relay_sink = Arc::new(crate::web::WsRelaySink::new());
+    let acp = Arc::new(crate::acp::AcpManager::new(vec![]));
+    crate::acp::thread_control::install(&acp, &relay_sink, &tokio::runtime::Handle::current());
+    std::mem::forget(acp);
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = discovery::path(dir.path());
+    let (mut to_helper, helper_in) = tokio::io::duplex(64 * 1024);
+    let (helper_out, from_helper) = tokio::io::duplex(64 * 1024);
+    let relay_file = file.clone();
+    let helper =
+        tokio::spawn(
+            async move { relay(BufReader::new(helper_in), helper_out, &relay_file).await },
+        );
+    let mut replies = BufReader::new(from_helper).lines();
+    let send = |message: Value| format!("{message}\n");
+
+    // Troupe is closed: the helper answers initialize itself.
+    to_helper
+        .write_all(send(initialize()).as_bytes())
+        .await
+        .unwrap();
+    let offline: Value =
+        serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(offline["id"], 1);
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    to_helper
+        .write_all(send(initialized).as_bytes())
+        .await
+        .unwrap();
+
+    // Troupe starts; the next call must work without the AI tool reconnecting.
+    let listener = super::local::LocalListener::default();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    listener
+        .start(dir.path(), port)
+        .await
+        .expect("the listener starts");
+    let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+    to_helper.write_all(send(list).as_bytes()).await.unwrap();
+    let tools: Value = serde_json::from_str(&replies.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(tools["id"], 2);
+    assert!(
+        tools["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "the helper opened a session with Troupe first: {tools}"
+    );
+
+    drop(to_helper);
+    let _ = helper.await;
+    listener.stop();
+}

@@ -2,7 +2,13 @@ import type { TroupeMcpStatus } from '@shared/types/troupe-mcp.types'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TroupeMcpSettings } from './TroupeMcpSettings'
-import { clientInitials, clientsSummary, connectPrompt, verifiedCall } from './troupe-mcp-copy'
+import {
+  clientInitials,
+  clientsSummary,
+  connectPrompt,
+  toolLabel,
+  verifiedCall
+} from './troupe-mcp-copy'
 
 const { api } = vi.hoisted(() => ({
   api: { getStatus: vi.fn(), updateSettings: vi.fn(), forgetClient: vi.fn() }
@@ -85,6 +91,11 @@ describe('TroupeMcpSettings', () => {
     const toggle = await screen.findByRole('switch', { name: 'Let other AI apps use Troupe' })
     expect(toggle).not.toBeChecked()
     expect(screen.getByText(/Turn on Troupe MCP, then connect an AI/)).toBeInTheDocument()
+    expect(
+      screen.getByText('Turn on Troupe MCP to get the prompt for your AI.')
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Connect yourself to my Troupe app/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Copy prompt' })).toBeNull()
     fireEvent.click(toggle)
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ enabled: true }))
   })
@@ -107,6 +118,22 @@ describe('TroupeMcpSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove from list' }))
     await waitFor(() => expect(api.forgetClient).toHaveBeenCalledWith('client-1'))
     expect(await screen.findByText(/No AI has connected yet/)).toBeInTheDocument()
+  })
+
+  it('keeps a failed change on screen and labels unknown tools by name', async () => {
+    serve(status())
+    api.updateSettings.mockResolvedValue({
+      success: false,
+      error: 'The change is on now but was not saved.',
+      code: 'NOT_SAVED'
+    })
+    render(<TroupeMcpSettings />)
+    fireEvent.click(
+      await screen.findByRole('switch', { name: 'Let connected AI answer permission requests' })
+    )
+    expect(await screen.findByText('The change is on now but was not saved.')).toBeInTheDocument()
+    expect(toolLabel('__proto__')).toBe('__proto__')
+    expect(toolLabel('constructor')).toBe('constructor')
   })
 
   it('names a local listener that could not start', async () => {

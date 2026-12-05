@@ -58,7 +58,7 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 export function toolLabel(tool: string): string {
-  return TOOL_LABELS[tool] ?? tool
+  return Object.hasOwn(TOOL_LABELS, tool) ? TOOL_LABELS[tool] : tool
 }
 
 /** Two-letter badge for an app: "claude-code" → "CC", "cursor" → "Cu". */

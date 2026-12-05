@@ -134,7 +134,7 @@ pub fn tool_label(tool: &str) -> &str {
 /// `clientInitials`: "claude-code" → "CC", "cursor" → "Cu".
 #[must_use]
 pub fn initials(name: &str) -> String {
-    let words: Vec<&str> = name.split([' ', '-', '_', '.']).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = name.split(|c: char| c.is_whitespace() || matches!(c, '-' | '_' | '.')).filter(|w| !w.is_empty()).collect();
     let first = |w: &str| w.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
     match words.as_slice() {
         [a, b, ..] => format!("{}{}", first(a), first(b)),
@@ -239,7 +239,7 @@ pub const PROMPT_OFF: &str = "Turn on Troupe MCP to get the prompt for your AI."
 pub const PROMPT_LOCAL_NOTE: &str = "Paste it into any AI. No token inside: the helper finds it on this computer.";
 pub const PROMPT_REMOTE_NOTE: &str = "The token stays out of the prompt. Ask the host owner for it.";
 pub const NAME_NOTE: &str = "Name reported by the app. Access comes from the token.";
-pub const VERIFIED_NOTE: &str = "Troupe marks a connection verified when the AI's first call succeeds.";
+pub const VERIFIED_NOTE: &str = "Shown once a connected AI lists your projects through Troupe MCP.";
 
 #[cfg(test)]
 #[path = "troupe_mcp_tests.rs"]

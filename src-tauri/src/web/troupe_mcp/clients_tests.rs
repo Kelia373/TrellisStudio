@@ -138,3 +138,45 @@ fn forgetting_an_app_drops_it_and_its_activity() {
         .iter()
         .all(|entry| entry.client_name == "claude-code"));
 }
+
+#[test]
+fn activity_fields_are_bounded_and_dropped_apps_leave_no_rows() {
+    let registry = Registry::default();
+    let long = "t".repeat(10_000);
+    registry.called(&local("big"), &long, Some(long.clone()), true);
+    let entry = &registry.activity()[0];
+    assert!(entry.tool.chars().count() <= 128);
+    assert!(entry
+        .thread_id
+        .as_ref()
+        .is_some_and(|id| id.chars().count() <= 128));
+
+    let start = SystemTime::now();
+    let registry = Registry::default();
+    registry.called_at(&local("first"), "list_projects", None, true, start);
+    for index in 0..MAX_CLIENTS {
+        registry.called_at(
+            &local(&format!("app-{index}")),
+            "list_threads",
+            None,
+            true,
+            start + Duration::from_secs(1 + index as u64),
+        );
+    }
+    assert!(
+        registry
+            .activity()
+            .iter()
+            .all(|entry| entry.client_name != "first"),
+        "the dropped app's rows go with it"
+    );
+}
+
+#[test]
+fn names_that_clean_to_the_same_text_are_one_app() {
+    let registry = Registry::default();
+    registry.seen(&local("cursor"));
+    registry.seen(&local("cursor\u{7}"));
+    registry.seen(&local("  Cursor "));
+    assert_eq!(registry.clients().len(), 1);
+}

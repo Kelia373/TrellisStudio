@@ -6,6 +6,7 @@
 import type { IpcResult } from '@shared/types/ipc.types'
 import type { TroupeMcpSettingsChange, TroupeMcpStatus } from '@shared/types/troupe-mcp.types'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { logFrontendError } from '@/lib/log-api'
 import { troupeMcpApi } from '@/lib/troupe-mcp-api'
 
 /** How often the open page refreshes the connected list. */
@@ -30,7 +31,10 @@ export interface TroupeMcpState {
  */
 export function useTroupeMcp(visible = true): TroupeMcpState {
   const [status, setStatus] = useState<TroupeMcpStatus | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // A read failure clears on the next good read; a change failure stays
+  // until the next change, so a background refresh does not hide it.
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [changeError, setChangeError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [viewOnly, setViewOnly] = useState(false)
   const mounted = useRef(true)
@@ -39,15 +43,30 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
     if (!mounted.current) return
     if (result.success) {
       setStatus(result.data)
-      setError(null)
+      if (isChange) setChangeError(null)
+      else setLoadError(null)
       return
     }
     if (isChange && result.code === 'FORBIDDEN') {
       setViewOnly(true)
-      setError(null)
+      setChangeError(null)
       return
     }
-    setError(result.error)
+    if (isChange) {
+      setChangeError(result.error)
+      return
+    }
+    setLoadError((previous) => {
+      // One log line when reads start failing, not one per refresh.
+      if (previous === null) {
+        void logFrontendError({
+          level: 'warn',
+          source: 'troupe-mcp-api',
+          message: `read status failed: code=${result.code}`
+        })
+      }
+      return result.error
+    })
   }, [])
 
   const reload = useCallback(async () => {
@@ -91,7 +110,7 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
 
   return {
     status,
-    error,
+    error: changeError ?? loadError,
     saving,
     viewOnly: viewOnly || status?.canChange === false,
     update,

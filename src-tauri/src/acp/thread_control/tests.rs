@@ -74,6 +74,15 @@ fn there_is_no_default_agent_without_a_saved_config_or_a_chat() {
 }
 
 #[test]
+fn a_newer_chat_without_a_saved_config_does_not_hide_an_older_one_with_it() {
+    let entries = vec![
+        with_agent(entry("a", Some("p1"), 10), "config:claude"),
+        with_agent(entry("b", Some("p1"), 30), "discovered:codex"),
+    ];
+    assert_eq!(default_agent(&entries, "p1").as_deref(), Some("claude"));
+}
+
+#[test]
 fn listing_keeps_project_chats_newest_first_and_drops_quick_and_worker_chats() {
     let mut quick = entry("quick", Some("p1"), 90);
     quick.kind = SessionKind::Quick;
@@ -103,8 +112,12 @@ fn listing_keeps_project_chats_newest_first_and_drops_quick_and_worker_chats() {
 #[test]
 fn a_summary_keeps_short_text_and_cuts_long_text_on_a_character_boundary() {
     assert_eq!(summarize("  done  ", 10), "done");
-    assert_eq!(summarize("ünïcödé text here", 7), "ünïcödé…");
+    assert_eq!(summarize("ünïcödé text here", 8), "ünïcödé…");
     assert_eq!(summarize("one two three", 4), "one…");
+    assert!(
+        summarize(&"x".repeat(700), 600).chars().count() <= 600,
+        "the ellipsis counts"
+    );
 }
 
 #[test]
@@ -192,7 +205,7 @@ fn projects_come_from_the_registry_without_archived_ones() {
 }
 
 #[test]
-fn concurrent_starts_cannot_pass_the_running_cap_and_free_their_place_when_done() {
+fn starts_in_flight_count_against_the_running_cap_and_free_their_place_when_done() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let relay = Arc::new(WsRelaySink::new());
     let acp = Arc::new(AcpManager::new(vec![]));
@@ -252,6 +265,41 @@ fn an_approval_carries_its_title_and_options_from_the_request() {
     );
     assert_eq!(
         approval_from_request(&serde_json::json!({"options": []})),
-        None
+        None,
+        "no requestId, no approval"
+    );
+    let empty = approval_from_request(&serde_json::json!({"requestId": "r2", "options": []}))
+        .expect("a request with no options is still listed");
+    assert!(empty.options.is_empty());
+}
+
+#[test]
+fn a_started_chat_keeps_the_projects_own_mcp_servers_and_adds_the_hosts() {
+    let server = |name: &str, command: &str| -> agent_client_protocol::schema::v1::McpServer {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "command": command, "args": [], "env": []
+        }))
+        .expect("an stdio MCP server")
+    };
+    let merged = super::merge_servers(
+        vec![server("github", "project-github")],
+        vec![
+            server("github", "host-github"),
+            server("linear", "host-linear"),
+        ],
+    );
+    let names: Vec<String> = merged
+        .iter()
+        .map(|s| {
+            serde_json::to_value(s).unwrap()["name"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(names, ["github", "linear"]);
+    assert_eq!(
+        serde_json::to_value(&merged[0]).unwrap()["command"],
+        "project-github"
     );
 }

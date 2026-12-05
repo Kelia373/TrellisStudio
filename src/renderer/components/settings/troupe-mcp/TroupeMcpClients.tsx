@@ -51,7 +51,7 @@ function ClientRow({ client, activity, canChange, onForget }: ClientRowProps): R
           variant="ghost"
           size="icon-xs"
           aria-expanded={open}
-          aria-controls={detailsId}
+          aria-controls={open ? detailsId : undefined}
           aria-label={open ? `Hide ${client.name} activity` : `Show ${client.name} activity`}
           onClick={() => setOpen((value) => !value)}
         >
@@ -65,9 +65,9 @@ function ClientRow({ client, activity, canChange, onForget }: ClientRowProps): R
             <span className="text-xs text-muted-foreground">No tool calls yet.</span>
           ) : (
             <ul className="flex flex-col gap-1">
-              {calls.map((entry) => (
+              {calls.map((entry, index) => (
                 <li
-                  key={`${entry.atMs}-${entry.tool}`}
+                  key={`${entry.atMs}-${entry.tool}-${index}`}
                   className="grid grid-cols-[3rem_minmax(0,9rem)_minmax(0,1fr)_auto] items-baseline gap-3 text-xs"
                 >
                   <span className="font-mono text-muted-foreground">{clockTime(entry.atMs)}</span>
@@ -76,7 +76,7 @@ function ClientRow({ client, activity, canChange, onForget }: ClientRowProps): R
                     {entry.threadId ?? ''}
                   </span>
                   <span className={entry.ok ? 'text-success' : 'text-warning'}>
-                    {entry.ok ? 'Done' : 'Refused'}
+                    {entry.ok ? 'Done' : 'Failed'}
                   </span>
                 </li>
               ))}

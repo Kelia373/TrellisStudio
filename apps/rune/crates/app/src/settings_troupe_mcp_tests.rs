@@ -70,6 +70,8 @@ fn off_by_default_and_the_switch_turns_it_on() {
     assert!(says(&rt, "Let other AI apps use Troupe"));
     assert!(says(&rt, "Turn on Troupe MCP, then connect an AI."));
     assert!(says(&rt, "Off"));
+    assert!(says(&rt, "Turn on Troupe MCP to get the prompt for your AI."));
+    assert!(!says(&rt, "Connect yourself"), "no prompt while off");
     tap(&mut rt, "setting-troupe-mcp-enabled-switch");
     assert_eq!(
         sent(&rt).last(),
@@ -141,6 +143,19 @@ fn a_refused_change_turns_the_page_view_only() {
 }
 
 #[test]
+fn a_failed_change_stays_on_screen_through_a_background_read() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    rt.state.troupe_mcp_update(json!({ "allowApprovals": true }));
+    rt.state.troupe_mcp_fetched(
+        McpFetch::Change,
+        Err(HttpError::Refused { code: "NOT_SAVED".into(), message: "The change is on now but was not saved.".into(), status: 200 }),
+    );
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    assert!(says(&rt, "The change is on now but was not saved."));
+}
+
+#[test]
 fn a_failed_read_offers_try_again() {
     let mut rt = open_page();
     rt.state.troupe_mcp_fetched(
@@ -176,7 +191,7 @@ fn the_shown_page_reads_again_every_five_seconds_and_a_hidden_one_does_not() {
     rt.state.now = due;
     let next = rt.state.troupe_mcp_tick(due);
     assert_eq!(reads(&rt), first + 1);
-    assert!(next.is_some_and(|at| at > due));
+    assert_eq!(next, Some(due + model::settings::troupe_mcp::REFRESH_SECS), "the next read is five seconds on");
 
     tap(&mut rt, "page-about");
     let later = rt.state.troupe_mcp.next_read.expect("due") + 10.0;

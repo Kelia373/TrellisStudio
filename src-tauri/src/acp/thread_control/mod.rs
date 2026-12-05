@@ -665,7 +665,7 @@ impl ThreadControl {
             .new_session_with_context(
                 &agent_id,
                 context.cwd.clone(),
-                host_mcp_servers(&project_id),
+                merge_servers(context.mcp_servers.clone(), host_mcp_servers(&project_id)),
                 SessionCreationContext {
                     project_id: Some(project_id.clone()),
                     ..SessionCreationContext::default()
@@ -731,6 +731,10 @@ impl ThreadControl {
     /// answering or starting. Chats that stopped leave the count. The
     /// returned guard holds the start's place until it is dropped.
     async fn reserve_running(&self, acp: &AcpManager) -> Result<Starting, ThreadControlError> {
+        // Hold this start's place before counting, so a start that finishes
+        // while the statuses are read is in `started` or still in `starting`.
+        let starting = self.starting.fetch_add(1, Ordering::SeqCst);
+        let guard = Starting(Arc::clone(&self.starting));
         let started: Vec<SessionId> = self.started.lock().iter().cloned().collect();
         let mut running = 0;
         let mut gone = Vec::new();
@@ -747,8 +751,6 @@ impl ThreadControl {
                 started.remove(&chat);
             }
         }
-        let starting = self.starting.fetch_add(1, Ordering::SeqCst);
-        let guard = Starting(Arc::clone(&self.starting));
         if running + starting >= MAX_RUNNING_THREADS {
             log::info!(
                 "[thread-control] refused a start: {running} chats are working and {starting} starting"
@@ -860,6 +862,28 @@ fn host_mcp_servers(project_id: &str) -> Vec<agent_client_protocol::schema::v1::
         .collect()
 }
 
+/// The project's own MCP servers (`switch_context`), then the host
+/// registry's that the project does not already name.
+pub(crate) fn merge_servers(
+    mut project: Vec<agent_client_protocol::schema::v1::McpServer>,
+    host: Vec<agent_client_protocol::schema::v1::McpServer>,
+) -> Vec<agent_client_protocol::schema::v1::McpServer> {
+    let name = |server: &agent_client_protocol::schema::v1::McpServer| {
+        serde_json::to_value(server).ok().and_then(|value| {
+            value
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::to_string)
+        })
+    };
+    let named: std::collections::HashSet<String> = project.iter().filter_map(name).collect();
+    project.extend(
+        host.into_iter()
+            .filter(|server| name(server).is_none_or(|n| !named.contains(&n))),
+    );
+    project
+}
+
 /// What a chat shows: no live agent is `stopped`; a pending permission or
 /// question is `needs_you`, even mid-turn; then `working` or `idle`.
 pub(crate) fn derive_status(live: bool, busy: bool, needs_you: bool) -> ThreadStatus {
@@ -879,10 +903,15 @@ pub(crate) fn default_agent(entries: &[SessionIndexEntry], project_id: &str) -> 
     entries
         .iter()
         .filter(|entry| entry.project_id.as_deref() == Some(project_id))
-        .max_by_key(|entry| entry.last_activity_at)
-        .and_then(|entry| entry.stable_agent_namespace.as_deref())
-        .and_then(|namespace| namespace.strip_prefix("config:"))
-        .map(str::to_string)
+        .filter_map(|entry| {
+            let config = entry
+                .stable_agent_namespace
+                .as_deref()?
+                .strip_prefix("config:")?;
+            Some((entry.last_activity_at, config))
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, config)| config.to_string())
 }
 
 /// Project chats (no quick chats, no worker chats of another chat) of
@@ -902,13 +931,14 @@ pub(crate) fn listable(
     entries
 }
 
-/// The first `max` characters of `text`, trimmed, with an ellipsis when cut.
+/// `text` trimmed to at most `max` characters, the last one an ellipsis when
+/// cut.
 pub(crate) fn summarize(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max {
         return text.to_string();
     }
-    let cut: String = text.chars().take(max).collect();
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
     format!("{}…", cut.trim_end())
 }
 

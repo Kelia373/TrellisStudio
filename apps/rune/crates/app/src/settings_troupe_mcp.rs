@@ -36,8 +36,11 @@ pub enum McpFetch {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TroupeMcpUi {
     pub status: Option<Status>,
-    /// The last failure to load or change, as the host worded it.
-    pub error: Option<String>,
+    /// The last read failure; the next good read clears it.
+    pub load_error: Option<String>,
+    /// The last change failure; it stays until the next change, so a
+    /// background read does not hide it.
+    pub change_error: Option<String>,
     /// Changes out.
     pub saving: u32,
     /// A change came back `FORBIDDEN`: this device may only look.
@@ -55,6 +58,12 @@ pub struct TroupeMcpUi {
 }
 
 impl TroupeMcpUi {
+    /// The failure the page shows: a change's first.
+    #[must_use]
+    pub fn error(&self) -> Option<&String> {
+        self.change_error.as_ref().or(self.load_error.as_ref())
+    }
+
     /// `viewOnly`: refused once, or the host says this caller may not change anything.
     #[must_use]
     pub fn view_only(&self) -> bool {
@@ -88,7 +97,7 @@ impl State {
 
     /// `reload`: Try again.
     pub(crate) fn troupe_mcp_reload(&mut self) {
-        self.troupe_mcp.error = None;
+        self.troupe_mcp.load_error = None;
         self.troupe_mcp_read();
     }
 
@@ -122,20 +131,27 @@ impl State {
         match parsed {
             Ok(status) => {
                 self.troupe_mcp.status = Some(status);
-                self.troupe_mcp.error = None;
+                if change {
+                    self.troupe_mcp.change_error = None;
+                } else {
+                    self.troupe_mcp.load_error = None;
+                }
             }
             Err(failure) if change && failure.code == "FORBIDDEN" => {
                 self.troupe_mcp.refused = true;
-                self.troupe_mcp.error = None;
+                self.troupe_mcp.change_error = None;
+            }
+            Err(failure) if change => {
+                let what = if tag == McpFetch::Forget { "forget client" } else { "change settings" };
+                log::warn!("[troupe-mcp-api] {what} failed: code={}", failure.code);
+                self.troupe_mcp.change_error = Some(failure.error);
             }
             Err(failure) => {
-                let what = match tag {
-                    McpFetch::Read => "read status",
-                    McpFetch::Change => "change settings",
-                    McpFetch::Forget => "forget client",
-                };
-                log::warn!("[troupe-mcp-api] {what} failed: code={}", failure.code);
-                self.troupe_mcp.error = Some(failure.error);
+                // One log line when reads start failing, not one per refresh.
+                if self.troupe_mcp.load_error.is_none() {
+                    log::warn!("[troupe-mcp-api] read status failed: code={}", failure.code);
+                }
+                self.troupe_mcp.load_error = Some(failure.error);
             }
         }
     }
@@ -263,6 +279,7 @@ fn client_row(s: &State, t: &'static Tokens, client: &Client, activity: &[Activi
                 .build(t)
                 .key("client-toggle")
                 .label(toggle_label)
+                .expanded(open)
                 .on_press(move |s: &mut State| {
                     if !s.troupe_mcp.open.remove(&id) {
                         s.troupe_mcp.open.insert(id.clone());
@@ -286,7 +303,7 @@ fn client_row(s: &State, t: &'static Tokens, client: &Client, activity: &[Activi
                         .child(row().w(48.0).child(text(crate::ids::clock_time(a.at_ms)).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground)))
                         .child(row().w(144.0).child(text(words::tool_label(&a.tool).to_owned()).font(sans(12.0, 400.0, 16.0)).color(c.foreground).single_line().truncate()))
                         .child(row().grow(1.0).min_w(0.0).child(text(a.thread_id.clone().unwrap_or_default()).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate()))
-                        .child(text(if a.ok { "Done" } else { "Refused" }).font(sans(12.0, 400.0, 16.0)).color(if a.ok { c.success } else { c.warning })),
+                        .child(text(if a.ok { "Done" } else { "Failed" }).font(sans(12.0, 400.0, 16.0)).color(if a.ok { c.success } else { c.warning })),
                 );
             }
             details = details.child(list);
@@ -312,8 +329,9 @@ fn clients(s: &State, t: &'static Tokens, status: &Status, can_change: bool) -> 
 
 fn connect(s: &State, t: &'static Tokens, status: &Status) -> El {
     let c = &t.colors;
-    let command = if status.same_computer { status.local.as_ref().and_then(|l| l.helper_command.clone()) } else { None };
-    let url = words::endpoint_url(status, &s.server);
+    // No prompt while off: it would point an AI at a listener that is not running.
+    let command = if status.enabled && status.same_computer { status.local.as_ref().and_then(|l| l.helper_command.clone()) } else { None };
+    let url = if status.enabled { words::endpoint_url(status, &s.server) } else { None };
     let prompt = match (&command, &url) {
         (Some(command), _) => Some(words::connect_prompt(&Target::Local(command))),
         (None, Some(url)) => Some(words::connect_prompt(&Target::Remote(url))),
@@ -394,7 +412,7 @@ fn connect(s: &State, t: &'static Tokens, status: &Status) -> El {
 pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
     let ui = &s.troupe_mcp;
     let Some(status) = &ui.status else {
-        return vec![match &ui.error {
+        return vec![match ui.error() {
             Some(error) => {
                 let retry = small(t, "Try again", "troupe-mcp-retry").on_press(|s: &mut State| s.troupe_mcp_reload());
                 row().key("troupe-mcp-load-error").w_full().gap(8.0).items_center().child(toned_notice(t, "troupe-mcp-error", Tone::Danger, error).grow(1.0)).child(retry)
@@ -408,7 +426,7 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
     if view_only {
         out.push(toned_notice(t, "troupe-mcp-view-only", Tone::Info, words::VIEW_ONLY));
     }
-    if let Some(error) = &ui.error {
+    if let Some(error) = ui.error() {
         out.push(toned_notice(t, "troupe-mcp-change-error", Tone::Danger, error));
     }
     let enabled = status.enabled;

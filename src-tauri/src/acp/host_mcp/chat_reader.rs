@@ -155,28 +155,40 @@ pub async fn last_reply(
         Err(SessionPersistenceError::SessionNotFound) => return Err(ReadChatError::NotFound),
         Err(error) => return Err(ReadChatError::Failed(error.to_string())),
     };
-    let mut segment = first;
+    // Newest segment first: a chat that switched agents keeps the earlier
+    // agent's reply until the new one answers.
+    let mut segments = vec![first];
     let mut visited: std::collections::HashSet<String> =
         [chat_id.to_string()].into_iter().collect();
     for _ in 1..MAX_LINKED_SEGMENTS {
-        let Some((linked, _)) =
-            switch_link(&segment.records).filter(|(id, _)| !visited.contains(id))
+        let Some((linked, _)) = segments
+            .last()
+            .and_then(|segment| switch_link(&segment.records))
+            .filter(|(id, _)| !visited.contains(id))
         else {
             break;
         };
         visited.insert(linked.clone());
         match load(persistence, &linked).await {
-            Ok(next) => segment = next,
-            Err(_) => break,
+            Ok(next) => segments.push(next),
+            Err(error) => {
+                log::warn!(
+                    "[read-chat] last reply: linked chat {} unreadable: {error}",
+                    redact_session_id(&linked)
+                );
+                break;
+            }
         }
     }
     tokio::task::spawn_blocking(move || {
-        let chat = chat_from_records(&segment.metadata, &segment.records, Names::default());
-        chat.messages
-            .into_iter()
-            .rev()
-            .find(|message| message.role == Role::Assistant && !message.body.trim().is_empty())
-            .map(|message| message.body)
+        segments.iter().rev().find_map(|segment| {
+            chat_from_records(&segment.metadata, &segment.records, Names::default())
+                .messages
+                .into_iter()
+                .rev()
+                .find(|message| message.role == Role::Assistant && !message.body.trim().is_empty())
+                .map(|message| message.body)
+        })
     })
     .await
     .map_err(|error| ReadChatError::Failed(error.to_string()))

@@ -13,15 +13,11 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::clients::{self, ActivityEntry, ConnectedClient};
-use super::local::{self, PORT_FALLBACKS};
+use super::local;
 use super::settings::{self, McpSettings};
 use super::{shim, MCP_PATH};
 
-/// Lowest port the local listener may be set to: below it ports need admin
-/// rights on most systems.
-pub const MIN_PORT: u16 = 1024;
-/// Highest port it may be set to, leaving room for the fallbacks.
-pub const MAX_PORT: u16 = u16::MAX - PORT_FALLBACKS;
+pub use super::settings::{MAX_PORT, MIN_PORT};
 
 /// The desktop's own listener, as the settings page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]

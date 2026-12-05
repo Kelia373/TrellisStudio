@@ -48,7 +48,8 @@ function logged<T>(operation: string, result: IpcResult<T>): IpcResult<T> {
 }
 
 export const troupeMcpApi: TroupeMcpApi = {
-  getStatus: async () => logged('read status', await transport().getStatus()),
+  // Read failures are logged once by `useTroupeMcp`, which polls this.
+  getStatus: () => transport().getStatus(),
   updateSettings: async (change) =>
     logged(
       `change settings (${Object.keys(change).sort().join(',')})`,

@@ -117,8 +117,9 @@ function ConnectCard({
   copied: string | null
   onCopy: (key: string, text: string) => void
 }): React.JSX.Element {
-  const command = here ? status.local?.helperCommand : null
-  const url = endpointUrl(status, here)
+  // No prompt while off: it would point an AI at a listener that is not running.
+  const command = here && status.enabled ? status.local?.helperCommand : null
+  const url = status.enabled ? endpointUrl(status, here) : null
   const prompt = command
     ? connectPrompt({ kind: 'local', command })
     : url
@@ -168,7 +169,7 @@ function ConnectCard({
               Verified · {verified.clientName} listed your projects at {clockTime(verified.atMs)}
             </span>
             <span className="text-muted-foreground">
-              Troupe marks a connection verified when the AI's first call succeeds.
+              Shown once a connected AI lists your projects through Troupe MCP.
             </span>
           </div>
         </div>

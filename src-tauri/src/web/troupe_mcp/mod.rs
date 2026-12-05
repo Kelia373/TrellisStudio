@@ -161,6 +161,8 @@ fn bearer(request: &Request) -> Option<&str> {
         .to_str()
         .ok()?;
     let (scheme, token) = value.split_once(' ')?;
+    // RFC 7235 allows one or more spaces after the scheme.
+    let token = token.trim_start_matches(' ');
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 

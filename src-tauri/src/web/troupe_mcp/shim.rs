@@ -68,6 +68,10 @@ struct Relay {
     protocol: Option<String>,
     /// The client's `initialize`, replayed when Troupe lost the session.
     initialize: Option<Value>,
+    /// `initialize` was answered here while Troupe was unreachable, so Troupe
+    /// has not seen it yet: replay it before the next request that reaches
+    /// Troupe.
+    pending_initialize: bool,
 }
 
 /// Relay newline-delimited JSON-RPC from `input` to Troupe and the replies to
@@ -146,7 +150,10 @@ impl Relay {
                     eprintln!("[troupe-mcp-helper] Troupe did not answer: {reason}");
                 }
                 match (method.as_deref(), id) {
-                    (Some("initialize"), Some(id)) => vec![offline_initialize(&message, id)],
+                    (Some("initialize"), Some(id)) => {
+                        self.pending_initialize = true;
+                        vec![offline_initialize(&message, id)]
+                    }
                     (_, Some(id)) if method.is_some() => vec![json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -162,20 +169,17 @@ impl Relay {
     /// Send `message`, initializing again once when Troupe lost the session.
     async fn post(&mut self, message: &Value, file: &Path) -> Result<Vec<Value>, Unreachable> {
         let endpoint = discovery::read(file).ok_or(Unreachable::NotRunning)?;
+        if self.pending_initialize && !is_initialize(message) {
+            self.replay_initialize(&endpoint).await?;
+            self.pending_initialize = false;
+        }
         match self.send(&endpoint, message).await? {
             Sent::Replies(replies) => Ok(replies),
             Sent::SessionLost => {
                 eprintln!("[troupe-mcp-helper] Troupe forgot the session; initializing again");
                 self.session = None;
-                if let Some(initialize) = self.initialize.clone() {
-                    if !is_initialize(message) {
-                        let mut replay = initialize;
-                        replay["id"] = json!("troupe-mcp-helper-reinit");
-                        self.send(&endpoint, &replay).await?;
-                        let initialized =
-                            json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-                        self.send(&endpoint, &initialized).await?;
-                    }
+                if !is_initialize(message) {
+                    self.replay_initialize(&endpoint).await?;
                 }
                 match self.send(&endpoint, message).await? {
                     Sent::Replies(replies) => Ok(replies),
@@ -187,6 +191,20 @@ impl Relay {
                 }
             }
         }
+    }
+
+    /// Send the client's `initialize` and `notifications/initialized` to
+    /// Troupe again, so it opens a session for this helper.
+    async fn replay_initialize(&mut self, endpoint: &Endpoint) -> Result<(), Unreachable> {
+        let Some(mut replay) = self.initialize.clone() else {
+            return Ok(());
+        };
+        eprintln!("[troupe-mcp-helper] opening the MCP session with Troupe");
+        replay["id"] = json!("troupe-mcp-helper-reinit");
+        self.send(endpoint, &replay).await?;
+        let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        self.send(endpoint, &initialized).await?;
+        Ok(())
     }
 
     async fn send(&mut self, endpoint: &Endpoint, message: &Value) -> Result<Sent, Unreachable> {
