@@ -90,12 +90,18 @@ fn the_pill_leaves_when_a_new_turn_starts_with_no_subagents() {
     assert!(pill(&s, "c1").rows.is_empty(), "a newer user turn with no subagents empties it");
 }
 
+/// The host's wake prompt text block: the payload rides on its `_meta`, not on the message.
+fn wake_block() -> Value {
+    let item = json!({ "kind": "settled", "runId": "sub-a", "title": "Task a", "agentName": "Codex", "state": "completed" });
+    json!({ "type": "text", "text": "Subagent finished", "_meta": { "troupe.dev/subagentUpdate": { "version": 1, "items": [item] } } })
+}
+
 #[test]
 fn a_subagent_update_or_a_restored_summary_neither_splits_nor_counts() {
     let mut restored = settled("r", 3.0, "completed");
     restored.insert("restoredSummary".into(), json!(true));
     let s = state(
-        vec![message("u1", "user", 1.0, json!({})), message("up", "user", 5.0, json!({ "subagentUpdate": { "id": "sub-a" } }))],
+        vec![message("u1", "user", 1.0, json!({})), message("up", "user", 5.0, json!({ "blocks": [wake_block()] }))],
         vec![dispatch("a", 2.0, json!({})), restored],
         true,
     );

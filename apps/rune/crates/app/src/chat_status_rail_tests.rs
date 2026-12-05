@@ -84,3 +84,34 @@ fn a_new_turn_without_subagents_empties_the_pill_and_closes_its_panel() {
     rt.state.subagent_clock_tick(now, true);
     assert_eq!(rt.state.chat.subagents_open, None, "its panel does not reopen when subagents come back");
 }
+
+#[test]
+fn a_hidden_chat_closes_its_status_panels_and_they_stay_closed_when_it_shows_again() {
+    let mut rt = busy_chat();
+    tap(&mut rt, &format!("chat-subagents-{CHAT}-segment"));
+    assert_eq!(rt.state.chat.subagents_open.as_deref(), Some(CHAT));
+    let list = format!("chat-subagents-{CHAT}-list");
+    assert!(present(&rt, &list), "its panel lists the subagents");
+    rt.state.chat.background_open = Some(CHAT.into());
+    // Another page replaces the chat without a close gesture on the popover.
+    rt.update_if(|s, _| {
+        s.open_snapshots();
+        true
+    });
+    settle(&mut rt);
+    assert!(rt.state.drawn_chats().is_empty(), "Snapshots draws no chat");
+    let now = rt.state.now;
+    rt.state.subagent_clock_tick(now, true);
+    assert_eq!(rt.state.chat.subagents_open, None, "the hidden chat's Subagents panel closes");
+    assert_eq!(rt.state.chat.background_open, None, "and its Background panel");
+    rt.update_if(|s, _| {
+        s.route = crate::Route::Workspace;
+        true
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.drawn_chats(), [CHAT], "the chat shows again");
+    assert!(!present(&rt, &list), "its Subagents panel does not reopen");
+    let now = rt.state.now;
+    rt.state.subagent_clock_tick(now, true);
+    assert_eq!(rt.state.chat.subagents_open, None);
+}

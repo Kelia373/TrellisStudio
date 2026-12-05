@@ -20,7 +20,8 @@ use crate::type_::sans;
 type Object = model::acp::types::Object;
 
 /// The latest user message as a turn boundary (`lastUserBoundary`): its `seq` and timestamp.
-/// A subagent's update to its parent is not a user turn.
+/// A subagent's wake prompt to its parent (`_meta["troupe.dev/subagentUpdate"]` on a block) is
+/// not a user turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Boundary {
     seq: Option<f64>,
@@ -31,7 +32,7 @@ fn last_user_boundary(messages: &[model::acp::types::ChatMessage]) -> Option<Bou
     messages
         .iter()
         .rev()
-        .find(|m| m.role == model::acp::types::Role::User && m.rest.get("subagentUpdate").is_none_or(Value::is_null))
+        .find(|m| model::acp::subagent_update::is_user_turn(m))
         .map(|m| Boundary { seq: m.seq, timestamp: Some(m.timestamp) })
 }
 

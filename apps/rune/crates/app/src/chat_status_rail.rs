@@ -159,8 +159,23 @@ impl State {
 
     /// A Subagents panel open on a chat whose pill emptied closes, so it does not open again
     /// when subagents come back (`useOpenChip`); a Stop confirm whose subagent settled or left
-    /// goes too.
+    /// goes too. A status panel (Subagents, Background) of a chat the last view build did not
+    /// draw (another tab, Settings) closes and stays closed when the chat shows again
+    /// (`useOpenChip`'s `available`).
     pub(crate) fn settle_subagents_panel(&mut self) {
+        let drawn = |s: &Self, id: &str| s.chat.drawn.borrow().iter().any(|d| d == id);
+        if let Some(id) = self.chat.subagents_open.clone()
+            && !drawn(self, &id)
+        {
+            log::debug!("[subagents] its chat is not on screen; closing its panel");
+            self.chat.subagents_open = None;
+        }
+        if let Some(id) = self.chat.background_open.clone()
+            && !drawn(self, &id)
+        {
+            log::debug!("[background] its chat is not on screen; closing its panel");
+            self.chat.background_open = None;
+        }
         let empty = |s: &Self, id: &str| subagents_pill::pill(&s.chat.acp, id).rows.is_empty();
         if let Some(id) = self.chat.subagents_open.clone()
             && empty(self, &id)
