@@ -1,0 +1,124 @@
+//! `PlanPanel`'s motion and reopen rule in the app: a plan the host sends slides 4 px down into
+//! place, its entries rise in on an 80 ms stagger, reduced motion lands both at once, and a new
+//! plan opens a plan the reader folded.
+
+use client::ws::Output;
+use rune::Runtime;
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsEvent, WsEventType};
+
+use crate::State;
+use crate::tests::{present, tap};
+
+fn chat(reduced: bool) -> Runtime<State> {
+    let mut s = crate::tests::showing_alpha();
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    rt.set_system_reduced_motion(reduced);
+    rt.frame(0.0);
+    rt.update_if(|s, _| {
+        s.install_new_chat("chat-1", "agent-1");
+        s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+        true
+    });
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..40 {
+        rt.frame(0.05);
+    }
+}
+
+/// The host sends `entries` as the session's plan; the first frame of the commit runs.
+fn send_plan(rt: &mut Runtime<State>, entries: Value) {
+    let payload = json!({ "sessionId": "chat-1", "plan": { "entries": entries } });
+    rt.update_if(|s, _| {
+        s.apply(Output::Event(WsEvent { sid: Some("chat-1".into()), seq: 0, kind: WsEventType::PlanUpdate, payload: payload.clone() }));
+        true
+    });
+    rt.frame(0.0);
+}
+
+fn first_plan() -> Value {
+    json!([
+        { "content": "Read the router", "status": "completed" },
+        { "content": "Write the tests", "status": "in_progress" },
+        { "content": "Fix the bug", "status": "pending" },
+        { "content": "Ship it", "status": "pending" },
+    ])
+}
+
+const DOCK: &str = "plan-dock-chat-1";
+
+fn top(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.presented(key).unwrap_or_else(|| panic!("{key} is drawn")).0[1]
+}
+
+fn opacity(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.presented(key).unwrap_or_else(|| panic!("{key} is drawn")).1
+}
+
+#[test]
+fn a_plan_from_the_host_slides_down_into_place() {
+    let mut rt = chat(false);
+    send_plan(&mut rt, first_plan());
+    rt.frame(0.03);
+    let (early, faded) = (top(&rt, DOCK), opacity(&rt, DOCK));
+    settle(&mut rt);
+    let rest = top(&rt, DOCK);
+    assert!(early < rest - 0.5, "the card starts above its place: {early} vs {rest}");
+    assert!(faded < 1.0, "and fades in: {faded}");
+    assert_eq!(opacity(&rt, DOCK), 1.0);
+}
+
+#[test]
+fn the_entries_rise_in_on_a_stagger() {
+    let mut rt = chat(false);
+    send_plan(&mut rt, first_plan());
+    rt.frame(0.1);
+    let first = opacity(&rt, "plan-item-chat-1-content:Read the router");
+    let fourth = opacity(&rt, "plan-item-chat-1-content:Ship it");
+    assert!(first > 0.0, "the first entry is on its way: {first}");
+    assert_eq!(fourth, 0.0, "the fourth waits its 240 ms");
+    settle(&mut rt);
+    assert_eq!(opacity(&rt, "plan-item-chat-1-content:Ship it"), 1.0);
+}
+
+#[test]
+fn reduced_motion_lands_the_plan_at_once() {
+    let mut rt = chat(true);
+    send_plan(&mut rt, first_plan());
+    rt.frame(0.03);
+    let (early, shown) = (top(&rt, DOCK), opacity(&rt, DOCK));
+    let entry = opacity(&rt, "plan-item-chat-1-content:Ship it");
+    settle(&mut rt);
+    assert_eq!(early, top(&rt, DOCK), "no slide");
+    assert_eq!(shown, 1.0, "no fade");
+    assert_eq!(entry, 1.0, "no stagger");
+}
+
+#[test]
+fn a_new_plan_opens_a_plan_the_reader_folded() {
+    let mut rt = chat(false);
+    send_plan(&mut rt, first_plan());
+    settle(&mut rt);
+    assert!(present(&rt, "plan-body-chat-1"), "a new plan starts open");
+    tap(&mut rt, "plan-toggle-chat-1");
+    settle(&mut rt);
+    assert!(!present(&rt, "plan-body-chat-1"), "the reader folded it");
+
+    send_plan(&mut rt, json!([
+        { "content": "Read the router", "status": "completed" },
+        { "content": "Write the tests", "status": "completed" },
+        { "content": "Fix the bug", "status": "in_progress" },
+    ]));
+    settle(&mut rt);
+    assert!(!present(&rt, "plan-body-chat-1"), "an in-place update keeps the fold");
+
+    send_plan(&mut rt, json!([{ "content": "Profile the build", "status": "pending" }]));
+    settle(&mut rt);
+    assert!(present(&rt, "plan-body-chat-1"), "a new plan opens again");
+}
