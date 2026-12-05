@@ -52,6 +52,15 @@ fn new_words_in_a_streaming_table_fade_in() {
 }
 
 #[test]
+fn words_still_fading_when_a_new_segment_opens_finish_their_fade() {
+    // The chunk ends the prose run and opens a table segment after it: the prose run is no
+    // longer the live segment, yet its new words keep fading.
+    let rt = grow(true, false, "The first words", " and then some more\n\n| a | b |\n| - | - |\n");
+    let fading = revealing(&rt);
+    assert!(fading.iter().any(|t| t.contains("some more")), "the earlier segment's words still fade: {fading:?}");
+}
+
+#[test]
 fn the_fade_ends_within_the_stream_fade() {
     let mut rt = grow(true, false, "The first words", " and then some more of them");
     for _ in 0..60 {

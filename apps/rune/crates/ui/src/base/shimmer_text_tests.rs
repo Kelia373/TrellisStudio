@@ -3,7 +3,7 @@
 
 use rune::{Cx, El, ElementInfo, Env, Runtime, col};
 
-use super::shimmer_text::{BAND, shimmer_text};
+use super::shimmer_text::{BAND, shimmer_text, sync_reduced_motion};
 
 const LABEL: &str = "Thinking about the diff";
 
@@ -14,6 +14,7 @@ struct S {
 
 fn view(s: &S, cx: &mut Cx<S>) -> El {
     cx.reduced_motion(s.reduced);
+    sync_reduced_motion(cx.is_reduced_motion());
     let t = theme::tokens("termul", true);
     col().px(40.0).py(40.0).child(shimmer_text(t, LABEL, crate::type_::TEXT_SM, false))
 }
@@ -71,8 +72,11 @@ fn the_band_sweeps_left_to_right_and_its_copy_stays_on_the_label() {
 #[test]
 fn reduced_motion_shows_the_base_colour_only() {
     let rt = run(true);
-    let (_, lit) = texts(&rt);
-    assert!(lit.opacity < 0.01, "the bright copy is hidden ({})", lit.opacity);
+    // The flag is per thread, and test threads run other tests next.
+    sync_reduced_motion(false);
+    let labels = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(LABEL)).count();
+    assert_eq!(labels, 1, "the dim label alone, no bright copy");
+    assert!(rt.elements().iter().all(|e| e.loop_phase.is_none()), "nothing loops");
 }
 
 #[test]

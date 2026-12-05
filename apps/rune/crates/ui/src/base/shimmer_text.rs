@@ -10,9 +10,12 @@
 //! toolkit's shimmer shape: a window with linear soft edges slides across the label while a
 //! bright copy inside it slides back by the same amount, so the copy stays on the dim glyphs.
 //! Reduced motion shows the base colour only, as the CSS does (`animation: none` parks the band
-//! off the label).
+//! off the label): the toolkit would hold the slide at its midpoint, on the label, so the band is
+//! left out instead. The app passes the window's setting in each build (`sync_reduced_motion`).
 
-use rune::{Cycle, Easing, El, LoopSpec, TextStyle, el, text};
+use std::cell::Cell;
+
+use rune::{Easing, El, LoopSpec, TextStyle, el, text};
 use theme::Tokens;
 
 /// The band's width, in label widths (`transparent 40%` to `transparent 60%` of `400%`).
@@ -21,14 +24,22 @@ pub const BAND: f32 = 0.8;
 const FROM: f32 = -1.0 - BAND / 2.0;
 const TO: f32 = 2.0 - BAND / 2.0;
 
-/// Whole while motion runs, gone under reduced motion: `Cycle::still` is what a reduced window
-/// samples. Constant, so it never repaints on its own.
-const SHOWN: Cycle = Cycle { period: 1.0, phase: 0.0, stops: &[(0.0, 1.0), (1.0, 1.0)], still: 0.0, fps: 1.0 };
+thread_local! {
+    static REDUCED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The window reduces motion (`Cx::is_reduced_motion`): the app sets it at the top of each build,
+/// before any shimmer is drawn. A flag rather than a parameter, so the toolkit's loop-only step
+/// keeps the band cheap: a wrapper loop hiding it would be a cycle with children, which the step
+/// refuses, and every frame would paint the whole scene again.
+pub fn sync_reduced_motion(on: bool) {
+    REDUCED.with(|r| r.set(on));
+}
 
 pub fn shimmer_text(t: &Tokens, s: impl Into<String>, font: TextStyle, still: bool) -> El {
     let s = s.into();
     let base = text(s.clone()).font(font).color(t.colors.shimmer_base);
-    if still {
+    if still || REDUCED.with(Cell::get) {
         return base;
     }
     let (w, _) = rune::text::measure(&s, &[], font, None);
@@ -55,6 +66,5 @@ pub fn shimmer_text(t: &Tokens, s: impl Into<String>, font: TextStyle, still: bo
         .clip_fade_linear(band / 2.0, 0.0, band / 2.0, 0.0)
         .looping(sweep(from, to))
         .child(lit);
-    let cover = el().absolute(0.0, 0.0).w(w).h_full().a11y_hidden().cycle(SHOWN).child(window);
-    el().child(base).child(cover)
+    el().child(base).child(window.a11y_hidden())
 }
