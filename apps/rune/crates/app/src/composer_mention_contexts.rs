@@ -138,7 +138,8 @@ impl State {
         if project_id == crate::new_chat::QUICK {
             return self.new_chat.quick == Some(crate::new_chat::QuickView::Launcher);
         }
-        self.workspace.launcher_pane().is_some() && self.workspace.project() == Some(project_id)
+        // The pane id, not `launcher_pane()`: an empty pane shows the launcher as its content.
+        self.workspace.tree().agent_launcher_pane_id.is_some() && self.workspace.project() == Some(project_id)
     }
 
     fn build_mention_contexts(
