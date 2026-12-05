@@ -594,12 +594,31 @@ fn elicitation_menus(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec
     }
 }
 
-/// A chat tab's label: the chat's title as the rail lists it.
+/// A chat tab's label (`AgentChatTabInline`): the live session's title, then the session
+/// index's title, then the agent's name for a chat nobody has named yet.
 pub fn tab_title(s: &State, tab: &Tab) -> Option<String> {
     let Tab::AgentChat { session_id, .. } = tab else {
         return None;
     };
-    s.chats.get(session_id).map(|chat| chat.label().to_owned())
+    let nonempty = |title: Option<&str>| title.filter(|title| !title.trim().is_empty()).map(str::to_owned);
+    if let Some(title) = nonempty(s.chat.acp.sessions.get(session_id).and_then(|session| session.title.as_deref())) {
+        return Some(title);
+    }
+    let index_title = s
+        .chat
+        .acp
+        .session_index
+        .iter()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(session_id))
+        .and_then(|entry| entry.get("title"))
+        .and_then(serde_json::Value::as_str);
+    if let Some(title) = nonempty(index_title) {
+        return Some(title);
+    }
+    if let Some(title) = s.chats.get(session_id).and_then(model::chats::Chat::named_title) {
+        return Some(title.to_owned());
+    }
+    Some(s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned())).unwrap_or_else(|| "Agent Chat".to_owned()))
 }
 
 /// `ExternalLinkConfirm`: "Open external link?" with the full URL; only Open opens it, and

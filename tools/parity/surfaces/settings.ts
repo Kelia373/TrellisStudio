@@ -92,6 +92,7 @@ export const SETTINGS: Surface[] = [
     { text: 'Loading the catalog', gone: true, timeoutMs: 15_000 }
   ]),
   pref('browser', 'Browser', "Browser rules aren't available on this host."),
+  pref('troupe-mcp', 'Troupe MCP', 'Let other AI apps use Troupe'),
   pref('shortcuts', 'Keyboard shortcuts', 'Reset all'),
   pref('about', 'About', 'This Troupe server, logs for bug reports, and a full reset.'),
   {
