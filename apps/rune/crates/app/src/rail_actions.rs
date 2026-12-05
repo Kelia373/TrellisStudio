@@ -30,9 +30,11 @@ impl State {
             return;
         };
         self.leave_quick_view(source);
-        // The open project's tree only: not another project's, nor a tree still settling.
+        // The open project's chat only. While a just-selected project's record loads, the tree
+        // on screen is still the previous project's; that is the settled guard below, not a
+        // foreign chat (once settled, the tree is the active project's).
         let active = self.active_project().map(|p| p.id.as_str());
-        if active != Some(owner.as_str()) || self.workspace.project().is_some_and(|p| p != owner) {
+        if active != Some(owner.as_str()) {
             log::info!("[rail] {source}: rejected placement of another project's chat");
             self.toasts.push(self.now, ToastKind::Info, "That chat belongs to another project.", None);
             return;

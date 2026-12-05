@@ -3,8 +3,10 @@ use model::rail_peek::{OPEN_DELAY, Target};
 use model::workspace::{self as store, Direction, Event as WorkspaceEvent, PaneNode, Position};
 use rune::{Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use serde_json::json;
+use troupe_protocol::ws::WsRequestType;
 
 use crate::State;
+use crate::composer_accounts_tests::calls;
 use crate::tests::{present, runtime_with, tap};
 
 /// The seeded desktop: alpha open with `chat-1` and `chat-2` on the rail, beta's `chat-b`, and
@@ -261,6 +263,32 @@ fn a_placement_before_the_workspace_record_loads_changes_nothing() {
     assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-1").is_none(), "nothing was placed");
     s.open_chat_placed("chat-1", &first_pane_of(&s), Position::Center, "pane-dnd");
     assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-1").is_some(), "settled: it opens");
+}
+
+#[test]
+fn a_placement_while_a_selected_project_loads_waits_without_a_foreign_chat_toast() {
+    let mut rt = desktop();
+    let s = &mut rt.state;
+    s.select_project("p-b");
+    assert_eq!(s.workspace.project(), Some("p-a"), "alpha's tree shows until beta's record arrives");
+    assert!(!s.workspace_settled());
+    let before = s.workspace.root().clone();
+    let pane = first_pane_of(s);
+    s.open_chat_placed("chat-b", &pane, Position::Right, "pane-dnd");
+    s.open_chat_in_split("chat-b");
+    assert_eq!(s.workspace.root(), &before, "nothing placed in alpha's tree");
+    assert!(s.toasts.visible().is_empty(), "beta's own chat: no foreign-chat toast");
+    // Beta's workspace record, then its terminal layout (each read answered as it is sent).
+    for _ in 0..2 {
+        let call = calls(s, WsRequestType::StoreRead).last().expect("beta's record read").0;
+        s.apply(Output::Reply { call, result: Ok(None) });
+    }
+    assert_eq!(s.workspace.project(), Some("p-b"));
+    assert!(s.workspace_settled());
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-b").is_none(), "nothing was placed");
+    s.open_chat_placed("chat-b", &first_pane_of(s), Position::Center, "pane-dnd");
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-b").is_some(), "settled: it opens");
+    assert!(s.toasts.visible().is_empty());
 }
 
 #[test]
