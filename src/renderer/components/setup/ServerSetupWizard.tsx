@@ -400,7 +400,7 @@ export function ServerSetupWizard({
               disabled={submitting || remoteWritesLocked}
               aria-describedby={describedBy(
                 'server-setup-remote-writes-hint',
-                remotePolicyText && 'server-setup-remote-writes-policy',
+                remotePolicyText ? 'server-setup-remote-writes-policy' : false,
                 fieldErrors.allowRemoteWrites && fieldErrorId('server-setup-remote-writes')
               )}
               aria-invalid={fieldErrors.allowRemoteWrites ? true : undefined}

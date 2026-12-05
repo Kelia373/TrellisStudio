@@ -206,6 +206,7 @@ export function primeServerCapability(): void {
           admitted: false,
           caseInsensitivePaths: true,
           standaloneServer: false,
+          remotePolicy: 'unrestricted',
           inFlight: false,
           resolved: true,
           retryTimer: null,
