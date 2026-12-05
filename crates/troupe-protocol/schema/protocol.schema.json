@@ -546,7 +546,7 @@
           "minimum": 0
         }
       },
-      "required": ["version", "clientInstanceId", "protocolVersion"],
+      "required": ["clientInstanceId", "protocolVersion", "version"],
       "type": "object"
     },
     "DeviceAuthenticateReply": {
@@ -2737,17 +2737,14 @@
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/TerminalAuthChallengeTag"
+          "type": "string",
+          "const": "authChallenge"
         },
         "payload": {
           "$ref": "#/$defs/AuthChallenge"
         }
       },
-      "required": ["type", "payload"]
-    },
-    "TerminalAuthChallengeTag": {
-      "type": "string",
-      "const": "authChallenge"
+      "required": ["payload", "type"]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

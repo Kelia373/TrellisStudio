@@ -624,8 +624,6 @@ export type TerminalAttachResult = {
   snapshot: TerminalStateSnapshot
 }
 
-export type TerminalAuthChallengeTag = 'authChallenge'
-
 /** What a terminal runs. */
 export type TerminalKind = 'shell' | 'agent'
 
@@ -709,7 +707,7 @@ export type WatchResyncDelta = {
 }
 
 export type WebTerminalAuthChallenge = {
-  type: TerminalAuthChallengeTag
+  type: 'authChallenge'
   payload: AuthChallenge
 }
 
