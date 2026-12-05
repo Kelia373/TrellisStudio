@@ -28,6 +28,10 @@ use super::*;
 #[path = "browser_pane_controls.rs"]
 mod controls;
 
+#[cfg(unix)]
+#[path = "browser_pane_annotate.rs"]
+mod annotate;
+
 #[cfg(all(unix, debug_assertions))]
 #[path = "browser_pane_debug.rs"]
 mod debug;
@@ -56,6 +60,21 @@ struct OpenPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TabPayload {
     tab_id: String,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConsolePayload {
+    tab_id: String,
+    #[serde(default)]
+    cursor: u64,
+    #[serde(default)]
+    limit: Option<u64>,
     #[serde(default)]
     session_id: Option<String>,
     #[serde(default)]
@@ -146,6 +165,10 @@ pub(super) fn is_pane_request(type_: &str) -> bool {
             | "browser_tab_dialog"
             | "browser_tab_file_chooser"
             | "browser_tab_screenshot"
+            | "browser_tab_console"
+            | "browser_tab_annotation_inject"
+            | "browser_tab_annotation_cmd"
+            | "browser_tab_annotation_outbox"
             | "browser_tab_debug_eval"
     )
 }
@@ -192,6 +215,7 @@ async fn handle_with_host(
         "browser_tab_navigate" => navigate(host, parse(payload), env).await,
         "browser_tab_resize" => resize(host, parse(payload), env).await,
         "browser_tab_input" => input(host, parse(payload), env).await,
+        "browser_tab_console" => console(host, parse(payload), env).await,
         "browser_tab_history"
         | "browser_tab_zoom"
         | "browser_tab_find"
@@ -199,6 +223,9 @@ async fn handle_with_host(
         | "browser_tab_dialog"
         | "browser_tab_file_chooser"
         | "browser_tab_screenshot" => controls::dispatch(host, type_, payload, env).await,
+        "browser_tab_annotation_inject"
+        | "browser_tab_annotation_cmd"
+        | "browser_tab_annotation_outbox" => annotate::dispatch(host, type_, payload, env).await,
         #[cfg(debug_assertions)]
         "browser_tab_debug_eval" => debug::eval(host, parse(payload), env).await,
         #[cfg(not(debug_assertions))]
@@ -595,6 +622,32 @@ async fn resize(
             )
         })?;
     Ok(json!({}))
+}
+
+#[cfg(unix)]
+async fn console(
+    host: &Arc<BrowserHost>,
+    payload: Result<ConsolePayload, (WsErrorCode, String)>,
+    env: &HandlerEnv,
+) -> PaneResult {
+    let payload = payload?;
+    authorize_tab(
+        host,
+        &payload.tab_id,
+        payload.session_id.as_deref(),
+        payload.project_id.as_deref(),
+        env,
+    )?;
+    let limit = usize::try_from(payload.limit.unwrap_or(50)).unwrap_or(200).clamp(1, 200);
+    let page = crate::browser_automation::tab_console(&payload.tab_id, payload.cursor, limit)
+        .await
+        .map_err(|e| (WsErrorCode::NotFound, e))?;
+    Ok(json!({
+        "entries": page.entries,
+        "cursor": page.cursor,
+        "more": page.more,
+        "dropped": page.dropped,
+    }))
 }
 
 #[cfg(unix)]

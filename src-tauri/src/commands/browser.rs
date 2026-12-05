@@ -170,7 +170,7 @@ pub async fn browser_tab_inject_agentation(
             "AGENTATION_DISABLED",
         ));
     }
-    match browser_manager.inject_agentation_toolbar(&tab_id) {
+    match browser_manager.inject_agentation_toolbar(&tab_id).await {
         Ok(()) => Ok(IpcResult::success(())),
         Err(e) => Ok(IpcResult::error(e, "BROWSER_TAB_INJECT_AGENTATION_FAILED")),
     }
@@ -344,7 +344,7 @@ pub async fn browser_tab_annotation_cmd(
     }
     let json = serde_json::to_string(&command)
         .map_err(|e| format!("Failed to serialize annotation command: {e}"))?;
-    match browser_manager.send_annotation_command(&tab_id, &json) {
+    match browser_manager.send_annotation_command(&tab_id, &json).await {
         Ok(()) => Ok(IpcResult::success(())),
         Err(e) => Ok(IpcResult::error(e, "BROWSER_TAB_ANNOTATION_CMD_FAILED")),
     }
@@ -829,7 +829,7 @@ pub async fn browser_tab_poll_annotation_outbox(
             }
             processed += 1;
             if let Ok(json) = serde_json::to_string(&ack) {
-                if let Err(e) = browser_manager.send_annotation_command(&tab_id, &json) {
+                if let Err(e) = browser_manager.send_annotation_command(&tab_id, &json).await {
                     log::warn!(
                         "[BrowserTab] Failed to send outbox ack tab={tab_id}: {e}"
                     );

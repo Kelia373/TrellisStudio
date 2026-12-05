@@ -287,12 +287,22 @@ struct RemoteServer {
 }
 
 impl RemoteServer {
-    /// `true` if the spawned serve task has exited (Ok or Err/panic). Used by
-    /// `status()` to stop reporting `running` after the listener died.
-    fn task_finished(&self) -> bool {
-        self.serve_handle
+    fn tunnel_child_dead(&self) -> bool {
+        self.tunnel_dead
             .as_ref()
-            .is_some_and(tokio::task::JoinHandle::is_finished)
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// `true` while the spawned serve task is still listening. Shared by
+    /// `status()` and `current_public_url()` so neither advertises a dead
+    /// listener. A missing handle is treated as live, matching the previous
+    /// `task_finished` polarity; the handle is only taken as the server is
+    /// removed from the state slot during `stop()`.
+    fn listener_live(&self) -> bool {
+        match &self.serve_handle {
+            Some(handle) => !handle.is_finished(),
+            None => true,
+        }
     }
 }
 
@@ -677,18 +687,13 @@ impl RemoteServerState {
         // If the spawned serve task has exited (error/panic), don't keep
         // reporting `running` with a dead listener — surface stopped so the
         // UI doesn't lie about a server the phone can't reach.
-        if server.task_finished() {
+        if !server.listener_live() {
             return RemoteStatus::stopped();
         }
         // Clear the tunnel URL once the cloudflared watchdog reports the child
         // dead (the public URL no longer routes). Logged once: the flag stays
         // set but `tunnel_url` is cleared here so subsequent polls skip the arm.
-        if server
-            .tunnel_dead
-            .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-            && server.tunnel_url.is_some()
-        {
+        if server.tunnel_child_dead() && server.tunnel_url.is_some() {
             warn!("cloudflared tunnel child exited; clearing stale tunnel URL");
             server.tunnel_url = None;
         }
@@ -701,37 +706,38 @@ impl RemoteServerState {
         RemoteStatus::running(server.addr, server.bind_mode, shared_url, server.access)
     }
 
-    /// Attach a started cloudflared quick-tunnel (URL + live child) to the
-    /// running server so [`status`](Self::status) reports the tunnel URL and
-    /// [`stop`](Self::stop) kills the child. Called by `remote_server_start`
-    /// after the server binds and `cloudflared::start_quick_tunnel` resolves.
+    /// Attach the configured tunnel (URL plus the live cloudflared child, if
+    /// any) to the running server so [`status`](Self::status) reports the
+    /// tunnel URL and [`stop`](Self::stop) kills the child. Called by
+    /// `remote_server_start` after the server binds and cloudflared resolves.
     ///
     /// If the server stopped/died between `start` and this call, the orphaned
     /// child is killed (sync `start_kill`) so no cloudflared lingers. Keeping
     /// this out of `start` lets the server-lifecycle unit tests run without a
     /// real cloudflared binary.
-    pub fn attach_tunnel(&self, url: String, child: Child) -> Result<(), String> {
-        let mut child = Some(child);
+    pub fn attach_tunnel(&self, url: String, child: Option<Child>) -> Result<(), String> {
+        let mut child = child;
         let mut slot = self.inner.lock().unwrap();
         match slot.as_mut() {
-            Some(server) if !server.task_finished() => {
-                let child = child.take().expect("child present after take");
-                let dead_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let flag = dead_flag.clone();
-                // The watchdog owns the child: `wait()` for natural exit, then
-                // flag death so the next `status()` poll clears the stale URL.
-                // Aborted on `stop()`/`Drop`; at that point the owned child is
-                // reaped via its `kill_on_drop`. Owning the child in a task
-                // (not in `RemoteServer`) keeps `status()` sync — no
-                // `try_wait`-across-`.await` + no `!Send` MutexGuard hazard.
-                let watchdog = tokio::spawn(async move {
-                    let mut child = child;
-                    let _ = child.wait().await;
-                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                });
+            Some(server) if server.listener_live() => {
+                if let Some(child) = child.take() {
+                    let dead_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let flag = dead_flag.clone();
+                    // The watchdog owns the child: `wait()` for natural exit, then
+                    // flag death so the next `status()` poll clears the stale URL.
+                    // Aborted on `stop()`/`Drop`; at that point the owned child is
+                    // reaped via its `kill_on_drop`. Owning the child in a task
+                    // (not in `RemoteServer`) keeps `status()` sync — no
+                    // `try_wait`-across-`.await` + no `!Send` MutexGuard hazard.
+                    let watchdog = tokio::spawn(async move {
+                        let mut child = child;
+                        let _ = child.wait().await;
+                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    });
+                    server.tunnel_dead = Some(dead_flag);
+                    server.tunnel_watchdog = Some(watchdog);
+                }
                 server.tunnel_url = Some(url);
-                server.tunnel_dead = Some(dead_flag);
-                server.tunnel_watchdog = Some(watchdog);
                 Ok(())
             }
             _ => {
@@ -742,6 +748,24 @@ impl RemoteServerState {
                 Err("remote server stopped before tunnel attached".to_string())
             }
         }
+    }
+
+    /// The bare public URL currently attached to the running server, without
+    /// the share-token fragment. Used by host-local callers that need the
+    /// stable remote destination rather than the copyable share link.
+    #[allow(dead_code)]
+    pub fn current_public_url(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|server| {
+                if !server.listener_live() || server.tunnel_child_dead() {
+                    None
+                } else {
+                    server.tunnel_url.clone()
+                }
+            })
     }
 }
 

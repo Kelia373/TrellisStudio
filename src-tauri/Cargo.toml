@@ -93,6 +93,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The /ws and /terminal/ws wire types, shared with the Rune client.
 troupe-protocol = { path = "../crates/troupe-protocol" }
+troupe-update = { path = "../crates/troupe-update" }
 # Derives JSON Schemas from the serde types for the OpenAPI spec (web::openapi);
 # already in the tree via rmcp.
 schemars = "1"
@@ -218,6 +219,7 @@ tower-http = { version = "0.6", features = ["cors", "fs", "trace", "compression-
 
 # Cryptographic random generation for auth tokens
 getrandom = "0.2"
+ring = "=0.17.14"
 
 # Terminal claim credentials (CAP-3 reclaimable terminal leases): SHA-256
 # digest-only storage of issued credentials + constant-time comparison.
