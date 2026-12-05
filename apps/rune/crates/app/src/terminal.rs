@@ -258,11 +258,19 @@ impl State {
         let Some((session, pane)) = self.terms.sessions.spawned(call, spawned) else { return };
         let (project, cols, rows) = (session.project_id.clone(), session.cols, session.rows);
         log::info!("[term] spawned {} (pid {}) for {project}", s.id, session.pid);
+        let switched = self.workspace.project() != Some(project.as_str());
         let orphaned = restarted.as_deref().is_some_and(|old| !self.shows_terminal(old));
-        if self.workspace.project() != Some(project.as_str()) || orphaned {
+        if switched || orphaned {
             // The project closed or switched, or the restarted tab closed, before the PTY
             // started: release it, as React does when the pane it was asked for is gone.
             log::info!("[term] released {}: nothing shows it", s.id);
+            // A restored tab's replacement released by a switch: its old id is asked about
+            // again when its project is shown and settled, so it still gets one fresh shell.
+            if let Some(old) = &restarted
+                && switched
+            {
+                self.terms.sessions.retry_restore(old);
+            }
             self.terms.sessions.close(&s.id);
             self.terms.request(WebTerminalRequestType::Kill, json!({ "terminalId": s.id }), true);
             return;

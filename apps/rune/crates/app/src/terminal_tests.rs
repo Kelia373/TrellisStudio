@@ -355,6 +355,43 @@ fn a_restore_reply_during_a_project_switch_does_not_respawn_in_the_new_project()
     assert!(s.terms.sessions.should_restore("pty-1"), "asked again once alpha is shown and settled");
 }
 
+/// Answers every workspace and terminal layout read the last project pick sent, with nothing.
+fn finish_switch(s: &mut crate::State) {
+    for _ in 0..2 {
+        let call = crate::composer_accounts_tests::calls(s, troupe_protocol::ws::WsRequestType::StoreRead).last().expect("a record read").0;
+        s.apply(client::ws::Output::Reply { call, result: Ok(None) });
+    }
+}
+
+#[test]
+fn a_replacement_shell_released_by_a_switch_is_asked_for_again_on_return() {
+    let mut s = alpha_with_layout(json!({ "terminals": [{ "id": "pty-1", "name": "server", "cwd": "/saved/dir" }] }));
+    let pane = s.workspace.tree().active_pane_id.clone();
+    s.workspace.step(model::workspace::Event::AddTerminalTab("pty-1".into(), Some(pane)));
+    s.terms.sessions.restore(93, "p-a", "pty-1");
+    s.terminal_restored(93, Ok(json!({ "projectId": "p-a", "terminals": [] })));
+    let (call, _) = spawn_calls(&s).last().cloned().expect("a fresh shell is asked for");
+    // The user moves to beta before the spawn reply lands: the new PTY is released.
+    s.select_project("p-b");
+    finish_switch(&mut s);
+    assert_eq!(s.workspace.project(), Some("p-b"));
+    s.terminal_output(client::terminal::Output::Reply {
+        call,
+        result: Ok(json!({ "id": "pty-9", "shell": "zsh", "cwd": "/saved/dir", "pid": 11, "cols": 40, "rows": 20, "claim": "c9" })),
+    });
+    assert!(!s.terms.sessions.sessions.contains_key("pty-9"), "released: nothing shows it");
+    assert!(s.terms.sessions.should_restore("pty-1"), "alpha's dead tab is asked about again");
+    // Back on alpha (its tree comes back from memory): the tab is asked about once, as
+    // `reap_closed_tabs` does with a host, and gets exactly one fresh shell.
+    s.select_project("p-a");
+    assert!(s.workspace_settled() && s.shows_terminal("pty-1"));
+    let before = spawn_calls(&s).len();
+    s.terms.sessions.restore(94, "p-a", "pty-1");
+    assert!(!s.terms.sessions.should_restore("pty-1"), "asked once");
+    s.terminal_restored(94, Ok(json!({ "projectId": "p-a", "terminals": [] })));
+    assert_eq!(spawn_calls(&s).len(), before + 1, "exactly one new shell for the tab");
+}
+
 /// Whether the screen shows `line` (and it is not leaving).
 fn shows(rt: &rune::Runtime<crate::State>, line: &str) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(line))
