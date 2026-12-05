@@ -107,7 +107,7 @@ function ServerSectionInner(): React.JSX.Element {
               config={config}
               lanHost={lanHost}
               allowWrites={allowWrites}
-              remotePolicy={remotePolicy}
+              remotePolicy={remotePolicy === 'unresolved' ? 'off' : remotePolicy}
             />
           </div>
         </SettingsGroup>

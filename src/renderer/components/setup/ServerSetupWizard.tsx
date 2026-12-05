@@ -130,12 +130,15 @@ export function ServerSetupWizard({
   initial
 }: ServerSetupWizardProps): React.JSX.Element | null {
   const remotePolicy = useServerRemotePolicy()
-  const remoteWritesLocked = remotePolicy !== 'unrestricted'
+  const remotePolicyUnresolved = remotePolicy === 'unresolved'
+  const remoteWritesLocked = !remotePolicyUnresolved && remotePolicy !== 'unrestricted'
   const remoteAccessOff = remotePolicy === 'off'
   const remotePolicyText = remotePolicyAdminText(remotePolicy)
   const [answers, setAnswers] = useState<ServerSetupAnswers | null>(
     initial ? normalizeAnswers(initial) : null
   )
+  const answersHost = answers?.host
+  const answersAllowRemoteWrites = answers?.allowRemoteWrites
   const [loading, setLoading] = useState(initial === undefined)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [retry, setRetry] = useState(0)
@@ -155,9 +158,13 @@ export function ServerSetupWizard({
   }, [])
 
   useEffect(() => {
-    if (!remoteAccessOff) return
-    setAnswers((prev) => (prev ? { ...prev, host: '127.0.0.1', allowRemoteWrites: false } : prev))
-  }, [remoteAccessOff])
+    if (remotePolicyUnresolved || remotePolicy === 'unrestricted' || answersHost === undefined) {
+      return
+    }
+    const host = remoteAccessOff ? '127.0.0.1' : answersHost
+    if (answersHost === host && answersAllowRemoteWrites === false) return
+    setAnswers((prev) => (prev ? { ...prev, host, allowRemoteWrites: false } : prev))
+  }, [remotePolicyUnresolved, remotePolicy, remoteAccessOff, answersHost, answersAllowRemoteWrites])
 
   // `initial` seeds the form without a fetch; otherwise pull the server-side
   // defaults (setup) or current answers (reconfigure).
@@ -343,7 +350,7 @@ export function ServerSetupWizard({
           <Select
             value={answers.host}
             onValueChange={handleHostChange}
-            disabled={submitting || remoteAccessOff}
+            disabled={submitting || remoteAccessOff || remotePolicyUnresolved}
           >
             <SelectTrigger
               id="server-setup-host"
@@ -422,7 +429,7 @@ export function ServerSetupWizard({
               aria-labelledby="server-setup-remote-writes-label"
               checked={remoteWritesLocked ? false : answers.allowRemoteWrites}
               onCheckedChange={(checked) => update('allowRemoteWrites', checked)}
-              disabled={submitting || remoteWritesLocked}
+              disabled={submitting || remoteWritesLocked || remotePolicyUnresolved}
               aria-describedby={describedBy(
                 'server-setup-remote-writes-hint',
                 remotePolicyText ? 'server-setup-remote-writes-policy' : false,
@@ -655,7 +662,7 @@ export function ServerSetupWizard({
             options={HOST_OPTIONS}
             value={answers.host}
             onValueChange={handleHostChange}
-            disabled={submitting || remoteAccessOff}
+            disabled={submitting || remoteAccessOff || remotePolicyUnresolved}
             aria-describedby={rowDescribedBy('server-setup-host', fieldErrors.host)}
           />
         </SettingsRow>
@@ -688,7 +695,7 @@ export function ServerSetupWizard({
             layout="inline"
             label="Let other devices make changes"
             htmlFor="server-setup-remote-writes"
-            disabled={remoteWritesLocked}
+            disabled={remoteWritesLocked || remotePolicyUnresolved}
             description={
               <RowHelp id="server-setup-remote-writes" error={fieldErrors.allowRemoteWrites}>
                 Off: other devices can watch terminals and browse files, but can't type or edit.
@@ -700,7 +707,7 @@ export function ServerSetupWizard({
               id="server-setup-remote-writes"
               checked={remoteWritesLocked ? false : answers.allowRemoteWrites}
               onCheckedChange={(checked) => update('allowRemoteWrites', checked)}
-              disabled={submitting || remoteWritesLocked}
+              disabled={submitting || remoteWritesLocked || remotePolicyUnresolved}
               aria-describedby={rowDescribedBy(
                 'server-setup-remote-writes',
                 fieldErrors.allowRemoteWrites

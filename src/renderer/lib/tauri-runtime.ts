@@ -28,11 +28,17 @@ export function isTauriContext(): boolean {
  * A subscriber set lets the launcher re-render when the cache flips
  * `false`→`true` (the boot fetch resolves after the first render).
  */
+/** `'unresolved'` is deliberately not a {@link RemotePolicy}: until `/health`
+ * produces a trustworthy answer there is no confirmed administrator policy.
+ * UI may fail closed while unresolved, but must not treat it as a confirmed
+ * `off` decision. */
+export type ServerRemotePolicy = RemotePolicy | 'unresolved'
+
 type ServerCapabilityState = {
   admitted: boolean
   caseInsensitivePaths: boolean
   standaloneServer: boolean
-  remotePolicy: RemotePolicy
+  remotePolicy: ServerRemotePolicy
   inFlight: boolean
   resolved: boolean
   /** Bounded backoff retry timer (cleared on success/reset). `null` when no
@@ -53,9 +59,9 @@ let serverCapability: ServerCapabilityState = {
   admitted: false,
   caseInsensitivePaths: true,
   standaloneServer: false,
-  // Unknown policy fails closed; a valid /health response from an older
-  // server without the field upgrades this to unrestricted below.
-  remotePolicy: 'off',
+  // No trustworthy /health answer yet. This is not a confirmed Off policy;
+  // callers that fail closed must preserve user choices until resolution.
+  remotePolicy: 'unresolved',
   inFlight: false,
   resolved: false,
   retryTimer: null,
@@ -104,8 +110,9 @@ export function isStandaloneServer(): boolean {
   return serverCapability.standaloneServer
 }
 
-/** Administrator remote-access policy reported by the connected server. */
-export function serverRemotePolicy(): RemotePolicy {
+/** Administrator remote-access policy reported by the connected server, or
+ * `'unresolved'` while no trustworthy `/health` answer has arrived. */
+export function serverRemotePolicy(): ServerRemotePolicy {
   return serverCapability.remotePolicy
 }
 
@@ -208,7 +215,7 @@ export function primeServerCapability(): void {
           admitted: false,
           caseInsensitivePaths: true,
           standaloneServer: false,
-          remotePolicy: 'off',
+          remotePolicy: 'unresolved',
           inFlight: false,
           resolved: true,
           retryTimer: null,
@@ -231,7 +238,7 @@ export function primeServerCapability(): void {
         admitted: false,
         caseInsensitivePaths: true,
         standaloneServer: false,
-        remotePolicy: 'off',
+        remotePolicy: 'unresolved',
         inFlight: false,
         resolved: false,
         retryTimer: scheduleRetry(nextCount),
@@ -266,7 +273,7 @@ export function __resetServerCapabilityCache(): void {
     admitted: false,
     caseInsensitivePaths: true,
     standaloneServer: false,
-    remotePolicy: 'off',
+    remotePolicy: 'unresolved',
     inFlight: false,
     resolved: false,
     retryTimer: null,

@@ -196,14 +196,14 @@ describe('server write-admission capability cache (web branch)', () => {
   it('keeps the administrator policy fail-closed while /health is unresolved', () => {
     mockFetch.mockReturnValue(new Promise(() => {}))
     primeServerCapability()
-    expect(serverRemotePolicy()).toBe('off')
+    expect(serverRemotePolicy()).toBe('unresolved')
   })
 
   it('keeps the administrator policy fail-closed when /health cannot be trusted', async () => {
     mockFetch.mockRejectedValue(new Error('network blip'))
     primeServerCapability()
     await flushMicrotasks()
-    expect(serverRemotePolicy()).toBe('off')
+    expect(serverRemotePolicy()).toBe('unresolved')
   })
 
   it('reads the administrator remote policy from /health', async () => {

@@ -109,7 +109,7 @@ function ServerQrPopoverInner(): React.JSX.Element {
             error={error}
             onRetry={() => setAttempt((n) => n + 1)}
             allowWrites={allowWrites}
-            remotePolicy={remotePolicy}
+            remotePolicy={remotePolicy === 'unresolved' ? 'off' : remotePolicy}
           />
         </div>
       </PopoverContent>
