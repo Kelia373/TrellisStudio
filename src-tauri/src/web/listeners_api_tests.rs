@@ -205,3 +205,36 @@ async fn a_stalled_download_cannot_hold_the_lan_listener_open() {
     assert!(acp.list_agents().contains(&AgentId(AGENT.to_string())));
     drop(stream);
 }
+
+#[tokio::test]
+async fn an_external_tunnel_reports_the_same_url_across_three_start_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = running_agent();
+    let listeners = listeners(dir.path(), &acp);
+    let mode = crate::remote::TunnelMode::External {
+        url: "https://troupe.example.com".to_string(),
+    };
+
+    let first = listeners
+        .start_tunnel(Some(mode))
+        .await
+        .unwrap()
+        .tunnel
+        .expect("external tunnel URL");
+    assert!(
+        first.starts_with("https://troupe.example.com#token="),
+        "want the stable URL with the remote token, got {first:?}"
+    );
+    listeners.stop_tunnel().await;
+
+    for _ in 0..2 {
+        let again = listeners
+            .start_tunnel(None)
+            .await
+            .unwrap()
+            .tunnel
+            .expect("persisted external tunnel URL");
+        assert_eq!(again, first);
+        listeners.stop_tunnel().await;
+    }
+}
