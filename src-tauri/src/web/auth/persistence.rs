@@ -33,20 +33,34 @@ fn create_remote_dir(path: &Path) -> io::Result<()> {
     fs::create_dir(path)
 }
 
+#[cfg(unix)]
+fn sync_parent_after_create(parent: &Path, created: bool) -> Result<()> {
+    if created {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_parent_after_create(_parent: &Path, _created: bool) -> Result<()> {
+    Ok(())
+}
+
 pub(crate) fn remote(dir: &Path) -> Result<PathBuf> {
     #[cfg(unix)]
     validate_unix_dir(dir)?;
     let path = dir.join("remote");
-    match fs::symlink_metadata(&path) {
+    let created = match fs::symlink_metadata(&path) {
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(Error::UnsafePath),
-        Ok(_) => (),
+        Ok(_) => false,
         Err(e) if e.kind() == io::ErrorKind::NotFound => match create_remote_dir(&path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e.into()),
         },
         Err(e) => return Err(e.into()),
-    }
+    };
+    sync_parent_after_create(dir, created)?;
     #[cfg(unix)]
     validate_unix_dir(&path)?;
     Ok(path)
