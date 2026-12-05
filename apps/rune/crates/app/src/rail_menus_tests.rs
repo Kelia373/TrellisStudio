@@ -264,6 +264,10 @@ fn deleting_a_conversation_never_opened_here_follows_the_host_list() {
         calls(&rt, WsRequestType::DeleteAgentSession),
         [json!({ "agentId": "agent-9", "sessionId": "chat-0" }), json!({ "agentId": "agent-9", "sessionId": "chat-1" })]
     );
+    assert!(
+        rt.state.chat.acp.session_index.iter().all(|e| e["id"] != json!("chat-0")),
+        "the listed rows stand in for the delete only; the index keeps no chat it never had"
+    );
     // An empty answer clears the rows a later delete would adopt.
     assert!(!rt.state.rail.listed.is_empty());
     rt.state.chats_listed(Ok(None));

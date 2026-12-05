@@ -692,15 +692,17 @@ impl State {
     /// deletes the history, and only then the row, its GitHub links and the tab go
     /// (`CloseChatTab`), so a refused delete keeps all three.
     pub(crate) fn delete_conversation(&mut self, session_id: &str) {
-        // React's index holds every listed chat; Rune's only the ones opened here.
-        let listed = std::mem::take(&mut self.rail.listed);
-        self.chat.acp.adopt_listed_index(&listed);
-        self.rail.listed = listed;
+        // React's index holds every listed chat; Rune's only the ones opened here. The listed
+        // rows stand in only while the members resolve and each delete reads its agent; then
+        // the index goes back, so a chat it never had cannot linger in it (import reads it).
+        let saved = self.chat.acp.session_index.clone();
+        self.chat.acp.adopt_listed_index(&self.rail.listed);
         let ids = self.chat.acp.conversation_delete_ids(session_id);
         log::info!("[rail] deleting a chat of {} session(s)", ids.len());
         for id in ids {
             self.acp_step(model::acp::Event::DeleteHistorySession(id));
         }
+        self.chat.acp.session_index = saved;
     }
 
     fn recolour(&mut self, paint: &Paint, colour: &str) {
