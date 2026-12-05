@@ -1,4 +1,4 @@
-use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::Path, time::{SystemTime, UNIX_EPOCH}};
+use std::{fs::{self}, io::{Read, Write}, path::Path, time::{SystemTime, UNIX_EPOCH}};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use p256::{ecdsa::{signature::Signer, Signature, SigningKey}, pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey}, elliptic_curve::Generate};
 use serde::{Deserialize, Serialize};
@@ -32,13 +32,7 @@ impl VapidKey {
             let key = SigningKey::generate();
             let stored = Stored { version: 1, public_spki: B64.encode(key.verifying_key().to_public_key_der()?.as_bytes()), private_pkcs8: B64.encode(key.to_pkcs8_der()?.as_bytes()), subject: subject.into() };
             let temp = dir.join(format!(".vapid-{}.tmp", B64.encode(key.verifying_key().to_sec1_point(false).as_bytes())));
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)] {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut file = opts.open(&temp)?;
+            let mut file = crate::web::auth::persistence::create(&temp)?;
             let result = (|| -> Result<(), Error> {
                 file.write_all(&serde_json::to_vec(&stored)?)?;
                 file.sync_all()?;
@@ -55,17 +49,8 @@ impl VapidKey {
             let _ = fs::remove_file(temp);
             result?;
         }
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)] {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let mut file = opts.open(&path).map_err(|e| {
-            #[cfg(unix)]
-            if e.raw_os_error() == Some(libc::ELOOP) { return Error::from(PersistenceError::UnsafeFile); }
-            Error::from(e)
-        })?;
+        let mut file = crate::web::auth::persistence::open_private(&path)
+            .map_err(|_| PersistenceError::UnsafeFile)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() { return Err(PersistenceError::UnsafeFile.into()); }
         #[cfg(unix)] {
