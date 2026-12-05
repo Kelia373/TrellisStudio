@@ -83,7 +83,7 @@ pub fn project_subtitle(project_name: Option<&str>, isolation: &Isolation, workt
 
 /// The last segment of a path.
 fn folder_name(path: &str) -> &str {
-    path.split(['/', '\\']).filter(|s| !s.is_empty()).next_back().unwrap_or(path)
+    path.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(path)
 }
 
 /// `useMobileAttentionCount`: the active project's needs-you chats, less the one on screen.

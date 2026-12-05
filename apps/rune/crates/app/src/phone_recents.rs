@@ -32,7 +32,7 @@ pub(crate) fn open_chat_tabs(s: &State) -> Vec<(String, String)> {
 }
 
 /// The project's Recents, grouped; empty when the project has no chat matching the search.
-pub(crate) fn project_groups<'a>(s: &State, t: &'static Tokens, chats: Vec<&'a Chat>) -> Vec<El> {
+pub(crate) fn project_groups(s: &State, t: &'static Tokens, chats: Vec<&Chat>) -> Vec<El> {
     let open = open_chat_tabs(s);
     let items: Vec<(&Chat, f64)> = chats.into_iter().map(|c| (c, c.created_at)).collect();
     let is_open = |c: &&Chat| open.iter().any(|(_, id)| *id == c.session_id);
