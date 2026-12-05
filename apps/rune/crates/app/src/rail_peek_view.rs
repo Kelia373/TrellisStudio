@@ -107,7 +107,7 @@ fn chat_icon_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, still: 
             s.rail.peek.close();
         })
         .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| s.open_chat_menu(&menu_id, at));
-    crate::rail_chat_drag::draggable(s, chat, false, icon_row)
+    crate::rail_drag::draggable(s, chat, false, icon_row)
 }
 
 /// The panel surface (`RailHoverPanelContent`): beside `project`'s collapsed row, 4 px above
@@ -182,7 +182,7 @@ pub(crate) fn layer(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         return;
     }
     // A drag that started in the chat peek keeps its panel mounted, unseen, until it ends.
-    let dragged_from = s.rail.chat_drag.from_peek.as_ref().filter(|_| s.workspace.chat_drag.is_some()).map(|id| Target::Chats(id.clone()));
+    let dragged_from = s.rail.drag.from_peek.as_ref().filter(|_| s.workspace.chat_drag.is_some()).map(|id| Target::Chats(id.clone()));
     let hidden_drag_source = dragged_from.is_some();
     match dragged_from.as_ref().or(s.rail.peek.shown()) {
         Some(Target::Chats(id)) => {

@@ -19,7 +19,7 @@ pub(crate) struct PreviewIds {
 /// their target container, and only when it is the container the row started in: React's
 /// per-container `Reorder.Group`s never push target-container rows aside for a cross-list drag.
 pub(crate) fn preview_ids(s: &State) -> PreviewIds {
-    let Some(drag) = s.rail.drag.as_ref().filter(|drag| drag.held()) else {
+    let Some(drag) = s.rail.project_drag.as_ref().filter(|drag| drag.held()) else {
         return PreviewIds::default();
     };
     match &drag.subject {
@@ -73,7 +73,7 @@ fn shift_preview(
 }
 
 pub(super) fn project_offset(s: &State, preview: &PreviewIds, id: &str) -> f32 {
-    let Some(drag) = s.rail.drag.as_ref().filter(|drag| drag.held()) else {
+    let Some(drag) = s.rail.project_drag.as_ref().filter(|drag| drag.held()) else {
         return 0.0;
     };
     let Subject::Project { id: dragged, group } = &drag.subject else {
@@ -92,7 +92,7 @@ pub(super) fn project_offset(s: &State, preview: &PreviewIds, id: &str) -> f32 {
     };
     let amount = s
         .rail
-        .drag_geometry
+        .project_drag_geometry
         .projects
         .get(dragged)
         .map_or(31.0, |rect| rect[3])
@@ -101,7 +101,7 @@ pub(super) fn project_offset(s: &State, preview: &PreviewIds, id: &str) -> f32 {
 }
 
 fn group_offset(s: &State, preview: &PreviewIds, id: &str) -> f32 {
-    let Some(drag) = s.rail.drag.as_ref().filter(|drag| drag.held()) else {
+    let Some(drag) = s.rail.project_drag.as_ref().filter(|drag| drag.held()) else {
         return 0.0;
     };
     let Subject::Group { id: dragged } = &drag.subject else {
@@ -112,7 +112,7 @@ fn group_offset(s: &State, preview: &PreviewIds, id: &str) -> f32 {
     }
     let amount = s
         .rail
-        .drag_geometry
+        .project_drag_geometry
         .groups
         .get(dragged)
         .map_or(33.0, |rect| rect[3])
@@ -141,7 +141,7 @@ pub(crate) fn project_frame(
     children: Vec<El>,
     preview: &PreviewIds,
 ) -> El {
-    let drag = s.rail.drag.as_ref();
+    let drag = s.rail.project_drag.as_ref();
     let dragged = drag.is_some_and(|drag| drag.subject.is_project(project));
     let lifted = drag.is_some_and(|drag| drag.subject.is_project(project) && drag.lifted_on(project));
     let held = dragged && drag.is_some_and(ProjectDrag::held);
@@ -170,7 +170,7 @@ pub(crate) fn project_frame(
 
 /// Attach group-block measurement and the reorder preview to the existing group block.
 pub(crate) fn group_frame(s: &State, group: &str, block: El, preview: &PreviewIds) -> El {
-    let drag = s.rail.drag.as_ref();
+    let drag = s.rail.project_drag.as_ref();
     let held = drag.is_some_and(|drag| drag.subject.is_group(group) && drag.held());
     let watch_id = group.to_owned();
     let mut block = block

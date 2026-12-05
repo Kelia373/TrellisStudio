@@ -89,14 +89,14 @@ pub struct RailUi {
     /// Whether the last frame drew the desktop rail collapsed (the hover panels and the diff
     /// stat watches exist only then).
     pub collapsed_drawn: std::cell::Cell<bool>,
-    /// A chat row dragged onto the panes (`rail_chat_drag`).
-    pub chat_drag: crate::rail_chat_drag::RailChatDrag,
+    /// A chat row dragged onto the panes (`rail_drag`).
+    pub drag: crate::rail_drag::RailDrag,
     /// The working copies the collapsed rail watches for its project cards' diff stat.
     pub stat_watches: std::collections::BTreeSet<String>,
     /// The project or group drag in flight, including its short snap-back lift.
-    pub drag: Option<crate::rail_drag::ProjectDrag>,
-    /// Last-layout rail row geometry for drag hit testing.
-    pub drag_geometry: crate::rail_drag::DragGeometry,
+    pub project_drag: Option<crate::rail_project_drag::ProjectDrag>,
+    /// Last-layout rail row geometry for project/group drag hit testing.
+    pub project_drag_geometry: crate::rail_project_drag::DragGeometry,
 }
 
 impl State {

@@ -82,9 +82,9 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     // The collapsed rail's hover panels and diff stat watches exist only on the desktop.
     s.rail.collapsed_drawn.set(!phone && !s.layout.record.rail_expanded);
     // A rail chat drag tests the panes the last frame laid out.
-    s.rail.chat_drag.geometry.replace(std::rc::Rc::new(ui::workspace::drop_geometry(&s.workspace, cx)));
-    s.rail.chat_drag.still.set(cx.is_reduced_motion());
-    s.rail.chat_drag.desktop.set(!phone);
+    s.rail.drag.geometry.replace(std::rc::Rc::new(ui::workspace::drop_geometry(&s.workspace, cx)));
+    s.rail.drag.still.set(cx.is_reduced_motion());
+    s.rail.drag.desktop.set(!phone);
     let root = row().key(ROOT).w_full().h_full().fill(t.colors.background);
     if let Some(screen) = crate::first_run_view::screen(s, t, phone, layer) {
         // Onboarding's project step opens the new project modal over its screen.

@@ -163,8 +163,8 @@ mod new_project_tests;
 mod rail;
 mod rail_actions;
 mod rail_archive;
-mod rail_chat_drag;
 mod rail_drag;
+mod rail_project_drag;
 mod rail_forms;
 mod rail_live;
 mod rail_read;
@@ -698,7 +698,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_html_preview = state.pump_html_previews(now);
     let next_terminal_layout = state.terminal_layout_tick();
     let (live_changed, next_live) = state.rail_live_tick(now);
-    let (drag_changed, next_drag_lift) = crate::rail_drag::tick(state, now);
+    let (drag_changed, next_drag_lift) = crate::rail_project_drag::tick(state, now);
     changed |= drag_changed;
     let (peek_changed, next_peek) = state.rail_peek_tick(now, focused.as_deref());
     changed |= peek_changed;

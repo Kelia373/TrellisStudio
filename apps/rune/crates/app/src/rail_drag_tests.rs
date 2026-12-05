@@ -1,625 +1,425 @@
-use client::ws::Command;
-use rune::Runtime;
-use serde_json::{Value, json};
-
-use super::*;
-use crate::State;
-use crate::tests::{connected, projects_frame, read_reply, runtime_at, runtime_with};
 use client::ws::Output;
+use model::rail_peek::{OPEN_DELAY, Target};
+use model::workspace::{self as store, Direction, Event as WorkspaceEvent, PaneNode, Position};
+use rune::{Mods, PhysicalInput, PhysicalKeyCode, Runtime};
+use serde_json::json;
 use troupe_protocol::ws::WsRequestType;
 
+use crate::State;
+use crate::composer_accounts_tests::calls;
+use crate::tests::{present, runtime_with, tap};
+
+/// The seeded desktop: alpha open with `chat-1` and `chat-2` on the rail, beta's `chat-b`, and
+/// one quick chat, with an editor tab in the one pane so the launcher is out of the way.
 fn desktop() -> Runtime<State> {
-    runtime_at((1280.0, 800.0))
-}
-
-/// `loaded`, with a `Work` group (`g-1`) holding alpha and beta in the project prefs.
-fn grouped() -> Runtime<State> {
-    let mut s = connected();
-    for call in [1, 2, 4, 5] {
-        s.apply(read_reply(call, Value::Null));
-    }
-    s.apply(read_reply(3, json!({
-        "projects": {},
-        "groups": [{ "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false }],
-        "order": ["p-a", "p-b", "p-c"]
-    })));
-    s.apply(projects_frame());
-    let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "How does the web client decide", "lastActivityAt": 0.0 });
-    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([chat]))) });
-    runtime_with(s, (1280.0, 800.0))
-}
-
-/// `loaded` with the rail collapsed to its narrow density.
-fn collapsed() -> Runtime<State> {
-    let mut s = connected();
-    s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
-    for call in 2..=5 {
-        s.apply(read_reply(call, Value::Null));
-    }
-    s.apply(projects_frame());
-    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
-    runtime_with(s, (1280.0, 800.0))
-}
-
-/// `grouped`, with the rail collapsed to its narrow density.
-fn grouped_collapsed() -> Runtime<State> {
-    grouped_collapsed_with_fold(false)
-}
-
-/// `grouped_collapsed`, with Work itself folded. The narrow rail still flattens and draws its
-/// rows, while expanding the rail hides them inside the folded group.
-fn grouped_collapsed_folded() -> Runtime<State> {
-    grouped_collapsed_with_fold(true)
-}
-
-fn grouped_collapsed_with_fold(folded: bool) -> Runtime<State> {
-    let mut s = connected();
-    s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
-    for call in [2, 4, 5] {
-        s.apply(read_reply(call, Value::Null));
-    }
-    s.apply(read_reply(3, json!({
-        "projects": {},
-        "groups": [{ "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": folded }],
-        "order": ["p-a", "p-b", "p-c"]
-    })));
-    s.apply(projects_frame());
-    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
-    runtime_with(s, (1280.0, 800.0))
-}
-
-fn order(rt: &Runtime<State>) -> Vec<&str> {
-    rt.state
-        .projects
-        .store
-        .projects
-        .iter()
-        .map(|p| p.id.as_str())
-        .collect()
-}
-
-fn prefs_writes(rt: &Runtime<State>) -> Vec<Value> {
-    rt.state
-        .sync
-        .sent
-        .iter()
-        .filter_map(|c| match c {
-            Command::Call { kind, payload, .. }
-                if *kind == WsRequestType::StoreWrite
-                    && payload["key"].as_str().is_some_and(|k| k.ends_with("/project-prefs")) =>
-            {
-                Some(payload.clone())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn center(rt: &Runtime<State>, key: &str) -> (f32, f32) {
-    rt.find(key).unwrap_or_else(|| panic!("no element keyed {key}"))
-}
-
-/// Press `from`, move to `to` in steps with frames between them, run `during` before the release.
-fn drag(rt: &mut Runtime<State>, from: (f32, f32), to: (f32, f32), during: impl FnOnce(&Runtime<State>)) {
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    for step in 1..=8 {
-        let k = step as f32 / 8.0;
-        rt.pointer_move(from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
-        rt.frame(0.016);
-    }
-    during(rt);
-    rt.pointer_up(to.0, to.1);
-    rt.frame(0.016);
+    let mut s = crate::tests::showing_alpha();
+    let chats = json!([
+        { "sessionId": "chat-1", "projectId": "p-a", "title": "First", "lastActivityAt": 3.0 },
+        { "sessionId": "chat-2", "projectId": "p-a", "title": "Second", "lastActivityAt": 2.0 },
+        { "sessionId": "chat-b", "projectId": "p-b", "title": "Beta chat", "lastActivityAt": 1.0 },
+        { "sessionId": "chat-q", "title": "Quick one", "lastActivityAt": 0.0 }
+    ]);
+    s.apply(Output::Reply { call: 6, result: Ok(Some(chats)) });
+    // Alpha's records (calls 7 and 8): none saved, so a fresh tree shows.
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    assert_eq!(s.workspace.project(), Some("p-a"));
+    s.workspace.step(WorkspaceEvent::AddEditorTab("/w/alpha/a.md".into(), None));
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    settle(&mut rt);
+    rt
 }
 
 fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element keyed {key}"))
+        .rect
+}
+
+fn first_pane(rt: &Runtime<State>) -> String {
+    store::leaves(rt.state.workspace.root())[0].id.clone()
+}
+
+/// Press the element keyed `from`, move to `to` in steps with a frame between each, run
+/// `before_release`, then release there.
+fn drag(rt: &mut Runtime<State>, from: &str, to: (f32, f32), before_release: impl FnOnce(&mut Runtime<State>)) {
+    let (x, y) = rt.find(from).unwrap_or_else(|| panic!("no element keyed {from}"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    for step in 1..=8 {
+        let k = step as f32 / 8.0;
+        rt.pointer_move(x + (to.0 - x) * k, y + (to.1 - y) * k);
+        rt.frame(0.016);
+    }
+    before_release(rt);
+    rt.pointer_up(to.0, to.1);
+    settle(rt);
+}
+
+/// The point at fractions `(fx, fy)` of the element keyed `key`.
+fn at(rt: &Runtime<State>, key: &str, fx: f32, fy: f32) -> (f32, f32) {
+    let [x, y, w, h] = rect(rt, key);
+    (x + w * fx, y + h * fy)
+}
+
+fn chat_pane(rt: &Runtime<State>, session: &str) -> Option<String> {
+    store::find_pane_containing_tab(rt.state.workspace.root(), &format!("chat-{session}")).map(|l| l.id.clone())
+}
+
+fn split_of(rt: &Runtime<State>) -> Option<(Direction, Vec<String>)> {
+    match rt.state.workspace.root() {
+        PaneNode::Split(split) => Some((
+            split.direction,
+            split.children.iter().map(|c| store::leaves(c)[0].id.clone()).collect(),
+        )),
+        PaneNode::Leaf(_) => None,
+    }
+}
+
+#[test]
+fn a_rail_chat_dropped_on_each_pane_edge_splits_that_side_and_lights_the_zone() {
+    for (fx, fy, position, direction, chat_first) in [
+        (0.1, 0.5, Position::Left, Direction::Horizontal, true),
+        (0.9, 0.5, Position::Right, Direction::Horizontal, false),
+        (0.5, 0.1, Position::Top, Direction::Vertical, true),
+        (0.5, 0.9, Position::Bottom, Direction::Vertical, false),
+    ] {
+        let mut rt = desktop();
+        let pane = first_pane(&rt);
+        let to = at(&rt, &format!("pane-content-{pane}"), fx, fy);
+        let zone = format!("drop-zone-{pane}");
+        drag(&mut rt, "rail-chat-chat-1", to, |rt| {
+            let target = rt.state.workspace.chat_drag.as_ref().and_then(|d| d.target.clone());
+            assert_eq!(target, Some(ui::workspace::DropTarget::Zone { pane: pane.clone(), position }), "{position:?}");
+            assert!(present(rt, &zone), "{position:?}: the zone lights up under the pointer");
+        });
+        assert!(rt.state.workspace.chat_drag.is_none(), "the drag ends with the release");
+        assert!(!present(&rt, &format!("drop-zones-{pane}")), "the zones leave with the drag");
+        let (dir, children) = split_of(&rt).unwrap_or_else(|| panic!("{position:?}: a split"));
+        assert_eq!(dir, direction, "{position:?}");
+        let chat = chat_pane(&rt, "chat-1").expect("the chat has a tab");
+        assert_eq!(children[usize::from(!chat_first)], chat, "{position:?}: the chat's pane is on that side");
+        assert_eq!(rt.state.workspace.tree().active_pane_id, chat, "{position:?}: the new pane is focused");
+        // The pane tree the device saves holds the split.
+        let record = serde_json::to_value(rt.state.workspace.record().expect("a record")).unwrap();
+        assert_eq!(record["paneLayout"]["type"], json!("split"), "{position:?}");
+    }
+}
+
+#[test]
+fn the_centre_or_a_tab_bar_opens_the_chat_in_that_pane_without_a_split() {
+    let mut rt = desktop();
+    let pane = first_pane(&rt);
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.5, 0.5);
+    drag(&mut rt, "rail-chat-chat-1", to, |_| {});
+    assert!(split_of(&rt).is_none(), "no split");
+    assert_eq!(chat_pane(&rt, "chat-1"), Some(pane.clone()));
+
+    let to = at(&rt, &format!("tab-bar-{pane}"), 0.9, 0.5);
+    drag(&mut rt, "rail-chat-chat-2", to, |rt| {
+        let target = rt.state.workspace.chat_drag.as_ref().and_then(|d| d.target.clone());
+        assert!(matches!(target, Some(ui::workspace::DropTarget::Bar { .. })), "over the tab bar");
+    });
+    assert!(split_of(&rt).is_none(), "a tab bar drop never splits");
+    assert_eq!(chat_pane(&rt, "chat-2"), Some(pane));
+}
+
+#[test]
+fn an_open_chat_moves_from_its_own_pane_and_a_sole_tab_cannot_split_off_its_pane() {
+    let mut rt = desktop();
+    let pane = first_pane(&rt);
+    // chat-1 split off to the right: it is that pane's only tab.
+    let right = at(&rt, &format!("pane-content-{pane}"), 0.9, 0.5);
+    drag(&mut rt, "rail-chat-chat-1", right, |_| {});
+    let source = chat_pane(&rt, "chat-1").expect("open");
+    assert_ne!(source, pane);
+    let before = rt.state.workspace.root().clone();
+    // Its own pane's edge: the only tab cannot split off itself.
+    let edge = at(&rt, &format!("pane-content-{source}"), 0.5, 0.9);
+    drag(&mut rt, "rail-chat-chat-1", edge, |_| {});
+    assert_eq!(rt.state.workspace.root(), &before, "nothing moved");
+    // The first pane's centre: the tab moves there (no duplicate) and its emptied pane goes.
+    let centre = at(&rt, &format!("pane-content-{pane}"), 0.5, 0.5);
+    drag(&mut rt, "rail-chat-chat-1", centre, |_| {});
+    assert_eq!(chat_pane(&rt, "chat-1"), Some(pane));
+    let tabs = store::leaves(rt.state.workspace.root()).iter().flat_map(|l| l.tabs.iter()).filter(|t| t.id() == "chat-chat-1").count();
+    assert_eq!(tabs, 1, "one tab for the chat");
+    assert!(split_of(&rt).is_none(), "the emptied pane collapsed");
+}
+
+#[test]
+fn escape_a_drop_outside_the_panes_or_a_fullscreen_pane_places_nothing_and_opens_nothing() {
+    let mut rt = desktop();
+    let pane = first_pane(&rt);
+    let before = rt.state.workspace.root().clone();
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.9, 0.5);
+    drag(&mut rt, "rail-chat-chat-1", to, |rt| {
+        rt.physical_input(PhysicalInput::Key { key: PhysicalKeyCode::Escape, mods: Mods::default(), pressed: true, repeat: false });
+        rt.frame(0.016);
+        assert!(rt.state.workspace.chat_drag.is_none(), "Escape ends the drag");
+    });
+    assert_eq!(rt.state.workspace.root(), &before, "Escape places nothing");
+    assert_eq!(chat_pane(&rt, "chat-1"), None, "and the press opens nothing");
+
+    // Released back over the rail: no target, and the press that dragged is no click.
+    let (x, y) = rt.find("rail-chat-chat-1").unwrap();
+    drag(&mut rt, "rail-chat-chat-1", (x, y + 60.0), |rt| {
+        assert!(rt.state.workspace.dragged_chat() == Some("chat-1"), "past the slop it drags");
+    });
+    assert_eq!(rt.state.workspace.root(), &before);
+    assert_eq!(chat_pane(&rt, "chat-1"), None, "a drag is not a click");
+
+    // A fullscreen pane takes no zone drop (a second pane first: one pane never goes fullscreen).
+    let right = at(&rt, &format!("pane-content-{pane}"), 0.9, 0.5);
+    drag(&mut rt, "rail-chat-chat-2", right, |_| {});
+    rt.update_if(|s, _| {
+        s.workspace.toggle_fullscreen(&first_pane_of(s));
+        true
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.workspace.tree().fullscreen_pane_id.as_deref(), Some(pane.as_str()));
+    let fullscreen = rt.state.workspace.root().clone();
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.9, 0.5);
+    drag(&mut rt, "rail-chat-chat-1", to, |rt| {
+        assert!(!present(rt, &format!("drop-zones-{pane}")), "no overlay on a fullscreen pane");
+    });
+    assert_eq!(rt.state.workspace.root(), &fullscreen, "nothing placed");
+    assert_eq!(chat_pane(&rt, "chat-1"), None);
+
+    // A plain press still opens the chat.
+    tap(&mut rt, "rail-chat-chat-1");
+    assert!(chat_pane(&rt, "chat-1").is_some(), "a click opens the chat");
+}
+
+fn first_pane_of(s: &State) -> String {
+    store::leaves(s.workspace.root())[0].id.clone()
+}
+
+#[test]
+fn only_the_open_projects_rows_drag() {
+    let mut rt = desktop();
+    let pane = first_pane(&rt);
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.9, 0.5);
+    let before = rt.state.workspace.root().clone();
+    for key in ["rail-chat-chat-b", "rail-chat-chat-q"] {
+        assert!(rt.find(key).is_some(), "{key} is on the rail");
+        drag(&mut rt, key, to, |rt| {
+            assert!(rt.state.workspace.chat_drag.is_none(), "{key}: no drag");
+            assert!(!present(rt, &format!("drop-zones-{pane}")), "{key}: no zones");
+        });
+        assert_eq!(rt.state.workspace.root(), &before, "{key}");
+    }
+}
+
+#[test]
+fn a_placement_rejects_chats_of_no_or_another_project_and_a_gone_pane_opens_in_place() {
+    let mut rt = desktop();
+    let before = rt.state.workspace.root().clone();
+    let pane = first_pane(&rt);
+    rt.update_if(|s, _| {
+        s.open_chat_placed("chat-q", &first_pane_of(s), Position::Right, "pane-dnd");
+        s.open_chat_placed("chat-b", &first_pane_of(s), Position::Right, "pane-dnd");
+        true
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.workspace.root(), &before, "neither opens");
+    let toasts: Vec<String> = rt.state.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert!(toasts.iter().any(|t| t == "A chat with no project cannot open in a pane."), "{toasts:?}");
+    assert!(toasts.iter().any(|t| t == "That chat belongs to another project."), "{toasts:?}");
+
+    rt.update_if(|s, _| {
+        s.open_chat_placed("chat-1", "gone", Position::Left, "pane-dnd");
+        true
+    });
+    settle(&mut rt);
+    assert_eq!(chat_pane(&rt, "chat-1"), Some(pane), "a gone target pane opens the chat in place");
+    assert!(split_of(&rt).is_none());
+}
+
+#[test]
+fn a_placement_before_the_workspace_record_loads_changes_nothing() {
+    let mut s = crate::tests::showing_alpha();
+    let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "First", "lastActivityAt": 0.0 });
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([chat]))) });
+    assert!(!s.workspace_settled(), "alpha's workspace record has not arrived");
+    let before = s.workspace.root().clone();
+    let pane = first_pane_of(&s);
+    s.open_chat_placed("chat-1", &pane, Position::Right, "pane-dnd");
+    s.open_chat_in_split("chat-1");
+    assert_eq!(s.workspace.root(), &before, "the placeholder tree is untouched");
+    assert!(s.toasts.visible().is_empty(), "not another project's chat: no toast");
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    assert!(s.workspace_settled());
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-1").is_none(), "nothing was placed");
+    s.open_chat_placed("chat-1", &first_pane_of(&s), Position::Center, "pane-dnd");
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-1").is_some(), "settled: it opens");
+}
+
+#[test]
+fn a_placement_while_a_selected_project_loads_waits_without_a_foreign_chat_toast() {
+    let mut rt = desktop();
+    let s = &mut rt.state;
+    s.select_project("p-b");
+    assert_eq!(s.workspace.project(), Some("p-a"), "alpha's tree shows until beta's record arrives");
+    assert!(!s.workspace_settled());
+    let before = s.workspace.root().clone();
+    let pane = first_pane_of(s);
+    s.open_chat_placed("chat-b", &pane, Position::Right, "pane-dnd");
+    s.open_chat_in_split("chat-b");
+    assert_eq!(s.workspace.root(), &before, "nothing placed in alpha's tree");
+    assert!(s.toasts.visible().is_empty(), "beta's own chat: no foreign-chat toast");
+    // Beta's workspace record, then its terminal layout (each read answered as it is sent).
+    for _ in 0..2 {
+        let call = calls(s, WsRequestType::StoreRead).last().expect("beta's record read").0;
+        s.apply(Output::Reply { call, result: Ok(None) });
+    }
+    assert_eq!(s.workspace.project(), Some("p-b"));
+    assert!(s.workspace_settled());
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-b").is_none(), "nothing was placed");
+    s.open_chat_placed("chat-b", &first_pane_of(s), Position::Center, "pane-dnd");
+    assert!(store::find_pane_containing_tab(s.workspace.root(), "chat-chat-b").is_some(), "settled: it opens");
+    assert!(s.toasts.visible().is_empty());
+}
+
+#[test]
+fn a_drag_from_the_chat_peek_closes_it_but_keeps_its_row_until_the_drop() {
+    let mut s = crate::tests::showing_alpha();
+    let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "First", "lastActivityAt": 0.0 });
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([chat]))) });
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    s.layout.record.rail_expanded = false;
+    s.workspace.step(WorkspaceEvent::AddEditorTab("/w/alpha/a.md".into(), None));
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    settle(&mut rt);
+    let (x, y) = rt.find("rail-chat-chat-1").expect("the collapsed rail's chat icon");
+    rt.state.now = 10.0;
+    rt.pointer_move(x, y);
+    rt.frame(0.1);
+    rt.update_if(|s, _| {
+        s.now = 10.0 + OPEN_DELAY;
+        s.rail_peek_tick(10.0 + OPEN_DELAY, None).0
+    });
+    rt.frame(0.2);
+    assert_eq!(rt.state.rail.peek.shown(), Some(&Target::Chats("p-a".into())), "the peek opened");
+    let pane = first_pane(&rt);
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.9, 0.5);
+    drag(&mut rt, "rail-peek-chat-chat-1", to, |rt| {
+        assert!(rt.state.rail.peek.shown().is_none(), "the peek closes as the drag starts");
+        assert!(present(rt, "rail-peek-chat-chat-1"), "its row stays mounted, unseen, holding the drag");
+        assert!(present(rt, &format!("drop-zone-{pane}")));
+    });
+    assert!(split_of(&rt).is_some(), "the drop split the pane");
+    assert!(!present(&rt, "rail-peek-chat-chat-1"), "the hidden peek goes with the drag");
+}
+
+#[test]
+fn the_dragged_row_dims_and_shrinks() {
+    let mut rt = desktop();
+    let pane = first_pane(&rt);
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.5, 0.5);
+    drag(&mut rt, "rail-chat-chat-1", to, |rt| {
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-chat-chat-1")).expect("row");
+        assert!((row.opacity - 0.5).abs() < 0.02, "opacity {}", row.opacity);
+        assert!((row.scale - 0.98).abs() < 0.005, "scale {}", row.scale);
+    });
+    let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-chat-chat-1")).expect("row");
+    for _ in 0..30 {
+        rt.frame(0.016);
+    }
+    let after = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rail-chat-chat-1")).expect("row");
+    assert!(after.opacity > 0.98 && (after.scale - 1.0).abs() < 0.005, "restored: {} {} (was {})", after.opacity, after.scale, row.opacity);
+}
+
+#[test]
+fn a_drag_from_an_expanded_chat_peek_keeps_a_row_past_the_first_few_until_the_drop() {
+    let mut s = crate::tests::showing_alpha();
+    let chats: Vec<_> = (0..7)
+        .map(|i| json!({ "sessionId": format!("chat-{i}"), "projectId": "p-a", "title": format!("Chat {i}"), "lastActivityAt": 100.0 - f64::from(i) }))
+        .collect();
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!(chats))) });
+    s.apply(Output::Reply { call: 7, result: Ok(None) });
+    s.apply(Output::Reply { call: 8, result: Ok(None) });
+    s.layout.record.rail_expanded = false;
+    s.workspace.step(WorkspaceEvent::AddEditorTab("/w/alpha/a.md".into(), None));
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    settle(&mut rt);
+    let (x, y) = rt.find("rail-chat-chat-0").expect("the collapsed rail's chat icon");
+    rt.state.now = 10.0;
+    rt.pointer_move(x, y);
+    rt.frame(0.1);
+    rt.update_if(|s, _| {
+        s.now = 10.0 + OPEN_DELAY;
+        s.rail_peek_tick(10.0 + OPEN_DELAY, None).0
+    });
+    rt.frame(0.2);
+    assert!(!present(&rt, "rail-peek-chat-chat-6"), "past the first rows until Show more");
+    rt.update_if(|s, _| {
+        s.rail.peek.toggle_shown_all();
+        true
+    });
+    // The panel grows to its new height.
     for _ in 0..40 {
         rt.frame(0.016);
     }
-}
-
-/// Finish the held gesture without asking the framework to route the release through a row
-/// tree the density toggle rebuilt. This regression exercises the rail's own target and commit
-/// path: `update_target`, then `finish_drag`.
-fn release_drag_at(rt: &mut Runtime<State>, project: &str, point: (f32, f32)) {
-    if let Some(drag) = rt.state.rail.drag.as_mut() {
-        drag.point = [point.0, point.1];
-    }
-    update_target(&mut rt.state);
-    let mut tx = rune::Tx::default();
-    finish_drag(&mut rt.state, &Start::Project(project.to_owned()), false, &mut tx);
-}
-
-#[test]
-fn a_subthreshold_release_clicks_the_project_without_persisting() {
-    let mut rt = desktop();
-    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-a"));
-    let from = center(&rt, "project-item-p-b");
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    rt.pointer_move(from.0, from.1 + 1.0);
-    rt.frame(0.032);
-    rt.pointer_up(from.0, from.1 + 1.0);
-    rt.frame(0.048);
-    rt.frame(0.064);
-    assert!(rt.state.rail.drag.is_none(), "no drag survives a click");
-    assert_eq!(
-        rt.state.active_project().map(|p| p.id.as_str()),
-        Some("p-b"),
-        "a press inside the threshold is the row's click"
-    );
-    assert!(prefs_writes(&rt).is_empty(), "a click writes nothing");
-}
-
-fn move_click_slop(rt: &mut Runtime<State>, dx: f32, dy: f32) -> bool {
-    let from = center(rt, "project-item-p-b");
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    rt.pointer_move(from.0 + dx, from.1 + dy);
-    rt.frame(0.032);
-    let moving = rt.state.rail.drag.as_ref().is_some_and(|d| d.moving);
-    rt.pointer_up(from.0 + dx, from.1 + dy);
-    rt.frame(0.048);
-    rt.frame(0.064);
-    moving
-}
-
-#[test]
-fn a_vertical_move_inside_click_slop_clicks_instead_of_dragging() {
-    let mut rt = desktop();
-    let moving = move_click_slop(&mut rt, 0.0, 3.5);
-    assert!(!moving, "3.5 vertical points stays the row's click");
-    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"));
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "no reorder");
-    assert!(prefs_writes(&rt).is_empty(), "no prefs write");
-}
-
-#[test]
-fn a_diagonal_move_inside_click_slop_clicks_instead_of_dragging() {
-    let mut rt = desktop();
-    let moving = move_click_slop(&mut rt, 2.5, 2.5);
-    assert!(!moving, "the 3 px straight-line threshold must not engage inside click slop");
-    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"));
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "no reorder");
-    assert!(prefs_writes(&rt).is_empty(), "no prefs write");
-}
-
-#[test]
-fn a_move_past_click_slop_drags_instead_of_clicking() {
-    let mut rt = desktop();
-    let moving = move_click_slop(&mut rt, 0.0, 5.0);
-    assert!(moving, "five vertical points engages the drag");
-    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-a"), "the click is suppressed");
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the small drop changes no order");
-    assert!(prefs_writes(&rt).is_empty(), "a no-op drop writes nothing");
-}
-
-#[test]
-fn dragging_a_project_down_reorders_and_persists() {
-    let mut rt = desktop();
-    let from = center(&rt, "project-item-p-a");
-    let beta = center(&rt, "project-item-p-b");
-    let to = (from.0, beta.1 + 12.0);
-    drag(&mut rt, from, to, |rt| {
-        let drag = rt.state.rail.drag.as_ref().expect("the drag is in flight");
-        assert!(drag.moving, "the pointer crossed the threshold");
+    assert!(present(&rt, "rail-peek-chat-chat-6"), "shown once the peek lists every chat");
+    let pane = first_pane(&rt);
+    let to = at(&rt, &format!("pane-content-{pane}"), 0.1, 0.5);
+    drag(&mut rt, "rail-peek-chat-chat-6", to, |rt| {
+        assert!(rt.state.rail.peek.shown().is_none(), "the peek closed");
+        assert!(present(rt, "rail-peek-chat-chat-6"), "the dragged row stays for the drop");
     });
-    assert_eq!(order(&rt), ["p-b", "p-a", "p-c"], "alpha dropped below beta");
-    let writes = prefs_writes(&rt);
-    assert_eq!(writes.len(), 1, "one project-prefs write");
-    assert_eq!(writes[0]["value"]["data"]["order"], json!(["p-b", "p-a", "p-c"]));
+    assert!(chat_pane(&rt, "chat-6").is_some_and(|p| p != pane), "the drop split off a pane for it");
+    assert!(!rt.state.rail.drag.peek_shows_all(), "the retained expansion goes with the drag");
+}
+
+/// Press `chat-1`'s row and move it by `(dx, dy)`, releasing there; returns whether the drag
+/// had engaged just before the release.
+fn nudge(rt: &mut Runtime<State>, dx: f32, dy: f32) -> bool {
+    let (x, y) = rt.find("rail-chat-chat-1").expect("row");
+    let mut engaged = false;
+    drag(rt, "rail-chat-chat-1", (x + dx, y + dy), |rt| engaged = rt.state.workspace.dragged_chat().is_some());
+    assert!(rt.state.workspace.chat_drag.is_none(), "no drag state outlives the release");
+    engaged
 }
 
 #[test]
-fn dragging_a_project_up_reorders_and_persists() {
+fn a_diagonal_nudge_within_the_click_slop_is_a_click_not_a_drag() {
+    // 4.95 pt of travel, but under 4 pt on each axis: rune's release is a click, so the drag
+    // must not engage (it used to, and the click opened the chat as well).
     let mut rt = desktop();
-    let from = center(&rt, "project-item-p-c");
-    let alpha = center(&rt, "project-item-p-a");
-    let to = (from.0, alpha.1 - 10.0);
-    drag(&mut rt, from, to, |_| {});
-    assert_eq!(order(&rt), ["p-c", "p-a", "p-b"]);
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
+    let before = rt.state.workspace.root().clone();
+    assert!(!nudge(&mut rt, 3.5, 3.5), "no drag within the per-axis slop");
+    assert!(!present(&rt, &format!("drop-zones-{}", first_pane(&rt))), "no drop zones left lit");
+    assert!(chat_pane(&rt, "chat-1").is_some(), "the press is a click and opens the chat once");
+    let tabs = store::leaves(rt.state.workspace.root()).iter().flat_map(|l| l.tabs.iter()).filter(|t| t.id() == "chat-chat-1").count();
+    assert_eq!(tabs, 1);
+    assert_ne!(rt.state.workspace.root(), &before);
 
-#[test]
-fn a_release_without_a_order_change_writes_nothing() {
+    // On the slop exactly (4, 0): still a click.
     let mut rt = desktop();
-    let from = center(&rt, "project-item-p-b");
-    let to = (from.0, from.1 + 5.0);
-    drag(&mut rt, from, to, |_| {});
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"]);
-    assert!(prefs_writes(&rt).is_empty(), "a no-op drop is not a write");
+    assert!(!nudge(&mut rt, 4.0, 0.0), "4 pt on one axis is still within the slop");
+    assert!(chat_pane(&rt, "chat-1").is_some(), "a click opens the chat");
 }
 
 #[test]
-fn a_release_outside_the_rail_restores_without_persisting() {
+fn a_nudge_past_the_slop_on_one_axis_drags_and_opens_nothing() {
     let mut rt = desktop();
-    let from = center(&rt, "project-item-p-a");
-    let beta = center(&rt, "project-item-p-b");
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    for step in 1..=8 {
-        let k = step as f32 / 8.0;
-        rt.pointer_move(from.0 + (1100.0 - from.0) * k, from.1 + (beta.1 + 12.0 - from.1) * k);
-        rt.frame(0.016);
-    }
-    rt.pointer_up(1100.0, beta.1 + 12.0);
-    settle(&mut rt);
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the order is untouched");
-    assert!(prefs_writes(&rt).is_empty(), "a cancelled drop never writes");
-}
-
-#[test]
-fn the_lift_drops_after_the_snap_back_settles() {
-    let mut rt = desktop();
-    let from = center(&rt, "project-item-p-a");
-    let beta = center(&rt, "project-item-p-b");
-    drag(&mut rt, from, (from.0, beta.1 + 12.0), |_| {});
-    rt.frame(0.1);
-    let Some(Lift::Settling { settle_at, fallback_at }) = rt.state.rail.drag.as_ref().map(|d| d.lift) else {
-        panic!("the lift stays up for the snap-back");
-    };
-    assert!(settle_at < fallback_at, "the snap-back estimate beats the fallback");
-    // `Runtime::new` wires no spec poll, so drive the timer the poll drives in the app.
-    let (changed, wake) = tick(&mut rt.state, settle_at - 0.01);
-    assert!(!changed && wake.is_some(), "the lift holds until the snap-back is due");
-    let (changed, wake) = tick(&mut rt.state, settle_at + 0.01);
-    assert!(changed && wake.is_none(), "the settle timer clears the lift");
-    assert!(rt.state.rail.drag.is_none());
-}
-
-#[test]
-fn the_fallback_clears_a_lift_whose_row_is_gone() {
-    let mut rt = desktop();
-    let from = center(&rt, "project-item-p-a");
-    let beta = center(&rt, "project-item-p-b");
-    drag(&mut rt, from, (from.0, beta.1 + 12.0), |_| {});
-    rt.frame(0.1);
-    let Some(Lift::Settling { fallback_at, .. }) = rt.state.rail.drag.as_ref().map(|d| d.lift) else {
-        panic!("settling");
-    };
-    // The row leaves the tree mid-settle (its project was removed elsewhere): only the
-    // React-compatible 1.2 s fallback may clear the lift.
-    rt.state.projects.store.projects.retain(|p| p.id != "p-a");
-    let (changed, wake) = tick(&mut rt.state, fallback_at - 0.5);
-    assert!(!changed && wake == Some(fallback_at), "a missing row waits for the fallback");
-    let (changed, _) = tick(&mut rt.state, fallback_at + 0.01);
-    assert!(changed);
-    assert!(rt.state.rail.drag.is_none());
-}
-
-#[test]
-fn a_project_dragged_into_a_group_joins_it_and_persists() {
-    let mut rt = grouped();
-    assert!(crate::tests::present(&rt, "rail-group-g-1"));
-    let from = center(&rt, "project-item-p-c");
-    let beta = center(&rt, "project-item-p-b");
-    let to = (beta.0, beta.1 + 4.0);
-    drag(&mut rt, from, to, |_| {});
-    let group = &rt.state.projects.store.groups[0];
-    assert_eq!(group.project_ids, ["p-a", "p-b", "p-c"], "gamma joins the group at the end");
-    assert_eq!(
-        rt.state.projects.store.projects.iter().filter(|p| !group.project_ids.contains(&p.id)).count(),
-        0
-    );
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
-
-#[test]
-fn reordering_within_a_group_commits_the_group_order() {
-    let mut rt = grouped();
-    let from = center(&rt, "project-item-p-a");
-    let beta = center(&rt, "project-item-p-b");
-    let to = (from.0, beta.1 + 8.0);
-    drag(&mut rt, from, to, |_| {});
-    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-b", "p-a"]);
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the registry order is untouched");
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
-
-#[test]
-fn a_project_dragged_out_of_a_group_lands_in_the_root() {
-    let mut rt = grouped();
-    let from = center(&rt, "project-item-p-a");
-    let gamma = center(&rt, "project-item-p-c");
-    let to = (gamma.0, gamma.1 + 8.0);
-    drag(&mut rt, from, to, |_| {});
-    let group = &rt.state.projects.store.groups[0];
-    assert_eq!(group.project_ids, ["p-b"], "alpha left the group");
-    assert_eq!(order(&rt), ["p-c", "p-a", "p-b"], "the root order leads, grouped beta keeps its place after");
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
-
-#[test]
-fn a_drag_in_the_collapsed_rail_reorders_and_persists() {
-    let mut rt = collapsed();
-    let from = center(&rt, "project-item-p-a");
-    let gamma = center(&rt, "project-item-p-c");
-    let to = (from.0, gamma.1 + 8.0);
-    drag(&mut rt, from, to, |_| {});
-    assert_eq!(order(&rt), ["p-b", "p-c", "p-a"]);
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
-
-#[test]
-fn a_small_downward_drag_on_a_collapsed_groups_last_row_stays_in_it() {
-    let mut rt = grouped_collapsed();
-    let (x, y) = center(&rt, "project-item-p-b");
-    let from = (x, y + 10.0);
-    let to = (x, y + 15.0);
-    drag(&mut rt, from, to, |rt| {
-        assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "five points engages the drag");
-    });
-    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "beta never leaves Work");
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"]);
-    assert!(prefs_writes(&rt).is_empty(), "a no-op drop inside the same group writes nothing");
-}
-
-#[test]
-fn a_collapsed_root_project_appends_to_the_end_of_a_group() {
-    let mut rt = grouped_collapsed();
-    let from = center(&rt, "project-item-p-c");
-    let beta = center(&rt, "project-item-p-b");
-    let to = (beta.0, beta.1 + 8.0);
-    drag(&mut rt, from, to, |_| {});
-    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b", "p-c"], "gamma appends to Work");
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
-
-#[test]
-fn removing_a_group_mid_drag_drops_its_rect_and_the_drop_still_commits() {
-    let mut rt = grouped();
-    let from = center(&rt, "project-item-p-c");
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    rt.pointer_move(from.0, from.1 + 5.0);
-    rt.frame(0.032);
-    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
-    assert!(rt.state.rail.drag_geometry.groups.contains_key("g-1"), "the expanded group reported its rect");
-
-    rt.state.projects_step(ProjectEvent::RemoveGroup("g-1".to_owned(), false));
-    rt.frame(0.048);
-    rt.frame(0.064);
-    assert!(rt.state.projects.store.groups.is_empty(), "the group is gone");
-
-    let alpha = center(&rt, "project-item-p-a");
-    let to = (alpha.0, alpha.1 - 5.0);
-    rt.pointer_move(to.0, to.1);
-    rt.frame(0.080);
-    rt.pointer_up(to.0, to.1);
-    rt.frame(0.096);
-    settle(&mut rt);
-    assert_eq!(order(&rt), ["p-c", "p-a", "p-b"], "gamma drops at the root rows that moved up");
-    assert_eq!(prefs_writes(&rt).len(), 1, "the valid root drop is not silently rejected");
-}
-
-#[test]
-fn a_density_change_mid_drag_drops_expanded_group_rects() {
-    let mut rt = grouped();
-    let stale = rt.state.rail.drag_geometry.groups.get("g-1").copied().expect("the group rect was measured");
-    let from = center(&rt, "project-item-p-c");
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    rt.pointer_move(from.0, from.1 + 5.0);
-    rt.frame(0.032);
-    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
-
-    rt.state.layout.record.rail_expanded = false;
-    rt.frame(0.048);
-    rt.frame(0.064);
-    let at = (stale[0] + stale[2] / 2.0, stale[1] + stale[3].min(45.0));
-    rt.pointer_move(at.0, at.1);
-    rt.frame(0.080);
-
-    assert!(rt.state.rail.drag.is_none(), "the density change cancels the gesture");
-    assert!(rt.state.rail.drag_geometry.groups.is_empty(), "undrawn group rects are forgotten");
-    rt.pointer_up(at.0, at.1);
-    settle(&mut rt);
-    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "the stale rect cannot re-home the root project");
-    assert!(prefs_writes(&rt).is_empty(), "dropping a lone root project in place writes nothing");
-}
-
-#[test]
-fn an_expanded_grouped_drag_cancelled_by_collapsing_writes_nothing() {
-    let mut rt = grouped();
-    let from = center(&rt, "project-item-p-a");
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    rt.pointer_move(from.0, from.1 + 5.0);
-    rt.frame(0.032);
-    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
-
-    rt.state.layout.record.rail_expanded = false;
-    // In the collapsed rail beta draws at y 278 under the still-lifted alpha row.
-    release_drag_at(&mut rt, "p-a", (28.0, 278.0));
-    settle(&mut rt);
-
-    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "alpha stays in Work");
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the registry order is unchanged");
-    assert!(prefs_writes(&rt).is_empty(), "a density-cancelled drop writes nothing");
-}
-
-#[test]
-fn a_collapsed_grouped_drag_cancelled_by_expanding_writes_nothing() {
-    let mut rt = grouped_collapsed_folded();
-    let from = center(&rt, "project-item-p-a");
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    rt.pointer_move(from.0, from.1 + 5.0);
-    rt.frame(0.032);
-    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
-    assert!(rt.state.rail.drag_geometry.projects.contains_key("p-a"), "the flat row was measured");
-
-    rt.state.layout.record.rail_expanded = true;
-    // In the expanded rail gamma draws at y 318 below folded Work.
-    release_drag_at(&mut rt, "p-a", (28.0, 318.0));
-    settle(&mut rt);
-
-    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "alpha stays in folded Work");
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the registry order is unchanged");
-    assert!(prefs_writes(&rt).is_empty(), "a density-cancelled drop writes nothing");
-    assert!(
-        !rt.state.rail.drag_geometry.projects.contains_key("p-a"),
-        "the folded group's undrawn row rect is forgotten"
-    );
-}
-
-#[test]
-fn a_drag_started_on_a_chat_row_never_reorders_projects() {
-    let mut rt = desktop();
-    let from = center(&rt, "rail-chat-chat-1");
-    let beta = center(&rt, "project-item-p-b");
-    let to = (from.0, beta.1 + 30.0);
-    rt.pointer_down(from.0, from.1);
-    rt.frame(0.016);
-    for step in 1..=8 {
-        let k = step as f32 / 8.0;
-        rt.pointer_move(from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
-        rt.frame(0.016);
-    }
-    rt.pointer_up(to.0, to.1);
-    settle(&mut rt);
-    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"]);
-    assert!(prefs_writes(&rt).is_empty());
-}
-
-/// `loaded`, with two groups.
-fn two_groups() -> Runtime<State> {
-    let mut s = connected();
-    for call in [1, 2, 4, 5] {
-        s.apply(read_reply(call, Value::Null));
-    }
-    s.apply(read_reply(3, json!({
-        "projects": {},
-        "groups": [
-            { "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false },
-            { "id": "g-2", "name": "Play", "projectIds": [], "isCollapsed": false }
-        ],
-        "order": ["p-a", "p-b", "p-c"]
-    })));
-    s.apply(projects_frame());
-    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
-    runtime_with(s, (1280.0, 800.0))
-}
-
-/// `loaded`, collapsed, with gamma in a second group.
-fn two_groups_collapsed() -> Runtime<State> {
-    let mut s = connected();
-    s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
-    for call in [2, 4, 5] {
-        s.apply(read_reply(call, Value::Null));
-    }
-    s.apply(read_reply(3, json!({
-        "projects": {},
-        "groups": [
-            { "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false },
-            { "id": "g-2", "name": "Play", "projectIds": ["p-c"], "isCollapsed": false }
-        ],
-        "order": ["p-a", "p-b", "p-c"]
-    })));
-    s.apply(projects_frame());
-    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
-    runtime_with(s, (1280.0, 800.0))
-}
-
-#[test]
-fn a_collapsed_project_appends_across_groups() {
-    let mut rt = two_groups_collapsed();
-    let from = center(&rt, "project-item-p-c");
-    let beta = center(&rt, "project-item-p-b");
-    let to = (beta.0, beta.1 + 8.0);
-    drag(&mut rt, from, to, |_| {});
-    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b", "p-c"], "gamma appends to Work");
-    assert!(rt.state.projects.store.groups[1].project_ids.is_empty(), "gamma leaves Play");
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
-
-/// `loaded`, expanded, with alpha and beta in Work and gamma in Play.
-fn two_groups_with_projects() -> Runtime<State> {
-    let mut s = connected();
-    for call in [1, 2, 4, 5] {
-        s.apply(read_reply(call, Value::Null));
-    }
-    s.apply(read_reply(3, json!({
-        "projects": {},
-        "groups": [
-            { "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false },
-            { "id": "g-2", "name": "Play", "projectIds": ["p-c"], "isCollapsed": false }
-        ],
-        "order": ["p-a", "p-b", "p-c"]
-    })));
-    s.apply(projects_frame());
-    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
-    runtime_with(s, (1280.0, 800.0))
-}
-
-#[test]
-fn an_expanded_cross_group_drag_does_not_push_target_rows() {
-    let mut rt = two_groups_with_projects();
-    let from = center(&rt, "project-item-p-a");
-    let gamma = center(&rt, "project-item-p-c");
-    let to = (gamma.0, gamma.1 + 8.0);
-    drag(&mut rt, from, to, |rt| {
-        let drag = rt.state.rail.drag.as_ref().expect("the drag is in flight");
-        assert_eq!(drag.target_group.as_deref(), Some("g-2"), "the pointer is over Play");
-        let preview = preview_ids(&rt.state);
-        assert_eq!(
-            super::view::project_offset(&rt.state, &preview, "p-c"),
-            0.0,
-            "React's per-container reorder lists do not displace the target group on a cross-list drag"
-        );
-    });
-}
-
-#[test]
-fn an_expanded_same_group_drag_still_previews_that_container() {
-    let mut rt = two_groups_with_projects();
-    let from = center(&rt, "project-item-p-a");
-    let beta = center(&rt, "project-item-p-b");
-    let to = (from.0, beta.1 + 8.0);
-    drag(&mut rt, from, to, |rt| {
-        let preview = preview_ids(&rt.state);
-        assert!(
-            super::view::project_offset(&rt.state, &preview, "p-b") < 0.0,
-            "beta moves up to open alpha's target slot in Work"
-        );
-        assert_eq!(
-            super::view::project_offset(&rt.state, &preview, "p-c"),
-            0.0,
-            "Play's rows are outside the reordering container"
-        );
-    });
-}
-
-#[test]
-fn groups_reorder_by_their_headers() {
-    let mut rt = two_groups();
-    let from = center(&rt, "rail-group-g-2");
-    let first = center(&rt, "rail-group-g-1");
-    let to = (from.0, first.1 - 8.0);
-    drag(&mut rt, from, to, |_| {});
-    let ids: Vec<&str> = rt.state.projects.store.groups.iter().map(|g| g.id.as_str()).collect();
-    assert_eq!(ids, ["g-2", "g-1"], "Play moves above Work");
-    assert_eq!(prefs_writes(&rt).len(), 1);
-}
-
-#[test]
-fn archived_entries_survive_a_group_reorder() {
-    // `merge_visible_order` keeps entries the rail never draws (archived or not yet arrived).
-    let original = vec!["p-x".to_string(), "p-a".to_string(), "p-archived".to_string(), "p-b".to_string()];
-    let visible = vec!["p-a".to_string(), "p-b".to_string()];
-    let reordered = vec!["p-b".to_string(), "p-a".to_string()];
-    assert_eq!(
-        merge_visible_order(&original, &visible, &reordered),
-        vec!["p-x".to_string(), "p-b".to_string(), "p-archived".to_string(), "p-a".to_string()]
-    );
-}
-
-#[test]
-fn reinsert_adjusts_the_index_for_the_removed_row() {
-    let order = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-    assert_eq!(reinsert_order(&order, "a", 2), vec!["b".to_string(), "a".to_string(), "c".to_string()]);
-    assert_eq!(reinsert_order(&order, "c", 0), vec!["c".to_string(), "a".to_string(), "b".to_string()]);
-    assert_eq!(reinsert_order(&order, "b", 1), order);
+    let before = rt.state.workspace.root().clone();
+    assert!(nudge(&mut rt, 5.0, 0.0), "5 pt across drags");
+    assert_eq!(chat_pane(&rt, "chat-1"), None, "released inside the row: a drag is not a click");
+    assert_eq!(rt.state.workspace.root(), &before, "and places nothing");
 }

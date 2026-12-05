@@ -88,14 +88,14 @@ pub fn body(
         .role("list")
         .label("Projects");
     let (groups, ungrouped) = layout(&s.projects.store.projects, &s.projects.store.groups);
-    let drag_preview = crate::rail_drag::preview_ids(s);
+    let drag_preview = crate::rail_project_drag::preview_ids(s);
     let mut grouped = col().w_full().px(8.0).gap(4.0).role("list").label("Groups");
     let has_groups = !groups.is_empty();
     for (group, members) in groups {
         let folded = group.is_collapsed == Some(true);
         if collapsed {
             for project in members {
-                projects = projects.child(crate::rail_drag::project_frame(
+                projects = projects.child(crate::rail_project_drag::project_frame(
                     s,
                     t,
                     &project.id,
@@ -117,7 +117,7 @@ pub fn body(
         if !folded {
             block = block.pb(4.0).fill(t.colors.row_hover);
             for project in members {
-                block = block.child(crate::rail_drag::project_frame(
+                block = block.child(crate::rail_project_drag::project_frame(
                         s,
                         t,
                         &project.id,
@@ -126,10 +126,10 @@ pub fn body(
                     ));
             }
         }
-        grouped = grouped.child(crate::rail_drag::group_frame(s, &group.id, block, &drag_preview));
+        grouped = grouped.child(crate::rail_project_drag::group_frame(s, &group.id, block, &drag_preview));
     }
     for project in ungrouped {
-        projects = projects.child(crate::rail_drag::project_frame(
+        projects = projects.child(crate::rail_project_drag::project_frame(
                 s,
                 t,
                 &project.id,
@@ -252,7 +252,7 @@ pub fn body(
         .child(shell::rail_header(t, collapsed, toggle))
         .child(body.scroll(rune::ScrollSpec {
             stick_bottom: false,
-        }).on_layout_tx(crate::rail_drag::watch_rail))
+        }).on_layout_tx(crate::rail_project_drag::watch_rail))
         .child(footer)
 }
 
@@ -341,7 +341,7 @@ fn group_row(s: &State, t: &'static Tokens, group: &Group, folded: bool) -> El {
     .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
         s.open_group_menu(&menu_id, at)
     })
-    .on_drag(crate::rail_drag::group_drag(drag_id))
+    .on_drag(crate::rail_project_drag::group_drag(drag_id))
 }
 
 /// A project row and, expanded, its chats under it unless the user folded them.
@@ -419,7 +419,7 @@ fn project_rows(s: &State, t: &'static Tokens, project: &Project, collapsed: boo
             .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
                 s.open_project_menu(&menu_id, at)
             })
-            .on_drag(crate::rail_drag::project_drag(drag_id))
+            .on_drag(crate::rail_project_drag::project_drag(drag_id))
         }
     };
     let mut out = vec![row_el];
@@ -585,7 +585,7 @@ pub(crate) fn chat_list(s: &State, t: &'static Tokens, key: &str, chats: Vec<&Ch
     let open = crate::view::active_chat_session(s);
     let pinned = open.as_deref().and_then(|id| chats.iter().position(|c| c.session_id == id));
     // The peek's list keeps its own "Show more", which goes with the peek (no `expandedKey`).
-    let all = if peek { s.rail.peek.shown_all() || s.rail.chat_drag.peek_shows_all() } else { s.rail.shown_all.contains(key) };
+    let all = if peek { s.rail.peek.shown_all() || s.rail.drag.peek_shows_all() } else { s.rail.shown_all.contains(key) };
     let hidden = hidden_count(chats.len(), pinned);
     let mut out: Vec<El> = chats
         .iter()
@@ -723,7 +723,7 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, peek: bool) 
         .on_secondary_press(move |s: &mut State, at: PointerPress, _tx: &mut Tx| {
             s.open_chat_menu(&menu_id, at)
         });
-    let e = crate::rail_chat_drag::draggable(s, chat, peek, e);
+    let e = crate::rail_drag::draggable(s, chat, peek, e);
     crate::rail_live_view::with_tooltip(e, chat, &facts)
 }
 
