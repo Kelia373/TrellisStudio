@@ -1,27 +1,27 @@
 //! `PlanPanel`'s motion and reopen rule in the app: a plan the host sends slides 4 px down into
 //! place, its entries rise in on an 80 ms stagger, reduced motion lands both at once, and a new
-//! plan opens a plan the reader folded.
+//! plan opens a plan the reader folded. Each plan comes in as the host's `/ws` event.
 
 use client::ws::Output;
-use rune::Runtime;
+use rune::{App, AppSpec, Env, Runtime};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsEvent, WsEventType};
 
 use crate::State;
 use crate::tests::{present, tap};
 
+/// The app as a window runs it (`App::headless_runtime` with the real `poll`): a commit no
+/// input caused animates only because the host's update asked for it (`host_motion`).
 fn chat(reduced: bool) -> Runtime<State> {
     let mut s = crate::tests::showing_alpha();
     s.apply(Output::Reply { call: 7, result: Ok(None) });
     s.apply(Output::Reply { call: 8, result: Ok(None) });
-    let mut rt = Runtime::new(s, crate::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    s.install_new_chat("chat-1", "agent-1");
+    s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+    let mut slot = Some(s);
+    let spec = AppSpec { poll: Some(crate::poll), ..AppSpec::new("Troupe", (1280.0, 800.0), State::default, crate::view) };
+    let mut rt = App::new(spec).init(move || slot.take().expect("one state")).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
     rt.set_system_reduced_motion(reduced);
-    rt.frame(0.0);
-    rt.update_if(|s, _| {
-        s.install_new_chat("chat-1", "agent-1");
-        s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
-        true
-    });
     settle(&mut rt);
     rt
 }

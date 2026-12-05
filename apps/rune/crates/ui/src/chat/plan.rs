@@ -10,6 +10,7 @@
 //! and a still loader: its CPU canvas refuses a frame with a turned layer at the pinned Rune.
 
 use model::acp::types::PlanEntry;
+use model::acp::{is_new_plan_list, plan_entry_keys};
 use rune::{Anim, Curve, El, Easing, Spring, SpringPair, Transition, col, el, icon, row, text};
 use serde_json::Value;
 use theme::Tokens;
@@ -82,26 +83,12 @@ fn loader(size: f32, ink: rune::Color, still: bool) -> El {
     if TURNS { crate::Spinner::new().size(size).decorative().build(ink, still) } else { icon(&i::LOADER_CIRCLE, size).color(ink).a11y_hidden() }
 }
 
-/// `planEntryKeys`.
-pub fn entry_keys(entry: &PlanEntry) -> Vec<String> {
-    let mut keys = vec![format!("content:{}", model::js_trim(entry.content()))];
-    if let Some(id) = entry.text("id").map(model::js_trim).filter(|id| !id.is_empty()) {
-        keys.push(format!("id:{id}"));
-    }
-    keys
-}
-
 /// `planEntryIdentity`.
-fn identity(entry: &PlanEntry) -> String {
+pub(crate) fn identity(entry: &PlanEntry) -> String {
     match entry.text("id").map(model::js_trim).filter(|id| !id.is_empty()) {
         Some(id) => format!("id:{id}"),
         None => format!("content:{}", model::js_trim(entry.content())),
     }
-}
-
-/// `isNewPlanList`.
-pub fn is_new_plan_list(previous: &[String], next: &[String]) -> bool {
-    !previous.is_empty() && !next.is_empty() && !next.iter().any(|k| previous.contains(k))
 }
 
 impl Reader {
@@ -111,7 +98,7 @@ impl Reader {
     /// Returns whether it was a new plan.
     pub fn note_plan(&mut self, session: &str, entries: Option<&[PlanEntry]>) -> bool {
         let Some(entries) = entries.filter(|e| !e.is_empty()) else { return false };
-        let keys: Vec<String> = entries.iter().flat_map(entry_keys).collect();
+        let keys: Vec<String> = entries.iter().flat_map(plan_entry_keys).collect();
         let fresh = self.plan_keys.get(session).is_some_and(|previous| is_new_plan_list(previous, &keys));
         if self.plan_keys.get(session) != Some(&keys) {
             self.plan_keys.insert(session.to_owned(), keys);
@@ -299,7 +286,3 @@ pub fn panel<S: 'static>(t: &'static Tokens, session: &str, entries: &[PlanEntry
     // which would otherwise play the toolkit's default fade as they mount.
     if still { dock.instant_changes() } else { dock }
 }
-
-#[cfg(test)]
-#[path = "plan_tests.rs"]
-mod tests;

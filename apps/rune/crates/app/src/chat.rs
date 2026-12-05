@@ -380,7 +380,10 @@ impl State {
             Some(Ok(e)) => {
                 self.chat.motion.note();
                 self.acp_step(e);
-                self.note_plan(session);
+                // Only these carry a plan (ACP `plan`, plan tools); a streamed chunk can't.
+                if matches!(event.kind, WsEventType::PlanUpdate | WsEventType::ToolCall | WsEventType::ToolCallUpdate) {
+                    self.note_plan(session);
+                }
             }
             Some(Err(e)) => log::warn!("[chat] unreadable {:?} event for {session}: {e}", event.kind),
             None => {}

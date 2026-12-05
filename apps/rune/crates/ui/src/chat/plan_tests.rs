@@ -4,7 +4,10 @@ use model::acp::types::PlanEntry;
 use rune::Transition;
 use serde_json::json;
 
-use super::*;
+use model::acp::{is_new_plan_list, plan_entry_keys as entry_keys};
+
+use super::Reader;
+use super::plan::*;
 
 fn plan(items: &[(&str, &str)]) -> Vec<PlanEntry> {
     items.iter().map(|(content, status)| serde_json::from_value(json!({ "content": content, "status": status })).expect("an entry")).collect()
