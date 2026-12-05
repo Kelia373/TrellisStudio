@@ -38,6 +38,21 @@ use termul_manager_lib::{
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+fn effective_bind_mode_for_start(
+    setup_required: bool,
+    host_explicit: bool,
+    configured: Option<BindMode>,
+) -> Option<BindMode> {
+    if setup_required && !host_explicit {
+        Some(BindMode::All)
+    } else {
+        configured
+    }
+}
+
+#[cfg(test)]
+mod server_main_tests;
+
 fn main() -> ExitCode {
     // Marks this process as the headless server. Windows agent spawns read it
     // to hide browser login (`NO_BROWSER=1`). Desktop builds never set it.
@@ -162,6 +177,11 @@ fn main() -> ExitCode {
     };
 
     init_tracing();
+    let remote_policy = termul_manager_lib::web::host_policy::load_at_startup();
+    info!(
+        policy = remote_policy.as_str(),
+        "troupe-server: administrator remote-access policy active"
+    );
     // Tracing is only live now, so removed-flag warnings queued during
     // `ServerConfig::from_args` are emitted here, one per flag.
     for warning in &cfg.deprecation_warnings {
@@ -202,11 +222,16 @@ fn main() -> ExitCode {
         info!("troupe-server: public tunnel mode saved");
     }
     let setup_required = cfg.setup_required();
-    let effective_bind_mode = if setup_required && !cfg.host_explicit {
-        Some(BindMode::All)
-    } else {
-        cfg.bind_mode()
-    };
+    let effective_bind_mode =
+        effective_bind_mode_for_start(setup_required, cfg.host_explicit, cfg.bind_mode());
+    if let Err(error) = termul_manager_lib::web::host_policy::ensure_bind_allowed(
+        remote_policy,
+        effective_bind_mode == Some(BindMode::All),
+    ) {
+        error!("troupe-server: administrator policy refused a non-loopback bind: {error}");
+        eprintln!("troupe-server: {error}");
+        return ExitCode::from(1);
+    }
     // The desktop app reaches its server over loopback only; remote access
     // is a separate, explicit opt-in. Refuse rather than widen the bind.
     if launch.desktop && (setup_required || effective_bind_mode != Some(BindMode::Localhost)) {

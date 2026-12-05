@@ -1,9 +1,10 @@
 //! The bearer-token gate in front of the API routes.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -12,6 +13,8 @@ use axum::{
 
 use crate::canvas::bundle_path::{is_bundle_path, redact_canvas_path};
 use crate::web::auth::{BearerVerified, WebAuth};
+use crate::web::capabilities;
+use crate::web::host_policy;
 
 /// Apply the web auth middleware to the router when the gate is active.
 /// Public paths (`/health`, `/ws`, `/terminal/ws`, `/oauth/callback`, and all
@@ -112,6 +115,28 @@ async fn web_auth_gate(
 ) -> Response {
     if !requires_token(request.uri().path()) {
         return next.run(request).await;
+    }
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0)
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+    let proxied = capabilities::names_a_proxy(request.headers());
+    if !host_policy::token_auth_allowed(peer, proxied) {
+        tracing::warn!(
+            target: "termul::web::router",
+            path = %redact_canvas_path(request.uri().path()),
+            "administrator policy refused remote API token authentication"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "success": false,
+                "error": host_policy::ADMIN_OFF_MESSAGE,
+                "code": host_policy::REMOTE_POLICY_OFF_CODE,
+            })),
+        )
+            .into_response();
     }
     let presented = presented_token(&request);
     match presented {

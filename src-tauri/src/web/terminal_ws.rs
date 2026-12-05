@@ -69,24 +69,31 @@ pub async fn terminal_ws_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     // Joins the host shutdown before the handler returns, so the host's drain
     // cannot miss a socket whose upgrade is still completing.
     let lease = state.connections.shutdown.admit();
-    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer))
+    let proxied = crate::web::capabilities::names_a_proxy(&headers);
+    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, proxied))
 }
 
 /// Serve an upgraded socket under its shutdown `lease`: [`run`] until it ends,
 /// or until the host's drain bound forces an abort.
-async fn serve_socket<S>(lease: SocketLease, socket: S, state: AppState, peer: SocketAddr)
-where
+async fn serve_socket<S>(
+    lease: SocketLease,
+    socket: S,
+    state: AppState,
+    peer: SocketAddr,
+    proxied: bool,
+) where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
         + Send
         + 'static,
 {
     let stop = lease.stop_token();
-    lease.run(run(socket, state, peer, stop)).await;
+    lease.run(run(socket, state, peer, proxied, stop)).await;
 }
 
 /// The write half: forwards queued frames to the socket. A host stop jumps the
@@ -117,7 +124,13 @@ where
     send_going_away(&mut sink).await;
 }
 
-async fn run<S>(socket: S, state: AppState, peer: SocketAddr, stop: CancellationToken)
+async fn run<S>(
+    socket: S,
+    state: AppState,
+    peer: SocketAddr,
+    proxied: bool,
+    stop: CancellationToken,
+)
 where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
@@ -181,7 +194,8 @@ where
         identity: None,
         // Capabilities are resolved ONCE, at `authenticate`.
         capabilities: Capabilities::none(Carrier::TerminalWs),
-        capability_policy: CapabilityPolicy::for_connection(Carrier::TerminalWs, peer, &state),
+        capability_policy: CapabilityPolicy::for_connection(Carrier::TerminalWs, peer, &state)
+            .through_proxy(proxied),
         presence: None,
         // #851: opaque per-connection id for the size-owner marker.
         client_id,
@@ -437,8 +451,22 @@ async fn handle(
             let mut structural = payload.clone();
             if v2 && structural.get("deviceId").is_none() { structural["deviceId"] = json!("pending-signed-device"); }
             validate_authenticate_handshake(&structural).map_err(|r| (r.terminal_code(), r.message))?;
+            if v2 && payload["version"].as_u64() != Some(2) { return Err(("AUTH_VERSION", "Unsupported auth version".into())); }
+            if !crate::web::host_policy::token_auth_allowed_for_origin(
+                ctx.capability_policy.peer,
+                ctx.capability_policy.proxied,
+                ctx.capability_policy.remote_policy,
+            ) {
+                warn!(
+                    "[terminal-ws] authenticate rejected id={} (administrator policy)",
+                    request.id
+                );
+                return Err((
+                    crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
+                    crate::web::host_policy::ADMIN_OFF_MESSAGE.to_string(),
+                ));
+            }
             let signed = if v2 {
-                if payload["version"].as_u64() != Some(2) { return Err(("AUTH_VERSION", "Unsupported auth version".into())); }
                 let (device, reply) = ctx.challenge.as_mut().ok_or(("AUTH_UNAVAILABLE", "Challenge unavailable".into()))?
                     .authenticate(&payload).map_err(|e| { warn!("Signed terminal challenge refused: {}", e.code()); (e.code(), e.code().to_string()) })?;
                 payload["deviceId"] = json!(device.id);
@@ -471,8 +499,11 @@ async fn handle(
                     return Err(("UNAUTHORIZED", "Unauthorized".to_string()));
                 }
             }
+            let host_credential = state.web_auth.as_ref().is_some_and(|gate| {
+                gate.accepts_host_local(request.payload["hostLocalToken"].as_str().unwrap_or(""))
+            });
             ctx.authed = true;
-            ctx.capabilities = ctx.capability_policy.resolve(false);
+            ctx.capabilities = ctx.capability_policy.resolve(!v2 && host_credential);
             if signed.as_ref().is_some_and(|(device, _)| matches!(device.access, crate::web::auth::registry::Access::ViewOnly)) { ctx.capabilities.write = false; }
             ctx.presence = Some(
                 state

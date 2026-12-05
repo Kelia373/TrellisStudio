@@ -46,7 +46,8 @@ const RUNNING: RemoteStatus = {
   // The host appends the bearer token as a `#token=` fragment (the form
   // web-auth-token.ts reads); the QR and copy-link carry it verbatim.
   tunnelUrl: 'https://foo-bar.trycloudflare.com#token=abc123',
-  allowWrites: false
+  allowWrites: false,
+  remotePolicy: 'unrestricted'
 }
 
 function renderPopover(): ReturnType<typeof render> {
@@ -178,6 +179,32 @@ describe('RemoteAccessPopover', () => {
     expect(fullControl).toBeDisabled()
     expect(screen.getByText('Turn remote access off to change this.')).toBeDefined()
     expect(screen.getByText(/Anyone who has it can control this machine/)).toBeDefined()
+  })
+
+  it('disables remote access with the exact administrator text when policy is off', async () => {
+    vi.mocked(useRemoteStatus).mockReturnValue({ ...RUNNING, running: false, remotePolicy: 'off' })
+    renderPopover()
+    await openPopover()
+
+    expect(screen.getByText('Turned off by your administrator')).toBeDefined()
+    expect(screen.getByRole('switch', { name: 'Toggle remote terminal access' })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: FULL_CONTROL_LABEL })).toBeDisabled()
+  })
+
+  it('disables full control with the exact administrator text when policy is view-only', async () => {
+    vi.mocked(useRemoteStatus).mockReturnValue({
+      ...RUNNING,
+      running: false,
+      remotePolicy: 'view-only'
+    })
+    renderPopover()
+    await openPopover()
+
+    expect(screen.getByText('Limited to view-only by your administrator')).toBeDefined()
+    expect(screen.getByRole('switch', { name: 'Toggle remote terminal access' })).toBeEnabled()
+    const fullControl = screen.getByRole('switch', { name: FULL_CONTROL_LABEL })
+    expect(fullControl).toBeDisabled()
+    expect(fullControl.getAttribute('aria-checked')).toBe('false')
   })
 
   it('warns that a view-only link lets the holder watch, not control', async () => {

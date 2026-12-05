@@ -65,6 +65,8 @@ mod canvas_host_tests;
 mod canvas_web;
 #[cfg(test)]
 mod cards_tests;
+#[cfg(test)]
+mod elicitation_tests;
 mod chat;
 mod chat_changes;
 mod chat_images;

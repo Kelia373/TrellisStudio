@@ -175,6 +175,7 @@ fn capability_policy(
         },
         token_gated: false,
         proxied: false,
+        remote_policy: crate::web::host_policy::RemotePolicy::Unrestricted,
     }
 }
 
@@ -1480,6 +1481,42 @@ async fn view_only_terminal_connection_is_refused_every_mutation() {
 }
 
 #[tokio::test]
+async fn view_only_policy_denies_remote_token_terminal_input_but_not_host_local_input() {
+    let state = gate_test_state(None);
+    let (tx, _rx) = mpsc::channel(8);
+    let mut policy = capability_policy([127, 0, 0, 1], true, false);
+    policy.token_gated = true;
+    let mut ctx = gate_test_ctx(true);
+    ctx.authorize("t1");
+    let input = || {
+        gate_request(
+            "w",
+            "write",
+            json!({ "terminalId": "t1", "data": "echo hello\n" }),
+        )
+    };
+
+    ctx.capabilities = policy.resolve_with_policy(
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let refused = handle(input(), &state, &tx, &mut ctx)
+        .await
+        .expect_err("remote-token terminal input");
+    assert_eq!(refused.0, "FORBIDDEN");
+
+    ctx.capabilities = policy.resolve_with_policy(
+        true,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let outcome = handle(input(), &state, &tx, &mut ctx).await;
+    assert!(
+        !matches!(&outcome, Err((code, _)) if *code == "FORBIDDEN"),
+        "the verified host-local desktop channel may still type: {outcome:?}"
+    );
+}
+
+#[tokio::test]
 async fn write_capable_terminal_connection_passes_the_capability_gate() {
     let state = gate_test_state(None);
     let (tx, _rx) = mpsc::channel(8);
@@ -1546,6 +1583,7 @@ fn serve_carrier(state: &crate::web::ws::AppState) -> (Peer, tokio::task::JoinHa
         carrier,
         state.clone(),
         SocketAddr::from(([127, 0, 0, 1], 0)),
+        false,
     ));
     (peer, task)
 }
@@ -1777,6 +1815,69 @@ async fn legacy_token_survives_unavailable_challenge_identity() {
     assert_eq!(reply, json!({"id":"auth","success":true,"data":{}}));
     assert_eq!(std::fs::read_to_string(dir.path().join("remote/identity.json")).unwrap(), "corrupt");
     task.abort();
+}
+
+async fn signed_terminal_authentication_with_policy(
+    remote_policy: crate::web::host_policy::RemotePolicy,
+) -> (Result<Value, (&'static str, String)>, ConnectionContext) {
+    let state = gate_test_state(Some("s3cret"));
+    let dir = tempfile::tempdir().unwrap();
+    let challenge = crate::web::auth::challenge::Challenge::new(
+        dir.path().to_path_buf(),
+        "terminal/ws",
+    )
+    .unwrap();
+    let challenge_payload = challenge.payload();
+    let (payload, expected) =
+        crate::web::auth::challenge::signed_test_payload(dir.path(), &challenge_payload);
+    assert_eq!(expected["device"]["access"], json!("full-control"));
+
+    let (tx, _rx) = mpsc::channel(8);
+    let mut ctx = gate_test_ctx(false);
+    ctx.challenge = Some(challenge);
+    ctx.capability_policy = capability_policy([192, 168, 1, 50], true, false);
+    ctx.capability_policy.token_gated = true;
+    ctx.capability_policy.remote_policy = remote_policy;
+    let outcome = handle(
+        gate_request("signed", "authenticate", payload),
+        &state,
+        &tx,
+        &mut ctx,
+    )
+    .await;
+    (outcome, ctx)
+}
+
+#[tokio::test]
+async fn signed_v2_authentication_obeys_admin_policy_on_terminal_ws() {
+    let (open, open_ctx) = signed_terminal_authentication_with_policy(
+        crate::web::host_policy::RemotePolicy::Unrestricted,
+    )
+    .await;
+    let open = open.expect("the signed payload this helper builds is valid");
+    assert_eq!(open["capabilities"]["write"], json!(true));
+    assert!(open_ctx.capabilities.write);
+
+    let (off, off_ctx) = signed_terminal_authentication_with_policy(
+        crate::web::host_policy::RemotePolicy::Off,
+    )
+    .await;
+    let (code, message) = off.expect_err("off must refuse a signed remote authenticate");
+    assert_eq!(code, crate::web::host_policy::REMOTE_POLICY_OFF_CODE);
+    assert_eq!(message, crate::web::host_policy::ADMIN_OFF_MESSAGE);
+    assert!(!off_ctx.authed);
+
+    let (view, view_ctx) = signed_terminal_authentication_with_policy(
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    )
+    .await;
+    let reply = view.expect("view-only administrator policy still authenticates");
+    assert_eq!(reply["device"]["access"], json!("full-control"));
+    assert_eq!(reply["capabilities"]["write"], json!(false));
+    assert!(
+        !view_ctx.capabilities.write,
+        "administrator view-only caps a full-control signed device"
+    );
 }
 
 #[tokio::test]

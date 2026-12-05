@@ -15,6 +15,7 @@ pub mod changes;
 pub mod consent;
 pub mod diff;
 pub mod elicitation;
+pub mod elicitation_questions;
 pub mod lifecycle;
 pub mod notice;
 pub mod plan;
@@ -32,6 +33,8 @@ pub mod worktree_card;
 mod diff_tests;
 #[cfg(test)]
 mod elicitation_tests;
+#[cfg(test)]
+mod elicitation_questions_tests;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]

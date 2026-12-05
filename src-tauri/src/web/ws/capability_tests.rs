@@ -184,6 +184,90 @@ fn authenticate_resolves_capabilities_once_from_peer_and_deployment_flags() {
     }
 }
 
+async fn signed_authentication_with_policy(
+    remote_policy: crate::web::host_policy::RemotePolicy,
+) -> (WsReply, ConnectionAccess) {
+    let dir = tempfile::tempdir().unwrap();
+    let challenge = crate::web::auth::challenge::Challenge::new(dir.path().to_path_buf(), "ws")
+        .unwrap();
+    let challenge_payload = challenge.payload();
+    let (payload, expected) =
+        crate::web::auth::challenge::signed_test_payload(dir.path(), &challenge_payload);
+    assert_eq!(expected["device"]["access"], json!("full-control"));
+
+    let relay = Arc::new(WsRelaySink::new());
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(ProjectRegistry::new());
+    let (tx, mut rx) = test_outbound();
+    let subscriptions = Arc::new(Subscriptions::default());
+    let mut policy = test_policy([192, 168, 1, 50], true, false);
+    policy.token_gated = true;
+    policy.remote_policy = remote_policy;
+    let mut conn = ConnState::new(
+        ConnectionAccess::new(policy),
+        Arc::clone(&subscriptions),
+    );
+    conn.set_challenge(challenge);
+    let gate = Arc::new(crate::web::auth::WebAuth::new(
+        crate::web::auth::WebAuthToken::new("legacy-token").unwrap(),
+    ));
+    let env = HandlerEnv {
+        web_auth: Some(gate),
+        identity: Arc::clone(&conn.identity),
+        ..test_env(&acp, &relay, &registry, &tx, &subscriptions)
+    };
+    let exec = KeyedExecutor::new(CancellationToken::new());
+    let frame = json!({"id":"signed","type":"authenticate","payload":payload}).to_string();
+    assert!(dispatch_connection_text(&frame, &mut conn, &env, &exec).await);
+    let Some(Outbound::Reply(reply)) = rx.recv().await else {
+        panic!("expected a reply frame");
+    };
+    (reply, conn.access)
+}
+
+#[tokio::test]
+async fn signed_v2_authentication_obeys_admin_policy_on_ws() {
+    let (open, open_access) = signed_authentication_with_policy(
+        crate::web::host_policy::RemotePolicy::Unrestricted,
+    )
+    .await;
+    assert!(open.ok, "{open:?}");
+    assert_eq!(
+        open.payload.as_ref().unwrap()["capabilities"]["write"],
+        json!(true),
+        "the signed payload this helper builds is valid full-control authentication"
+    );
+    assert!(open_access.capabilities().write);
+
+    let (off, off_access) =
+        signed_authentication_with_policy(crate::web::host_policy::RemotePolicy::Off).await;
+    assert!(!off.ok);
+    let err = off.err.expect("off refusal");
+    assert_eq!(
+        err.code,
+        crate::web::host_policy::REMOTE_POLICY_OFF_CODE
+    );
+    assert_eq!(
+        err.message,
+        crate::web::host_policy::ADMIN_OFF_MESSAGE
+    );
+    assert!(
+        !off_access.capabilities().write,
+        "a refused authenticate grants no write capability"
+    );
+
+    let (view, view_access) =
+        signed_authentication_with_policy(crate::web::host_policy::RemotePolicy::ViewOnly).await;
+    assert!(view.ok, "{view:?}");
+    let payload = view.payload.as_ref().expect("signed payload");
+    assert_eq!(payload["device"]["access"], json!("full-control"));
+    assert_eq!(payload["capabilities"]["write"], json!(false));
+    assert!(
+        !view_access.capabilities().write,
+        "administrator view-only caps a full-control signed device"
+    );
+}
+
 #[tokio::test]
 async fn send_prompt_fast_path_enforces_the_capability_check() {
     let relay = Arc::new(WsRelaySink::new());
@@ -202,6 +286,47 @@ async fn send_prompt_fast_path_enforces_the_capability_check() {
     };
     assert_eq!(code(&reply), "forbidden");
     assert!(rx.try_recv().is_err(), "no turn was started");
+}
+
+#[test]
+fn view_only_policy_denies_a_remote_token_prompt_but_not_the_host_local_channel() {
+    let mut policy = test_policy([127, 0, 0, 1], true, false);
+    policy.token_gated = true;
+    let prompt = frame(
+        "p",
+        "send_prompt",
+        json!({"agentId":"a","sessionId":"s","prompt":"hi"}),
+    );
+    let mut identity = Some(ClientIdentity {
+        device_id: "phone".into(),
+        client_instance_id: "tab".into(),
+    });
+
+    let mut remote = ConnectionAccess::granted_with_policy(
+        policy,
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let mut authed = true;
+    let reply = handle_sync_with_access(&prompt, &mut authed, &mut identity, &mut remote, None);
+    assert_eq!(
+        code(&reply),
+        "forbidden",
+        "a loopback peer bearing only the remote token is reverse-proxy indistinguishable"
+    );
+
+    let mut desktop = ConnectionAccess::granted_with_policy(
+        policy,
+        true,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let mut authed = true;
+    let reply = handle_sync_with_access(&prompt, &mut authed, &mut identity, &mut desktop, None);
+    assert_ne!(
+        code(&reply),
+        "forbidden",
+        "the verified host-local desktop channel may still prompt"
+    );
 }
 
 /// A refusal happens ahead of admission: a view-only connection's mutation

@@ -62,6 +62,82 @@ fn write_decision_matrix() {
 }
 
 #[test]
+fn administrator_view_only_requires_host_local_proof_even_on_loopback() {
+    let local = peer([127, 0, 0, 1]);
+    assert_eq!(
+        write_decision_with_policy(
+            local,
+            flags(true, false),
+            crate::web::host_policy::RemotePolicy::ViewOnly,
+            false,
+        ),
+        WriteDecision::DeniedAdminPolicy,
+        "the remote bearer token does not turn a reverse-proxied loopback peer into the desktop"
+    );
+    assert_eq!(
+        write_decision_with_policy(
+            local,
+            flags(true, false),
+            crate::web::host_policy::RemotePolicy::ViewOnly,
+            true,
+        ),
+        WriteDecision::Allowed,
+        "the verified host-local desktop credential keeps local writes working"
+    );
+    assert_eq!(
+        write_decision_with_policy(
+            peer([192, 168, 1, 50]),
+            flags(true, false),
+            crate::web::host_policy::RemotePolicy::ViewOnly,
+            true,
+        ),
+        WriteDecision::DeniedAdminPolicy,
+        "host-local proof never admits a non-loopback peer"
+    );
+}
+
+#[test]
+fn host_local_credential_unblocks_writes_but_not_ssh_privilege_off_ws() {
+    let policy = CapabilityPolicy {
+        carrier: Carrier::Ws,
+        peer: peer([127, 0, 0, 1]),
+        flags: flags(true, false),
+        token_gated: true,
+        proxied: false,
+        remote_policy: crate::web::host_policy::RemotePolicy::Unrestricted,
+    };
+    let remote_token = policy.resolve_with_policy(
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    assert!(!remote_token.write);
+    assert!(!remote_token.host_local);
+
+    let desktop = policy.resolve_with_policy(true, crate::web::host_policy::RemotePolicy::ViewOnly);
+    assert!(desktop.write);
+    assert!(desktop.host_local);
+
+    let terminal = CapabilityPolicy {
+        carrier: Carrier::TerminalWs,
+        ..policy
+    }
+    .resolve_with_policy(true, crate::web::host_policy::RemotePolicy::ViewOnly);
+    assert!(terminal.write, "the desktop terminal socket may write");
+    assert!(
+        !terminal.host_local,
+        "host-credential operations stay exclusive to /ws"
+    );
+
+    let proxied = CapabilityPolicy {
+        proxied: true,
+        ..policy
+    }
+    .resolve_with_policy(true, crate::web::host_policy::RemotePolicy::ViewOnly);
+    assert!(!proxied.write);
+    assert!(!proxied.host_local);
+}
+
+#[test]
 fn capabilities_follow_the_write_decision() {
     let lan = peer([10, 0, 0, 9]);
     assert!(Capabilities::resolve(Carrier::Ws, peer([127, 0, 0, 1]), flags(false, false)).write);

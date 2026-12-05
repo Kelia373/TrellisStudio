@@ -641,13 +641,9 @@ fn consent_card(s: &State, t: &'static Tokens, session_id: &str, phone: bool) ->
 /// The chat's dock while an elicitation waits: the composer turned into the agent's form.
 fn elicitation_dock(s: &State, t: &'static Tokens, e: &model::acp::approvals::PendingElicitation, place: ui::composer::view::Place) -> El {
     let phone = place == ui::composer::view::Place::Phone;
-    let empty = ui::chat::elicitation::Form::default();
-    let form = s.chat.reader.form_of(&e.request_id).unwrap_or(&empty);
-    let hooks = ui::chat::elicitation::Hooks {
-        toast: |s: &mut State, why: &str| s.toast_error(why, ""),
-        request_link: |s: &mut State, url: &str| s.request_link_open(url),
-        form: |s: &mut State, id: &str| s.chat.reader.form(id),
-    };
+    // An open select's list goes in the window layer (`elicitation_menus`).
+    let mut menus = Vec::new();
+    let prompt = elicitation_prompt(s, t, e, phone, &mut menus);
     col()
         .key(format!("elicitation-dock-{}", e.session_id))
         .w_full()
@@ -655,7 +651,27 @@ fn elicitation_dock(s: &State, t: &'static Tokens, e: &model::acp::approvals::Pe
         .px(if phone { 16.0 } else { 20.0 })
         .pt(12.0)
         .pb(24.0)
-        .child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).child(ui::chat::elicitation::prompt(t, e, form, phone, lenses(), hooks)))
+        .child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).child(prompt))
+}
+
+fn elicitation_prompt(s: &State, t: &'static Tokens, e: &model::acp::approvals::PendingElicitation, phone: bool, layer: &mut Vec<El>) -> El {
+    let empty = ui::chat::elicitation::Form::default();
+    let form = s.chat.reader.form_of(&e.request_id).unwrap_or(&empty);
+    let hooks = ui::chat::elicitation::Hooks {
+        toast: |s: &mut State, why: &str| s.toast_error(why, ""),
+        request_link: |s: &mut State, url: &str| s.request_link_open(url),
+        form: |s: &mut State, id: &str| s.chat.reader.form(id),
+    };
+    ui::chat::elicitation::prompt(t, e, form, phone, lenses(), hooks, layer)
+}
+
+/// The open list of an elicitation form's select, which floats over the window.
+fn elicitation_menus(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
+    for e in s.chat.acp.pending_elicitations.values() {
+        if s.chat.reader.form_of(&e.request_id).is_some_and(|f| f.select_open.is_some()) {
+            let _ = elicitation_prompt(s, t, e, phone, layer);
+        }
+    }
 }
 
 /// A chat tab's label: the chat's title as the rail lists it.
@@ -756,10 +772,11 @@ impl State {
 }
 
 /// The full-window table, when one is open, and the external link confirm.
-pub fn layer(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+pub fn layer(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
     link_confirm(s, t, layer);
     reload_confirm(s, t, layer);
     mcp_install_menus(s, t, layer);
+    elicitation_menus(s, t, phone, layer);
     let open = s.overlays.is_open(TABLE_ZOOM);
     let Some(table) = s.chat.zoomed_table.as_deref().filter(|_| open) else {
         return;

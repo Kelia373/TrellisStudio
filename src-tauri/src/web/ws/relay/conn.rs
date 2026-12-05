@@ -122,6 +122,14 @@ impl ConnState {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::web::ws) fn set_challenge(
+        &mut self,
+        challenge: crate::web::auth::challenge::Challenge,
+    ) {
+        self.challenge = Some(challenge);
+    }
+
     /// A connection that already passed `authenticate` (tests that skip the
     /// handshake).
     #[cfg(test)]
@@ -342,8 +350,20 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     let mut structural = payload.clone();
     if v2 && structural.get("deviceId").is_none() { structural["deviceId"] = json!("pending-signed-device"); }
     if let Err(refusal) = validate_authenticate_handshake(&structural) { return WsReply::err(id, refusal.code, refusal.message); }
+    if v2 && payload["version"].as_u64() != Some(2) { return WsReply::err_with_code(id, "AUTH_VERSION", "Unsupported auth version"); }
+    if !conn.access.token_auth_allowed() {
+        warn!(
+            target: "termul::web::ws",
+            request_id = %request.id,
+            "administrator policy refused remote /ws authenticate"
+        );
+        return WsReply::err_with_code(
+            id,
+            crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
+            crate::web::host_policy::ADMIN_OFF_MESSAGE,
+        );
+    }
     let signed = if v2 {
-        if payload["version"].as_u64() != Some(2) { return WsReply::err_with_code(id, "AUTH_VERSION", "Unsupported auth version"); }
         let result = conn.challenge.as_mut().ok_or(crate::web::auth::challenge::Error::Unavailable).and_then(|c| c.authenticate(&payload));
         match result {
             Ok((device, reply)) => { payload["deviceId"] = json!(device.id); Some((device, reply)) },
