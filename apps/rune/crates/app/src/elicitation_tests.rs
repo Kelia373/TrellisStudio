@@ -105,6 +105,8 @@ fn stepper_keys_pick_page_move_and_cancel() {
     press(&mut rt, Key::Left);
     assert_eq!(rt.state.chat.reader.form_of("el-q").map(|f| f.step), Some(0), "Left pages back");
     press(&mut rt, Key::Down);
+    assert_eq!(focused(&mut rt).as_deref(), Some("elicitation-option-scope-0"), "Down from outside the rows lands on the first");
+    press(&mut rt, Key::Down);
     assert_eq!(focused(&mut rt).as_deref(), Some("elicitation-option-scope-1"), "Down moves to the next row");
     press(&mut rt, Key::Text("3".into()));
     assert_eq!(focused(&mut rt).as_deref(), Some("elicitation-other-scope"), "the digit after the options focuses Other");
@@ -114,7 +116,7 @@ fn stepper_keys_pick_page_move_and_cancel() {
     press(&mut rt, Key::Text("2".into()));
     assert_eq!(rt.state.chat.reader.form_of("el-q").map(|f| f.picks.get("depth").cloned()), Some(Some(vec!["b".to_owned()])), "a digit picks");
     press(&mut rt, Key::Escape);
-    assert_eq!(sent(&rt.state), [json!({ "agentId": "agent-1", "requestId": "el-q", "action": "cancel" })], "Escape cancels");
+    assert_eq!(sent(&rt.state), [json!({ "agentId": "agent-1", "requestId": "el-q", "action": "cancel", "content": null })], "Escape cancels");
 }
 
 #[test]
@@ -139,4 +141,10 @@ fn a_phone_focuses_the_field_that_fails_and_a_select_clears() {
     assert!(sent(&rt.state).is_empty());
     assert_eq!(focused(&mut rt).as_deref(), Some("elicitation-field-branch-trigger"), "focus moves to the failing field");
     assert!(present(&rt, "elicitation-error-branch"), "with the reason under it");
+
+    tap(&mut rt, "elicitation-field-runs");
+    press(&mut rt, Key::Text("4x".into()));
+    assert_eq!(rt.state.chat.reader.form_of("el-1").map(|f| f.texts["runs"].text.clone()).as_deref(), Some("4"), "a number field keeps only numbers");
+    press(&mut rt, Key::Up);
+    assert_eq!(rt.state.chat.reader.form_of("el-1").map(|f| f.texts["runs"].text.clone()).as_deref(), Some("5"), "Up steps it");
 }

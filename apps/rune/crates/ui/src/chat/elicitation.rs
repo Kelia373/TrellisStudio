@@ -221,7 +221,6 @@ pub fn validate(fields: &[Field], form: &Form, phone: bool) -> Result<Map<String
 }
 
 /// How the card answers beyond the model: a toast for a refused Submit, the link opener.
-#[derive(Clone, Copy)]
 pub struct Hooks<S> {
     pub toast: fn(&mut S, &str),
     /// Asks the user before the agent's link opens (`requestExternalLinkOpen`): the URL comes
@@ -229,6 +228,13 @@ pub struct Hooks<S> {
     pub request_link: fn(&mut S, &str),
     pub form: for<'a> fn(&'a mut S, &str) -> &'a mut Form,
 }
+
+impl<S> Clone for Hooks<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<S> Copy for Hooks<S> {}
 
 /// One option of a pick field: its check or radio mark, label and description.
 struct OptionRow<'a> {
@@ -463,7 +469,7 @@ fn number_input<S: 'static>(input: El, rid: &str, name: &str, hooks: Hooks<S>) -
                 edit.replace_text(kept);
             }
         })
-        .on_key(move |s: &mut S, key: &KeyEvent, _tx: &mut Tx| {
+        .on_input_key(move |s: &mut S, key: &KeyEvent, _tx: &mut Tx| {
             let up = match key.key {
                 Key::Up => true,
                 Key::Down => false,

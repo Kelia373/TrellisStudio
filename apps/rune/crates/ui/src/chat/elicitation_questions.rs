@@ -300,7 +300,7 @@ impl<S: 'static> Ctx<S> {
     }
 }
 
-fn ghost_icon<S: 'static>(t: &Tokens, glyph: &'static theme::Icon, label: &str, key: String, phone: bool, disabled: bool) -> El {
+fn ghost_icon<S: 'static>(t: &Tokens, glyph: &'static rune::Icon, label: &str, key: String, phone: bool, disabled: bool) -> El {
     let b = Button::icon_only(glyph, label, ButtonSize::IconXs).variant(ButtonVariant::Ghost).ink(t.colors.muted_foreground).disabled(disabled).build(t).key(key);
     if phone { b.size(44.0, 44.0) } else { b }
 }
@@ -452,6 +452,7 @@ pub fn stepper<S: 'static>(t: &'static Tokens, id: &str, shape: Shape, note: Opt
         let (h, rid, name) = (cx.hooks, cx.id.clone(), q.name.clone());
         let (rid2, field) = (cx.id.clone(), q.clone());
         let submit = cx.clone();
+        let last_option = q.options.len().checked_sub(1).map(|n| option_key(&q.name, n));
         let input = rune::text_input(edit, sans(if phone { 16.0 } else { 14.0 }, 400.0, 20.0))
             .key(other_key(&q.name))
             .label(format!("Other answer for {title}"))
@@ -462,7 +463,13 @@ pub fn stepper<S: 'static>(t: &'static Tokens, id: &str, shape: Shape, note: Opt
             .min_w(0.0)
             .on_edit(move |s: &mut S| (h.form)(s, &rid).text(&name))
             .on_input_change(move |s: &mut S, _tx: &mut Tx| (h.form)(s, &rid2).question_other_changed(&field))
-            .on_submit(move |s: &mut S, _tx: &mut Tx| submit.primary(s));
+            .on_submit(move |s: &mut S, _tx: &mut Tx| submit.primary(s))
+            // A field keeps its arrows: Up back to the last option is the stepper's (`moveRow`).
+            .on_input_key(move |_s: &mut S, key: &KeyEvent, tx: &mut Tx| {
+                let Some(last) = last_option.clone().filter(|_| matches!(key.key, Key::Up) && key.mods == rune::Mods::default()) else { return false };
+                tx.focus(last, true);
+                true
+            });
         rows.push(
             row()
                 .w_full()
