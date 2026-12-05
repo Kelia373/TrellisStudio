@@ -79,6 +79,12 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     let size = cx.layout_size(ROOT);
     let phone = size.is_some_and(|[w, _]| w <= PHONE_MAX_WIDTH);
     let window = size.map_or((1280.0, 800.0), |[w, h]| (w, h));
+    // The collapsed rail's hover panels and diff stat watches exist only on the desktop.
+    s.rail.collapsed_drawn.set(!phone && !s.layout.record.rail_expanded);
+    // A rail chat drag tests the panes the last frame laid out.
+    s.rail.drag.geometry.replace(std::rc::Rc::new(ui::workspace::drop_geometry(&s.workspace, cx)));
+    s.rail.drag.still.set(cx.is_reduced_motion());
+    s.rail.drag.desktop.set(!phone);
     let root = row().key(ROOT).w_full().h_full().fill(t.colors.background);
     if let Some(screen) = crate::first_run_view::screen(s, t, phone, layer) {
         // Onboarding's project step opens the new project modal over its screen.
@@ -120,6 +126,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     crate::snapshots_view::dialogs(s, t, phone, layer);
     crate::ssh_view::dialogs(s, t, layer);
     crate::bug_report::build(s, t, phone, layer);
+    crate::whats_new::build(s, t, layer);
     s.browser_layer(t, layer);
     ui::canvas::view::unmount_confirms(s, |s: &State| &s.canvases, |s: &mut State| &mut s.canvases, t, layer);
     s.sync_canvas_slots(cx, phone, !layer.is_empty());
@@ -134,6 +141,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
                 |id| {
                     Some(Box::new(move |s: &mut State| {
                         s.run_undo(id);
+                        s.run_note_undo(id);
                         s.run_refusal_toast(id);
                     }) as Box<dyn Fn(&mut State)>)
                 },
@@ -176,7 +184,7 @@ fn desktop_frame(
 ) -> Vec<El> {
     let expanded = s.layout.record.rail_expanded;
     let side = s.layout.record.side_panel_visible && s.active_project().is_some();
-    let mut parts = vec![rail(s, t, !expanded, s.width(Edge::Rail) as f32, layer)];
+    let mut parts = vec![rail(s, t, !expanded, cx.is_reduced_motion(), s.width(Edge::Rail) as f32, layer)];
     let mut shell_row = row()
         .key("shell-row")
         .grow(1.0)
@@ -229,7 +237,7 @@ fn resize(edge: Edge, sign: f32) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 's
     }
 }
 
-fn rail(s: &State, t: &'static Tokens, collapsed: bool, width: f32, layer: &mut Vec<El>) -> El {
+fn rail(s: &State, t: &'static Tokens, collapsed: bool, still: bool, width: f32, layer: &mut Vec<El>) -> El {
     let width = if collapsed { COLLAPSED_RAIL } else { width };
     let mut nav = col()
         .key("shell-rail")
@@ -239,7 +247,7 @@ fn rail(s: &State, t: &'static Tokens, collapsed: bool, width: f32, layer: &mut 
         .h_full()
         .clip_rounded(0.0)
         .fill(t.colors.background)
-        .child(crate::rail_view::body(s, t, collapsed, (!collapsed).then(|| rail_toggle(t, true)), layer));
+        .child(crate::rail_view::body(s, t, collapsed, still, (!collapsed).then(|| rail_toggle(t, true)), layer));
     if !collapsed {
         nav = nav.child(
             shell::resize_handle(t, "Resize projects rail")
@@ -330,6 +338,13 @@ fn main_area(
                 }
                 _ => None,
             },
+            editor_busy: &|path: &str| {
+                s.editors.docs.docs.get(path).is_some_and(|doc| doc.saving.is_some() || doc.load == model::editor::Load::Loading)
+            },
+            // Rune removes a terminal tab before its kill goes on the wire, so it has no
+            // close-in-flight row to guard yet.
+            terminal_closing: &|_| false,
+            reload_blocked: &|session: &str| s.chat.acp.reload_blocked_reason(session).map(str::to_owned),
             dark: true,
             caption,
         };
@@ -440,6 +455,10 @@ fn side_panel(s: &State, t: &'static Tokens, caption: f32, layer: &mut Vec<El>) 
         }
         Tab::Changes => (crate::git_view::header_actions(s, t, layer), crate::git_view::changes_panel(s, t, false)),
         Tab::Github => (Vec::new(), crate::github_view::panel(s, t, false, layer)),
+        Tab::Notes => {
+            let chat = active_chat_session(s);
+            (Vec::new(), crate::notes_view::panel(s, t, chat.as_deref(), false))
+        }
     };
     actions.push(close);
     actions.extend(shell::controls_inset(caption));
@@ -493,6 +512,7 @@ fn tool_strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
         Tab::Explorer => &i::FOLDER2,
         Tab::Changes => &i::GIT_BRANCH,
         Tab::Github => &i::GITHUB,
+        Tab::Notes => &i::NOTE,
     };
     let views = Tab::ALL.map(|tab| {
         shell::tool_button(
@@ -500,7 +520,8 @@ fn tool_strip(s: &State, t: &'static Tokens, under_caption: bool) -> El {
             glyph(tab),
             tab.label(),
             visible && selected == Some(tab),
-            !has_path,
+            // Notes needs only the chat, not a folder.
+            !has_path && tab != Tab::Notes,
             changes_badge(s, tab),
         )
         .key(format!("tool-strip-{}", tab.label().to_lowercase()))

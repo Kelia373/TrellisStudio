@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 // Import useShallow for selective re-rendering
 import { useShallow } from 'zustand/shallow'
 import { AgentIcon } from '@/components/agents/AgentIcon'
@@ -29,8 +29,11 @@ import { WorkspaceTabBar } from './WorkspaceTabBar'
 /** Inactive tabs stay mounted but must not intercept clicks on the active tab beneath. */
 const INACTIVE_TAB_PANE_CLASS = 'w-full h-full absolute inset-0 invisible pointer-events-none'
 
+// Memoized: every chat tab in a pane stays mounted and its props are two
+// primitives, so a tab switch re-renders only the two panels whose visibility
+// flipped instead of every chat the pane holds.
 const AgentChatPanel = lazy(() =>
-  import('@/components/chat/AgentChatPanel').then((m) => ({ default: m.AgentChatPanel }))
+  import('@/components/chat/AgentChatPanel').then((m) => ({ default: memo(m.AgentChatPanel) }))
 )
 const BrowserPanel = lazy(() =>
   import('@/components/browser/BrowserPanel').then((m) => ({ default: m.BrowserPanel }))

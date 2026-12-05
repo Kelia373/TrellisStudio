@@ -308,6 +308,29 @@ async fn agent_idle_window_returns_the_ipc_envelope() {
     );
 }
 
+
+#[tokio::test]
+async fn release_notes_answers_null_without_network_for_an_invalid_version() {
+    assert!(requires_token("/host/release-notes/1.2.3"));
+    let dir = TempDir::new("release-notes");
+    let too_long = "1".repeat(65);
+    let resp = test_router_with_fixture(dir.path())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/host/release-notes/{too_long}"))
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321))))
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("router response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("read body");
+    let parsed: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(parsed["success"], true);
+    assert!(parsed["data"].is_null());
+}
+
 #[tokio::test]
 async fn post_agent_idle_window_applies_a_settings_choice() {
     let _guard = crate::web::agent_reaper::IDLE_WINDOW_TEST_LOCK.lock().await;

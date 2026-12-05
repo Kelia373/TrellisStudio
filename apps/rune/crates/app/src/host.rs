@@ -21,6 +21,8 @@ pub enum Fetch {
     LinkPreview(String),
     /// `/fs/ls` of a folder the mention menu's Explorer shows, under a project root.
     Listing { dir: String, root: String },
+    /// `/host/release-notes/{version}` for the desktop What's New modal.
+    ReleaseNotes,
     /// `/fs/read` of a file an editor tab opened.
     FileRead(String),
     /// `/fs/info` or `/fs/read` of a chat file link's candidate, by request.
@@ -41,6 +43,8 @@ pub enum Fetch {
     History(crate::git_history::HistoryFetch),
     /// A `githubApi` call of a `model::github` task.
     Github(model::github::TaskId),
+    /// A GitHub hand-off's PR checkout or check-log read, before its agent starts.
+    GithubHandoff(crate::github_handoff_pr::HandoffFetch),
     /// A settings route (`/host/agent-idle-window`).
     Settings(crate::settings::IdleFetch),
     /// A browser or Computer Use policy read or edit.
@@ -59,6 +63,8 @@ pub enum Fetch {
     McpPoll(String),
     /// A Report a Bug collect or submit (`/log/*`).
     BugReport(crate::bug_report::Step),
+    /// A Settings → About read or save (`/server/config`, the log row's `/log/diagnostics`).
+    About(crate::settings_server::AboutFetch),
     /// A catalog read on the MCP servers page.
     Catalog(crate::mcp_catalog::CatalogFetch),
     /// An `/api/automations` route.
