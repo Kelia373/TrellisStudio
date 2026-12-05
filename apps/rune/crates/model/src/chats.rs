@@ -37,6 +37,9 @@ pub struct Chat {
     pub worktree_path: Option<String>,
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// The parent chat whose agent started this one, when it is a sub-agent chat.
+    #[serde(default)]
+    pub started_by: Option<String>,
 }
 
 fn untitled() -> String {

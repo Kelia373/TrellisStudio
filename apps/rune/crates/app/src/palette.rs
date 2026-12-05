@@ -181,7 +181,7 @@ fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
                 .map(|c| ChatCard {
                     id: c.session_id.clone(),
                     title: if c.title.is_empty() { UNTITLED.to_owned() } else { c.title.clone() },
-                    agent_name: None,
+                    agent_name: s.shown_agent_name(&crate::composer::Host::Chat(c.session_id.clone())),
                     index_model: c.model_name.clone().filter(|m| !m.is_empty()).or_else(|| c.model_id.clone()),
                     branch: match (git, &c.worktree_path) {
                         (false, _) => String::new(),
@@ -212,7 +212,32 @@ fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
         keywords: Vec::new(),
         shortcut: None,
     };
-    let mut out: Vec<(Heading, Row)> = chats.into_iter().map(|c| (Heading::Chats, row(format!("{CHAT}{}", c.id), &c.title, &c.branch))).collect();
+    let meta = |c: &ChatCard| {
+        let started_by = s
+            .chats
+            .get(&c.id)
+            .and_then(|chat| {
+                model::chat_activity::started_by_label(chat.started_by.as_deref(), |id| {
+                    s.chats.get(id).map(|parent| parent.label().to_owned()).or_else(|| {
+                        s.chat
+                            .acp
+                            .session_index
+                            .iter()
+                            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+                            .and_then(|entry| entry.get("title"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                })
+            })
+            .or_else(|| s.chat_started_by(&c.id));
+        [c.agent_name.as_deref(), (!c.branch.is_empty()).then_some(c.branch.as_str()), started_by.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let mut out: Vec<(Heading, Row)> = chats.into_iter().map(|c| (Heading::Chats, row(format!("{CHAT}{}", c.id), &c.title, &meta(c)))).collect();
     out.extend(quick.into_iter().map(|q| (Heading::QuickChats, row(format!("{QUICK_CHAT}{}", q.id), &q.title, "Quick chat"))));
     out
 }
@@ -321,8 +346,13 @@ fn item(s: &State, t: &'static Tokens, heading: Heading, r: &Row, index: usize, 
 fn chat_item(s: &State, t: &'static Tokens, r: &Row, index: usize, lit: bool) -> El {
     let c = &t.colors;
     let session = r.id.strip_prefix(CHAT).or_else(|| r.id.strip_prefix(QUICK_CHAT)).unwrap_or_default();
-    let data = crate::agent_icons::chat_data(s, session);
-    let agent = crate::agent_icons::view(s, t, &data, 14.0);
+    let agent = match s.chats.get(session) {
+        Some(chat) => crate::rail_live_view::chat_icon(s, t, chat, c.popover, 14.0, false),
+        None => {
+            let data = crate::agent_icons::chat_data(s, session);
+            crate::agent_icons::view(s, t, &data, 14.0)
+        }
+    };
     let mut words = col().min_w(0.0).shrink().child(text(r.label.clone()).font(sans(12.0, 500.0, 20.0)).color(c.foreground).truncate());
     if let Some(d) = &r.description {
         words = words.child(text(d.clone()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).truncate());

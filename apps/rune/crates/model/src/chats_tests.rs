@@ -4,7 +4,7 @@ fn reply() -> Vec<Chat> {
     serde_json::from_value(serde_json::json!([
         { "sessionId": "old", "projectId": "matrix-alpha", "title": "Older", "lastActivityAt": 10.0, "status": "active" },
         { "sessionId": "quick", "projectId": null, "title": "", "lastActivityAt": 30.0 },
-        { "sessionId": "new", "projectId": "matrix-alpha", "title": "Newer", "lastActivityAt": 20.0 }
+        { "sessionId": "new", "projectId": "matrix-alpha", "title": "Newer", "lastActivityAt": 20.0, "startedBy": "old" }
     ]))
     .unwrap()
 }
@@ -21,6 +21,8 @@ fn a_reply_lists_newest_first_and_splits_quick_chats() {
     let quick: Vec<&str> = chats.quick().map(Chat::label).collect();
     assert_eq!(quick, ["New chat"]);
     assert!(chats.is_loaded);
+    let new = chats.get("new").expect("new");
+    assert_eq!(new.started_by.as_deref(), Some("old"));
 }
 
 #[test]
