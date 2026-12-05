@@ -29,6 +29,7 @@ check<Same<G.TerminalSpawnOptions, Ipc.TerminalSpawnOptions>>()
 // Where the host sends more than the hand-written contract says, the generated
 // type is wider. Each gap is pinned here so it cannot grow unnoticed.
 type ExtraEventTypes =
+  | 'authChallenge'
   | 'question_request'
   | 'question_cancelled'
   | 'elicitation_request'
@@ -231,7 +232,8 @@ describe('generated constants', () => {
       'browser_ticket_closed',
       'claude_limit_action',
       'codex_limit_action',
-      'antigravity_limit_action'
+      'antigravity_limit_action',
+      'authChallenge'
     ])
   })
 })

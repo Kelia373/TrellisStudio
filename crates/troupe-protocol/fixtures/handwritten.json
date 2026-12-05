@@ -1377,5 +1377,22 @@
         "height": 600
       }
     }
+  },
+  {
+    "file": "terminal-frame.json",
+    "name": "auth_challenge",
+    "_handwritten": true,
+    "source": "src-tauri/src/web/auth/challenge.rs signed device authentication challenge",
+    "frame": {
+      "type": "authChallenge",
+      "payload": {
+        "version": 2,
+        "hostId": "host",
+        "publicSpki": "key",
+        "nonce": "nonce",
+        "expiresAt": 30000,
+        "carrier": "terminal/ws"
+      }
+    }
   }
 ]
