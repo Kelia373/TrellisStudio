@@ -367,6 +367,12 @@ impl State {
     /// The field changed: reset the highlight, and leave a drilled panel when the trigger goes.
     pub(crate) fn composer_changed(&mut self, host: &Host) {
         self.composer.attach.last_host = Some(host.clone());
+        // A stopped chat resumes on the first keystroke (`useIdleStopAutoResume`).
+        if let Host::Chat(session) = host
+            && self.draft(host).is_some_and(|d| !d.edit.text.is_empty())
+        {
+            self.start_auto_resume(session);
+        }
         let trigger = self.draft(host).and_then(|d| field::trigger(&d.edit));
         let draft = self.draft_mut(host);
         draft.highlight = 0;
@@ -708,6 +714,8 @@ impl State {
         draft.edit.clear();
         draft.reset_panels();
         self.composer.rejected = false;
+        // A send into a stopped chat resumes it first; the prompt queues behind the reopen.
+        self.start_auto_resume(session);
         self.acp_step(event);
         if std::mem::take(&mut self.composer.rejected) {
             let draft = self.draft_mut(host);

@@ -65,7 +65,8 @@ pub fn composer(s: &State, t: &'static Tokens, host: &Host, place: Place) -> El 
         disabled: s.host.is_none()
             || match host {
                 Host::Launcher(id) => s.composer.launching.is_some() || !s.launcher_ready(id),
-                Host::Chat(id) => !s.chat.loaded.contains(id) || closed,
+                // A clean stop keeps its field: the first keystroke resumes it.
+                Host::Chat(id) => !s.chat.loaded.contains(id) || (closed && !s.resumable_stop(id)),
             },
         placeholder: placeholder.to_owned(),
         agent: s.agent_label(host),
