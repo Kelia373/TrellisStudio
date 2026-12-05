@@ -248,6 +248,8 @@ fn a_refused_history_delete_keeps_the_row() {
     let sent = call_ids(&rt, WsRequestType::DeleteSession);
     answer(&mut rt, sent[0].0, Err("disk full"));
     assert!(present(&rt, "rail-chat-chat-1"));
+    let toasts: Vec<String> = rt.state.toasts.visible().iter().map(|t| t.title.clone()).collect();
+    assert!(toasts.iter().any(|t| t == "Could not delete that chat. Try again."), "{toasts:?}");
 }
 
 fn with_quick_chat() -> Runtime<State> {

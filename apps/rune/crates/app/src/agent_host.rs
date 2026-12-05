@@ -158,6 +158,10 @@ impl State {
             Ok(reply) => self.acp_step(Event::SessionCommandDone(effect, reply.unwrap_or(Value::Null))),
             Err(e) => {
                 log::warn!("[chat] a session close or delete was refused: {}", e.code);
+                // `deleteConversation`'s failure toast: the row stays, so say why.
+                if matches!(effect, Effect::DeleteSessionPayload { .. }) {
+                    self.toast_error("Could not delete that chat. Try again.", "");
+                }
                 self.acp_step(Event::SessionCommandFailed(effect, e.message));
             }
         }
