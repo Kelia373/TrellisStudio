@@ -93,7 +93,16 @@ export const SETTINGS: Surface[] = [
   ]),
   pref('browser', 'Browser', "Browser rules aren't available on this host."),
   pref('shortcuts', 'Keyboard shortcuts', 'Reset all'),
-  pref('about', 'About', 'This Troupe server, logs for bug reports, and a full reset.'),
+  pref(
+    'about',
+    'About',
+    'This Troupe server, logs for bug reports, and a full reset.',
+    process.env.TROUPE_REMOTE_POLICY === 'off'
+      ? see('Turned off by your administrator')
+      : process.env.TROUPE_REMOTE_POLICY === 'view-only'
+        ? see('Limited to view-only by your administrator')
+        : []
+  ),
   {
     id: 'settings.app-updates',
     area: 'settings',

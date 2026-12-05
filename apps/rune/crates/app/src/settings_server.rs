@@ -153,7 +153,7 @@ impl State {
         w.answers = Some(answers);
         let (origin, hostname) = page_location();
         let admits = self.first_run.writes == Writes::Admitted;
-        self.about.allow_writes = share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
+        self.about.allow_writes = s.remote_writes_allowed() && share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
         self.about.clear_connect_link();
         if connect_link_allowed(self) {
             let token = self.first_run.config.as_ref().and_then(|c| c.token.clone());
