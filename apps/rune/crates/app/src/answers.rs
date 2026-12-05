@@ -106,11 +106,10 @@ impl State {
     }
 
     /// The question card's keys (`QuestionStepper`): a digit picks that option and the one after
-    /// the last focuses Other; Up / Down move between the rows (from Other only Up leaves);
-    /// Enter sends the picks. Only while the chat on screen shows a question that is not
+    /// the last focuses Other; Enter sends the picks (the card moves between rows itself). Only while the chat on screen shows a question that is not
     /// minimised; the card's own Escape cancels it.
     pub(crate) fn question_key(&mut self, key: &KeyEvent, tx: &mut rune::Tx) -> bool {
-        use ui::chat::approvals::{option_key, other_key, question_is_multi};
+        use ui::chat::approvals::{other_key, question_is_multi};
         if key.mods != rune::Mods::default() {
             return false;
         }
@@ -137,24 +136,6 @@ impl State {
                 log::info!("[chat] answer question {id}");
                 self.chat.reader.picks.forget(&id);
                 self.acp_step(Event::AnswerQuestion(id, values));
-            }
-            Key::Up | Key::Down => {
-                let mut rows: Vec<String> = (0..count).map(option_key).collect();
-                if free {
-                    rows.push(other_key(&id));
-                }
-                if rows.is_empty() {
-                    return false;
-                }
-                let down = matches!(key.key, Key::Down);
-                let at = tx.focused().and_then(|f| rows.iter().position(|r| r == f));
-                let next = match at {
-                    None if down => 0,
-                    None => rows.len() - 1,
-                    Some(at) if down => (at + 1).min(rows.len() - 1),
-                    Some(at) => at.saturating_sub(1),
-                };
-                tx.focus(rows[next].clone(), true);
             }
             Key::Text(digit) => {
                 let Some(n) = digit.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) else {

@@ -392,14 +392,50 @@ pub fn question_card<S: 'static>(t: &'static Tokens, q: &PendingQuestion, picked
         })
     };
     let escape = qid.clone();
-    // `QuestionStepper`'s Escape closes the question only while focus is inside it.
-    let on_escape = move |s: &mut S, key: &rune::KeyEvent, _tx: &mut rune::Tx| {
-        if !matches!(key.key, rune::Key::Escape) {
+    let values: Vec<String> = options.iter().map(|o| o.value.clone()).collect();
+    let free_text = q.allow_free_text == Some(true);
+    let mut row_keys: Vec<String> = (0..options.len()).map(option_key).collect();
+    if free_text {
+        row_keys.push(other_key(&qid));
+    }
+    // `QuestionStepper`'s keys while focus is inside it: Escape closes the question; not while
+    // minimised, Up / Down move between the rows (`moveRow`), 1-9 pick and the digit after the
+    // last option focuses Other.
+    let on_escape = move |s: &mut S, key: &rune::KeyEvent, tx: &mut rune::Tx| {
+        if key.mods != rune::Mods::default() {
             return false;
         }
-        (lenses.reader_mut)(s).picks.forget(&escape);
-        (lenses.step)(s, Event::AnswerQuestion(escape.clone(), Vec::new()));
-        true
+        match key.key {
+            rune::Key::Escape => {
+                (lenses.reader_mut)(s).picks.forget(&escape);
+                (lenses.step)(s, Event::AnswerQuestion(escape.clone(), Vec::new()));
+                true
+            }
+            rune::Key::Up | rune::Key::Down if !minimized && !row_keys.is_empty() => {
+                let down = matches!(key.key, rune::Key::Down);
+                let at = tx.focused().and_then(|f| row_keys.iter().position(|r| r == f));
+                let next = match at {
+                    None if down => 0,
+                    None => row_keys.len() - 1,
+                    Some(at) if down => (at + 1).min(row_keys.len() - 1),
+                    Some(at) => at.saturating_sub(1),
+                };
+                tx.focus(row_keys[next].clone(), true);
+                true
+            }
+            rune::Key::Text(ref digit) if !minimized && tx.focused() != Some(other_key(&escape).as_str()) => {
+                let Some(n) = digit.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) else { return false };
+                if let Some(value) = values.get(n - 1) {
+                    (lenses.reader_mut)(s).picks.toggle(&escape, value, multi);
+                } else if free_text && n == values.len() + 1 {
+                    tx.focus(other_key(&escape), true);
+                } else {
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        }
     };
     let frame = |card: El| shadows(card.radius(16.0).border(1.0, c.border.alpha(0.6)).fill(c.card), &t.shadows.prompt_panel_shadow);
     if minimized {
