@@ -22,10 +22,15 @@ const { mockFetch } = vi.hoisted(() => ({
 // web branch executes. Desktop is exercised by setting __TAURI_INTERNALS__.
 vi.stubGlobal('fetch', mockFetch)
 
+vi.mock('@/lib/log-api', () => ({
+  logFrontendError: vi.fn(() => Promise.resolve())
+}))
+
 import {
   __resetServerCapabilityCache,
   getServerCapabilitySnapshot,
   primeServerCapability,
+  retryServerRemotePolicy,
   serverAdmitsRemoteWrites,
   serverPathsCaseInsensitive,
   serverRemotePolicy,
@@ -69,6 +74,7 @@ describe('server write-admission capability cache (web branch)', () => {
   afterEach(() => {
     __resetServerCapabilityCache()
     setTauriContext(false)
+    vi.useRealTimers()
   })
 
   it('admits writes when /health reports allowRemoteWrites:true', async () => {
@@ -155,6 +161,92 @@ describe('server write-admission capability cache (web branch)', () => {
     expect(serverAdmitsRemoteWrites()).toBe(true)
     expect(mockFetch.mock.calls.length).toBeGreaterThanOrEqual(2)
     vi.useRealTimers()
+  })
+
+  it('retries a 503 /health response and resolves unrestricted without a reload', async () => {
+    vi.useFakeTimers()
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ status: 'degraded', allowRemoteWrites: true }, false, 503)
+    )
+    primeServerCapability()
+    await flushMicrotasks()
+    expect(serverRemotePolicy()).toBe('unresolved')
+    expect(getServerCapabilitySnapshot()().retryTimer).not.toBeNull()
+
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ status: 'ok', allowRemoteWrites: true, remotePolicy: 'unrestricted' })
+    )
+    vi.advanceTimersByTime(2000)
+    await flushMicrotasks()
+
+    expect(serverRemotePolicy()).toBe('unrestricted')
+    expect(serverAdmitsRemoteWrites()).toBe(true)
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries an invalid /health body with the same backoff', async () => {
+    vi.useFakeTimers()
+    mockFetch.mockResolvedValueOnce(jsonResponse({ status: 'degraded', allowRemoteWrites: true }))
+    primeServerCapability()
+    await flushMicrotasks()
+    expect(serverRemotePolicy()).toBe('unresolved')
+    expect(getServerCapabilitySnapshot()().retryTimer).not.toBeNull()
+
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ status: 'ok', allowRemoteWrites: true, remotePolicy: 'unrestricted' })
+    )
+    vi.advanceTimersByTime(2000)
+    await flushMicrotasks()
+
+    expect(serverRemotePolicy()).toBe('unrestricted')
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+
+  async function rejectThroughBoundedRetries(): Promise<void> {
+    mockFetch.mockRejectedValue(new Error('offline'))
+    primeServerCapability()
+    await flushMicrotasks()
+    for (const delayMs of [2000, 4000, 8000, 16000, 32000]) {
+      vi.advanceTimersByTime(delayMs)
+      await flushMicrotasks()
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(6)
+    expect(serverRemotePolicy()).toBe('unresolved')
+  }
+
+  it('keeps probing every 30s after the bounded retries are exhausted', async () => {
+    vi.useFakeTimers()
+    await rejectThroughBoundedRetries()
+    expect(getServerCapabilitySnapshot()().retryTimer).not.toBeNull()
+
+    mockFetch.mockResolvedValue(
+      jsonResponse({ status: 'ok', allowRemoteWrites: true, remotePolicy: 'unrestricted' })
+    )
+    vi.advanceTimersByTime(29999)
+    await flushMicrotasks()
+    expect(mockFetch).toHaveBeenCalledTimes(6)
+    vi.advanceTimersByTime(1)
+    await flushMicrotasks()
+
+    expect(serverRemotePolicy()).toBe('unrestricted')
+    expect(mockFetch).toHaveBeenCalledTimes(7)
+    expect(getServerCapabilitySnapshot()().retryTimer).toBeNull()
+  })
+
+  it('retryServerRemotePolicy resolves immediately after the bounded retries are exhausted', async () => {
+    vi.useFakeTimers()
+    await rejectThroughBoundedRetries()
+
+    mockFetch.mockResolvedValue(
+      jsonResponse({ status: 'ok', allowRemoteWrites: true, remotePolicy: 'unrestricted' })
+    )
+    retryServerRemotePolicy()
+    await flushMicrotasks()
+
+    expect(serverRemotePolicy()).toBe('unrestricted')
+    expect(serverAdmitsRemoteWrites()).toBe(true)
+    expect(mockFetch).toHaveBeenCalledTimes(7)
+    expect(getServerCapabilitySnapshot()().retryTimer).toBeNull()
   })
 
   it('retries after a failed fetch (manual re-prime)', async () => {

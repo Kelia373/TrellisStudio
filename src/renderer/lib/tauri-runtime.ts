@@ -41,11 +41,11 @@ type ServerCapabilityState = {
   remotePolicy: ServerRemotePolicy
   inFlight: boolean
   resolved: boolean
-  /** Bounded backoff retry timer (cleared on success/reset). `null` when no
-   * retry is pending. Tracks the `setTimeout` handle so a reset or a
-   * successful resolution can clear it. */
+  /** Retry timer (cleared on success/reset). `null` when no retry is pending.
+   * Tracks the `setTimeout` handle so a reset or a successful resolution can
+   * clear it. */
   retryTimer: number | null
-  /** Retry attempt count (bounded — caps the backoff). */
+  /** Retry attempt count (the backoff is bounded; slow retries continue after it). */
   retryCount: number
 }
 type HealthBody = {
@@ -114,6 +114,21 @@ export function isStandaloneServer(): boolean {
  * `'unresolved'` while no trustworthy `/health` answer has arrived. */
 export function serverRemotePolicy(): ServerRemotePolicy {
   return serverCapability.remotePolicy
+}
+
+/** Retry the `/health` probe immediately, cancelling any pending backoff timer.
+ * Used by user-facing retry actions so a recovery does not wait for the slow
+ * interval. */
+export function retryServerRemotePolicy(): void {
+  if (isTauriContext() || serverCapability.inFlight) return
+  clearRetryTimer()
+  serverCapability = {
+    ...serverCapability,
+    resolved: false,
+    retryTimer: null,
+    retryCount: 0
+  }
+  primeServerCapability()
 }
 
 /** Prime the remote-write admission cache from `GET /health`. No-op on desktop
@@ -210,17 +225,7 @@ export function primeServerCapability(): void {
           source: 'tauri-runtime.primeServerCapability',
           message: `/health returned invalid payload: status=${String(body?.status)} allowRemoteWrites=${String(body?.allowRemoteWrites)}`
         })
-        clearRetryTimer()
-        serverCapability = {
-          admitted: false,
-          caseInsensitivePaths: true,
-          standaloneServer: false,
-          remotePolicy: 'unresolved',
-          inFlight: false,
-          resolved: true,
-          retryTimer: null,
-          retryCount: 0
-        }
+        markServerCapabilityProbeFailed()
       }
       notifyServerCapabilitySubscribers()
     })
@@ -233,38 +238,49 @@ export function primeServerCapability(): void {
         source: 'tauri-runtime.primeServerCapability',
         message: `/health fetch failed: ${err instanceof Error ? err.message : String(err)}`
       })
-      const nextCount = serverCapability.retryCount + 1
-      serverCapability = {
-        admitted: false,
-        caseInsensitivePaths: true,
-        standaloneServer: false,
-        remotePolicy: 'unresolved',
-        inFlight: false,
-        resolved: false,
-        retryTimer: scheduleRetry(nextCount),
-        retryCount: nextCount
-      }
+      markServerCapabilityProbeFailed()
       notifyServerCapabilitySubscribers()
     })
 }
 
-/** Maximum retry attempts before giving up (fail-closed permanently). */
+/** Maximum bounded-backoff retries before switching to the slow interval. */
 const MAX_RETRY_ATTEMPTS = 5
+/** Fixed delay for retries after the bounded backoff is exhausted. */
+const SLOW_RETRY_DELAY_MS = 30000
 
 /** Clear any pending retry timer. */
 function clearRetryTimer(): void {
   clearTimeout(serverCapability.retryTimer ?? undefined)
 }
 
-/** Schedule a bounded backoff retry. Returns the timer handle (cleared on
- * success/reset). Exponential backoff: 2s, 4s, 8s, 16s, 32s — capped at
- * MAX_RETRY_ATTEMPTS (then fail-closed permanently). */
-function scheduleRetry(count: number): number | null {
-  if (count > MAX_RETRY_ATTEMPTS) return null
-  const delayMs = Math.min(2000 * 2 ** (count - 1), 32000)
-  return setTimeout(() => {
+function markServerCapabilityProbeFailed(): void {
+  clearRetryTimer()
+  const nextCount = serverCapability.retryCount + 1
+  serverCapability = {
+    admitted: false,
+    caseInsensitivePaths: true,
+    standaloneServer: false,
+    remotePolicy: 'unresolved',
+    inFlight: false,
+    resolved: false,
+    retryTimer: scheduleRetry(nextCount),
+    retryCount: nextCount
+  }
+}
+
+/** Schedule the next retry. Exponential backoff: 2s, 4s, 8s, 16s, 32s; after
+ * those automatic retries are exhausted, keep probing every 30s rather than
+ * leaving the controls disabled until reload. */
+function scheduleRetry(count: number): number {
+  const delayMs =
+    count > MAX_RETRY_ATTEMPTS ? SLOW_RETRY_DELAY_MS : Math.min(2000 * 2 ** (count - 1), 32000)
+  const timer = setTimeout(() => {
+    if (serverCapability.retryTimer === timer) {
+      serverCapability = { ...serverCapability, retryTimer: null }
+    }
     primeServerCapability()
   }, delayMs)
+  return timer
 }
 
 export function __resetServerCapabilityCache(): void {

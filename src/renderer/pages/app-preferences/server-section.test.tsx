@@ -11,13 +11,18 @@ import type { ServerSetupAnswers } from '@shared/types/server-setup.types'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { api, tauriRef, remotePolicyRef } = vi.hoisted(() => ({
+const { api, tauriRef, remotePolicyRef, retryServerRemotePolicyMock } = vi.hoisted(() => ({
   api: { getServerConfig: vi.fn(), validate: vi.fn(), applyServerConfig: vi.fn() },
   tauriRef: { current: false },
-  remotePolicyRef: { current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' }
+  remotePolicyRef: { current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' },
+  retryServerRemotePolicyMock: vi.fn()
 }))
 
-vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: () => tauriRef.current }))
+vi.mock('@/lib/tauri-runtime', () => ({
+  isTauriContext: () => tauriRef.current,
+  primeServerCapability: vi.fn(),
+  retryServerRemotePolicy: () => retryServerRemotePolicyMock()
+}))
 vi.mock('@/hooks/use-server-admits-remote-writes', () => ({
   useServerAdmitsRemoteWrites: () => true
 }))
@@ -131,6 +136,7 @@ describe('ServerSection', () => {
       expect(screen.getByText('Could not load the server settings.')).toBeInTheDocument()
     )
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(retryServerRemotePolicyMock).toHaveBeenCalledTimes(1)
     await waitFor(() =>
       expect(screen.getByRole('form', { name: 'Server settings' })).toBeInTheDocument()
     )

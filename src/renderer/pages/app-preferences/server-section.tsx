@@ -31,7 +31,7 @@ import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-wr
 import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
 import { shareLinkAllowsWrites } from '@/lib/server-qr-url'
-import { isTauriContext } from '@/lib/tauri-runtime'
+import { isTauriContext, retryServerRemotePolicy } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { webSetupApi } from '@/lib/web-setup-api'
 
@@ -131,7 +131,10 @@ function ServerSectionInner(): React.JSX.Element {
                 type="button"
                 size="xs"
                 variant="secondary"
-                onClick={() => setAttempt((n) => n + 1)}
+                onClick={() => {
+                  retryServerRemotePolicy()
+                  setAttempt((n) => n + 1)
+                }}
               >
                 Try again
               </Button>

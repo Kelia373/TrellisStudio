@@ -3,18 +3,25 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
-const { tauriRef, standaloneRef, getServerConfigMock, mockToken, remotePolicyRef } = vi.hoisted(
-  () => ({
-    tauriRef: { current: false },
-    standaloneRef: { current: true },
-    getServerConfigMock: vi.fn(),
-    mockToken: vi.fn((): string | null => 'tok-abc'),
-    remotePolicyRef: { current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' }
-  })
-)
+const {
+  tauriRef,
+  standaloneRef,
+  getServerConfigMock,
+  mockToken,
+  remotePolicyRef,
+  retryServerRemotePolicyMock
+} = vi.hoisted(() => ({
+  tauriRef: { current: false },
+  standaloneRef: { current: true },
+  getServerConfigMock: vi.fn(),
+  mockToken: vi.fn((): string | null => 'tok-abc'),
+  remotePolicyRef: { current: 'unrestricted' as 'unrestricted' | 'view-only' | 'off' },
+  retryServerRemotePolicyMock: vi.fn()
+}))
 
 vi.mock('@/lib/tauri-runtime', () => ({
-  isTauriContext: () => tauriRef.current
+  isTauriContext: () => tauriRef.current,
+  retryServerRemotePolicy: () => retryServerRemotePolicyMock()
 }))
 vi.mock('@/hooks/use-is-standalone-server', () => ({
   useIsStandaloneServer: () => !tauriRef.current && standaloneRef.current
@@ -126,6 +133,27 @@ describe('ServerQrPopover', () => {
     )
     expect(screen.queryByTestId('server-qr')).toBeNull()
     expect(screen.getByRole('button', { name: 'Copy server link' })).toBeDisabled()
+  })
+
+  it('retrying a config load also retries the unresolved remote policy probe', async () => {
+    getServerConfigMock
+      .mockReset()
+      .mockResolvedValueOnce({ success: false, error: 'nope', code: 'HTTP 503' })
+      .mockResolvedValueOnce({
+        success: true,
+        data: { config: CONFIG, lanHost: '192.168.1.42' }
+      })
+    renderPopover()
+    fireEvent.click(screen.getByRole('button', { name: 'Show server QR code' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('Could not load the server address.')).toBeInTheDocument()
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(retryServerRemotePolicyMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.getByTestId('server-qr')).toBeInTheDocument())
+    expect(getServerConfigMock).toHaveBeenCalledTimes(2)
   })
 
   it('warns for view access when a loopback browser substitutes a LAN host', async () => {
