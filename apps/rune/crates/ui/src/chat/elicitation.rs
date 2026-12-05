@@ -146,9 +146,10 @@ pub fn number_chars(raw: &str) -> Option<String> {
 /// React passes `step={1}` for an integer and no `step` for a number (the default, also 1), and no
 /// `min`/`max`, so the step base is 0 and nothing clamps. A value on the grid moves one step; a
 /// value off it (`2.5`) snaps to the nearest grid value in the arrow's direction (Down 2, Up 3).
-/// An empty field steps from 0.
+/// An empty field, or text that is not a number yet (`-`, `1e`), steps from 0, as the browser
+/// treats an unconvertible value as zero.
 pub fn number_step(raw: &str, up: bool) -> Option<String> {
-    let n = if raw.trim().is_empty() { 0.0 } else { raw.trim().parse::<f64>().ok().filter(|n| n.is_finite())? };
+    let n = raw.trim().parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.0);
     let next = match (n.fract() == 0.0, up) {
         (true, true) => n + 1.0,
         (true, false) => n - 1.0,

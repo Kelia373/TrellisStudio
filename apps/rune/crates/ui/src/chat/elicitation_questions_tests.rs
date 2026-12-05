@@ -123,7 +123,7 @@ fn number_fields_keep_numbers_and_step_with_arrows() {
     assert_eq!(number_step("", false), Some("-1".into()));
     assert_eq!(number_step("-1", false), Some("-2".into()));
     assert_eq!(number_step("3", true), Some("4".into()));
-    assert_eq!(number_step("abc", true), None);
+    assert_eq!(number_step("abc", true), Some("1".into()), "unconvertible text steps from 0");
 }
 
 /// The browser snaps an off-grid value to the `step=1` grid (base 0) in the arrow's direction,
@@ -136,7 +136,8 @@ fn arrows_snap_an_off_grid_number_to_the_step_grid() {
     assert_eq!(number_step("-2.5", true), Some("-2".into()));
     assert_eq!(number_step(" 0.1 ", false), Some("0".into()));
     assert_eq!(number_step("1e-3", true), Some("1".into()));
-    assert_eq!(number_step("abc", true), None);
+    assert_eq!(number_step("-", true), Some("1".into()), "a lone minus steps from 0");
+    assert_eq!(number_step("1e", false), Some("-1".into()), "an unfinished exponent steps from 0");
 }
 
 #[test]
