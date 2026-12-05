@@ -38,6 +38,8 @@ mod composer_fold_tests;
 #[cfg(test)]
 mod composer_slash_tests;
 #[cfg(test)]
+mod composer_mentions_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -79,6 +81,7 @@ mod composer;
 mod composer_agents;
 mod composer_attach;
 mod composer_fold;
+mod composer_mentions;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -641,6 +644,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.link_previews_tick();
     state.project_icons_tick();
     state.read_agents();
+    let (mention_search_changed, next_mention_search) = state.mention_search_tick();
+    changed |= mention_search_changed;
     state.custom_agent_icon_tick();
     state.subagents_tick();
     changed |= state.flush_chat();
@@ -735,6 +740,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_agents,
         next_sheet,
         next_completion,
+        next_mention_search,
         next_automation,
         next_preview,
         next_canvas,

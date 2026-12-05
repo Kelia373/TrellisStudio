@@ -1,0 +1,213 @@
+use client::ws::Command;
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsError, WsRequestType};
+use ui::composer::menu::{self, Item, Row};
+
+use crate::composer::Host;
+use crate::composer_mentions::{MentionRecents, mention_recents_partition, mention_search_path};
+use crate::composer_tests::chat;
+
+fn store_keys(s: &crate::State, kind: WsRequestType) -> Vec<String> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { kind: got, payload, .. } if *got == kind => payload.get("key").and_then(Value::as_str).map(str::to_owned),
+            _ => None,
+        })
+        .collect()
+}
+
+fn store_writes(s: &crate::State) -> Vec<(String, Value)> {
+    s.sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call { kind: WsRequestType::StoreWrite, payload, .. } => Some((
+                payload.get("key").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                payload.get("value").cloned().unwrap_or(Value::Null),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn mention_file_search_debounces_requeries_and_drops_stale_answers() {
+    let (mut s, host) = chat();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    s.draft_mut(&host).edit.insert("@ru");
+    s.composer_changed(&host);
+    {
+        let search = &s.draft(&host).expect("draft").mention_search;
+        assert_eq!(search.query, "ru");
+        assert_eq!(search.root.as_deref(), Some(root.as_str()));
+        assert_eq!(search.due, Some(0.18), "a two-character query uses the long debounce");
+    }
+    assert_eq!(
+        mention_search_path(&root, "ru"),
+        "/search/file-names?root=%2Fw%2Falpha&query=ru&includeIgnored=true",
+        "the GET route and encoding match the web facade"
+    );
+    let (changed, next) = s.mention_search_tick();
+    assert!(!changed, "the debounce has not elapsed");
+    assert_eq!(next, Some(0.18));
+    s.now = 0.18;
+    let (changed, next) = s.mention_search_tick();
+    assert!(changed, "the due search fires");
+    assert_eq!(next, None);
+    assert!(!s.draft(&host).expect("draft").mention_search.pending, "without a host the fired search is not left loading");
+
+    s.draft_mut(&host).edit.clear();
+    s.draft_mut(&host).edit.insert("@rus");
+    s.composer_changed(&host);
+    let generation = s.draft(&host).expect("draft").mention_search.generation;
+    assert_eq!(s.draft(&host).expect("draft").mention_search.due, Some(0.27), "three characters use the short debounce");
+    {
+        let search = &mut s.draft_mut(&host).mention_search;
+        search.pending = true;
+    }
+    s.mention_searched(
+        &host,
+        generation - 1,
+        &root,
+        Ok(json!({ "files": [{ "path": "stale.rs", "kind": "file", "ignored": false }], "truncated": false })),
+    );
+    assert!(s.draft(&host).expect("draft").mention_search.pending, "an older generation cannot settle the current search");
+    assert!(s.draft(&host).expect("draft").mention_search.matches.is_empty());
+    s.mention_searched(
+        &host,
+        generation,
+        &root,
+        Ok(json!({ "files": [
+            { "path": "src/main.rs", "kind": "file", "ignored": false },
+            { "path": "src", "kind": "dir", "ignored": false }
+        ], "truncated": false })),
+    );
+    let search = &s.draft(&host).expect("draft").mention_search;
+    assert!(!search.pending);
+    assert_eq!(search.matches.len(), 2, "file-name hits keep files and directories");
+    assert_eq!(search.matches[0].abs_path, format!("{root}/src/main.rs"));
+    assert_eq!(search.matches[1].abs_path, format!("{root}/src/"));
+}
+
+#[test]
+fn mention_file_hits_render_files_then_folders_in_root_and_explorer() {
+    let (mut s, host) = chat();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    let file = menu::Entry {
+        name: "main.rs".into(),
+        rel_path: "src/main.rs".into(),
+        abs_path: format!("{root}/src/main.rs"),
+        dir: false,
+        ignored: false,
+    };
+    let dir = menu::Entry {
+        name: "src".into(),
+        rel_path: "src".into(),
+        abs_path: format!("{root}/src/"),
+        dir: true,
+        ignored: false,
+    };
+    s.draft_mut(&host).edit.insert("@mai");
+    s.draft_mut(&host).mention_search.matches = vec![file.clone(), dir.clone()];
+    let view = s.menu_view(&host).expect("root mention menu");
+    let headings: Vec<Option<&str>> = view.sections.iter().map(|section| section.heading.as_deref()).collect();
+    assert_eq!(headings, [Some("Files"), Some("Folders")]);
+    assert_eq!(view.sections[0].items[0].description.as_deref(), Some("src/main.rs"));
+    assert_eq!(view.sections[1].items[0].description.as_deref(), Some("src"));
+    assert!(matches!(view.sections[1].items[0].row, Row::Dir(_)));
+
+    s.draft_mut(&host).mention_search.matches.clear();
+    s.draft_mut(&host).mention_search.pending = true;
+    assert_eq!(s.menu_view(&host).expect("loading mention menu").empty, menu::MENTION_SEARCHING);
+    s.draft_mut(&host).mention_search.pending = false;
+    assert_eq!(s.menu_view(&host).expect("empty mention menu").empty, menu::MENTION_EMPTY);
+
+    s.draft_mut(&host).mention_search.matches = vec![file, dir];
+    s.draft_mut(&host).panel = menu::Panel::Explorer(root);
+    let view = s.menu_view(&host).expect("explorer mention menu");
+    let headings: Vec<Option<&str>> = view.sections.iter().map(|section| section.heading.as_deref()).collect();
+    assert_eq!(headings, [Some("Files"), Some("Folders")], "an Explorer query searches the project, not the open folder");
+}
+
+#[test]
+fn mention_recents_read_scoped_then_legacy_and_render_at_the_explorer_root() {
+    let (mut s, host) = chat();
+    s.device_id = "dev-1".into();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    s.draft_mut(&host).edit.insert("@");
+    s.composer_changed(&host);
+    let scoped_key = "device/dev-1/acp/mention-recents/p-a%00%2Fw%2Falpha";
+    assert!(
+        store_keys(&s, WsRequestType::StoreRead).iter().any(|key| key == scoped_key),
+        "the scoped recents key is read once the mention menu opens"
+    );
+
+    let partition = mention_recents_partition("p-a", &root);
+    s.mention_recents_read(
+        partition.clone(),
+        false,
+        Err(WsError { code: "KEY_NOT_FOUND".into(), message: "missing".into(), details: None }),
+    );
+    assert!(
+        store_keys(&s, WsRequestType::StoreRead).iter().any(|key| key == "device/dev-1/acp/mention-recents"),
+        "a missing scoped key falls back to the legacy map"
+    );
+    let mut legacy = serde_json::Map::new();
+    legacy.insert(
+        partition.clone(),
+        json!([
+            { "relPath": "src/main.rs", "name": "main.rs", "ignored": false },
+            { "relPath": "src", "name": "src", "ignored": false, "kind": "dir" }
+        ]),
+    );
+    s.mention_recents_read(
+        partition.clone(),
+        true,
+        Ok(Some(json!({ "revision": 3, "value": Value::Object(legacy) }))),
+    );
+    let recents = &s.composer.mention_recents[&partition].entries;
+    assert_eq!(recents.len(), 2);
+    assert_eq!(recents[0].abs_path, format!("{root}/src/main.rs"));
+    assert_eq!(recents[1].abs_path, format!("{root}/src/"));
+
+    s.composer.listings.insert(root.clone(), menu::Listing::Ready(Vec::new()));
+    s.draft_mut(&host).panel = menu::Panel::Explorer(root.clone());
+    let view = s.menu_view(&host).expect("explorer root menu");
+    assert_eq!(view.sections[0].heading.as_deref(), Some("Recent"));
+    assert_eq!(view.sections[0].items[0].description.as_deref(), Some("src/main.rs"));
+    assert_eq!(view.sections[1].heading.as_deref(), Some("alpha/"));
+}
+
+#[test]
+fn picking_a_file_pushes_a_deduped_recent_and_writes_the_scoped_device_key() {
+    let (mut s, host) = chat();
+    s.device_id = "dev-1".into();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    let partition = mention_recents_partition("p-a", &root);
+    let stale = menu::Entry {
+        name: "main.rs".into(),
+        rel_path: "src/main.rs".into(),
+        abs_path: format!("{root}/src/main.rs"),
+        dir: false,
+        ignored: false,
+    };
+    s.composer.mention_recents.insert(partition.clone(), MentionRecents { entries: vec![stale.clone()] });
+    s.draft_mut(&host).edit.insert("@mai");
+    let item = Item { label: "main.rs".into(), description: Some("src/main.rs".into()), row: Row::File(stale) };
+    let mut tx = rune::Tx::default();
+    s.composer_pick(&host, &item, &mut tx);
+    let entries = &s.composer.mention_recents[&partition].entries;
+    assert_eq!(entries.len(), 1, "the same file moves to the front instead of duplicating");
+    let writes = store_writes(&s);
+    let write = writes
+        .iter()
+        .find(|(key, _)| key == "device/dev-1/acp/mention-recents/p-a%00%2Fw%2Falpha")
+        .expect("the scoped recents write");
+    assert_eq!(
+        model::persistence::unwrap_stored(write.1.clone()),
+        json!([{ "relPath": "src/main.rs", "name": "main.rs", "ignored": false }]),
+        "files omit kind in the stored shape"
+    );
+}
