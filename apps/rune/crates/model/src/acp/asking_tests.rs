@@ -87,3 +87,16 @@ fn the_chats_own_agent_or_a_settled_child_is_not_a_sub_agent_asking() {
     apply(&mut s, dispatch("idle", None, 11));
     assert_eq!(s.asking_subagent("chat-1", "child-codex"), None, "a settled child no longer asks");
 }
+
+#[test]
+fn bidi_and_zero_width_marks_never_reach_the_card() {
+    let mut s = state();
+    let mut event = dispatch("running", None, 10);
+    let record = &mut event["_onToolCall"][0]["toolCall"]["_meta"]["termul/subagent"];
+    record["agent"]["name"] = json!("Co\u{202E}xedoc\u{200B}");
+    record["title"] = json!("Fix\u{2066} the\u{0007} router");
+    apply(&mut s, event);
+    let asking = s.asking_subagent("chat-1", "child-codex").expect("the child asks");
+    assert_eq!(asking.name, "Coxedoc");
+    assert_eq!(asking.title, "Fix the router");
+}

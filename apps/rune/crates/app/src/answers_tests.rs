@@ -320,6 +320,10 @@ fn a_phone_ignores_a_tap_on_a_permission_in_its_first_400_ms() {
         true
     });
     rt.frame(0.4);
+    // Pin the stamp to now, so the tap below lands in the window however slow the runner.
+    let now = ui::chat::subagents::now_ms();
+    rt.state.chat.reader.picks.stamp_shown(&[], now);
+    rt.state.chat.reader.picks.stamp_shown(&["perm-1".to_owned()], now);
     tap(&mut rt, "permission-option-allow-once");
     assert!(sent(&rt.state, WsRequestType::RespondPermission).is_empty(), "a tap as the prompt appears is ignored");
     // 500 ms on screen.

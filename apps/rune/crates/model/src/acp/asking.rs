@@ -36,12 +36,22 @@ impl State {
                 return None;
             }
             Some(AskingChild {
-                name: text(agent, "name").unwrap_or_default(),
+                name: shown(&text(agent, "name").unwrap_or_default()),
                 agent_id: agent_id.to_owned(),
                 config_id: text(agent, "configId"),
-                title: text(record, "title").unwrap_or_default(),
+                title: shown(&text(record, "title").unwrap_or_default()),
                 worktree: record.pointer("/workspace/mode").and_then(Value::as_str) == Some("worktree"),
             })
         })
     }
+}
+
+/// The agent-supplied name or title as the approval shows it: without the bidi controls,
+/// zero-width marks and control characters that could make the asking identity read as
+/// something else.
+fn shown(raw: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}')
+    };
+    raw.chars().filter(|c| !hidden(*c)).collect()
 }

@@ -156,24 +156,26 @@ impl State {
         true
     }
 
-    /// Stamps the permission requests on screen for the phone's tap guard
-    /// (`APPROVAL_ACTIVATION_GUARD_MS`): the chat the active pane or quick chat shows, while
-    /// the window is visible. One that leaves the screen is stamped again when it returns.
+    /// Stamps the permission request on screen for the phone's tap guard
+    /// (`APPROVAL_ACTIVATION_GUARD_MS`): the one card the shown chat (the quick chat, else the
+    /// active pane's) draws, while the window is visible. One that leaves the screen is
+    /// stamped again when it returns.
     pub(crate) fn approval_guard_tick(&mut self, window_visible: bool) {
-        let mut sessions: Vec<String> = Vec::new();
-        if window_visible {
-            sessions.extend(crate::view::active_chat_session(self));
-            if let Some(model::workspace::Tab::AgentChat { session_id, .. }) = self.quick_chat_tab() {
-                sessions.push(session_id);
+        let shown = if !window_visible {
+            None
+        } else if self.new_chat.quick.is_some() {
+            match self.quick_chat_tab() {
+                Some(model::workspace::Tab::AgentChat { session_id, .. }) => Some(session_id),
+                _ => None,
             }
-        }
-        let visible: Vec<String> = self
-            .chat
-            .acp
-            .pending_permissions
-            .values()
-            .filter(|p| sessions.contains(&p.session_id))
+        } else {
+            crate::view::active_chat_session(self)
+        };
+        // `composer_view` draws the first pending request of the chat.
+        let visible: Vec<String> = shown
+            .and_then(|id| self.chat.acp.pending_permissions.values().find(|p| p.session_id == id))
             .map(|p| p.request_id.clone())
+            .into_iter()
             .collect();
         self.chat.reader.picks.stamp_shown(&visible, ui::chat::subagents::now_ms());
     }
