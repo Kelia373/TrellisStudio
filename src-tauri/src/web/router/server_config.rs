@@ -466,7 +466,7 @@ pub(super) async fn server_tunnel_post(
         }
         Err(error) => {
             tracing::warn!(target: "termul::web::router", "tunnel address save failed");
-            Json(IpcBody::<serde_json::Value>::err(error, "REMOTE_TUNNEL_FAILED"))
+            Json(IpcBody::<serde_json::Value>::err(error.into_message(), "REMOTE_TUNNEL_FAILED"))
                 .into_response()
         }
     }
