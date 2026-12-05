@@ -312,6 +312,48 @@ fn scan_for_accepts_a_registered_connection_line() {
     assert_eq!(ScanFor::QuickUrl.scan("Registered tunnel connection"), None);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn named_mode_reports_the_stable_url_through_three_start_stop_cycles() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("cloudflared-fake");
+    std::fs::write(
+        &fake,
+        concat!(
+            "#!/bin/sh\n",
+            "sleep 1\n",
+            "printf '%s\\n' '2026-10-03T00:00:00Z INF Registered tunnel connection connIndex=0'\n",
+            "exec sleep 1000\n",
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mode = super::super::tunnel_config::TunnelMode::Named {
+        tunnel_id: "example-id".into(),
+        credentials_file: "/credentials.json".into(),
+        hostname: "troupe.example.com".into(),
+    };
+    let binary = fake.to_str().expect("fake cloudflared path is utf-8");
+
+    for _ in 0..3 {
+        let started_at = std::time::Instant::now();
+        let mut started = start_configured_tunnel_inner(&mode, 8191, Some(binary))
+            .await
+            .unwrap();
+        assert!(
+            started_at.elapsed() >= std::time::Duration::from_millis(500),
+            "start returned before the delayed registered-connection line"
+        );
+        assert_eq!(started.url, "https://troupe.example.com");
+        assert!(started.uses_cloudflared);
+        let mut child = started.child.take().expect("named mode spawns cloudflared");
+        child.kill().await.expect("stop fake cloudflared");
+        child.wait().await.expect("reap fake cloudflared");
+    }
+}
+
 #[tokio::test]
 async fn external_mode_reports_its_url_without_a_process() {
     let mode = super::super::tunnel_config::TunnelMode::External {

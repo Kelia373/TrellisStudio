@@ -367,6 +367,14 @@ async fn start_quick_tunnel_on(port: u16, config: &std::path::Path) -> Result<Qu
 /// Start the configured tunnel mode. Quick and Named both use the isolated
 /// config; External is already a complete public URL and spawns nothing.
 pub async fn start_configured_tunnel(mode: &TunnelMode, port: u16) -> Result<TunnelStart, String> {
+    start_configured_tunnel_inner(mode, port, None).await
+}
+
+async fn start_configured_tunnel_inner(
+    mode: &TunnelMode,
+    port: u16,
+    binary_path: Option<&str>,
+) -> Result<TunnelStart, String> {
     match mode {
         TunnelMode::Quick => {
             let tunnel = start_quick_tunnel(port).await?;
@@ -381,7 +389,19 @@ pub async fn start_configured_tunnel(mode: &TunnelMode, port: u16) -> Result<Tun
             credentials_file,
             hostname,
         } => {
-            let tunnel = start_named_tunnel(port, tunnel_id, credentials_file, hostname).await?;
+            let tunnel = match binary_path {
+                Some(binary_path) => {
+                    start_named_tunnel_with_binary(
+                        port,
+                        tunnel_id,
+                        credentials_file,
+                        hostname,
+                        binary_path,
+                    )
+                    .await?
+                }
+                None => start_named_tunnel(port, tunnel_id, credentials_file, hostname).await?,
+            };
             Ok(TunnelStart {
                 url: tunnel.url,
                 child: Some(tunnel.child),
@@ -404,10 +424,33 @@ async fn start_named_tunnel(
     credentials_file: &str,
     hostname: &str,
 ) -> Result<QuickTunnel, String> {
+    let binary_path = detect_cloudflared_path();
+    start_named_tunnel_with_binary(
+        port,
+        tunnel_id,
+        credentials_file,
+        hostname,
+        &binary_path,
+    )
+    .await
+}
+
+async fn start_named_tunnel_with_binary(
+    port: u16,
+    tunnel_id: &str,
+    credentials_file: &str,
+    hostname: &str,
+    binary_path: &str,
+) -> Result<QuickTunnel, String> {
     let config = write_isolated_config()?;
     let args = named_tunnel_args(port, &config, credentials_file, tunnel_id);
     let started = async {
-        let (_ready, child) = spawn_cloudflared_and_wait(args, ScanFor::RegisteredConnection).await?;
+        let (_ready, child) = spawn_cloudflared_and_wait_with_binary(
+            args,
+            ScanFor::RegisteredConnection,
+            binary_path,
+        )
+        .await?;
         log::info!("cloudflared named tunnel connection registered for https://{hostname}");
         Ok(QuickTunnel {
             url: format!("https://{hostname}"),
@@ -425,7 +468,15 @@ async fn spawn_cloudflared_and_wait(
     scan_for: ScanFor,
 ) -> Result<(String, Child), String> {
     let path = detect_cloudflared_path();
-    let mut command = Command::new(&path);
+    spawn_cloudflared_and_wait_with_binary(args, scan_for, &path).await
+}
+
+async fn spawn_cloudflared_and_wait_with_binary(
+    args: Vec<String>,
+    scan_for: ScanFor,
+    path: &str,
+) -> Result<(String, Child), String> {
+    let mut command = Command::new(path);
     command
         .args(args)
         .stdin(std::process::Stdio::null())
