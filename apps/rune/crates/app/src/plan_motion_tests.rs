@@ -122,3 +122,20 @@ fn a_new_plan_opens_a_plan_the_reader_folded() {
     settle(&mut rt);
     assert!(present(&rt, "plan-body-chat-1"), "a new plan opens again");
 }
+
+#[test]
+fn the_body_folds_on_the_accordion_glide() {
+    let mut rt = chat(false);
+    send_plan(&mut rt, first_plan());
+    settle(&mut rt);
+    let height = |rt: &Runtime<State>| rt.presented("plan-chat-1").expect("the card is drawn").0[3];
+    let (open, bar) = (height(&rt), rt.presented("plan-toggle-chat-1").expect("the bar").0[3]);
+    tap(&mut rt, "plan-toggle-chat-1");
+    let shutting = height(&rt);
+    assert!(shutting < open - 1.0 && shutting > bar + 1.0, "the card shuts over time: {bar} < {shutting} < {open}");
+    settle(&mut rt);
+    assert!((height(&rt) - bar).abs() < 1.5, "then shows only the bar");
+    tap(&mut rt, "plan-toggle-chat-1");
+    let opening = height(&rt);
+    assert!(opening > bar + 1.0 && opening < open - 1.0, "and opens over time: {bar} < {opening} < {open}");
+}

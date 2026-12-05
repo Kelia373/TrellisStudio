@@ -237,6 +237,8 @@ pub fn panel<S: 'static>(t: &'static Tokens, session: &str, entries: &[PlanEntry
         .fill(c.card.alpha(0.3))
         // The card's height follows the body on the accordion's spring (`CollapseExpandMotion`).
         .motion(disclosure(t).enter)
+        // The dock carries the entrance (`motion.div`); the card has none of its own.
+        .transition(Transition::none())
         .child(bar);
     if !collapsed {
         let mut seen: Vec<String> = Vec::new();
@@ -285,14 +287,17 @@ pub fn panel<S: 'static>(t: &'static Tokens, session: &str, entries: &[PlanEntry
                 .child(col().w_full().px(8.0).pb(6.0).pt(2.0).children(rows.collect::<Vec<_>>())),
         );
     }
-    row()
+    let dock = row()
         .key(format!("plan-dock-{session}"))
         .w_full()
         .justify_center()
         .px(if phone { 12.0 } else { 20.0 })
         .py(8.0)
         .transition(card_transition(still))
-        .child(card)
+        .child(card);
+    // Reduced motion: everything in the panel lands at once (`duration: 0`), wrappers included,
+    // which would otherwise play the toolkit's default fade as they mount.
+    if still { dock.instant_changes() } else { dock }
 }
 
 #[cfg(test)]
