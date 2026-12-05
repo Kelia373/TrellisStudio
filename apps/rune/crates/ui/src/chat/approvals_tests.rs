@@ -16,10 +16,14 @@ fn the_guard_holds_for_400_ms_from_when_the_request_showed() {
 }
 
 #[test]
-fn forgetting_a_question_restores_it() {
+fn forgetting_a_question_clears_its_picks_text_and_fold() {
     let mut picks = Picks::default();
+    picks.toggle("q-1", "main", false);
+    picks.other("q-1").text = "something else".into();
     picks.set_minimized("q-1", true);
     assert!(picks.is_minimized("q-1"));
     picks.forget("q-1");
     assert!(!picks.is_minimized("q-1"));
+    assert!(picks.of("q-1").is_empty(), "the pick goes");
+    assert!(picks.other_of("q-1").is_none(), "the typed answer goes");
 }

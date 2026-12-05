@@ -32,7 +32,7 @@ impl State {
             if text(agent, "agentId").as_deref() != Some(agent_id) {
                 return None;
             }
-            if !matches!(record.get("activity").and_then(Value::as_str), Some("running" | "requires_action")) {
+            if !super::session::is_active(record) {
                 return None;
             }
             Some(AskingChild {
