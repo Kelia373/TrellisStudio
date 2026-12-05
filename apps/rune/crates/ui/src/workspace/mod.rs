@@ -155,10 +155,10 @@ pub struct TabDrag {
 /// Pointer travel before a press becomes a drag: rune's click slop (`CLICK_SLOP`, 4 pt).
 pub(crate) const SLOP: f32 = 4.0;
 
-/// The press has travelled `(dx, dy)` past the slop: more than [`SLOP`] on either axis, rune's
+/// The press has travelled `(dx, dy)` past the slop: more than `SLOP` on either axis, rune's
 /// own per-axis click test (`within_slop`). A drag starts exactly when the release stops
 /// counting as a click, so a press never both drags and clicks.
-pub(crate) fn past_slop(dx: f32, dy: f32) -> bool {
+pub fn past_slop(dx: f32, dy: f32) -> bool {
     dx.abs() > SLOP || dy.abs() > SLOP
 }
 

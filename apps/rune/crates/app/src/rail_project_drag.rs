@@ -6,22 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use model::projects::{Event as ProjectEvent, Group, Project};
 use rune::{Drag, Phase, Spring, Tx};
+use ui::workspace::past_slop;
 
 use crate::State;
 
 mod view;
 
 pub(crate) use view::{group_frame, preview_ids, project_frame};
-
-/// Rune cancels a click only past this distance on either axis (`CLICK_SLOP` in the pinned
-/// framework). A rail drag uses the same boundary, rather than framer's straight-line 3 px,
-/// so a press never both lifts for a drop and fires the row's click.
-pub(crate) const CLICK_SLOP: f32 = 4.0;
-
-/// Whether pointer travel is far enough that the framework will suppress the click.
-pub(crate) fn past_click_slop(dx: f32, dy: f32) -> bool {
-    dx.abs() > CLICK_SLOP || dy.abs() > CLICK_SLOP
-}
 
 /// The React lift fallback (`DRAG_LIFT_FALLBACK_MS`). Rune has no spring-completion callback,
 /// so the ordinary settle below is an estimate and this remains the backstop.
@@ -653,7 +644,7 @@ fn drag_event(s: &mut State, start: Start, d: &mut Drag, tx: &mut Tx) {
                 && drag.subject.id() == start.id()
             {
                 drag.point = point;
-                if !drag.moving && past_click_slop(d.dx, d.dy) {
+                if !drag.moving && past_slop(d.dx, d.dy) {
                     drag.moving = true;
                     drag.lift = Lift::Held;
                     crossed = true;
