@@ -3,8 +3,9 @@ use crate::acp::AcpManager;
 use crate::web::project_registry::ProjectSummary;
 use crate::web::sink::WsRelaySink;
 use crate::web::test_pty_manager;
+use crate::web::auth::{WebAuth, WebAuthToken};
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -284,6 +285,108 @@ fn view_only_policy_denies_the_file_write_guard_to_a_remote_token_loopback_peer(
         "/fs/write",
     )
     .expect("remote-token file write must be refused");
+    assert!(!refused.success);
+    assert_eq!(refused.code.as_deref(), Some("FORBIDDEN"));
+}
+
+const HOST_LOCAL_CREDENTIAL: &str = "host-local-test-credential";
+
+fn test_state_with_host_local_credential() -> AppState {
+    let mut state = test_state();
+    let gate = WebAuth::new(WebAuthToken::new("remote-bearer-token").expect("non-empty"));
+    gate.set_host_local_credential(WebAuthToken::new(HOST_LOCAL_CREDENTIAL).expect("non-empty"));
+    state.web_auth = Some(Arc::new(gate));
+    state
+}
+
+fn host_local_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        troupe_protocol::HOST_LOCAL_HEADER,
+        HeaderValue::from_static(HOST_LOCAL_CREDENTIAL),
+    );
+    headers
+}
+
+#[test]
+fn view_only_policy_allows_the_host_local_header_from_direct_loopback() {
+    let state = test_state_with_host_local_credential();
+    let peer = SocketAddr::from(([127, 0, 0, 1], 54321));
+    let headers = host_local_headers();
+    let refused = check_local_only_with_policy_and_headers::<()>(
+        peer,
+        true,
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+        &state,
+        &headers,
+        "/fs/write",
+    );
+    assert!(
+        refused.is_none(),
+        "the desktop app's direct loopback host-local proof must admit its own write"
+    );
+}
+
+#[test]
+fn view_only_policy_refuses_a_proxied_remote_bearer_from_loopback() {
+    let state = test_state_with_host_local_credential();
+    let peer = SocketAddr::from(([127, 0, 0, 1], 54321));
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer remote-bearer-token"),
+    );
+    headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.8"));
+    let refused = check_local_only_with_policy_and_headers::<()>(
+        peer,
+        true,
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+        &state,
+        &headers,
+        "/fs/write",
+    )
+    .expect("remote bearer proof must not become host-local proof");
+    assert!(!refused.success);
+    assert_eq!(refused.code.as_deref(), Some("FORBIDDEN"));
+}
+
+#[test]
+fn view_only_policy_refuses_the_host_local_header_from_a_non_loopback_peer() {
+    let state = test_state_with_host_local_credential();
+    let peer = SocketAddr::from(([192, 0, 2, 8], 54321));
+    let headers = host_local_headers();
+    let refused = check_local_only_with_policy_and_headers::<()>(
+        peer,
+        true,
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+        &state,
+        &headers,
+        "/fs/write",
+    )
+    .expect("host-local proof is loopback-only");
+    assert!(!refused.success);
+    assert_eq!(refused.code.as_deref(), Some("FORBIDDEN"));
+}
+
+#[test]
+fn view_only_policy_refuses_the_host_local_header_when_a_proxy_is_named() {
+    let state = test_state_with_host_local_credential();
+    let peer = SocketAddr::from(([127, 0, 0, 1], 54321));
+    let mut headers = host_local_headers();
+    headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.8"));
+    let refused = check_local_only_with_policy_and_headers::<()>(
+        peer,
+        true,
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+        &state,
+        &headers,
+        "/fs/write",
+    )
+    .expect("proxied requests are not direct loopback requests");
     assert!(!refused.success);
     assert_eq!(refused.code.as_deref(), Some("FORBIDDEN"));
 }
