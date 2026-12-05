@@ -45,7 +45,7 @@ fn stale_registry_generation_loads_empty() {
     };
     stale.save(dir.path()).unwrap();
     let loaded = DeviceRegistry::load(dir.path()).unwrap();
-    assert_eq!(loaded.devices.len(), 0);
+    assert!(loaded.devices.is_empty());
     assert!(loaded.require_approval);
     assert_eq!(loaded.identity_generation, reset.generation);
 }

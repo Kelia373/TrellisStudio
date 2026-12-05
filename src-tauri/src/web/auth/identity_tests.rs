@@ -6,6 +6,11 @@ use crate::web::auth::registry::{Access, Approval, Device};
 fn write_identity(path: &Path, value: &HostIdentity) -> Vec<u8> {
     let bytes = serde_json::to_vec(value).unwrap();
     std::fs::write(path, &bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     bytes
 }
 
@@ -46,7 +51,7 @@ fn identity_restart_reset_and_fail_closed() {
     assert_ne!(reset.public_spki, first.public_spki);
     assert_eq!(reset.generation, 2);
     let registry = DeviceRegistry::load(dir.path()).unwrap();
-    assert_eq!(registry.devices.len(), 0);
+    assert!(registry.devices.is_empty());
     assert!(registry.require_approval);
     let path = dir.path().join("remote/identity.json");
     #[cfg(unix)]
@@ -68,7 +73,7 @@ fn invalid_key_material_is_corrupt_and_untouched() {
     let first = HostIdentity::load_or_create(dir.path(), "Host").unwrap();
     let other = HostIdentity::generate("Other", 1, "host-id".into()).unwrap();
     let path = dir.path().join("remote/identity.json");
-    let cases = vec![
+    let cases = [
         corrupted_identity(&first, "", &first.public_spki),
         corrupted_identity(&first, &first.private_pkcs8, ""),
         corrupted_identity(&first, "!!!", &first.public_spki),
