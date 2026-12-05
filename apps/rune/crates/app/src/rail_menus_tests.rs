@@ -306,6 +306,30 @@ fn a_retry_in_flight_survives_the_first_attempts_refusal() {
 }
 
 #[test]
+fn a_second_success_drops_a_row_an_older_list_put_back() {
+    let mut rt = desktop();
+    let listed = rt.state.chats.list.clone();
+    for _ in 0..2 {
+        secondary(&mut rt, "rail-chat-chat-1");
+        tap(&mut rt, "chat-menu-item10");
+        tap(&mut rt, "confirm");
+    }
+    let sent = call_ids(&rt, WsRequestType::DeleteSession);
+    answer(&mut rt, sent[0].0, Ok(json!(true)));
+    assert!(!present(&rt, "rail-chat-chat-1"));
+    assert_eq!(rt.state.rail.deleting.get("chat-1"), Some(&1), "the other attempt is still counted");
+    // A list read before the delete lands and puts the row back.
+    rt.update_if(|s, _| {
+        s.chats.list = listed.clone();
+        true
+    });
+    rt.frame(0.016);
+    answer(&mut rt, sent[1].0, Ok(json!(false)));
+    assert!(!present(&rt, "rail-chat-chat-1"), "the second success drops it again");
+    assert!(rt.state.rail.deleting.is_empty());
+}
+
+#[test]
 fn an_index_reload_closing_a_tab_keeps_the_row() {
     let mut rt = desktop();
     // `apply_session_index` closes the tab of a chat a snapshot lacks; nothing was deleted.

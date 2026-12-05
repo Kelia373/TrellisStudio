@@ -69,7 +69,7 @@ impl State {
             // a delete the user confirmed, the history is gone, so the row and GitHub links go
             // too; an index reload that closes a tab leaves both.
             Effect::CloseChatTab { session_id } => {
-                if self.rail.deleting.remove(session_id).is_some() {
+                if self.settle_delete(session_id) {
                     self.chats.remove(session_id);
                     self.github_unlink_chat(session_id);
                 }
@@ -155,6 +155,17 @@ impl State {
         None
     }
 
+    /// One confirmed delete of `session_id` settled (`pendingHistoryDeletes`' `finally`): its
+    /// count drops by one and goes at zero. True when the delete was one the user confirmed.
+    fn settle_delete(&mut self, session_id: &str) -> bool {
+        let Some(count) = self.rail.deleting.get_mut(session_id) else { return false };
+        *count -= 1;
+        if *count == 0 {
+            self.rail.deleting.remove(session_id);
+        }
+        true
+    }
+
     /// The host's answer to a session close: the model finishes the close either way.
     pub(crate) fn session_command_settled(&mut self, effect: Effect, result: Result<Option<Value>, WsError>) {
         match result {
@@ -163,12 +174,7 @@ impl State {
                 log::warn!("[chat] a session close or delete was refused: {}", e.code);
                 // `deleteConversation`'s failure toast: the row stays, so say why.
                 if let Effect::DeleteSessionPayload { session_id } = &effect {
-                    if let Some(count) = self.rail.deleting.get_mut(session_id) {
-                        *count -= 1;
-                        if *count == 0 {
-                            self.rail.deleting.remove(session_id);
-                        }
-                    }
+                    self.settle_delete(session_id);
                     self.toast_error("Could not delete that chat. Try again.", "");
                 }
                 self.acp_step(Event::SessionCommandFailed(effect, e.message));
