@@ -311,13 +311,18 @@ pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State
 
 /// The shown chat has a running subagent, whose elapsed time ticks each second.
 pub(crate) fn subagents_ticking(s: &State) -> bool {
-    let Some(session_id) = crate::view::active_chat_session(s) else { return false };
-    let Some(tools) = s.chat.acp.tool_calls.get(&session_id) else { return false };
-    let turn_active = ui::chat::turn_active(&s.chat.acp, &session_id);
-    tools
-        .iter()
-        .filter(|t| t.get("subagent").is_some_and(|v| !v.is_null()))
-        .any(|t| ui::chat::subagents::status(t, turn_active) == ui::chat::subagents::Status::Running)
+    let quick = match s.quick_chat_tab() {
+        Some(Tab::AgentChat { session_id, .. }) => Some(session_id),
+        _ => None,
+    };
+    [crate::view::active_chat_session(s), quick].into_iter().flatten().any(|session_id| {
+        let Some(tools) = s.chat.acp.tool_calls.get(&session_id) else { return false };
+        let turn_active = ui::chat::turn_active(&s.chat.acp, &session_id);
+        tools
+            .iter()
+            .filter(|t| t.get("subagent").is_some_and(|v| !v.is_null()))
+            .any(|t| ui::chat::subagents::status(t, turn_active) == ui::chat::subagents::Status::Running)
+    })
 }
 
 /// The open subagent's panel (`SubagentSurface`), docked beside the chat.

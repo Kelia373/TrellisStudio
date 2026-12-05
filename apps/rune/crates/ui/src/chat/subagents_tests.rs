@@ -62,6 +62,7 @@ fn rows_carry_type_background_and_workspace_chips() {
     assert_eq!(chips(&typed), vec!["Explore".to_owned(), "background".to_owned()]);
     let purpose = dispatch("b", json!({ "description": "Find the bug" }));
     assert_eq!(chips(&purpose), vec!["Find the bug".to_owned()]);
+    assert!(chips(&dispatch("e", json!({ "role": "", "description": "x" }))).is_empty(), "an empty role draws no chip");
     let orchestrated = dispatch(
         "c",
         json!({ "role": "x", "background": true, "agent": { "name": "Codex", "agentId": "codex" }, "workspace": { "mode": "worktree", "branch": "troupe/sub/sub-9f2c1a" } }),

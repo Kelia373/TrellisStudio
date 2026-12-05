@@ -241,9 +241,10 @@ fn elapsed_text(t: &Tokens, ms: Option<f64>) -> Option<El> {
     Some(text(label).font(sans(12.0, 400.0, 16.0)).color(t.colors.muted_foreground).single_line().min_w(30.0))
 }
 
-/// `subagentType`: the role the agent names, else its stated purpose.
+/// `subagentType`: the role the agent names, else its stated purpose (`role ?? description`);
+/// an empty one draws no chip.
 pub fn type_chip(tool: &model::acp::types::Object) -> Option<&str> {
-    record_str(tool, &["role"]).or_else(|| record_str(tool, &["description"]))
+    record_str(tool, &["role"]).or_else(|| record_str(tool, &["description"])).filter(|s| !s.is_empty())
 }
 
 /// `subagentWorkspaceChip`: "worktree · troupe/sub/sub-9f2c1a".
@@ -447,7 +448,8 @@ pub fn group<S: 'static>(t: &'static Tokens, state: &S, session: &str, tools: &[
     }
     let statuses: Vec<Status> = tools.iter().map(|tool| status(tool, turn_active)).collect();
     let live = statuses.contains(&Status::Running);
-    let key = format!("subagent-group-{}", tools.first().map(|t| tool_id(t)).unwrap_or_default());
+    // Dispatch ids are per session, and the reader is shared across chats.
+    let key = format!("subagent-group-{session}-{}", tools.first().map(|t| tool_id(t)).unwrap_or_default());
     let open = (lenses.reader)(state).is_subagent_group_open(&key, live);
     let mut avatars = row().items_center().children(tools.iter().zip(&statuses).take(MAX_AVATARS).enumerate().map(|(n, (tool, st))| {
         let a = avatar(t, state, session, tool, lenses, *st, waiting(tool, *st), true);
