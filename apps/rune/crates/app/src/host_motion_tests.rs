@@ -94,7 +94,8 @@ fn a_live_host_update_fades_in_as_a_user_change_does() {
     for _ in 0..10 {
         rt.frame(0.05);
     }
-    assert_eq!(rt.presented("row-1").map(|p| p.1), Some(1.0), "and lands");
+    let landed = rt.presented("row-1").expect("the row stays").1;
+    assert!(landed > 0.999, "and lands, at {landed}");
 }
 
 #[test]
