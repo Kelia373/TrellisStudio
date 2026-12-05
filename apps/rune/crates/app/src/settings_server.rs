@@ -240,7 +240,12 @@ fn glyph(name: &str) -> &'static rune::Icon {
 fn qr_panel(s: &State, t: &'static Tokens, phone: bool) -> El {
     let c = &t.colors;
     if !s.remote_controls_allowed() {
-        return text(s.remote_policy_message()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground);
+        return col().w_full().gap(10.0)
+            .child(text(s.remote_policy_message()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))
+            .child(Button::new("Copy link").variant(ButtonVariant::Secondary)
+                .size(ButtonSize::Xs).icon(glyph("Copy")).disabled(true)
+                .build(t).key("server-copy-link").label("Copy server link")
+                .w_full().h(if phone { 44.0 } else { 32.0 }));
     }
     let Some(Share::Ready { share_url, display_origin, has_token }) = &s.about.share else {
         let reason = match &s.about.share {
@@ -261,9 +266,6 @@ fn qr_panel(s: &State, t: &'static Tokens, phone: bool) -> El {
             .child(text(reason.to_string()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap().grow(1.0).min_w(0.0));
     };
     let mut panel = col().key("server-qr-panel").w_full().gap(10.0);
-    if s.first_run.remote_policy.as_deref() == Some("view-only") {
-        panel = panel.child(text(s.remote_policy_message()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
-    }
     if let Some(qr) = &s.about.qr {
         // A white pad keeps the black modules readable in dark themes.
         panel = panel.child(
@@ -285,6 +287,9 @@ fn qr_panel(s: &State, t: &'static Tokens, phone: bool) -> El {
             .w_full()
             .align(rune::Align::Center),
     );
+    if s.first_run.remote_policy.as_deref() == Some("view-only") {
+        panel = panel.child(text(s.remote_policy_message()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
+    }
     if *has_token {
         panel = panel.child(
             row()
