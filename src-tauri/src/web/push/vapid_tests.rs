@@ -55,3 +55,16 @@ fn loose_mode_rejected() {
     std::fs::set_permissions(dir.path().join("remote/vapid.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:a@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::UnsafeFile)));
 }
+
+#[test]
+fn mismatched_public_key_is_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    VapidKey::load_or_create(dir.path(), "mailto:a@example.com").unwrap();
+    let path = dir.path().join("remote/vapid.json");
+    let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["publicSpki"] = serde_json::json!("mismatch");
+    let bytes = serde_json::to_vec(&stored).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:a@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::Corrupt)));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}

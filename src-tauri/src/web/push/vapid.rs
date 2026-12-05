@@ -1,6 +1,6 @@
 use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::Path, time::{SystemTime, UNIX_EPOCH}};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use p256::{ecdsa::{signature::Signer, Signature, SigningKey}, pkcs8::{DecodePrivateKey, EncodePrivateKey}, elliptic_curve::Generate};
+use p256::{ecdsa::{signature::Signer, Signature, SigningKey}, pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey}, elliptic_curve::Generate};
 use serde::{Deserialize, Serialize};
 use super::Error;
 
@@ -13,7 +13,7 @@ impl std::error::Error for PersistenceError {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Stored { version: u32, private_pkcs8: String, subject: String }
+struct Stored { version: u32, #[serde(default)] public_spki: String, private_pkcs8: String, subject: String }
 
 pub struct VapidKey { key: SigningKey, subject: String }
 
@@ -30,7 +30,7 @@ impl VapidKey {
         let path = dir.join("vapid.json");
         if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             let key = SigningKey::generate();
-            let stored = Stored { version: 1, private_pkcs8: B64.encode(key.to_pkcs8_der()?.as_bytes()), subject: subject.into() };
+            let stored = Stored { version: 1, public_spki: B64.encode(key.verifying_key().to_public_key_der()?.as_bytes()), private_pkcs8: B64.encode(key.to_pkcs8_der()?.as_bytes()), subject: subject.into() };
             let temp = dir.join(format!(".vapid-{}.tmp", B64.encode(key.verifying_key().to_sec1_point(false).as_bytes())));
             let mut opts = OpenOptions::new();
             opts.write(true).create_new(true);
@@ -78,7 +78,11 @@ impl VapidKey {
         file.read_to_end(&mut bytes)?;
         let stored: Stored = serde_json::from_slice(&bytes).map_err(|_| PersistenceError::Corrupt)?;
         if stored.version != 1 { return Err(PersistenceError::UnknownVersion.into()); }
-        Ok(Self { key: SigningKey::from_pkcs8_der(&B64.decode(stored.private_pkcs8).map_err(|_| PersistenceError::Corrupt)?).map_err(|_| PersistenceError::Corrupt)?, subject: stored.subject })
+        let key = SigningKey::from_pkcs8_der(&B64.decode(stored.private_pkcs8).map_err(|_| PersistenceError::Corrupt)?).map_err(|_| PersistenceError::Corrupt)?;
+        if stored.public_spki != B64.encode(key.verifying_key().to_public_key_der()?.as_bytes()) {
+            return Err(PersistenceError::Corrupt.into());
+        }
+        Ok(Self { key, subject: stored.subject })
     }
 
     pub fn authorization(&self, endpoint: &reqwest::Url) -> Result<String, Error> {
