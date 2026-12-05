@@ -69,7 +69,7 @@ impl State {
             // a delete the user confirmed, the history is gone, so the row and GitHub links go
             // too; an index reload that closes a tab leaves both.
             Effect::CloseChatTab { session_id } => {
-                if self.rail.deleting.remove(session_id) {
+                if self.rail.deleting.remove(session_id).is_some() {
                     self.chats.remove(session_id);
                     self.github_unlink_chat(session_id);
                 }
@@ -163,7 +163,12 @@ impl State {
                 log::warn!("[chat] a session close or delete was refused: {}", e.code);
                 // `deleteConversation`'s failure toast: the row stays, so say why.
                 if let Effect::DeleteSessionPayload { session_id } = &effect {
-                    self.rail.deleting.remove(session_id);
+                    if let Some(count) = self.rail.deleting.get_mut(session_id) {
+                        *count -= 1;
+                        if *count == 0 {
+                            self.rail.deleting.remove(session_id);
+                        }
+                    }
                     self.toast_error("Could not delete that chat. Try again.", "");
                 }
                 self.acp_step(Event::SessionCommandFailed(effect, e.message));

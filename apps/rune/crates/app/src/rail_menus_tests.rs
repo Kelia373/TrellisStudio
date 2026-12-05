@@ -289,6 +289,23 @@ fn a_refused_history_delete_keeps_the_row() {
 }
 
 #[test]
+fn a_retry_in_flight_survives_the_first_attempts_refusal() {
+    let mut rt = desktop();
+    for _ in 0..2 {
+        secondary(&mut rt, "rail-chat-chat-1");
+        tap(&mut rt, "chat-menu-item10");
+        tap(&mut rt, "confirm");
+    }
+    let sent = call_ids(&rt, WsRequestType::DeleteSession);
+    assert_eq!(sent.len(), 2);
+    answer(&mut rt, sent[0].0, Err("busy"));
+    assert!(present(&rt, "rail-chat-chat-1"));
+    answer(&mut rt, sent[1].0, Ok(json!(true)));
+    assert!(!present(&rt, "rail-chat-chat-1"), "the retry that succeeded still drops the row");
+    assert!(rt.state.rail.deleting.is_empty());
+}
+
+#[test]
 fn an_index_reload_closing_a_tab_keeps_the_row() {
     let mut rt = desktop();
     // `apply_session_index` closes the tab of a chat a snapshot lacks; nothing was deleted.

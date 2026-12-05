@@ -700,7 +700,7 @@ impl State {
         let ids = self.chat.acp.conversation_delete_ids(session_id);
         log::info!("[rail] deleting a chat of {} session(s)", ids.len());
         for id in ids {
-            self.rail.deleting.insert(id.clone());
+            *self.rail.deleting.entry(id.clone()).or_default() += 1;
             self.acp_step(model::acp::Event::DeleteHistorySession(id));
         }
         self.chat.acp.session_index = saved;
