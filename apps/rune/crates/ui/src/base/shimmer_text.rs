@@ -29,9 +29,10 @@ thread_local! {
 }
 
 /// The window reduces motion (`Cx::is_reduced_motion`): the app sets it at the top of each build,
-/// before any shimmer is drawn. A flag rather than a parameter, so the toolkit's loop-only step
-/// keeps the band cheap: a wrapper loop hiding it would be a cycle with children, which the step
-/// refuses, and every frame would paint the whole scene again.
+/// before any shimmer is drawn. A flag rather than a parameter because the shimmer's callers
+/// (thought, tool call, worktree card and step rows) have no `Cx` and their chat `Ctx` carries no
+/// motion setting. (A wrapper loop hiding the band instead would be a cycle with children, which
+/// the toolkit's loop-only step refuses, so every frame would paint the whole scene again.)
 pub fn sync_reduced_motion(on: bool) {
     REDUCED.with(|r| r.set(on));
 }
