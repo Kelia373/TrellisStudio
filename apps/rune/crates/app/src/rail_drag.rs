@@ -11,7 +11,7 @@ use crate::State;
 
 mod view;
 
-pub(crate) use view::{group_frame, project_frame};
+pub(crate) use view::{group_frame, preview_ids, project_frame};
 
 /// Rune cancels a click only past this distance on either axis (`CLICK_SLOP` in the pinned
 /// framework). A rail drag uses the same boundary, rather than framer's straight-line 3 px,

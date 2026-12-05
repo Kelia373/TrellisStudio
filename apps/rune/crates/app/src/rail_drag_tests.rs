@@ -469,6 +469,63 @@ fn a_collapsed_project_appends_across_groups() {
     assert_eq!(prefs_writes(&rt).len(), 1);
 }
 
+/// `loaded`, expanded, with alpha and beta in Work and gamma in Play.
+fn two_groups_with_projects() -> Runtime<State> {
+    let mut s = connected();
+    for call in [1, 2, 4, 5] {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(read_reply(3, json!({
+        "projects": {},
+        "groups": [
+            { "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false },
+            { "id": "g-2", "name": "Play", "projectIds": ["p-c"], "isCollapsed": false }
+        ],
+        "order": ["p-a", "p-b", "p-c"]
+    })));
+    s.apply(projects_frame());
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([]))) });
+    runtime_with(s, (1280.0, 800.0))
+}
+
+#[test]
+fn an_expanded_cross_group_drag_does_not_push_target_rows() {
+    let mut rt = two_groups_with_projects();
+    let from = center(&rt, "project-item-p-a");
+    let gamma = center(&rt, "project-item-p-c");
+    let to = (gamma.0, gamma.1 + 8.0);
+    drag(&mut rt, from, to, |rt| {
+        let drag = rt.state.rail.drag.as_ref().expect("the drag is in flight");
+        assert_eq!(drag.target_group.as_deref(), Some("g-2"), "the pointer is over Play");
+        let preview = preview_ids(&rt.state);
+        assert_eq!(
+            super::view::project_offset(&rt.state, &preview, "p-c"),
+            0.0,
+            "React's per-container reorder lists do not displace the target group on a cross-list drag"
+        );
+    });
+}
+
+#[test]
+fn an_expanded_same_group_drag_still_previews_that_container() {
+    let mut rt = two_groups_with_projects();
+    let from = center(&rt, "project-item-p-a");
+    let beta = center(&rt, "project-item-p-b");
+    let to = (from.0, beta.1 + 8.0);
+    drag(&mut rt, from, to, |rt| {
+        let preview = preview_ids(&rt.state);
+        assert!(
+            super::view::project_offset(&rt.state, &preview, "p-b") < 0.0,
+            "beta moves up to open alpha's target slot in Work"
+        );
+        assert_eq!(
+            super::view::project_offset(&rt.state, &preview, "p-c"),
+            0.0,
+            "Play's rows are outside the reordering container"
+        );
+    });
+}
+
 #[test]
 fn groups_reorder_by_their_headers() {
     let mut rt = two_groups();

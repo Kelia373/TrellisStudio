@@ -88,6 +88,7 @@ pub fn body(
         .role("list")
         .label("Projects");
     let (groups, ungrouped) = layout(&s.projects.store.projects, &s.projects.store.groups);
+    let drag_preview = crate::rail_drag::preview_ids(s);
     let mut grouped = col().w_full().px(8.0).gap(4.0).role("list").label("Groups");
     let has_groups = !groups.is_empty();
     for (group, members) in groups {
@@ -99,6 +100,7 @@ pub fn body(
                     t,
                     &project.id,
                     project_rows(s, t, project, true, still),
+                    &drag_preview,
                 ));
             }
             continue;
@@ -120,10 +122,11 @@ pub fn body(
                         t,
                         &project.id,
                         project_rows(s, t, project, false, still),
+                        &drag_preview,
                     ));
             }
         }
-        grouped = grouped.child(crate::rail_drag::group_frame(s, &group.id, block));
+        grouped = grouped.child(crate::rail_drag::group_frame(s, &group.id, block, &drag_preview));
     }
     for project in ungrouped {
         projects = projects.child(crate::rail_drag::project_frame(
@@ -131,6 +134,7 @@ pub fn body(
                 t,
                 &project.id,
                 project_rows(s, t, project, collapsed, still),
+                &drag_preview,
             ));
     }
     if !collapsed {
