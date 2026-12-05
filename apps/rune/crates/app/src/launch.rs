@@ -85,9 +85,14 @@ impl State {
         if !self.launcher_ready(project_id) {
             return;
         }
+        let token_text = self.draft(host).map(|d| field::doc_of(&d.edit).display_text()).unwrap_or_default();
+        let chats = match self.mention_contexts(host, &token_text) {
+            crate::composer_mention_contexts::MentionContexts::Ready(chats) => chats,
+            crate::composer_mention_contexts::MentionContexts::Waiting => return,
+        };
         let Some(draft) = self.draft(host) else { return };
         let doc = field::doc_of(&draft.edit);
-        let send = match ui::composer::compose(&doc, &[], None, &draft.attachments) {
+        let send = match ui::composer::compose(&doc, &[], chats.as_ref(), &draft.attachments) {
             Ok(Some(send)) => send,
             Ok(None) => return,
             Err(e) => {
