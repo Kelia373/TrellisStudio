@@ -1785,10 +1785,11 @@ async fn registry_signed_authentication_succeeds() {
     let dir = tempfile::tempdir().unwrap();
     state.web_auth.as_ref().unwrap().challenge_dir.set(dir.path().to_path_buf()).unwrap();
     let (mut peer, task) = serve_carrier(&state);
-    let Message::Text(text) = peer.next_frame().await.unwrap() else { panic!("expected challenge"); };
+    let Message::Text(text) = tokio::time::timeout(Duration::from_secs(10), peer.next_frame()).await.unwrap().unwrap() else { panic!("expected challenge"); };
     let frame: troupe_protocol::terminal::WebTerminalFrame = serde_json::from_str(&text).unwrap();
     let troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(challenge) = frame else { panic!("expected typed challenge"); };
-    let (payload, expected) = crate::web::auth::challenge::signed_test_payload(dir.path(), &serde_json::to_value(challenge.payload).unwrap());
+    let (payload, mut expected) = crate::web::auth::challenge::signed_test_payload(dir.path(), &serde_json::to_value(challenge.payload).unwrap());
+    expected["capabilities"] = json!({"write":true,"hostLocal":false});
     let mut stale = payload.clone();
     stale["protocolVersion"] = json!(0);
     peer.send_json(&json!({"id":"stale","type":"authenticate","payload":stale}));

@@ -69,7 +69,11 @@ impl DeviceRegistry {
     }
 
     fn read(path: &Path, generation: u64, host_id: &str) -> Result<Self> {
-        persistence::read::<Self>(path).map(|registry| registry.for_identity_generation(generation, host_id))
+        let registry = persistence::read::<Self>(path)?;
+        let changed = registry.identity_generation != generation || registry.host_id != host_id;
+        let registry = registry.for_identity_generation(generation, host_id);
+        if changed { persistence::write(path, &registry, false)?; }
+        Ok(registry)
     }
 
     pub fn load(dir: &Path) -> Result<Self> {
@@ -78,7 +82,7 @@ impl DeviceRegistry {
         let host_id = identity.id.as_str();
         let path = persistence::remote(dir)?.join("devices.json");
         match persistence::read::<Self>(&path) {
-            Ok(registry) => Ok(registry.for_identity_generation(generation, host_id)),
+            Ok(_) => Self::read(&path, generation, host_id),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 let value = Self { host_id: host_id.to_string(), identity_generation: generation, ..Self::default() };
                 match persistence::write(&path, &value, true) {

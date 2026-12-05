@@ -1382,7 +1382,7 @@
     "file": "terminal-frame.json",
     "name": "auth_challenge",
     "_handwritten": true,
-    "source": "signed device authentication challenge",
+    "source": "src-tauri/src/web/auth/challenge.rs signed device authentication challenge",
     "frame": {
       "type": "authChallenge",
       "payload": {
