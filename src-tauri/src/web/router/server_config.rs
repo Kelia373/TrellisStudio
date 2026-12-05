@@ -396,6 +396,10 @@ pub(super) async fn server_tunnel_post(
     let Some(listeners) = state.relay.listeners() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Err(error) = mode.public_url() {
+        return Json(IpcBody::<serde_json::Value>::err(error, "REMOTE_TUNNEL_CONFIG_INVALID"))
+            .into_response();
+    }
     match listeners.start_tunnel(Some(mode)).await {
         Ok(status) => {
             tracing::info!(target: "termul::web::router", "tunnel address saved and started");
@@ -403,7 +407,7 @@ pub(super) async fn server_tunnel_post(
         }
         Err(error) => {
             tracing::warn!(target: "termul::web::router", "tunnel address save failed");
-            Json(IpcBody::<serde_json::Value>::err(error, "REMOTE_TUNNEL_CONFIG_INVALID"))
+            Json(IpcBody::<serde_json::Value>::err(error, "REMOTE_TUNNEL_FAILED"))
                 .into_response()
         }
     }

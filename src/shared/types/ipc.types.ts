@@ -714,6 +714,9 @@ export type RemoteBindMode = 'localhost' | 'all'
 
 // Remote terminal server status (mirrors Rust remote::RemoteStatus)
 export interface RemoteStatus {
+  /** Persisted selection and load failure are included in status replies. */
+  tunnelMode?: TunnelMode | null
+  tunnelConfigError?: string | null
   running: boolean
   url: string | null
   port: number | null

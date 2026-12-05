@@ -107,8 +107,11 @@ function ServerQrPopoverInner(): React.JSX.Element {
             config={config}
             lanHost={lanHost}
             loading={loading || (tunnel.loading && !tunnel.error)}
-            error={error}
-            onRetry={() => setAttempt((n) => n + 1)}
+            error={error ?? tunnel.error}
+            onRetry={() => {
+              setAttempt((n) => n + 1)
+              tunnel.retry()
+            }}
             allowWrites={allowWrites}
           />
         </div>

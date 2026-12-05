@@ -80,6 +80,7 @@ export function useTunnelAddress(enabled = true) {
       setSaved(mode)
       window.dispatchEvent(new Event('troupe:tunnel-address-changed'))
     } catch (error) {
+      window.dispatchEvent(new Event('troupe:tunnel-address-changed'))
       void logFrontendError({
         level: 'warn',
         source: 'TunnelAddress',

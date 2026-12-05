@@ -138,6 +138,7 @@ export function RemoteAccessPopover(): React.JSX.Element {
           <TunnelAddressSettings
             running={isRunning}
             {...tunnel}
+            loading={tunnel.loading || remoteBusy}
             onSave={async (mode) => {
               setRemoteBusy(true)
               try {
@@ -170,9 +171,11 @@ export function RemoteAccessPopover(): React.JSX.Element {
                   {allowWrites
                     ? 'This link carries your access token (after the #). Anyone who has it can control this machine: prompt your agents, run commands, and edit files. Share it only with devices you trust.'
                     : 'This link carries your access token (after the #). Anyone who has it can watch your live sessions, so share it only with devices you trust.'}{' '}
-                  {tunnel.saved.mode === 'quick'
-                    ? 'This address changes every time the tunnel restarts'
-                    : 'This address stays the same across restarts'}
+                  {tunnel.loading || tunnel.error
+                    ? 'Check the tunnel address settings for restart behavior.'
+                    : tunnel.saved.mode === 'quick'
+                      ? 'This address changes every time the tunnel restarts'
+                      : 'This address stays the same across restarts'}
                 </span>
               </div>
               <Button

@@ -555,6 +555,13 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<BugReportSubmitRequest>()
         .ipc::<BugReportSubmitResult>(),
     // Server admin
+    ApiRoute::post("/server/tunnel", Tag::ServerAdmin, "Save and start the public tunnel")
+        .json::<serde_json::Value>()
+        .ipc::<serde_json::Value>()
+        .describe("Standalone only. TunnelMode is tagged by mode: quick, named (tunnelId, credentialsFile, hostname), or external (url). Requires write admission and a loopback Origin when ungated."),
+    ApiRoute::post("/server/tunnel/status", Tag::ServerAdmin, "Read the saved public tunnel and share address")
+        .ipc::<serde_json::Value>()
+        .describe("Standalone only. POST preserves Origin for the ungated reverse-proxy guard. Returns tunnelMode, tunnelConfigError, tunnel and listener status. Requires write admission."),
     ApiRoute::get("/server/config", Tag::ServerAdmin, "The running server's configuration")
         .ipc::<ServerConfigResponse>()
         .describe("Standalone `troupe-server` only."),

@@ -3,7 +3,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
-const { tauriRef, standaloneRef, getServerConfigMock, mockToken } = vi.hoisted(() => ({
+const { tauriRef, standaloneRef, getServerConfigMock, mockToken, tunnelRef } = vi.hoisted(() => ({
+  tunnelRef: {
+    shareUrl: null as string | null,
+    loading: false,
+    error: null as string | null,
+    retry: vi.fn()
+  },
   tauriRef: { current: false },
   standaloneRef: { current: true },
   getServerConfigMock: vi.fn(),
@@ -11,7 +17,7 @@ const { tauriRef, standaloneRef, getServerConfigMock, mockToken } = vi.hoisted((
 }))
 
 vi.mock('@/hooks/use-tunnel-address', () => ({
-  useTunnelAddress: () => ({ shareUrl: null, loading: false, error: null })
+  useTunnelAddress: () => tunnelRef
 }))
 vi.mock('@/lib/tauri-runtime', () => ({
   isTauriContext: () => tauriRef.current
@@ -60,6 +66,8 @@ function renderPopover(): ReturnType<typeof render> {
 describe('ServerQrPopover', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    tunnelRef.shareUrl = null
+    tunnelRef.error = null
     tauriRef.current = false
     standaloneRef.current = true
     mockToken.mockReturnValue('tok-abc')
@@ -94,6 +102,28 @@ describe('ServerQrPopover', () => {
     expect(screen.getByTestId('server-qr').getAttribute('data-value')).toBe(
       'http://192.168.1.42:8080/#token=tok-abc'
     )
+  })
+
+  it('uses the saved stable address in the popover QR', async () => {
+    tunnelRef.shareUrl = 'https://troupe.example.com#token=private'
+    renderPopover()
+    fireEvent.click(screen.getByRole('button', { name: 'Show server QR code' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('server-qr').getAttribute('data-value')).toBe(
+        'https://troupe.example.com#token=private'
+      )
+    )
+  })
+  it('shows tunnel status errors and retries instead of showing a fallback QR', async () => {
+    tunnelRef.error = 'Could not load the tunnel address.'
+    renderPopover()
+    fireEvent.click(screen.getByRole('button', { name: 'Show server QR code' }))
+    await waitFor(() =>
+      expect(screen.getByText('Could not load the tunnel address.')).toBeInTheDocument()
+    )
+    expect(screen.queryByTestId('server-qr')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(tunnelRef.retry).toHaveBeenCalledOnce()
   })
 
   it('warns for view access when a loopback browser substitutes a LAN host', async () => {

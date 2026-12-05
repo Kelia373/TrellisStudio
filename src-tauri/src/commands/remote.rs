@@ -163,7 +163,8 @@ pub async fn remote_server_stop(
 pub struct RemoteStatusWithTunnel {
     #[serde(flatten)]
     status: remote::RemoteStatus,
-    tunnel_mode: remote::TunnelMode,
+    tunnel_mode: Option<remote::TunnelMode>,
+    tunnel_config_error: Option<String>,
 }
 
 /// Get the desktop-hosted web server status and saved tunnel selection.
@@ -172,15 +173,11 @@ pub async fn remote_server_status(
     shared_live_data: State<'_, remote::SharedLiveData>,
     remote_state: State<'_, Arc<remote::RemoteServerState>>,
 ) -> Result<IpcResult<RemoteStatusWithTunnel>, String> {
-    let mode = match remote::TunnelMode::load(&shared_live_data.data_dir) {
-        Ok(mode) => mode,
-        Err(error) => {
-            return Ok(IpcResult::error(error.to_string(), "REMOTE_TUNNEL_CONFIG_INVALID"));
-        }
-    };
+    let mode = remote::TunnelMode::load(&shared_live_data.data_dir);
     Ok(IpcResult::success(RemoteStatusWithTunnel {
         status: remote_state.status(),
-        tunnel_mode: mode,
+        tunnel_config_error: mode.as_ref().err().map(|error| error.to_string()),
+        tunnel_mode: mode.ok(),
     }))
 }
 
