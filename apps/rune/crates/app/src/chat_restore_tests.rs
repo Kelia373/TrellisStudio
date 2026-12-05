@@ -378,10 +378,12 @@ fn a_restored_chat_that_lands_active_reopens_after_a_later_crash() {
     assert!(rt.state.chat.requested.contains("c1"), "the restore runs");
     set(&mut rt, |s| s.install_new_chat("c1", "agent-1"));
     restore(&mut rt);
-    let before = rt.state.chat.restore.restoring("c1");
+    // The installed chat ends the first restore's watchdog.
+    let now = rt.state.now;
+    rt.state.restore_tick(now);
+    assert!(!rt.state.chat.restore.restoring("c1"), "a healthy chat starts no restore");
     set(&mut rt, |s| s.chat.acp.sessions.get_mut("c1").expect("the chat").status = SessionStatus::Error);
     restore(&mut rt);
-    assert!(!before, "a healthy chat starts no restore");
     assert!(rt.state.chat.restore.restoring("c1"), "the crashed chat reopens from history");
 }
 
