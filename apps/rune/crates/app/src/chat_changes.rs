@@ -91,6 +91,12 @@ pub struct ChatSelection {
     pub laid_out: RefCell<Option<String>>,
     /// The last frame laid out the phone shell, which has no Notes panel to open.
     pub phone: Cell<bool>,
+    /// The message the phone actions sheet is open on.
+    pub sheet: Option<ui::chat::MessageSheet>,
+    /// Where the visible chat's Notes list and cards were last laid out, for a drop.
+    pub note_zone: RefCell<Option<crate::chat_select::NoteZone>>,
+    /// The Save to Notes chip being dragged toward the Notes panel.
+    pub note_drag: Option<crate::chat_select::NoteDrag>,
 }
 
 impl ChatSelection {
@@ -393,7 +399,8 @@ impl State {
     /// The pointer entered or left "Add to context".
     pub(crate) fn selection_button_hover(&mut self, on: bool) {
         self.chat.selection.hover = on;
-        if !on && self.chat.selection.held.as_ref().is_some_and(|h| h.cleared) {
+        // A drag of Save to Notes leaves the chip with the selection in hand.
+        if !on && self.chat.selection.note_drag.is_none() && self.chat.selection.held.as_ref().is_some_and(|h| h.cleared) {
             self.chat.selection.drop_held();
         }
     }
