@@ -219,6 +219,7 @@ tower-http = { version = "0.6", features = ["cors", "fs", "trace", "compression-
 
 # Cryptographic random generation for auth tokens
 getrandom = "0.2"
+ring = "=0.17.14"
 
 # Terminal claim credentials (CAP-3 reclaimable terminal leases): SHA-256
 # digest-only storage of issued credentials + constant-time comparison.
@@ -270,6 +271,10 @@ tokio-util = { version = "0.7", features = ["compat", "rt"] }
 # Compact terminal QR rendering for `troupe-server qr` and interactive setup mode.
 # default-features = false keeps it pure Rust with zero image/SVG dependencies.
 qrcode = { version = "0.14", default-features = false }
+
+hkdf = "0.12"
+aes-gcm = "0.11"
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "ecdh"] }
 
 [dev-dependencies]
 tauri = { version = "2.12.3", features = ["test"] }

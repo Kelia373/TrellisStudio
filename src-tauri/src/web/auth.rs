@@ -504,7 +504,7 @@ fn open_token_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|e| {
             if e.raw_os_error() == Some(libc::ELOOP) {
@@ -758,3 +758,7 @@ fn well_known_sid(
 
 #[cfg(test)]
 mod tests;
+
+pub mod identity;
+pub mod registry;
+pub mod persistence;
