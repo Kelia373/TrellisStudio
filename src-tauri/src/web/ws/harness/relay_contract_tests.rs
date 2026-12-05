@@ -290,6 +290,9 @@ async fn registry_signed_authentication_succeeds() {
     let mut wire = Peer::open(&host);
     let challenge = wire.wait_event("authChallenge").await;
     let (payload, mut expected) = crate::web::auth::challenge::signed_test_payload(dir.path(), &challenge["payload"]);
+    let mut stale = payload.clone();
+    stale["protocolVersion"] = json!(0);
+    assert_eq!(request(&mut wire, "stale", "authenticate", stale).await["err"]["code"], "protocol_version_mismatch");
     expected["capabilities"] = json!({"write":true,"hostLocal":false});
     expected["historyMode"] = json!("live_only");
     expected["runtimePolicy"] = serde_json::to_value(crate::web::ws::resolved_runtime_policy()).unwrap();

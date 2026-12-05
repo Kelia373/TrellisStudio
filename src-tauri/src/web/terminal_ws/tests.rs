@@ -1789,6 +1789,10 @@ async fn registry_signed_authentication_succeeds() {
     let frame: troupe_protocol::terminal::WebTerminalFrame = serde_json::from_str(&text).unwrap();
     let troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(challenge) = frame else { panic!("expected typed challenge"); };
     let (payload, expected) = crate::web::auth::challenge::signed_test_payload(dir.path(), &serde_json::to_value(challenge.payload).unwrap());
+    let mut stale = payload.clone();
+    stale["protocolVersion"] = json!(0);
+    peer.send_json(&json!({"id":"stale","type":"authenticate","payload":stale}));
+    assert_eq!(terminal_reply(&mut peer, "stale").await["code"], "PROTOCOL_VERSION_MISMATCH");
     peer.send_json(&json!({"id":"signed","type":"authenticate","payload":payload}));
     assert_eq!(terminal_reply(&mut peer, "signed").await, json!({"id":"signed","success":true,"data":expected}));
     task.abort();
