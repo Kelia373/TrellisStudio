@@ -352,6 +352,7 @@ fn a_restore_reply_during_a_project_switch_does_not_respawn_in_the_new_project()
     s.projects.store.active_project_id = "p-b".into();
     s.terminal_restored(92, Ok(json!({ "projectId": "p-a", "terminals": [] })));
     assert!(spawn_calls(&s).is_empty(), "no shell spawned under beta with alpha's saved folder");
+    assert!(s.terms.sessions.should_restore("pty-1"), "asked again once alpha is shown and settled");
 }
 
 /// Whether the screen shows `line` (and it is not leaving).

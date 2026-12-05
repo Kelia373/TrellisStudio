@@ -346,11 +346,13 @@ impl State {
     fn respawn_restored_terminal(&mut self, project: &str, id: &str) {
         // A project switch still loading: the spawn would go to the newly active project while the
         // workspace still shows this one, and the new PTY would be released on arrival.
-        if self.active_project().map(|p| p.id.as_str()) != Some(project)
-            || self.workspace.project() != Some(project)
-            || self.terms.restarts.values().any(|old| old == id)
-        {
-            log::info!("[term] restored tab not respawned: its project is not the one shown");
+        if self.terms.restarts.values().any(|old| old == id) {
+            return;
+        }
+        if self.active_project().map(|p| p.id.as_str()) != Some(project) || self.workspace.project() != Some(project) {
+            // Asked again once its project is shown and settled.
+            log::info!("[term] restored tab not respawned yet: its project is not the one shown");
+            self.terms.sessions.retry_restore(id);
             return;
         }
         let Some(pane) = model::workspace::leaves(self.workspace.root())
@@ -394,7 +396,9 @@ impl State {
         if !closed.is_empty() {
             self.terms.layout_sync.entry(project.clone()).or_default().removed.extend(closed.iter().cloned());
         }
-        if self.terms.host.is_some() {
+        // Not while a project switch is loading: the reply could not be acted on yet.
+        let settled = self.active_project().is_some_and(|p| p.id == project);
+        if self.terms.host.is_some() && settled {
             for id in now.iter().filter(|id| self.terms.sessions.should_restore(id)).cloned().collect::<Vec<_>>() {
                 let call = self.terms.request(WebTerminalRequestType::ListPreserved, json!({ "projectId": project, "terminalId": id }), false);
                 self.terms.sessions.restore(call, &project, &id);
