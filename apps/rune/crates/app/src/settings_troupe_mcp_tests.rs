@@ -156,6 +156,37 @@ fn a_failed_change_stays_on_screen_through_a_background_read() {
 }
 
 #[test]
+fn a_read_that_allows_changes_again_lifts_the_view_only_latch() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    rt.state.troupe_mcp_update(json!({ "enabled": false }));
+    rt.state.troupe_mcp_fetched(
+        McpFetch::Change,
+        Err(HttpError::Refused { code: "FORBIDDEN".into(), message: "view only".into(), status: 200 }),
+    );
+    assert!(rt.state.troupe_mcp.view_only());
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    assert!(!rt.state.troupe_mcp.view_only());
+    let before = sent(&rt).len();
+    tap(&mut rt, "setting-troupe-mcp-enabled-switch");
+    assert_eq!(sent(&rt).len(), before + 1, "the switch sends again");
+}
+
+#[test]
+fn settings_the_host_could_not_save_offer_save_again() {
+    let mut rt = open_page();
+    let mut unsaved = status(true, true, true, false);
+    unsaved["notSaved"] = json!("disk full");
+    reply(&mut rt, McpFetch::Read, unsaved);
+    assert!(says(&rt, "were not saved, so they reset when Troupe restarts: disk full"));
+    tap(&mut rt, "troupe-mcp-save-again");
+    assert_eq!(
+        sent(&rt).last(),
+        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({ "enabled": true, "allowApprovals": false }))))
+    );
+}
+
+#[test]
 fn a_failed_read_offers_try_again() {
     let mut rt = open_page();
     rt.state.troupe_mcp_fetched(

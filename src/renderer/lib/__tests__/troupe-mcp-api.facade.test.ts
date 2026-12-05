@@ -49,7 +49,8 @@ class FakeHost {
     ],
     activity: [],
     canChange: true,
-    sameComputer: true
+    sameComputer: true,
+    notSaved: null
   }
 
   dispatch(op: string, args: Record<string, unknown>): IpcResult<TroupeMcpStatus> {

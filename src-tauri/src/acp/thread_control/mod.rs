@@ -124,7 +124,8 @@ pub struct ApprovalOption {
 pub struct StartThread {
     pub project_id: String,
     /// A key from [`ThreadControl::list_agents`]; `None` uses the agent of the
-    /// project's newest chat.
+    /// project's newest chat that ran a saved agent config (chats on an agent
+    /// found on the machine but never saved are skipped).
     pub agent_id: Option<String>,
     pub prompt: String,
     pub title: Option<String>,
@@ -432,6 +433,14 @@ impl ThreadControl {
                 .ok_or_else(|| ThreadControlError::Stopped(thread_id.clone()))?;
             // A follow-up to a chat started here starts a turn too, so it
             // takes a place under the same cap as a new chat.
+            // A chat still answering says so first, rather than the cap.
+            if acp
+                .is_turn_active(&agent, chat.clone())
+                .await
+                .unwrap_or(false)
+            {
+                return Err(ThreadControlError::Busy(thread_id.clone()));
+            }
             let started_here = this.started.lock().contains(&chat);
             let _slot = if started_here {
                 Some(this.reserve_running(&acp).await?)
@@ -658,7 +667,10 @@ impl ThreadControl {
         if registry.switch_context(&project_id).is_none() || registry.is_removing(&project_id) {
             return Err(ThreadControlError::ProjectBusy(project_id));
         }
-        let was_active = registry.is_active(&project_id);
+        // switch_context only answers for an active project, so it was active
+        // when this start was admitted: an archive from here on is caught
+        // after the chat opens.
+        let was_active = true;
         let agent_id = acp
             .spawn_with_command_id(
                 config,

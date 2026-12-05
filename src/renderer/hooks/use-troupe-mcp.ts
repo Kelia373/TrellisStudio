@@ -39,19 +39,24 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
   const [pending, setPending] = useState(0)
   const [viewOnly, setViewOnly] = useState(false)
   const mounted = useRef(true)
+  // Reads are numbered so a read sent before a refused change cannot lift
+  // the view-only latch that change set.
+  const readSeq = useRef(0)
+  const refusedAfter = useRef(-1)
 
-  const take = useCallback((result: IpcResult<TroupeMcpStatus>, isChange: boolean) => {
+  const take = useCallback((result: IpcResult<TroupeMcpStatus>, isChange: boolean, seq = -1) => {
     if (!mounted.current) return
     if (result.success) {
       setStatus(result.data)
       // The host lets this device change things again (say, an admin lifted
       // view-only): drop the latch a refused change set.
-      if (result.data.canChange) setViewOnly(false)
+      if (result.data.canChange && (isChange || seq > refusedAfter.current)) setViewOnly(false)
       if (isChange) setChangeError(null)
       else setLoadError(null)
       return
     }
     if (isChange && result.code === 'FORBIDDEN') {
+      refusedAfter.current = readSeq.current
       setViewOnly(true)
       setChangeError(null)
       return
@@ -74,7 +79,9 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
   }, [])
 
   const reload = useCallback(async () => {
-    take(await troupeMcpApi.getStatus(), false)
+    readSeq.current += 1
+    const seq = readSeq.current
+    take(await troupeMcpApi.getStatus(), false, seq)
   }, [take])
 
   useEffect(() => {

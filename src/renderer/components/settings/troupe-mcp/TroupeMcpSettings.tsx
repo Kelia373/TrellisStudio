@@ -221,6 +221,28 @@ export function TroupeMcpSettings(): React.JSX.Element {
           {error}
         </SettingsNotice>
       )}
+      {status.notSaved && !error && (
+        <SettingsNotice
+          tone="warning"
+          action={
+            viewOnly ? undefined : (
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={saving}
+                onClick={() =>
+                  void update({ enabled: status.enabled, allowApprovals: status.allowApprovals })
+                }
+              >
+                Save again
+              </Button>
+            )
+          }
+        >
+          These settings are on now but were not saved, so they reset when Troupe restarts:{' '}
+          {status.notSaved}
+        </SettingsNotice>
+      )}
       <SettingsGroup title="Troupe MCP">
         <SettingsCard>
           <SettingsSwitchRow

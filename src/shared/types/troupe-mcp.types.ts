@@ -61,6 +61,8 @@ export interface TroupeMcpStatus {
   canChange: boolean
   /** This device runs beside the host's local listener, so AI apps here use the helper. */
   sameComputer: boolean
+  /** Why the settings in effect are not saved (they reset on restart); saving again clears it. */
+  notSaved: string | null
 }
 
 /** Fields left out stay as they are. */

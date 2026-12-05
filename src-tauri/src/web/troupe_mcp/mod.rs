@@ -128,15 +128,8 @@ async fn mcp_gate(
         .map(|info| info.0)
         .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
     let proxied = crate::web::capabilities::names_a_proxy(request.headers());
-    if !crate::web::host_policy::token_auth_allowed(peer, proxied) {
-        log::warn!(
-            "[troupe-mcp] refused a request: the administrator policy turns remote access off"
-        );
-        return refuse(
-            StatusCode::FORBIDDEN,
-            crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
-            crate::web::host_policy::ADMIN_OFF_MESSAGE,
-        );
+    if let Some(refused) = policy_refusal(peer, proxied, crate::web::host_policy::current()) {
+        return refused;
     }
     let Some(auth) = auth else {
         log::warn!("[troupe-mcp] refused a request: this host has no access token");
@@ -170,6 +163,24 @@ async fn mcp_gate(
             response
         }
     }
+}
+
+/// The administrator's `off` policy: token sign-in only from a direct loopback
+/// peer, as the API gate allows.
+fn policy_refusal(
+    peer: SocketAddr,
+    proxied: bool,
+    policy: crate::web::host_policy::RemotePolicy,
+) -> Option<Response> {
+    if crate::web::host_policy::token_auth_allowed_for_origin(peer, proxied, policy) {
+        return None;
+    }
+    log::warn!("[troupe-mcp] refused a request: the administrator policy turns remote access off");
+    Some(refuse(
+        StatusCode::FORBIDDEN,
+        crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
+        crate::web::host_policy::ADMIN_OFF_MESSAGE,
+    ))
 }
 
 /// The token of an `Authorization: Bearer <token>` header (scheme matched

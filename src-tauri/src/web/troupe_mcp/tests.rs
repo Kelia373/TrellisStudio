@@ -599,3 +599,25 @@ async fn a_discovery_file_that_cannot_be_written_fails_the_start_and_frees_the_p
     }
     assert!(freed, "port {port} is free again");
 }
+
+#[test]
+fn the_administrators_off_policy_lets_only_a_direct_loopback_peer_sign_in() {
+    use crate::web::host_policy::RemotePolicy;
+    let lan: std::net::SocketAddr = "192.168.1.9:5000".parse().unwrap();
+    let loopback: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    for (peer, proxied) in [(lan, false), (loopback, true)] {
+        let refused = super::policy_refusal(peer, proxied, RemotePolicy::Off)
+            .expect("refused under the off policy");
+        assert_eq!(
+            refused.status(),
+            StatusCode::FORBIDDEN,
+            "{peer} proxied={proxied}"
+        );
+    }
+    assert!(
+        super::policy_refusal(loopback, false, RemotePolicy::Off).is_none(),
+        "a direct loopback peer goes on to the token check"
+    );
+    assert!(super::policy_refusal(lan, false, RemotePolicy::Unrestricted).is_none());
+    assert!(super::policy_refusal(lan, true, RemotePolicy::ViewOnly).is_none());
+}

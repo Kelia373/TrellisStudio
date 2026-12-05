@@ -60,6 +60,7 @@ function status(overrides: Partial<TroupeMcpStatus> = {}): TroupeMcpStatus {
     ],
     canChange: true,
     sameComputer: true,
+    notSaved: null,
     ...overrides
   }
 }
@@ -134,6 +135,18 @@ describe('TroupeMcpSettings', () => {
     expect(await screen.findByText('The change is on now but was not saved.')).toBeInTheDocument()
     expect(toolLabel('__proto__')).toBe('__proto__')
     expect(toolLabel('constructor')).toBe('constructor')
+  })
+
+  it('shows settings the host could not save and saves them again', async () => {
+    serve(status({ notSaved: 'disk full' }))
+    render(<TroupeMcpSettings />)
+    expect(
+      await screen.findByText(/were not saved, so they reset when Troupe restarts: disk full/)
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save again' }))
+    await waitFor(() =>
+      expect(api.updateSettings).toHaveBeenCalledWith({ enabled: true, allowApprovals: false })
+    )
   })
 
   it('names a local listener that could not start', async () => {

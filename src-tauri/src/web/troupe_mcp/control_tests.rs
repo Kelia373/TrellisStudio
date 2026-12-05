@@ -8,6 +8,7 @@ fn host(dir: &Path, local_listener: bool) -> Host {
         install_helper: false,
         local_error: Mutex::new(None),
         applying: tokio::sync::Mutex::new(()),
+        unsaved: Mutex::new(None),
     }
 }
 
@@ -124,4 +125,15 @@ async fn turning_it_on_and_off_starts_and_stops_the_local_listener() {
         "turning off removes the discovery file"
     );
     assert!(local::listener().listening().is_none());
+}
+
+#[test]
+fn an_unsaved_change_stays_in_the_status_until_a_save_succeeds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = host(dir.path(), false);
+    *host.unsaved.lock() = Some("disk full".into());
+    let status = status_of(&host, settings::current());
+    assert_eq!(status.not_saved.as_deref(), Some("disk full"));
+    *host.unsaved.lock() = None;
+    assert_eq!(status_of(&host, settings::current()).not_saved, None);
 }

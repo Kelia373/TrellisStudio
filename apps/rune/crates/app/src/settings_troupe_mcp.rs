@@ -433,6 +433,16 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
     }
     if let Some(error) = ui.error() {
         out.push(toned_notice(t, "troupe-mcp-change-error", Tone::Danger, error));
+    } else if let Some(reason) = &status.not_saved {
+        let notice = toned_notice(t, "troupe-mcp-not-saved", Tone::Warning, &format!("{} {reason}", words::NOT_SAVED)).grow(1.0);
+        let mut line = row().key("troupe-mcp-not-saved-row").w_full().gap(8.0).items_center().child(notice);
+        if !view_only {
+            let (enabled, approvals) = (status.enabled, status.allow_approvals);
+            line = line.child(small(t, "Save again", "troupe-mcp-save-again").on_press(move |s: &mut State| {
+                s.troupe_mcp_update(json!({ "enabled": enabled, "allowApprovals": approvals }));
+            }));
+        }
+        out.push(line);
     }
     let enabled = status.enabled;
     out.push(group(t, "troupe-mcp-main", "Troupe MCP", vec![], vec![card(t, "troupe-mcp-main-card", vec![switch_row_with(

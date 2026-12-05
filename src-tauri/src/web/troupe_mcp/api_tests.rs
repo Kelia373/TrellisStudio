@@ -194,6 +194,7 @@ fn status_with_local(local: bool) -> McpStatus {
         activity: Vec::new(),
         can_change: true,
         same_computer: false,
+        not_saved: None,
     }
 }
 

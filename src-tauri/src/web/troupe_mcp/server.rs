@@ -65,7 +65,7 @@ pub struct StartThreadInput {
     /// The first message to the agent.
     pub prompt: String,
     /// The agent to run (an agentId from list_agents). Leave it out to use
-    /// the agent of the project's newest chat.
+    /// the agent of the project's newest chat that ran a saved agent config.
     #[serde(default)]
     pub agent_id: Option<String>,
     /// A short title for the chat list.

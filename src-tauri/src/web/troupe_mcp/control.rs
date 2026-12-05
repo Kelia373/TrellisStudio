@@ -50,6 +50,9 @@ pub struct McpStatus {
     /// Whether the caller may change these settings: `false` for a remote
     /// viewer the host lets read only.
     pub can_change: bool,
+    /// Why the settings in effect are not saved (they reset when Troupe
+    /// restarts); saving them again clears it.
+    pub not_saved: Option<String>,
     /// Whether the caller runs on the computer that hosts the local listener,
     /// so an AI app beside it connects through the helper rather than the URL.
     pub same_computer: bool,
@@ -111,6 +114,9 @@ struct Host {
     local_error: Mutex<Option<String>>,
     /// One settings change at a time, so the listener matches the last one.
     applying: tokio::sync::Mutex<()>,
+    /// Why the settings in effect are not saved, until a save succeeds: they
+    /// reset when Troupe restarts.
+    unsaved: Mutex<Option<String>>,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -127,6 +133,7 @@ pub fn install(state_dir: &Path, local_listener: bool) {
             install_helper: true,
             local_error: Mutex::new(None),
             applying: tokio::sync::Mutex::new(()),
+            unsaved: Mutex::new(None),
         })
         .is_err()
     {
@@ -210,6 +217,7 @@ fn status_of(host: &Host, settings: McpSettings) -> McpStatus {
         activity: registry.activity(),
         can_change: true,
         same_computer: false,
+        not_saved: host.unsaved.lock().clone(),
     }
 }
 
@@ -270,8 +278,14 @@ async fn apply_on(host: &Host, change: SettingsChange) -> Result<McpStatus, Cont
         sync_host(host).await;
     }
     match saved {
-        Ok(_) => Ok(status_of(host, after)),
-        Err(reason) => Err(ControlError::NotSaved(reason)),
+        Ok(_) => {
+            *host.unsaved.lock() = None;
+            Ok(status_of(host, after))
+        }
+        Err(reason) => {
+            *host.unsaved.lock() = Some(reason.clone());
+            Err(ControlError::NotSaved(reason))
+        }
     }
 }
 
