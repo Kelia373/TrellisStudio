@@ -565,3 +565,39 @@ impl State {
         changed
     }
 }
+
+impl State {
+    /// Closes the full-window table and lets its Markdown go.
+    pub(crate) fn close_table_zoom(&mut self) {
+        self.overlays.close(ui::markdown::TABLE_ZOOM);
+        self.table_zoom_closed();
+    }
+
+    /// The full-window table's overlay is gone (closed, popped by Back or the stack): drop the
+    /// table and the chat it came from.
+    pub(crate) fn table_zoom_closed(&mut self) {
+        self.chat.zoomed_table = None;
+        self.chat.zoomed_session = None;
+    }
+
+    /// Each frame: the full-window table belongs to its chat's message, as React's does, so it
+    /// closes when that chat is no longer the one shown, and a table whose overlay went some
+    /// other way is let go.
+    pub(crate) fn table_zoom_tick(&mut self) {
+        if !self.overlays.is_open(ui::markdown::TABLE_ZOOM) {
+            if self.chat.zoomed_table.is_some() || self.chat.zoomed_session.is_some() {
+                self.table_zoom_closed();
+            }
+            return;
+        }
+        let shown = crate::view::active_chat_session(self);
+        if self.chat.zoomed_session.as_ref().is_some_and(|z| Some(z) != shown.as_ref()) {
+            log::info!("[chat] full-window table closed: its chat is no longer shown");
+            self.close_table_zoom();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "table_zoom_tests.rs"]
+mod table_zoom_tests;

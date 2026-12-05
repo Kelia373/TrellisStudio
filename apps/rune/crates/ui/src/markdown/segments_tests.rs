@@ -72,3 +72,19 @@ fn a_fence_indented_four_spaces_or_in_a_quote_or_list_stays_prose() {
     let src = "1. item\n\n   ```\n   y\n   ```\n";
     assert_eq!(segments(src), vec![Segment::Prose(src.into())]);
 }
+
+#[test]
+fn a_fence_marker_in_an_indented_code_block_does_not_swallow_a_later_table() {
+    // Four spaces in: indented code, not a fence opener, so nothing stays open past it.
+    let src = "    ```rust\n    let x = 1;\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+    assert_eq!(
+        segments(src),
+        vec![
+            Segment::Prose("    ```rust\n    let x = 1;\n\n".into()),
+            Segment::Table("| a | b |\n| --- | --- |\n| c | d |\n".into()),
+        ]
+    );
+    // A list item's fence four spaces in is still a fence of its prose run.
+    let src = "1.  item\n\n    ```\n    | x |\n    ```\n";
+    assert_eq!(segments(src), vec![Segment::Prose(src.into())]);
+}

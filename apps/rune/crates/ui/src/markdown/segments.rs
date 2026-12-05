@@ -28,11 +28,11 @@ enum Open {
 }
 
 /// Splits a reply into prose, table and code runs. A line inside a fence is prose (or code,
-/// for a top-level fence, [`top_level_fences`]); a line that starts with `|` outside one is a
+/// for a top-level fence, [`blocks`]); a line that starts with `|` outside one is a
 /// table line. Blank runs
 /// are dropped.
 pub fn segments(src: &str) -> Vec<Segment> {
-    let starts = top_level_fences(src);
+    let (starts, indented) = blocks(src);
     let mut out: Vec<Segment> = Vec::new();
     let mut fence: Option<Open> = None;
     let mut at = 0;
@@ -59,7 +59,10 @@ pub fn segments(src: &str) -> Vec<Segment> {
             _ => {}
         }
         let trimmed = line.trim_start();
-        let marker = fences::fence_marker(trimmed).filter(|&(ch, n)| ch != b'`' || !trimmed[n..].contains('`'));
+        // A line of an indented code block is code text: a fence marker there opens nothing.
+        let in_indented = indented.iter().any(|r| line_start < r.end && at > r.start);
+        let marker = fences::fence_marker(trimmed)
+            .filter(|&(ch, n)| !in_indented && (ch != b'`' || !trimmed[n..].contains('`')));
         fence = match (fence, marker) {
             (None, Some(open)) => Some(Open::Loose(open)),
             (Some(Open::Loose((ch, n))), Some((mch, m))) if ch == mch && m >= n && trimmed[m..].trim().is_empty() => None,
@@ -83,14 +86,21 @@ fn options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
 }
 
-/// The byte offsets of the lines that open a top-level fenced code block, ascending. The
-/// toolkit's parser decides, as one document would: a fence may sit 0-3 spaces in, and one in
-/// a list item, a block quote or an HTML block is not top level.
-fn top_level_fences(src: &str) -> Vec<usize> {
+/// The byte offsets of the lines that open a top-level fenced code block, ascending, and the
+/// byte ranges of every indented code block. The toolkit's parser decides, as one document
+/// would: a fence may sit 0-3 spaces in, and one in a list item, a block quote or an HTML
+/// block is not top level; four spaces in (past any list item's own indent) make an indented
+/// code block, whose lines never open or close a fence.
+fn blocks(src: &str) -> (Vec<usize>, Vec<std::ops::Range<usize>>) {
     let mut depth = 0usize;
     let mut out = Vec::new();
+    let mut indented = Vec::new();
     for (event, range) in Parser::new_ext(src, options()).into_offset_iter() {
         match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => {
+                indented.push(range);
+                depth += 1;
+            }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if depth == 0 => {
                 out.push(src[..range.start].rfind('\n').map_or(0, |n| n + 1));
                 depth += 1;
@@ -100,7 +110,7 @@ fn top_level_fences(src: &str) -> Vec<usize> {
             _ => {}
         }
     }
-    out
+    (out, indented)
 }
 
 /// For each run, the reference-link definitions (`[label]: destination`) the reply makes in
