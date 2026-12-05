@@ -184,6 +184,85 @@ fn authenticate_resolves_capabilities_once_from_peer_and_deployment_flags() {
     }
 }
 
+async fn signed_authentication_with_policy(
+    remote_policy: crate::web::host_policy::RemotePolicy,
+) -> (WsReply, ConnectionAccess) {
+    let dir = tempfile::tempdir().unwrap();
+    let challenge = crate::web::auth::challenge::Challenge::new(dir.path().to_path_buf(), "ws")
+        .unwrap();
+    let challenge_payload = challenge.payload();
+    let (payload, expected) =
+        crate::web::auth::challenge::signed_test_payload(dir.path(), &challenge_payload);
+    assert_eq!(expected["device"]["access"], json!("full-control"));
+
+    let relay = Arc::new(WsRelaySink::new());
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(ProjectRegistry::new());
+    let (tx, mut rx) = test_outbound();
+    let subscriptions = Arc::new(Subscriptions::default());
+    let mut policy = test_policy([192, 168, 1, 50], true, false);
+    policy.token_gated = true;
+    policy.remote_policy = remote_policy;
+    let mut conn = ConnState::new(
+        ConnectionAccess::new(policy),
+        Arc::clone(&subscriptions),
+    );
+    conn.set_challenge(challenge);
+    let gate = Arc::new(crate::web::auth::WebAuth::new(
+        crate::web::auth::WebAuthToken::new("legacy-token").unwrap(),
+    ));
+    let env = HandlerEnv {
+        web_auth: Some(gate),
+        identity: Arc::clone(&conn.identity),
+        ..test_env(&acp, &relay, &registry, &tx, &subscriptions)
+    };
+    let exec = KeyedExecutor::new(CancellationToken::new());
+    let frame = json!({"id":"signed","type":"authenticate","payload":payload}).to_string();
+    assert!(dispatch_connection_text(&frame, &mut conn, &env, &exec).await);
+    let Some(Outbound::Reply(reply)) = rx.recv().await else {
+        panic!("expected a reply frame");
+    };
+    (reply, conn.access)
+}
+
+#[tokio::test]
+async fn signed_v2_off_policy_refuses_remote_ws_authentication() {
+    let (off, off_access) =
+        signed_authentication_with_policy(crate::web::host_policy::RemotePolicy::Off).await;
+    assert!(!off.ok);
+    let err = off.err.expect("off refusal");
+    assert_eq!(
+        err.code,
+        "REMOTE_POLICY_OFF"
+    );
+    assert_eq!(
+        err.message,
+        crate::web::host_policy::ADMIN_OFF_MESSAGE
+    );
+    assert!(
+        !off_access.capabilities().write,
+        "a refused authenticate grants no write capability"
+    );
+
+}
+
+#[tokio::test]
+async fn signed_v2_view_only_ws_authenticates_but_denies_writes() {
+    let (view, view_access) =
+        signed_authentication_with_policy(crate::web::host_policy::RemotePolicy::ViewOnly).await;
+    assert!(view.ok, "{view:?}");
+    let payload = view.payload.as_ref().expect("signed payload");
+    assert_eq!(payload["device"]["access"], json!("full-control"));
+    assert_eq!(payload["capabilities"]["write"], json!(false));
+    assert!(
+        !view_access.capabilities().write,
+        "administrator view-only caps a full-control signed device"
+    );
+    let denied = forbidden_reply("write", "send_prompt", &json!({}), &view_access, None)
+        .expect("signed view-only device cannot write");
+    assert_eq!(code(&denied), "forbidden");
+}
+
 #[tokio::test]
 async fn send_prompt_fast_path_enforces_the_capability_check() {
     let relay = Arc::new(WsRelaySink::new());

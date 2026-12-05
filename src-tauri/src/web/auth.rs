@@ -90,6 +90,7 @@ pub struct BearerVerified;
 /// host-local credential (`web::host_local`) when the server issued one.
 pub struct WebAuth {
     token: WebAuthToken,
+    pub challenge_dir: OnceLock<PathBuf>,
     host_local: OnceLock<WebAuthToken>,
 }
 
@@ -98,6 +99,7 @@ impl WebAuth {
     pub fn new(token: WebAuthToken) -> Self {
         Self {
             token,
+            challenge_dir: OnceLock::new(),
             host_local: OnceLock::new(),
         }
     }
@@ -201,7 +203,7 @@ pub fn resolve(
 ) -> Result<WebAuthResolution, String> {
     if let Some(token) = configured {
         return Ok(WebAuthResolution::Gated {
-            auth: Arc::new(WebAuth::new(token)),
+            auth: { let auth = WebAuth::new(token); let _ = auth.challenge_dir.set(state_dir.to_path_buf()); Arc::new(auth) },
             origin: WebAuthOrigin::Configured,
         });
     }
@@ -221,7 +223,7 @@ pub fn resolve(
                 )
             })?;
             Ok(WebAuthResolution::Gated {
-                auth: Arc::new(WebAuth::new(token)),
+                auth: { let auth = WebAuth::new(token); let _ = auth.challenge_dir.set(state_dir.to_path_buf()); Arc::new(auth) },
                 origin: WebAuthOrigin::Loaded(path),
             })
         }
@@ -238,7 +240,7 @@ pub fn resolve(
             let token = generate_token()?;
             match persist_token(&path, &token) {
                 Ok(()) => Ok(WebAuthResolution::Gated {
-                    auth: Arc::new(WebAuth::new(token)),
+                    auth: { let auth = WebAuth::new(token); let _ = auth.challenge_dir.set(state_dir.to_path_buf()); Arc::new(auth) },
                     origin: WebAuthOrigin::Generated(path),
                 }),
                 // Lost a first-boot race with another termul-server instance:
@@ -259,7 +261,7 @@ pub fn resolve(
                         )
                     })?;
                     Ok(WebAuthResolution::Gated {
-                        auth: Arc::new(WebAuth::new(token)),
+                        auth: { let auth = WebAuth::new(token); let _ = auth.challenge_dir.set(state_dir.to_path_buf()); Arc::new(auth) },
                         origin: WebAuthOrigin::Loaded(path),
                     })
                 }
@@ -766,6 +768,7 @@ fn well_known_sid(
 #[cfg(test)]
 mod tests;
 
+pub mod challenge;
 pub mod identity;
 pub mod registry;
 pub mod persistence;
