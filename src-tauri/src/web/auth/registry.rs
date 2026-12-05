@@ -45,23 +45,46 @@ pub struct PublicDevice {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DeviceRegistry { pub version: u32, pub require_approval: bool, pub devices: Vec<Device> }
+pub struct DeviceRegistry {
+    pub version: u32,
+    pub require_approval: bool,
+    pub identity_generation: u64,
+    pub devices: Vec<Device>,
+}
 impl Default for DeviceRegistry {
-    fn default() -> Self { Self { version: 1, require_approval: false, devices: vec![] } }
+    fn default() -> Self {
+        Self { version: 1, require_approval: false, identity_generation: 0, devices: vec![] }
+    }
 }
 impl DeviceRegistry {
+    fn for_identity_generation(mut self, generation: u64) -> Self {
+        if self.identity_generation != generation {
+            self.devices.clear();
+            self.identity_generation = generation;
+        }
+        self
+    }
+
+    fn read(path: &Path, generation: u64) -> Result<Self> {
+        persistence::read::<Self>(path).map(|registry| registry.for_identity_generation(generation))
+    }
+
     pub fn load(dir: &Path) -> Result<Self> {
+        let generation = super::identity::HostIdentity::generation(dir)?;
         let path = persistence::remote(dir)?.join("devices.json");
-        match persistence::read(&path) {
+        match persistence::read::<Self>(&path) {
+            Ok(registry) => Ok(registry.for_identity_generation(generation)),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                let value = Self::default();
+                let value = Self { identity_generation: generation, ..Self::default() };
                 match persistence::write(&path, &value, true) {
                     Ok(()) => Ok(value),
-                    Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => persistence::read(&path),
+                    Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        Self::read(&path, generation)
+                    }
                     Err(e) => Err(e),
                 }
             },
-            value => value,
+            Err(e) => Err(e),
         }
     }
     pub fn save(&self, dir: &Path) -> Result<()> { persistence::write(&persistence::remote(dir)?.join("devices.json"), self, false) }

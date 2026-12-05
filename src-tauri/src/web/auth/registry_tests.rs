@@ -1,4 +1,5 @@
 use super::*;
+use crate::web::auth::identity::HostIdentity;
 #[test]
 fn credentials_and_revoke() {
     let dir = tempfile::tempdir().unwrap();
@@ -18,4 +19,33 @@ fn credentials_and_revoke() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(dir.path().join("remote/devices.json")).unwrap().permissions().mode() & 0o777, 0o600);
     }
+}
+
+#[test]
+fn stale_registry_generation_loads_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = HostIdentity::load_or_create(dir.path(), "Host").unwrap();
+    let reset = HostIdentity::reset(dir.path()).unwrap();
+    let stale = DeviceRegistry {
+        version: 1,
+        require_approval: true,
+        identity_generation: first.generation,
+        devices: vec![Device {
+            id: "device-1".into(),
+            name: "Phone".into(),
+            platform: "web".into(),
+            first_seen: 1,
+            last_seen: 2,
+            access: Access::ViewOnly,
+            approval: Approval::Approved,
+            public_spki: "public".into(),
+            credential_hash: "hash".into(),
+            revoked: false,
+        }],
+    };
+    stale.save(dir.path()).unwrap();
+    let loaded = DeviceRegistry::load(dir.path()).unwrap();
+    assert_eq!(loaded.devices.len(), 0);
+    assert!(loaded.require_approval);
+    assert_eq!(loaded.identity_generation, reset.generation);
 }
