@@ -1761,3 +1761,20 @@ async fn challenge_socket_sends_no_terminal_data_before_authentication() {
     assert_eq!(reply, json!({"id":"auth","success":true,"data":{}}));
     task.abort();
 }
+
+#[tokio::test]
+async fn legacy_token_survives_unavailable_challenge_identity() {
+    let state = gate_test_state(Some("s3cret"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::web::auth::identity::HostIdentity::load_or_create(dir.path(), "Host").unwrap();
+    std::fs::write(dir.path().join("remote/identity.json"), "corrupt").unwrap();
+    state.web_auth.as_ref().unwrap().challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    let (mut peer, task) = serve_carrier(&state);
+    let mut payload = auth_payload(Some("s3cret"));
+    payload["token"] = json!("s3cret");
+    peer.send_json(&json!({"id":"auth","type":"authenticate","payload":payload}));
+    let reply = terminal_reply(&mut peer, "auth").await;
+    assert_eq!(reply, json!({"id":"auth","success":true,"data":{}}));
+    assert_eq!(std::fs::read_to_string(dir.path().join("remote/identity.json")).unwrap(), "corrupt");
+    task.abort();
+}
