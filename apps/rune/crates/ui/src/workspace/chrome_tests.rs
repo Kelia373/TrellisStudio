@@ -221,3 +221,66 @@ fn the_status_live_region_reaches_the_accessibility_tree_outside_the_tab() {
     let tab = a11y_find(&tree, "tab-chat-s1").expect("the tab");
     assert!(a11y_find(tab, "tab-status-live-chat-s1").is_none(), "it is not inside the tab");
 }
+
+fn set_busy(rt: &mut Runtime<S>, busy: bool) {
+    // Server data, not input: the commit that starts a turn plays no entrance transition.
+    rt.update_if(|s, _| {
+        s.chat.busy = busy;
+        s.chat.status = if busy { ChatTabStatus::Working } else { ChatTabStatus::Idle };
+        true
+    });
+}
+
+fn idle() -> ChatTab {
+    ChatTab {
+        status: ChatTabStatus::Idle,
+        busy: false,
+        closed: false,
+    }
+}
+
+#[test]
+fn the_live_edge_fades_in_once_over_150ms_when_a_turn_starts() {
+    // `animate-alive-in`: opacity 0 -> 1, 150 ms, cubic-bezier(0.23, 1, 0.32, 1), no loop.
+    let mut rt = fixture(idle());
+    assert!(element(&rt, "tab-live-chat-s1").is_none());
+    set_busy(&mut rt, true);
+    rt.frame(0.016);
+    let start = element(&rt, "tab-live-chat-s1").expect("the live edge mounts with the turn");
+    let phase = start.loop_phase.expect("the edge carries the alive-in sequence");
+    assert!(phase < 0.5, "the fade has just begun: phase {phase}");
+    assert!(start.opacity < 0.95, "the edge starts faded out: {}", start.opacity);
+    rt.frame(0.03);
+    let mid = element(&rt, "tab-live-chat-s1").and_then(|e| e.loop_phase).expect("still playing");
+    assert!(mid > phase && mid < 1.0, "the fade advances: {phase} -> {mid}");
+    for _ in 0..10 {
+        rt.frame(0.016);
+    }
+    let end = element(&rt, "tab-live-chat-s1").expect("the edge stays while the turn runs");
+    assert_eq!(end.loop_phase, Some(1.0), "the fade lands at 150 ms and holds; it does not loop");
+    assert!(end.opacity > 0.99, "the edge rests fully opaque: {}", end.opacity);
+
+    set_busy(&mut rt, false);
+    rt.frame(0.016);
+    assert!(
+        rt.elements().iter().all(|e| e.key.as_deref() != Some("tab-live-chat-s1")),
+        "the edge unmounts with the turn, with no exit fade"
+    );
+    set_busy(&mut rt, true);
+    rt.frame(0.016);
+    let again = element(&rt, "tab-live-chat-s1").and_then(|e| e.loop_phase).expect("a new turn");
+    assert!(again < 0.5, "the next turn's edge fades in again: phase {again}");
+}
+
+#[test]
+fn reduced_motion_shows_the_live_edge_whole_with_no_fade() {
+    // `motion-reduce:animate-none`.
+    let mut rt = fixture(idle());
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.016);
+    set_busy(&mut rt, true);
+    rt.frame(0.016);
+    let edge = element(&rt, "tab-live-chat-s1").expect("the live edge");
+    assert_eq!(edge.loop_phase, None, "no alive-in sequence under reduced motion");
+    assert!(edge.opacity > 0.99, "the edge shows whole at once: {}", edge.opacity);
+}

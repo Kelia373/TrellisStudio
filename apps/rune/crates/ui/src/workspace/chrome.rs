@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use model::workspace::{Leaf, Tab};
-use rune::{Drag, El, Icon, Key, KeyEvent, Phase, Tx, el, icon, row, text, text_input};
+use rune::{Beat, Drag, Easing, El, Icon, Key, KeyEvent, Phase, Sequence, Transition, Tx, el, icon, row, text, text_input};
 use theme::icons as i;
 
 use super::dnd::{DropTarget, Side};
@@ -16,6 +16,15 @@ use crate::type_::sans;
 
 /// How far a pressed tab moves before it drags.
 use super::past_slop;
+
+/// `animate-alive-in` (`index.css`): the live edge fades in once over 150 ms on
+/// `cubic-bezier(0.23, 1, 0.32, 1)` and holds; `motion-reduce:animate-none` shows it whole.
+/// A finite sequence on the render clock plays whatever caused the commit (a turn starting is
+/// server data, which skips entrance transitions) and asks for no frames once it lands.
+static ALIVE_IN: [Beat; 2] = [
+    Beat::new(0.0).opacity(0.0),
+    Beat::new(0.15).opacity(1.0).easing(Easing::cubic(0.23, 1.0, 0.32, 1.0)),
+];
 
 pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
@@ -298,14 +307,15 @@ pub(super) fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab, l
         chrome.hover(c.secondary)
     };
     if matches!(tab, Tab::AgentChat { .. }) && chat.busy {
-        chrome = chrome.child(
-            el().key(format!("tab-live-{}", tab.id()))
-                .h(2.0)
-                .radius(1.0)
-                .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, c.primary), (1.0, c.primary.alpha(0.0))])
-                .pin(Some(4.0), None, Some(4.0), Some(0.0))
-                .a11y_hidden(),
-        );
+        let edge = el().key(format!("tab-live-{}", tab.id()))
+            .h(2.0)
+            .radius(1.0)
+            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, c.primary), (1.0, c.primary.alpha(0.0))])
+            .pin(Some(4.0), None, Some(4.0), Some(0.0))
+            .a11y_hidden()
+            // React mounts and unmounts the edge with `alive`; its only motion is `alive-in`.
+            .transition(Transition::none());
+        chrome = chrome.child(if ctx.still { edge } else { edge.sequence(Sequence::new(&ALIVE_IN)) });
     }
     if dragging {
         chrome = chrome.opacity(0.5).scale(0.98);
