@@ -409,7 +409,7 @@ fn tool_card<S: 'static>(ctx: &Ctx<S>, s: &S, tool: &model::acp::types::Object) 
     };
     let now = super::subagents::now_ms();
     let status = tool.get("status").and_then(serde_json::Value::as_str);
-    let settled_at = reader.tool_settled_at(&key, matches!(status, Some("completed" | "failed")), now);
+    let settled_at = reader.tool_settled_at(&format!("{}/{key}", ctx.session), matches!(status, Some("completed" | "failed")), now);
     let started_at = tool.get("timestamp").and_then(serde_json::Value::as_f64);
     let duration_ms = settled_at.zip(started_at).map(|(end, start)| end - start);
     let id = tool_id(tool);

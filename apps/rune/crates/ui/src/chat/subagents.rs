@@ -126,9 +126,10 @@ pub fn clock(state: &model::acp::State, session_id: &str, now: f64) -> (Vec<u64>
             }
         }
     }
-    // A running background command's card and Background row tick too (`BackgroundCommandElapsed`).
+    // A running background command's card and Background row tick too (`BackgroundCommandElapsed`);
+    // one with no start stamp has no elapsed time to count.
     if let Some(session) = state.sessions.get(session_id) {
-        ticking.extend(super::background::commands(session).iter().filter(|c| c.running).map(|c| now - c.started_ms));
+        ticking.extend(super::background::commands(session).iter().filter(|c| c.running && c.started_ms > 0.0).map(|c| now - c.started_ms));
     }
     let (mut shown, mut next): (Vec<u64>, Option<f64>) = (Vec::new(), None);
     for ms in ticking {
