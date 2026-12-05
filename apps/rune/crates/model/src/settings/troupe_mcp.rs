@@ -236,7 +236,7 @@ pub const APPROVALS_HELP: &str = "When an agent asks to edit files or run a comm
 pub const VIEW_ONLY: &str = "View only on this device. You can see which AI is connected and what it did. Turning Troupe MCP on or off and its permissions stay with the host owner.";
 pub const LOADING: &str = "Loading Troupe MCP…";
 /// `notSaved`'s notice, before the host's reason.
-pub const NOT_SAVED: &str = "These settings are on now but were not saved, so they reset when Troupe restarts:";
+pub const NOT_SAVED: &str = "These settings are in effect but were not saved, so they reset when Troupe restarts:";
 pub const NO_CLIENTS_ON: &str = "No AI has connected yet. Paste the prompt below into one and it shows up here.";
 pub const NO_CLIENTS_OFF: &str = "Turn on Troupe MCP, then connect an AI. Every app that connects shows up here.";
 pub const CONNECT_META: &str = "One prompt for every AI. Paste it, and the AI connects and checks itself.";

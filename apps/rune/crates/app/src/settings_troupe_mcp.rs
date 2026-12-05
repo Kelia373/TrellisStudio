@@ -440,9 +440,11 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
         let mut line = row().key("troupe-mcp-not-saved-row").w_full().gap(8.0).items_center().child(notice);
         if !view_only {
             let (enabled, approvals) = (status.enabled, status.allow_approvals);
-            line = line.child(small(t, "Save again", "troupe-mcp-save-again").on_press(move |s: &mut State| {
+            // Locked while a change is out, as React disables it while saving.
+            let save = Button::new("Save again").variant(ButtonVariant::Secondary).size(ButtonSize::Xs).disabled(locked).build(t).key("troupe-mcp-save-again");
+            line = line.child(if locked { save } else { save.on_press(move |s: &mut State| {
                 s.troupe_mcp_update(json!({ "enabled": enabled, "allowApprovals": approvals }));
-            }));
+            }) });
         }
         out.push(line);
     }

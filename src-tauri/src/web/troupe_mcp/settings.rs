@@ -168,7 +168,7 @@ fn save(path: &Path, settings: &McpSettings) -> Result<(), String> {
         .and_then(|()| std::fs::rename(&staging, path))
         .map_err(|error| {
             log::warn!("[troupe-mcp] the settings were not saved: {error}");
-            format!("The Troupe MCP settings were not saved: {error}")
+            error.to_string()
         })
 }
 

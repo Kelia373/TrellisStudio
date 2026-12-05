@@ -239,7 +239,7 @@ export function TroupeMcpSettings(): React.JSX.Element {
             )
           }
         >
-          These settings are on now but were not saved, so they reset when Troupe restarts:{' '}
+          These settings are in effect but were not saved, so they reset when Troupe restarts:{' '}
           {status.notSaved}
         </SettingsNotice>
       )}

@@ -97,7 +97,7 @@ impl ControlError {
                 format!("Port {port} can't be used. Pick a port from {MIN_PORT} to {MAX_PORT}.")
             }
             Self::NotSaved(reason) => format!(
-                "The change is on now but was not saved, so it resets when Troupe restarts: {reason}"
+                "The change is in effect but was not saved, so it resets when Troupe restarts: {reason}"
             ),
         }
     }
