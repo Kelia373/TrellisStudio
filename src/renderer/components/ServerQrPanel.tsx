@@ -10,6 +10,7 @@ import { buildServerShareUrl } from '@/lib/server-qr-url'
 import { getWebAuthToken } from '@/lib/web-auth-token'
 
 export interface ServerQrPanelProps {
+  shareUrl?: string | null
   /** Effective server config from `GET /server/config`. */
   config: ServerSetupAnswers | null
   /** Detected LAN IPv4 address returned by `GET /server/config` on `0.0.0.0` binds. */
@@ -35,6 +36,7 @@ export interface ServerQrPanelProps {
  */
 export function ServerQrPanel({
   config,
+  shareUrl,
   lanHost,
   loading = false,
   error = null,
@@ -48,6 +50,13 @@ export function ServerQrPanel({
     const origin = typeof window !== 'undefined' && window.location ? window.location.origin : ''
     const hostname =
       typeof window !== 'undefined' && window.location ? window.location.hostname : ''
+    if (shareUrl)
+      return {
+        status: 'ready' as const,
+        shareUrl,
+        displayOrigin: shareUrl.split('#')[0],
+        hasToken: shareUrl.includes('#token=')
+      }
     return buildServerShareUrl({
       origin,
       hostname,
@@ -55,7 +64,7 @@ export function ServerQrPanel({
       lanHost,
       token: getWebAuthToken()
     })
-  }, [config, lanHost])
+  }, [config, lanHost, shareUrl])
 
   if (loading) {
     return (

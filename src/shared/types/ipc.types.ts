@@ -730,8 +730,14 @@ export interface RemoteStatus {
   allowWrites: boolean
 }
 
+export type TunnelMode =
+  | { mode: 'quick' }
+  | { mode: 'named'; tunnelId: string; credentialsFile: string; hostname: string }
+  | { mode: 'external'; url: string }
+
 /** Options for starting the desktop-hosted shared-live server. */
 export interface RemoteServerStartOptions {
+  tunnelMode?: TunnelMode
   bindMode?: RemoteBindMode
   /** Give remote clients full control. Omitted or `false` → view-only. */
   allowWrites?: boolean

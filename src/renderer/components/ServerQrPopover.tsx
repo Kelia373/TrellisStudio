@@ -6,6 +6,7 @@ import { ToolStrip } from '@/components/shell/tool-strip/ToolStrip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useIsStandaloneServer } from '@/hooks/use-is-standalone-server'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { useTunnelAddress } from '@/hooks/use-tunnel-address'
 import { logFrontendError } from '@/lib/log-api'
 import { shareLinkAllowsWrites } from '@/lib/server-qr-url'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -27,6 +28,7 @@ export function ServerQrPopover(): React.JSX.Element | null {
 }
 
 function ServerQrPopoverInner(): React.JSX.Element {
+  const tunnel = useTunnelAddress()
   const [open, setOpen] = useState(false)
   const [config, setConfig] = useState<ServerSetupAnswers | null>(null)
   const [lanHost, setLanHost] = useState<string | undefined>(undefined)
@@ -101,6 +103,7 @@ function ServerQrPopoverInner(): React.JSX.Element {
             </p>
           </div>
           <ServerQrPanel
+            shareUrl={tunnel.shareUrl}
             config={config}
             lanHost={lanHost}
             loading={loading}

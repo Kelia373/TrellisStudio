@@ -161,9 +161,14 @@ pub async fn remote_server_stop(
 /// Get the desktop-hosted web server status.
 #[tauri::command]
 pub async fn remote_server_status(
+    shared_live_data: State<'_, remote::SharedLiveData>,
     remote_state: State<'_, Arc<remote::RemoteServerState>>,
-) -> Result<IpcResult<remote::RemoteStatus>, String> {
-    Ok(IpcResult::success(remote_state.status()))
+) -> Result<IpcResult<serde_json::Value>, String> {
+    let mut status = serde_json::to_value(remote_state.status()).map_err(|e| e.to_string())?;
+    status["tunnelMode"] = serde_json::to_value(
+        remote::TunnelMode::load(&shared_live_data.data_dir).map_err(|e| e.to_string())?
+    ).map_err(|e| e.to_string())?;
+    Ok(IpcResult::success(status))
 }
 
 /// Payload of [`project_registry_import`].

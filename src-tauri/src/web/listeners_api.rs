@@ -101,6 +101,7 @@ pub struct LanStatus {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListenersStatus {
+    pub tunnel_mode: Option<TunnelMode>,
     pub lan: Option<LanStatus>,
     /// The tunnel's share URL (with the token fragment) once it is up.
     pub tunnel: Option<String>,
@@ -139,6 +140,7 @@ impl Listeners {
     fn status_with(&self, lan: Option<&Lan>) -> ListenersStatus {
         let tunnel = self.tunnel.status();
         ListenersStatus {
+            tunnel_mode: TunnelMode::load(&self.parts.state_dir).ok(),
             lan: lan.map(|lan| LanStatus {
                 port: lan.addr.port(),
                 urls: lan_urls(lan.addr.port())
