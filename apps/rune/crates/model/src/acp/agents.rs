@@ -600,11 +600,12 @@ impl State {
             return;
         };
         let agent_opened = event.agent_opened == Value::Bool(true);
+        // Without bidi or zero-width marks, so the dialog title cannot pose as another agent.
         let agent_name = event
             .agent_name
             .as_str()
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned);
+            .map(super::asking::shown)
+            .filter(|name| !name.is_empty());
         let capture = EarlyBrowserOpen {
             url: url.to_owned(),
             agent_opened,
@@ -730,8 +731,8 @@ impl State {
                     .iter()
                     .find(|c| c.get("id").and_then(Value::as_str) == Some(config_id))
                     .and_then(|c| c.get("name").and_then(Value::as_str))
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned);
+                    .map(super::asking::shown)
+                    .filter(|name| !name.is_empty());
                 name.or_else(|| (config_id == super::auth_retry::FACTORY_DROID).then(|| "Factory Droid".to_owned()))
             })
     }

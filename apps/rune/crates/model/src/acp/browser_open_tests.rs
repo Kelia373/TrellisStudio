@@ -85,3 +85,13 @@ fn the_agent_name_comes_from_its_config_or_is_factory_droid() {
     assert_eq!(state.agent_display_name("agent-2").as_deref(), Some("Factory Droid"), "before its config is saved");
     assert_eq!(state.agent_display_name("agent-3"), None);
 }
+
+#[test]
+fn agent_names_lose_bidi_and_zero_width_marks() {
+    let mut state = registered();
+    state.config_to_live_agent.insert("cfg-x\0/work".into(), json!("agent-1"));
+    state.agent_configs = vec![json!({ "id": "cfg-x", "name": "Co\u{202E}dex\u{200B}" }).as_object().cloned().unwrap()];
+    assert_eq!(state.agent_display_name("agent-1").as_deref(), Some("Codex"));
+    apply(&mut state, json!({ "_onBrowserOpenRequest": { "agentId": "agent-1", "url": "https://login.example/a", "agentName": "\u{2066}Claude\u{2069}" } }));
+    assert_eq!(state.pending_sign_in["agent-1"]["agentName"], json!("Claude"));
+}
