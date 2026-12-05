@@ -252,7 +252,7 @@ impl State {
     }
 
     /// The trigger at the draft's caret, unless Escape closed it there.
-    fn open_trigger(&self, host: &Host) -> Option<Trigger> {
+    pub(crate) fn open_trigger(&self, host: &Host) -> Option<Trigger> {
         let draft = self.draft(host)?;
         let trigger = field::trigger(&draft.edit)?;
         (draft.dismissed != Some(trigger.range.start)).then_some(trigger)

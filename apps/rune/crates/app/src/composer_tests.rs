@@ -23,7 +23,7 @@ fn prompts(s: &crate::State) -> Vec<Value> {
         .collect()
 }
 
-pub(crate) fn chat() -> (crate::State, Host) {
+fn chat() -> (crate::State, Host) {
     let mut s = loaded();
     s.install_new_chat("chat-1", "agent-1");
     (s, Host::Chat("chat-1".into()))

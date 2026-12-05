@@ -5,7 +5,13 @@ use ui::composer::menu::{self, Item, Row};
 
 use crate::composer::Host;
 use crate::composer_mentions::{MentionRecents, mention_recents_partition, mention_search_path};
-use crate::composer_tests::chat;
+use crate::tests::loaded;
+
+fn chat() -> (crate::State, Host) {
+    let mut s = loaded();
+    s.install_new_chat("chat-1", "agent-1");
+    (s, Host::Chat("chat-1".into()))
+}
 
 fn store_keys(s: &crate::State, kind: WsRequestType) -> Vec<String> {
     s.sync
