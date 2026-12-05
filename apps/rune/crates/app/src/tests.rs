@@ -406,6 +406,7 @@ fn a_closed_chat_that_cannot_resume_needs_you_on_its_tab_and_in_the_rail_alike()
 
     let mut s = loaded();
     s.install_new_chat("chat-1", "agent-1");
+    s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
     let session = s.chat.acp.sessions.get_mut("chat-1").expect("the live session");
     session.rest.insert("projectId".into(), json!("p-a"));
     session.status = SessionStatus::Closed;
