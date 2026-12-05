@@ -266,3 +266,7 @@ pub(crate) fn names(
         });
     Names { project, agent }
 }
+
+#[cfg(test)]
+#[path = "chat_reader_tests.rs"]
+mod tests;

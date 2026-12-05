@@ -231,6 +231,6 @@ async fn a_session_opens_once_troupe_starts_after_an_offline_initialize() {
     );
 
     drop(to_helper);
-    let _ = helper.await;
+    assert_eq!(helper.await.unwrap(), 0, "the helper exits cleanly");
     listener.stop();
 }

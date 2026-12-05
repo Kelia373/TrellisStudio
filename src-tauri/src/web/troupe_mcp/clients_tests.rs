@@ -180,3 +180,18 @@ fn names_that_clean_to_the_same_text_are_one_app() {
     registry.seen(&local("  Cursor "));
     assert_eq!(registry.clients().len(), 1);
 }
+
+#[test]
+fn invisible_format_characters_are_dropped_from_names_and_ids() {
+    let registry = Registry::default();
+    registry.called(
+        &local("cur\u{202E}sor\u{200B}"),
+        "list\u{2066}_threads",
+        Some("chat\u{FEFF}-1".into()),
+        true,
+    );
+    assert_eq!(registry.clients()[0].name, "cursor");
+    let entry = &registry.activity()[0];
+    assert_eq!(entry.tool, "list_threads");
+    assert_eq!(entry.thread_id.as_deref(), Some("chat-1"));
+}

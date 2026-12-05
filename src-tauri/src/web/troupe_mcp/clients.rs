@@ -125,11 +125,24 @@ fn millis(at: SystemTime) -> u64 {
     })
 }
 
-/// `value` without control characters, at most [`MAX_FIELD_CHARS`] long.
+/// Characters a name or id must not carry into the page: controls, and the
+/// invisible format characters (bidi overrides and isolates, zero-width
+/// characters, the BOM, soft hyphen) that can make text render misleadingly.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00AD}' | '\u{061C}' | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}')
+}
+
+/// `value` without hidden characters, at most [`MAX_FIELD_CHARS`] long.
 fn clean_field(value: &str) -> String {
     value
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !hidden(*c))
         .take(MAX_FIELD_CHARS)
         .collect()
 }
@@ -137,7 +150,7 @@ fn clean_field(value: &str) -> String {
 fn clean_name(name: Option<&str>) -> Option<String> {
     let name: String = name?
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !hidden(*c))
         .take(MAX_NAME_CHARS)
         .collect();
     let name = name.trim();

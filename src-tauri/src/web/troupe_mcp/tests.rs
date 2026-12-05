@@ -569,3 +569,33 @@ fn a_saved_port_out_of_range_falls_back_to_the_default() {
     std::fs::write(&path, r#"{"enabled": true, "port": 50000}"#).unwrap();
     assert_eq!(settings::load_for_test(&path).port, 50000);
 }
+
+#[tokio::test]
+async fn a_discovery_file_that_cannot_be_written_fails_the_start_and_frees_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    // A directory where the file goes makes the final rename fail.
+    std::fs::create_dir(super::discovery::path(dir.path())).unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let listener = super::local::LocalListener::default();
+    let error = listener
+        .start(dir.path(), port)
+        .await
+        .expect_err("the start fails without a discovery file");
+    assert!(
+        matches!(error, super::local::LocalError::Discovery(_)),
+        "{error:?}"
+    );
+    assert!(listener.listening().is_none());
+    // The server task stops on its own; give it a moment to release the port.
+    let mut freed = false;
+    for _ in 0..50 {
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            freed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(freed, "port {port} is free again");
+}
