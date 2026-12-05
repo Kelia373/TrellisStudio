@@ -717,6 +717,25 @@ impl State {
         early.remove(index).map(|(_, capture)| capture)
     }
 
+    /// `BrowserAuthDialogHost`'s `agentNames`: the configured name of the config that runs
+    /// `agent_id`, or "Factory Droid" for that inline-key agent before its config is saved.
+    pub fn agent_display_name(&self, agent_id: &str) -> Option<String> {
+        self.config_to_live_agent
+            .iter()
+            .filter(|(_, live)| live.as_str() == Some(agent_id))
+            .find_map(|(key, _)| {
+                let config_id = super::reuse_key::parse_reuse_key(key).config_id;
+                let name = self
+                    .agent_configs
+                    .iter()
+                    .find(|c| c.get("id").and_then(Value::as_str) == Some(config_id))
+                    .and_then(|c| c.get("name").and_then(Value::as_str))
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
+                name.or_else(|| (config_id == super::auth_retry::FACTORY_DROID).then(|| "Factory Droid".to_owned()))
+            })
+    }
+
     /// `clearPendingSignIn`.
     pub(crate) fn clear_pending_sign_in(&mut self, agent_id: &str) {
         self.take_early_browser_open(agent_id);

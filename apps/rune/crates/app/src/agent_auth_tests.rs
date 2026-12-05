@@ -80,6 +80,11 @@ fn a_granted_prompt_auto_opens_once_per_url() {
     assert_eq!(s.agent_auth_due_opens(), vec!["https://login.example/b".to_owned()]);
     s.chat.acp.pending_sign_in.insert("agent-2".into(), json!({ "kind": "browser", "url": URL }));
     assert!(s.agent_auth_due_opens().is_empty(), "no grant, no auto-open");
+    // A device-code prompt in between forgets the mark, so the same URL opens again later.
+    s.chat.acp.pending_sign_in.insert("agent-1".into(), json!({ "kind": "elicitation", "requestId": "r", "url": URL, "message": "Sign in" }));
+    assert!(s.agent_auth_due_opens().is_empty());
+    s.chat.acp.pending_sign_in.insert("agent-1".into(), json!({ "kind": "browser", "url": "https://login.example/b" }));
+    assert_eq!(s.agent_auth_due_opens(), vec!["https://login.example/b".to_owned()]);
 }
 
 #[test]

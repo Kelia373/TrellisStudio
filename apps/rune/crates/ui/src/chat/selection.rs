@@ -156,7 +156,9 @@ pub fn drop_index(point: [f32; 2], list: [f32; 4], cards: &[[f32; 4]]) -> Option
     Some(cards.iter().filter(|c| y > c[1] + c[3] / 2.0).count())
 }
 
-/// `MessageSelectHint` (Paper "10.3"): the line under a message in select-text mode. Done
+/// `MessageSelectHint` (Paper "10.3"): the line under a message in select-text mode. React
+/// says "Press and drag to select."; Rune has no touch range selection at its pin, so the
+/// mode selects the whole message and says so. Done
 /// (44 px) leaves the mode; when the chat keeps notes, Save to Notes (enabled once text in the
 /// message is selected) saves the selection and leaves it.
 pub fn select_hint<S: 'static>(
@@ -195,7 +197,7 @@ pub fn select_hint<S: 'static>(
         .gap(12.0)
         .items_center()
         .justify_between()
-        .child(text("Press and drag to select. Tap Done to go back.").font(sans(15.0, 400.0, 20.0)).color(c.muted_foreground).wrap().min_w(0.0).grow(1.0))
+        .child(text("The whole message is selected. Tap Done to go back.").font(sans(15.0, 400.0, 20.0)).color(c.muted_foreground).wrap().min_w(0.0).grow(1.0))
         .child(buttons)
 }
 

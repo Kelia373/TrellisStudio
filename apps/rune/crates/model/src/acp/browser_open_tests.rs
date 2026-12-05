@@ -74,3 +74,14 @@ fn an_early_capture_keeps_its_flag_until_the_agent_registers() {
         Some(&json!({ "kind": "browser", "url": "https://login.example/a", "agentOpened": true, "agentName": "Codex" }))
     );
 }
+
+#[test]
+fn the_agent_name_comes_from_its_config_or_is_factory_droid() {
+    let mut state = registered();
+    state.config_to_live_agent.insert("cfg-codex\0/work".into(), json!("agent-1"));
+    state.agent_configs = vec![json!({ "id": "cfg-codex", "name": "Codex" }).as_object().cloned().unwrap()];
+    assert_eq!(state.agent_display_name("agent-1").as_deref(), Some("Codex"));
+    state.config_to_live_agent.insert("factory-droid\0/work".into(), json!("agent-2"));
+    assert_eq!(state.agent_display_name("agent-2").as_deref(), Some("Factory Droid"), "before its config is saved");
+    assert_eq!(state.agent_display_name("agent-3"), None);
+}

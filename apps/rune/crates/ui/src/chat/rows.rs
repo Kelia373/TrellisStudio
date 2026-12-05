@@ -76,13 +76,15 @@ enum Second {
 
 /// `MessageActions`: Copy, then Edit (the user's) or Retry (a reply) when the chat offers it,
 /// and on the phone `⋯`, which opens the actions sheet. Hover reveals the row unless it is
-/// pinned (the last message).
+/// pinned (the last message); the phone, which has no hover, always shows it with 44 px
+/// targets (`touchSlots`).
 fn actions<S: 'static>(ctx: &Ctx<S>, text: String, second: Second, pinned: bool, more: Option<MessageSheet>) -> El {
     let t = ctx.t;
+    let size = if ctx.phone { IconActionSize::Default } else { IconActionSize::Sm };
     let user = matches!(second, Second::Edit(_));
     let mut buttons = vec![
         IconActionButton::new(&i::COPY, "Copy")
-            .size(IconActionSize::Sm)
+            .size(size)
             .build(t)
             .on_press_tx(markdown::copies::<S>(text)),
     ];
@@ -90,13 +92,13 @@ fn actions<S: 'static>(ctx: &Ctx<S>, text: String, second: Second, pinned: bool,
     match second {
         Second::Edit(typed) => buttons.push(
             IconActionButton::new(&i::EDIT, "Edit")
-                .size(IconActionSize::Sm)
+                .size(size)
                 .build(t)
                 .on_press_tx(move |s: &mut S, tx: &mut rune::Tx| (lenses.edit_message)(s, &session, typed.clone(), tx)),
         ),
         Second::Retry => buttons.push(
             IconActionButton::new(&i::ROTATE_CCW, "Retry")
-                .size(IconActionSize::Sm)
+                .size(size)
                 .build(t)
                 .on_press(move |s: &mut S| (lenses.retry)(s, &session)),
         ),
@@ -107,19 +109,21 @@ fn actions<S: 'static>(ctx: &Ctx<S>, text: String, second: Second, pinned: bool,
         let session = ctx.session.clone();
         buttons.push(
             IconActionButton::new(&i::MORE_HORIZONTAL, "More actions")
-                .size(IconActionSize::Sm)
+                .size(size)
                 .build(t)
                 .key(format!("message-more-{}", sheet.message_id))
                 .on_press(move |s: &mut S| open(s, &session, sheet.clone())),
         );
     }
-    let mut bar = row().gap(10.0).items_center().children(buttons);
+    // A 44 px slot centres its 14 px glyph 15 px in, so the phone row pulls in by that.
+    let (gap, inset) = if ctx.phone { (0.0, -15.0) } else { (10.0, -4.0) };
+    let mut bar = row().gap(gap).items_center().children(buttons);
     if user {
-        bar = bar.justify_end().mr(-4.0);
+        bar = bar.justify_end().mr(inset);
     } else {
-        bar = bar.ml(-4.0);
+        bar = bar.ml(inset);
     }
-    if pinned { bar } else { bar.group_opacity(0.0, 1.0) }
+    if pinned || ctx.phone { bar } else { bar.group_opacity(0.0, 1.0) }
 }
 
 /// The phone sheet of a message with actions, unless it is in select mode (the sheet is off
@@ -136,9 +140,11 @@ fn long_press<S: 'static>(ctx: &Ctx<S>, message: El, sheet: Option<MessageSheet>
     message.on_secondary_press(move |s: &mut S, _at: rune::PointerPress, _tx: &mut rune::Tx| open(s, &session, sheet.clone()))
 }
 
-/// `MessageSelectHint` under the message in select mode.
-fn select_hint<S: 'static>(ctx: &Ctx<S>, s: &S, id: &str) -> Option<El> {
-    if !ctx.phone || (ctx.lenses.reader)(s).selecting() != Some(id) {
+/// `MessageSelectHint` under the message in select mode, while it still has actions
+/// (`selecting = mobileActions && selectingRaw`: a reply that is no longer the settled turn
+/// tail drops it).
+fn select_hint<S: 'static>(ctx: &Ctx<S>, s: &S, id: &str, has_actions: bool) -> Option<El> {
+    if !ctx.phone || !has_actions || (ctx.lenses.reader)(s).selecting() != Some(id) {
         return None;
     }
     let lenses = ctx.lenses;
@@ -176,7 +182,7 @@ fn user<S: 'static>(ctx: &Ctx<S>, s: &S, id: &str, words: &str, last: bool) -> E
     });
     let content = col().key(message_key(id)).w_frac(0.85).items_end().gap(4.0).child(bubble).child(actions(ctx, copy, edit, last, sheet.clone()));
     let mut out = col().w_full().py(8.0).items_end().hover_group().child(long_press(ctx, content, sheet));
-    if let Some(hint) = select_hint(ctx, s, id) {
+    if let Some(hint) = select_hint(ctx, s, id, true) {
         out = out.child(hint);
     }
     out
@@ -246,7 +252,7 @@ fn reply<S: 'static>(ctx: &Ctx<S>, s: &S, id: &str, words: &str, streaming: bool
         content = content.child(actions(ctx, words.to_owned(), second, pinned, sheet.clone()));
     }
     let mut out = col().w_full().py(8.0).hover_group().child(long_press(ctx, content, sheet));
-    if let Some(hint) = select_hint(ctx, s, id) {
+    if let Some(hint) = select_hint(ctx, s, id, tail) {
         out = out.child(hint);
     }
     out

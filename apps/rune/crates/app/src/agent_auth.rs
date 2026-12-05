@@ -187,6 +187,9 @@ impl State {
         if let Some(name) = self.selector_sign_in_name(agent_id) {
             return name;
         }
+        if let Some(name) = self.chat.acp.agent_display_name(agent_id) {
+            return name;
+        }
         // The host's own name for the agent, carried on its browser capture.
         if let Some(name) = self.chat.acp.pending_sign_in.get(agent_id).and_then(|prompt| prompt.get("agentName")).and_then(Value::as_str).filter(|name| !name.is_empty()) {
             return name.to_owned();
@@ -202,7 +205,11 @@ impl State {
     /// The browser prompts that should open by themselves and have not yet,
     /// marked opened. A new URL for the same agent opens again.
     pub(crate) fn agent_auth_due_opens(&mut self) -> Vec<String> {
-        self.agent_auth.auto_opened.retain(|agent_id, _| self.chat.acp.pending_sign_in.contains_key(agent_id));
+        // Only a browser prompt keeps its mark: any other prompt kind lets a later browser
+        // prompt for the same URL open again.
+        self.agent_auth.auto_opened.retain(|agent_id, _| {
+            self.chat.acp.pending_sign_in.get(agent_id).and_then(|prompt| prompt.get("kind")).and_then(Value::as_str) == Some("browser")
+        });
         let mut due = Vec::new();
         for (agent_id, prompt) in &self.chat.acp.pending_sign_in {
             if prompt.get("kind").and_then(Value::as_str) != Some("browser") || !self.agent_auth_browser_flags(agent_id, prompt).auto_open {

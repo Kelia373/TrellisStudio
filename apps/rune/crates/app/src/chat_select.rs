@@ -109,7 +109,7 @@ impl State {
                     return;
                 };
                 let same_chat = self.chat.selection.note_zone.borrow().as_ref().map(|z| z.chat.clone()) == self.chat.selection.held.as_ref().map(|h| h.session.clone());
-                let saved = self.save_selection_note_at(if same_chat { index } else { 0 }, tx);
+                let saved = self.save_selection_note_at(if same_chat { index } else { 0 }, tx) == crate::notes::Saved::Written;
                 log::info!("[notes] excerpt dropped on the Notes panel ({})", if saved { "saved" } else { "rejected" });
             }
         }
@@ -165,13 +165,14 @@ fn note_zone(s: &State, cx: &rune::Cx<State>, chat: &str) -> Option<NoteZone> {
 
 /// "Add to context" over the chat's text selection, once the press making it lets go.
 pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State>, phone: bool, layer: &mut Vec<El>) {
+    // Recorded with or without a selection: the phone sheet's Save to Notes reads it too.
+    s.chat.selection.phone.set(phone);
     let Some(held) = s.chat.selection.held.as_ref() else {
         s.chat.selection.note_zone.replace(None);
         return;
     };
     let transcript = cx.layout(&format!("chat-transcript-{}", held.session));
     s.chat.selection.laid_out.replace(transcript.map(|_| held.session.clone()));
-    s.chat.selection.phone.set(phone);
     // The phone has no Notes panel beside the chat, so nothing to drop on.
     s.chat.selection.note_zone.replace(if phone { None } else { note_zone(s, cx, &held.session) });
     // Shown once the press making the selection lets go; after a clear only for the press

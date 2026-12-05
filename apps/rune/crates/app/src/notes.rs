@@ -252,27 +252,35 @@ impl State {
     }
 
     /// Saves the held transcript selection as an excerpt note (`Save to Notes`).
+    /// True when there was a selection to take (a refused write included: its toast already
+    /// says so), so the shortcut is consumed.
     pub(crate) fn save_selection_note(&mut self, tx: &mut rune::Tx) -> bool {
-        self.save_selection_note_at(0, tx)
+        self.save_selection_note_at(0, tx) != Saved::Nothing
+    }
+
+    /// Select mode's Save to Notes: true only when the note was written, so a refused write
+    /// keeps the mode open for another try.
+    pub(crate) fn save_selection_note_written(&mut self, tx: &mut rune::Tx) -> bool {
+        self.save_selection_note_at(0, tx) == Saved::Written
     }
 
     /// [`Self::save_selection_note`] at `index` among the chat's notes: where a drag onto the
     /// Notes panel dropped it (`addExcerptNote(…, index)`).
-    pub(crate) fn save_selection_note_at(&mut self, index: usize, tx: &mut rune::Tx) -> bool {
-        let Some(held) = self.chat.selection.held.clone() else { return false };
+    pub(crate) fn save_selection_note_at(&mut self, index: usize, tx: &mut rune::Tx) -> Saved {
+        let Some(held) = self.chat.selection.held.clone() else { return Saved::Nothing };
         if !self.selection_shown(&held) {
             self.chat.selection.drop_held();
-            return false;
+            return Saved::Nothing;
         }
         let is_code = held.context.language.is_some();
         if !self.insert_excerpt_note(&held.session, &held.context.text, is_code, held.source.as_ref(), index) {
-            return true;
+            return Saved::Refused;
         }
         self.chat.selection.drop_held();
         self.chat.selection.hover = false;
         tx.clear_text_selection();
         self.confirm_note_saved(&held.session);
-        true
+        Saved::Written
     }
 
     /// The actions sheet's Save to Notes: the whole message as an excerpt (`messageExcerpt`).
@@ -511,6 +519,16 @@ impl State {
         self.layout_step(model::shell_layout::Event::SetLastColumnTab(project, json!(model::shell_layout::Tab::Notes)));
         self.layout_step(model::shell_layout::Event::SetSidePanelVisible(json!(true)));
     }
+}
+
+/// What a Save to Notes of the held selection did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Saved {
+    /// No shown selection to save.
+    Nothing,
+    /// The note record refused the write (its toast says so).
+    Refused,
+    Written,
 }
 
 #[cfg(test)]
