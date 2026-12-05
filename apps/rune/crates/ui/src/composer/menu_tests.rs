@@ -107,7 +107,7 @@ fn mention_search_sections_order_local_hits_then_files_then_folders() {
     let matches = vec![entry("main.rs", "src/main.rs", false), entry("src", "src", true)];
     let sections = super::menu::mention_sections(
         &super::menu::Panel::Root,
-        "/w/alpha",
+        Some("/w/alpha"),
         &chats,
         &notes,
         "alpha",
@@ -127,7 +127,7 @@ fn explorer_root_places_recents_above_the_root_listing() {
     let listed = entry("Cargo.toml", "Cargo.toml", false);
     let sections = super::menu::mention_sections(
         &super::menu::Panel::Explorer("/w/alpha".into()),
-        "/w/alpha",
+        Some("/w/alpha"),
         &[],
         &[],
         "",

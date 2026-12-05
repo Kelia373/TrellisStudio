@@ -476,10 +476,11 @@ fn search_sections(matches: &[Entry]) -> Vec<Section> {
 }
 
 /// `buildMentionSections`. A query on the root or Explorer searches the whole project's file
-/// names; the Conversations and Notes panels keep filtering their own rows.
+/// names; the Conversations and Notes panels keep filtering their own rows. `root` is the
+/// normalized project folder, `None` with no project; a project at `/` is `Some("")`.
 pub fn mention_sections(
     panel: &Panel,
-    root: &str,
+    root: Option<&str>,
     chats: &[ChatRef],
     notes: &[NoteRef],
     filter: &str,
@@ -488,6 +489,8 @@ pub fn mention_sections(
     recents: &[Entry],
 ) -> Vec<Section> {
     let searching = !super::js_trim(filter).is_empty();
+    let has_root = root.is_some();
+    let root = root.unwrap_or_default();
     match panel {
         Panel::Conversations => {
             let items: Vec<Item> = filter_chats(chats, filter).map(chat_item).collect();
@@ -548,7 +551,7 @@ pub fn mention_sections(
                 });
             }
             // With no folder to read (`!rootPath`) there is nothing to explore.
-            if !root.is_empty() {
+            if has_root {
                 items.push(Item {
                     label: "Explorer".into(),
                     description: Some(format!("Files and folders in {}/", folder_name(root))),

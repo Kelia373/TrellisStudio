@@ -254,3 +254,116 @@ fn a_pick_before_the_recents_read_lands_merges_into_the_stored_history() {
         ])
     );
 }
+
+fn key(s: &mut crate::State, host: &Host, key: rune::Key) -> bool {
+    let mut tx = rune::Tx::default();
+    s.composer_key(host, &rune::KeyEvent { key, mods: rune::Mods::default() }, &mut tx)
+}
+
+fn highlight(s: &mut crate::State, host: &Host, label: &str) {
+    let view = s.menu_view(host).expect("the mention menu is open");
+    let row = menu::flat(&view.sections).iter().position(|item| item.label == label).expect("the row");
+    s.draft_mut(host).highlight = row;
+}
+
+fn panel(s: &crate::State, host: &Host) -> menu::Panel {
+    s.draft(host).map(|d| d.panel.clone()).expect("the draft")
+}
+
+fn notices(s: &crate::State, host: &Host) -> Vec<String> {
+    let view = s.menu_view(host).expect("the mention menu is open");
+    view.sections.iter().filter_map(|section| section.notice.clone()).collect()
+}
+
+fn folder(root: &str, rel: &str) -> menu::Entry {
+    menu::Entry {
+        name: rel.rsplit('/').next().unwrap_or(rel).into(),
+        rel_path: rel.into(),
+        abs_path: format!("{root}/{rel}/"),
+        dir: true,
+        ignored: false,
+    }
+}
+
+#[test]
+fn backspace_after_a_search_drill_pops_back_to_the_mention_root() {
+    let (mut s, host) = chat();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    s.draft_mut(&host).edit.insert("@deep");
+    s.draft_mut(&host).mention_search.matches = vec![folder(&root, "src/deep")];
+    highlight(&mut s, &host, "deep");
+    assert!(key(&mut s, &host, rune::Key::Right));
+    assert_eq!(panel(&s, &host), menu::Panel::Explorer(format!("{root}/src/deep")));
+    assert!(key(&mut s, &host, rune::Key::Backspace), "Backspace on the cleared query goes back");
+    assert_eq!(panel(&s, &host), menu::Panel::Root, "back returns to the panel the drill started from");
+    assert!(!s.composer.listings.contains_key(&format!("{root}/src")), "no unlisted parent folder opens");
+    assert!(notices(&s, &host).is_empty(), "nothing waits on a listing that never loads");
+    let labels: Vec<String> = menu::flat(&s.menu_view(&host).expect("root menu").sections).iter().map(|i| i.label.clone()).collect();
+    assert!(labels.contains(&"Explorer".to_owned()));
+}
+
+#[test]
+fn backspace_after_drilling_from_an_explorer_folder_returns_to_that_folder() {
+    let (mut s, host) = chat();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    s.composer.listings.insert(root.clone(), menu::Listing::Ready(vec![folder(&root, "src")]));
+    s.composer.listings.insert(format!("{root}/src"), menu::Listing::Ready(Vec::new()));
+    s.draft_mut(&host).edit.insert("@");
+    highlight(&mut s, &host, "Explorer");
+    assert!(key(&mut s, &host, rune::Key::Right));
+    highlight(&mut s, &host, "src");
+    assert!(key(&mut s, &host, rune::Key::Enter));
+    assert_eq!(panel(&s, &host), menu::Panel::Explorer(format!("{root}/src")));
+    // From folder A (`src`), a project search drills into folder B elsewhere (`lib/zz`).
+    s.draft_mut(&host).edit.insert("zz");
+    s.draft_mut(&host).mention_search.matches = vec![folder(&root, "lib/zz")];
+    highlight(&mut s, &host, "zz");
+    assert!(key(&mut s, &host, rune::Key::Right));
+    assert_eq!(panel(&s, &host), menu::Panel::Explorer(format!("{root}/lib/zz")));
+    assert!(key(&mut s, &host, rune::Key::Backspace));
+    assert_eq!(panel(&s, &host), menu::Panel::Explorer(format!("{root}/src")), "back pops to folder A, not B's parent");
+    assert!(notices(&s, &host).iter().all(|n| n != menu::LISTING_LOADING), "folder A shows its kept listing");
+    assert!(key(&mut s, &host, rune::Key::Left));
+    assert_eq!(panel(&s, &host), menu::Panel::Explorer(root));
+    assert!(key(&mut s, &host, rune::Key::Backspace));
+    assert_eq!(panel(&s, &host), menu::Panel::Root);
+    assert!(!key(&mut s, &host, rune::Key::Backspace), "the root has nowhere to go back to");
+}
+
+#[test]
+fn escape_in_a_drilled_panel_closes_the_menu_and_reopens_at_the_root() {
+    let (mut s, host) = chat();
+    s.draft_mut(&host).edit.insert("@");
+    highlight(&mut s, &host, "Conversations");
+    assert!(key(&mut s, &host, rune::Key::Right));
+    assert_eq!(panel(&s, &host), menu::Panel::Conversations);
+    assert!(key(&mut s, &host, rune::Key::Escape));
+    assert!(s.menu_view(&host).is_none(), "Escape closes the picker from any panel");
+    assert_eq!(panel(&s, &host), menu::Panel::Root);
+    assert!(s.draft(&host).is_some_and(|d| d.panel_stack.is_empty()));
+}
+
+#[test]
+fn a_project_at_the_filesystem_root_keeps_explorer_and_lists_slash() {
+    let (mut s, host) = chat();
+    let mut list = s.chats.list.clone();
+    list[0].cwd = Some("/".into());
+    s.chats.replace(list);
+    s.draft_mut(&host).edit.insert("@");
+    highlight(&mut s, &host, "Explorer");
+    assert!(key(&mut s, &host, rune::Key::Right));
+    assert_eq!(panel(&s, &host), menu::Panel::Explorer(String::new()));
+    assert_eq!(menu::listing_path(""), "/", "the normalized `/` root reads `/`");
+    assert_eq!(s.composer.listings.get(""), Some(&menu::Listing::Loading));
+    s.listing_read(String::new(), "", Ok(json!([{ "name": "etc", "type": "directory" }, { "name": "init", "type": "file" }])));
+    let view = s.menu_view(&host).expect("the Explorer panel");
+    let rows: Vec<(String, String)> = menu::flat(&view.sections)
+        .iter()
+        .map(|i| match &i.row {
+            Row::Dir(e) | Row::File(e) => (i.label.clone(), e.abs_path.clone()),
+            _ => (i.label.clone(), String::new()),
+        })
+        .collect();
+    assert!(rows.contains(&("etc".to_owned(), "/etc/".to_owned())), "{rows:?}");
+    assert!(rows.contains(&("init".to_owned(), "/init".to_owned())), "{rows:?}");
+}
