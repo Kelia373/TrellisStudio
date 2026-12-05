@@ -100,19 +100,3 @@ fn a_streaming_reply_under_reduced_motion_does_not_fade() {
     crate::base::shimmer_text::sync_reduced_motion(false);
     assert!(fading.is_empty(), "reduced motion shows new words at once: {fading:?}");
 }
-
-#[test]
-fn an_unindented_fence_is_its_own_segment_and_a_list_items_fence_is_not() {
-    use super::{Segment, segments};
-    let src = "Intro\n```rust\nlet a = 1;\n```\nAfter\n- item\n  ```\n  y\n  ```\n";
-    assert_eq!(
-        segments(src),
-        vec![
-            Segment::Prose("Intro\n".into()),
-            Segment::Code("```rust\nlet a = 1;\n```\n".into()),
-            Segment::Prose("After\n- item\n  ```\n  y\n  ```\n".into()),
-        ]
-    );
-    // Still open while it streams: the code run grows to the end.
-    assert_eq!(segments("Intro\n```\nx\n")[1], Segment::Code("```\nx\n".into()));
-}

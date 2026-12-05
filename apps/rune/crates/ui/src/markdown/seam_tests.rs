@@ -6,9 +6,10 @@ use rune::{Cx, El, Env, Runtime, col};
 
 use super::{Hooks, Live, prose, prose_run};
 
-/// Prose blocks of every margin kind on both sides of a fence, and no table (a table is its
-/// own segment in either rendering).
-const REPLY: &str = "# Title\n\nIntro words.\n\n```rust\nlet a = 1;\n```\n\n## Next\n\n- one\n- two\n\n```bash\nls\n```\n\n- three\n\n> A quote.\n\n```text\nx\n```\n\n> After\n\n### Small\n\n```\ny\n```\n\n---\n\nEnd with a paragraph.\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n1. first\n";
+/// Prose blocks of every margin kind on both sides of a fence (a Setext heading among them), a
+/// reference link defined in another run, and no table (a table is its own segment in either
+/// rendering).
+const REPLY: &str = "# Title\n\nIntro words.\n\n```rust\nlet a = 1;\n```\n\n## Next\n\n- one\n- two\n\n```bash\nls\n```\n\n- three\n\n> A quote.\n\n```text\nx\n```\n\n> After\n\n### Small\n\n```\ny\n```\n\n---\n\nEnd with a paragraph.\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n1. first\n\nSetext title\n---\n\n```\nz\n```\n\nSee [docs][r] here.\n\n```\nq\n```\n\n[r]: https://example.com/\n";
 
 struct S {
     whole: bool,
@@ -44,5 +45,6 @@ fn texts(whole: bool) -> Vec<String> {
 fn code_segments_lay_out_as_one_document() {
     let (want, got) = (texts(true), texts(false));
     assert!(want.len() > 10, "the reply draws ({} texts)", want.len());
+    assert!(got.iter().any(|t| t.starts_with("\"See docs here.")), "the reference resolves across runs: {got:?}");
     assert_eq!(want, got);
 }
