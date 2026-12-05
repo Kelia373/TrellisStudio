@@ -107,14 +107,16 @@ function ServerSectionInner(): React.JSX.Element {
 
   return (
     <>
-      <SettingsGroup title="Tunnel address">
-        <div
-          id={rowId('tunnel-address')}
-          className={cn('scroll-mt-4 px-4 py-3', SETTINGS_CARD_CLASS)}
-        >
-          <TunnelAddressSettings {...tunnel} onSave={tunnel.save} onRetry={tunnel.retry} />
-        </div>
-      </SettingsGroup>
+      {config && (
+        <SettingsGroup title="Tunnel address">
+          <div
+            id={rowId('tunnel-address')}
+            className={cn('scroll-mt-4 px-4 py-3', SETTINGS_CARD_CLASS)}
+          >
+            <TunnelAddressSettings {...tunnel} onSave={tunnel.save} onRetry={tunnel.retry} />
+          </div>
+        </SettingsGroup>
+      )}
       {config && (
         <SettingsGroup title="Connect another device">
           <p className="text-xs text-muted-foreground">
