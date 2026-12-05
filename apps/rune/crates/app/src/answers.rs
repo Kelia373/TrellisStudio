@@ -105,9 +105,12 @@ impl State {
         }
     }
 
-    /// The question card's keys (`QuestionStepper`): a digit picks that option, Enter sends the
-    /// picks. Only while the chat on screen shows a question; the card's own Escape cancels it.
-    pub(crate) fn question_key(&mut self, key: &KeyEvent) -> bool {
+    /// The question card's keys (`QuestionStepper`): a digit picks that option and the one after
+    /// the last focuses Other; Up / Down move between the rows (from Other only Up leaves);
+    /// Enter sends the picks. Only while the chat on screen shows a question that is not
+    /// minimised; the card's own Escape cancels it.
+    pub(crate) fn question_key(&mut self, key: &KeyEvent, tx: &mut rune::Tx) -> bool {
+        use ui::chat::approvals::{option_key, other_key, question_is_multi};
         if key.mods != rune::Mods::default() {
             return false;
         }
@@ -119,9 +122,14 @@ impl State {
             return false;
         };
         let id = question.question_id.clone();
+        if self.chat.reader.picks.is_minimized(&id) {
+            return false;
+        }
+        let count = question.options.as_array().map_or(0, Vec::len);
+        let free = question.allow_free_text == Some(true);
         match &key.key {
             Key::Enter => {
-                let multi = ui::chat::approvals::question_is_multi(&question);
+                let multi = question_is_multi(&question);
                 let values = self.chat.reader.picks.answer(&id, multi);
                 if values.is_empty() {
                     return true;
@@ -130,18 +138,62 @@ impl State {
                 self.chat.reader.picks.forget(&id);
                 self.acp_step(Event::AnswerQuestion(id, values));
             }
+            Key::Up | Key::Down => {
+                let mut rows: Vec<String> = (0..count).map(option_key).collect();
+                if free {
+                    rows.push(other_key(&id));
+                }
+                if rows.is_empty() {
+                    return false;
+                }
+                let down = matches!(key.key, Key::Down);
+                let at = tx.focused().and_then(|f| rows.iter().position(|r| r == f));
+                let next = match at {
+                    None if down => 0,
+                    None => rows.len() - 1,
+                    Some(at) if down => (at + 1).min(rows.len() - 1),
+                    Some(at) => at.saturating_sub(1),
+                };
+                tx.focus(rows[next].clone(), true);
+            }
             Key::Text(digit) => {
                 let Some(n) = digit.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) else {
                     return false;
                 };
+                if free && n == count + 1 {
+                    tx.focus(other_key(&id), true);
+                    return true;
+                }
                 let Some(value) = question.options.get(n - 1).and_then(|o| o.get("value")).and_then(Value::as_str) else {
                     return false;
                 };
-                let multi = ui::chat::approvals::question_is_multi(&question);
+                let multi = question_is_multi(&question);
                 self.chat.reader.picks.toggle(&id, value, multi);
             }
             _ => return false,
         }
         true
+    }
+
+    /// Stamps the permission requests on screen for the phone's tap guard
+    /// (`APPROVAL_ACTIVATION_GUARD_MS`): the chat the active pane or quick chat shows, while
+    /// the window is visible. One that leaves the screen is stamped again when it returns.
+    pub(crate) fn approval_guard_tick(&mut self, window_visible: bool) {
+        let mut sessions: Vec<String> = Vec::new();
+        if window_visible {
+            sessions.extend(crate::view::active_chat_session(self));
+            if let Some(model::workspace::Tab::AgentChat { session_id, .. }) = self.quick_chat_tab() {
+                sessions.push(session_id);
+            }
+        }
+        let visible: Vec<String> = self
+            .chat
+            .acp
+            .pending_permissions
+            .values()
+            .filter(|p| sessions.contains(&p.session_id))
+            .map(|p| p.request_id.clone())
+            .collect();
+        self.chat.reader.picks.stamp_shown(&visible, ui::chat::subagents::now_ms());
     }
 }

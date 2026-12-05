@@ -651,6 +651,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.read_agents();
     state.custom_agent_icon_tick();
     state.subagents_tick();
+    state.approval_guard_tick(tx.window_visible());
     changed |= state.chat_tick(tx);
     state.note_composer_focus(tx.focused());
     state.notes_tick();

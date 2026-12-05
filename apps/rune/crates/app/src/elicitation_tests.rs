@@ -172,3 +172,19 @@ fn down_snaps_an_off_grid_integer_so_submit_sends_it() {
         "the snapped whole number submits"
     );
 }
+
+#[test]
+fn the_question_batch_minimises_to_a_bar_with_its_step_and_resumes() {
+    let mut rt = chat_at((1280.0, 800.0));
+    ask(&mut rt, batch());
+    tap(&mut rt, "elicitation-q-minimize");
+    assert!(present(&rt, "question-minimized"), "the batch folds to its bar");
+    assert!(!present(&rt, "elicitation-option-scope-0"));
+    assert_eq!(focused(&mut rt).as_deref(), Some("elicitation-q-resume"));
+    press(&mut rt, Key::Right);
+    assert_eq!(rt.state.chat.reader.form_of("el-q").map(|f| f.step), Some(0), "a minimised batch takes no paging key");
+    tap(&mut rt, "elicitation-q-resume");
+    assert!(present(&rt, "elicitation-option-scope-0"), "Resume brings the question back");
+    press(&mut rt, Key::Escape);
+    assert_eq!(sent(&rt.state).len(), 1, "Escape still cancels");
+}

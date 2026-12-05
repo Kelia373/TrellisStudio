@@ -30,6 +30,8 @@ pub mod tool_call;
 pub mod worktree_card;
 
 #[cfg(test)]
+mod approvals_tests;
+#[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
 mod elicitation_tests;
