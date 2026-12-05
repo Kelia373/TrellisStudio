@@ -39,7 +39,11 @@ fn invalid_file_values_fail_closed_to_off() {
         "# only a comment\n",
     ] {
         assert!(parse_policy_toml(contents).is_err(), "{contents}");
-        assert_eq!(file_contents_or_off(contents), RemotePolicy::Off, "{contents}");
+        assert_eq!(
+            file_contents_or_off(contents),
+            RemotePolicy::Off,
+            "{contents}"
+        );
     }
 }
 

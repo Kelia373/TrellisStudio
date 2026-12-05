@@ -86,8 +86,7 @@ async fn serve_socket<S>(
     state: AppState,
     peer: SocketAddr,
     proxied: bool,
-)
-where
+) where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
         + Send

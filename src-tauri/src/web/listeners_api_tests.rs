@@ -19,7 +19,11 @@ use crate::web::store::{StorePolicy, WebStore};
 const AGENT: &str = "agent-kept-alive";
 
 fn listeners(dir: &Path, acp: &Arc<AcpManager>) -> Listeners {
-    listeners_with_policy(dir, acp, crate::web::host_policy::RemotePolicy::Unrestricted)
+    listeners_with_policy(
+        dir,
+        acp,
+        crate::web::host_policy::RemotePolicy::Unrestricted,
+    )
 }
 
 fn listeners_with_policy(

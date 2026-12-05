@@ -242,8 +242,7 @@ pub(crate) fn parse_policy_toml(contents: &str) -> Result<RemotePolicy, String> 
         let value = parse_toml_string(value.trim())
             .ok_or_else(|| format!("line {} does not quote the remote policy value", index + 1))?;
         remote = Some(
-            parse_policy_value(&value)
-                .map_err(|reason| format!("line {}: {reason}", index + 1))?,
+            parse_policy_value(&value).map_err(|reason| format!("line {}: {reason}", index + 1))?,
         );
     }
     remote.ok_or_else(|| "remote policy key is missing".to_string())
