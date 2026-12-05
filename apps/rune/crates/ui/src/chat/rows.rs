@@ -257,7 +257,7 @@ pub(super) enum Slot<'a> {
     Step(&'a Item),
 }
 
-fn is_dispatch(tools: &[model::acp::types::Object], n: usize) -> bool {
+pub(super) fn is_dispatch(tools: &[model::acp::types::Object], n: usize) -> bool {
     tools.get(n).is_some_and(|t| t.get("subagent").is_some_and(|v| !v.is_null()))
 }
 

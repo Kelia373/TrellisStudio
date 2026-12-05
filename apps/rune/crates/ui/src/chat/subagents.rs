@@ -100,17 +100,34 @@ pub fn dispatches<'a>(state: &'a model::acp::State, session_id: &str) -> Vec<Dis
         .collect()
 }
 
-/// What the session's ticking timers show at `now` (epoch ms): in each turn with a running
-/// subagent, the whole seconds since each of its dispatches started (every row's elapsed time
-/// and a group's span read one of them), and the milliseconds until the next one turns over.
-/// Nothing running, nothing ticks.
+/// What the session's ticking timers show at `now` (epoch ms): per subagent group with a running
+/// member (`SubagentGroup`, split at narration), the whole seconds each running row's elapsed
+/// time reads and, for a group of two or more, its span; and the milliseconds until the next
+/// one turns over. Settled rows show a fixed total and a settled group a fixed span, so they
+/// add nothing, even in a turn that still runs. Nothing running, nothing ticks.
 pub fn clock(state: &model::acp::State, session_id: &str, now: f64) -> (Vec<u64>, Option<f64>) {
-    let all = dispatches(state, session_id);
-    let live: Vec<usize> = all.iter().filter(|d| status(d.tool, d.parent) == Status::Running).map(|d| d.turn).collect();
+    let messages = state.messages.get(session_id).map_or(&[][..], Vec::as_slice);
+    let tools = state.tool_calls.get(session_id).map_or(&[][..], Vec::as_slice);
+    let switches = state.agent_switches.get(session_id).map_or(&[][..], Vec::as_slice);
+    let rows = super::timeline::rows(messages, tools, switches, super::turn_active(state, session_id));
+    let mut ticking: Vec<f64> = Vec::new();
+    for row in &rows {
+        let super::timeline::RowKind::Activity(a) = &row.kind else { continue };
+        for slot in super::rows::layout(&a.items, |n| super::rows::is_dispatch(tools, n)) {
+            let super::rows::Slot::Group(calls) = slot else { continue };
+            let members: Vec<_> = calls.iter().filter_map(|n| tools.get(*n)).map(|tool| (tool, status(tool, a.parent_turn))).collect();
+            if !members.iter().any(|(_, st)| *st == Status::Running) {
+                continue;
+            }
+            ticking.extend(members.iter().filter(|(_, st)| *st == Status::Running).filter_map(|(tool, st)| duration_ms(tool, *st, now)));
+            if members.len() > 1 {
+                ticking.extend(span_ms(&members, now));
+            }
+        }
+    }
     let (mut seconds, mut next): (Vec<u64>, Option<f64>) = (Vec::new(), None);
-    for d in all.iter().filter(|d| live.contains(&d.turn)) {
-        let Some(start) = started_at(d.tool) else { continue };
-        let ms = (now - start).max(0.0);
+    for ms in ticking {
+        let ms = ms.max(0.0);
         seconds.push((ms / 1000.0).floor() as u64);
         let due = 1000.0 - ms % 1000.0;
         next = Some(next.map_or(due, |n: f64| n.min(due)));

@@ -1,6 +1,6 @@
 //! Running subagents' timers in the chats on screen (`subagent_tick`): a quiet chat still
-//! repaints each turnover; Quick Chat covers the workspace; every split pane's chat counts;
-//! and an agent with no icon wears `Bot`.
+//! repaints each turnover; Quick Chat covers the workspace; every split pane's chat counts; a
+//! page or launcher that hides the chat stops its tick; and an agent with no icon wears `Bot`.
 
 use client::ws::Output;
 use model::acp::Event;
@@ -152,4 +152,74 @@ fn a_subagent_whose_agent_has_no_icon_wears_bot_not_a_letter() {
         .filter(|t| t.chars().count() == 1)
         .collect();
     assert!(letters.is_empty(), "no letter tile for the unknown agent-1: {letters:?}");
+}
+
+/// A running subagent in the workspace's chat-1 and in an open Quick Chat chat-q.
+fn quick_chat_running(rt: &mut Runtime<State>) {
+    ask(rt, prompt("chat-1"));
+    ask(rt, running("chat-1", "a", 2_000.0));
+    rt.update_if(|s, _| {
+        s.install_new_chat("chat-q", "agent-1");
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        true
+    });
+    rt.frame(0.2);
+    ask(rt, prompt("chat-q"));
+    ask(rt, running("chat-q", "q", 3_000.0));
+    assert_eq!(rt.state.drawn_chats(), ["chat-q"], "the quick chat is drawn");
+    assert!(rt.state.subagent_clock_tick(1.0).1.is_some(), "and its timer ticks");
+}
+
+#[test]
+fn snapshots_over_a_quick_chat_stop_its_tick() {
+    let mut rt = chat_at((1280.0, 800.0));
+    quick_chat_running(&mut rt);
+    rt.update_if(|s, _| {
+        s.open_snapshots();
+        true
+    });
+    rt.frame(0.3);
+    assert!(rt.state.new_chat.quick.is_some(), "Snapshots keeps the quick view behind it");
+    assert_eq!(rt.state.drawn_chats(), Vec::<String>::new(), "no chat is drawn under Snapshots");
+    assert_eq!(rt.state.subagent_clock_tick(2.0).1, None, "the hidden quick chat does not wake the app");
+}
+
+#[test]
+fn the_ssh_workspace_over_a_quick_chat_stops_its_tick() {
+    let mut rt = chat_at((1280.0, 800.0));
+    quick_chat_running(&mut rt);
+    rt.update_if(|s, _| {
+        s.first_run.config = Some(client::Config {
+            base_url: "http://localhost".into(),
+            token: None,
+            device_id: "device".into(),
+            client_instance_id: "client".into(),
+            seed: 0,
+            host_local: Some(client::HostLocalCredential::new(|| None)),
+        });
+        s.ssh.model.workspace_open = true;
+        true
+    });
+    rt.frame(0.3);
+    assert!(crate::tests::present(&rt, "ssh-workspace"), "the SSH workspace owns the main area");
+    assert_eq!(rt.state.drawn_chats(), Vec::<String>::new(), "no chat is drawn under it");
+    assert_eq!(rt.state.subagent_clock_tick(2.0).1, None, "the hidden quick chat does not wake the app");
+}
+
+#[test]
+fn the_phone_launcher_over_a_running_chat_stops_its_tick() {
+    let mut rt = chat_at((390.0, 844.0));
+    ask(&mut rt, prompt("chat-1"));
+    ask(&mut rt, running("chat-1", "a", 2_000.0));
+    assert_eq!(rt.state.drawn_chats(), ["chat-1"], "the phone shows the chat");
+    assert!(rt.state.subagent_clock_tick(1.0).1.is_some(), "and its timer ticks");
+    rt.update_if(|s, _| {
+        let pane = s.workspace.tree().active_pane_id.clone();
+        s.workspace.step(model::workspace::Event::ShowAgentLauncher(pane));
+        true
+    });
+    rt.frame(0.3);
+    assert!(rt.state.workspace.launcher_pane().is_some(), "the pane's New chat launcher is open");
+    assert_eq!(rt.state.drawn_chats(), Vec::<String>::new(), "it covers the chat");
+    assert_eq!(rt.state.subagent_clock_tick(2.0).1, None, "the hidden chat does not wake the app");
 }

@@ -1,43 +1,14 @@
 //! Running subagents' elapsed timers in the chats on screen. Each poll compares what the drawn
 //! chats' timers show with the last poll and reports a change when one turned over, so the
 //! view rebuilds; it wakes again at the next turnover. No running subagent on screen, no wake.
+//! "On screen" is what the last view build drew (`ChatUi::drawn`), not a second guess at it.
 
-use model::workspace::Tab;
-
-use crate::{Route, State};
+use crate::State;
 
 impl State {
-    /// The chats drawn now: Quick Chat when it shows (it covers the workspace), else the active
-    /// chat tab of every pane of the shown project on the desktop (only the fullscreen pane's
-    /// while one is), or of the active pane on a phone.
+    /// The chats the last view build drew a body for.
     pub(crate) fn drawn_chats(&self) -> Vec<String> {
-        if self.new_chat.quick.is_some() {
-            return match self.quick_chat_tab() {
-                Some(Tab::AgentChat { session_id, .. }) => vec![session_id],
-                _ => Vec::new(),
-            };
-        }
-        if self.route != Route::Workspace {
-            return Vec::new();
-        }
-        let desktop = self.rail.drag.desktop.get();
-        if desktop && self.ssh.model.workspace_open && self.ssh_available() {
-            return Vec::new();
-        }
-        if self.workspace.record().is_none() || self.workspace.project() != self.active_project().map(|p| p.id.as_str()) {
-            return Vec::new();
-        }
-        let tree = self.workspace.tree();
-        let fullscreen = tree.fullscreen_pane_id.as_deref().filter(|id| model::workspace::find_leaf(&tree.root, id).is_some());
-        let only = if desktop { fullscreen } else { Some(tree.active_pane_id.as_str()) };
-        model::workspace::leaves(self.workspace.root())
-            .into_iter()
-            .filter(|leaf| only.is_none_or(|id| leaf.id == id))
-            .filter_map(|leaf| match leaf.tabs.iter().find(|tab| Some(tab.id()) == leaf.active_tab_id.as_deref()) {
-                Some(Tab::AgentChat { session_id, .. }) => Some(session_id.clone()),
-                _ => None,
-            })
-            .collect()
+        self.chat.drawn.borrow().clone()
     }
 
     /// Whether a drawn chat's running subagent timer turned over since the last poll, and when

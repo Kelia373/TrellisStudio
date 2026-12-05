@@ -292,3 +292,37 @@ fn a_subagent_of_an_agent_without_an_icon_wears_bot() {
     let shown = texts(&rt);
     assert!(!shown.iter().any(|t| t == "M"), "no letter tile: {shown:?}");
 }
+
+/// Turnovers of the session's timers across one second from `from` (epoch ms), read every 10 ms.
+fn turnovers(state: &acp::State, from: f64) -> usize {
+    let mut last = clock(state, "c1", from).0;
+    let mut changes = 0;
+    for step in 1..=100 {
+        let shown = clock(state, "c1", from + f64::from(step) * 10.0).0;
+        if shown != last {
+            changes += 1;
+            last = shown;
+        }
+    }
+    changes
+}
+
+#[test]
+fn a_settled_group_earlier_in_a_running_turn_adds_no_turnover() {
+    let mut s = S::default();
+    // Narration at seq 5 splits the turn: a and b (settled) are one group, c (running) the next.
+    s.acp.messages.insert("c1".into(), vec![message("u", "user", 1.0, "Go"), message("n", "agent", 5.0, "Now the router."), message("r", "agent", 20.0, "Waiting.")]);
+    s.acp.tool_calls.insert(
+        "c1".into(),
+        vec![
+            at(settled("a", "completed", json!({ "startedAt": 1_300.0, "endedAt": 3_000.0 })), 3.0),
+            at(settled("b", "completed", json!({ "startedAt": 1_700.0, "endedAt": 4_000.0 })), 4.0),
+            at(dispatch("c", json!({ "startedAt": 6_000.0 })), 6.0),
+        ],
+    );
+    let d = dispatches(&s.acp, "c1");
+    assert_eq!(d.iter().map(|d| status(d.tool, d.parent)).collect::<Vec<_>>(), [Status::Done, Status::Done, Status::Running]);
+    assert_eq!(clock(&s.acp, "c1", 10_000.0).0, [4], "only c's elapsed time ticks");
+    assert_eq!(turnovers(&s.acp, 10_050.0), 1, "one turnover a second: the settled group adds none");
+    assert_eq!(clock(&s.acp, "c1", 10_050.0).1, Some(950.0), "the wake follows c alone");
+}

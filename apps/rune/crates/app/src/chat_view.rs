@@ -107,6 +107,12 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
     let Tab::AgentChat { session_id, .. } = tab else {
         return None;
     };
+    {
+        let mut drawn = s.chat.drawn.borrow_mut();
+        if !drawn.contains(session_id) {
+            drawn.push(session_id.clone());
+        }
+    }
     let c = &t.colors;
     let body = if s.chat.loaded.contains(session_id) {
         ui::chat::transcript(t, s, session_id, lenses(), hooks(s, Some(session_id)))
