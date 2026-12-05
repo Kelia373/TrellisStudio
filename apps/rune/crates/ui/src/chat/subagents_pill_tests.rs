@@ -257,3 +257,20 @@ fn the_phone_rows_stop_asks_before_it_stops() {
     assert_eq!(rt.state.stopped, [("c1".to_owned(), "sub-a".to_owned())]);
     assert_eq!(rt.state.ask, None);
 }
+
+#[test]
+fn a_stop_confirm_for_a_subagent_that_settled_goes_away() {
+    let mut rt = runtime(true);
+    tap(&mut rt, "pill-segment");
+    tap(&mut rt, "pill-stop-a");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Stop agent?")));
+    rt.update_if(|s, _| {
+        let tools = s.acp.tool_calls.get_mut("c1").unwrap();
+        tools[0] = settled("a", 2.0, "completed");
+        true
+    });
+    settle(&mut rt);
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Stop agent?")), "no Stop for a finished subagent");
+    let p = pill(&rt.state.acp, "c1");
+    assert!(!p.stoppable("sub-a") && !p.stoppable("sub-zz"));
+}

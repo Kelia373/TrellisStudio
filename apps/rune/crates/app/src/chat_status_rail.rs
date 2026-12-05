@@ -158,7 +158,8 @@ impl State {
     }
 
     /// A Subagents panel open on a chat whose pill emptied closes, so it does not open again
-    /// when subagents come back (`useOpenChip`); the same for a stale Stop confirm.
+    /// when subagents come back (`useOpenChip`); a Stop confirm whose subagent settled or left
+    /// goes too.
     pub(crate) fn settle_subagents_panel(&mut self) {
         let empty = |s: &Self, id: &str| subagents_pill::pill(&s.chat.acp, id).rows.is_empty();
         if let Some(id) = self.chat.subagents_open.clone()
@@ -168,8 +169,9 @@ impl State {
             self.chat.subagents_open = None;
         }
         if let Some(ask) = self.chat.subagent_stop_ask.clone()
-            && empty(self, &ask.session)
+            && !subagents_pill::pill(&self.chat.acp, &ask.session).stoppable(&ask.subagent_id)
         {
+            log::debug!("[subagents] the asked subagent can no longer stop; dropping its confirm");
             self.chat.subagent_stop_ask = None;
         }
     }

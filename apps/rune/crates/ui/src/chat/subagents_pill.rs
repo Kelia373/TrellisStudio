@@ -146,6 +146,12 @@ impl Pill<'_> {
         format!("Subagents: {}", parts.join("; "))
     }
 
+    /// Whether the row whose record is `id` is still in the pill and can be stopped
+    /// (`useStopSubagent`'s `canStop`): a Stop confirm for any other is stale.
+    pub fn stoppable(&self, id: &str) -> bool {
+        self.rows.iter().any(|r| can_stop(r.tool, r.status) && subagent_id(r.tool).as_deref() == Some(id))
+    }
+
     /// `subagentMark`: a spinner while one runs, else a failed dot once one failed.
     pub fn mark(&self) -> Option<Mark> {
         let statuses = self.statuses();
@@ -296,7 +302,7 @@ pub fn segment<S: 'static>(t: &'static Tokens, state: &S, spec: Spec<'_>, lenses
         .padding(8.0)
         .on_close(move |s: &mut S| close(s, false))
         .build(t, layer);
-    if let Some(asking) = spec.asking.filter(|a| a.session == spec.session) {
+    if let Some(asking) = spec.asking.filter(|a| a.session == spec.session && spec.pill.stoppable(&a.subagent_id)) {
         let (cancel, confirm) = (actions.ask.clone(), actions.ask.clone());
         let ask = asking.clone();
         ConfirmDialog::new(format!("{}-stop-confirm", spec.key), "Stop agent?", "Its work so far is kept.")
