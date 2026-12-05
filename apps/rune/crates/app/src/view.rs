@@ -97,7 +97,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     }
     let root = if phone {
         let main = if s.route == Route::Snapshots { crate::snapshots_view::page(s, t, true, 0.0) } else { workspace_main(s, t, layer) };
-        root.child(banded(crate::phone::frame(s, t, main), caption))
+        root.child(banded(crate::phone::frame(s, t, main, window.0), caption))
     } else {
         root.children(desktop_frame(s, t, cx, caption.width, layer))
     };

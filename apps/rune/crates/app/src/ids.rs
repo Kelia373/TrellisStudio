@@ -86,3 +86,68 @@ pub fn clock_time(ms: f64) -> String {
         format!("{h12}:{m:02} {half}")
     }
 }
+
+/// The midnight that starts the day `ms` falls in: local time on the web, UTC natively (as
+/// `clock_time`).
+pub fn day_start(ms: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
+        date.set_hours(0);
+        date.set_minutes(0);
+        date.set_seconds(0);
+        date.set_milliseconds(0);
+        date.get_time()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (ms / 86_400_000.0).floor() * 86_400_000.0
+    }
+}
+
+/// The midnights of today and yesterday, for the Recents groups (`startOfToday`,
+/// `startOfYesterday`).
+pub fn days(now_ms: f64) -> model::phone_shell::Days {
+    let today = day_start(now_ms);
+    model::phone_shell::Days { today, yesterday: day_start(today - 1.0) }
+}
+
+/// A date as `toLocaleDateString({ month: 'short', day: 'numeric' })` prints it (`Nov 3`),
+/// with the year (`Nov 3, 2025`) when it is not `now`'s.
+pub fn short_date(ms: f64, now_ms: f64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
+        let now = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(now_ms));
+        let options = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&options, &"month".into(), &"short".into());
+        let _ = js_sys::Reflect::set(&options, &"day".into(), &"numeric".into());
+        if date.get_full_year() != now.get_full_year() {
+            let _ = js_sys::Reflect::set(&options, &"year".into(), &"numeric".into());
+        }
+        String::from(date.to_locale_date_string("en-US", &options))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let (year, month, day) = civil((ms / 86_400_000.0).floor() as i64);
+        let (now_year, _, _) = civil((now_ms / 86_400_000.0).floor() as i64);
+        let name = MONTHS[(month - 1) as usize];
+        if year == now_year { format!("{name} {day}") } else { format!("{name} {day}, {year}") }
+    }
+}
+
+/// Days since the epoch to a (year, month, day) civil date (Howard Hinnant's algorithm).
+#[cfg(not(target_arch = "wasm32"))]
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
