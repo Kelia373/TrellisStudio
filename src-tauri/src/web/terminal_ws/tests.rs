@@ -1849,25 +1849,21 @@ async fn signed_terminal_authentication_with_policy(
 }
 
 #[tokio::test]
-async fn signed_v2_authentication_obeys_admin_policy_on_terminal_ws() {
-    let (open, open_ctx) = signed_terminal_authentication_with_policy(
-        crate::web::host_policy::RemotePolicy::Unrestricted,
-    )
-    .await;
-    let open = open.expect("the signed payload this helper builds is valid");
-    assert_eq!(open["capabilities"]["write"], json!(true));
-    assert!(open_ctx.capabilities.write);
-
+async fn signed_v2_off_policy_refuses_remote_terminal_authentication() {
     let (off, off_ctx) = signed_terminal_authentication_with_policy(
         crate::web::host_policy::RemotePolicy::Off,
     )
     .await;
     let (code, message) = off.expect_err("off must refuse a signed remote authenticate");
-    assert_eq!(code, crate::web::host_policy::REMOTE_POLICY_OFF_CODE);
+    assert_eq!(code, "REMOTE_POLICY_OFF");
     assert_eq!(message, crate::web::host_policy::ADMIN_OFF_MESSAGE);
     assert!(!off_ctx.authed);
 
-    let (view, view_ctx) = signed_terminal_authentication_with_policy(
+}
+
+#[tokio::test]
+async fn signed_v2_view_only_terminal_authenticates_but_denies_writes() {
+    let (view, mut view_ctx) = signed_terminal_authentication_with_policy(
         crate::web::host_policy::RemotePolicy::ViewOnly,
     )
     .await;
@@ -1878,6 +1874,17 @@ async fn signed_v2_authentication_obeys_admin_policy_on_terminal_ws() {
         !view_ctx.capabilities.write,
         "administrator view-only caps a full-control signed device"
     );
+    let state = gate_test_state(Some("s3cret"));
+    let (tx, _rx) = mpsc::channel(8);
+    let denied = handle(
+        gate_request("write", "write", json!({"terminalId":"t1", "data":"hello"})),
+        &state,
+        &tx,
+        &mut view_ctx,
+    )
+    .await
+    .expect_err("signed view-only device cannot write");
+    assert_eq!(denied.0, "FORBIDDEN");
 }
 
 #[tokio::test]

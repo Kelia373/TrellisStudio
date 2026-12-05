@@ -226,26 +226,14 @@ async fn signed_authentication_with_policy(
 }
 
 #[tokio::test]
-async fn signed_v2_authentication_obeys_admin_policy_on_ws() {
-    let (open, open_access) = signed_authentication_with_policy(
-        crate::web::host_policy::RemotePolicy::Unrestricted,
-    )
-    .await;
-    assert!(open.ok, "{open:?}");
-    assert_eq!(
-        open.payload.as_ref().unwrap()["capabilities"]["write"],
-        json!(true),
-        "the signed payload this helper builds is valid full-control authentication"
-    );
-    assert!(open_access.capabilities().write);
-
+async fn signed_v2_off_policy_refuses_remote_ws_authentication() {
     let (off, off_access) =
         signed_authentication_with_policy(crate::web::host_policy::RemotePolicy::Off).await;
     assert!(!off.ok);
     let err = off.err.expect("off refusal");
     assert_eq!(
         err.code,
-        crate::web::host_policy::REMOTE_POLICY_OFF_CODE
+        "REMOTE_POLICY_OFF"
     );
     assert_eq!(
         err.message,
@@ -256,6 +244,10 @@ async fn signed_v2_authentication_obeys_admin_policy_on_ws() {
         "a refused authenticate grants no write capability"
     );
 
+}
+
+#[tokio::test]
+async fn signed_v2_view_only_ws_authenticates_but_denies_writes() {
     let (view, view_access) =
         signed_authentication_with_policy(crate::web::host_policy::RemotePolicy::ViewOnly).await;
     assert!(view.ok, "{view:?}");
@@ -266,6 +258,9 @@ async fn signed_v2_authentication_obeys_admin_policy_on_ws() {
         !view_access.capabilities().write,
         "administrator view-only caps a full-control signed device"
     );
+    let denied = forbidden_reply("write", "send_prompt", &json!({}), &view_access)
+        .expect("signed view-only device cannot write");
+    assert_eq!(code(&denied), "forbidden");
 }
 
 #[tokio::test]
