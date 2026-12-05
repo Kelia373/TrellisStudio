@@ -143,7 +143,9 @@ fn view(s: &S, _cx: &mut Cx<S>) -> El {
         acp: |s: &S| &s.acp,
         reader: |s: &S| &s.reader,
         reader_mut: |s: &mut S| &mut s.reader,
-        step: |s: &mut S, e| acp::step(&mut s.acp, e, &mut acp::Env { now: 0.0, ids: &mut NoIds, server_history: true }),
+        step: |s: &mut S, e| {
+            acp::step(&mut s.acp, e, &mut acp::Env { now: 0.0, ids: &mut NoIds, server_history: true });
+        },
         stop_subagent: |_: &mut S, _, _| {},
         open_file: |_: &mut S, _, _| {},
         agent_glyph: |_, t, agent_id, _, name, size| {
