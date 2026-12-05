@@ -327,7 +327,7 @@ fn check_local_only_with_headers<T>(
     )
 }
 
-fn check_local_only_with_policy_and_proof<T>(
+pub(super) fn check_local_only_with_policy_and_proof<T>(
     peer: SocketAddr,
     allow_remote_writes: bool,
     shared_live_writes_denied: bool,

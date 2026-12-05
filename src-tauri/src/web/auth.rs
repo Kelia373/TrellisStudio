@@ -125,6 +125,13 @@ impl WebAuth {
         self.token.0.as_bytes().ct_eq(presented.as_bytes()).into()
     }
 
+    /// The token itself, for the local Troupe MCP discovery file (owner-only).
+    /// Never log it or send it to a client.
+    #[must_use]
+    pub(crate) fn token(&self) -> &WebAuthToken {
+        &self.token
+    }
+
     /// `base` with this gate's token in the URL fragment (`#token=<token>`,
     /// the form `web-auth-token.ts` reads), so a device that scans the QR
     /// connects without a manual token entry. Any existing fragment on
