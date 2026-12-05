@@ -287,6 +287,12 @@ struct RemoteServer {
 }
 
 impl RemoteServer {
+    fn tunnel_child_dead(&self) -> bool {
+        self.tunnel_dead
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// `true` if the spawned serve task has exited (Ok or Err/panic). Used by
     /// `status()` to stop reporting `running` after the listener died.
     fn task_finished(&self) -> bool {
@@ -683,12 +689,7 @@ impl RemoteServerState {
         // Clear the tunnel URL once the cloudflared watchdog reports the child
         // dead (the public URL no longer routes). Logged once: the flag stays
         // set but `tunnel_url` is cleared here so subsequent polls skip the arm.
-        if server
-            .tunnel_dead
-            .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-            && server.tunnel_url.is_some()
-        {
+        if server.tunnel_child_dead() && server.tunnel_url.is_some() {
             warn!("cloudflared tunnel child exited; clearing stale tunnel URL");
             server.tunnel_url = None;
         }
@@ -753,7 +754,13 @@ impl RemoteServerState {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|server| server.tunnel_url.clone())
+            .and_then(|server| {
+                if server.tunnel_child_dead() {
+                    None
+                } else {
+                    server.tunnel_url.clone()
+                }
+            })
     }
 }
 

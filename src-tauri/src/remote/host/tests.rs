@@ -403,6 +403,51 @@ async fn status_clears_tunnel_url_when_cloudflared_child_exits() {
     let _ = state.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn current_public_url_is_none_when_cloudflared_child_exits() {
+    let (acp, pty, relay, registry) = lifecycle_fixtures();
+    let (data, _data_dir) = shared_live_fixture();
+    let state = RemoteServerState::new();
+    let _ = state
+        .start(
+            acp.clone(),
+            pty.clone(),
+            relay.clone(),
+            registry.clone(),
+            RemoteBindMode::Localhost,
+            false,
+            false,
+            &data,
+            None,
+            None,
+        )
+        .await
+        .expect("start");
+
+    let mut cmd = quick_exit_command();
+    cmd.kill_on_drop(true);
+    let child = cmd.spawn().expect("spawn quick-exit child");
+    state
+        .attach_tunnel("https://stale.trycloudflare.com".to_string(), Some(child))
+        .expect("attach");
+
+    let mut cleared = false;
+    for _ in 0..20 {
+        if state.current_public_url().is_none() {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        cleared,
+        "current_public_url() must stop reporting the tunnel once cloudflared exits"
+    );
+    assert_eq!(state.current_public_url(), None);
+
+    let _ = state.stop().await;
+}
+
 /// A cross-platform command that exits 0 almost immediately, for the
 /// dead-child staleness test.
 fn quick_exit_command() -> tokio::process::Command {
