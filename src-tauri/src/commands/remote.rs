@@ -166,8 +166,9 @@ pub async fn remote_server_status(
 ) -> Result<IpcResult<serde_json::Value>, String> {
     let mut status = serde_json::to_value(remote_state.status()).map_err(|e| e.to_string())?;
     status["tunnelMode"] = serde_json::to_value(
-        remote::TunnelMode::load(&shared_live_data.data_dir).map_err(|e| e.to_string())?
-    ).map_err(|e| e.to_string())?;
+        remote::TunnelMode::load(&shared_live_data.data_dir).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(IpcResult::success(status))
 }
 
