@@ -2,7 +2,7 @@
 //! Saved as `troupe-mcp.json` in the host's state directory; off by default.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
@@ -39,8 +39,11 @@ impl Default for McpSettings {
     }
 }
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static APPROVALS: AtomicBool = AtomicBool::new(false);
+/// The live switches as one value, so a reader never sees half of a change:
+/// bit 0 is "on", bit 1 is "AI may answer permission requests".
+static LIVE: AtomicU8 = AtomicU8::new(0);
+const LIVE_ENABLED: u8 = 1;
+const LIVE_APPROVALS: u8 = 2;
 /// The settings in effect. Starts as the defaults; [`install`] loads the
 /// saved ones.
 static CURRENT: Mutex<McpSettings> = Mutex::new(McpSettings {
@@ -74,18 +77,25 @@ pub fn install(state_dir: &Path) -> McpSettings {
 /// Whether `/mcp` serves requests now.
 #[must_use]
 pub fn is_enabled() -> bool {
-    ENABLED.load(Ordering::SeqCst)
+    LIVE.load(Ordering::SeqCst) & LIVE_ENABLED != 0
 }
 
 /// Whether connected AI may answer permission requests now.
 #[must_use]
+/// Approvals count only while Troupe MCP is on, read in the same load.
 pub fn approvals_allowed() -> bool {
-    APPROVALS.load(Ordering::SeqCst)
+    LIVE.load(Ordering::SeqCst) == LIVE_ENABLED | LIVE_APPROVALS
 }
 
 fn publish(settings: &McpSettings) {
-    ENABLED.store(settings.enabled, Ordering::SeqCst);
-    APPROVALS.store(settings.allow_approvals, Ordering::SeqCst);
+    let mut live = 0;
+    if settings.enabled {
+        live |= LIVE_ENABLED;
+    }
+    if settings.allow_approvals {
+        live |= LIVE_APPROVALS;
+    }
+    LIVE.store(live, Ordering::SeqCst);
 }
 
 /// The settings in effect.
@@ -164,14 +174,16 @@ fn save(path: &Path, settings: &McpSettings) -> Result<(), String> {
 
 #[cfg(test)]
 pub(crate) fn set_approvals_for_test(allow: bool) {
-    CURRENT.lock().allow_approvals = allow;
-    APPROVALS.store(allow, Ordering::SeqCst);
+    let mut current = CURRENT.lock();
+    current.allow_approvals = allow;
+    publish(&current);
 }
 
 #[cfg(test)]
 pub(crate) fn set_enabled_for_test(enabled: bool) {
-    CURRENT.lock().enabled = enabled;
-    ENABLED.store(enabled, Ordering::SeqCst);
+    let mut current = CURRENT.lock();
+    current.enabled = enabled;
+    publish(&current);
 }
 
 #[cfg(test)]

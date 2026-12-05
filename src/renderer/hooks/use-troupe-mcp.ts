@@ -35,7 +35,8 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
   // until the next change, so a background refresh does not hide it.
   const [loadError, setLoadError] = useState<string | null>(null)
   const [changeError, setChangeError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
+  // Changes in flight; saving while any is.
+  const [pending, setPending] = useState(0)
   const [viewOnly, setViewOnly] = useState(false)
   const mounted = useRef(true)
 
@@ -43,6 +44,9 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
     if (!mounted.current) return
     if (result.success) {
       setStatus(result.data)
+      // The host lets this device change things again (say, an admin lifted
+      // view-only): drop the latch a refused change set.
+      if (result.data.canChange) setViewOnly(false)
       if (isChange) setChangeError(null)
       else setLoadError(null)
       return
@@ -89,11 +93,11 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
 
   const change = useCallback(
     async (run: () => Promise<IpcResult<TroupeMcpStatus>>) => {
-      setSaving(true)
+      setPending((count) => count + 1)
       try {
         take(await run(), true)
       } finally {
-        if (mounted.current) setSaving(false)
+        if (mounted.current) setPending((count) => count - 1)
       }
     },
     [take]
@@ -111,7 +115,7 @@ export function useTroupeMcp(visible = true): TroupeMcpState {
   return {
     status,
     error: changeError ?? loadError,
-    saving,
+    saving: pending > 0,
     viewOnly: viewOnly || status?.canChange === false,
     update,
     forget,

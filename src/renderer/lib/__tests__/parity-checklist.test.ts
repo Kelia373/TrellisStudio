@@ -4078,7 +4078,7 @@ describe('Troupe MCP settings parity', () => {
     const gate = readFileSync(join(SRC_TAURI, 'web', 'router', 'gate.rs'), 'utf-8')
     expect(gate).toMatch(/const GATED_PREFIXES[^;]*"\/host\/"/s)
     const route = readFileSync(RouteRust, 'utf-8')
-    expect(route).toContain('check_local_only(')
+    expect(route).toContain('check_local_only_with_policy_and_proof(')
     expect(route).toContain('Some(SETTINGS_ROUTE)')
     expect(route).toContain('Some(FORGET_ROUTE)')
   })

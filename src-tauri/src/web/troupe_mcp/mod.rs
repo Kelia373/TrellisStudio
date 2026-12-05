@@ -27,7 +27,9 @@ pub mod shim;
 
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -116,6 +118,24 @@ async fn mcp_gate(
             StatusCode::SERVICE_UNAVAILABLE,
             "MCP_OFF",
             "Troupe MCP is turned off. Turn it on in Troupe: Settings → Troupe MCP.",
+        );
+    }
+    // The administrator's `off` policy refuses token sign-in from anywhere
+    // but a direct loopback peer, as the API gate does for its routes.
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0)
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+    let proxied = crate::web::capabilities::names_a_proxy(request.headers());
+    if !crate::web::host_policy::token_auth_allowed(peer, proxied) {
+        log::warn!(
+            "[troupe-mcp] refused a request: the administrator policy turns remote access off"
+        );
+        return refuse(
+            StatusCode::FORBIDDEN,
+            crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
+            crate::web::host_policy::ADMIN_OFF_MESSAGE,
         );
     }
     let Some(auth) = auth else {

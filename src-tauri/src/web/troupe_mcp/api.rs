@@ -15,30 +15,38 @@
 //! permission requests.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, State};
 use axum::http::request::Parts;
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
 use super::control::{self, ControlError, McpStatus, SettingsChange};
 use crate::web::auth::BearerVerified;
-use crate::web::capabilities::{write_decision, WriteFlags};
-use crate::web::fs_api::{check_local_only, IpcBody};
+use crate::web::auth::WebAuth;
+use crate::web::capabilities::{names_a_proxy, write_decision_with_policy, WriteFlags};
+use crate::web::fs_api::{check_local_only_with_policy_and_proof, IpcBody};
+use crate::web::host_policy;
 
 pub const STATUS_ROUTE: &str = "/host/troupe-mcp";
 pub const SETTINGS_ROUTE: &str = "/host/troupe-mcp/settings";
 pub const FORGET_ROUTE: &str = "/host/troupe-mcp/clients/forget";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct McpRouteState {
     /// Whether the host runs a bearer-token gate. Without one only loopback
     /// peers are served.
     pub token_gated: bool,
     /// Deployment flags for the remote-write guard on the `POST` routes.
     pub write_flags: WriteFlags,
+    /// The host's token gate, to check the host-local credential the Rune
+    /// desktop sends, which keeps write access under an administrator's
+    /// view-only policy.
+    pub web_auth: Option<Arc<WebAuth>>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -62,15 +70,43 @@ pub(crate) fn body(result: Result<McpStatus, ControlError>) -> IpcBody<McpStatus
     }
 }
 
+/// Whether this request proved it is the host-local desktop channel: a
+/// direct loopback connection (no proxy headers), not shared-live, carrying
+/// the host-local credential.
+fn host_local_proof(state: &McpRouteState, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    peer.ip().is_loopback()
+        && !state.write_flags.shared_live_writes_denied
+        && !names_a_proxy(headers)
+        && state.web_auth.as_ref().is_some_and(|gate| {
+            headers
+                .get(troupe_protocol::HOST_LOCAL_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|presented| gate.accepts_host_local(presented))
+        })
+}
+
 /// `status` as this caller sees it: whether it may change the settings, and
-/// whether it runs beside the local listener. A tunnel forwards public traffic
-/// from loopback, so shared-live never counts as this computer.
-fn for_caller(state: McpRouteState, peer: SocketAddr, status: McpStatus) -> McpStatus {
-    let can_change = write_decision(peer, state.write_flags).is_allowed();
-    let loopback = peer.ip().is_loopback() && !state.write_flags.shared_live_writes_denied;
+/// whether it runs beside the local listener. A tunnel or proxy forwards
+/// traffic from loopback, so neither counts as this computer.
+fn for_caller(
+    state: &McpRouteState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    status: McpStatus,
+) -> McpStatus {
+    let can_change = write_decision_with_policy(
+        peer,
+        state.write_flags,
+        host_policy::current(),
+        host_local_proof(state, peer, headers),
+    )
+    .is_allowed();
+    let here = peer.ip().is_loopback()
+        && !state.write_flags.shared_live_writes_denied
+        && !names_a_proxy(headers);
     McpStatus {
         can_change,
-        same_computer: loopback && status.local.is_some(),
+        same_computer: here && status.local.is_some(),
         ..status
     }
 }
@@ -79,7 +115,7 @@ fn for_caller(state: McpRouteState, peer: SocketAddr, status: McpStatus) -> McpS
 /// `write_route` names a `POST` route, which also has to pass the
 /// remote-write guard.
 fn refusal(
-    state: McpRouteState,
+    state: &McpRouteState,
     parts: &Parts,
     peer: SocketAddr,
     write_route: Option<&str>,
@@ -98,10 +134,12 @@ fn refusal(
         )));
     }
     if let Some(route) = write_route {
-        if let Some(forbidden) = check_local_only(
+        if let Some(forbidden) = check_local_only_with_policy_and_proof(
             peer,
             state.write_flags.allow_remote_writes,
             state.write_flags.shared_live_writes_denied,
+            host_policy::current(),
+            host_local_proof(state, peer, &parts.headers),
             route,
         ) {
             return Some(Json(forbidden));
@@ -115,12 +153,12 @@ async fn get_status(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     parts: Parts,
 ) -> Json<IpcBody<McpStatus>> {
-    if let Some(refused) = refusal(state, &parts, peer, None) {
+    if let Some(refused) = refusal(&state, &parts, peer, None) {
         return refused;
     }
-    Json(body(
-        control::status().map(|status| for_caller(state, peer, status)),
-    ))
+    Json(body(control::status().map(|status| {
+        for_caller(&state, peer, &parts.headers, status)
+    })))
 }
 
 async fn update_settings(
@@ -129,7 +167,7 @@ async fn update_settings(
     parts: Parts,
     request: Result<Json<SettingsChange>, JsonRejection>,
 ) -> Json<IpcBody<McpStatus>> {
-    if let Some(refused) = refusal(state, &parts, peer, Some(SETTINGS_ROUTE)) {
+    if let Some(refused) = refusal(&state, &parts, peer, Some(SETTINGS_ROUTE)) {
         return refused;
     }
     let Ok(Json(change)) = request else {
@@ -138,11 +176,9 @@ async fn update_settings(
             "INVALID_REQUEST",
         ));
     };
-    Json(body(
-        control::apply(change)
-            .await
-            .map(|status| for_caller(state, peer, status)),
-    ))
+    Json(body(control::apply(change).await.map(|status| {
+        for_caller(&state, peer, &parts.headers, status)
+    })))
 }
 
 async fn forget_client(
@@ -151,15 +187,15 @@ async fn forget_client(
     parts: Parts,
     request: Result<Json<ForgetBody>, JsonRejection>,
 ) -> Json<IpcBody<McpStatus>> {
-    if let Some(refused) = refusal(state, &parts, peer, Some(FORGET_ROUTE)) {
+    if let Some(refused) = refusal(&state, &parts, peer, Some(FORGET_ROUTE)) {
         return refused;
     }
     let Ok(Json(request)) = request else {
         return Json(IpcBody::err("Send clientId.", "INVALID_REQUEST"));
     };
-    Json(body(
-        control::forget_client(&request.client_id).map(|status| for_caller(state, peer, status)),
-    ))
+    Json(body(control::forget_client(&request.client_id).map(
+        |status| for_caller(&state, peer, &parts.headers, status),
+    )))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
-use axum::http::{Method, Request};
+use axum::http::{HeaderMap, Method, Request};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -31,6 +31,7 @@ async fn send(
     let router = troupe_mcp_settings_router::<()>(McpRouteState {
         token_gated,
         write_flags,
+        web_auth: None,
     })
     .layer(MockConnectInfo(peer));
     let mut request = Request::builder()
@@ -201,33 +202,65 @@ fn each_caller_sees_whether_it_may_change_and_whether_it_is_on_this_computer() {
     let state = |write_flags| McpRouteState {
         token_gated: true,
         write_flags,
+        web_auth: None,
     };
+    let none = HeaderMap::new();
     let loopback: SocketAddr = LOOPBACK.parse().expect("peer");
     let lan: SocketAddr = LAN.parse().expect("peer");
 
     let here = for_caller(
-        state(flags(false, false)),
+        &state(flags(false, false)),
         loopback,
+        &none,
         status_with_local(true),
     );
     assert!(here.can_change && here.same_computer);
 
     let server = for_caller(
-        state(flags(false, false)),
+        &state(flags(false, false)),
         loopback,
+        &none,
         status_with_local(false),
     );
     assert!(!server.same_computer, "no local listener, no helper to use");
 
-    let remote = for_caller(state(flags(false, false)), lan, status_with_local(true));
+    let remote = for_caller(
+        &state(flags(false, false)),
+        lan,
+        &none,
+        status_with_local(true),
+    );
     assert!(!remote.can_change && !remote.same_computer);
 
-    let opted_in = for_caller(state(flags(true, false)), lan, status_with_local(true));
+    let opted_in = for_caller(
+        &state(flags(true, false)),
+        lan,
+        &none,
+        status_with_local(true),
+    );
     assert!(opted_in.can_change && !opted_in.same_computer);
 
-    let tunnel = for_caller(state(flags(false, true)), loopback, status_with_local(true));
+    let tunnel = for_caller(
+        &state(flags(false, true)),
+        loopback,
+        &none,
+        status_with_local(true),
+    );
     assert!(
         !tunnel.can_change && !tunnel.same_computer,
         "shared-live traffic arrives from loopback but is never this computer"
+    );
+
+    let mut proxied = HeaderMap::new();
+    proxied.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+    let behind_proxy = for_caller(
+        &state(flags(false, false)),
+        loopback,
+        &proxied,
+        status_with_local(true),
+    );
+    assert!(
+        !behind_proxy.same_computer,
+        "a reverse proxy forwards from loopback but the caller is elsewhere"
     );
 }

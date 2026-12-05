@@ -443,6 +443,7 @@ pub fn router(
         .merge(crate::web::troupe_mcp::api::troupe_mcp_settings_router(
             crate::web::troupe_mcp::api::McpRouteState {
                 token_gated: web_auth.is_some(),
+                web_auth: web_auth.clone(),
                 write_flags: crate::web::capabilities::WriteFlags {
                     allow_remote_writes,
                     shared_live_writes_denied,
@@ -682,6 +683,7 @@ pub fn router_with_static(
         .merge(crate::web::troupe_mcp::api::troupe_mcp_settings_router(
             crate::web::troupe_mcp::api::McpRouteState {
                 token_gated: web_auth.is_some(),
+                web_auth: web_auth.clone(),
                 write_flags: crate::web::capabilities::WriteFlags {
                     allow_remote_writes,
                     shared_live_writes_denied,

@@ -130,6 +130,11 @@ impl State {
         });
         match parsed {
             Ok(status) => {
+                // The host lets this device change things again: drop the
+                // latch a refused change set.
+                if status.can_change {
+                    self.troupe_mcp.refused = false;
+                }
                 self.troupe_mcp.status = Some(status);
                 if change {
                     self.troupe_mcp.change_error = None;

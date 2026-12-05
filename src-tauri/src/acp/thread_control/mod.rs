@@ -430,6 +430,14 @@ impl ThreadControl {
             let agent = live_owner(&acp, &chat)
                 .await
                 .ok_or_else(|| ThreadControlError::Stopped(thread_id.clone()))?;
+            // A follow-up to a chat started here starts a turn too, so it
+            // takes a place under the same cap as a new chat.
+            let started_here = this.started.lock().contains(&chat);
+            let _slot = if started_here {
+                Some(this.reserve_running(&acp).await?)
+            } else {
+                None
+            };
             this.prompt(&acp, &agent, &chat, text).await?;
             log::info!(
                 "[thread-control] sent a message to chat {}",
@@ -645,6 +653,11 @@ impl ThreadControl {
             .agent_config(&agent_key)
             .ok_or_else(|| ThreadControlError::UnknownAgent(agent_key.clone()))?;
         let _starting = self.reserve_running(&acp).await?;
+        // The project may have been archived or removed while this start
+        // waited for its place: check it again before spawning.
+        if registry.switch_context(&project_id).is_none() || registry.is_removing(&project_id) {
+            return Err(ThreadControlError::ProjectBusy(project_id));
+        }
         let was_active = registry.is_active(&project_id);
         let agent_id = acp
             .spawn_with_command_id(
