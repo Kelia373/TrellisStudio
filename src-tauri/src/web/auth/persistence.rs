@@ -6,14 +6,45 @@ pub enum Error { Io(io::Error), Corrupt, UnknownVersion, UnsafePath, Crypto, Mis
 impl From<io::Error> for Error { fn from(e: io::Error) -> Self { Self::Io(e) } }
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(unix)]
+fn validate_unix_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(Error::UnsafePath);
+    }
+    if metadata.uid() != libc::geteuid() || metadata.permissions().mode() & 0o022 != 0 {
+        return Err(Error::UnsafePath);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_remote_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_remote_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
 pub(crate) fn remote(dir: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    validate_unix_dir(dir)?;
     let path = dir.join("remote");
     match fs::symlink_metadata(&path) {
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(Error::UnsafePath),
         Ok(_) => (),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => create_remote_dir(&path)?,
         Err(e) => return Err(e.into()),
     }
+    #[cfg(unix)]
+    validate_unix_dir(&path)?;
     Ok(path)
 }
 pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -49,3 +80,7 @@ pub(crate) fn write<T: Serialize>(path: &Path, value: &T, first: bool) -> Result
     if result.is_err() { log::warn!("Remote state persistence failed"); }
     result
 }
+
+#[cfg(test)]
+#[path = "persistence_tests.rs"]
+mod tests;
