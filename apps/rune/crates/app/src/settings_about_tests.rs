@@ -17,6 +17,7 @@ fn settle(rt: &mut Runtime<State>) {
 fn about(size: (f32, f32), web: bool) -> Runtime<State> {
     let mut s = loaded();
     if web {
+        s.first_run.remote_policy = Some("unrestricted".into());
         s.first_run.gate = Gate::Ok;
         s.first_run.writes = Writes::Admitted;
     }

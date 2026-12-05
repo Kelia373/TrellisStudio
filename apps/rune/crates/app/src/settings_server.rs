@@ -261,6 +261,9 @@ fn qr_panel(s: &State, t: &'static Tokens, phone: bool) -> El {
             .child(text(reason.to_string()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap().grow(1.0).min_w(0.0));
     };
     let mut panel = col().key("server-qr-panel").w_full().gap(10.0);
+    if s.first_run.remote_policy.as_deref() == Some("view-only") {
+        panel = panel.child(text(s.remote_policy_message()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
+    }
     if let Some(qr) = &s.about.qr {
         // A white pad keeps the black modules readable in dark themes.
         panel = panel.child(
@@ -458,7 +461,7 @@ fn form(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Opti
 pub(crate) fn groups(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
     let c = &t.colors;
     let mut out = Vec::new();
-    if s.about.config.is_some() && s.first_run.writes == Writes::Admitted {
+    if s.about.config.is_some() && (s.first_run.writes == Writes::Admitted || s.first_run.remote_policy.as_deref() == Some("off")) {
         let panel = col().key("server-qr").w_full().px(16.0).py(12.0).child(qr_panel(s, t, phone));
         out.push(described(
             t,
