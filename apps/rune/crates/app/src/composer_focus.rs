@@ -126,14 +126,15 @@ impl State {
         if self.composer.focus_on_show.phone.get() {
             return;
         }
-        let host = Host::Chat(id.clone());
+        let host = Host::Chat(id);
         if let Some(focused) = tx.focused()
             && self.typing_outside(focused, &host)
         {
-            log::info!("[composer] chat {id} showed while {focused} had typing; focus left there");
+            // No session id here: `[chat] open` already names the chat.
+            log::info!("[composer] a chat showed while another field had typing; focus left there");
             return;
         }
-        log::info!("[composer] chat {id} showed: focus its composer");
+        log::info!("[composer] a chat showed: focus its composer");
         tx.focus_when_shown(format!("{}-field", host.key()), true);
     }
 }
