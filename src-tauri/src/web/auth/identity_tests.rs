@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::web::auth::registry::{Access, Approval, Device};
 
 fn write_identity(path: &Path, value: &HostIdentity) -> Vec<u8> {
     let bytes = serde_json::to_vec(value).unwrap();
@@ -27,6 +28,19 @@ fn identity_restart_reset_and_fail_closed() {
     let mut registry = DeviceRegistry::load(dir.path()).unwrap();
     registry.require_approval = true;
     registry.save(dir.path()).unwrap();
+    registry.upsert(dir.path(), Device {
+        id: "device-1".into(),
+        name: "Phone".into(),
+        platform: "web".into(),
+        first_seen: 1,
+        last_seen: 2,
+        access: Access::FullControl,
+        approval: Approval::Approved,
+        public_spki: "device-public-key".into(),
+        credential_hash: "device-credential-hash".into(),
+        revoked: false,
+    }).unwrap();
+    assert_eq!(registry.devices.len(), 1);
     let reset = HostIdentity::reset(dir.path()).unwrap();
     assert_eq!(reset.id, first.id);
     assert_ne!(reset.public_spki, first.public_spki);
@@ -35,6 +49,11 @@ fn identity_restart_reset_and_fail_closed() {
     assert_eq!(registry.devices.len(), 0);
     assert!(registry.require_approval);
     let path = dir.path().join("remote/identity.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     for (bytes, unknown) in [("broken", false), ("{\"version\":2}", true)] {
         std::fs::write(&path, bytes).unwrap();
         let error = HostIdentity::load_or_create(dir.path(), "Host").unwrap_err();
