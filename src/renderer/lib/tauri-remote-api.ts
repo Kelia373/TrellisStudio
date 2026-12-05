@@ -39,7 +39,7 @@ export const remoteServerApi: RemoteServerApi = {
     } = {}
     if (options?.bindMode) args.bindMode = options.bindMode
     if (options?.tunnelMode) args.tunnelMode = options.tunnelMode
-    if (options?.allowWrites) args.allowWrites = true
+    if (options && 'allowWrites' in options) args.allowWrites = options.allowWrites ?? false
     return invokeIpc<RemoteStatus>(
       IPC_COMMANDS.START,
       Object.keys(args).length > 0 ? args : undefined
