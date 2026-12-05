@@ -187,6 +187,26 @@ fn settings_the_host_could_not_save_offer_save_again() {
 }
 
 #[test]
+fn save_again_shows_next_to_the_error_of_a_change_that_was_not_saved() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    rt.state.troupe_mcp_update(json!({ "allowApprovals": true }));
+    rt.state.troupe_mcp_fetched(
+        McpFetch::Change,
+        Err(HttpError::Refused { code: "NOT_SAVED".into(), message: "The change is on now but was not saved.".into(), status: 200 }),
+    );
+    let mut unsaved = status(true, true, true, false);
+    unsaved["notSaved"] = json!("disk full");
+    reply(&mut rt, McpFetch::Read, unsaved);
+    assert!(says(&rt, "The change is on now but was not saved."));
+    tap(&mut rt, "troupe-mcp-save-again");
+    assert_eq!(
+        sent(&rt).last(),
+        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({ "enabled": true, "allowApprovals": false }))))
+    );
+}
+
+#[test]
 fn a_failed_read_offers_try_again() {
     let mut rt = open_page();
     rt.state.troupe_mcp_fetched(

@@ -433,7 +433,9 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
     }
     if let Some(error) = ui.error() {
         out.push(toned_notice(t, "troupe-mcp-change-error", Tone::Danger, error));
-    } else if let Some(reason) = &status.not_saved {
+    }
+    // Shown with a change error too, so Save again is there when it is needed.
+    if let Some(reason) = &status.not_saved {
         let notice = toned_notice(t, "troupe-mcp-not-saved", Tone::Warning, &format!("{} {reason}", words::NOT_SAVED)).grow(1.0);
         let mut line = row().key("troupe-mcp-not-saved-row").w_full().gap(8.0).items_center().child(notice);
         if !view_only {

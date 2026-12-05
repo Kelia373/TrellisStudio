@@ -221,7 +221,7 @@ export function TroupeMcpSettings(): React.JSX.Element {
           {error}
         </SettingsNotice>
       )}
-      {status.notSaved && !error && (
+      {status.notSaved && (
         <SettingsNotice
           tone="warning"
           action={

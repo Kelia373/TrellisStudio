@@ -149,6 +149,26 @@ describe('TroupeMcpSettings', () => {
     )
   })
 
+  it('offers Save again next to the error of a change that was not saved', async () => {
+    serve(status())
+    api.updateSettings.mockResolvedValueOnce({
+      success: false,
+      error: 'The change is on now but was not saved.',
+      code: 'NOT_SAVED'
+    })
+    render(<TroupeMcpSettings />)
+    fireEvent.click(
+      await screen.findByRole('switch', { name: 'Let connected AI answer permission requests' })
+    )
+    expect(await screen.findByText('The change is on now but was not saved.')).toBeInTheDocument()
+    // The next status read reports the unsaved settings.
+    api.getStatus.mockResolvedValue({ success: true, data: status({ notSaved: 'disk full' }) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Save again' }, { timeout: 7000 }))
+    await waitFor(() =>
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ enabled: true, allowApprovals: false })
+    )
+  }, 10000)
+
   it('names a local listener that could not start', async () => {
     serve(
       status({
