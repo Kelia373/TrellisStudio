@@ -76,4 +76,7 @@ fn a_live_switch_target_whose_edge_has_not_landed_is_deleted_too() {
     state.book.switch.live_sources.insert("m".into(), link("z", "m"));
     assert_eq!(state.conversation_delete_ids("a"), ["a", "b", "n"]);
     assert_eq!(state.conversation_delete_ids("z"), ["z", "m"]);
+    // A second hop out of the first target, keyed before it: `n` -> `c`.
+    state.book.switch.live_sources.insert("c".into(), link("n", "c"));
+    assert_eq!(state.conversation_delete_ids("a"), ["a", "b", "n", "c"]);
 }

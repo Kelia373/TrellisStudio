@@ -65,12 +65,18 @@ impl State {
                 self.command(WsRequestType::DeleteSession, payload, Pending::SessionCommand(Box::new(effect)));
                 return None;
             }
-            // The history is gone: the row and any tab of the chat go (`removeTab`).
+            // The history is gone: the row, its GitHub links and its tab go (`removeTab`: the
+            // visible tree first, then a parked project's).
             Effect::CloseChatTab { session_id } => {
                 self.chats.remove(session_id);
-                let tabs = crate::phone_recents::open_chat_tabs(self);
-                if let Some((tab, _)) = tabs.into_iter().find(|(_, id)| id == session_id) {
-                    self.workspace.close(&tab);
+                self.github_unlink_chat(session_id);
+                let roots = std::iter::once(self.workspace.root()).chain(self.workspace.store.parked_trees.values().map(|tree| &tree.root));
+                let tab = roots.flat_map(model::workspace::leaves).flat_map(|leaf| leaf.tabs.iter()).find_map(|tab| match tab {
+                    model::workspace::Tab::AgentChat { id, session_id: shown, .. } if shown == session_id => Some(id.clone()),
+                    _ => None,
+                });
+                if let Some(tab) = tab {
+                    self.workspace.step(model::workspace::Event::RemoveTab(tab));
                 }
                 return None;
             }

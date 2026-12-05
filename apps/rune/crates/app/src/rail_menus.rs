@@ -689,12 +689,12 @@ pub fn add_menu(s: &State, t: &Tokens, layer: &mut Vec<El>, trigger: El) -> El {
 impl State {
     /// `deleteConversation`: the chat and every session folded into it, read at confirm time.
     /// Each goes through `deleteHistorySession`: the agent forgets it when it can, then the host
-    /// deletes the history, and only then the row and the tab go (`CloseChatTab`).
+    /// deletes the history, and only then the row, its GitHub links and the tab go
+    /// (`CloseChatTab`), so a refused delete keeps all three.
     pub(crate) fn delete_conversation(&mut self, session_id: &str) {
         let ids = self.chat.acp.conversation_delete_ids(session_id);
         log::info!("[rail] deleting a chat of {} session(s)", ids.len());
         for id in ids {
-            self.github_unlink_chat(&id);
             self.acp_step(model::acp::Event::DeleteHistorySession(id));
         }
     }

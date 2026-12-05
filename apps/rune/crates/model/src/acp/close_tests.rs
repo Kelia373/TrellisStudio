@@ -77,6 +77,46 @@ fn an_agent_without_delete_goes_straight_to_the_history() {
 }
 
 #[test]
+fn an_agent_with_unknown_capabilities_is_asked_but_a_live_one_without_delete_is_not() {
+    // Not live and the agent never reported its capabilities: React still asks it.
+    let mut state = state(false);
+    state.agents.clear();
+    let fx = run(&mut state, Event::DeleteHistorySession("s1".into()));
+    assert_eq!(host_calls(&fx), [Effect::DeleteAgentSession { agent_id: "agent-1".into(), session_id: "s1".into() }]);
+    // Live on an agent whose capabilities lack delete: straight to the history.
+    let mut state = state_live(false);
+    let fx = run(&mut state, Event::DeleteHistorySession("s1".into()));
+    assert_eq!(host_calls(&fx), [Effect::DeleteSessionPayload { session_id: "s1".into() }]);
+    // Live with unknown capabilities: `unknown` needs a session that is not live.
+    let mut state = state_live(false);
+    state.agents.clear();
+    let fx = run(&mut state, Event::DeleteHistorySession("s1".into()));
+    assert_eq!(host_calls(&fx), [Effect::DeleteSessionPayload { session_id: "s1".into() }]);
+}
+
+#[test]
+fn a_live_chat_is_closed_when_its_history_goes() {
+    let mut state = state_live(true);
+    let payload = Effect::DeleteSessionPayload { session_id: "s1".into() };
+    run(&mut state, Event::SessionCommandDone(payload, Value::Bool(true)));
+    let session = &state.sessions["s1"];
+    assert_eq!(session.status, super::types::SessionStatus::Closed);
+    assert!(!session.active_turn);
+    assert_eq!(session.rest.get("launchFirstTurnBlocks"), Some(&Value::Null));
+}
+
+fn state_live(delete_advertised: bool) -> State {
+    let mut state = state(delete_advertised);
+    let session = json!({
+        "id": "s1", "agentId": "agent-1", "status": "active", "title": null,
+        "activeTurn": true, "openTurnId": "t1"
+    });
+    state.sessions.insert("s1".into(), serde_json::from_value(session).expect("a session"));
+    state.messages.insert("s1".into(), Vec::new());
+    state
+}
+
+#[test]
 fn a_refused_history_delete_keeps_the_chat() {
     let mut state = state(false);
     let payload = Effect::DeleteSessionPayload { session_id: "s1".into() };

@@ -173,11 +173,19 @@ impl State {
     #[must_use]
     pub fn conversation_delete_ids(&self, id: &str) -> Vec<String> {
         let mut members = project_scoped_members(&self.session_index, id);
-        for (target, (source, _)) in &self.book.switch.live_sources {
-            if members.contains(source) && !members.contains(target) {
-                members.push(target.clone());
+        // React walks its links in the order they were made, so a hop out of a target added
+        // earlier in the pass is caught; links here are keyed by target, so repeat until no
+        // pass adds one.
+        loop {
+            let before = members.len();
+            for (target, (source, _)) in &self.book.switch.live_sources {
+                if members.contains(source) && !members.contains(target) {
+                    members.push(target.clone());
+                }
+            }
+            if members.len() == before {
+                return members;
             }
         }
-        members
     }
 }

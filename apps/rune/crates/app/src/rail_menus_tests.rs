@@ -166,8 +166,14 @@ fn the_chat_menu_copies_the_reference_and_deletes_after_confirming() {
     assert_eq!(sent.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>(), [json!({ "sessionId": "chat-1" })]);
     // React drops the row once the host confirms the delete, not before.
     assert!(present(&rt, "rail-chat-chat-1"));
+    rt.update_if(|s, _| {
+        s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+        true
+    });
+    assert_eq!(crate::phone_recents::open_chat_tabs(&rt.state).len(), 1);
     answer(&mut rt, sent[0].0, Ok(json!(true)));
     assert!(!present(&rt, "rail-chat-chat-1"));
+    assert!(crate::phone_recents::open_chat_tabs(&rt.state).is_empty(), "the chat's tab closes with it");
 }
 
 fn call_ids(rt: &Runtime<State>, kind: WsRequestType) -> Vec<(u64, Value)> {
