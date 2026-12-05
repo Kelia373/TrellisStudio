@@ -159,6 +159,8 @@ fn type_into(rt: &mut Runtime<State>, text: &str) {
     let host = Host::Chat("chat-1".into());
     set(rt, |s| {
         s.draft_mut(&host).edit = rune::TextEdit::new(text).rich();
+        // The field's user `changed` hook.
+        s.draft_started(&host, false);
         s.composer_changed(&host);
     });
 }
@@ -205,4 +207,41 @@ fn a_failed_automatic_resume_brings_back_resume_chat_and_says_the_message_is_que
     assert!(present(&rt, "chat-stopped-chat-1"), "the stopped dock and Resume chat come back");
     let toasts: Vec<String> = rt.state.toasts.visible().iter().map(|t| t.title.clone()).collect();
     assert!(toasts.iter().any(|m| m == crate::chat_restore::AUTO_RESUME_FAILED_QUEUED), "{toasts:?}");
+    let reads = payload_reads(&rt.state).len();
+    set(&mut rt, |s| s.draft_mut(&host).edit = rune::TextEdit::new("").rich());
+    type_into(&mut rt, "again");
+    assert_eq!(payload_reads(&rt.state).len(), reads, "no second automatic resume after it failed");
+}
+
+#[test]
+fn a_seeded_draft_or_an_edit_to_a_kept_draft_does_not_resume() {
+    let mut rt = stopped_chat();
+    let host = Host::Chat("chat-1".into());
+    let before = payload_reads(&rt.state).len();
+    // A programmatic seed (Edit message, a hand-off draft) runs no user `changed` hook.
+    set(&mut rt, |s| {
+        s.draft_mut(&host).edit = rune::TextEdit::new("seeded").rich();
+        s.composer_changed(&host);
+    });
+    assert_eq!(payload_reads(&rt.state).len(), before, "a seeded draft does not resume");
+    type_into(&mut rt, "seeded more");
+    assert_eq!(payload_reads(&rt.state).len(), before, "typing into a non-empty draft does not resume");
+    set(&mut rt, |s| {
+        s.draft_mut(&host).edit = rune::TextEdit::new("").rich();
+    });
+    set(&mut rt, |s| s.draft_started(&host, true));
+    assert_eq!(payload_reads(&rt.state).len(), before + 1, "a paste into the empty draft resumes");
+}
+
+#[test]
+fn close_tab_on_an_unavailable_quick_chat_leaves_the_quick_chat_view() {
+    let mut rt = shell();
+    set(&mut rt, |s| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("gone".into()));
+        restore(s);
+    });
+    let call = read_of(&rt.state, "gone").expect("the quick chat restores");
+    reply(&mut rt, call, Ok(None));
+    set(&mut rt, |s| s.close_unavailable_chat("gone"));
+    assert_eq!(rt.state.new_chat.quick, None, "the quick chat view closes");
 }

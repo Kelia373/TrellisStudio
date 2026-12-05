@@ -4,6 +4,7 @@
 //! history offers Close tab, and a chat the idle reaper stopped keeps its composer and resumes
 //! on the first keystroke or send.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use model::acp::types::SessionStatus;
@@ -50,9 +51,22 @@ pub struct ChatRestore {
     errors: BTreeMap<String, String>,
     /// Chats whose automatic resume ran this stop: one attempt per stop.
     auto: BTreeSet<String>,
+    /// Resumable stopped chats whose draft was empty at the last render (`draftEmptyRef`):
+    /// the first user edit or paste into one starts its resume.
+    empty_drafts: RefCell<BTreeSet<String>>,
 }
 
 impl ChatRestore {
+    /// The composer's render: whether the chat's draft is empty while its stop is resumable.
+    pub(crate) fn note_draft(&self, session_id: &str, empty: bool) {
+        let mut drafts = self.empty_drafts.borrow_mut();
+        if empty {
+            drafts.insert(session_id.to_owned());
+        } else {
+            drafts.remove(session_id);
+        }
+    }
+
     /// The restore failure the chat's tab shows instead of "Loading chat…".
     #[must_use]
     pub fn error(&self, session_id: &str) -> Option<&str> {
@@ -130,6 +144,8 @@ impl State {
         if let Some(tab) = tab {
             log::info!("[chat] close an unavailable chat's tab");
             self.workspace.close(&tab);
+        } else if self.quick_chat_tab().is_some_and(|tab| matches!(tab, Tab::AgentChat { session_id: id, .. } if id == session_id)) {
+            self.leave_quick_view("unavailable-chat.close");
         }
         self.chat.restore.errors.remove(session_id);
         self.chat.restore.started.remove(session_id);
@@ -201,16 +217,28 @@ impl State {
             && !model::acp::queries::is_resume_failure_error(error)
     }
 
+    /// `useComposerDraftStart`: the first user edit that leaves text in an empty draft, or a
+    /// paste into one, starts the stopped chat's resume. A seeded or restored draft never does.
+    pub(crate) fn draft_started(&mut self, host: &crate::composer::Host, paste: bool) {
+        let crate::composer::Host::Chat(session_id) = host else { return };
+        if !self.chat.restore.empty_drafts.borrow().contains(session_id) {
+            return;
+        }
+        if !paste && self.draft(host).is_none_or(|d| d.edit.text.is_empty()) {
+            return;
+        }
+        self.chat.restore.empty_drafts.borrow_mut().remove(session_id);
+        self.start_auto_resume(session_id);
+    }
+
     /// `startAutoResume`: the first keystroke or a send into a resumable stopped chat reopens
     /// it; a send meanwhile queues until the agent is back. One attempt per stop.
     pub(crate) fn start_auto_resume(&mut self, session_id: &str) {
         if !self.resumable_stop(session_id) || !self.chat.restore.auto.insert(session_id.to_owned()) {
             return;
         }
-        if self.chat.acp.history_opening(session_id) {
-            log::info!("[chat] stopped chat already resuming; tracking the open in flight");
-            return;
-        }
+        // An open already in flight (a rail click) takes this request as one more waiter, so
+        // its end settles the automatic resume too and nothing is read twice.
         log::info!("[chat] resume a stopped chat on user input");
         let request = self.open_request(Why::AutoResume(session_id.to_owned()));
         self.acp_step(Event::OpenHistorySession(OpenHistoryRequest(session_id.to_owned(), None, request)));
