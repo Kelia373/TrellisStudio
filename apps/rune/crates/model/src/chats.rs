@@ -37,14 +37,20 @@ pub struct Chat {
     pub worktree_path: Option<String>,
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    /// The parent chat whose agent started this one, when it is a sub-agent chat.
+    #[serde(default)]
+    pub started_by: Option<String>,
 }
 
+/// The title a listed chat reads with before anyone names it (`UNTITLED_HOST_TITLE`).
+pub const UNTITLED_HOST_TITLE: &str = "Untitled Chat";
+
 fn untitled() -> String {
-    "Untitled Chat".to_owned()
+    UNTITLED_HOST_TITLE.to_owned()
 }
 
 fn null_as_untitled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Option::<String>::deserialize(d).map(|title| title.unwrap_or_else(|| "Untitled Chat".to_owned()))
+    Option::<String>::deserialize(d).map(|title| title.unwrap_or_else(untitled))
 }
 
 impl Chat {
@@ -52,6 +58,14 @@ impl Chat {
     #[must_use]
     pub fn is_quick(&self) -> bool {
         self.project_id.as_deref().is_none_or(str::is_empty)
+    }
+
+    /// The title someone or the agent gave this chat: None while it is empty or still the
+    /// untitled placeholder, so a caller can fall back to the agent's name.
+    #[must_use]
+    pub fn named_title(&self) -> Option<&str> {
+        let title = self.title.trim();
+        (!title.is_empty() && title != UNTITLED_HOST_TITLE).then_some(self.title.as_str())
     }
 
     /// The title a row shows; an untitled chat reads "New chat".

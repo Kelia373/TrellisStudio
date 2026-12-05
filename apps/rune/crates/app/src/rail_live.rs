@@ -97,13 +97,20 @@ impl State {
             .collect()
     }
 
+    /// A turn is open (`turnBusy`): the host's record says busy, or this client's live session
+    /// does. Warm-pool sessions are never busy.
+    pub(crate) fn chat_turn_busy(&self, session_id: &str) -> bool {
+        !self.chat.acp.is_ephemeral_session(session_id)
+            && (self.rail.live.activity.get(session_id).is_some_and(|r| r.busy) || self.local_busy(session_id))
+    }
+
     /// `useChatLiveState`: the host's record, plus this client's own running turn.
     pub(crate) fn chat_live_state(&self, session_id: &str) -> LiveState {
         if self.chat.acp.is_ephemeral_session(session_id) {
             return LiveState::Idle;
         }
         let record = self.rail.live.activity.get(session_id);
-        let busy = record.is_some_and(|r| r.busy) || self.local_busy(session_id);
+        let busy = self.chat_turn_busy(session_id);
         let unread = record.is_some_and(|r| r.unread) && !self.viewing().contains(session_id);
         live_state(record.is_some_and(|r| r.needs_you), busy, unread)
     }
@@ -180,6 +187,11 @@ impl State {
     /// "Started by <title>" for a chat another chat's agent started.
     pub(crate) fn chat_started_by(&self, session_id: &str) -> Option<String> {
         let parent = self.index_entry(session_id)?.get("startedBy")?.as_str()?;
+        self.started_by_parent(parent)
+    }
+
+    /// "Started by <title>" for a known parent chat id: its index title, else its listed label.
+    pub(crate) fn started_by_parent(&self, parent: &str) -> Option<String> {
         model::chat_activity::started_by_label(Some(parent), |id| {
             let title = self.index_entry(id).and_then(|e| e.get("title")).and_then(Value::as_str).map(str::to_owned);
             title.or_else(|| self.chats.get(id).map(|c| c.label().to_owned()))

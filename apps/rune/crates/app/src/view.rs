@@ -267,6 +267,37 @@ fn new_tab_button(t: &Tokens) -> El {
     shell::rail_button(t, &i::PLUS, "New tab", 28.0, 14.0, false).key("new-tab")
 }
 
+/// A chat tab's trailing status (`useAgentChatStatusSignals`): the host's `chat_activity`
+/// state plus, for a chat this client opened, a disconnected agent or a closed session that cannot resume by itself.
+pub(crate) fn workspace_chat_tab(s: &State, session_id: &str) -> ui::workspace::ChatTab {
+    use model::chat_activity::LiveState;
+    use ui::workspace::ChatTabStatus;
+
+    let session = s.chat.acp.sessions.get(session_id);
+    let error = session.and_then(|session| session.last_error.as_ref().and_then(Option::as_deref));
+    let in_project = session.is_some() && s.chat.acp.session_project_id(session_id).is_some();
+    let cannot_resume = session.is_some_and(|session| {
+        session.status == model::acp::types::SessionStatus::Closed
+            && (model::acp::queries::is_resume_failure_error(error) || error == Some(crate::chat_lifecycle::CODEX_SIGNED_OUT))
+    });
+    let agent_disconnected = session.is_some_and(|session| {
+        s.chat.acp.agent_status.get(&session.agent_id).and_then(serde_json::Value::as_str) == Some("disconnected")
+    });
+    let needs_you = !s.chat.acp.is_ephemeral_session(session_id) && in_project && (cannot_resume || agent_disconnected);
+    let status = match s.chat_live_state(session_id) {
+        LiveState::NeedsYou => ChatTabStatus::NeedsYou,
+        LiveState::Running => ChatTabStatus::Working,
+        LiveState::Done => ChatTabStatus::NewActivity,
+        LiveState::Idle => ChatTabStatus::Idle,
+    };
+    let status = if needs_you { ChatTabStatus::NeedsYou } else { status };
+    // Only this client's own session dims the tab (`session?.status === 'closed'`).
+    let closed = session.is_some_and(|session| session.status == model::acp::types::SessionStatus::Closed);
+    // The live edge follows the turn alone (`alive={showWorking}`), not the slot's priority.
+    let busy = s.chat_turn_busy(session_id);
+    ui::workspace::ChatTab { status, busy, closed }
+}
+
 fn main_area(
     s: &State,
     t: &'static Tokens,
@@ -341,6 +372,10 @@ fn main_area(
                     Some(crate::agent_icons::view(s, t, &data, 12.0))
                 }
                 _ => None,
+            },
+            chat_tab: &|tab: &model::workspace::Tab| match tab {
+                model::workspace::Tab::AgentChat { session_id, .. } => workspace_chat_tab(s, session_id),
+                _ => ui::workspace::ChatTab::default(),
             },
             editor_busy: &|path: &str| {
                 s.editors.docs.docs.get(path).is_some_and(|doc| doc.saving.is_some() || doc.load == model::editor::Load::Loading)
