@@ -307,7 +307,7 @@ pub(super) fn layout(items: &[Item], dispatch: impl Fn(usize) -> bool) -> Vec<Sl
 fn subagent_group<S: 'static>(ctx: &Ctx<S>, s: &S, a: &Activity, calls: &[usize]) -> El {
     let tools = ctx.tools(s);
     let group: Vec<&model::acp::types::Object> = calls.iter().filter_map(|n| tools.get(*n)).collect();
-    super::subagents::group(ctx.t, s, &ctx.session, &group, a.active, ctx.lenses)
+    super::subagents::group(ctx.t, s, &ctx.session, &group, a.parent_turn, ctx.lenses)
 }
 
 /// The turn's steps (`TurnSteps`), in `layout`'s order.

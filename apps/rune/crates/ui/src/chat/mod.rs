@@ -289,6 +289,7 @@ pub struct Lenses<S> {
     pub open_file: fn(&mut S, &str, String),
     /// The glyph of a subagent's agent (`SubagentGlyph`): agent id, optional persisted
     /// config id and display name; the host owns stored-config resolution and the cache.
+    /// An agent with no icon wears `Bot` (`AgentGlyph`), never the letter tile.
     pub agent_glyph: fn(&S, &Tokens, &str, Option<&str>, Option<&str>, f32) -> El,
     /// The glyph of the chat's own agent, for `ChatEmptyState`.
     pub session_glyph: fn(&S, &Tokens, &str, f32) -> El,

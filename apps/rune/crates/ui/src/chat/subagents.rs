@@ -8,6 +8,7 @@ use theme::Tokens;
 use theme::icons as i;
 
 use super::Lenses;
+pub use super::timeline::ParentTurn;
 use crate::type_::sans;
 use crate::{Button, ButtonSize, ButtonVariant, IconActionButton, IconActionSize};
 
@@ -49,15 +50,23 @@ fn record_str<'a>(tool: &'a model::acp::types::Object, path: &[&str]) -> Option<
     path.iter().try_fold(record(tool)?, |v, k| v.get(*k))?.as_str()
 }
 
-/// `isSubagentRunning` then `subagentStatus`, for a dispatch whose turn is still running
-/// (`turn_active`) or has ended.
-pub fn status(tool: &model::acp::types::Object, turn_active: bool) -> Status {
+/// `isSubagentRunning` then `subagentStatus`, for a dispatch whose parent turn stands at
+/// `parent`. A live-progress source runs until it reports its end; a background launch whose
+/// call completed runs until a newer user turn starts; any other runs only while its turn does.
+pub fn status(tool: &model::acp::types::Object, parent: ParentTurn) -> Status {
     let Some(rec) = record(tool) else { return Status::Stopped };
     let activity = rec.get("activity").and_then(Value::as_str).unwrap_or("unknown");
     let live = rec.pointer("/caps/liveProgress").and_then(Value::as_bool).unwrap_or(false);
     let background = rec.get("background").and_then(Value::as_bool).unwrap_or(false);
     let completed = tool.get("status").and_then(Value::as_str) == Some("completed");
-    if matches!(activity, "running" | "requires_action") && (live || turn_active || (background && completed)) {
+    let running = if live {
+        true
+    } else if background && completed {
+        parent != ParentTurn::Superseded
+    } else {
+        parent == ParentTurn::Active
+    };
+    if matches!(activity, "running" | "requires_action") && running {
         return Status::Running;
     }
     match activity {
@@ -69,6 +78,44 @@ pub fn status(tool: &model::acp::types::Object, turn_active: bool) -> Status {
         "running" | "requires_action" if background => Status::Done,
         _ => Status::Stopped,
     }
+}
+
+/// One subagent dispatch of a session, with where its turn stands and the activity row (`turn`)
+/// that holds it.
+pub struct Dispatch<'a> {
+    pub tool: &'a model::acp::types::Object,
+    pub parent: ParentTurn,
+    pub turn: usize,
+}
+
+/// The session's subagent dispatches in transcript order (`groupTurnActivity`).
+pub fn dispatches<'a>(state: &'a model::acp::State, session_id: &str) -> Vec<Dispatch<'a>> {
+    let messages = state.messages.get(session_id).map_or(&[][..], Vec::as_slice);
+    let tools = state.tool_calls.get(session_id).map_or(&[][..], Vec::as_slice);
+    let switches = state.agent_switches.get(session_id).map_or(&[][..], Vec::as_slice);
+    let rows = super::timeline::rows(messages, tools, switches, super::turn_active(state, session_id));
+    super::timeline::dispatch_turns(&rows, tools)
+        .into_iter()
+        .map(|(i, parent, turn)| Dispatch { tool: &tools[i], parent, turn })
+        .collect()
+}
+
+/// What the session's ticking timers show at `now` (epoch ms): in each turn with a running
+/// subagent, the whole seconds since each of its dispatches started (every row's elapsed time
+/// and a group's span read one of them), and the milliseconds until the next one turns over.
+/// Nothing running, nothing ticks.
+pub fn clock(state: &model::acp::State, session_id: &str, now: f64) -> (Vec<u64>, Option<f64>) {
+    let all = dispatches(state, session_id);
+    let live: Vec<usize> = all.iter().filter(|d| status(d.tool, d.parent) == Status::Running).map(|d| d.turn).collect();
+    let (mut seconds, mut next): (Vec<u64>, Option<f64>) = (Vec::new(), None);
+    for d in all.iter().filter(|d| live.contains(&d.turn)) {
+        let Some(start) = started_at(d.tool) else { continue };
+        let ms = (now - start).max(0.0);
+        seconds.push((ms / 1000.0).floor() as u64);
+        let due = 1000.0 - ms % 1000.0;
+        next = Some(next.map_or(due, |n: f64| n.min(due)));
+    }
+    (seconds, next)
 }
 
 /// `subagentTitle`.
@@ -180,7 +227,7 @@ fn avatar<S>(t: &Tokens, state: &S, session: &str, tool: &model::acp::types::Obj
     let glyph = match glyph_of(tool, chat_agent) {
         Glyph::Agent { agent_id, config_id, name } => (lenses.agent_glyph)(state, t, agent_id, config_id, name, 16.0),
         Glyph::Chat(agent_id) => (lenses.agent_glyph)(state, t, agent_id, None, None, 16.0),
-        Glyph::Bot => icon(&i::BOT, 16.0).color(t.colors.muted_foreground),
+        Glyph::Bot => crate::agent_icon::bot(t, 16.0),
     };
     avatar_frame(t, glyph, status, waiting, small)
 }
@@ -371,9 +418,9 @@ pub fn detail(tool: &model::acp::types::Object, status: Status, children: &[&mod
 
 /// `SubagentRow`: avatar, title with its chips over one detail line, status, elapsed time, and
 /// the chevron that opens the panel.
-fn subagent_row<S: 'static>(t: &'static Tokens, state: &S, session: &str, tool: &model::acp::types::Object, turn_active: bool, lenses: Lenses<S>, now: f64) -> El {
+fn subagent_row<S: 'static>(t: &'static Tokens, state: &S, session: &str, tool: &model::acp::types::Object, parent: ParentTurn, lenses: Lenses<S>, now: f64) -> El {
     let c = &t.colors;
-    let st = status(tool, turn_active);
+    let st = status(tool, parent);
     let wait = waiting(tool, st);
     let name = title(tool);
     let (session_id, id) = (session.to_owned(), tool_id(tool));
@@ -438,15 +485,15 @@ pub fn count_summary(statuses: &[Status]) -> String {
 /// `SubagentGroup`: one card per launch batch. Several get a header with their avatars (three,
 /// then "+N"), the counts and the span they ran; the list stays open while any runs and folds,
 /// dimmed, once all settle. `key` is the group's first dispatch.
-pub fn group<S: 'static>(t: &'static Tokens, state: &S, session: &str, tools: &[&model::acp::types::Object], turn_active: bool, lenses: Lenses<S>) -> El {
+pub fn group<S: 'static>(t: &'static Tokens, state: &S, session: &str, tools: &[&model::acp::types::Object], parent: ParentTurn, lenses: Lenses<S>) -> El {
     let c = &t.colors;
     let now = now_ms();
-    let rows: Vec<El> = tools.iter().map(|tool| subagent_row(t, state, session, tool, turn_active, lenses, now)).collect();
+    let rows: Vec<El> = tools.iter().map(|tool| subagent_row(t, state, session, tool, parent, lenses, now)).collect();
     let card = col().w_full().gap(2.0).padding(4.0).radius(12.0).border(1.0, c.border).fill(c.card).children(rows);
     if tools.len() < 2 {
         return col().w_full().my(6.0).child(card);
     }
-    let statuses: Vec<Status> = tools.iter().map(|tool| status(tool, turn_active)).collect();
+    let statuses: Vec<Status> = tools.iter().map(|tool| status(tool, parent)).collect();
     let live = statuses.contains(&Status::Running);
     // Dispatch ids are per session, and the reader is shared across chats.
     let key = format!("subagent-group-{session}-{}", tools.first().map(|t| tool_id(t)).unwrap_or_default());
@@ -525,7 +572,8 @@ pub struct PanelSpec<'a> {
     pub tool: &'a model::acp::types::Object,
     pub index: usize,
     pub total: usize,
-    pub turn_active: bool,
+    /// Where the dispatch's turn stands.
+    pub parent: ParentTurn,
     pub stopping: bool,
     pub agent_name: &'a str,
     /// The subagent agent's glyph, resolved by the host.
@@ -536,7 +584,7 @@ pub struct PanelSpec<'a> {
 /// status with Stop; the task and the work; "You can't message it." and Back to chat.
 pub fn panel<S: 'static>(t: &'static Tokens, p: PanelSpec, lenses: Lenses<S>) -> El {
     let c = &t.colors;
-    let st = status(p.tool, p.turn_active);
+    let st = status(p.tool, p.parent);
     let wait = waiting(p.tool, st);
     let close = |label: &'static str| {
         let session = p.session.to_owned();

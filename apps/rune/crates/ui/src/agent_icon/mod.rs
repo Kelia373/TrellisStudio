@@ -600,6 +600,16 @@ impl AgentIcons {
     /// The glyph at `size` points. A pending decode paints the same letter
     /// fallback an invalid or absent SVG does; a successful decode replaces it.
     pub fn view(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
+        let name = self.resolve_memoized(input).display_name;
+        self.view_with(input, size, scale, fallback_colour, dark, || initial(t, name.as_str(), size))
+    }
+
+    /// `AgentGlyph`: the agent's icon, else lucide `Bot` where `view` draws the letter tile.
+    pub fn view_or_bot(&self, t: &Tokens, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool) -> El {
+        self.view_with(input, size, scale, fallback_colour, dark, || bot(t, size))
+    }
+
+    fn view_with(&self, input: AgentIconInput<'_>, size: f32, scale: f32, fallback_colour: Color, dark: bool, fallback: impl FnOnce() -> El) -> El {
         let resolved = self.resolve_memoized(input);
         if let Some((raw, cache)) = resolved.svg.as_ref().zip(self.cache.as_ref()) {
             if let Some(prepared) = self.prepared_bytes(raw, resolved.brand_color.as_ref(), fallback_colour, dark, scale) {
@@ -615,12 +625,17 @@ impl AgentIcons {
                     .size(size, size)
                     .shrink()
                     .a11y_hidden()
-                    .child(initial(t, resolved.display_name.as_str(), size))
+                    .child(fallback())
                     .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(image.pixels(), SurfaceFit::Fit));
             }
         }
-        initial(t, resolved.display_name.as_str(), size)
+        fallback()
     }
+}
+
+/// The generic agent glyph (`Bot`, `text-foreground/80`).
+pub fn bot(t: &Tokens, size: f32) -> El {
+    rune::icon(&theme::icons::BOT, size).color(t.colors.foreground.alpha(0.8)).a11y_hidden()
 }
 
 /// The letter-initial fallback (`bg-foreground/10`, uppercase).
@@ -648,4 +663,9 @@ pub fn initial(t: &Tokens, name: &str, size: f32) -> El {
 /// pure model callers use it; production passes `State::agent_icons`.
 pub fn fallback_view(t: &Tokens, input: AgentIconInput<'_>, size: f32) -> El {
     AgentIcons::default().view(t, input, size, 1.0, t.colors.foreground, true)
+}
+
+/// `fallback_view` that ends at `Bot` instead of the letter tile (`AgentGlyph`).
+pub fn fallback_view_or_bot(t: &Tokens, input: AgentIconInput<'_>, size: f32) -> El {
+    AgentIcons::default().view_or_bot(t, input, size, 1.0, t.colors.foreground, true)
 }

@@ -150,7 +150,7 @@ fn view(s: &S, _cx: &mut Cx<S>) -> El {
         stop_subagent: |_: &mut S, _, _| {},
         open_file: |_: &mut S, _, _| {},
         agent_glyph: |_, t, agent_id, _, name, size| {
-            crate::agent_icon::fallback_view(t, crate::agent_icon::AgentIconInput { agent_id: Some(agent_id), name, ..crate::agent_icon::AgentIconInput::default() }, size)
+            crate::agent_icon::fallback_view_or_bot(t, crate::agent_icon::AgentIconInput { agent_id: Some(agent_id), name, ..crate::agent_icon::AgentIconInput::default() }, size)
         },
         session_glyph: |_, t, session_id, size| {
             crate::agent_icon::fallback_view(t, crate::agent_icon::AgentIconInput { agent_id: Some(session_id), ..crate::agent_icon::AgentIconInput::default() }, size)
@@ -240,4 +240,55 @@ fn a_folded_turn_keeps_one_group_across_a_tool_call_and_unfolds_it_on_press() {
         assert!(after.iter().any(|l| l == row), "{row} shows once the group opens: {after:?}");
     }
     assert!(texts(&rt).iter().any(|t| t == "Explore"), "the type chip");
+}
+
+/// A background launch without live progress: its call completed at once and nothing reports
+/// its end.
+fn background_launch() -> model::acp::types::Object {
+    let mut tool = at(dispatch("bg", json!({ "background": true, "caps": { "stop": null, "transcript": "none", "liveProgress": false, "usage": false }, "startedAt": 2_000.0 })), 3.0);
+    tool.insert("status".into(), json!("completed"));
+    tool
+}
+
+fn with_turns(later_user: bool) -> S {
+    let mut s = S::default();
+    let mut messages = vec![message("u1", "user", 1.0, "Go"), message("r1", "agent", 4.0, "Launched.")];
+    if later_user {
+        messages.extend([message("u2", "user", 5.0, "Next"), message("r2", "agent", 6.0, "Sure.")]);
+    }
+    s.acp.messages.insert("c1".into(), messages);
+    s.acp.tool_calls.insert("c1".into(), vec![background_launch()]);
+    s
+}
+
+#[test]
+fn a_background_launch_runs_until_a_newer_user_turn_supersedes_it() {
+    let ended = with_turns(false);
+    let d = dispatches(&ended.acp, "c1");
+    assert_eq!(d.iter().map(|d| d.parent).collect::<Vec<_>>(), [ParentTurn::Ended]);
+    assert_eq!(status(d[0].tool, d[0].parent), Status::Running, "the latest turn ended: it still runs");
+    assert!(clock(&ended.acp, "c1", 10_000.0).1.is_some(), "and its timer ticks");
+
+    let superseded = with_turns(true);
+    let d = dispatches(&superseded.acp, "c1");
+    assert_eq!(d.iter().map(|d| d.parent).collect::<Vec<_>>(), [ParentTurn::Superseded]);
+    assert_eq!(status(d[0].tool, d[0].parent), Status::Done, "a newer user turn started: it reads Done");
+    assert_eq!(clock(&superseded.acp, "c1", 10_000.0), (Vec::new(), None), "and nothing ticks");
+
+    let mut rt = Runtime::new(superseded, view, (800.0, 900.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t == "Done"), "the row reads Done: {shown:?}");
+    assert!(!shown.iter().any(|t| t == "Working"), "not Working: {shown:?}");
+}
+
+#[test]
+fn a_subagent_of_an_agent_without_an_icon_wears_bot() {
+    let mut s = with_turns(false);
+    let session = json!({ "id": "c1", "agentId": "mystery", "status": "active", "title": null, "activeTurn": false, "openTurnId": null });
+    s.acp.sessions.insert("c1".into(), serde_json::from_value(session).expect("a session"));
+    let mut rt = Runtime::new(s, view, (800.0, 900.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert!(!shown.iter().any(|t| t == "M"), "no letter tile: {shown:?}");
 }
