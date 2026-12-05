@@ -157,7 +157,7 @@ impl State {
         let project = self
             .chats
             .get(session_id)
-            .and_then(|c| c.project_id.clone())
+            .and_then(|c| c.project().map(str::to_owned))
             .or_else(|| self.chat.acp.session_project_id(session_id).map(str::to_owned));
         match project {
             Some(project) if self.workspace.project() != Some(project.as_str()) => {

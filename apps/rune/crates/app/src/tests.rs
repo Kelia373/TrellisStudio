@@ -400,6 +400,27 @@ fn a_chat_tab_reads_host_activity_and_local_unrecoverable_close_as_status() {
 }
 
 #[test]
+fn a_closed_chat_that_cannot_resume_needs_you_on_its_tab_and_in_the_rail_alike() {
+    use model::acp::types::SessionStatus;
+    use ui::workspace::ChatTabStatus;
+
+    let mut s = loaded();
+    s.install_new_chat("chat-1", "agent-1");
+    s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+    let session = s.chat.acp.sessions.get_mut("chat-1").expect("the live session");
+    session.rest.insert("projectId".into(), json!("p-a"));
+    session.status = SessionStatus::Closed;
+    session.last_error = Some(Some(model::chat_activity::CODEX_SIGNED_OUT.into()));
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NeedsYou, "Codex signed out cannot resume by itself");
+    assert!(s.chat_needs_you("chat-1", true), "the tab reads the shared chatNeedsYou");
+    assert_eq!(
+        s.needs_you_chats().get("chat-1").map(String::as_str),
+        Some("p-a"),
+        "so the rail and the phone pill count the same chat"
+    );
+}
+
+#[test]
 fn an_untitled_chat_tab_falls_back_to_its_agent_name() {
     let mut s = loaded();
     s.install_new_chat("chat-1", "agent-1");
