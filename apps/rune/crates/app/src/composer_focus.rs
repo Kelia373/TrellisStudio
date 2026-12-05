@@ -79,7 +79,7 @@ impl State {
 
     /// Whether `host`'s composer is on screen in the current state, not only in the last frame: a
     /// poll can switch tabs (a deferred open) before the frame that draws the switch.
-    fn composer_on_screen(&self, host: &Host) -> bool {
+    pub(crate) fn composer_on_screen(&self, host: &Host) -> bool {
         if self.main_replaced() {
             return false;
         }
@@ -88,17 +88,22 @@ impl State {
             Host::Launcher(project) if project == QUICK => {
                 matches!(self.new_chat.quick, Some(QuickView::Launcher | QuickView::Starting))
             }
+            // The overlay over a pane with tabs, or the content of an empty pane (which
+            // `launcher_pane` leaves out).
             Host::Launcher(project) => {
                 self.new_chat.quick.is_none()
-                    && self.workspace.launcher_pane().is_some()
+                    && self.workspace.record().is_some()
                     && self.workspace.project() == Some(project.as_str())
+                    && self.active_project().map(|p| p.id.as_str()) == Some(project.as_str())
+                    && (self.workspace.launcher_pane().is_some()
+                        || model::workspace::leaves(self.workspace.root()).iter().any(|leaf| leaf.tabs.is_empty()))
             }
         }
     }
 
     /// Whether `focused` is a field the user types in that is still on screen, outside `host`:
     /// another composer drawn last frame that still shows, or a visible terminal.
-    fn typing_outside(&self, focused: &str, host: &Host) -> bool {
+    pub(crate) fn typing_outside(&self, focused: &str, host: &Host) -> bool {
         let composer = self
             .composer
             .attach

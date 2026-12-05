@@ -239,3 +239,32 @@ fn a_tab_switch_in_the_same_poll_does_not_count_the_hidden_composer_as_in_use() 
     rt.frame(0.35);
     assert_eq!(focused(&mut rt), Some(field("chat-2")), "chat-1's composer hid with its tab");
 }
+
+#[test]
+fn a_launcher_an_empty_pane_draws_counts_as_on_screen() {
+    let mut rt = showing_chat((1280.0, 800.0));
+    let launcher = crate::composer::Host::Launcher("p-a".into());
+    assert!(!rt.state.composer_on_screen(&launcher), "a pane with a chat tab draws no launcher");
+    rt.update_if(|s, _| {
+        let pane = s.workspace.tree().active_pane_id.clone();
+        s.workspace.step(Event::CloseTab(pane, "chat-chat-1".into()));
+        true
+    });
+    rt.frame(0.3);
+    assert!(rt.state.composer_on_screen(&launcher), "the emptied pane draws the launcher as its content");
+}
+
+#[test]
+fn a_visible_terminal_in_use_keeps_focus_and_a_hidden_one_does_not() {
+    let mut rt = showing_chat((1280.0, 800.0));
+    let chat = crate::composer::Host::Chat("chat-2".into());
+    rt.update_if(|s, _| {
+        let pane = s.workspace.tree().active_pane_id.clone();
+        s.workspace.step(Event::AddTerminalTab("term-1".into(), Some(pane)));
+        true
+    });
+    rt.frame(0.3);
+    assert!(rt.state.typing_outside("terminal-surface-term-1", &chat), "the terminal is its pane's visible tab");
+    add_chat(&mut rt, "chat-2", None);
+    assert!(!rt.state.typing_outside("terminal-surface-term-1", &chat), "the terminal hid behind chat-2's tab");
+}
