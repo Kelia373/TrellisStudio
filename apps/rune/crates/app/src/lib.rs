@@ -79,6 +79,7 @@ mod chat_restore_tests;
 #[cfg(test)]
 mod chat_lifecycle_tests;
 mod chat_view;
+mod chat_status_rail;
 mod subagent_tick;
 #[cfg(test)]
 mod subagent_tick_tests;
@@ -117,6 +118,7 @@ mod first_run_view;
 #[cfg(test)]
 mod first_run_tests;
 mod phone_files;
+mod phone_recents;
 mod phone_terminals;
 #[cfg(test)]
 mod explorer_host_tests;
@@ -211,6 +213,9 @@ mod settings_browser_tests;
 mod settings_comu;
 #[cfg(test)]
 mod settings_comu_tests;
+mod settings_troupe_mcp;
+#[cfg(test)]
+mod settings_troupe_mcp_tests;
 mod settings_policy;
 mod settings_policy_view;
 mod settings_accounts_dialogs;
@@ -381,6 +386,8 @@ pub struct State {
     pub policies: settings_policy::PoliciesUi,
     /// The Computer Use page's OS permissions check.
     pub comu_perms: settings_comu::PermissionsUi,
+    /// Settings → Troupe MCP: the host's status, its refresh and the copy labels.
+    pub troupe_mcp: settings_troupe_mcp::TroupeMcpUi,
     /// The browser-auth paste-back and device-code prompts.
     pub agent_auth: agent_auth::AgentAuthUi,
     pub(crate) sync: sync::Sync,
@@ -486,6 +493,7 @@ impl Default for State {
             accounts_ui: settings_accounts::AccountsUi::default(),
             policies: settings_policy::PoliciesUi::default(),
             comu_perms: settings_comu::PermissionsUi::default(),
+            troupe_mcp: settings_troupe_mcp::TroupeMcpUi::default(),
             agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
@@ -659,6 +667,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= mention_search_changed;
     state.custom_agent_icon_tick();
     state.subagents_tick();
+    state.approval_guard_tick(tx.window_visible());
     changed |= state.chat_tick(tx);
     state.note_composer_focus(tx.focused());
     state.notes_tick();
@@ -689,6 +698,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_github = state.github_tick();
     let next_mcp = state.mcp_tick(now);
     let next_catalog = state.catalog_tick(now);
+    let next_troupe_mcp = state.troupe_mcp_tick(now);
     let next_accounts = state.accounts_tick(now);
     let next_chips = state.account_chips_tick(now);
     let next_limits = state.limits_tick(now);
@@ -744,6 +754,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_mcp,
         next_first_run,
         next_catalog,
+        next_troupe_mcp,
         next_accounts,
         next_chips,
         next_limits,
