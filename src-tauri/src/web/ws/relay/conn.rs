@@ -339,7 +339,9 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     }
     let mut payload = request.payload.clone();
     let v2 = payload.get("version").is_some();
-    if let Err(refusal) = validate_authenticate_handshake(&payload) { return WsReply::err(id, refusal.code, refusal.message); }
+    let mut structural = payload.clone();
+    if v2 && structural.get("deviceId").is_none() { structural["deviceId"] = json!("pending-signed-device"); }
+    if let Err(refusal) = validate_authenticate_handshake(&structural) { return WsReply::err(id, refusal.code, refusal.message); }
     let signed = if v2 {
         if payload["version"].as_u64() != Some(2) { return WsReply::err_with_code(id, "AUTH_VERSION", "Unsupported auth version"); }
         let result = conn.challenge.as_mut().ok_or(crate::web::auth::challenge::Error::Unavailable).and_then(|c| c.authenticate(&payload));

@@ -434,7 +434,9 @@ async fn handle(
             }
             let mut payload = request.payload.clone();
             let v2 = payload.get("version").is_some();
-            validate_authenticate_handshake(&payload).map_err(|r| (r.terminal_code(), r.message))?;
+            let mut structural = payload.clone();
+            if v2 && structural.get("deviceId").is_none() { structural["deviceId"] = json!("pending-signed-device"); }
+            validate_authenticate_handshake(&structural).map_err(|r| (r.terminal_code(), r.message))?;
             let signed = if v2 {
                 if payload["version"].as_u64() != Some(2) { return Err(("AUTH_VERSION", "Unsupported auth version".into())); }
                 let (device, reply) = ctx.challenge.as_mut().ok_or(("AUTH_UNAVAILABLE", "Challenge unavailable".into()))?
