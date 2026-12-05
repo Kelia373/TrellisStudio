@@ -93,6 +93,8 @@ export const SETTINGS: Surface[] = [
   ]),
   pref('browser', 'Browser', "Browser rules aren't available on this host."),
   pref('shortcuts', 'Keyboard shortcuts', 'Reset all'),
+  // Run this scenario with TROUPE_REMOTE_POLICY=off and =view-only; the
+  // seeded server inherits the policy and both clients must paint its literal notice.
   pref(
     'about',
     'About',
