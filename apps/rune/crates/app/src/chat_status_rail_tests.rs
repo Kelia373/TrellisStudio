@@ -93,6 +93,7 @@ fn a_hidden_chat_closes_its_status_panels_and_they_stay_closed_when_it_shows_aga
     let list = format!("chat-subagents-{CHAT}-list");
     assert!(present(&rt, &list), "its panel lists the subagents");
     rt.state.chat.background_open = Some(CHAT.into());
+    rt.state.chat.subagent_stop_ask = Some(ui::chat::subagents_pill::StopAsk { session: CHAT.into(), subagent_id: "sub-a".into() });
     // Another page replaces the chat without a close gesture on the popover.
     rt.update_if(|s, _| {
         s.open_snapshots();
@@ -104,6 +105,7 @@ fn a_hidden_chat_closes_its_status_panels_and_they_stay_closed_when_it_shows_aga
     rt.state.subagent_clock_tick(now, true);
     assert_eq!(rt.state.chat.subagents_open, None, "the hidden chat's Subagents panel closes");
     assert_eq!(rt.state.chat.background_open, None, "and its Background panel");
+    assert_eq!(rt.state.chat.subagent_stop_ask, None, "and its Stop confirm");
     rt.update_if(|s, _| {
         s.route = crate::Route::Workspace;
         true
@@ -114,4 +116,25 @@ fn a_hidden_chat_closes_its_status_panels_and_they_stay_closed_when_it_shows_aga
     let now = rt.state.now;
     rt.state.subagent_clock_tick(now, true);
     assert_eq!(rt.state.chat.subagents_open, None);
+}
+
+#[test]
+fn settings_over_the_chat_closes_its_status_panel() {
+    let mut rt = busy_chat();
+    tap(&mut rt, &format!("chat-subagents-{CHAT}-segment"));
+    assert_eq!(rt.state.chat.subagents_open.as_deref(), Some(CHAT));
+    rt.update_if(|s, _| {
+        s.open_settings(None);
+        true
+    });
+    settle(&mut rt);
+    let now = rt.state.now;
+    rt.state.subagent_clock_tick(now, true);
+    assert_eq!(rt.state.chat.subagents_open, None, "Settings covers the chat, so its panel closes");
+    rt.update_if(|s, _| {
+        s.close_settings();
+        true
+    });
+    settle(&mut rt);
+    assert!(!present(&rt, &format!("chat-subagents-{CHAT}-list")), "and it does not reopen with Settings closed");
 }

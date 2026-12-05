@@ -159,19 +159,26 @@ impl State {
 
     /// A Subagents panel open on a chat whose pill emptied closes, so it does not open again
     /// when subagents come back (`useOpenChip`); a Stop confirm whose subagent settled or left
-    /// goes too. A status panel (Subagents, Background) of a chat the last view build did not
-    /// draw (another tab, Settings) closes and stays closed when the chat shows again
-    /// (`useOpenChip`'s `available`).
+    /// goes too. A status panel (Subagents, Background) of a chat that is not on screen (the
+    /// last view build did not draw it: another tab, Snapshots; or Settings covers it) closes
+    /// and stays closed when the chat shows again (`useOpenChip`'s `available`); the hidden
+    /// panel's Stop confirm goes with it (`SubagentRowStop` unmounts).
     pub(crate) fn settle_subagents_panel(&mut self) {
-        let drawn = |s: &Self, id: &str| s.chat.drawn.borrow().iter().any(|d| d == id);
+        let shown = |s: &Self, id: &str| s.settings_window().is_none() && s.chat.drawn.borrow().iter().any(|d| d == id);
         if let Some(id) = self.chat.subagents_open.clone()
-            && !drawn(self, &id)
+            && !shown(self, &id)
         {
             log::debug!("[subagents] its chat is not on screen; closing its panel");
             self.chat.subagents_open = None;
         }
+        if let Some(ask) = self.chat.subagent_stop_ask.as_ref()
+            && !shown(self, &ask.session)
+        {
+            log::debug!("[subagents] its chat is not on screen; dropping its Stop confirm");
+            self.chat.subagent_stop_ask = None;
+        }
         if let Some(id) = self.chat.background_open.clone()
-            && !drawn(self, &id)
+            && !shown(self, &id)
         {
             log::debug!("[background] its chat is not on screen; closing its panel");
             self.chat.background_open = None;
