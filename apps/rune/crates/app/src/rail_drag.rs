@@ -2,7 +2,7 @@
 //! previews and the durable project/group order commit. The model is not mutated while the
 //! pointer moves, so Escape or a lost release simply drops the preview and writes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use model::projects::{Event as ProjectEvent, Group, Project};
 use rune::{Drag, Phase, Spring, Tx};
@@ -81,7 +81,8 @@ pub struct ProjectDrag {
     pub target_index: usize,
     /// Insertion index in the flattened visible rows, used only for the displaced-row preview.
     pub target_visual: usize,
-    /// The rail density the gesture started in; a density toggle mid-drag does not retarget it.
+    /// The rail density the gesture started in. A density toggle mid-drag cancels it rather
+    /// than retargeting rows whose meaning changed wholesale.
     pub collapsed: bool,
     pub lift: Lift,
 }
@@ -389,6 +390,41 @@ fn prune_group_rects(s: &mut State) {
         .retain(|id, _| drawn && live.iter().any(|group| group == id));
 }
 
+/// Forget project rows the current density does not draw. A collapsed rail flattens folded
+/// groups, while the expanded rail hides them, so a density change otherwise leaves hit-test
+/// rows with no on-screen counterpart.
+fn prune_project_rects(s: &mut State) {
+    let collapsed = !s.layout.record.rail_expanded;
+    let drawn: BTreeSet<String> = visible_projects(&s.projects.store.projects, &s.projects.store.groups, collapsed)
+        .into_iter()
+        .map(|project| project.id)
+        .collect();
+    s.rail.drag_geometry.projects.retain(|id, _| drawn.contains(id));
+}
+
+/// Cancel a gesture whose start density no longer matches the rail. The flattened and grouped
+/// hit spaces do not translate into one another, so carrying the gesture across the toggle can
+/// only anchor it to stale rows; dropping it restores the preview and writes nothing.
+fn cancel_density_changed_drag(s: &mut State) -> bool {
+    let current_collapsed = !s.layout.record.rail_expanded;
+    let changed = s
+        .rail
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.collapsed != current_collapsed);
+    if !changed {
+        return false;
+    }
+    let kind = match s.rail.drag.as_ref().map(|drag| &drag.subject) {
+        Some(Subject::Project { .. }) => "project",
+        Some(Subject::Group { .. }) => "group",
+        None => return false,
+    };
+    log::info!("[rail] {kind} drag cancelled by rail density change");
+    s.rail.drag = None;
+    true
+}
+
 /// The container a collapsed-rail insertion belongs to. The flattened rows have no group
 /// containers to hit-test, so membership follows the row under the point as React's
 /// `elementFromPoint` lookup does: crossing the previous row's midpoint is not enough to enter
@@ -420,13 +456,20 @@ fn container_at_visual_insertion(
 
 /// Recompute the drop target from the pointer and last-layout row/group rectangles.
 pub(crate) fn update_target(s: &mut State) {
+    if s.rail.drag.is_none() {
+        return;
+    }
+    prune_group_rects(s);
+    prune_project_rects(s);
+    if cancel_density_changed_drag(s) {
+        return;
+    }
     let Some(drag) = s.rail.drag.as_ref() else {
         return;
     };
     let point = drag.point;
     let collapsed = drag.collapsed;
     let subject = drag.subject.clone();
-    prune_group_rects(s);
     let projects = &s.projects.store.projects;
     let groups = &s.projects.store.groups;
     let geometry = s.rail.drag_geometry.clone();
@@ -496,6 +539,7 @@ fn current_group(groups: &[Group], project: &str) -> Option<String> {
 
 fn begin_drag(s: &mut State, subject: Subject, press: [f32; 2]) {
     prune_group_rects(s);
+    prune_project_rects(s);
     let collapsed = !s.layout.record.rail_expanded;
     let projects = &s.projects.store.projects;
     let groups = &s.projects.store.groups;
@@ -565,6 +609,12 @@ fn finish_drag(s: &mut State, start: &Start, cancelled: bool, tx: &mut Tx) {
     if drag.subject.id() != start.id() {
         return;
     }
+    if cancel_density_changed_drag(s) {
+        return;
+    }
+    let Some(drag) = s.rail.drag.as_ref() else {
+        return;
+    };
     if !drag.moving {
         s.rail.drag = None;
         return;
@@ -689,6 +739,14 @@ fn subject_present(s: &State, subject: &Subject) -> bool {
 /// Advance the lift timer. The short settle covers the normal snap-back; if the row itself is
 /// gone, only the React-compatible 1.2 s fallback clears the lift state.
 pub(crate) fn tick(s: &mut State, now: f64) -> (bool, Option<f64>) {
+    if s.rail.drag.is_none() {
+        return (false, None);
+    }
+    prune_group_rects(s);
+    prune_project_rects(s);
+    if cancel_density_changed_drag(s) {
+        return (true, None);
+    }
     let Some(drag) = s.rail.drag.as_ref() else {
         return (false, None);
     };

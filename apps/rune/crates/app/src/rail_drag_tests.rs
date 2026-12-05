@@ -43,6 +43,16 @@ fn collapsed() -> Runtime<State> {
 
 /// `grouped`, with the rail collapsed to its narrow density.
 fn grouped_collapsed() -> Runtime<State> {
+    grouped_collapsed_with_fold(false)
+}
+
+/// `grouped_collapsed`, with Work itself folded. The narrow rail still flattens and draws its
+/// rows, while expanding the rail hides them inside the folded group.
+fn grouped_collapsed_folded() -> Runtime<State> {
+    grouped_collapsed_with_fold(true)
+}
+
+fn grouped_collapsed_with_fold(folded: bool) -> Runtime<State> {
     let mut s = connected();
     s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
     for call in [2, 4, 5] {
@@ -50,7 +60,7 @@ fn grouped_collapsed() -> Runtime<State> {
     }
     s.apply(read_reply(3, json!({
         "projects": {},
-        "groups": [{ "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": false }],
+        "groups": [{ "id": "g-1", "name": "Work", "projectIds": ["p-a", "p-b"], "isCollapsed": folded }],
         "order": ["p-a", "p-b", "p-c"]
     })));
     s.apply(projects_frame());
@@ -107,6 +117,18 @@ fn settle(rt: &mut Runtime<State>) {
     for _ in 0..40 {
         rt.frame(0.016);
     }
+}
+
+/// Finish the held gesture without asking the framework to route the release through a row
+/// tree the density toggle rebuilt. This regression exercises the rail's own target and commit
+/// path: `update_target`, then `finish_drag`.
+fn release_drag_at(rt: &mut Runtime<State>, project: &str, point: (f32, f32)) {
+    if let Some(drag) = rt.state.rail.drag.as_mut() {
+        drag.point = [point.0, point.1];
+    }
+    update_target(&mut rt.state);
+    let mut tx = rune::Tx::default();
+    finish_drag(&mut rt.state, &Start::Project(project.to_owned()), false, &mut tx);
 }
 
 #[test]
@@ -390,13 +412,57 @@ fn a_density_change_mid_drag_drops_expanded_group_rects() {
     rt.pointer_move(at.0, at.1);
     rt.frame(0.080);
 
-    let drag = rt.state.rail.drag.as_ref().expect("the drag is still in flight");
-    assert!(drag.target_group.is_none(), "a collapsed rail has no expanded group container to hit");
+    assert!(rt.state.rail.drag.is_none(), "the density change cancels the gesture");
     assert!(rt.state.rail.drag_geometry.groups.is_empty(), "undrawn group rects are forgotten");
     rt.pointer_up(at.0, at.1);
     settle(&mut rt);
     assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "the stale rect cannot re-home the root project");
     assert!(prefs_writes(&rt).is_empty(), "dropping a lone root project in place writes nothing");
+}
+
+#[test]
+fn an_expanded_grouped_drag_cancelled_by_collapsing_writes_nothing() {
+    let mut rt = grouped();
+    let from = center(&rt, "project-item-p-a");
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    rt.pointer_move(from.0, from.1 + 5.0);
+    rt.frame(0.032);
+    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
+
+    rt.state.layout.record.rail_expanded = false;
+    // In the collapsed rail beta draws at y 278 under the still-lifted alpha row.
+    release_drag_at(&mut rt, "p-a", (28.0, 278.0));
+    settle(&mut rt);
+
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "alpha stays in Work");
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the registry order is unchanged");
+    assert!(prefs_writes(&rt).is_empty(), "a density-cancelled drop writes nothing");
+}
+
+#[test]
+fn a_collapsed_grouped_drag_cancelled_by_expanding_writes_nothing() {
+    let mut rt = grouped_collapsed_folded();
+    let from = center(&rt, "project-item-p-a");
+    rt.pointer_down(from.0, from.1);
+    rt.frame(0.016);
+    rt.pointer_move(from.0, from.1 + 5.0);
+    rt.frame(0.032);
+    assert!(rt.state.rail.drag.as_ref().is_some_and(|d| d.moving), "the drag is in flight");
+    assert!(rt.state.rail.drag_geometry.projects.contains_key("p-a"), "the flat row was measured");
+
+    rt.state.layout.record.rail_expanded = true;
+    // In the expanded rail gamma draws at y 318 below folded Work.
+    release_drag_at(&mut rt, "p-a", (28.0, 318.0));
+    settle(&mut rt);
+
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a", "p-b"], "alpha stays in folded Work");
+    assert_eq!(order(&rt), ["p-a", "p-b", "p-c"], "the registry order is unchanged");
+    assert!(prefs_writes(&rt).is_empty(), "a density-cancelled drop writes nothing");
+    assert!(
+        !rt.state.rail.drag_geometry.projects.contains_key("p-a"),
+        "the folded group's undrawn row rect is forgotten"
+    );
 }
 
 #[test]
