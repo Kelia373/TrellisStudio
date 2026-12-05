@@ -331,6 +331,10 @@ fn closing_a_terminal_pane_hands_keyboard_focus_to_the_remaining_terminal() {
     });
     rt.frame(0.05);
     assert_eq!(focused_key(&mut rt).as_deref(), Some("terminal-surface-pty-2"), "the second terminal has focus");
+    rt.update_if(|s, tx| {
+        s.refocus_after_close(tx);
+        true
+    });
     rt.update_if(|s, _| {
         let (pane, tab) = tab_of(s, "pty-2");
         s.workspace.step(model::workspace::Event::CloseTab(pane, tab));

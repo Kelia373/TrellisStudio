@@ -75,6 +75,9 @@ pub struct TerminalUi {
     pub restarts: BTreeMap<CallId, String>,
     /// Terminals whose tab closed here and whose focus the next poll hands on.
     pub closed_focus: Vec<String>,
+    /// Focus as the last close-free poll saw it: Rune's focus rescue runs in the close's own
+    /// commit, so the next poll cannot tell its landing spot from a control the user chose.
+    pub focus_before_close: Option<String>,
     pub history: crate::command_history::HistoryUi,
     /// The command editor's sessions, drafts and completions.
     pub editor: crate::command_editor::EditorUi,
@@ -335,13 +338,16 @@ impl State {
     /// already sits somewhere the close did not remove.
     pub(crate) fn refocus_after_close(&mut self, tx: &mut Tx) {
         if self.terms.closed_focus.is_empty() {
+            self.terms.focus_before_close = tx.focused().map(str::to_owned);
             return;
         }
         let closed = std::mem::take(&mut self.terms.closed_focus);
-        // Focus the close left on the tab strip's own buttons (or on nothing) is not a place
-        // the user chose to type in; a field elsewhere keeps it.
+        // Rune rescues focus in the close's own commit, before this poll can run. The key it
+        // rescued to is not a place the user chose: keep focus only where it already was before
+        // the close, and never on the closed terminal's own departing controls.
+        let before = self.terms.focus_before_close.as_deref();
         let kept = tx.focused().is_some_and(|key| {
-            !(key.starts_with("new-tab") || key.starts_with("tab-") || key.starts_with("pane-") || closed.iter().any(|id| key.contains(id.as_str())))
+            before == Some(key) && !closed.iter().any(|id| key.contains(id.as_str()))
         });
         if kept {
             return;
