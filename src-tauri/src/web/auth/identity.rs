@@ -90,8 +90,10 @@ impl HostIdentity {
             old.generation.checked_add(1).ok_or(Error::Corrupt)?,
             old.id.clone(),
         )?;
+        let old_registry = DeviceRegistry::load(dir)?;
         persistence::write(&path, &value, false)?;
         let registry = DeviceRegistry {
+            require_approval: old_registry.require_approval,
             identity_generation: value.generation,
             ..DeviceRegistry::default()
         };
