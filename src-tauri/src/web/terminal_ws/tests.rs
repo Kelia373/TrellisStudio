@@ -1543,6 +1543,7 @@ fn serve_carrier(state: &crate::web::ws::AppState) -> (Peer, tokio::task::JoinHa
         carrier,
         state.clone(),
         SocketAddr::from(([127, 0, 0, 1], 0)),
+        false,
     ));
     (peer, task)
 }
