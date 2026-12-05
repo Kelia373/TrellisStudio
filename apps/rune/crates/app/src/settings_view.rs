@@ -28,6 +28,8 @@ const PHONE_PAD: f32 = 16.0;
 
 #[derive(Default)]
 pub struct SettingsUi {
+    /// The Add custom agent dialog and icon picker.
+    pub custom_agent: crate::settings_agents_custom::CustomAgentUi,
     /// The App Preferences page; None is the first.
     pub page: Option<&'static str>,
     /// The select whose menu is open.
@@ -161,6 +163,9 @@ impl State {
 
     pub fn close_settings(&mut self) {
         self.keys.recording = None;
+        self.settings_ui.custom_agent = Default::default();
+        self.close(crate::settings_agents_custom::ICON_PICKER);
+        self.close(crate::settings_agents_custom::ADD_DIALOG);
         self.close(APP);
     }
 

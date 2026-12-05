@@ -149,6 +149,18 @@ fn main() -> ExitCode {
         }
     };
 
+    // Stable public tunnel flags belong to this binary's operator surface.
+    // Split them off and validate them before the shared server parser sees argv.
+    let (cli_tunnel_mode, raw_args) = match termul_manager_lib::TunnelMode::take_cli_args(raw_args) {
+        Ok(split) => split,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            eprintln!();
+            eprintln!("{}", usage());
+            return ExitCode::from(2);
+        }
+    };
+
     // Parse CLI BEFORE any tokio / app setup (AC2).
     let cfg = match ServerConfig::from_args(raw_args) {
         Ok(cfg) => cfg,
@@ -201,6 +213,14 @@ fn main() -> ExitCode {
     // `/setup/apply` reply hands to the browser (`webAuthToken`). An
     // explicit --host keeps its choice.
     let state_dir = cfg.service_account_state_dir();
+    if let Some(mode) = cli_tunnel_mode {
+        if let Err(error) = mode.save(&state_dir) {
+            error!("troupe-server: tunnel configuration could not be saved: {error}");
+            eprintln!("troupe-server: {error}");
+            return ExitCode::from(1);
+        }
+        info!("troupe-server: public tunnel mode saved");
+    }
     let setup_required = cfg.setup_required();
     let effective_bind_mode =
         effective_bind_mode_for_start(setup_required, cfg.host_explicit, cfg.bind_mode());
@@ -1159,6 +1179,17 @@ OPTIONS:
                                   workspace manifests, ACP catalog) while also
                                   pinning sessions and projects with their flags.
                                   [default: <state dir> resolution below]
+
+  Public tunnel:
+    --tunnel-name <ID>            Cloudflare named tunnel id or name. Requires
+                                  --tunnel-credentials and --tunnel-hostname.
+    --tunnel-credentials <FILE>   Cloudflare tunnel credentials JSON file.
+                                  The file contents are read only by cloudflared.
+    --tunnel-hostname <HOST>      Public hostname routed by the named tunnel;
+                                  the share URL is https://<HOST>.
+    --public-url <URL>            Externally-hosted HTTPS public URL. Must not
+                                  contain userinfo, a query or a fragment.
+                                  Cannot be combined with the named-tunnel flags.
 
   Tuning:
     --event-log-capacity <N>      Per-session event-log ring capacity.

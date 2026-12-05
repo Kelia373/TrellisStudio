@@ -27,7 +27,10 @@ use tracing::{info, warn};
 
 use crate::acp::{AcpCatalogService, AcpInstallService, AcpManager};
 use crate::pty::PtyManager;
-use crate::remote::{cloudflared, RemoteAccess, RemoteBindMode, RemoteServerState, SharedLiveData};
+use crate::remote::{
+    cloudflared, tunnel_config::TunnelMode, RemoteAccess, RemoteBindMode, RemoteServerState,
+    SharedLiveData,
+};
 use crate::web::auth::{self, WebAuth, WebAuthResolution, WEB_AUTH_TOKEN_FILE};
 use crate::web::host_allow::HostAllowList;
 use crate::web::host_policy::{self, RemotePolicy, RemotePolicyError};
@@ -302,20 +305,52 @@ impl Listeners {
         self.status_with(None)
     }
 
-    /// Start the tunnel: a loopback listener and cloudflared in front of it.
+    /// Start the tunnel: a loopback listener and the configured public tunnel
+    /// in front of it. A supplied mode is validated and persisted first; a
+    /// running tunnel is restarted only when that mode changes it.
     ///
     /// # Errors
-    /// The listener or cloudflared failed to start; nothing is left running.
-    pub async fn start_tunnel(&self) -> Result<ListenersStatus, RemoteStartError> {
+    /// The mode is invalid, the listener or cloudflared failed to start; a
+    /// newly-started listener is not left running after a tunnel failure.
+    pub async fn start_tunnel(
+        &self,
+        replacement: Option<TunnelMode>,
+    ) -> Result<ListenersStatus, RemoteStartError> {
         host_policy::ensure_remote_start_allowed(self.parts.remote_policy)?;
         let lan = self.lan.lock().await;
-        if !self.tunnel.status().running {
-            self.open_tunnel().await?;
+        let (mode, changed) = self.resolve_tunnel_mode(replacement)?;
+        if self.tunnel.status().running {
+            if !changed {
+                return Ok(self.status_with(lan.as_ref()));
+            }
+            let _ = self.tunnel.stop().await;
         }
+        self.open_tunnel(&mode).await?;
         Ok(self.status_with(lan.as_ref()))
     }
 
-    async fn open_tunnel(&self) -> Result<(), RemoteStartError> {
+    fn resolve_tunnel_mode(
+        &self,
+        replacement: Option<TunnelMode>,
+    ) -> Result<(TunnelMode, bool), String> {
+        let current = TunnelMode::load(&self.parts.state_dir).ok();
+        match replacement {
+            None => match TunnelMode::load(&self.parts.state_dir) {
+                Ok(mode) => Ok((mode, false)),
+                Err(error) => Err(error.to_string()),
+            },
+            Some(mode) => {
+                mode.public_url()?;
+                let changed = current.as_ref() != Some(&mode);
+                if changed {
+                    mode.save(&self.parts.state_dir).map_err(|e| e.to_string())?;
+                }
+                Ok((mode, changed))
+            }
+        }
+    }
+
+    async fn open_tunnel(&self, mode: &TunnelMode) -> Result<(), RemoteStartError> {
         let parts = &self.parts;
         let started = self
             .tunnel
@@ -340,7 +375,7 @@ impl Listeners {
             let _ = self.tunnel.stop().await;
             return Err("the tunnel listener reported no port".to_string().into());
         };
-        match cloudflared::start_quick_tunnel(port).await {
+        match cloudflared::start_configured_tunnel(mode, port).await {
             Ok(tunnel) => {
                 self.tunnel
                     .attach_tunnel(tunnel.url, tunnel.child)
@@ -411,7 +446,8 @@ impl Listeners {
             *lan = Some(self.rebind_lan_after_rotation(port).await?);
         }
         if tunnel_running {
-            self.open_tunnel().await?;
+            let mode = TunnelMode::load(&self.parts.state_dir).map_err(|e| e.to_string())?;
+            self.open_tunnel(&mode).await?;
         }
         Ok(self.status_with(lan.as_ref()))
     }

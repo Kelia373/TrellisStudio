@@ -14,6 +14,7 @@
 //! Auth / sandbox land in later stories. The WS relay protocol (envelope, seq,
 //! event log, cursor, tiers) is [`ws`] (Story 1.4).
 
+pub mod push;
 pub mod agent_reaper;
 #[cfg(test)]
 mod agent_reaper_tests;
@@ -79,6 +80,9 @@ pub mod permissions;
 pub mod presence;
 pub mod project_icon_api;
 pub mod project_registry;
+pub mod release_notes_api;
+#[cfg(test)]
+mod release_notes_api_tests;
 pub mod projects_api;
 pub mod prompt_turn;
 #[cfg(test)]

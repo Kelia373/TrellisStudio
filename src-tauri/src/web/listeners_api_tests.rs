@@ -249,7 +249,7 @@ async fn off_blocks_lan_and_tunnel_start_with_the_typed_admin_error() {
     assert_eq!(lan.code(), "REMOTE_POLICY_OFF");
     assert_eq!(lan.to_string(), "Turned off by your administrator");
 
-    let tunnel = match listeners.start_tunnel().await {
+    let tunnel = match listeners.start_tunnel(None).await {
         Err(error) => error,
         Ok(_) => panic!("off policy must refuse the tunnel"),
     };
@@ -273,4 +273,37 @@ async fn view_only_forces_read_only_even_with_allow_remote_writes() {
 
     let status = listeners.status().await;
     assert!(!status.remote_writes);
+}
+
+#[tokio::test]
+async fn an_external_tunnel_reports_the_same_url_across_three_start_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = running_agent();
+    let listeners = listeners(dir.path(), &acp);
+    let mode = crate::remote::TunnelMode::External {
+        url: "https://troupe.example.com".to_string(),
+    };
+
+    let first = listeners
+        .start_tunnel(Some(mode))
+        .await
+        .unwrap()
+        .tunnel
+        .expect("external tunnel URL");
+    assert!(
+        first.starts_with("https://troupe.example.com#token="),
+        "want the stable URL with the remote token, got {first:?}"
+    );
+    listeners.stop_tunnel().await;
+
+    for _ in 0..2 {
+        let again = listeners
+            .start_tunnel(None)
+            .await
+            .unwrap()
+            .tunnel
+            .expect("persisted external tunnel URL");
+        assert_eq!(again, first);
+        listeners.stop_tunnel().await;
+    }
 }
