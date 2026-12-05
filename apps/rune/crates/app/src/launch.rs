@@ -157,6 +157,8 @@ impl State {
         {
             log::info!("[launch] chat {session_id} on warm agent {agent_id}");
             self.install_claimed_chat(&session_id, &launch);
+            // The send already carries the contexts; a later relink must not reuse them.
+            self.composer.launch_chats = None;
             return self.open_launched_chat(session_id, launch);
         }
         self.composer.launching = Some(launch);

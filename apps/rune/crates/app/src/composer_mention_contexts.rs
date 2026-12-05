@@ -23,7 +23,7 @@ pub(crate) struct MentionRead {
     seq: u64,
     /// The draft's token text when Send was pressed; a later edit cancels the send.
     token_text: String,
-    /// The draft's attachments then; a change cancels the send too.
+    /// The draft's attachments at the latest Send; a change after it cancels the send too.
     attachments: Vec<Attachment>,
     refs: Vec<(String, String)>,
     plans: BTreeMap<String, Plan>,
@@ -50,7 +50,11 @@ impl State {
             self.composer.mention_reads.remove(host);
             return MentionContexts::Ready(None);
         }
+        let attachments = self.draft(host).map(|d| d.attachments.clone()).unwrap_or_default();
         if let Some(read) = self.composer.mention_reads.get_mut(host).filter(|r| r.token_text == token_text) {
+            // A later Send of the same text supersedes the earlier one: the reply sends the
+            // draft's attachments as they are now (`use-chat-composer.ts` reads them at send).
+            read.attachments = attachments;
             return match read.ready.take() {
                 Some(ready) => {
                     self.composer.mention_reads.remove(host);
@@ -78,7 +82,6 @@ impl State {
         let seq = self.composer.mention_read_seq;
         log::info!("[mention] reading {} mentioned chat transcript(s) before Send", reads.len());
         let members: Vec<String> = reads.keys().cloned().collect();
-        let attachments = self.draft(host).map(|d| d.attachments.clone()).unwrap_or_default();
         self.composer.mention_reads.insert(
             host.clone(),
             MentionRead { seq, token_text: token_text.to_owned(), attachments, refs, plans, reads, ready: None },
@@ -138,8 +141,7 @@ impl State {
         if project_id == crate::new_chat::QUICK {
             return self.new_chat.quick == Some(crate::new_chat::QuickView::Launcher);
         }
-        // The pane id, not `launcher_pane()`: an empty pane shows the launcher as its content.
-        self.workspace.tree().agent_launcher_pane_id.is_some() && self.workspace.project() == Some(project_id)
+        launcher_on_screen(self, project_id)
     }
 
     fn build_mention_contexts(
@@ -152,7 +154,7 @@ impl State {
         ui::composer::mentions::chat_contexts(refs, |id| {
             let transcript = match plans.get(id) {
                 Some(Plan::Loaded(t)) => Some(t.clone()),
-                Some(Plan::Read { members, .. }) => mention_transcript::assemble(acp, members, reads),
+                Some(Plan::Read { members, loaded, .. }) => mention_transcript::assemble(acp, members, loaded, reads),
                 None => None,
             };
             if transcript.as_ref().is_some_and(|t| t.partial) {
@@ -161,4 +163,15 @@ impl State {
             (transcript, mention_transcript::agent_name_of(acp, id))
         })
     }
+}
+
+/// What `view.rs` paints: the visible project's launcher shows while a pane carries the
+/// launcher id (an overlay, or an empty pane it was opened on) or any pane has no tab (an
+/// empty pane's content is the launcher, with or without the id).
+fn launcher_on_screen(s: &State, project_id: &str) -> bool {
+    if s.workspace.project() != Some(project_id) || s.active_project().map(|p| p.id.as_str()) != Some(project_id) {
+        return false;
+    }
+    s.workspace.tree().agent_launcher_pane_id.is_some()
+        || model::workspace::leaves(s.workspace.root()).iter().any(|leaf| leaf.tabs.is_empty())
 }

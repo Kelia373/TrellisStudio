@@ -169,3 +169,25 @@ fn dismissing_the_launcher_drops_its_waiting_send() {
     assert!(!toast_titles(&s).iter().any(|t| t == "No agent to start"), "no launch was attempted");
     assert!(s.draft(&host).is_some_and(|d| !d.edit.text.is_empty()), "the draft is kept");
 }
+
+#[test]
+fn a_second_send_with_new_attachments_supersedes_the_first_and_sends_them() {
+    let (mut s, host) = mentioning();
+    s.composer_send(&host);
+    let call = tail_reads(&s)[0].0;
+    s.draft_mut(&host).attachments.push(ui::composer::Attachment::FileRef {
+        id: "/w/a.txt".into(),
+        name: "a.txt".into(),
+        mime_type: "text/plain".into(),
+        path: "/w/a.txt".into(),
+        preview_url: None,
+        app_owned_temp: false,
+    });
+    s.composer_send(&host);
+    assert!(prompts(&s).is_empty(), "the later Send still waits for the read");
+    s.apply(Output::Reply { call, result: Ok(Some(payload())) });
+    let sent = prompts(&s);
+    assert_eq!(sent.len(), 1, "the later Send goes once the read is back");
+    assert!(sent[0].to_string().contains("a.txt"), "with the current attachments: {}", sent[0]);
+    assert!(context_text(&sent[0]).contains("User: Fix the build"));
+}

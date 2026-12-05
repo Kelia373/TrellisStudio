@@ -17,6 +17,9 @@ use super::types::{ChatMessage, Object};
 /// How many records a durable tail read asks for (`TRANSCRIPT_TAIL_LIMIT`).
 pub const TRANSCRIPT_TAIL_LIMIT: usize = 200;
 
+/// A member's durable tail: `(messages, toolCalls)`.
+pub type Records = (Vec<ChatMessage>, Vec<Object>);
+
 /// A transcript to summarise; `partial` when a chain member could not be read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transcript {
@@ -31,8 +34,9 @@ pub enum Plan {
     /// The loaded transcript covers the whole chain.
     Loaded(Transcript),
     /// The chain's members, oldest first; `read` are those whose turns the store lacks and
-    /// whose durable tails must be read.
-    Read { members: Vec<String>, read: Vec<String> },
+    /// whose durable tails must be read. `loaded` holds the others' own turns as they were at
+    /// plan time: a member that starts replaying before the reads are back keeps them.
+    Read { members: Vec<String>, read: Vec<String>, loaded: BTreeMap<String, Transcript> },
 }
 
 fn text<'a>(entry: &'a Object, key: &str) -> Option<&'a str> {
@@ -182,14 +186,23 @@ pub fn plan(state: &State, id: &str) -> Plan {
             });
         }
     } else if members.len() == 1 {
-        return Plan::Read { read: members.clone(), members };
+        return Plan::Read { read: members.clone(), members, loaded: BTreeMap::new() };
     }
-    let read = members.iter().filter(|m| own_turns(state, m).is_none()).cloned().collect();
-    Plan::Read { members, read }
+    let mut read = Vec::new();
+    let mut loaded = BTreeMap::new();
+    for member in &members {
+        match own_turns(state, member) {
+            Some(turns) => {
+                loaded.insert(member.clone(), turns);
+            }
+            None => read.push(member.clone()),
+        }
+    }
+    Plan::Read { members, read, loaded }
 }
 
 /// A `SessionPayload`'s records: `(messages, toolCalls)`, `None` when it has none to give.
-pub fn payload_records(payload: &Value) -> Option<(Vec<ChatMessage>, Vec<Object>)> {
+pub fn payload_records(payload: &Value) -> Option<Records> {
     if payload.is_null() {
         return None;
     }
@@ -201,13 +214,15 @@ pub fn payload_records(payload: &Value) -> Option<(Vec<ChatMessage>, Vec<Object>
     Some((messages, tools))
 }
 
-/// The second half: each member's own turns (the store's, else its read tail, `None` when
-/// unreadable), re-stamped into increasing seq bands so the chain keeps its order. `None` when
-/// no member could be read.
+/// The second half: each member's own turns (the plan's snapshot, else its read tail, `None`
+/// when unreadable), re-stamped into increasing seq bands so the chain keeps its order. `None`
+/// when no member could be read. The live store is not consulted for turns: a member loaded
+/// at plan time may be replaying by now.
 pub fn assemble(
     state: &State,
     members: &[String],
-    reads: &BTreeMap<String, Option<(Vec<ChatMessage>, Vec<Object>)>>,
+    loaded: &BTreeMap<String, Transcript>,
+    reads: &BTreeMap<String, Option<Records>>,
 ) -> Option<Transcript> {
     if members.len() == 1 {
         let (messages, tools) = reads.get(&members[0]).cloned().flatten()?;
@@ -216,7 +231,7 @@ pub fn assemble(
     let parts: Vec<Option<Transcript>> = members
         .iter()
         .map(|m| {
-            own_turns(state, m).or_else(|| {
+            loaded.get(m).cloned().or_else(|| {
                 reads.get(m).cloned().flatten().map(|(messages, tools)| Transcript { messages, tools, partial: false })
             })
         })
