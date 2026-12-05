@@ -293,12 +293,16 @@ impl RemoteServer {
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    /// `true` if the spawned serve task has exited (Ok or Err/panic). Used by
-    /// `status()` to stop reporting `running` after the listener died.
-    fn task_finished(&self) -> bool {
-        self.serve_handle
-            .as_ref()
-            .is_some_and(tokio::task::JoinHandle::is_finished)
+    /// `true` while the spawned serve task is still listening. Shared by
+    /// `status()` and `current_public_url()` so neither advertises a dead
+    /// listener. A missing handle is treated as live, matching the previous
+    /// `task_finished` polarity; the handle is only taken as the server is
+    /// removed from the state slot during `stop()`.
+    fn listener_live(&self) -> bool {
+        match &self.serve_handle {
+            Some(handle) => !handle.is_finished(),
+            None => true,
+        }
     }
 }
 
@@ -683,7 +687,7 @@ impl RemoteServerState {
         // If the spawned serve task has exited (error/panic), don't keep
         // reporting `running` with a dead listener — surface stopped so the
         // UI doesn't lie about a server the phone can't reach.
-        if server.task_finished() {
+        if !server.listener_live() {
             return RemoteStatus::stopped();
         }
         // Clear the tunnel URL once the cloudflared watchdog reports the child
@@ -715,7 +719,7 @@ impl RemoteServerState {
         let mut child = child;
         let mut slot = self.inner.lock().unwrap();
         match slot.as_mut() {
-            Some(server) if !server.task_finished() => {
+            Some(server) if server.listener_live() => {
                 if let Some(child) = child.take() {
                     let dead_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let flag = dead_flag.clone();
@@ -755,7 +759,7 @@ impl RemoteServerState {
             .unwrap()
             .as_ref()
             .and_then(|server| {
-                if server.tunnel_child_dead() {
+                if !server.listener_live() || server.tunnel_child_dead() {
                     None
                 } else {
                     server.tunnel_url.clone()

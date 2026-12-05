@@ -1357,3 +1357,59 @@ async fn current_public_url_is_the_attached_stable_url() {
     let _ = state.stop().await;
     assert_eq!(state.current_public_url(), None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn current_public_url_is_none_after_the_listener_task_ends() {
+    let (acp, pty, relay, registry) = lifecycle_fixtures();
+    let (data, _data_dir) = shared_live_fixture();
+    let state = RemoteServerState::new();
+    let _ = state
+        .start(
+            acp,
+            pty,
+            relay,
+            registry,
+            RemoteBindMode::Localhost,
+            true,
+            false,
+            &data,
+            None,
+            None,
+        )
+        .await
+        .expect("start");
+    let child = long_lived_command().spawn().expect("spawn child");
+    state
+        .attach_tunnel("https://troupe.example.com".to_string(), Some(child))
+        .expect("attach");
+    assert_eq!(
+        state.current_public_url(),
+        Some("https://troupe.example.com".to_string())
+    );
+
+    {
+        let mut slot = state.inner.lock().unwrap();
+        let server = slot.as_mut().expect("server running");
+        let tx = server.shutdown_tx.take().expect("shutdown signal");
+        tx.send(()).expect("serve task is still listening");
+    }
+
+    let mut listener_finished = false;
+    for _ in 0..20 {
+        if {
+            let slot = state.inner.lock().unwrap();
+            slot.as_ref().is_some_and(|server| !server.listener_live())
+        } {
+            listener_finished = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        listener_finished,
+        "the serve task must finish after its shutdown signal"
+    );
+    assert_eq!(state.current_public_url(), None);
+
+    let _ = state.stop().await;
+}
