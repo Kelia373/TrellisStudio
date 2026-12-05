@@ -454,7 +454,7 @@ async fn handle(
                     request.id
                 );
                 return Err((
-                    "UNAUTHORIZED",
+                    crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
                     crate::web::host_policy::ADMIN_OFF_MESSAGE.to_string(),
                 ));
             }

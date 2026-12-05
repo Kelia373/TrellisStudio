@@ -13,7 +13,8 @@ import type { ServerSetupAnswers } from '@shared/types/server-setup.types'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { api, logError } = vi.hoisted(() => ({
+const { api, logError, remotePolicy } = vi.hoisted(() => ({
+  remotePolicy: vi.fn((): 'unrestricted' | 'view-only' | 'off' => 'unrestricted'),
   api: {
     getStatus: vi.fn(),
     validate: vi.fn(),
@@ -26,6 +27,19 @@ const { api, logError } = vi.hoisted(() => ({
 
 vi.mock('@/lib/web-setup-api', () => ({ webSetupApi: api }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: logError }))
+vi.mock('@/lib/tauri-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/tauri-runtime')>()
+  return { ...actual, primeServerCapability: vi.fn() }
+})
+vi.mock('@/hooks/use-server-remote-policy', () => ({
+  useServerRemotePolicy: remotePolicy,
+  remotePolicyAdminText: (policy: string) =>
+    policy === 'off'
+      ? 'Turned off by your administrator'
+      : policy === 'view-only'
+        ? 'Limited to view-only by your administrator'
+        : null
+}))
 
 // The reconfigure form uses SettingsSelect, which renders Radix items
 // directly; stand it in with a native select, like the ui/select mock below.
@@ -159,6 +173,8 @@ describe('ServerSetupWizard (setup mode)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    remotePolicy.mockReset()
+    remotePolicy.mockReturnValue('unrestricted')
     // The restarting screen's /health poll must never reach a real socket.
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no server')))
     api.getStatus.mockResolvedValue(statusResponse())
@@ -213,6 +229,20 @@ describe('ServerSetupWizard (setup mode)', () => {
       target: { value: '127.0.0.1' }
     })
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it('disables the network host choice under turned-off administrator policy', async () => {
+    remotePolicy.mockReturnValue('off')
+    render(<ServerSetupWizard mode="setup" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />)
+
+    const hostSelect = screen.getByLabelText('Where can Troupe be reached?')
+    expect(screen.getByText('Turned off by your administrator')).toBeInTheDocument()
+    expect(hostSelect).toBeDisabled()
+    expect(hostSelect).toHaveValue('127.0.0.1')
+
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    await waitFor(() => expect(api.apply).toHaveBeenCalled())
+    expect(api.apply).toHaveBeenCalledWith(expect.objectContaining({ host: '127.0.0.1' }))
   })
 
   it('reveals the advanced fields behind Advanced options', () => {
@@ -314,6 +344,8 @@ describe('ServerSetupWizard (reconfigure mode)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    remotePolicy.mockReset()
+    remotePolicy.mockReturnValue('unrestricted')
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no server')))
     api.getStatus.mockResolvedValue(statusResponse())
     api.validate.mockResolvedValue(ok({ ok: true, fieldErrors: {} }))
@@ -342,6 +374,16 @@ describe('ServerSetupWizard (reconfigure mode)', () => {
       )
     )
     expect(api.apply).not.toHaveBeenCalled()
+  })
+
+  it('disables the host selector in reconfigure mode under turned-off administrator policy', () => {
+    remotePolicy.mockReturnValue('off')
+    render(
+      <ServerSetupWizard mode="reconfigure" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />
+    )
+
+    expect(screen.getByLabelText('Where can Troupe be reached?')).toBeDisabled()
+    expect(screen.getByText('Turned off by your administrator')).toBeInTheDocument()
   })
 
   it('does not fetch when initial answers are provided', () => {

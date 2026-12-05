@@ -55,6 +55,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { remotePolicyAdminText, useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
+import { primeServerCapability } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { webSetupApi } from '@/lib/web-setup-api'
 import { RestartingScreen } from './RestartingScreen'
@@ -130,6 +131,7 @@ export function ServerSetupWizard({
 }: ServerSetupWizardProps): React.JSX.Element | null {
   const remotePolicy = useServerRemotePolicy()
   const remoteWritesLocked = remotePolicy !== 'unrestricted'
+  const remoteAccessOff = remotePolicy === 'off'
   const remotePolicyText = remotePolicyAdminText(remotePolicy)
   const [answers, setAnswers] = useState<ServerSetupAnswers | null>(
     initial ? normalizeAnswers(initial) : null
@@ -145,6 +147,17 @@ export function ServerSetupWizard({
   const [submitting, setSubmitting] = useState(false)
   const [applied, setApplied] = useState<SetupApplyResponse | null>(null)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+
+  // Setup mode does not mount the app's boot effects, so prime the capability
+  // cache here before rendering policy-dependent controls.
+  useEffect(() => {
+    primeServerCapability()
+  }, [])
+
+  useEffect(() => {
+    if (!remoteAccessOff) return
+    setAnswers((prev) => (prev ? { ...prev, host: '127.0.0.1', allowRemoteWrites: false } : prev))
+  }, [remoteAccessOff])
 
   // `initial` seeds the form without a fetch; otherwise pull the server-side
   // defaults (setup) or current answers (reconfigure).
@@ -246,9 +259,11 @@ export function ServerSetupWizard({
     }
     setSubmitting(true)
     try {
-      const submittedAnswers = remoteWritesLocked
-        ? { ...answers, allowRemoteWrites: false }
-        : answers
+      const submittedAnswers = {
+        ...answers,
+        ...(remoteAccessOff ? { host: '127.0.0.1' as const } : {}),
+        ...(remoteWritesLocked ? { allowRemoteWrites: false } : {})
+      }
       // The server's dry run reuses the CLI validators — its per-field
       // errors land inline under each control.
       const check = await webSetupApi.validate(submittedAnswers)
@@ -325,11 +340,16 @@ export function ServerSetupWizard({
       <>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="server-setup-host">Where can Troupe be reached?</Label>
-          <Select value={answers.host} onValueChange={handleHostChange} disabled={submitting}>
+          <Select
+            value={answers.host}
+            onValueChange={handleHostChange}
+            disabled={submitting || remoteAccessOff}
+          >
             <SelectTrigger
               id="server-setup-host"
               aria-describedby={describedBy(
                 'server-setup-host-hint',
+                remoteAccessOff && remotePolicyText ? 'server-setup-host-policy' : false,
                 fieldErrors.host && fieldErrorId('server-setup-host')
               )}
               aria-invalid={fieldErrors.host ? true : undefined}
@@ -346,6 +366,11 @@ export function ServerSetupWizard({
               ? 'Phones, tablets and computers that can reach this machine will be able to connect.'
               : 'Safest — nothing else on the network can connect.'}
           </p>
+          {remoteAccessOff && remotePolicyText ? (
+            <p id="server-setup-host-policy" className="text-xs text-muted-foreground">
+              {remotePolicyText}
+            </p>
+          ) : null}
           <FieldError id={fieldErrorId('server-setup-host')} message={fieldErrors.host} />
         </div>
 
@@ -619,6 +644,9 @@ export function ServerSetupWizard({
               {answers.host === '0.0.0.0'
                 ? 'Phones, tablets and computers that can reach this machine can connect.'
                 : 'Safest. Nothing else on the network can connect.'}
+              {remoteAccessOff && remotePolicyText ? (
+                <span className="mt-0.5 block">{remotePolicyText}</span>
+              ) : null}
             </RowHelp>
           }
         >
@@ -627,7 +655,7 @@ export function ServerSetupWizard({
             options={HOST_OPTIONS}
             value={answers.host}
             onValueChange={handleHostChange}
-            disabled={submitting}
+            disabled={submitting || remoteAccessOff}
             aria-describedby={rowDescribedBy('server-setup-host', fieldErrors.host)}
           />
         </SettingsRow>

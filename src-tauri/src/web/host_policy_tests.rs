@@ -70,6 +70,15 @@ fn off_produces_the_typed_admin_error() {
 }
 
 #[test]
+fn off_refuses_only_non_loopback_primary_or_setup_binds() {
+    let error = ensure_bind_allowed(RemotePolicy::Off, true).unwrap_err();
+    assert_eq!(error.to_string(), "Turned off by your administrator");
+    assert!(ensure_bind_allowed(RemotePolicy::Off, false).is_ok());
+    assert!(ensure_bind_allowed(RemotePolicy::ViewOnly, true).is_ok());
+    assert!(ensure_bind_allowed(RemotePolicy::Unrestricted, true).is_ok());
+}
+
+#[test]
 fn only_off_refuses_non_loopback_token_auth() {
     let lan = std::net::SocketAddr::from(([192, 168, 1, 20], 4444));
     let local = std::net::SocketAddr::from(([127, 0, 0, 1], 4444));

@@ -71,6 +71,19 @@ pub fn ensure_remote_start_allowed(policy: RemotePolicy) -> Result<(), RemotePol
     }
 }
 
+/// Refuse a non-loopback primary or setup bind when the policy is `off`.
+/// Loopback stays available because `off` disables remote access, not local use.
+pub fn ensure_bind_allowed(
+    policy: RemotePolicy,
+    non_loopback: bool,
+) -> Result<(), RemotePolicyError> {
+    if non_loopback {
+        ensure_remote_start_allowed(policy)
+    } else {
+        Ok(())
+    }
+}
+
 /// Policy value after the env boundary's fail-closed rule.
 #[cfg(test)]
 pub(crate) fn env_value_or_off(raw: &str) -> RemotePolicy {
