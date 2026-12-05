@@ -49,7 +49,7 @@ impl VapidKey {
             let _ = fs::remove_file(temp);
             result?;
         }
-        let mut file = crate::web::auth::persistence::open_private(&path)
+        let file = crate::web::auth::persistence::open_private(&path)
             .map_err(|_| PersistenceError::UnsafeFile)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() { return Err(PersistenceError::UnsafeFile.into()); }
@@ -59,8 +59,11 @@ impl VapidKey {
                 return Err(PersistenceError::UnsafeFile.into());
             }
         }
+        const MAX: u64 = 16 * 1024;
+        if metadata.len() > MAX { return Err(PersistenceError::Corrupt.into()); }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        file.take(MAX + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX { return Err(PersistenceError::Corrupt.into()); }
         let stored: Stored = serde_json::from_slice(&bytes).map_err(|_| PersistenceError::Corrupt)?;
         if stored.version != 1 { return Err(PersistenceError::UnknownVersion.into()); }
         let key = SigningKey::from_pkcs8_der(&B64.decode(stored.private_pkcs8).map_err(|_| PersistenceError::Corrupt)?).map_err(|_| PersistenceError::Corrupt)?;

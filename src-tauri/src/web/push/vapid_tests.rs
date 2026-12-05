@@ -88,3 +88,11 @@ fn symlinked_remote_rejected() {
     assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:a@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::UnsafeFile)));
     assert!(!target.path().join("vapid.json").exists());
 }
+
+#[test]
+fn oversized_key_is_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    VapidKey::load_or_create(dir.path(), "mailto:a@example.com").unwrap();
+    std::fs::write(dir.path().join("remote/vapid.json"), vec![b' '; 16 * 1024 + 1]).unwrap();
+    assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:a@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::Corrupt)));
+}
