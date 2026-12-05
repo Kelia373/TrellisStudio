@@ -70,7 +70,8 @@ export function clientInitials(name: string): string {
 }
 
 export function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  // The Rune client prints the same `4:30 AM` (`ids::clock_time`).
+  return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 }
 
 /** "this computer" or "remote · 203.0.113.24", then since/last seen. */

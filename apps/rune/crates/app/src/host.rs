@@ -51,6 +51,8 @@ pub enum Fetch {
     Policy(crate::settings_policy::PolicyFetch),
     /// The Computer Use OS permissions check or request.
     ComuPermissions(crate::settings_comu::PermissionsFetch),
+    /// A Settings → Troupe MCP read or change.
+    TroupeMcp(crate::settings_troupe_mcp::McpFetch),
     /// `/shells`: the shells the host found.
     Shells,
     /// `/fs/read` of a project's `.env` for the project settings import, with what makes it stale.

@@ -1,0 +1,153 @@
+use client::http::HttpError;
+use serde_json::{Value, json};
+
+use crate::settings_troupe_mcp::McpFetch;
+use crate::tests::{loaded, present, runtime_with, tap};
+
+const HELPER: &str = "/home/u/.troupe/bin/troupe mcp";
+
+fn redraw(rt: &mut rune::Runtime<crate::State>) {
+    rt.update_if(|_, _| true);
+    rt.frame(0.016);
+    rt.frame(1.0);
+}
+
+fn words(rt: &rune::Runtime<crate::State>) -> Vec<String> {
+    rt.elements().into_iter().filter_map(|e| e.text).collect()
+}
+
+fn says(rt: &rune::Runtime<crate::State>, needle: &str) -> bool {
+    words(rt).iter().any(|w| w.contains(needle))
+}
+
+fn sent(rt: &rune::Runtime<crate::State>) -> Vec<(String, Option<Value>)> {
+    rt.state.troupe_mcp.sent.clone()
+}
+
+fn status(enabled: bool, same_computer: bool, can_change: bool, with_client: bool) -> Value {
+    let clients = if with_client {
+        json!([{ "id": "client-1", "name": "claude-code", "version": "2.4.1", "transport": "local", "address": null,
+                 "firstSeenMs": 0, "lastSeenMs": 60000, "active": true, "toolCalls": 2, "lastTool": "get_thread_status" }])
+    } else {
+        json!([])
+    };
+    let activity = if with_client {
+        json!([
+            { "atMs": 60000, "clientId": "client-1", "clientName": "claude-code", "tool": "get_thread_status", "threadId": "chat-7", "ok": true },
+            { "atMs": 0, "clientId": "client-1", "clientName": "claude-code", "tool": "list_projects", "threadId": null, "ok": true }
+        ])
+    } else {
+        json!([])
+    };
+    json!({
+        "enabled": enabled, "allowApprovals": false, "port": 47821, "path": "/mcp",
+        "local": { "port": if enabled { json!(47821) } else { Value::Null }, "fellBack": false, "error": null, "helperCommand": HELPER },
+        "clients": clients, "activity": activity, "canChange": can_change, "sameComputer": same_computer
+    })
+}
+
+fn open_page() -> rune::Runtime<crate::State> {
+    let mut rt = runtime_with(loaded(), (1280.0, 1600.0));
+    tap(&mut rt, "rail-settings");
+    tap(&mut rt, "page-troupe-mcp");
+    assert!(says(&rt, "Loading Troupe MCP…"));
+    assert_eq!(sent(&rt).last().map(|(p, _)| p.as_str()), Some("/host/troupe-mcp"));
+    rt
+}
+
+fn reply(rt: &mut rune::Runtime<crate::State>, tag: McpFetch, value: Value) {
+    rt.state.troupe_mcp_fetched(tag, Ok(value));
+    redraw(rt);
+}
+
+#[test]
+fn off_by_default_and_the_switch_turns_it_on() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(false, true, true, false));
+    assert!(says(&rt, "Let other AI apps use Troupe"));
+    assert!(says(&rt, "Turn on Troupe MCP, then connect an AI."));
+    assert!(says(&rt, "Turn on Troupe MCP to get the prompt for your AI."));
+    tap(&mut rt, "setting-troupe-mcp-enabled-switch");
+    assert_eq!(sent(&rt).last(), Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({ "enabled": true })))));
+    assert_eq!(rt.state.troupe_mcp.saving, 1);
+}
+
+#[test]
+fn on_this_computer_it_shows_the_local_url_apps_activity_and_a_token_free_prompt() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, true));
+    assert!(says(&rt, "http://127.0.0.1:47821/mcp"));
+    assert!(says(&rt, "Listening on this computer"));
+    assert!(says(&rt, "claude-code"));
+    assert!(says(&rt, "1 active"));
+    assert!(says(&rt, "Verified · claude-code listed your projects at"));
+    let prompt = words(&rt).into_iter().find(|w| w.starts_with("Connect yourself")).expect("the prompt shows");
+    assert!(prompt.contains(HELPER));
+    assert!(!prompt.to_lowercase().contains("token"));
+
+    tap(&mut rt, "client-toggle");
+    assert!(says(&rt, "Checked status"));
+    assert!(says(&rt, "chat-7"));
+    tap(&mut rt, "client-forget");
+    assert_eq!(sent(&rt).last(), Some(&("/host/troupe-mcp/clients/forget".to_owned(), Some(json!({ "clientId": "client-1" })))));
+}
+
+#[test]
+fn a_remote_viewer_sees_view_only_and_the_url_prompt() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, false, false, false));
+    assert!(says(&rt, "View only on this device."));
+    assert!(says(&rt, "TROUPE_TOKEN"));
+    assert!(!says(&rt, HELPER));
+    let before = sent(&rt).len();
+    tap(&mut rt, "setting-troupe-mcp-enabled-switch");
+    assert_eq!(sent(&rt).len(), before, "a view-only switch sends nothing");
+}
+
+#[test]
+fn a_refused_change_turns_the_page_view_only() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    rt.state.troupe_mcp_update(json!({ "enabled": false }));
+    rt.state.troupe_mcp_fetched(
+        McpFetch::Change,
+        Err(HttpError::Refused { code: "FORBIDDEN".into(), message: "write routes are localhost-only".into(), status: 200 }),
+    );
+    redraw(&mut rt);
+    assert!(rt.state.troupe_mcp.view_only());
+    assert!(says(&rt, "View only on this device."));
+}
+
+#[test]
+fn a_failed_read_offers_try_again() {
+    let mut rt = open_page();
+    rt.state.troupe_mcp_fetched(
+        McpFetch::Read,
+        Err(HttpError::Refused { code: "CAPABILITY_UNAVAILABLE".into(), message: "Troupe MCP is not available on this host.".into(), status: 200 }),
+    );
+    redraw(&mut rt);
+    assert!(says(&rt, "Troupe MCP is not available on this host."));
+    assert!(present(&rt, "troupe-mcp-retry"));
+    tap(&mut rt, "troupe-mcp-retry");
+    assert_eq!(sent(&rt).last().map(|(p, _)| p.as_str()), Some("/host/troupe-mcp"));
+}
+
+#[test]
+fn the_shown_page_reads_again_every_five_seconds_and_a_hidden_one_does_not() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    let reads = |rt: &rune::Runtime<crate::State>| sent(rt).iter().filter(|(p, _)| p == "/host/troupe-mcp").count();
+    let first = reads(&rt);
+    let due = rt.state.troupe_mcp.next_read.expect("a next read is due");
+    rt.state.now = due;
+    let next = rt.state.troupe_mcp_tick(due);
+    assert_eq!(reads(&rt), first + 1);
+    assert!(next.is_some_and(|at| at > due));
+
+    tap(&mut rt, "page-about");
+    let later = rt.state.troupe_mcp.next_read.expect("due") + 10.0;
+    rt.state.now = later;
+    rt.state.troupe_mcp.reading = false;
+    assert_eq!(rt.state.troupe_mcp_tick(later), None);
+    assert_eq!(reads(&rt), first + 1, "a hidden page does not poll");
+}
