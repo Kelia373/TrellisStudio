@@ -36,25 +36,60 @@ impl HostIdentity {
             .map_err(|_| Error::Crypto)?;
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
             .map_err(|_| Error::Crypto)?;
-        // DER SubjectPublicKeyInfo prefix for id-ecPublicKey / prime256v1.
-        let mut spki = vec![
-            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
-            0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-        ];
-        spki.extend_from_slice(key.public_key().as_ref());
         Ok(Self {
             version: 1,
             id,
             private_pkcs8: B64.encode(pkcs8.as_ref()),
-            public_spki: B64.encode(spki),
+            public_spki: B64.encode(Self::spki_der(key.public_key().as_ref())),
             display_name: name.into(),
             generation,
         })
     }
 
+    fn spki_der(public_key: &[u8]) -> Vec<u8> {
+        // DER SubjectPublicKeyInfo prefix for id-ecPublicKey / prime256v1.
+        let mut spki = vec![
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+            0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        spki.extend_from_slice(public_key);
+        spki
+    }
+
+    fn validate_key_material(&self) -> Result<()> {
+        if self.private_pkcs8.is_empty() || self.public_spki.is_empty() {
+            return Err(Error::Corrupt);
+        }
+        let pkcs8 = B64.decode(self.private_pkcs8.as_bytes()).map_err(|_| Error::Corrupt)?;
+        let stored_spki = B64.decode(self.public_spki.as_bytes()).map_err(|_| Error::Corrupt)?;
+        if pkcs8.is_empty() || stored_spki.is_empty() {
+            return Err(Error::Corrupt);
+        }
+        let key = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &pkcs8,
+            &SystemRandom::new(),
+        )
+        .map_err(|_| Error::Corrupt)?;
+        if Self::spki_der(key.public_key().as_ref()) != stored_spki {
+            return Err(Error::Corrupt);
+        }
+        Ok(())
+    }
+
+    fn read_validated(path: &Path) -> Result<Self> {
+        let value = persistence::read::<Self>(path)?;
+        value.validate_key_material()?;
+        Ok(value)
+    }
+
+    fn read_first_boot_winner(path: &Path) -> Result<Self> {
+        Self::read_validated(path)
+    }
+
     pub(crate) fn generation(dir: &Path) -> Result<u64> {
         let path = persistence::remote(dir)?.join("identity.json");
-        match persistence::read::<Self>(&path) {
+        match Self::read_validated(&path) {
             Ok(value) => Ok(value.generation),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
             Err(e) => Err(e),
@@ -63,7 +98,7 @@ impl HostIdentity {
 
     pub fn load_or_create(dir: &Path, default_name: &str) -> Result<Self> {
         let path = persistence::remote(dir)?.join("identity.json");
-        match persistence::read(&path) {
+        match Self::read_validated(&path) {
             Ok(value) => Ok(value),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 let value = Self::generate(default_name, 1, uuid::Uuid::new_v4().to_string())?;
@@ -73,7 +108,7 @@ impl HostIdentity {
                         Ok(value)
                     }
                     Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        persistence::read(&path)
+                        Self::read_first_boot_winner(&path)
                     }
                     Err(e) => Err(e),
                 }
@@ -84,7 +119,7 @@ impl HostIdentity {
 
     pub fn reset(dir: &Path) -> Result<Self> {
         let path = persistence::remote(dir)?.join("identity.json");
-        let old: Self = persistence::read(&path)?;
+        let old = Self::read_validated(&path)?;
         let value = Self::generate(
             &old.display_name,
             old.generation.checked_add(1).ok_or(Error::Corrupt)?,

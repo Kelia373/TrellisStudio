@@ -1,4 +1,21 @@
+use std::path::Path;
+
 use super::*;
+
+fn write_identity(path: &Path, value: &HostIdentity) -> Vec<u8> {
+    let bytes = serde_json::to_vec(value).unwrap();
+    std::fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+fn corrupted_identity(first: &HostIdentity, private_pkcs8: &str, public_spki: &str) -> HostIdentity {
+    HostIdentity {
+        private_pkcs8: private_pkcs8.into(),
+        public_spki: public_spki.into(),
+        ..first.clone()
+    }
+}
+
 #[test]
 fn identity_restart_reset_and_fail_closed() {
     let dir = tempfile::tempdir().unwrap();
@@ -24,4 +41,41 @@ fn identity_restart_reset_and_fail_closed() {
         assert!(if unknown { matches!(error, Error::UnknownVersion) } else { matches!(error, Error::Corrupt) });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
     }
+}
+
+#[test]
+fn invalid_key_material_is_corrupt_and_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = HostIdentity::load_or_create(dir.path(), "Host").unwrap();
+    let other = HostIdentity::generate("Other", 1, "host-id".into()).unwrap();
+    let path = dir.path().join("remote/identity.json");
+    let cases = vec![
+        corrupted_identity(&first, "", &first.public_spki),
+        corrupted_identity(&first, &first.private_pkcs8, ""),
+        corrupted_identity(&first, "!!!", &first.public_spki),
+        corrupted_identity(&first, &first.private_pkcs8, "!!!"),
+        corrupted_identity(&first, "AAAA", &first.public_spki),
+        corrupted_identity(&first, &first.private_pkcs8, &other.public_spki),
+    ];
+    for (index, value) in cases.into_iter().enumerate() {
+        let bytes = write_identity(&path, &value);
+        let error = HostIdentity::load_or_create(dir.path(), "Host").unwrap_err();
+        assert!(matches!(error, Error::Corrupt), "case {index}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "case {index}");
+    }
+}
+
+#[test]
+fn corrupt_first_boot_race_winner_is_rejected_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    let path = remote.join("identity.json");
+    let other = HostIdentity::generate("Other", 1, "other-id".into()).unwrap();
+    let mut winner = HostIdentity::generate("Winner", 1, "winner-id".into()).unwrap();
+    winner.public_spki = other.public_spki;
+    let bytes = write_identity(&path, &winner);
+    let error = HostIdentity::read_first_boot_winner(&path).unwrap_err();
+    assert!(matches!(error, Error::Corrupt));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
