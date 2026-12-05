@@ -27,7 +27,8 @@ const COPIED_SECS: f64 = 2.0;
 /// What a `/host/troupe-mcp` request is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpFetch {
-    Read,
+    /// A status read, with its number.
+    Read(u64),
     Change,
     Forget,
 }
@@ -47,10 +48,9 @@ pub struct TroupeMcpUi {
     pub refused: bool,
     /// A read is out.
     pub reading: bool,
-    /// Reads sent and answered, numbered as React's `readSeq`: replies come
-    /// back in order, so the `n`th answer is read `n`.
+    /// Reads sent, numbered as React's `readSeq`; each read's number rides
+    /// in its [`McpFetch::Read`] tag, since replies can come back out of order.
     pub reads_sent: u64,
-    pub reads_answered: u64,
     /// The last read sent before a change was refused; only a later read
     /// lifts the latch (React's `refusedAfter`).
     pub refused_after: u64,
@@ -95,7 +95,8 @@ impl State {
         self.troupe_mcp.reading = true;
         self.troupe_mcp.reads_sent += 1;
         self.troupe_mcp.next_read = Some(self.now + REFRESH_SECS);
-        self.troupe_mcp_send(HttpRequest::get("/host/troupe-mcp"), McpFetch::Read);
+        let seq = self.troupe_mcp.reads_sent;
+        self.troupe_mcp_send(HttpRequest::get("/host/troupe-mcp"), McpFetch::Read(seq));
     }
 
     /// The page opened: read now, then every five seconds while it shows.
@@ -126,14 +127,16 @@ impl State {
     }
 
     pub(crate) fn troupe_mcp_fetched(&mut self, tag: McpFetch, result: Result<Value, HttpError>) {
-        let change = tag != McpFetch::Read;
+        let read = match tag {
+            McpFetch::Read(seq) => Some(seq),
+            _ => None,
+        };
+        let change = read.is_none();
         if change {
             self.troupe_mcp.saving = self.troupe_mcp.saving.saturating_sub(1);
         } else {
             self.troupe_mcp.reading = false;
-            self.troupe_mcp.reads_answered += 1;
         }
-        let read = self.troupe_mcp.reads_answered;
         let parsed = result.map_err(failure_of).and_then(|v| {
             serde_json::from_value::<Status>(v)
                 .map_err(|_| Failure::new("BAD_REPLY", "The host sent a Troupe MCP status this version can't read."))
@@ -143,7 +146,7 @@ impl State {
                 // The host lets this device change things again: drop the
                 // latch a refused change set, unless this read was sent
                 // before the refusal.
-                if status.can_change && (change || read > self.troupe_mcp.refused_after) {
+                if status.can_change && read.is_none_or(|seq| seq > self.troupe_mcp.refused_after) {
                     self.troupe_mcp.refused = false;
                 }
                 self.troupe_mcp.status = Some(status);
