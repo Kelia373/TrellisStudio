@@ -62,6 +62,19 @@ pub(crate) fn body(result: Result<McpStatus, ControlError>) -> IpcBody<McpStatus
     }
 }
 
+/// `status` as this caller sees it: whether it may change the settings, and
+/// whether it runs beside the local listener. A tunnel forwards public traffic
+/// from loopback, so shared-live never counts as this computer.
+fn for_caller(state: McpRouteState, peer: SocketAddr, status: McpStatus) -> McpStatus {
+    let can_change = write_decision(peer, state.write_flags).is_allowed();
+    let loopback = peer.ip().is_loopback() && !state.write_flags.shared_live_writes_denied;
+    McpStatus {
+        can_change,
+        same_computer: loopback && status.local.is_some(),
+        ..status
+    }
+}
+
 /// The refusal for a caller that is not admitted, `None` once it is.
 /// `write_route` names a `POST` route, which also has to pass the
 /// remote-write guard.
@@ -105,13 +118,9 @@ async fn get_status(
     if let Some(refused) = refusal(state, &parts, peer, None) {
         return refused;
     }
-    let can_change = write_decision(peer, state.write_flags)
-        .refusal_message(peer)
-        .is_none();
-    Json(body(control::status().map(|status| McpStatus {
-        can_change,
-        ..status
-    })))
+    Json(body(
+        control::status().map(|status| for_caller(state, peer, status)),
+    ))
 }
 
 async fn update_settings(
@@ -129,7 +138,11 @@ async fn update_settings(
             "INVALID_REQUEST",
         ));
     };
-    Json(body(control::apply(change).await))
+    Json(body(
+        control::apply(change)
+            .await
+            .map(|status| for_caller(state, peer, status)),
+    ))
 }
 
 async fn forget_client(
@@ -144,7 +157,9 @@ async fn forget_client(
     let Ok(Json(request)) = request else {
         return Json(IpcBody::err("Send clientId.", "INVALID_REQUEST"));
     };
-    Json(body(control::forget_client(&request.client_id)))
+    Json(body(
+        control::forget_client(&request.client_id).map(|status| for_caller(state, peer, status)),
+    ))
 }
 
 #[cfg(test)]

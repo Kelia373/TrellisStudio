@@ -176,3 +176,58 @@ async fn a_malformed_change_is_named() {
     .await;
     assert_eq!(code(&reply), "INVALID_REQUEST");
 }
+
+fn status_with_local(local: bool) -> McpStatus {
+    McpStatus {
+        enabled: true,
+        allow_approvals: false,
+        port: 47821,
+        path: "/mcp".to_string(),
+        local: local.then(|| super::super::control::LocalStatus {
+            port: Some(47821),
+            fell_back: false,
+            error: None,
+            helper_command: Some("troupe mcp".to_string()),
+        }),
+        clients: Vec::new(),
+        activity: Vec::new(),
+        can_change: true,
+        same_computer: false,
+    }
+}
+
+#[test]
+fn each_caller_sees_whether_it_may_change_and_whether_it_is_on_this_computer() {
+    let state = |write_flags| McpRouteState {
+        token_gated: true,
+        write_flags,
+    };
+    let loopback: SocketAddr = LOOPBACK.parse().expect("peer");
+    let lan: SocketAddr = LAN.parse().expect("peer");
+
+    let here = for_caller(
+        state(flags(false, false)),
+        loopback,
+        status_with_local(true),
+    );
+    assert!(here.can_change && here.same_computer);
+
+    let server = for_caller(
+        state(flags(false, false)),
+        loopback,
+        status_with_local(false),
+    );
+    assert!(!server.same_computer, "no local listener, no helper to use");
+
+    let remote = for_caller(state(flags(false, false)), lan, status_with_local(true));
+    assert!(!remote.can_change && !remote.same_computer);
+
+    let opted_in = for_caller(state(flags(true, false)), lan, status_with_local(true));
+    assert!(opted_in.can_change && !opted_in.same_computer);
+
+    let tunnel = for_caller(state(flags(false, true)), loopback, status_with_local(true));
+    assert!(
+        !tunnel.can_change && !tunnel.same_computer,
+        "shared-live traffic arrives from loopback but is never this computer"
+    );
+}

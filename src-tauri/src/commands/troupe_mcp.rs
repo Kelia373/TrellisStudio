@@ -13,7 +13,11 @@ use crate::web::troupe_mcp::control::{self, ControlError, McpStatus, SettingsCha
 
 fn reply(result: Result<McpStatus, ControlError>) -> IpcResult<McpStatus> {
     match result {
-        Ok(status) => IpcResult::success(status),
+        // The desktop window always runs beside its own local listener.
+        Ok(status) => IpcResult::success(McpStatus {
+            same_computer: status.local.is_some(),
+            ..status
+        }),
         Err(error) => IpcResult::error(error.message(), error.code()),
     }
 }

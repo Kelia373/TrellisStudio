@@ -54,6 +54,9 @@ pub struct McpStatus {
     /// Whether the caller may change these settings: `false` for a remote
     /// viewer the host lets read only.
     pub can_change: bool,
+    /// Whether the caller runs on the computer that hosts the local listener,
+    /// so an AI app beside it connects through the helper rather than the URL.
+    pub same_computer: bool,
 }
 
 /// A change from the settings page; fields left out stay as they are.
@@ -210,6 +213,7 @@ fn status_of(host: &Host, settings: McpSettings) -> McpStatus {
         clients: registry.clients(),
         activity: registry.activity(),
         can_change: true,
+        same_computer: false,
     }
 }
 

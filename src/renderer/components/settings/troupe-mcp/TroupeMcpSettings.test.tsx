@@ -4,13 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TroupeMcpSettings } from './TroupeMcpSettings'
 import { clientInitials, clientsSummary, connectPrompt, verifiedCall } from './troupe-mcp-copy'
 
-const { api, desktop } = vi.hoisted(() => ({
-  api: { getStatus: vi.fn(), updateSettings: vi.fn(), forgetClient: vi.fn() },
-  desktop: { value: true }
+const { api } = vi.hoisted(() => ({
+  api: { getStatus: vi.fn(), updateSettings: vi.fn(), forgetClient: vi.fn() }
 }))
 
 vi.mock('@/lib/troupe-mcp-api', () => ({ troupeMcpApi: api }))
-vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: () => desktop.value }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(() => Promise.resolve()) }))
 
 const HELPER = '/home/u/.troupe/bin/troupe mcp'
@@ -55,6 +53,7 @@ function status(overrides: Partial<TroupeMcpStatus> = {}): TroupeMcpStatus {
       }
     ],
     canChange: true,
+    sameComputer: true,
     ...overrides
   }
 }
@@ -70,7 +69,6 @@ function serve(current: TroupeMcpStatus): void {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  desktop.value = true
 })
 
 describe('TroupeMcpSettings', () => {
@@ -128,8 +126,7 @@ describe('TroupeMcpSettings', () => {
   })
 
   it('is view only for a remote viewer, with a URL prompt instead of the helper', async () => {
-    desktop.value = false
-    serve(status({ canChange: false }))
+    serve(status({ canChange: false, sameComputer: false }))
     render(<TroupeMcpSettings />)
     expect(await screen.findByText(/View only on this device/)).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Let other AI apps use Troupe' })).toBeDisabled()

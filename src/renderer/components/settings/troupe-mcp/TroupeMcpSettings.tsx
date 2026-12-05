@@ -6,7 +6,6 @@ import { Spinner } from '@/components/ui/spinner'
 import { useTroupeMcp } from '@/hooks/use-troupe-mcp'
 import { serverBase } from '@/lib/ipc/http'
 import { logFrontendError } from '@/lib/log-api'
-import { isTauriContext } from '@/lib/tauri-runtime'
 import { SettingsCard, SettingsGroup } from '../SettingsGroup'
 import { useSettingsSectionVisible } from '../SettingsLayout'
 import { SettingsNotice } from '../SettingsNotice'
@@ -22,8 +21,8 @@ import {
 } from './troupe-mcp-copy'
 
 /** Where an AI app reaches Troupe MCP from the device showing this page. */
-export function endpointUrl(status: TroupeMcpStatus, desktop: boolean): string | null {
-  if (desktop) {
+export function endpointUrl(status: TroupeMcpStatus, here: boolean): string | null {
+  if (here) {
     return status.local?.port ? `http://127.0.0.1:${status.local.port}${status.path}` : null
   }
   const base = serverBase()
@@ -50,18 +49,18 @@ function useCopy(): [string | null, (key: string, text: string) => Promise<void>
 
 function EndpointCard({
   status,
-  desktop,
+  here,
   copied,
   onCopy
 }: {
   status: TroupeMcpStatus
-  desktop: boolean
+  here: boolean
   copied: string | null
   onCopy: (key: string, text: string) => void
 }): React.JSX.Element {
-  const url = endpointUrl(status, desktop)
+  const url = endpointUrl(status, here)
   const listening = status.enabled && url !== null
-  const failed = desktop ? status.local?.error : null
+  const failed = here ? status.local?.error : null
   return (
     <SettingsCard id={TROUPE_MCP_ANCHORS.endpoint}>
       <div className="flex items-center gap-3 px-4 py-3">
@@ -79,14 +78,14 @@ function EndpointCard({
               ? 'Off'
               : failed
                 ? 'Not listening'
-                : desktop
+                : here
                   ? 'Listening on this computer'
                   : 'Listening on this server'}
           </span>
           {url && (
             <span className="truncate font-mono text-xs text-secondary-foreground">{url}</span>
           )}
-          {status.enabled && desktop && status.local?.fellBack && (
+          {status.enabled && here && status.local?.fellBack && (
             <span className="text-xs text-muted-foreground">
               Port {status.port} was in use, so Troupe picked the next free one.
             </span>
@@ -109,17 +108,17 @@ function EndpointCard({
 
 function ConnectCard({
   status,
-  desktop,
+  here,
   copied,
   onCopy
 }: {
   status: TroupeMcpStatus
-  desktop: boolean
+  here: boolean
   copied: string | null
   onCopy: (key: string, text: string) => void
 }): React.JSX.Element {
-  const command = desktop ? status.local?.helperCommand : null
-  const url = endpointUrl(status, desktop)
+  const command = here ? status.local?.helperCommand : null
+  const url = endpointUrl(status, here)
   const prompt = command
     ? connectPrompt({ kind: 'local', command })
     : url
@@ -184,7 +183,6 @@ export function TroupeMcpSettings(): React.JSX.Element {
     useSettingsSectionVisible()
   )
   const [copied, copy] = useCopy()
-  const desktop = isTauriContext()
 
   if (!status) {
     return error ? (
@@ -206,6 +204,7 @@ export function TroupeMcpSettings(): React.JSX.Element {
     )
   }
 
+  const here = status.sameComputer
   const locked = viewOnly || saving
   const summary = clientsSummary(status.clients)
   return (
@@ -235,9 +234,9 @@ export function TroupeMcpSettings(): React.JSX.Element {
       </SettingsGroup>
       <SettingsGroup
         title="Endpoint"
-        meta={desktop ? `Local only · port ${status.local?.port ?? status.port}` : 'This server'}
+        meta={here ? `Local only · port ${status.local?.port ?? status.port}` : 'This server'}
       >
-        <EndpointCard status={status} desktop={desktop} copied={copied} onCopy={copy} />
+        <EndpointCard status={status} here={here} copied={copied} onCopy={copy} />
       </SettingsGroup>
       <SettingsGroup title="Permissions" meta="What connected AI may decide for you">
         <SettingsCard>
@@ -266,7 +265,7 @@ export function TroupeMcpSettings(): React.JSX.Element {
         title="Connect your AI"
         meta="One prompt for every AI. Paste it, and the AI connects and checks itself."
       >
-        <ConnectCard status={status} desktop={desktop} copied={copied} onCopy={copy} />
+        <ConnectCard status={status} here={here} copied={copied} onCopy={copy} />
       </SettingsGroup>
     </div>
   )

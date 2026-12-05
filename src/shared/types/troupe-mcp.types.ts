@@ -59,6 +59,8 @@ export interface TroupeMcpStatus {
   activity: TroupeMcpActivity[]
   /** Whether this device may change the settings; `false` for a view-only remote viewer. */
   canChange: boolean
+  /** This device runs beside the host's local listener, so AI apps here use the helper. */
+  sameComputer: boolean
 }
 
 /** Fields left out stay as they are. */
