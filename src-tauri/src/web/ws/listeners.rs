@@ -69,8 +69,8 @@ pub(super) async fn handle_listeners_request(
         },
         "listeners_rotate_token" => listeners.rotate_token().await,
         other => Err(RemoteStartError::Operation(format!(
-                "unknown remote access request `{other}`"
-            ))),
+            "unknown remote access request `{other}`"
+        ))),
     };
     if let Err(message) = &status {
         warn!(

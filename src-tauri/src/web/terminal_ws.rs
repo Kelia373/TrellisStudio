@@ -69,16 +69,24 @@ pub async fn terminal_ws_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     // Joins the host shutdown before the handler returns, so the host's drain
     // cannot miss a socket whose upgrade is still completing.
     let lease = state.connections.shutdown.admit();
-    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer))
+    let proxied = crate::web::capabilities::names_a_proxy(&headers);
+    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, proxied))
 }
 
 /// Serve an upgraded socket under its shutdown `lease`: [`run`] until it ends,
 /// or until the host's drain bound forces an abort.
-async fn serve_socket<S>(lease: SocketLease, socket: S, state: AppState, peer: SocketAddr)
+async fn serve_socket<S>(
+    lease: SocketLease,
+    socket: S,
+    state: AppState,
+    peer: SocketAddr,
+    proxied: bool,
+)
 where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
@@ -86,7 +94,7 @@ where
         + 'static,
 {
     let stop = lease.stop_token();
-    lease.run(run(socket, state, peer, stop)).await;
+    lease.run(run(socket, state, peer, proxied, stop)).await;
 }
 
 /// The write half: forwards queued frames to the socket. A host stop jumps the
@@ -117,7 +125,13 @@ where
     send_going_away(&mut sink).await;
 }
 
-async fn run<S>(socket: S, state: AppState, peer: SocketAddr, stop: CancellationToken)
+async fn run<S>(
+    socket: S,
+    state: AppState,
+    peer: SocketAddr,
+    proxied: bool,
+    stop: CancellationToken,
+)
 where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
@@ -169,7 +183,8 @@ where
         identity: None,
         // Capabilities are resolved ONCE, at `authenticate`.
         capabilities: Capabilities::none(Carrier::TerminalWs),
-        capability_policy: CapabilityPolicy::for_connection(Carrier::TerminalWs, peer, &state),
+        capability_policy: CapabilityPolicy::for_connection(Carrier::TerminalWs, peer, &state)
+            .through_proxy(proxied),
         presence: None,
         // #851: opaque per-connection id for the size-owner marker.
         client_id,

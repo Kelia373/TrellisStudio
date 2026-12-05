@@ -221,7 +221,8 @@ pub(crate) fn read_policy_file(path: &std::path::Path) -> PolicyFile {
 
 /// Parse the narrow policy document shape. The file is deliberately strict:
 /// blank lines and comments are accepted, every setting line must be a valid
-/// `remote = "..."` assignment, and duplicate keys are invalid.
+/// `remote = "..."` assignment, and a file without exactly one `remote` key
+/// is invalid.
 pub(crate) fn parse_policy_toml(contents: &str) -> Result<RemotePolicy, String> {
     let mut remote = None;
     for (index, raw_line) in contents.lines().enumerate() {
@@ -245,7 +246,7 @@ pub(crate) fn parse_policy_toml(contents: &str) -> Result<RemotePolicy, String> 
                 .map_err(|reason| format!("line {}: {reason}", index + 1))?,
         );
     }
-    Ok(remote.unwrap_or(RemotePolicy::Unrestricted))
+    remote.ok_or_else(|| "remote policy key is missing".to_string())
 }
 
 pub(crate) fn parse_policy_value(raw: &str) -> Result<RemotePolicy, String> {
