@@ -313,7 +313,10 @@ pub struct RotatedClaim {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename = "authChallenge")]
 pub struct WebTerminalAuthChallenge {
+    #[serde(rename = "type")]
+    pub kind: TerminalAuthChallengeTag,
     pub payload: crate::ws::AuthChallenge,
 }
+
+literal!(TerminalAuthChallengeTag = str "authChallenge");

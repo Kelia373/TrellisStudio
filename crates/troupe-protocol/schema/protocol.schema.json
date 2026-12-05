@@ -2737,14 +2737,17 @@
       "type": "object",
       "properties": {
         "type": {
-          "type": "string",
-          "const": "authChallenge"
+          "$ref": "#/$defs/TerminalAuthChallengeTag"
         },
         "payload": {
           "$ref": "#/$defs/AuthChallenge"
         }
       },
       "required": ["type", "payload"]
+    },
+    "TerminalAuthChallengeTag": {
+      "type": "string",
+      "const": "authChallenge"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

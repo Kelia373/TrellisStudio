@@ -162,7 +162,7 @@ where
     let challenge = match state.web_auth.as_ref().and_then(|a| a.challenge_dir.get()) {
         Some(dir) => match crate::web::auth::challenge::Challenge::new(dir.clone(), "terminal/ws") {
             Ok(c) => {
-                let frame = troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(troupe_protocol::terminal::WebTerminalAuthChallenge { payload: serde_json::from_value(c.payload()).expect("valid challenge") });
+                let frame = troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(troupe_protocol::terminal::WebTerminalAuthChallenge { kind: troupe_protocol::terminal::TerminalAuthChallengeTag, payload: serde_json::from_value(c.payload()).expect("valid challenge") });
                 if tx.send(Message::Text(serde_json::to_string(&frame).expect("serialize challenge").into())).await.is_err() { event_task.abort(); write_task.abort(); return; }
                 Some(c)
             },
