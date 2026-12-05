@@ -69,24 +69,31 @@ pub async fn terminal_ws_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     // Joins the host shutdown before the handler returns, so the host's drain
     // cannot miss a socket whose upgrade is still completing.
     let lease = state.connections.shutdown.admit();
-    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer))
+    let proxied = crate::web::capabilities::names_a_proxy(&headers);
+    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, proxied))
 }
 
 /// Serve an upgraded socket under its shutdown `lease`: [`run`] until it ends,
 /// or until the host's drain bound forces an abort.
-async fn serve_socket<S>(lease: SocketLease, socket: S, state: AppState, peer: SocketAddr)
-where
+async fn serve_socket<S>(
+    lease: SocketLease,
+    socket: S,
+    state: AppState,
+    peer: SocketAddr,
+    proxied: bool,
+) where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
         + Send
         + 'static,
 {
     let stop = lease.stop_token();
-    lease.run(run(socket, state, peer, stop)).await;
+    lease.run(run(socket, state, peer, proxied, stop)).await;
 }
 
 /// The write half: forwards queued frames to the socket. A host stop jumps the
@@ -117,7 +124,13 @@ where
     send_going_away(&mut sink).await;
 }
 
-async fn run<S>(socket: S, state: AppState, peer: SocketAddr, stop: CancellationToken)
+async fn run<S>(
+    socket: S,
+    state: AppState,
+    peer: SocketAddr,
+    proxied: bool,
+    stop: CancellationToken,
+)
 where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
@@ -159,7 +172,19 @@ where
         Some(state.pty.clone()),
     );
 
+    let challenge = match state.web_auth.as_ref().and_then(|a| a.challenge_dir.get()) {
+        Some(dir) => match crate::web::auth::challenge::Challenge::new(dir.clone(), "terminal/ws") {
+            Ok(c) => {
+                let frame = troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(troupe_protocol::terminal::WebTerminalAuthChallenge { kind: troupe_protocol::terminal::TerminalAuthChallengeTag, payload: serde_json::from_value(c.payload()).expect("valid challenge") });
+                if tx.send(Message::Text(serde_json::to_string(&frame).expect("serialize challenge").into())).await.is_err() { event_task.abort(); write_task.abort(); return; }
+                Some(c)
+            },
+            Err(_) => { warn!("Signed terminal challenge unavailable"); None }
+        },
+        None => None,
+    };
     let ctx = ConnectionContext {
+        challenge,
         authorized: authorized.clone(),
         attaching,
         attachments,
@@ -169,7 +194,8 @@ where
         identity: None,
         // Capabilities are resolved ONCE, at `authenticate`.
         capabilities: Capabilities::none(Carrier::TerminalWs),
-        capability_policy: CapabilityPolicy::for_connection(Carrier::TerminalWs, peer, &state),
+        capability_policy: CapabilityPolicy::for_connection(Carrier::TerminalWs, peer, &state)
+            .through_proxy(proxied),
         presence: None,
         // #851: opaque per-connection id for the size-owner marker.
         client_id,
@@ -296,6 +322,7 @@ impl Drop for PendingAttachCount {
 }
 
 struct ConnectionContext {
+    challenge: Option<crate::web::auth::challenge::Challenge>,
     /// Terminal IDs this connection is authorized to operate on, with the
     /// claim generation captured at spawn or attach.
     authorized: Arc<RwLock<HashMap<String, Option<u64>>>>,
@@ -419,10 +446,36 @@ async fn handle(
             if ctx.authed {
                 return Ok(json!({}));
             }
+            let mut payload = request.payload.clone();
+            let v2 = payload.get("version").is_some();
+            let mut structural = payload.clone();
+            if v2 && structural.get("deviceId").is_none() { structural["deviceId"] = json!("pending-signed-device"); }
+            validate_authenticate_handshake(&structural).map_err(|r| (r.terminal_code(), r.message))?;
+            if v2 && payload["version"].as_u64() != Some(2) { return Err(("AUTH_VERSION", "Unsupported auth version".into())); }
+            if !crate::web::host_policy::token_auth_allowed_for_origin(
+                ctx.capability_policy.peer,
+                ctx.capability_policy.proxied,
+                ctx.capability_policy.remote_policy,
+            ) {
+                warn!(
+                    "[terminal-ws] authenticate rejected id={} (administrator policy)",
+                    request.id
+                );
+                return Err((
+                    crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
+                    crate::web::host_policy::ADMIN_OFF_MESSAGE.to_string(),
+                ));
+            }
+            let signed = if v2 {
+                let (device, reply) = ctx.challenge.as_mut().ok_or(("AUTH_UNAVAILABLE", "Challenge unavailable".into()))?
+                    .authenticate(&payload).map_err(|e| { warn!("Signed terminal challenge refused: {}", e.code()); (e.code(), e.code().to_string()) })?;
+                payload["deviceId"] = json!(device.id);
+                Some((device, reply))
+            } else { None };
             // Handshake checks run FIRST (gated and ungated alike) so a stale
             // tab learns it must reload even when its token is also wrong.
             let identity =
-                validate_authenticate_handshake(&request.payload).map_err(|refusal| {
+                validate_authenticate_handshake(&payload).map_err(|refusal| {
                     warn!(
                         "[terminal-ws] authenticate rejected id={} check={} code={}",
                         request.id,
@@ -436,7 +489,7 @@ async fn handle(
             // and leaves the connection un-authed (retry allowed) — the same
             // collapse the terminal claim/attach paths use. Ungated servers
             // admit any token once the handshake checks pass.
-            if let Some(gate) = state.web_auth.as_ref() {
+            if let Some(gate) = state.web_auth.as_ref().filter(|_| !v2) {
                 let presented = request.payload["token"].as_str().unwrap_or("");
                 if !gate.accepts(presented) {
                     warn!(
@@ -446,8 +499,12 @@ async fn handle(
                     return Err(("UNAUTHORIZED", "Unauthorized".to_string()));
                 }
             }
+            let host_credential = state.web_auth.as_ref().is_some_and(|gate| {
+                gate.accepts_host_local(request.payload["hostLocalToken"].as_str().unwrap_or(""))
+            });
             ctx.authed = true;
-            ctx.capabilities = ctx.capability_policy.resolve(false);
+            ctx.capabilities = ctx.capability_policy.resolve(!v2 && host_credential);
+            if signed.as_ref().is_some_and(|(device, _)| matches!(device.access, crate::web::auth::registry::Access::ViewOnly)) { ctx.capabilities.write = false; }
             ctx.presence = Some(
                 state
                     .relay
@@ -460,7 +517,10 @@ async fn handle(
                 ClientIdentity::log_label(&identity.device_id),
                 ClientIdentity::log_label(&identity.client_instance_id)
             );
-            Ok(json!({}))
+            Ok(signed.map(|(_, mut reply)| {
+                reply["capabilities"] = json!({"write":ctx.capabilities.write,"hostLocal":ctx.capabilities.host_local});
+                reply
+            }).unwrap_or_else(|| json!({})))
         }
         ConnectionGate::Allow => match request.type_.as_str() {
             "spawn" => commands::spawn(&request, state, ctx).await,

@@ -5,6 +5,7 @@ import { ToolStrip } from '@/components/shell/tool-strip/ToolStrip'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
+import { remotePolicyAdminText } from '@/hooks/use-server-remote-policy'
 import { remoteServerApi } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useRemoteStatus, useRemoteStatusStore } from '@/stores/remote-status-store'
@@ -33,7 +34,14 @@ export function RemoteAccessPopover(): React.JSX.Element {
   const [allowWritesChoice, setAllowWritesChoice] = useState(false)
 
   const isRunning = remoteStatus?.running ?? false
-  const allowWrites = isRunning ? (remoteStatus?.allowWrites ?? false) : allowWritesChoice
+  const remotePolicy = remoteStatus?.remotePolicy ?? 'unrestricted'
+  const remotePolicyText = remotePolicyAdminText(remotePolicy)
+  const remoteWritesLocked = remotePolicy !== 'unrestricted'
+  const allowWrites = remoteWritesLocked
+    ? false
+    : isRunning
+      ? (remoteStatus?.allowWrites ?? false)
+      : allowWritesChoice
   // The QR encodes the public tunnel URL only — never the localhost `url`.
   const tunnelUrl = remoteStatus?.tunnelUrl ?? null
   // Track whether a tunnel URL was ever seen this session so the popover can
@@ -50,7 +58,7 @@ export function RemoteAccessPopover(): React.JSX.Element {
     setRemoteError(null)
     try {
       const result = enable
-        ? await (allowWritesChoice
+        ? await (allowWritesChoice && !remoteWritesLocked
             ? remoteServerApi.start({ allowWrites: true })
             : remoteServerApi.start())
         : await remoteServerApi.stop()
@@ -109,7 +117,7 @@ export function RemoteAccessPopover(): React.JSX.Element {
             </div>
             <Switch
               checked={isRunning}
-              disabled={remoteBusy}
+              disabled={remoteBusy || remotePolicy === 'off'}
               onCheckedChange={(checked) => void handleRemoteToggle(checked)}
               aria-label="Toggle remote terminal access"
             />
@@ -126,11 +134,15 @@ export function RemoteAccessPopover(): React.JSX.Element {
             </div>
             <Switch
               checked={allowWrites}
-              disabled={remoteBusy || isRunning}
+              disabled={remoteBusy || isRunning || remoteWritesLocked}
               onCheckedChange={setAllowWritesChoice}
               aria-label="Allow remote devices full control"
             />
           </div>
+
+          {remotePolicyText ? (
+            <p className="text-xs text-muted-foreground">{remotePolicyText}</p>
+          ) : null}
 
           {remoteError && (
             <div className="flex items-start gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/30 rounded-md px-3 py-2">

@@ -319,6 +319,13 @@ pub fn http_send(config: &Config, request: &HttpRequest) -> Result<Value, HttpEr
             if let Some(id) = &request.command_id {
                 builder = builder.header(COMMAND_ID_HEADER, id);
             }
+            if let Some(host_local) = config
+                .host_local
+                .as_ref()
+                .and_then(|credential| credential.read())
+            {
+                builder = builder.header(troupe_protocol::HOST_LOCAL_HEADER, &host_local);
+            }
             builder
                 .header("Accept", "application/json")
                 .call()
@@ -335,6 +342,13 @@ pub fn http_send(config: &Config, request: &HttpRequest) -> Result<Value, HttpEr
             }
             if let Some(id) = &request.command_id {
                 builder = builder.header(COMMAND_ID_HEADER, id);
+            }
+            if let Some(host_local) = config
+                .host_local
+                .as_ref()
+                .and_then(|credential| credential.read())
+            {
+                builder = builder.header(troupe_protocol::HOST_LOCAL_HEADER, &host_local);
             }
             let body = request
                 .body
@@ -384,6 +398,13 @@ pub fn http_send_ndjson(
     }
     if let Some(id) = &request.command_id {
         builder = builder.header(COMMAND_ID_HEADER, id);
+    }
+    if let Some(host_local) = config
+        .host_local
+        .as_ref()
+        .and_then(|credential| credential.read())
+    {
+        builder = builder.header(troupe_protocol::HOST_LOCAL_HEADER, &host_local);
     }
     let body = request.body.as_ref().map_or_else(String::new, Value::to_string);
     let mut response = builder

@@ -42,6 +42,8 @@ impl Caption {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
+    // Each build records afresh the chats it draws (`chat_view::tab_body`).
+    s.chat.drawn.borrow_mut().clear();
     let caption = Caption::of(cx.chrome_insets());
     if caption.titlebar {
         // Rune takes the height in window points and the top row lays out in zoomed ones.
@@ -108,7 +110,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     crate::phone::sheets(s, t, window, layer);
     crate::theme_picker::build(s, t, phone, layer);
     crate::palette::build(s, t, phone, window, layer);
-    crate::chat_view::layer(s, t, layer);
+    crate::chat_view::layer(s, t, phone, layer);
     crate::chat_view::selection_layer(s, t, cx, phone, layer);
     crate::composer_attach::layer(s, t, window, layer);
     crate::keys::build(s, t, window.1, layer);

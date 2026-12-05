@@ -277,7 +277,7 @@ pub fn question_is_multi(q: &PendingQuestion) -> bool {
 }
 
 /// `parseOptionLabel`: a trailing "(Recommended)" becomes the badge.
-fn option_label(label: &str) -> (&str, bool) {
+pub(super) fn option_label(label: &str) -> (&str, bool) {
     let trimmed = label.trim_end();
     match trimmed.strip_suffix("(Recommended)") {
         Some(rest) => (rest.trim_end(), true),
@@ -286,7 +286,7 @@ fn option_label(label: &str) -> (&str, bool) {
 }
 
 /// `RowKey`: the option's number, which doubles as its shortcut.
-fn row_key(t: &Tokens, n: usize, active: bool) -> El {
+pub(super) fn row_key(t: &Tokens, n: usize, active: bool) -> El {
     let c = &t.colors;
     let (border, fill, ink) = if active {
         (c.primary.alpha(0.25), c.primary.alpha(0.2), c.primary)

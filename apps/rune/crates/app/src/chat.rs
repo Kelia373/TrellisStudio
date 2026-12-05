@@ -49,6 +49,12 @@ pub struct ChatUi {
     pub(crate) next_file_link: u64,
     /// The chat whose Background status panel is open.
     pub background_open: Option<String>,
+    /// What the drawn chats' running subagent timers showed at the last poll
+    /// (`subagent_tick`).
+    pub(crate) subagent_clock: Vec<u64>,
+    /// The chat sessions the last view build drew a body for (`chat_view::tab_body` fills it,
+    /// `view` clears it first), so the subagent tick follows what is on screen.
+    pub(crate) drawn: std::cell::RefCell<Vec<String>>,
     /// The Changes panels: which is open, Discard all, the seen dots.
     pub changes: crate::chat_changes::ChatChanges,
     /// The transcript's selection that "Add to context" would add.
