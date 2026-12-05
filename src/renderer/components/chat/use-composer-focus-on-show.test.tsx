@@ -148,13 +148,59 @@ describe('useComposerFocusOnShow (#2379)', () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(editor))
   })
 
-  it('takes focus from a checkbox or button elsewhere, which take no typing', async () => {
-    const checkbox = document.createElement('input')
-    checkbox.type = 'checkbox'
-    document.body.append(checkbox)
-    checkbox.focus()
-    const editor = mountChat('sess-1')
-    render(SHOWN)
+  it('takes focus from a checkbox or a button elsewhere, which take no typing', async () => {
+    for (const make of [
+      () => Object.assign(document.createElement('input'), { type: 'checkbox' }),
+      () => document.createElement('button')
+    ]) {
+      const other = make()
+      document.body.append(other)
+      other.focus()
+      const editor = mountChat('sess-1')
+      const { unmount } = render(SHOWN)
+      await vi.waitFor(() => expect(document.activeElement).toBe(editor))
+      unmount()
+      document.body.replaceChildren()
+    }
+  })
+
+  it('stays cancelled across a session remap after the user pressed a key', async () => {
+    const editor = mountChat('launch-1', false)
+    const root = editor.parentElement as HTMLElement
+    const { rerender } = render({ ...SHOWN, sessionId: 'launch-1' })
+    await nextFrame()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+    root.dataset.chatSession = 'sess-1'
+    rerender({ ...SHOWN, sessionId: 'sess-1' })
+    editor.setAttribute('contenteditable', 'true')
+    await nextFrame()
+    await nextFrame()
+    expect(document.activeElement).not.toBe(editor)
+  })
+
+  it('does not refocus on a session remap once it focused the composer', async () => {
+    const editor = mountChat('launch-1')
+    const root = editor.parentElement as HTMLElement
+    const { rerender } = render({ ...SHOWN, sessionId: 'launch-1' })
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor))
+    const other = document.createElement('button')
+    document.body.append(other)
+    other.focus()
+    root.dataset.chatSession = 'sess-1'
+    rerender({ ...SHOWN, sessionId: 'sess-1' })
+    await nextFrame()
+    await nextFrame()
+    expect(document.activeElement).toBe(other)
+  })
+
+  it('asks again when the chat shows again after a cancelled wait', async () => {
+    const editor = mountChat('sess-1', false)
+    const { rerender } = render(SHOWN)
+    await nextFrame()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    rerender({ ...SHOWN, visible: false })
+    editor.setAttribute('contenteditable', 'true')
+    rerender(SHOWN)
     await vi.waitFor(() => expect(document.activeElement).toBe(editor))
   })
 

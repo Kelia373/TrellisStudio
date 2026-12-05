@@ -29,6 +29,12 @@ interface ComposerFocusOnShow {
  * take typing. A key or a pointer press while it waits stops the wait, so a
  * late composer never takes focus from what the user just did. A pending
  * agent question renders no composer, so it keeps focus.
+ *
+ * A launch placeholder that becomes its session keeps the panel mounted and
+ * renames its `data-chat-session`: an unfinished wait starts again under the
+ * new name. That rename is not a new show, so a wait the user cancelled, or
+ * one that already focused the composer, stays settled until the chat shows
+ * again.
  */
 export function useComposerFocusOnShow({
   sessionId,
@@ -38,24 +44,37 @@ export function useComposerFocusOnShow({
 }: ComposerFocusOnShow): void {
   const activePaneRef = useRef(activePane)
   activePaneRef.current = activePane
+  /** Whether the chat showed at the last run, so a run on a rename alone is told apart. */
+  const shownRef = useRef(false)
+  /** The current show's wait ended: the user pressed a key or a pointer, or focus landed. */
+  const settledRef = useRef(false)
 
-  // `sessionId` too: a launch placeholder that becomes its session keeps this panel mounted but
-  // renames its `data-chat-session`, so the wait starts again under the new name.
   useEffect(() => {
-    if (!enabled || !visible || !activePaneRef.current) return
+    const shown = enabled && visible
+    const newShow = shown && !shownRef.current
+    shownRef.current = shown
+    if (!shown || !activePaneRef.current) return
+    if (newShow) settledRef.current = false
+    else if (settledRef.current) return
     const id = sessionId
     const panel = `[data-chat-session="${id}"]`
     const stop = (): void => {
       cancel()
-      window.removeEventListener('keydown', stop, true)
-      window.removeEventListener('pointerdown', stop, true)
+      window.removeEventListener('keydown', onInput, true)
+      window.removeEventListener('pointerdown', onInput, true)
+    }
+    const onInput = (): void => {
+      settledRef.current = true
+      stop()
     }
     const cancel = focusComposerWhenReady(`${panel} ${EDITABLE_COMPOSER}`, {
       maxFrames: RESTORE_WAIT_FRAMES,
       canFocus: () => {
         const root = document.querySelector(panel)
         // The pane can stop being active while a restoring chat waits.
-        return root !== null && activePaneRef.current && !isTypingOutside(root)
+        const ok = root !== null && activePaneRef.current && !isTypingOutside(root)
+        if (ok) settledRef.current = true
+        return ok
       },
       onMissed: (reason) => {
         void logFrontendError({
@@ -68,8 +87,8 @@ export function useComposerFocusOnShow({
         })
       }
     })
-    window.addEventListener('keydown', stop, true)
-    window.addEventListener('pointerdown', stop, true)
+    window.addEventListener('keydown', onInput, true)
+    window.addEventListener('pointerdown', onInput, true)
     return stop
   }, [sessionId, visible, enabled])
 }
