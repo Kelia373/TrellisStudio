@@ -2158,3 +2158,43 @@ async fn server_config_post_allows_remote_origin_with_writes_opted_in() {
     let parsed = body_json(resp).await;
     assert_eq!(parsed["data"]["ok"], true, "{parsed}");
 }
+
+#[tokio::test]
+async fn tunnel_status_refuses_ungated_proxy_origin() {
+    let dir = TempDir::new("tunnel-status-static");
+    let state_dir = TempDir::new("tunnel-status-state");
+    let response = standalone_router(dir.path(), state_dir.path(), None, false)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/server/tunnel/status")
+                .header("origin", "https://proxy.example")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321))))
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("router response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn tunnel_save_refuses_ungated_proxy_origin_without_persisting() {
+    let dir = TempDir::new("tunnel-save-static");
+    let state_dir = TempDir::new("tunnel-save-state");
+    let response = standalone_router(dir.path(), state_dir.path(), None, false)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/server/tunnel")
+                .header("origin", "https://proxy.example")
+                .header("content-type", "application/json")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321))))
+                .body(Body::from(r#"{"mode":"external","url":"https://x.example"}"#))
+                .expect("build request"),
+        )
+        .await
+        .expect("router response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(!state_dir.path().join("remote/routes.json").exists());
+}
