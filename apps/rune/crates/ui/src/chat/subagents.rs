@@ -239,7 +239,8 @@ pub fn glyph_of<'a>(tool: &'a model::acp::types::Object, chat_agent: &'a str) ->
 }
 
 /// `SubagentAvatar`: the dispatch's resolved agent glyph in its status frame.
-fn avatar<S>(t: &Tokens, state: &S, session: &str, tool: &model::acp::types::Object, lenses: Lenses<S>, status: Status, waiting: bool, small: bool) -> El {
+fn avatar<S>(t: &Tokens, state: &S, session: &str, tool: &model::acp::types::Object, lenses: Lenses<S>, status: Status, small: bool) -> El {
+    let waiting = waiting(tool, status);
     let chat_agent = (lenses.acp)(state).sessions.get(session).map_or("", |s| s.agent_id.as_str());
     let glyph = match glyph_of(tool, chat_agent) {
         Glyph::Agent { agent_id, config_id, name } => (lenses.agent_glyph)(state, t, agent_id, config_id, name, 16.0),
@@ -470,7 +471,7 @@ fn subagent_row<S: 'static>(t: &'static Tokens, state: &S, session: &str, tool: 
         .radius(8.0)
         .hover(c.foreground.alpha(0.03))
         .focusable(true)
-        .child(avatar(t, state, session, tool, lenses, st, wait, false))
+        .child(avatar(t, state, session, tool, lenses, st, false))
         .child(middle)
         .child(status_label(t, st, wait));
     if let Some(time) = elapsed_text(t, duration_ms(tool, st, now)) {
@@ -516,7 +517,7 @@ pub fn group<S: 'static>(t: &'static Tokens, state: &S, session: &str, tools: &[
     let key = format!("subagent-group-{session}-{}", tools.first().map(|t| tool_id(t)).unwrap_or_default());
     let open = (lenses.reader)(state).is_subagent_group_open(&key, live);
     let mut avatars = row().items_center().children(tools.iter().zip(&statuses).take(MAX_AVATARS).enumerate().map(|(n, (tool, st))| {
-        let a = avatar(t, state, session, tool, lenses, *st, waiting(tool, *st), true);
+        let a = avatar(t, state, session, tool, lenses, *st, true);
         if n > 0 { a.ml(-8.0) } else { a }
     }));
     let extra = tools.len().saturating_sub(MAX_AVATARS);
