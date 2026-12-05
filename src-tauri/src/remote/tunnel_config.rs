@@ -96,24 +96,8 @@ impl TunnelMode {
 
     pub fn load(state: &Path) -> ConfigResult<Self> {
         let path = routes_path(state);
-        if let Ok(metadata) = std::fs::symlink_metadata(&path) {
-            if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-                return Err(TunnelConfigError::Unsafe {
-                    path,
-                    reason: "not a regular file (symlinks are refused)".into(),
-                });
-            }
-        }
-        let file = match open_no_follow(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Quick),
-            Err(error) => {
-                return Err(TunnelConfigError::Io {
-                    operation: "open",
-                    path,
-                    message: error.to_string(),
-                })
-            }
+        let Some(file) = open_routes_file(state)? else {
+            return Ok(Self::Quick);
         };
         validate_open_routes_file(&path, &file)?;
         let bytes = std::io::read_to_string(file).map_err(|error| TunnelConfigError::Io {
@@ -151,13 +135,7 @@ impl TunnelMode {
             path: path.clone(),
             message: error.to_string(),
         })?;
-        crate::acp::atomic_file::replace_private(&path, &bytes).map_err(|error| {
-            TunnelConfigError::Io {
-                operation: "write",
-                path,
-                message: error.to_string(),
-            }
-        })
+        write_routes_file(state, &path, &bytes)
     }
 
     /// Split the stable-tunnel flags out of `troupe-server` argv. The remaining
@@ -257,13 +235,188 @@ fn validate_public_https_url(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+
 #[cfg(unix)]
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new()
+fn open_routes_file(state: &Path) -> ConfigResult<Option<std::fs::File>> {
+    use rustix::fs::{openat, Mode, OFlags};
+    use rustix::io::Errno;
+    use std::os::fd::AsFd as _;
+
+    let path = routes_path(state);
+    let Some(dir) = secure_remote_dir(state, false)? else {
+        return Ok(None);
+    };
+    match openat(
+        dir.as_fd(),
+        "routes.json",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => Ok(Some(std::fs::File::from(fd))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(Errno::LOOP) => Err(TunnelConfigError::Unsafe {
+            path,
+            reason: "not a regular file (symlinks are refused)".into(),
+        }),
+        Err(error) => Err(TunnelConfigError::Io {
+            operation: "open",
+            path,
+            message: error.to_string(),
+        }),
+    }
+}
+
+#[cfg(not(unix))]
+fn open_routes_file(state: &Path) -> ConfigResult<Option<std::fs::File>> {
+    let path = routes_path(state);
+    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            return Err(TunnelConfigError::Unsafe {
+                path,
+                reason: "not a regular file (symlinks are refused)".into(),
+            });
+        }
+    }
+    match open_no_follow(&path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(TunnelConfigError::Io {
+            operation: "open",
+            path,
+            message: error.to_string(),
+        }),
+    }
+}
+
+#[cfg(unix)]
+fn write_routes_file(state: &Path, path: &Path, bytes: &[u8]) -> ConfigResult<()> {
+    let dir = secure_remote_dir(state, true)?.expect("remote directory created");
+    replace_private_in_dir(&dir, "routes.json", bytes).map_err(|error| TunnelConfigError::Io {
+        operation: "write",
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })
+}
+
+#[cfg(not(unix))]
+fn write_routes_file(_state: &Path, path: &Path, bytes: &[u8]) -> ConfigResult<()> {
+    crate::acp::atomic_file::replace_private(path, bytes).map_err(|error| TunnelConfigError::Io {
+        operation: "write",
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })
+}
+
+#[cfg(unix)]
+fn secure_remote_dir(state: &Path, create: bool) -> ConfigResult<Option<std::fs::File>> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+
+    let remote = state.join("remote");
+    if create {
+        std::fs::create_dir_all(state).map_err(|error| TunnelConfigError::Io {
+            operation: "create",
+            path: state.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        match std::fs::DirBuilder::new().mode(0o700).create(&remote) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(TunnelConfigError::Io {
+                    operation: "create",
+                    path: remote,
+                    message: error.to_string(),
+                })
+            }
+        }
+    }
+    match std::fs::symlink_metadata(&remote) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
+                return Err(TunnelConfigError::Unsafe {
+                    path: remote,
+                    reason: "remote config directory must be a real directory, not a symlink".into(),
+                });
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !create => return Ok(None),
+        Err(error) => {
+            return Err(TunnelConfigError::Io {
+                operation: "stat",
+                path: remote,
+                message: error.to_string(),
+            })
+        }
+    }
+    let dir = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+        .open(&remote)
+        .map_err(|error| TunnelConfigError::Io {
+            operation: "open",
+            path: remote.clone(),
+            message: error.to_string(),
+        })?;
+    let metadata = dir.metadata().map_err(|error| TunnelConfigError::Io {
+        operation: "stat",
+        path: remote.clone(),
+        message: error.to_string(),
+    })?;
+    if !metadata.file_type().is_dir() {
+        return Err(TunnelConfigError::Unsafe {
+            path: remote,
+            reason: "remote config path is not a directory".into(),
+        });
+    }
+    let euid = unsafe { libc::geteuid() };
+    if metadata.uid() != euid {
+        return Err(TunnelConfigError::Unsafe {
+            path: remote,
+            reason: format!("owner uid {} does not match current uid {euid}", metadata.uid()),
+        });
+    }
+    let mode = metadata.mode() & 0o777;
+    if mode & 0o022 != 0 {
+        return Err(TunnelConfigError::Unsafe {
+            path: remote,
+            reason: format!("mode {mode:04o} is group- or world-writable"),
+        });
+    }
+    Ok(Some(dir))
+}
+
+#[cfg(unix)]
+fn replace_private_in_dir(dir: &std::fs::File, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use rustix::fs::{fsync, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+    use std::io::Write as _;
+    use std::os::fd::AsFd as _;
+
+    let tmp = format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    );
+    let write_result = (|| -> std::io::Result<()> {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut file = std::fs::File::from(openat(
+            dir.as_fd(),
+            tmp.as_str(),
+            flags,
+            Mode::from_raw_mode(0o600),
+        )?);
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        renameat(dir.as_fd(), tmp.as_str(), dir.as_fd(), name)?;
+        fsync(dir.as_fd())?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = unlinkat(dir.as_fd(), tmp.as_str(), AtFlags::empty());
+    }
+    write_result
 }
 
 #[cfg(windows)]
@@ -296,8 +449,15 @@ fn validate_open_routes_file(path: &Path, file: &std::fs::File) -> ConfigResult<
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = metadata.permissions().mode() & 0o777;
+        use std::os::unix::fs::MetadataExt as _;
+        let euid = unsafe { libc::geteuid() };
+        if metadata.uid() != euid {
+            return Err(TunnelConfigError::Unsafe {
+                path: path.to_path_buf(),
+                reason: format!("owner uid {} does not match current uid {euid}", metadata.uid()),
+            });
+        }
+        let mode = metadata.mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(TunnelConfigError::Unsafe {
                 path: path.to_path_buf(),

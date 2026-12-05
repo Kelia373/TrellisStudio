@@ -73,6 +73,12 @@ fn save_writes_routes_owner_only() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
+    let dir_mode = std::fs::metadata(dir.path().join("remote"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, 0o700);
 }
 
 #[test]
@@ -119,6 +125,77 @@ fn symlinked_routes_are_rejected() {
     std::fs::write(&target, br#"{"version":1,"tunnel":{"mode":"quick"}}"#).unwrap();
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::os::unix::fs::symlink(target, root.join("routes.json")).unwrap();
+    let error = TunnelMode::load(dir.path()).unwrap_err();
+    assert!(
+        matches!(error, TunnelConfigError::Unsafe { .. }),
+        "want Unsafe, got {error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_remote_directory_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real-remote");
+    std::fs::create_dir(&target).unwrap();
+    std::os::unix::fs::symlink(target, dir.path().join("remote")).unwrap();
+    for result in [
+        TunnelMode::load(dir.path()).map(|_| ()),
+        TunnelMode::Quick.save(dir.path()),
+    ] {
+        assert!(
+            matches!(result, Err(TunnelConfigError::Unsafe { .. })),
+            "want Unsafe, got {result:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_or_world_writable_remote_directory_is_rejected() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o770)).unwrap();
+    for result in [
+        TunnelMode::load(dir.path()).map(|_| ()),
+        TunnelMode::Quick.save(dir.path()),
+    ] {
+        assert!(
+            matches!(result, Err(TunnelConfigError::Unsafe { .. })),
+            "want Unsafe, got {result:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn group_or_world_writable_routes_are_rejected() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    TunnelMode::Quick.save(dir.path()).unwrap();
+    let path = dir.path().join("remote/routes.json");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
+    let error = TunnelMode::load(dir.path()).unwrap_err();
+    assert!(
+        matches!(error, TunnelConfigError::Unsafe { .. }),
+        "want Unsafe, got {error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn foreign_owned_remote_directory_is_rejected_when_root_can_chown() {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let remote = dir.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    let name = std::ffi::CString::new(remote.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::chown(name.as_ptr(), 65534, !0) }, 0);
     let error = TunnelMode::load(dir.path()).unwrap_err();
     assert!(
         matches!(error, TunnelConfigError::Unsafe { .. }),
