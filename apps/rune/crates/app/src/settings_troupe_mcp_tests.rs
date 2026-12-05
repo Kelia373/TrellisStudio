@@ -165,11 +165,30 @@ fn a_read_that_allows_changes_again_lifts_the_view_only_latch() {
         Err(HttpError::Refused { code: "FORBIDDEN".into(), message: "view only".into(), status: 200 }),
     );
     assert!(rt.state.troupe_mcp.view_only());
+    rt.state.troupe_mcp_reload();
     reply(&mut rt, McpFetch::Read, status(true, true, true, false));
     assert!(!rt.state.troupe_mcp.view_only());
     let before = sent(&rt).len();
     tap(&mut rt, "setting-troupe-mcp-enabled-switch");
     assert_eq!(sent(&rt).len(), before + 1, "the switch sends again");
+}
+
+#[test]
+fn a_read_sent_before_a_refused_change_keeps_the_view_only_latch() {
+    let mut rt = open_page();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    rt.state.troupe_mcp_reload();
+    rt.state.troupe_mcp_update(json!({ "enabled": false }));
+    rt.state.troupe_mcp_fetched(
+        McpFetch::Change,
+        Err(HttpError::Refused { code: "FORBIDDEN".into(), message: "view only".into(), status: 200 }),
+    );
+    // The read sent before the refusal answers late, still saying canChange.
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    assert!(rt.state.troupe_mcp.view_only(), "an older read does not lift the latch");
+    rt.state.troupe_mcp_reload();
+    reply(&mut rt, McpFetch::Read, status(true, true, true, false));
+    assert!(!rt.state.troupe_mcp.view_only(), "a read sent after the refusal does");
 }
 
 #[test]
@@ -182,7 +201,7 @@ fn settings_the_host_could_not_save_offer_save_again() {
     tap(&mut rt, "troupe-mcp-save-again");
     assert_eq!(
         sent(&rt).last(),
-        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({ "enabled": true, "allowApprovals": false }))))
+        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({}))))
     );
 }
 
@@ -203,7 +222,7 @@ fn save_again_shows_next_to_the_error_of_a_change_that_was_not_saved() {
     tap(&mut rt, "troupe-mcp-save-again");
     assert_eq!(
         sent(&rt).last(),
-        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({ "enabled": true, "allowApprovals": true }))))
+        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({}))))
     );
 }
 

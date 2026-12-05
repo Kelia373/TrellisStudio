@@ -47,6 +47,13 @@ pub struct TroupeMcpUi {
     pub refused: bool,
     /// A read is out.
     pub reading: bool,
+    /// Reads sent and answered, numbered as React's `readSeq`: replies come
+    /// back in order, so the `n`th answer is read `n`.
+    pub reads_sent: u64,
+    pub reads_answered: u64,
+    /// The last read sent before a change was refused; only a later read
+    /// lifts the latch (React's `refusedAfter`).
+    pub refused_after: u64,
     /// When the shown page reads again.
     pub next_read: Option<f64>,
     /// The clients whose activity is open.
@@ -86,6 +93,7 @@ impl State {
 
     fn troupe_mcp_read(&mut self) {
         self.troupe_mcp.reading = true;
+        self.troupe_mcp.reads_sent += 1;
         self.troupe_mcp.next_read = Some(self.now + REFRESH_SECS);
         self.troupe_mcp_send(HttpRequest::get("/host/troupe-mcp"), McpFetch::Read);
     }
@@ -123,7 +131,9 @@ impl State {
             self.troupe_mcp.saving = self.troupe_mcp.saving.saturating_sub(1);
         } else {
             self.troupe_mcp.reading = false;
+            self.troupe_mcp.reads_answered += 1;
         }
+        let read = self.troupe_mcp.reads_answered;
         let parsed = result.map_err(failure_of).and_then(|v| {
             serde_json::from_value::<Status>(v)
                 .map_err(|_| Failure::new("BAD_REPLY", "The host sent a Troupe MCP status this version can't read."))
@@ -131,8 +141,9 @@ impl State {
         match parsed {
             Ok(status) => {
                 // The host lets this device change things again: drop the
-                // latch a refused change set.
-                if status.can_change {
+                // latch a refused change set, unless this read was sent
+                // before the refusal.
+                if status.can_change && (change || read > self.troupe_mcp.refused_after) {
                     self.troupe_mcp.refused = false;
                 }
                 self.troupe_mcp.status = Some(status);
@@ -144,6 +155,7 @@ impl State {
             }
             Err(failure) if change && failure.code == "FORBIDDEN" => {
                 self.troupe_mcp.refused = true;
+                self.troupe_mcp.refused_after = self.troupe_mcp.reads_sent;
                 self.troupe_mcp.change_error = None;
             }
             Err(failure) if change => {
@@ -439,12 +451,11 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
         let notice = toned_notice(t, "troupe-mcp-not-saved", Tone::Warning, &format!("{} {reason}", words::NOT_SAVED)).grow(1.0);
         let mut line = row().key("troupe-mcp-not-saved-row").w_full().gap(8.0).items_center().child(notice);
         if !view_only {
-            let (enabled, approvals) = (status.enabled, status.allow_approvals);
             // Locked while a change is out, as React disables it while saving.
             let save = Button::new("Save again").variant(ButtonVariant::Secondary).size(ButtonSize::Xs).disabled(locked).build(t).key("troupe-mcp-save-again");
-            line = line.child(if locked { save } else { save.on_press(move |s: &mut State| {
-                s.troupe_mcp_update(json!({ "enabled": enabled, "allowApprovals": approvals }));
-            }) });
+            // An empty change: the host saves the settings in effect, so a
+            // stale page cannot send back values changed since its last read.
+            line = line.child(if locked { save } else { save.on_press(|s: &mut State| s.troupe_mcp_update(json!({}))) });
         }
         out.push(line);
     }

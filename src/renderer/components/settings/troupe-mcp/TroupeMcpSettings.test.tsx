@@ -144,9 +144,7 @@ describe('TroupeMcpSettings', () => {
       await screen.findByText(/were not saved, so they reset when Troupe restarts: disk full/)
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Save again' }))
-    await waitFor(() =>
-      expect(api.updateSettings).toHaveBeenCalledWith({ enabled: true, allowApprovals: false })
-    )
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({}))
   })
 
   it('offers Save again next to the error of a change that was not saved', async () => {
@@ -167,9 +165,7 @@ describe('TroupeMcpSettings', () => {
       data: status({ allowApprovals: true, notSaved: 'disk full' })
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Save again' }, { timeout: 7000 }))
-    await waitFor(() =>
-      expect(api.updateSettings).toHaveBeenLastCalledWith({ enabled: true, allowApprovals: true })
-    )
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({}))
   }, 10000)
 
   it('names a local listener that could not start', async () => {

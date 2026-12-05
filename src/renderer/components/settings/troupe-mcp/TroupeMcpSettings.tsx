@@ -230,9 +230,9 @@ export function TroupeMcpSettings(): React.JSX.Element {
                 variant="secondary"
                 size="xs"
                 disabled={saving}
-                onClick={() =>
-                  void update({ enabled: status.enabled, allowApprovals: status.allowApprovals })
-                }
+                // An empty change: the host saves the settings in effect, so a
+                // stale page cannot send back values changed since its last read.
+                onClick={() => void update({})}
               >
                 Save again
               </Button>
