@@ -162,7 +162,7 @@ fn edge_margin<'a>(mut lines: impl Iterator<Item = &'a str>, top: bool) -> f32 {
     let line = line.trim_start();
     let hashes = line.bytes().take_while(|&b| b == b'#').count();
     let rule = line.len() >= 3
-        && [b'-', b'*', b'_'].iter().any(|&m| line.bytes().all(|b| b == m || b == b' ') && line.bytes().filter(|&b| b == m).count() >= 3);
+        && b"-*_".iter().any(|&m| line.bytes().all(|b| b == m || b == b' ') && line.bytes().filter(|&b| b == m).count() >= 3);
     let list = line.starts_with(['-', '*', '+']) && line[1..].starts_with(' ')
         || line.split_once(['.', ')']).is_some_and(|(n, rest)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' '));
     let (mt, mb) = if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
