@@ -51,3 +51,10 @@ fn the_unassigned_sentinel_names_no_project() {
     assert_eq!(chats.get("legacy").and_then(Chat::project), None);
     assert_eq!(chats.get("new").and_then(Chat::project), Some("matrix-alpha"));
 }
+
+#[test]
+fn a_label_blank_by_string_trim_reads_new_chat() {
+    let chat = |title: &str| Chat { title: title.to_owned(), ..reply().remove(0) };
+    assert_eq!(chat("\u{feff} ").label(), "New chat", "String.trim strips U+FEFF");
+    assert_eq!(chat("\u{85}").label(), "\u{85}", "and keeps U+0085, as the rename does");
+}

@@ -173,6 +173,6 @@ pub(crate) fn short_date_in<Tz: chrono::TimeZone>(ms: f64, now_ms: f64, tz: &Tz)
     if at.year() == now.year() { format!("{name} {}", at.day()) } else { format!("{name} {}, {}", at.day(), at.year()) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "ids_tests.rs"]
 mod tests;

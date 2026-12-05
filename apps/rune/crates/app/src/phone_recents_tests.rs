@@ -100,6 +100,24 @@ fn an_open_chat_that_cannot_resume_counts_without_a_host_request() {
 }
 
 #[test]
+fn a_parked_projects_open_chat_still_counts_for_that_project() {
+    let mut s = seeded(&[("c1", Some("p-a"), 1.0), ("c2", Some("p-a"), 2.0)], json!({}));
+    s.open_chat("c2");
+    let session = json!({
+        "id": "c2", "agentId": "a1", "status": "closed", "title": "Title c2", "activeTurn": false,
+        "openTurnId": null, "projectId": "p-a", "lastError": "Resume failed: agent exited"
+    });
+    s.chat.acp.sessions.insert("c2".into(), serde_json::from_value(session).expect("a session"));
+    // Alpha's tree parks (another project shows); the tree on screen no longer has c2.
+    let parked = s.workspace.store.tree.clone();
+    s.workspace.store.parked_trees.insert("p-a".into(), parked);
+    let tab = crate::phone_recents::open_chat_tabs(&s).into_iter().find(|(_, id)| id == "c2").expect("c2's tab").0;
+    s.workspace.step(model::workspace::Event::RemoveTab(tab));
+    assert!(crate::phone_recents::open_chat_tabs(&s).iter().all(|(_, id)| id != "c2"));
+    assert_eq!(s.needs_you_chats().get("c2").map(String::as_str), Some("p-a"));
+}
+
+#[test]
 fn a_chat_not_open_here_needs_the_host_request() {
     let mut s = seeded(&[("c1", Some("p-a"), 1.0), ("c2", Some("p-a"), 2.0)], json!({}));
     let session = json!({

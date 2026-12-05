@@ -66,10 +66,10 @@ impl Chat {
         self.project_id.as_deref().filter(|p| !p.is_empty() && *p != UNASSIGNED_PROJECT)
     }
 
-    /// The title a row shows; an untitled chat reads "New chat".
+    /// The title a row shows; an untitled chat (blank by `String.trim`) reads "New chat".
     #[must_use]
     pub fn label(&self) -> &str {
-        if self.title.trim().is_empty() {
+        if crate::js_trim(&self.title).is_empty() {
             "New chat"
         } else {
             &self.title

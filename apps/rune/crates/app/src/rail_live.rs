@@ -128,10 +128,13 @@ impl State {
     }
 
     /// Every needs-you chat, with its project (`needsYouChats`): the host's records and this
-    /// client's open chat tabs.
+    /// client's open chat tabs, parked projects' included.
     pub(crate) fn needs_you_chats(&self) -> BTreeMap<String, String> {
-        let open: BTreeSet<String> = model::workspace::leaves(self.workspace.root())
-            .into_iter()
+        // The tree on screen and every parked project's tree: a parked project keeps its chats
+        // open (`retainedByProject`).
+        let open: BTreeSet<String> = std::iter::once(self.workspace.root())
+            .chain(self.workspace.store.parked_trees.values().map(|tree| &tree.root))
+            .flat_map(model::workspace::leaves)
             .flat_map(|leaf| leaf.tabs.iter())
             .filter_map(|tab| match tab {
                 Tab::AgentChat { session_id, .. } => Some(session_id.clone()),
