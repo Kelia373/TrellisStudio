@@ -753,6 +753,7 @@ impl RemoteServerState {
     /// The bare public URL currently attached to the running server, without
     /// the share-token fragment. Used by host-local callers that need the
     /// stable remote destination rather than the copyable share link.
+    #[allow(dead_code)]
     pub fn current_public_url(&self) -> Option<String> {
         self.inner
             .lock()

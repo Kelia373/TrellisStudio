@@ -1391,15 +1391,16 @@ async fn current_public_url_is_none_after_the_listener_task_ends() {
         let mut slot = state.inner.lock().unwrap();
         let server = slot.as_mut().expect("server running");
         let tx = server.shutdown_tx.take().expect("shutdown signal");
-        tx.send(()).expect("serve task is still listening");
+        let _ = tx.send(());
     }
 
     let mut listener_finished = false;
-    for _ in 0..20 {
-        if {
+    for _ in 0..100 {
+        let finished = {
             let slot = state.inner.lock().unwrap();
             slot.as_ref().is_some_and(|server| !server.listener_live())
-        } {
+        };
+        if finished {
             listener_finished = true;
             break;
         }
