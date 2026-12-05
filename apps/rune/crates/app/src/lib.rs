@@ -115,6 +115,7 @@ mod first_run_view;
 #[cfg(test)]
 mod first_run_tests;
 mod phone_files;
+mod phone_recents;
 mod phone_terminals;
 #[cfg(test)]
 mod explorer_host_tests;
@@ -663,6 +664,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= mention_search_changed;
     state.custom_agent_icon_tick();
     state.subagents_tick();
+    state.approval_guard_tick(tx.window_visible());
     changed |= state.chat_tick(tx);
     state.note_composer_focus(tx.focused());
     state.notes_tick();

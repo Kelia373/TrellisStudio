@@ -207,6 +207,8 @@ impl State {
             crate::phone::MORE | crate::phone::PROJECTS | crate::phone::RECENTS => {
                 self.phone.drag = ui::overlay::SheetDrag::default();
                 if key == crate::phone::RECENTS {
+                    // Its rename field ends as a blur would: a real new title is kept.
+                    self.recents_end_rename(true);
                     self.phone.chat = None;
                 }
             }

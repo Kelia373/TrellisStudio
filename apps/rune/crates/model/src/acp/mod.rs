@@ -15,6 +15,9 @@ pub mod answer;
 #[cfg(test)]
 mod answer_tests;
 pub mod approvals;
+pub mod asking;
+#[cfg(test)]
+mod asking_tests;
 mod auth_retry;
 #[cfg(test)]
 mod auth_retry_tests;

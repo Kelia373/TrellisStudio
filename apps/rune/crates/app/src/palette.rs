@@ -196,7 +196,7 @@ fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
         .chats
         .list
         .iter()
-        .filter(|c| c.kind.as_deref() == Some("quick"))
+        .filter(|c| c.is_quick())
         .map(|c| QuickChat {
             id: c.session_id.clone(),
             title: if c.title.is_empty() { UNTITLED.to_owned() } else { c.title.clone() },
