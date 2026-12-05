@@ -52,11 +52,11 @@ fn an_agent_that_deletes_forgets_first_then_the_history_then_the_chat() {
     let mut state = state(true);
     let fx = run(&mut state, Event::DeleteHistorySession("s1".into()));
     let forget = Effect::DeleteAgentSession { agent_id: "agent-1".into(), session_id: "s1".into() };
-    assert_eq!(host_calls(&fx), [forget.clone()]);
+    assert_eq!(host_calls(&fx), std::slice::from_ref(&forget));
     // A refused `session/delete` only logs: the history still goes.
     let fx = run(&mut state, Event::SessionCommandFailed(forget, "unsupported".into()));
     let payload = Effect::DeleteSessionPayload { session_id: "s1".into() };
-    assert_eq!(host_calls(&fx), [payload.clone()]);
+    assert_eq!(host_calls(&fx), std::slice::from_ref(&payload));
     assert_eq!(indexed(&state), ["s1", "s2"]);
     let fx = run(&mut state, Event::SessionCommandDone(payload, Value::Bool(true)));
     assert_eq!(

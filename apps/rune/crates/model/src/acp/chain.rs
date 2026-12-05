@@ -97,13 +97,12 @@ impl<'a> ChainIndex<'a> {
         let mut ancestors = Vec::new();
         let mut seen = BTreeSet::from([id]);
         let mut current = id;
-        loop {
-            let Some(source) = self.by_id.get(current).and_then(|entry| source_of(entry)) else {
-                break;
-            };
-            let Some((&source, _)) = self.by_id.get_key_value(source) else {
-                break;
-            };
+        while let Some((&source, _)) = self
+            .by_id
+            .get(current)
+            .and_then(|entry| source_of(entry))
+            .and_then(|source| self.by_id.get_key_value(source))
+        {
             if source == current
                 || seen.contains(source)
                 || self.cycle_members.contains(source)
