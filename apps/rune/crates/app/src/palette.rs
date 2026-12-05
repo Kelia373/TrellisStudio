@@ -214,23 +214,8 @@ fn chat_rows(s: &State) -> Vec<(Heading, Row)> {
     };
     let meta = |c: &ChatCard| {
         let started_by = s
-            .chats
-            .get(&c.id)
-            .and_then(|chat| {
-                model::chat_activity::started_by_label(chat.started_by.as_deref(), |id| {
-                    s.chats.get(id).map(|parent| parent.label().to_owned()).or_else(|| {
-                        s.chat
-                            .acp
-                            .session_index
-                            .iter()
-                            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
-                            .and_then(|entry| entry.get("title"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-                })
-            })
-            .or_else(|| s.chat_started_by(&c.id));
+            .chat_started_by(&c.id)
+            .or_else(|| s.chats.get(&c.id).and_then(|chat| chat.started_by.as_deref()).and_then(|parent| s.started_by_parent(parent)));
         [c.agent_name.as_deref(), (!c.branch.is_empty()).then_some(c.branch.as_str()), started_by.as_deref()]
             .into_iter()
             .flatten()

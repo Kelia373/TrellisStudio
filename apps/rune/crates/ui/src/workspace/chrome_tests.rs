@@ -106,6 +106,7 @@ fn a_working_chat_tab_spins_draws_the_live_edge_and_speaks_its_status() {
     });
     let status = element(&rt, "tab-status-chat-s1").expect("the status slot");
     assert_eq!(status.label.as_deref(), Some("Working"));
+    assert!(element(&rt, "tab-spinner-chat-s1").is_some(), "the Working slot draws the spinner");
     assert!(element(&rt, "tab-live-chat-s1").is_some(), "the live edge");
     let tab = element(&rt, "tab-chat-s1").expect("the tab");
     assert_eq!(tab.label.as_deref(), Some("My Chat, Working"));
@@ -128,6 +129,7 @@ fn needs_you_and_new_activity_use_their_own_dots_and_spoken_names() {
         Some("My Chat, Needs you")
     );
     assert!(element(&rt, "tab-live-chat-s1").is_none());
+    assert!(element(&rt, "tab-spinner-chat-s1").is_none(), "Needs you replaces the spinner");
     let live_region = element(&rt, "tab-status-live-chat-s1").expect("the persistent live region");
     assert_eq!(live_region.role, "status");
     assert_eq!(live_region.label.as_deref(), Some("Needs you"));

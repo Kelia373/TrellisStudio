@@ -122,7 +122,7 @@ fn chat_status<S>(ctx: &Ctx<'_, S>, tab: &Tab) -> Option<El> {
     let c = &ctx.t.colors;
     let glyph = match status {
         ChatTabStatus::NeedsYou => icon(&i::CIRCLE_DOT, 12.0).color(c.warning).a11y_hidden(),
-        ChatTabStatus::Working => crate::Spinner::new().size(12.0).decorative().build(c.muted_foreground, ctx.still),
+        ChatTabStatus::Working => crate::Spinner::new().size(12.0).decorative().build(c.muted_foreground, ctx.still).key(format!("tab-spinner-{}", tab.id())),
         ChatTabStatus::NewActivity => el().size(8.0, 8.0).radius(4.0).fill(c.primary_fill).a11y_hidden(),
         ChatTabStatus::Idle => return None,
     };

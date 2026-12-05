@@ -371,6 +371,8 @@ fn a_chat_tab_reads_host_activity_and_local_unrecoverable_close_as_status() {
     s.chat.acp.sessions.get_mut("chat-1").expect("the live session").rest.insert("projectId".into(), json!("p-a"));
     s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "busy": true })).unwrap();
     assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::Working);
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "busy": true, "unread": true })).unwrap();
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::Working, "Working outranks New activity");
     s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "unread": true })).unwrap();
     assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NewActivity);
     s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "busy": true, "unread": true, "needsYou": true })).unwrap();

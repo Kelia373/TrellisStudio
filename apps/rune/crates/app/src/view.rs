@@ -271,7 +271,7 @@ pub(crate) fn workspace_chat_tab(s: &State, session_id: &str) -> ui::workspace::
 
     let session = s.chat.acp.sessions.get(session_id);
     let error = session.and_then(|session| session.last_error.as_ref().and_then(Option::as_deref));
-    let in_project = session.and_then(|session| session.rest.get("projectId")).and_then(serde_json::Value::as_str).is_some_and(|p| !p.is_empty());
+    let in_project = session.is_some() && s.chat.acp.session_project_id(session_id).is_some();
     let cannot_resume = session.is_some_and(|session| {
         session.status == model::acp::types::SessionStatus::Closed
             && (model::acp::queries::is_resume_failure_error(error) || error == Some(crate::chat_lifecycle::CODEX_SIGNED_OUT))

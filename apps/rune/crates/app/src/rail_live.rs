@@ -180,6 +180,11 @@ impl State {
     /// "Started by <title>" for a chat another chat's agent started.
     pub(crate) fn chat_started_by(&self, session_id: &str) -> Option<String> {
         let parent = self.index_entry(session_id)?.get("startedBy")?.as_str()?;
+        self.started_by_parent(parent)
+    }
+
+    /// "Started by <title>" for a known parent chat id: its index title, else its listed label.
+    pub(crate) fn started_by_parent(&self, parent: &str) -> Option<String> {
         model::chat_activity::started_by_label(Some(parent), |id| {
             let title = self.index_entry(id).and_then(|e| e.get("title")).and_then(Value::as_str).map(str::to_owned);
             title.or_else(|| self.chats.get(id).map(|c| c.label().to_owned()))
