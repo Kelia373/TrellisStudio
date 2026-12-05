@@ -383,7 +383,7 @@ impl State {
             self.fetch_skills(host);
         }
         if trigger.as_ref().is_some_and(|t| t.kind == TriggerKind::Mention) {
-            self.ensure_mention_recents(host);
+            self.ensure_mention_recents(host, true);
         }
         self.sync_mention_search(host);
     }
@@ -554,8 +554,7 @@ impl State {
 
     /// `filesystemApi.readDirectory` for an Explorer folder; a ready listing is kept.
     fn read_listing(&mut self, host: &Host, dir: String) {
-        // A ready listing is kept, and a read still out answers for this show too.
-        if matches!(self.composer.listings.get(&dir), Some(Listing::Ready(_) | Listing::Loading)) {
+        if matches!(self.composer.listings.get(&dir), Some(Listing::Ready(_))) {
             return;
         }
         let root = menu::normalize_root(&self.root_of(host).unwrap_or_default());

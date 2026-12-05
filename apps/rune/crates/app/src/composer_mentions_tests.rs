@@ -4,7 +4,7 @@ use troupe_protocol::ws::{WsError, WsRequestType};
 use ui::composer::menu::{self, Item, Row};
 
 use crate::composer::Host;
-use crate::composer_mentions::{MentionRecents, mention_recents_partition, mention_search_path};
+use crate::composer_mentions::{MentionRecents, mention_recents_partition, mention_search_path, rebase_recent};
 use crate::tests::loaded;
 
 fn chat() -> (crate::State, Host) {
@@ -395,6 +395,8 @@ fn a_failed_recents_read_stays_unresolved_and_retries_before_any_write() {
     );
     assert!(recents_writes(&s).is_empty(), "a failed read never writes the picks over the stored history");
     assert!(!s.composer.mention_recents[&partition].loaded);
+    s.ensure_mention_recents(&host, false);
+    assert_eq!(scoped_reads(&s), 1, "the search poll does not retry a failed read");
     s.draft_mut(&host).edit.insert(" @");
     s.composer_changed(&host);
     assert_eq!(scoped_reads(&s), 2, "the next menu open reads the stored history again");
@@ -441,4 +443,19 @@ fn a_recent_picked_from_another_roots_listing_is_stored_relative_to_this_compose
     let stored = menu::recents_value(entries);
     let parsed = menu::parse_recent_entries(&stored, "/w/alpha/src").expect("stored recents parse");
     assert_eq!(parsed[0].abs_path, "/w/alpha/src/main.rs", "the reloaded recent points at the picked file");
+}
+
+#[test]
+fn the_composers_own_folder_is_not_stored_as_a_recent() {
+    let folder = menu::Entry {
+        name: "src".into(),
+        rel_path: "src".into(),
+        abs_path: "/w/alpha/src/".into(),
+        dir: true,
+        ignored: false,
+    };
+    assert_eq!(rebase_recent(&folder, "/w/alpha/src"), None, "no relative path to store");
+    assert_eq!(rebase_recent(&folder, "/w/alpha").map(|e| e.rel_path), Some("src".to_owned()));
+    let outside = menu::Entry { abs_path: "/x/y/".into(), ..folder.clone() };
+    assert_eq!(rebase_recent(&outside, "/w/alpha"), Some(outside.clone()));
 }

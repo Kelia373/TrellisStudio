@@ -67,13 +67,14 @@ fn partition_cwd(partition: &str) -> &str {
 
 /// The entry's relative path against this composer's folder: a shared listing or search hit
 /// may have been read under another composer's root, and recents store the relative path.
-pub(crate) fn rebase_recent(entry: &Entry, cwd: &str) -> Entry {
+/// The composer's own folder has no relative path to store, so it is not kept as a recent.
+pub(crate) fn rebase_recent(entry: &Entry, cwd: &str) -> Option<Entry> {
     let root = menu::normalize_root(cwd);
-    let rel = entry.abs_path.strip_prefix(&root).and_then(|rest| rest.strip_prefix('/'));
-    match rel.map(|rest| rest.trim_end_matches('/')).filter(|rest| !rest.is_empty()) {
-        Some(rel) => Entry { rel_path: rel.to_owned(), ..entry.clone() },
-        None => entry.clone(),
-    }
+    let Some(rest) = entry.abs_path.strip_prefix(&root).and_then(|rest| rest.strip_prefix('/')) else {
+        return Some(entry.clone());
+    };
+    let rel = rest.trim_end_matches('/');
+    (!rel.is_empty()).then(|| Entry { rel_path: rel.to_owned(), ..entry.clone() })
 }
 
 /// The mention filename-search route. Both query parts are URI-encoded exactly as the web
@@ -104,10 +105,11 @@ impl State {
     }
 
     /// Reads this device's scoped recents once when a mention menu can show them.
-    pub(crate) fn ensure_mention_recents(&mut self, host: &Host) {
+    /// `retry` (user input or a pick, never the search poll) reads again after a failure.
+    pub(crate) fn ensure_mention_recents(&mut self, host: &Host, retry: bool) {
         let Some(partition) = self.mention_partition(host) else { return };
         match self.composer.mention_recents.get_mut(&partition) {
-            Some(recents) if recents.failed => {
+            Some(recents) if recents.failed && retry => {
                 log::info!("[composer] retrying the mention recents read");
                 recents.failed = false;
             }
@@ -198,8 +200,8 @@ impl State {
     /// `pushRecent` plus its device-local write when a file or folder pill is picked.
     pub(crate) fn push_mention_recent(&mut self, host: &Host, entry: &Entry) {
         let Some(partition) = self.mention_partition(host) else { return };
-        self.ensure_mention_recents(host);
-        let entry = rebase_recent(entry, partition_cwd(&partition));
+        self.ensure_mention_recents(host, true);
+        let Some(entry) = rebase_recent(entry, partition_cwd(&partition)) else { return };
         let recents = self.composer.mention_recents.entry(partition.clone()).or_default();
         recents.entries = menu::push_recent(&recents.entries, &entry);
         if !recents.loaded {
@@ -269,7 +271,7 @@ impl State {
         let mut next = None;
         for host in hosts {
             if self.open_trigger(&host).is_some_and(|trigger| trigger.kind == TriggerKind::Mention) {
-                self.ensure_mention_recents(&host);
+                self.ensure_mention_recents(&host, false);
             }
             changed |= self.sync_mention_search(&host);
             let fire = self
