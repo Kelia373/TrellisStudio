@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering;
 use crate::web::auth;
 use crate::web::config::BindMode;
 use crate::web::fs_api::{self, IpcBody};
+use crate::web::host_policy;
 use crate::web::server_config_file::{
     self, ServerSetupAnswers, SetupFieldErrors,
 };
@@ -353,6 +354,53 @@ fn post_restart_public_bind_token(state_dir: &std::path::Path) -> Result<String,
 }
 
 
+/// Tunnel administration changes the host's public ingress, so the write
+/// predicate is not enough: even `--allow-remote-writes` and a bearer token
+/// stay view-only here. Restricted administrator policies refuse outright;
+/// otherwise only a direct-loopback request carrying the verified host-local
+/// credential may proceed.
+fn tunnel_policy_refusal(
+    remote_policy: host_policy::RemotePolicy,
+) -> Option<IpcBody<serde_json::Value>> {
+    if remote_policy.is_off() {
+        return Some(IpcBody::err(
+            host_policy::RemotePolicyError.to_string(),
+            host_policy::REMOTE_POLICY_OFF_CODE,
+        ));
+    }
+    if remote_policy.forces_view_only() {
+        return Some(IpcBody::err(
+            "administrator policy makes this connection read-only",
+            "FORBIDDEN",
+        ));
+    }
+    None
+}
+
+fn tunnel_admin_refusal(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    state: &AppState,
+    remote_policy: host_policy::RemotePolicy,
+) -> Option<IpcBody<serde_json::Value>> {
+    if let Some(refusal) = tunnel_policy_refusal(remote_policy) {
+        return Some(refusal);
+    }
+    if fs_api::host_local_http_proof(peer, headers, state) {
+        return None;
+    }
+    tracing::warn!(
+        target: "termul::web::router",
+        route = "/server/tunnel",
+        peer = %peer,
+        "tunnel administration refused without direct host-local proof",
+    );
+    Some(IpcBody::err(
+        "changing the public tunnel requires the host-local desktop client",
+        "FORBIDDEN",
+    ))
+}
+
 // POST keeps the browser Origin available for the ungated reverse-proxy guard.
 pub(super) async fn server_tunnel_status(
     State(state): State<AppState>,
@@ -388,9 +436,7 @@ pub(super) async fn server_tunnel_post(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if let Some(forbidden) = fs_api::check_local_only::<serde_json::Value>(
-        peer, state.allow_remote_writes, state.shared_live_writes_denied, "/server/tunnel",
-    ) {
+    if let Some(forbidden) = tunnel_admin_refusal(peer, &headers, &state, host_policy::current()) {
         return Json(forbidden).into_response();
     }
     let Some(listeners) = state.relay.listeners() else {
@@ -412,3 +458,7 @@ pub(super) async fn server_tunnel_post(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "server_config_tests.rs"]
+mod tests;

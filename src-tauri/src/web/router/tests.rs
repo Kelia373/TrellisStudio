@@ -2198,3 +2198,171 @@ async fn tunnel_save_refuses_ungated_proxy_origin_without_persisting() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(!state_dir.path().join("remote/routes.json").exists());
 }
+
+const TUNNEL_HOST_LOCAL_CREDENTIAL: &str = "tunnel-host-local-test-credential";
+const TUNNEL_BEARER: &str = "tunnel-remote-bearer";
+
+fn tunnel_test_auth() -> Arc<WebAuth> {
+    let gate = WebAuth::new(crate::web::auth::WebAuthToken::new(TUNNEL_BEARER).expect("non-empty"));
+    gate.set_host_local_credential(
+        crate::web::auth::WebAuthToken::new(TUNNEL_HOST_LOCAL_CREDENTIAL).expect("non-empty"),
+    );
+    Arc::new(gate)
+}
+
+fn standalone_router_with_tunnel_controls(
+    dir: &Path,
+    state_dir: &Path,
+    web_auth: Option<Arc<WebAuth>>,
+    allow_remote_writes: bool,
+) -> (Router, Arc<crate::web::listeners_api::Listeners>) {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let pty = crate::web::test_pty_manager();
+    let relay = Arc::new(WsRelaySink::new());
+    let registry = Arc::new(crate::web::project_registry::ProjectRegistry::new());
+    let store = Arc::new(
+        WebStore::open(
+            state_dir.join("store.json"),
+            crate::web::store::StorePolicy::default(),
+        )
+        .expect("open test web store"),
+    );
+    let listeners = Arc::new(crate::web::listeners_api::Listeners::new(
+        crate::web::listeners_api::ListenerParts {
+            acp: Arc::clone(&acp),
+            pty: Arc::clone(&pty),
+            relay: Arc::clone(&relay),
+            registry: Arc::clone(&registry),
+            acp_catalog: None,
+            acp_install: None,
+            store,
+            state_dir: state_dir.to_path_buf(),
+            allow_remote_writes,
+            remote_policy: crate::web::host_policy::current(),
+            rune_client: crate::web::assets::rune::RuneClient::Off,
+        },
+    ));
+    relay.set_listeners(Some(Arc::clone(&listeners)));
+    let app = router_with_static(
+        acp,
+        pty,
+        relay,
+        registry,
+        dir,
+        allow_remote_writes,
+        false,
+        web_auth,
+        OriginPolicy::default(),
+        Some(admin_ctx(state_dir)),
+    );
+    (app, listeners)
+}
+
+fn tunnel_save_request(peer: SocketAddr, host_local: bool, proxied: bool) -> Request<Body> {
+    let builder = Request::builder()
+        .method("POST")
+        .uri("/server/tunnel")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {TUNNEL_BEARER}"))
+        .extension(ConnectInfo(peer));
+    let builder = if host_local {
+        builder.header(
+            troupe_protocol::HOST_LOCAL_HEADER,
+            TUNNEL_HOST_LOCAL_CREDENTIAL,
+        )
+    } else {
+        builder
+    };
+    let builder = if proxied {
+        builder.header("x-forwarded-for", "203.0.113.8")
+    } else {
+        builder
+    };
+    builder
+        .body(Body::from(r#"{"mode":"external","url":"https://x.example"}"#))
+        .expect("build tunnel save request")
+}
+
+#[tokio::test]
+async fn tunnel_save_refuses_a_proxied_loopback_bearer() {
+    let dir = TempDir::new("tunnel-save-proxied-static");
+    let state_dir = TempDir::new("tunnel-save-proxied-state");
+    let (app, listeners) = standalone_router_with_tunnel_controls(
+        dir.path(),
+        state_dir.path(),
+        Some(tunnel_test_auth()),
+        true,
+    );
+    let bearer_only = app
+        .clone()
+        .oneshot(
+            tunnel_save_request(SocketAddr::from(([127, 0, 0, 1], 54321)), false, true),
+        )
+        .await
+        .expect("router response");
+    let parsed = body_json(bearer_only).await;
+    assert_eq!(parsed["success"], false, "{parsed}");
+    assert_eq!(parsed["code"], "FORBIDDEN");
+
+    let proxied_host_local = app
+        .oneshot(
+            tunnel_save_request(SocketAddr::from(([127, 0, 0, 1], 54321)), true, true),
+        )
+        .await
+        .expect("router response");
+    let parsed = body_json(proxied_host_local).await;
+    assert_eq!(parsed["success"], false, "{parsed}");
+    assert_eq!(parsed["code"], "FORBIDDEN");
+    assert!(!state_dir.path().join("remote/routes.json").exists());
+    listeners.stop_all().await;
+}
+
+#[tokio::test]
+async fn tunnel_save_refuses_host_local_proof_from_a_non_loopback_peer() {
+    let dir = TempDir::new("tunnel-save-remote-static");
+    let state_dir = TempDir::new("tunnel-save-remote-state");
+    let (app, listeners) = standalone_router_with_tunnel_controls(
+        dir.path(),
+        state_dir.path(),
+        Some(tunnel_test_auth()),
+        true,
+    );
+    let response = app
+        .oneshot(tunnel_save_request(
+            SocketAddr::from(([192, 0, 2, 8], 54321)),
+            true,
+            false,
+        ))
+        .await
+        .expect("router response");
+    let parsed = body_json(response).await;
+    assert_eq!(parsed["success"], false, "{parsed}");
+    assert_eq!(parsed["code"], "FORBIDDEN");
+    assert!(!state_dir.path().join("remote/routes.json").exists());
+    listeners.stop_all().await;
+}
+
+#[tokio::test]
+async fn tunnel_save_allows_the_host_local_header_from_direct_loopback() {
+    let dir = TempDir::new("tunnel-save-hostlocal-static");
+    let state_dir = TempDir::new("tunnel-save-hostlocal-state");
+    let (app, listeners) = standalone_router_with_tunnel_controls(
+        dir.path(),
+        state_dir.path(),
+        Some(tunnel_test_auth()),
+        false,
+    );
+    let response = app
+        .oneshot(tunnel_save_request(
+            SocketAddr::from(([127, 0, 0, 1], 54321)),
+            true,
+            false,
+        ))
+        .await
+        .expect("router response");
+    let parsed = body_json(response).await;
+    assert_eq!(parsed["success"], true, "{parsed}");
+    assert_eq!(parsed["data"]["tunnelMode"]["mode"], "external");
+    assert!(state_dir.path().join("remote/routes.json").exists());
+    listeners.stop_all().await;
+}
