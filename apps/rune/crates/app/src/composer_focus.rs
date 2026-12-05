@@ -14,7 +14,7 @@ use rune::Tx;
 
 use crate::{Route, State};
 use crate::composer::Host;
-use crate::new_chat::QuickView;
+use crate::new_chat::{QUICK, QuickView};
 
 #[derive(Default)]
 pub struct FocusOnShowUi {
@@ -77,10 +77,35 @@ impl State {
         }
     }
 
+    /// Whether `host`'s composer is on screen in the current state, not only in the last frame: a
+    /// poll can switch tabs (a deferred open) before the frame that draws the switch.
+    fn composer_on_screen(&self, host: &Host) -> bool {
+        if self.main_replaced() {
+            return false;
+        }
+        match host {
+            Host::Chat(id) => self.visible_chats().contains(id),
+            Host::Launcher(project) if project == QUICK => {
+                matches!(self.new_chat.quick, Some(QuickView::Launcher | QuickView::Starting))
+            }
+            Host::Launcher(project) => {
+                self.new_chat.quick.is_none()
+                    && self.workspace.launcher_pane().is_some()
+                    && self.workspace.project() == Some(project.as_str())
+            }
+        }
+    }
+
     /// Whether `focused` is a field the user types in that is still on screen, outside `host`:
-    /// another composer drawn last frame, or a visible terminal.
+    /// another composer drawn last frame that still shows, or a visible terminal.
     fn typing_outside(&self, focused: &str, host: &Host) -> bool {
-        let composer = self.composer.attach.shown.borrow().iter().any(|h| h != host && focused == format!("{}-field", h.key()));
+        let composer = self
+            .composer
+            .attach
+            .shown
+            .borrow()
+            .iter()
+            .any(|h| h != host && focused == format!("{}-field", h.key()) && self.composer_on_screen(h));
         composer
             || self.visible_tabs().into_iter().any(|tab| {
                 matches!(tab, Tab::Terminal { terminal_id, .. } if focused == format!("terminal-surface-{terminal_id}"))

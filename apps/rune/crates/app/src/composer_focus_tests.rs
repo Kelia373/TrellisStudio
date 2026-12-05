@@ -219,3 +219,23 @@ fn a_quick_chat_the_snapshots_page_covered_focuses_its_composer_when_it_shows_ag
     poll(&mut rt);
     assert_eq!(focused(&mut rt), Some(field("quick-1")), "React remounts QuickChatMain after Snapshots");
 }
+
+#[test]
+fn a_tab_switch_in_the_same_poll_does_not_count_the_hidden_composer_as_in_use() {
+    let mut rt = showing_chat((1280.0, 800.0));
+    poll(&mut rt);
+    crate::tests::tap(&mut rt, &field("chat-1"));
+    assert_eq!(focused(&mut rt), Some(field("chat-1")));
+
+    // A poll opens chat-2 over chat-1 (a deferred open, say) and runs the focus step before any
+    // frame draws the switch: the last frame still listed chat-1's composer.
+    rt.update_if(|s, tx| {
+        install(s, "chat-2");
+        s.workspace.step(Event::AddAgentChatTab("chat-2".into(), None));
+        s.composer_focus_on_show(tx);
+        true
+    });
+    rt.frame(0.3);
+    rt.frame(0.35);
+    assert_eq!(focused(&mut rt), Some(field("chat-2")), "chat-1's composer hid with its tab");
+}
