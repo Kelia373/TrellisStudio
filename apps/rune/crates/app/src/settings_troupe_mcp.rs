@@ -218,7 +218,7 @@ fn endpoint(s: &State, t: &'static Tokens, status: &Status) -> El {
 fn client_row(s: &State, t: &'static Tokens, client: &Client, activity: &[Activity], can_change: bool) -> El {
     let c = &t.colors;
     let open = s.troupe_mcp.open.contains(&client.id);
-    let mut name = row().key("client-name").gap(8.0).items_baseline().min_w(0.0).child(text(client.name.clone()).font(sans(14.0, 400.0, 20.0)).color(c.foreground).single_line().truncate());
+    let mut name = row().key("client-name").gap(8.0).items_center().min_w(0.0).child(text(client.name.clone()).font(sans(14.0, 400.0, 20.0)).color(c.foreground).single_line().truncate());
     if let Some(version) = &client.version {
         name = name.child(text(version.clone()).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground));
     }
@@ -281,7 +281,7 @@ fn client_row(s: &State, t: &'static Tokens, client: &Client, activity: &[Activi
                     row()
                         .key(format!("call{i}"))
                         .gap(12.0)
-                        .items_baseline()
+                        .items_center()
                         .child(row().w(48.0).child(text(crate::ids::clock_time(a.at_ms)).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground)))
                         .child(row().w(144.0).child(text(words::tool_label(&a.tool).to_owned()).font(sans(12.0, 400.0, 16.0)).color(c.foreground).single_line().truncate()))
                         .child(row().grow(1.0).min_w(0.0).child(text(a.thread_id.clone().unwrap_or_default()).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate()))
