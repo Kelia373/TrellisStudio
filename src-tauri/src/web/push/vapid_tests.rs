@@ -78,3 +78,13 @@ fn unicode_origin_audience() {
     let claims: serde_json::Value = serde_json::from_slice(&B64.decode(claims).unwrap()).unwrap();
     assert_eq!(claims["aud"], "https://bücher.example");
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_remote_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(target.path(), dir.path().join("remote")).unwrap();
+    assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:a@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::UnsafeFile)));
+    assert!(!target.path().join("vapid.json").exists());
+}

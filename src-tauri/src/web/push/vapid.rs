@@ -25,8 +25,8 @@ impl VapidKey {
     pub fn load_or_create(state: &Path, subject: &str) -> Result<Self, Error> {
         let contact = reqwest::Url::parse(subject)?;
         if !matches!(contact.scheme(), "mailto" | "https") { return Err("invalid VAPID subject".into()); }
-        let dir = state.join("remote");
-        fs::create_dir_all(&dir)?;
+        let dir = crate::web::auth::persistence::remote(state)
+            .map_err(|_| PersistenceError::UnsafeFile)?;
         let path = dir.join("vapid.json");
         if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             let key = SigningKey::generate();
