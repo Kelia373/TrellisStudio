@@ -411,7 +411,8 @@ pub fn card<S: 'static>(t: &'static Tokens, key: &str, tool: &Object, shown: Sho
     let mut head = row().w_full().min_h(28.0).gap(8.0).px(4.0).items_center().child(line);
     // `BackgroundCommandElapsed` for a background command, else the observed duration.
     let elapsed = match shown.background {
-        Some(bg) => Some(super::background::elapsed(bg.ended_ms.unwrap_or(shown.now) - bg.started_ms)),
+        // A command with no start stamp has no elapsed time to show (the clock skips it too).
+        Some(bg) => (bg.started_ms > 0.0).then(|| super::background::elapsed(bg.ended_ms.unwrap_or(shown.now) - bg.started_ms)),
         None => shown.duration_ms.map(format_duration),
     };
     if let Some(elapsed) = elapsed {
