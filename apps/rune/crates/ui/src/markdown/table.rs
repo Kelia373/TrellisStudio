@@ -13,13 +13,14 @@ use crate::{IconActionButton, IconActionSize, icon_action_group};
 pub const TABLE_ZOOM: &str = "table-zoom";
 
 /// The table's card: `my-1 rounded-md border border-border/40`, the toolbar band, then the
-/// table on `background`.
-pub(super) fn framed<S: 'static>(t: &'static Tokens, src: &str, live: super::Live, hooks: &Hooks<S>) -> El {
+/// table on `background`. `src` is the table's own text (Copy); `drawn` is what renders here and
+/// in the full view, with the reply's reference definitions before it.
+pub(super) fn framed<S: 'static>(t: &'static Tokens, src: &str, drawn: &str, live: super::Live, hooks: &Hooks<S>) -> El {
     let streaming = live.parse;
     let c = &t.colors;
     let edge = c.border.alpha(0.4);
     let zoom = hooks.on_table_zoom.clone();
-    let zoomed = src.to_owned();
+    let zoomed = drawn.to_owned();
     let buttons = vec![
         IconActionButton::new(&i::COPY, "Copy table")
             .size(IconActionSize::Sm)
@@ -57,7 +58,7 @@ pub(super) fn framed<S: 'static>(t: &'static Tokens, src: &str, live: super::Liv
                 .label("Markdown table")
                 .w_full()
                 .fill(c.background)
-                .child(super::stream_reveal(t, markdown(t, src.to_owned(), streaming, hooks), live).render(&super::markdown_style(t))),
+                .child(super::stream_reveal(t, markdown(t, drawn.to_owned(), streaming, hooks), live).render(&super::markdown_style(t))),
         )
 }
 

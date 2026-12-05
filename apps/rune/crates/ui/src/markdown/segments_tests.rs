@@ -1,6 +1,6 @@
 //! How a reply splits into prose, table and code runs.
 
-use super::segments::{reference_definitions, with_definitions};
+use super::segments::shared_definitions;
 use super::{Segment, segments};
 
 #[test]
@@ -34,12 +34,14 @@ fn a_fence_indented_four_spaces_inside_code_does_not_close_it() {
 }
 
 #[test]
-fn a_definition_reaches_the_runs_that_do_not_make_it() {
-    let parts = segments("See [docs][r].\n\n```\n[x]: not a definition\n```\n\n[r]: https://example.com/\n[^1]: a footnote\n");
-    let defs = reference_definitions(&parts);
-    assert_eq!(defs, vec!["[r]: https://example.com/".to_owned()]);
-    let Segment::Prose(first) = &parts[0] else { panic!("prose first: {parts:?}") };
-    assert_eq!(with_definitions(first, &defs), "See [docs][r].\n\n[r]: https://example.com/\n");
-    let Segment::Prose(last) = &parts[2] else { panic!("prose last: {parts:?}") };
-    assert_eq!(&with_definitions(last, &defs), last, "a run that makes the definition is left as it is");
+fn each_run_gets_the_definitions_made_in_other_runs() {
+    // A multi-line definition, a duplicate label (the first wins), a label with no destination
+    // and a definition-like line inside a paragraph or a code block are the parser's call.
+    let src = "See [docs][r] and [x].\n\n```\n[x]: https://code.example/\n```\n\n[r]:\n  https://example.com/\n  \"Docs\"\n\n[R]: https://later.example/\n\nText\n[p]: https://para.example/\n\n[e]:\n";
+    let parts = segments(src);
+    let defs = shared_definitions(src, &parts);
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    assert_eq!(defs[0], "[r]:\n  https://example.com/\n  \"Docs\"\n\n");
+    assert_eq!(defs[1], "", "code runs take none");
+    assert_eq!(defs[2], "", "the run that makes the definition keeps its own");
 }

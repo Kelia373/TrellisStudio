@@ -109,18 +109,18 @@ pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bo
     };
     let parts = segments(&src);
     let last = parts.len().saturating_sub(1);
-    let defs = segments::reference_definitions(&parts);
+    let defs = segments::shared_definitions(&src, &parts);
     let mut prev: Option<Segment> = None;
     let blocks = parts.into_iter().enumerate().map(|(n, part)| {
         // Only the last segment is still being written, but every segment of a streaming reply
         // keeps its reveal, so words still fading as a new segment opens finish their fade.
         let live = Live { parse: streaming && n == last, fade: streaming };
         let top = segments::seam_margin(prev.as_ref(), &part);
-        // A live segment only grows at its end, so it takes no definitions until it settles.
-        let linked = |src: &str| if live.parse { src.to_owned() } else { segments::with_definitions(src, &defs) };
+        // The other runs' definitions draw nothing; Copy and the full view keep the run's own text.
+        let linked = |src: &str| format!("{}{src}", defs[n]);
         let block = match &part {
             Segment::Prose(src) => prose_run(t, linked(src), live, hooks),
-            Segment::Table(src) => table::framed(t, &linked(src), live, hooks),
+            Segment::Table(src) => table::framed(t, src, &linked(src), live, hooks),
             // `pre` text never fades (Streamdown's animate plugin skips it).
             Segment::Code(src) => prose_run(t, src.clone(), Live { fade: false, ..live }, hooks),
         };

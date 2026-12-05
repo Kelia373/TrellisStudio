@@ -4,6 +4,8 @@
 //! keep what one document would have had: the margins the toolkit collapses between blocks,
 //! and reference-link definitions made in another run.
 
+use pulldown_cmark::{Options, Parser};
+
 use super::fences::{self, Fence};
 
 /// One run of a reply: prose, the lines of one GFM table, or one top-level fenced code block.
@@ -70,48 +72,42 @@ pub fn segments(src: &str) -> Vec<Segment> {
     out
 }
 
-/// The reference-link definitions (`[label]: destination`) of the reply's prose runs, outside
-/// any fence. Each run parses only its own source, so a link whose definition sits in another
-/// run would draw as literal text without them. Footnotes (`[^n]:`) are left alone: copying
-/// one would draw it twice.
-pub(super) fn reference_definitions(parts: &[Segment]) -> Vec<String> {
-    let mut defs = Vec::new();
-    for part in parts {
-        let Segment::Prose(src) = part else { continue };
-        let mut fence: Option<(u8, usize)> = None;
-        for line in src.lines() {
-            let trimmed = line.trim_start();
-            match (fence, fences::fence_marker(trimmed)) {
-                (None, Some(open)) => fence = Some(open),
-                (Some((ch, n)), Some((mch, m))) if ch == mch && m >= n && trimmed[m..].trim().is_empty() => fence = None,
-                (None, None) if is_definition(line) => defs.push(line.trim_end().to_owned()),
-                _ => {}
+/// For each run, the reference-link definitions (`[label]: destination`) the reply makes in
+/// other runs, as Markdown to put before the run's own source. Each run parses only its own
+/// source, so a link defined across a fence would draw as literal text without them. The
+/// toolkit's own parser (pulldown-cmark, same options) decides what a definition is and keeps
+/// the first of a label, as one document would; each is copied byte for byte from the reply,
+/// in reply order. Before the run, never after it: a run that ends inside an open fence would
+/// take them as code, and a live run only grows at its end. Code runs get none.
+pub(super) fn shared_definitions(src: &str, parts: &[Segment]) -> Vec<String> {
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let parser = Parser::new_ext(src, opts);
+    let mut defs: Vec<std::ops::Range<usize>> = parser.reference_definitions().iter().map(|(_, d)| d.span.clone()).collect();
+    defs.sort_by_key(|r| r.start);
+    let mut at = 0;
+    parts
+        .iter()
+        .map(|part| {
+            let (Segment::Prose(run) | Segment::Table(run) | Segment::Code(run)) = part;
+            let start = src[at..].find(run.as_str()).map_or(at, |i| at + i);
+            let range = start..start + run.len();
+            at = range.end;
+            if matches!(part, Segment::Code(_)) {
+                return String::new();
             }
-        }
-    }
-    defs
-}
-
-fn is_definition(line: &str) -> bool {
-    let indent = line.bytes().take_while(|&b| b == b' ').count();
-    let rest = &line[indent..];
-    indent <= 3
-        && rest.starts_with('[')
-        && !rest.starts_with("[^")
-        && rest.find("]:").is_some_and(|end| end > 1 && !rest[1..end].contains(['[', ']']))
-}
-
-/// `src` with the definitions it does not make itself after it.
-pub(super) fn with_definitions(src: &str, defs: &[String]) -> String {
-    let missing: Vec<&str> = defs.iter().map(String::as_str).filter(|d| !src.lines().any(|l| l.trim_end() == *d)).collect();
-    if missing.is_empty() {
-        return src.to_owned();
-    }
-    let mut out = src.trim_end().to_owned();
-    out.push_str("\n\n");
-    out.push_str(&missing.join("\n"));
-    out.push('\n');
-    out
+            let mut out = String::new();
+            for d in defs.iter().filter(|d| !range.contains(&d.start)) {
+                if let Some(text) = src.get(d.clone()) {
+                    out.push_str(text.trim());
+                    out.push('\n');
+                }
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out
+        })
+        .collect()
 }
 
 /// The space a code run and the prose beside it would have had as one document: the toolkit
