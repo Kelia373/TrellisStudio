@@ -61,3 +61,9 @@ impl Challenge {
 #[cfg(test)]
 #[path = "challenge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "challenge_test_support.rs"]
+mod test_support;
+#[cfg(test)]
+pub(crate) use test_support::signed_test_payload;
