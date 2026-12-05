@@ -121,15 +121,39 @@ impl State {
         record.or_else(|| self.chat.acp.session_project_id(session_id)).map(str::to_owned)
     }
 
-    /// Every needs-you chat, with its project (`needsYouChats`).
+    /// `chatNeedsYou` for one chat; `open` when this client shows it in a tab, so its own
+    /// session counts too (a failed resume, Codex signed out, a disconnected agent).
+    pub(crate) fn chat_needs_you(&self, session_id: &str, open: bool) -> bool {
+        let session = if open { self.chat.acp.sessions.get(session_id) } else { None };
+        let local = session.map(|session| model::chat_activity::LocalChat {
+            project_id: session.rest.get("projectId").and_then(Value::as_str).unwrap_or_default(),
+            closed: session.status == SessionStatus::Closed,
+            last_error: session.last_error.as_ref().and_then(Option::as_deref),
+            agent_status: self.chat.acp.agent_status.get(&session.agent_id).and_then(Value::as_str),
+        });
+        model::chat_activity::chat_needs_you(self.rail.live.activity.get(session_id), local.as_ref())
+    }
+
+    /// Every needs-you chat, with its project (`needsYouChats`): the host's records and this
+    /// client's open chat tabs, parked projects' included.
     pub(crate) fn needs_you_chats(&self) -> BTreeMap<String, String> {
-        self.rail
-            .live
-            .activity
-            .sessions
-            .iter()
-            .filter(|(id, r)| r.needs_you && !self.chat.acp.is_ephemeral_session(id))
-            .filter_map(|(id, _)| Some((id.clone(), self.chat_project(id)?)))
+        // The tree on screen and every parked project's tree: a parked project keeps its chats
+        // open (`retainedByProject`).
+        let open: BTreeSet<String> = std::iter::once(self.workspace.root())
+            .chain(self.workspace.store.parked_trees.values().map(|tree| &tree.root))
+            .flat_map(model::workspace::leaves)
+            .flat_map(|leaf| leaf.tabs.iter())
+            .filter_map(|tab| match tab {
+                Tab::AgentChat { session_id, .. } => Some(session_id.clone()),
+                _ => None,
+            })
+            .collect();
+        let known: BTreeSet<&String> = open.iter().chain(self.rail.live.activity.sessions.keys()).collect();
+        known
+            .into_iter()
+            .filter(|id| !self.chat.acp.is_ephemeral_session(id))
+            .filter(|id| self.chat_needs_you(id, open.contains(*id)))
+            .filter_map(|id| Some((id.clone(), self.chat_project(id)?)))
             .collect()
     }
 
