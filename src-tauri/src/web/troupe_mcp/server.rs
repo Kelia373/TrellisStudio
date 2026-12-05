@@ -435,6 +435,10 @@ impl ServerHandler for TroupeMcpServer {
                 .enable_tools()
                 .build(),
         )
+        .with_server_info(rmcp::model::Implementation::new(
+            "troupe",
+            env!("CARGO_PKG_VERSION"),
+        ))
         .with_instructions(INSTRUCTIONS)
     }
 }

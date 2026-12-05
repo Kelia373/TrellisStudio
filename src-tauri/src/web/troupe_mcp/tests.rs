@@ -177,6 +177,10 @@ async fn a_client_with_the_token_initializes_lists_the_read_tools_and_calls_one(
             .is_some_and(|text| text.contains("list_projects")),
         "{init}"
     );
+    assert_eq!(
+        init["result"]["serverInfo"]["name"], "troupe",
+        "AI apps list the server as Troupe: {init}"
+    );
     let session = headers
         .get("mcp-session-id")
         .and_then(|value| value.to_str().ok())
