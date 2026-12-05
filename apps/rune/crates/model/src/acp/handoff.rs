@@ -482,7 +482,8 @@ fn partition_turns(items: &[(usize, Item<'_>)], budget: Budget) -> Vec<Turn> {
 
 /// The copy of a chat's turns a mentioned-chat context (`buildConversationContext`) still
 /// reads the same from, however long the chat: every item of its last `MAX_TURNS + 1` turns
-/// (one more than a summary shows, for the turn a chain's next member may continue), and of
+/// (one more than a summary shows, for the turn a chain's next member may continue; a skipped
+/// item there keeps only its place), and of
 /// each earlier turn only what makes it count as a turn, so the omitted-turn note keeps its
 /// count. The first user line, which a summary may pin as the intent, stays whole; the rest
 /// of what an earlier turn keeps (its user message, or the first line of a turn without user
@@ -496,35 +497,48 @@ pub fn conversation_context_snapshot(messages: &[&ChatMessage], tools: &[&Object
         User { text: bool },
         /// The line of a turn whose user message has no text.
         Line,
+        /// An item the turns skip (a thought, a streaming reply, a think call): only its place.
+        Skipped,
+    }
+    /// A turn: where it starts in `items`, its opener and, when that has no text, its first
+    /// line; `wants_line` while it has neither text nor line (no turn yet).
+    struct Opened {
+        start: usize,
+        kept: Vec<(usize, Keep)>,
+        wants_line: bool,
     }
     let items = merge_by_arrival(messages.iter().copied(), tools.iter().copied());
-    // Each turn: where it starts in `items`, its opener and, when that has no text, its first line.
-    let mut turns: Vec<(usize, Vec<(usize, Keep)>, bool)> = Vec::new();
+    let mut turns: Vec<Opened> = Vec::new();
     let mut anchored = false;
+    let mut skipped = vec![false; items.len()];
     for (at, (_, item)) in items.iter().enumerate() {
         match classify(item, CONVERSATION_CONTEXT_BUDGET) {
-            Class::Skip => {}
+            Class::Skip => skipped[at] = true,
             Class::User(text) => {
                 let keep = if text.is_some() && !anchored { Keep::Whole } else { Keep::User { text: text.is_some() } };
                 anchored |= text.is_some();
-                turns.push((at, vec![(at, keep)], text.is_none()));
+                turns.push(Opened { start: at, kept: vec![(at, keep)], wants_line: text.is_none() });
             }
             Class::Line { .. } => match turns.last_mut() {
-                None => turns.push((at, vec![(at, Keep::Line)], false)),
-                Some((_, kept, wants_line @ true)) => {
-                    kept.push((at, Keep::Line));
-                    *wants_line = false;
+                None => turns.push(Opened { start: at, kept: vec![(at, Keep::Line)], wants_line: false }),
+                Some(turn) if turn.wants_line => {
+                    turn.kept.push((at, Keep::Line));
+                    turn.wants_line = false;
                 }
                 Some(_) => {}
             },
         }
     }
-    let tail_from = turns.len().saturating_sub(MAX_TURNS + 1);
-    let from = turns.get(tail_from).map_or(items.len(), |(start, ..)| *start);
-    let earlier = turns[..tail_from].iter().flat_map(|(_, kept, _)| kept.iter().copied());
+    // A user message with no text and no line is no turn (`partitionTurns` drops it): only
+    // the turns that stay count toward the tail.
+    let counted: Vec<usize> = (0..turns.len()).filter(|i| !turns[*i].wants_line).collect();
+    let tail_from = counted.len().checked_sub(MAX_TURNS + 1).map_or(0, |n| counted[n]);
+    let from = turns.get(tail_from).map_or(items.len(), |turn| turn.start);
+    let earlier = turns[..tail_from].iter().flat_map(|turn| turn.kept.iter().copied());
     let stub_text = || vec![json!({ "type": "text", "text": "…" })];
     let (mut out_messages, mut out_tools) = (Vec::new(), Vec::new());
-    for (at, keep) in earlier.chain((from..items.len()).map(|at| (at, Keep::Whole))) {
+    let tail = (from..items.len()).map(|at| (at, if skipped[at] { Keep::Skipped } else { Keep::Whole }));
+    for (at, keep) in earlier.chain(tail) {
         match (&items[at].1, keep) {
             (Item::Message(m), Keep::Whole) => out_messages.push((*m).clone()),
             (Item::Tool(t), Keep::Whole) => out_tools.push((*t).clone()),
@@ -536,7 +550,10 @@ pub fn conversation_context_snapshot(messages: &[&ChatMessage], tools: &[&Object
                 out_messages.push(ChatMessage {
                     id: m.id.clone(),
                     role: m.role,
-                    blocks: if stub == (Keep::User { text: false }) { Vec::new() } else { stub_text() },
+                    blocks: match stub {
+                        Keep::User { text: false } | Keep::Skipped => Vec::new(),
+                        _ => stub_text(),
+                    },
                     streaming: false,
                     timestamp: m.timestamp,
                     seq: m.seq,
@@ -546,16 +563,20 @@ pub fn conversation_context_snapshot(messages: &[&ChatMessage], tools: &[&Object
                     rest,
                 });
             }
-            (Item::Tool(t), _) => {
-                // A titled call of no kind: a one-liner of `…`, at the call's place.
-                let mut stub = Object::new();
+            (Item::Tool(t), stub) => {
+                // At the call's place: a titled call of no kind (a one-liner of `…`), or a
+                // think call, which the turns skip.
+                let mut copy = Object::new();
                 for key in ["toolCallId", "seq", "timestamp"] {
                     if let Some(value) = t.get(key) {
-                        stub.insert(key.into(), value.clone());
+                        copy.insert(key.into(), value.clone());
                     }
                 }
-                stub.insert("title".into(), json!("…"));
-                out_tools.push(stub);
+                match stub {
+                    Keep::Skipped => copy.insert("kind".into(), json!("think")),
+                    _ => copy.insert("title".into(), json!("…")),
+                };
+                out_tools.push(copy);
             }
         }
     }

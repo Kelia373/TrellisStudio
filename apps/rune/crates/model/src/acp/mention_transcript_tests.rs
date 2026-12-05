@@ -198,7 +198,13 @@ fn a_normal_chat_is_snapshotted_whole_and_a_chain_assembles_as_before() {
     state.messages.insert("a".into(), messages.clone());
     state.tool_calls.insert("a".into(), tools.clone());
     let Plan::Loaded(snapshot) = plan(&state, "a") else { panic!("loaded") };
-    assert_eq!((snapshot.messages, snapshot.tools), (messages, tools), "a chat inside the budget is kept as it is");
+    let full = Transcript { messages: messages.clone(), tools: tools.clone(), partial: false };
+    assert_eq!(context(&snapshot), context(&full));
+    // A chat inside the budget is kept as it is, but for its thoughts' text.
+    let said = |m: &&ChatMessage| !m.id.starts_with('t');
+    assert_eq!(snapshot.messages.iter().filter(said).collect::<Vec<_>>(), messages.iter().filter(said).collect::<Vec<_>>());
+    assert!(snapshot.messages.iter().filter(|m| m.id.starts_with('t')).all(|m| m.blocks.is_empty() && m.seq.is_some()));
+    assert_eq!(snapshot.tools, tools);
 
     // A chain whose loaded member is long: the assembled context is the one the full turns give.
     let mut state = State::default();
@@ -214,4 +220,35 @@ fn a_normal_chat_is_snapshotted_whole_and_a_chain_assembles_as_before() {
     let after = assemble(&state, &members, loaded, &reads).expect("snapshot");
     assert!(bytes(&after) < bytes(&before) / 2);
     assert_eq!(context(&after), context(&before));
+}
+
+#[test]
+fn bare_empty_prompts_count_as_no_turn_and_skipped_records_keep_only_their_place() {
+    let (mut messages, tools) = long_chat(40, 0.0);
+    let mut seq = 10_000.0;
+    // A run of bare prompts (no text, no reply) between the old turns and the last three.
+    for i in 0..20 {
+        seq += 1.0;
+        messages.push(message(&format!("e{i}"), "user", "", seq));
+    }
+    for turn in 0..3 {
+        seq += 1.0;
+        messages.push(message(&format!("lu{turn}"), "user", &format!("Late prompt {turn}"), seq));
+        seq += 1.0;
+        messages.push(message(&format!("lt{turn}"), "thought", &"pondering ".repeat(5_000), seq));
+        seq += 1.0;
+        messages.push(message(&format!("la{turn}"), "agent", &format!("Late reply {turn}"), seq));
+    }
+    seq += 1.0;
+    let mut streaming = message("ls", "agent", &"partial ".repeat(5_000), seq);
+    streaming.streaming = true;
+    messages.push(streaming);
+    let full = Transcript { messages: messages.clone(), tools: tools.clone(), partial: false };
+    let mut state = State::default();
+    state.messages.insert("a".into(), messages);
+    state.tool_calls.insert("a".into(), tools);
+    let Plan::Loaded(snapshot) = plan(&state, "a") else { panic!("loaded") };
+    assert_eq!(context(&snapshot), context(&full), "the turns the context shows are kept whole");
+    let skipped: usize = snapshot.messages.iter().filter(|m| m.id.starts_with("lt") || m.id == "ls").map(|m| m.blocks.len()).sum();
+    assert_eq!(skipped, 0, "thoughts and the streaming reply keep only their place");
 }
