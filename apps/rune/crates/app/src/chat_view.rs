@@ -38,6 +38,7 @@ pub(crate) fn lenses() -> Lenses<State> {
         },
         worktree_card: |s: &State, t, session_id| s.session_worktree_card(t, session_id),
         select: |s: &mut State, session_id, selected| s.transcript_selected(session_id, selected),
+        note_flash: |s: &State, _| s.chat.notes.flash.clone(),
     }
 }
 
@@ -134,6 +135,11 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
     if let Some(plan) = plan_panel(s, t, session_id, phone) {
         chat = chat.child(plan);
     }
+    // The notes minimap rail on the chat's left edge (`NoteMinimapRail`).
+    let body = match crate::notes_view::minimap_rail(s, t, session_id).filter(|_| s.chat.loaded.contains(session_id)) {
+        Some(rail) => col().key(format!("chat-notes-rail-{session_id}")).w_full().grow(1.0).min_h(0.0).child(body).child(rail),
+        None => body,
+    };
     // The status rail at the chat's top right: the commands its agent left running and the
     // files it changed.
     let body = match status_rail(s, t, session_id, phone) {
@@ -271,6 +277,7 @@ pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State
     let Some(held) = s.chat.selection.held.as_ref() else { return };
     let transcript = cx.layout(&format!("chat-transcript-{}", held.session));
     s.chat.selection.laid_out.replace(transcript.map(|_| held.session.clone()));
+    s.chat.selection.phone.set(phone);
     // Shown once the press making the selection lets go; after a clear only for the press
     // on the button that cleared it.
     if held.dragging || (held.cleared && !s.chat.selection.hover) || !composer_shown(s, &held.session) {
@@ -294,6 +301,9 @@ pub(crate) fn selection_layer(s: &State, t: &'static Tokens, cx: &rune::Cx<State
         mac,
         |s: &mut State, tx: &mut rune::Tx| {
             s.add_selection_context(tx);
+        },
+        |s: &mut State, tx: &mut rune::Tx| {
+            s.save_selection_note(tx);
         },
         |s: &mut State, on| s.selection_button_hover(on),
     ));
@@ -549,6 +559,9 @@ impl State {
             return;
         }
         let Some(display) = self.last_user_blocks(session_id) else { return };
+        if !self.notes_ready_for(session_id, &ui::composer::send::display_token_text(&display)) {
+            return;
+        }
         // Skill paths are not kept with the message: frame the pills from the agent's skills
         // list as the composer's send does, and stop if one no longer resolves.
         let skills = self.skill_paths(&crate::composer::Host::Chat(session_id.to_owned()));
@@ -559,7 +572,11 @@ impl State {
                 return;
             }
         };
-        let wire = ui::composer::retry_wire_blocks(&display, &framed);
+        let wire = ui::composer::retry_wire_blocks_with_notes(&display, &framed, self.notes_of(session_id));
+        if wire.is_empty() {
+            self.toast_error("Nothing left to retry", "The prompt only mentioned a note that was deleted.");
+            return;
+        }
         if let Some(error) = self.chat.acp.sessions.get(session_id).and_then(|s| s.last_error.clone().flatten()) {
             self.chat.reader.dismissed_error.insert(session_id.to_owned(), error);
         }

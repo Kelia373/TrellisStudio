@@ -310,7 +310,14 @@ fn closing_a_terminal_pane_hands_keyboard_focus_to_the_remaining_terminal() {
     rt.update_if(|s, _| {
         s.terms.views.insert("pty-2".into(), crate::terminal::TermView::new(std::sync::Arc::new(std::sync::Mutex::new(troupe_term::Term::new(80, 24)))));
         let pane = s.workspace.tree().active_pane_id.clone();
-        s.workspace.step(model::workspace::Event::AddTerminalTab("pty-2".into(), Some(pane)));
+        s.workspace.step(model::workspace::Event::AddTerminalTab("pty-2".into(), Some(pane.clone())));
+        let (_, tab) = tab_of(s, "pty-2");
+        s.workspace.step(model::workspace::Event::MoveTabToNewSplit(
+            tab,
+            pane.clone(),
+            pane,
+            model::workspace::Position::Right,
+        ));
         true
     });
     rt.frame(0.05);
@@ -337,4 +344,44 @@ fn closing_a_terminal_pane_hands_keyboard_focus_to_the_remaining_terminal() {
     });
     rt.frame(0.05);
     assert_eq!(focused_key(&mut rt).as_deref(), Some("terminal-surface-pty-1"), "typing continues in the remaining terminal");
+}
+
+/// Whether the screen shows `line` (and it is not leaving).
+fn shows(rt: &rune::Runtime<crate::State>, line: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(line))
+}
+
+/// #2363: when the shell exits on its own the host emits the PTY's exit event, and the native
+/// (desktop) client shows React's exited line under the screen, as the web client does.
+#[test]
+fn the_hosts_exit_event_shows_the_exited_line_under_the_screen() {
+    let mut rt = crate::term_select::tests::shown(b"$ sleep 8886 &\r\n$ exit\r\n");
+    rt.update_if(|s, _| {
+        s.terms.sessions.spawn(1, "p-a", None);
+        let pty = model::terminal::Spawned {
+            id: "pty-1".into(),
+            shell: "bash".into(),
+            cwd: "/a".into(),
+            pid: 10,
+            cols: 80,
+            rows: 24,
+            claim: "c".into(),
+        };
+        s.terms.sessions.spawned(1, pty);
+        true
+    });
+    rt.frame(0.1);
+    assert!(!shows(&rt, "Process exited with code 0"), "a live shell shows no exited line");
+
+    rt.update_if(|s, _| {
+        s.terminal_output(client::terminal::Output::Event(troupe_protocol::terminal::WebTerminalEventPayload::Exit {
+            terminal_id: "pty-1".into(),
+            exit_code: Some(0),
+            signal: None,
+        }));
+        true
+    });
+    rt.frame(0.2);
+    assert!(shows(&rt, "Process exited with code 0"));
+    assert_eq!(rt.state.terms.sessions.get("pty-1").map(|s| &s.status), Some(&model::terminal::Status::Exited { code: Some(0) }));
 }

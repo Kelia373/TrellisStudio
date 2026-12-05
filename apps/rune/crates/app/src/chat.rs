@@ -53,6 +53,8 @@ pub struct ChatUi {
     pub changes: crate::chat_changes::ChatChanges,
     /// The transcript's selection that "Add to context" would add.
     pub selection: crate::chat_changes::ChatSelection,
+    /// Thread notes read and edited for visible chats.
+    pub notes: crate::notes::NotesUi,
     /// Resumes, the reload confirm and the reconnect graces.
     pub lifecycle: crate::chat_lifecycle::Lifecycle,
     /// What the user typed into each agent MCP install card, by request.
@@ -138,6 +140,7 @@ pub fn to_event(event: &WsEvent) -> Option<Result<Event, serde_json::Error>> {
 impl State {
     /// A rail chat row: show the chat's project, then its tab.
     pub fn open_chat(&mut self, session_id: &str) {
+        self.leave_ssh_workspace_if_open();
         // The chat opens as a tab: the quick chat view covering the panes closes
         // (`useMobileTabActions.selectTab`).
         self.leave_quick_view("open-chat");

@@ -27,7 +27,7 @@ vi.mock('@/components/editor/EditorPanel', () => ({
 // Mutable per-test counter: how many AgentChatPanel instances have mounted
 // (identity check for the remap-continuity tests below).
 const { chatPanelState } = vi.hoisted(() => ({
-  chatPanelState: { mounts: 0 }
+  chatPanelState: { mounts: 0, renders: {} as Record<string, number> }
 }))
 
 vi.mock('@/components/chat/AgentChatPanel', async () => {
@@ -35,6 +35,7 @@ vi.mock('@/components/chat/AgentChatPanel', async () => {
   return {
     AgentChatPanel: ({ sessionId }: { sessionId: string }) => {
       const [mountId] = React.useState(() => ++chatPanelState.mounts)
+      chatPanelState.renders[sessionId] = (chatPanelState.renders[sessionId] ?? 0) + 1
       return React.createElement('div', {
         'data-testid': 'chat-panel-stub',
         'data-mount': mountId,
@@ -477,6 +478,27 @@ describe('PaneContent — agent-chat remap mount continuity', () => {
     rerender(<PaneContent pane={{ ...twoChats, activeTabId: 'chat-b' }} />)
     expect(stateOf(container, 'a')).toBe('hidden')
     expect(stateOf(container, 'b')).toBe('visible')
+  })
+
+  it('a tab switch re-renders only the two chats whose visibility flipped', async () => {
+    const threeChats: LeafNode = {
+      type: 'leaf',
+      id: 'pane-1',
+      activeTabId: 'chat-a',
+      tabs: [
+        { type: 'agent-chat', id: 'chat-a', sessionId: 'a', mountKey: 'chat-a' },
+        { type: 'agent-chat', id: 'chat-b', sessionId: 'b', mountKey: 'chat-b' },
+        { type: 'agent-chat', id: 'chat-c', sessionId: 'c', mountKey: 'chat-c' }
+      ]
+    }
+    const { rerender } = render(<PaneContent pane={threeChats} />)
+    await screen.findAllByTestId('chat-panel-stub')
+    chatPanelState.renders = {}
+
+    rerender(<PaneContent pane={{ ...threeChats, activeTabId: 'chat-b' }} />)
+    expect(chatPanelState.renders.a).toBe(1)
+    expect(chatPanelState.renders.b).toBe(1)
+    expect(chatPanelState.renders.c).toBeUndefined()
   })
 })
 
