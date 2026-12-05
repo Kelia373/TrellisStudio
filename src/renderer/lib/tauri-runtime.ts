@@ -23,7 +23,7 @@ export function isTauriContext(): boolean {
  * Desktop (`isTauriContext()`) short-circuits to `true` without fetching (local
  * writes are always admitted). Web fails closed (`false`) until the boot fetch
  * resolves; on fetch failure / non-`res.ok` / `status !== "ok"` / non-JSON it
- * stays `false` and retries on the next `primeServerCapability()` call.
+ * stays `false` and keeps retrying without a page reload.
  *
  * A subscriber set lets the launcher re-render when the cache flips
  * `false`→`true` (the boot fetch resolves after the first render).
@@ -134,8 +134,9 @@ export function retryServerRemotePolicy(): void {
 /** Prime the remote-write admission cache from `GET /health`. No-op on desktop
  * (always local → writes admitted). Idempotent while a fetch is in-flight; if
  * the last attempt failed (not resolved or resolved false), a later call retries
- * — so a transient boot failure (network blip, tunnel not yet up) recovers
- * without a page reload. Safe to call once at web-client boot. */
+ * sooner than the pending timer — so a transient boot failure (network blip,
+ * tunnel not yet up) recovers without a page reload. Safe to call once at
+ * web-client boot. */
 export function primeServerCapability(): void {
   // Desktop: no server to query; writes are always local-admitted.
   if (isTauriContext()) {
@@ -230,9 +231,9 @@ export function primeServerCapability(): void {
       notifyServerCapabilitySubscribers()
     })
     .catch((err) => {
-      // Network/parse failure: stay fail-closed and schedule a bounded
-      // backoff retry so a transient boot failure (network blip, tunnel not
-      // yet up) recovers without a page reload.
+      // Network/parse failure: stay fail-closed and schedule the next retry
+      // so a transient boot failure (network blip, tunnel not yet up) recovers
+      // without a page reload.
       void logFrontendError({
         level: 'warn',
         source: 'tauri-runtime.primeServerCapability',
