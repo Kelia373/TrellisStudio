@@ -162,10 +162,13 @@ describe('TroupeMcpSettings', () => {
     )
     expect(await screen.findByText('The change is on now but was not saved.')).toBeInTheDocument()
     // The next status read reports the unsaved settings.
-    api.getStatus.mockResolvedValue({ success: true, data: status({ notSaved: 'disk full' }) })
+    api.getStatus.mockResolvedValue({
+      success: true,
+      data: status({ allowApprovals: true, notSaved: 'disk full' })
+    })
     fireEvent.click(await screen.findByRole('button', { name: 'Save again' }, { timeout: 7000 }))
     await waitFor(() =>
-      expect(api.updateSettings).toHaveBeenLastCalledWith({ enabled: true, allowApprovals: false })
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ enabled: true, allowApprovals: true })
     )
   }, 10000)
 

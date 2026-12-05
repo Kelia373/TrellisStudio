@@ -196,13 +196,14 @@ fn save_again_shows_next_to_the_error_of_a_change_that_was_not_saved() {
         Err(HttpError::Refused { code: "NOT_SAVED".into(), message: "The change is on now but was not saved.".into(), status: 200 }),
     );
     let mut unsaved = status(true, true, true, false);
+    unsaved["allowApprovals"] = json!(true);
     unsaved["notSaved"] = json!("disk full");
     reply(&mut rt, McpFetch::Read, unsaved);
     assert!(says(&rt, "The change is on now but was not saved."));
     tap(&mut rt, "troupe-mcp-save-again");
     assert_eq!(
         sent(&rt).last(),
-        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({ "enabled": true, "allowApprovals": false }))))
+        Some(&("/host/troupe-mcp/settings".to_owned(), Some(json!({ "enabled": true, "allowApprovals": true }))))
     );
 }
 
