@@ -68,3 +68,13 @@ fn mismatched_public_key_is_untouched() {
     assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:a@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::Corrupt)));
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+fn unicode_origin_audience() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = VapidKey::load_or_create(dir.path(), "mailto:a@example.com").unwrap();
+    let authorization = key.authorization(&reqwest::Url::parse("https://bücher.example/push").unwrap()).unwrap();
+    let claims = authorization.strip_prefix("vapid t=").unwrap().split('.').nth(1).unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&B64.decode(claims).unwrap()).unwrap();
+    assert_eq!(claims["aud"], "https://bücher.example");
+}

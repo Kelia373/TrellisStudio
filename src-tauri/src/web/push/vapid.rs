@@ -88,7 +88,7 @@ impl VapidKey {
     pub fn authorization(&self, endpoint: &reqwest::Url) -> Result<String, Error> {
         let header = B64.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let claims = B64.encode(serde_json::to_vec(&serde_json::json!({"aud": endpoint.origin().ascii_serialization(), "exp": now + 3600, "sub": self.subject}))?);
+        let claims = B64.encode(serde_json::to_vec(&serde_json::json!({"aud": endpoint.origin().unicode_serialization(), "exp": now + 3600, "sub": self.subject}))?);
         let input = format!("{header}.{claims}");
         let signature: Signature = self.key.sign(input.as_bytes());
         Ok(format!("vapid t={input}.{}, k={}", B64.encode(signature.to_bytes()), self.public_key()))
