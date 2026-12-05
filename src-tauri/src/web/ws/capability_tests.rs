@@ -258,7 +258,7 @@ async fn signed_v2_view_only_ws_authenticates_but_denies_writes() {
         !view_access.capabilities().write,
         "administrator view-only caps a full-control signed device"
     );
-    let denied = forbidden_reply("write", "send_prompt", &json!({}), &view_access)
+    let denied = forbidden_reply("write", "send_prompt", &json!({}), &view_access, None)
         .expect("signed view-only device cannot write");
     assert_eq!(code(&denied), "forbidden");
 }
