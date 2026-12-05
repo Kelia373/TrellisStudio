@@ -40,7 +40,11 @@ pub(crate) fn remote(dir: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(&path) {
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(Error::UnsafePath),
         Ok(_) => (),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => create_remote_dir(&path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match create_remote_dir(&path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        },
         Err(e) => return Err(e.into()),
     }
     #[cfg(unix)]
