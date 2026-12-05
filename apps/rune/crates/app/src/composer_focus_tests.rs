@@ -191,3 +191,31 @@ fn a_chat_the_snapshots_page_covered_focuses_its_composer_when_it_shows_again() 
     poll(&mut rt);
     assert_eq!(focused(&mut rt), Some(field("chat-1")));
 }
+
+#[test]
+fn a_quick_chat_the_snapshots_page_covered_focuses_its_composer_when_it_shows_again() {
+    let mut rt = showing_chat((1280.0, 800.0));
+    rt.update_if(|s, _| {
+        install(s, "quick-1");
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("quick-1".into()));
+        true
+    });
+    rt.frame(0.3);
+    poll(&mut rt);
+    assert_eq!(focused(&mut rt), Some(field("quick-1")), "the quick chat shows over the workspace");
+    blur(&mut rt);
+
+    rt.update_if(|s, _| {
+        s.route = crate::Route::Snapshots;
+        true
+    });
+    rt.frame(0.4);
+    poll(&mut rt);
+    rt.update_if(|s, _| {
+        s.route = crate::Route::Workspace;
+        true
+    });
+    rt.frame(0.5);
+    poll(&mut rt);
+    assert_eq!(focused(&mut rt), Some(field("quick-1")), "React remounts QuickChatMain after Snapshots");
+}

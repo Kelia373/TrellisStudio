@@ -56,7 +56,10 @@ impl State {
                 _ => None,
             })
             .collect();
-        if let Some(QuickView::Chat(id)) = &self.new_chat.quick {
+        // The quick chat draws only while the main area is not replaced, as `chat_in_view` reads it.
+        if let Some(QuickView::Chat(id)) = &self.new_chat.quick
+            && !self.main_replaced()
+        {
             chats.insert(id.clone());
         }
         chats
