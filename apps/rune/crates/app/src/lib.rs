@@ -38,6 +38,8 @@ mod composer_fold_tests;
 #[cfg(test)]
 mod composer_slash_tests;
 #[cfg(test)]
+mod composer_mentions_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -74,6 +76,9 @@ mod chat_lifecycle;
 #[cfg(test)]
 mod chat_lifecycle_tests;
 mod chat_view;
+mod subagent_tick;
+#[cfg(test)]
+mod subagent_tick_tests;
 mod command_editor;
 mod command_editor_view;
 mod command_history;
@@ -81,6 +86,8 @@ mod composer;
 mod composer_agents;
 mod composer_attach;
 mod composer_fold;
+mod composer_mentions;
+mod host_motion;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -646,9 +653,11 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.link_previews_tick();
     state.project_icons_tick();
     state.read_agents();
+    let (mention_search_changed, next_mention_search) = state.mention_search_tick();
+    changed |= mention_search_changed;
     state.custom_agent_icon_tick();
     state.subagents_tick();
-    changed |= state.flush_chat();
+    changed |= state.chat_tick(tx);
     state.note_composer_focus(tx.focused());
     state.notes_tick();
     changed |= state.poll_note_jump(tx);
@@ -681,6 +690,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_accounts = state.accounts_tick(now);
     let next_chips = state.account_chips_tick(now);
     let next_limits = state.limits_tick(now);
+    let (clock_changed, next_clock) = state.subagent_clock_tick(now, tx.window_visible());
+    changed |= clock_changed;
     let next_compact = state.compact_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
@@ -734,12 +745,14 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_accounts,
         next_chips,
         next_limits,
+        next_clock,
         next_compact,
         next_launch_hold,
         next_selector,
         next_agents,
         next_sheet,
         next_completion,
+        next_mention_search,
         next_automation,
         next_preview,
         next_canvas,

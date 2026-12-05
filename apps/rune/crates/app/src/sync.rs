@@ -61,6 +61,8 @@ pub(crate) enum Pending {
     ReadRecentCommands,
     /// This device's diff layout (`git/diff-view-mode`).
     ReadDiffMode,
+    /// Mention recents for one `(project, cwd)` partition; `legacy` reads the unscoped key.
+    ReadMentionRecents { partition: String, legacy: bool },
     WriteShared(Shared),
     ListChats,
     /// An index reload the ACP store asked for (`RefreshSessionIndex`).
@@ -438,6 +440,7 @@ impl State {
                 crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
                 crate::host::Fetch::ProjectIcon { project, path } => self.project_icon_fetched(project, path, result),
                 crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
+                crate::host::Fetch::MentionSearch { host, id, root } => self.mention_searched(&host, id, &root, result),
                 tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
                 crate::host::Fetch::Git(task) => self.git_replied(task, result),
                 crate::host::Fetch::Github(task) => self.github_replied(task, result),
@@ -606,6 +609,7 @@ impl State {
                 Ok(reply) => self.diff_mode_loaded(stored_value(reply)),
                 Err(e) => self.diff_mode_unread(&e.code),
             },
+            Pending::ReadMentionRecents { partition, legacy } => self.mention_recents_read(partition, legacy, result),
             Pending::ReadShared(shared) => match result {
                 Ok(reply) => {
                     let revision = reply

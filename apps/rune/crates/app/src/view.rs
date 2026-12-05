@@ -42,6 +42,8 @@ impl Caption {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
+    // Each build records afresh the chats it draws (`chat_view::tab_body`).
+    s.chat.drawn.borrow_mut().clear();
     let caption = Caption::of(cx.chrome_insets());
     if caption.titlebar {
         // Rune takes the height in window points and the top row lays out in zoomed ones.
@@ -84,6 +86,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     // A rail chat drag tests the panes the last frame laid out.
     s.rail.drag.geometry.replace(std::rc::Rc::new(ui::workspace::drop_geometry(&s.workspace, cx)));
     s.rail.drag.still.set(cx.is_reduced_motion());
+    s.chat.motion.observe(cx.is_reduced_motion());
     s.rail.drag.desktop.set(!phone);
     let root = row().key(ROOT).w_full().h_full().fill(t.colors.background);
     if let Some(screen) = crate::first_run_view::screen(s, t, phone, layer) {
@@ -263,6 +266,29 @@ fn new_tab_button(t: &Tokens) -> El {
     shell::rail_button(t, &i::PLUS, "New tab", 28.0, 14.0, false).key("new-tab")
 }
 
+/// A chat tab's trailing status (`useAgentChatStatusSignals`): the host's `chat_activity`
+/// state, with Needs you read from the shared `chatNeedsYou` (the tab is open, so this
+/// client's own session counts), so the tab, the rail and the phone pill always agree.
+pub(crate) fn workspace_chat_tab(s: &State, session_id: &str) -> ui::workspace::ChatTab {
+    use model::chat_activity::LiveState;
+    use ui::workspace::ChatTabStatus;
+
+    let session = s.chat.acp.sessions.get(session_id);
+    let needs_you = !s.chat.acp.is_ephemeral_session(session_id) && s.chat_needs_you(session_id, true);
+    let status = match s.chat_live_state(session_id) {
+        _ if needs_you => ChatTabStatus::NeedsYou,
+        LiveState::NeedsYou => ChatTabStatus::NeedsYou, // covered by `needs_you`; kept for exhaustiveness
+        LiveState::Running => ChatTabStatus::Working,
+        LiveState::Done => ChatTabStatus::NewActivity,
+        LiveState::Idle => ChatTabStatus::Idle,
+    };
+    // Only this client's own session dims the tab (`session?.status === 'closed'`).
+    let closed = session.is_some_and(|session| session.status == model::acp::types::SessionStatus::Closed);
+    // The live edge follows the turn alone (`alive={showWorking}`), not the slot's priority.
+    let busy = s.chat_turn_busy(session_id);
+    ui::workspace::ChatTab { status, busy, closed }
+}
+
 fn main_area(
     s: &State,
     t: &'static Tokens,
@@ -337,6 +363,10 @@ fn main_area(
                     Some(crate::agent_icons::view(s, t, &data, 12.0))
                 }
                 _ => None,
+            },
+            chat_tab: &|tab: &model::workspace::Tab| match tab {
+                model::workspace::Tab::AgentChat { session_id, .. } => workspace_chat_tab(s, session_id),
+                _ => ui::workspace::ChatTab::default(),
             },
             editor_busy: &|path: &str| {
                 s.editors.docs.docs.get(path).is_some_and(|doc| doc.saving.is_some() || doc.load == model::editor::Load::Loading)

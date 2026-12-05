@@ -5,7 +5,7 @@ fn reply() -> Vec<Chat> {
         { "sessionId": "old", "projectId": "matrix-alpha", "title": "Older", "lastActivityAt": 10.0, "status": "active" },
         { "sessionId": "quick", "projectId": "__unassigned__", "kind": "quick", "title": "", "lastActivityAt": 30.0 },
         { "sessionId": "legacy", "projectId": "__unassigned__", "title": "Legacy", "lastActivityAt": 5.0 },
-        { "sessionId": "new", "projectId": "matrix-alpha", "title": "Newer", "lastActivityAt": 20.0 }
+        { "sessionId": "new", "projectId": "matrix-alpha", "title": "Newer", "lastActivityAt": 20.0, "startedBy": "old" }
     ]))
     .unwrap()
 }
@@ -22,6 +22,8 @@ fn a_reply_lists_newest_first_and_splits_quick_chats() {
     let quick: Vec<&str> = chats.quick().map(Chat::label).collect();
     assert_eq!(quick, ["New chat"]);
     assert!(chats.is_loaded);
+    let new = chats.get("new").expect("new");
+    assert_eq!(new.started_by.as_deref(), Some("old"));
 }
 
 #[test]
@@ -57,4 +59,17 @@ fn a_label_blank_by_string_trim_reads_new_chat() {
     let chat = |title: &str| Chat { title: title.to_owned(), ..reply().remove(0) };
     assert_eq!(chat("\u{feff} ").label(), "New chat", "String.trim strips U+FEFF");
     assert_eq!(chat("\u{85}").label(), "\u{85}", "and keeps U+0085, as the rename does");
+}
+
+#[test]
+fn a_null_or_placeholder_title_is_not_a_name() {
+    let chats: Vec<Chat> = serde_json::from_value(serde_json::json!([
+        { "sessionId": "a", "title": null },
+        { "sessionId": "b", "title": "  " },
+        { "sessionId": "c", "title": "Fix the login form" }
+    ]))
+    .unwrap();
+    assert_eq!(chats[0].title, UNTITLED_HOST_TITLE, "null reads as the host's placeholder");
+    let named: Vec<Option<&str>> = chats.iter().map(Chat::named_title).collect();
+    assert_eq!(named, [None, None, Some("Fix the login form")]);
 }
