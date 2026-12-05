@@ -35,3 +35,13 @@ fn owner_only_and_symlink_rejected() {
     symlink(dir.path().join("key.json"), &path).unwrap();
     assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:admin@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::UnsafeFile)));
 }
+
+#[test]
+fn existing_key_is_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    VapidKey::load_or_create(dir.path(), "mailto:a@example.com").unwrap();
+    let path = dir.path().join("remote/vapid.json");
+    let before = std::fs::read(&path).unwrap();
+    VapidKey::load_or_create(dir.path(), "mailto:b@example.com").unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}

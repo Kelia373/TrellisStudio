@@ -42,7 +42,11 @@ impl VapidKey {
             let result = (|| -> Result<(), Error> {
                 file.write_all(&serde_json::to_vec(&stored)?)?;
                 file.sync_all()?;
-                fs::rename(&temp, &path)?;
+                match fs::hard_link(&temp, &path) {
+                    Ok(()) => {},
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+                    Err(e) => return Err(e.into()),
+                }
                 tracing::info!("created host VAPID key");
                 #[cfg(unix)]
                 fs::File::open(&dir)?.sync_all()?;
