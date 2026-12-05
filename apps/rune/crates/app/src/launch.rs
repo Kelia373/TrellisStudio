@@ -181,6 +181,7 @@ impl State {
     /// and its late replies are dropped, the agent they name killed
     /// ([`Self::cancelled_launch_replied`]).
     pub(crate) fn cancel_launch(&mut self, reason: &str) {
+        self.composer.launch_chats = None;
         let Some(launch) = self.composer.launching.take() else {
             return;
         };
@@ -237,6 +238,7 @@ impl State {
     /// launcher, where the draft still is (`rollbackLaunchPlaceholder`).
     pub(crate) fn launch_ended(&mut self) {
         self.composer.launching = None;
+        self.composer.launch_chats = None;
         if self.new_chat.quick == Some(QuickView::Starting) {
             self.new_chat.quick = Some(QuickView::Launcher);
         }
@@ -313,6 +315,7 @@ impl State {
             self.launch_ended();
             return log::warn!("[launch] the session reply names no session");
         };
+        self.composer.launch_chats = None;
         let Some(launch) = self.composer.launching.take() else {
             return;
         };

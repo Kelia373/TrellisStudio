@@ -136,7 +136,6 @@ impl State {
     pub(crate) fn close_launcher_overlay(&mut self) -> bool {
         match self.new_chat.quick {
             Some(QuickView::Launcher) => {
-                self.cancel_launcher_mention_reads();
                 self.leave_quick_view("agentLauncher.dismiss");
                 return true;
             }
@@ -151,7 +150,6 @@ impl State {
         if self.workspace.launcher_pane().is_none() {
             return false;
         }
-        self.cancel_launcher_mention_reads();
         self.workspace.hide_launcher()
     }
 

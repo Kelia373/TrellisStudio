@@ -110,6 +110,13 @@ impl State {
         let reads: BTreeMap<String, Option<Records>> = read.reads.iter().map(|(k, v)| (k.clone(), v.clone().flatten())).collect();
         let (refs, plans, token_text) = (read.refs.clone(), read.plans.clone(), read.token_text.clone());
         let attachments = read.attachments.clone();
+        if let Host::Launcher(project_id) = &host
+            && !self.launcher_shown(project_id)
+        {
+            log::info!("[mention] the launcher closed while mentioned chats were read; Send dropped");
+            self.composer.mention_reads.remove(&host);
+            return;
+        }
         let contexts = self.build_mention_contexts(&refs, &plans, &reads);
         let unchanged = self
             .draft(&host)
@@ -125,13 +132,13 @@ impl State {
         self.composer_send(&host);
     }
 
-    /// Dismissing the launcher drops a launch Send still waiting on transcripts.
-    pub(crate) fn cancel_launcher_mention_reads(&mut self) {
-        let before = self.composer.mention_reads.len();
-        self.composer.mention_reads.retain(|host, _| !matches!(host, Host::Launcher(_)));
-        if self.composer.mention_reads.len() != before {
-            log::info!("[mention] the launcher closed; its waiting Send was dropped");
+    /// Whether a launcher composer is still on screen: a reply that lands after it was
+    /// dismissed (Escape, the phone's close, New chat, Ctrl+T) must not start a chat.
+    fn launcher_shown(&self, project_id: &str) -> bool {
+        if project_id == crate::new_chat::QUICK {
+            return self.new_chat.quick == Some(crate::new_chat::QuickView::Launcher);
         }
+        self.workspace.launcher_pane().is_some() && self.workspace.project() == Some(project_id)
     }
 
     fn build_mention_contexts(
