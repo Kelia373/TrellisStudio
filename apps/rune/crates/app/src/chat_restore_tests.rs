@@ -305,8 +305,7 @@ fn a_failed_restore_offers_retry_until_the_host_chat_list_proves_the_chat_gone()
     assert!(present(&rt, "chat-restore-retry-early"), "no chat list yet: absence proves nothing, Retry");
     assert!(!present(&rt, "chat-restore-close-early"));
     // The host's list names the chat: still a failed restore, not a missing chat.
-    let chat: model::chats::Chat = serde_json::from_value(json!({ "sessionId": "early", "projectId": "p-a", "title": "t", "lastActivityAt": 1.0 }))
-        .expect("a chat row");
+    let chat = host_row("early", false);
     set(&mut rt, |s| s.chats.replace(vec![chat.clone()]));
     assert!(present(&rt, "chat-restore-retry-early"));
     set(&mut rt, |s| s.chats.replace(Vec::new()));
@@ -323,4 +322,33 @@ fn picking_from_the_add_menu_into_an_empty_draft_resumes_a_stopped_chat() {
         true
     });
     assert_eq!(payload_reads(&rt.state).len(), before + 1, "@ from the add menu starts the resume");
+}
+
+fn host_row(session: &str, discovered: bool) -> model::chats::Chat {
+    serde_json::from_value(json!({ "sessionId": session, "projectId": "p-a", "title": "t", "lastActivityAt": 1.0, "discovered": discovered }))
+        .expect("a chat row")
+}
+
+#[test]
+fn once_the_host_list_loads_it_alone_decides_whether_a_chat_exists() {
+    let mut rt = shell();
+    set(&mut rt, |s| {
+        index(s, "deleted");
+        add_tab(s, "deleted");
+        restore(s);
+    });
+    let call = read_of(&rt.state, "deleted").expect("the restore reads the history");
+    reply(&mut rt, call, Ok(None));
+    assert!(present(&rt, "chat-restore-retry-deleted"), "before the list loads, the local row counts");
+    set(&mut rt, |s| s.chats.replace(vec![host_row("other", false)]));
+    assert!(present(&rt, "chat-restore-close-deleted"), "a stale local row does not outvote the host's list");
+}
+
+#[test]
+fn a_stopped_discovered_chat_does_not_resume_on_its_own() {
+    let mut rt = stopped_chat();
+    assert!(rt.state.resumable_stop("chat-1"));
+    set(&mut rt, |s| s.chats.replace(vec![host_row("chat-1", true)]));
+    assert!(!rt.state.resumable_stop("chat-1"), "a discovered chat keeps the stopped dock");
+    assert!(present(&rt, "chat-stopped-chat-1"));
 }

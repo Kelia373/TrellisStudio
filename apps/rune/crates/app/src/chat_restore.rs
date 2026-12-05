@@ -210,17 +210,21 @@ impl State {
         session.status == SessionStatus::Closed
             && self.chat.loaded.contains(session_id)
             && self.in_history(session_id) == Some(true)
+            // A discovered chat reopens through its own path (`!hasDiscoveredReopenContext`).
+            && !self.chats.get(session_id).is_some_and(|c| c.discovered)
             && !acp.launching_session_ids.contains_key(session_id)
             && error != Some(crate::chat_lifecycle::CODEX_SIGNED_OUT)
             && !model::acp::queries::is_resume_failure_error(error)
     }
 
-    /// `hasHistoryEntry`: whether the host's chat list (or a row the app indexed itself)
-    /// holds the chat; `None` until the host's list has loaded, when absence proves nothing.
+    /// `hasHistoryEntry`: whether the host's chat list holds the chat. Before that list has
+    /// loaded, a row the app indexed itself counts, and absence proves nothing (`None`).
     pub(crate) fn in_history(&self, session_id: &str) -> Option<bool> {
-        let indexed = self.chats.get(session_id).is_some()
-            || self.chat.acp.session_index.iter().any(|e| e.get("id").and_then(serde_json::Value::as_str) == Some(session_id));
-        (indexed || self.chats.is_loaded).then_some(indexed)
+        if self.chats.is_loaded {
+            return Some(self.chats.get(session_id).is_some());
+        }
+        let indexed = self.chat.acp.session_index.iter().any(|e| e.get("id").and_then(serde_json::Value::as_str) == Some(session_id));
+        indexed.then_some(true)
     }
 
     /// `useComposerDraftStart`: the first user edit that leaves text in an empty draft, or a
