@@ -199,7 +199,7 @@ fn picking_a_file_pushes_a_deduped_recent_and_writes_the_scoped_device_key() {
         dir: false,
         ignored: false,
     };
-    s.composer.mention_recents.insert(partition.clone(), MentionRecents { entries: vec![stale.clone()] });
+    s.composer.mention_recents.insert(partition.clone(), MentionRecents { entries: vec![stale.clone()], loaded: true, picked_early: false });
     s.draft_mut(&host).edit.insert("@mai");
     let item = Item { label: "main.rs".into(), description: Some("src/main.rs".into()), row: Row::File(stale) };
     let mut tx = rune::Tx::default();
@@ -215,5 +215,42 @@ fn picking_a_file_pushes_a_deduped_recent_and_writes_the_scoped_device_key() {
         model::persistence::unwrap_stored(write.1.clone()),
         json!([{ "relPath": "src/main.rs", "name": "main.rs", "ignored": false }]),
         "files omit kind in the stored shape"
+    );
+}
+
+#[test]
+fn a_pick_before_the_recents_read_lands_merges_into_the_stored_history() {
+    let (mut s, host) = chat();
+    s.device_id = "dev-1".into();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    let partition = mention_recents_partition("p-a", &root);
+    s.draft_mut(&host).edit.insert("@new");
+    let picked = menu::Entry {
+        name: "new.rs".into(),
+        rel_path: "src/new.rs".into(),
+        abs_path: format!("{root}/src/new.rs"),
+        dir: false,
+        ignored: false,
+    };
+    let item = Item { label: "new.rs".into(), description: None, row: Row::File(picked) };
+    let mut tx = rune::Tx::default();
+    s.composer_pick(&host, &item, &mut tx);
+    let recents_writes = |s: &crate::State| store_writes(s).into_iter().filter(|(key, _)| key.contains("mention-recents")).collect::<Vec<_>>();
+    assert!(recents_writes(&s).is_empty(), "no write before the stored history is read");
+    s.mention_recents_read(
+        partition.clone(),
+        false,
+        Ok(Some(json!({ "revision": 1, "value": [{ "relPath": "src/old.rs", "name": "old.rs", "ignored": false }] }))),
+    );
+    let names: Vec<&str> = s.composer.mention_recents[&partition].entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["new.rs", "old.rs"], "the early pick sits on top of the stored history");
+    let writes = recents_writes(&s);
+    let (_, value) = writes.last().expect("the merged list is written");
+    assert_eq!(
+        model::persistence::unwrap_stored(value.clone()),
+        json!([
+            { "relPath": "src/new.rs", "name": "new.rs", "ignored": false },
+            { "relPath": "src/old.rs", "name": "old.rs", "ignored": false }
+        ])
     );
 }

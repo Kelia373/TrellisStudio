@@ -42,6 +42,10 @@ impl MentionSearch {
 #[derive(Default)]
 pub(crate) struct MentionRecents {
     pub(crate) entries: Vec<Entry>,
+    /// The stored value was read (or failed): a pick may write the list.
+    pub(crate) loaded: bool,
+    /// A pick landed before the read: the read merges it instead of replacing it.
+    pub(crate) picked_early: bool,
 }
 
 /// `compositeKey(projectId, cwd)`: the raw pair joined by NUL, not a filesystem-safe key.
@@ -149,23 +153,38 @@ impl State {
             }
             Loaded::Missing | Loaded::Failed => Vec::new(),
         };
-        if let Some(recents) = self.composer.mention_recents.get_mut(&partition) {
+        let Some(recents) = self.composer.mention_recents.get_mut(&partition) else { return };
+        recents.loaded = true;
+        if !std::mem::take(&mut recents.picked_early) {
             recents.entries = entries;
+            return;
         }
+        // Picks made while the read was out go on top of the stored history, newest first.
+        let picks = std::mem::take(&mut recents.entries);
+        recents.entries = picks.iter().rev().fold(entries, |list, pick| menu::push_recent(&list, pick));
+        let next = recents.entries.clone();
+        self.write_mention_recents(&partition, &next);
     }
 
     /// `pushRecent` plus its device-local write when a file or folder pill is picked.
     pub(crate) fn push_mention_recent(&mut self, host: &Host, entry: &Entry) {
         let Some(partition) = self.mention_partition(host) else { return };
         self.ensure_mention_recents(host);
-        let next = {
-            let recents = self.composer.mention_recents.entry(partition.clone()).or_default();
-            recents.entries = menu::push_recent(&recents.entries, entry);
-            recents.entries.clone()
-        };
-        let logical = mention_recents_key(&partition);
+        let recents = self.composer.mention_recents.entry(partition.clone()).or_default();
+        recents.entries = menu::push_recent(&recents.entries, entry);
+        if !recents.loaded {
+            // Writing now would replace the stored history the read has not returned yet.
+            recents.picked_early = true;
+            return;
+        }
+        let next = recents.entries.clone();
+        self.write_mention_recents(&partition, &next);
+    }
+
+    fn write_mention_recents(&mut self, partition: &str, entries: &[Entry]) {
+        let logical = mention_recents_key(partition);
         let key = self.device_key(&logical);
-        self.write(&logical, menu::recents_value(&next), Pending::Write(key));
+        self.write(&logical, menu::recents_value(entries), Pending::Write(key));
     }
 
     /// The active project file-name search, if this composer is in a file panel and has a

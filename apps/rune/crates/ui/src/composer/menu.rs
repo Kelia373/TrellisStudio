@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use model::persistence::terminal_layout::{STORE_VALUE_MAX_BYTES, stored_value_bytes};
 use model::selector as sel;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -204,20 +205,32 @@ pub fn parse_recent_entries(value: &Value, cwd: &str) -> Option<Vec<Entry>> {
         .collect()
 }
 
-/// `toStoredRecent` over the recents list: files omit `kind`, folders carry `"dir"`.
+/// `toStoredRecent` over the recents list: files omit `kind`, folders carry `"dir"`. Past the
+/// host's value cap the oldest recents go (`trimListToCap(..., 'head')`).
 pub fn recents_value(entries: &[Entry]) -> Value {
-    Value::Array(
-        entries
-            .iter()
-            .map(|e| {
-                let mut stored = json!({ "relPath": e.rel_path, "name": e.name, "ignored": e.ignored });
-                if e.dir {
-                    stored["kind"] = Value::from("dir");
-                }
-                stored
-            })
-            .collect(),
-    )
+    recents_value_capped(entries, STORE_VALUE_MAX_BYTES)
+}
+
+fn recents_value_capped(entries: &[Entry], cap: usize) -> Value {
+    let mut stored: Vec<Value> = entries
+        .iter()
+        .map(|e| {
+            let mut stored = json!({ "relPath": e.rel_path, "name": e.name, "ignored": e.ignored });
+            if e.dir {
+                stored["kind"] = Value::from("dir");
+            }
+            stored
+        })
+        .collect();
+    while !stored.is_empty() && stored_value_bytes(&Value::Array(stored.clone())) > cap {
+        stored.pop();
+    }
+    Value::Array(stored)
+}
+
+#[cfg(test)]
+pub(crate) fn recents_value_with_cap(entries: &[Entry], cap: usize) -> Value {
+    recents_value_capped(entries, cap)
 }
 
 /// `pushRecent`: newest first, deduplicated by relative path and kind, capped at twenty.

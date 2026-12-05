@@ -172,3 +172,13 @@ fn recents_store_shape_round_trips_files_and_dirs() {
     let parsed = super::menu::parse_recent_entries(&stored, "/w/alpha/").expect("stored recents parse");
     assert_eq!(parsed, entries);
 }
+
+#[test]
+fn recents_past_the_store_cap_drop_the_oldest_first() {
+    let entries = vec![entry("new.rs", "src/new.rs", false), entry("old.rs", "src/old.rs", false)];
+    let one = super::menu::recents_value_with_cap(&entries[..1], usize::MAX);
+    let cap = model::persistence::terminal_layout::stored_value_bytes(&one);
+    let stored = super::menu::recents_value_with_cap(&entries, cap);
+    assert_eq!(stored, json!([{ "relPath": "src/new.rs", "name": "new.rs", "ignored": false }]));
+    assert_eq!(super::menu::recents_value_with_cap(&entries, usize::MAX).as_array().map(Vec::len), Some(2));
+}
