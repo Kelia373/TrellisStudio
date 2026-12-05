@@ -92,11 +92,18 @@ fn a_listed_chat_maps_like_from_persisted_session_summary() {
     assert_eq!(
         Value::Object(entry),
         json!({
-            "id": "b", "agentId": "agent-1", "agentConfigId": "claude", "title": "Untitled Chat",
+            "id": "b", "sessionId": "b", "runtimeAgentId": "agent-1", "stableAgentNamespace": "config:claude",
+            "agentId": "agent-1", "agentConfigId": "claude", "title": "Untitled Chat",
             "projectId": "p", "createdAt": 2.0, "lastActivityAt": 3.0, "discovered": false,
             "continuedFrom": "a", "kind": "quick"
         })
     );
+    // The host's other fields stay (`agents` feeds the rail's agent stack); a project kind goes.
+    let row = json!({ "sessionId": "d", "agents": ["claude", "codex"], "kind": "project", "messageCount": 4 });
+    let entry = super::chain::index_entry_from_summary(&row).expect("an entry");
+    assert_eq!(entry["agents"], json!(["claude", "codex"]));
+    assert_eq!(entry["messageCount"], json!(4));
+    assert!(!entry.contains_key("kind"));
     // No `discovered` flag: an empty log reads as discovered.
     let bare = json!({ "sessionId": "c", "messageCount": 0, "toolCount": 0, "lastSeq": 0 });
     let entry = super::chain::index_entry_from_summary(&bare).expect("an entry");

@@ -190,41 +190,38 @@ impl State {
     }
 }
 
-/// `fromPersistedSessionSummary`: one row of the host's chat list as a session
-/// index row. Fields the summary lacks stay absent; None for a row with no id.
+/// One row of the host's chat list (`list_persisted_sessions`) as a session index row: the
+/// host's row with every field it has, `id` set to its session id, and the defaults
+/// `fromPersistedSessionSummary` applies (`agentId` from `runtimeAgentId` or empty, the
+/// `config:` namespace as `agentConfigId`, the untitled title, an empty `projectId`,
+/// `discovered` for an empty log, `kind` only for a quick chat). None for a row with no id.
 #[must_use]
 pub fn index_entry_from_summary(row: &Value) -> Option<Object> {
-    let id = row.get("sessionId").and_then(Value::as_str)?;
-    let text = |key: &str| row.get(key).and_then(Value::as_str).map(|s| Value::String(s.to_owned()));
-    let number = |key: &str| row.get(key).filter(|v| v.is_number()).cloned();
-    let mut entry = Object::new();
-    entry.insert("id".into(), Value::String(id.to_owned()));
-    entry.insert("agentId".into(), text("runtimeAgentId").unwrap_or_else(|| Value::String(String::new())));
-    let config = row
-        .get("stableAgentNamespace")
-        .and_then(Value::as_str)
-        .and_then(|ns| ns.strip_prefix("config:"))
-        .map(|id| Value::String(id.to_owned()));
-    let title = text("title").unwrap_or_else(|| Value::String(crate::chats::UNTITLED_HOST_TITLE.to_owned()));
-    let discovered = row.get("discovered").and_then(Value::as_bool).unwrap_or_else(|| {
-        ["messageCount", "toolCount", "lastSeq"].iter().all(|key| row.get(*key).and_then(Value::as_f64) == Some(0.0))
-    });
-    let fields = [
-        ("agentConfigId", config),
-        ("title", Some(title)),
-        ("cwd", text("cwd")),
-        ("projectId", Some(text("projectId").unwrap_or_else(|| Value::String(String::new())))),
-        ("createdAt", number("createdAt")),
-        ("lastActivityAt", number("lastActivityAt")),
-        ("discovered", Some(Value::Bool(discovered))),
-        ("continuedFrom", text("continuedFrom")),
-        ("startedBy", text("startedBy")),
-        ("kind", (row.get("kind").and_then(Value::as_str) == Some("quick")).then(|| Value::String("quick".into()))),
-    ];
-    for (key, value) in fields {
-        if let Some(value) = value {
-            entry.insert(key.into(), value);
-        }
+    let mut entry = row.as_object()?.clone();
+    let id = entry.get("sessionId").and_then(Value::as_str)?.to_owned();
+    entry.insert("id".into(), Value::String(id));
+    let text = |entry: &Object, key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+    if text(&entry, "agentId").is_none() {
+        let agent = text(&entry, "runtimeAgentId").unwrap_or_default();
+        entry.insert("agentId".into(), Value::String(agent));
+    }
+    if !entry.contains_key("agentConfigId")
+        && let Some(config) = text(&entry, "stableAgentNamespace").and_then(|ns| ns.strip_prefix("config:").map(str::to_owned))
+    {
+        entry.insert("agentConfigId".into(), Value::String(config));
+    }
+    if text(&entry, "title").is_none() {
+        entry.insert("title".into(), Value::String(crate::chats::UNTITLED_HOST_TITLE.to_owned()));
+    }
+    if text(&entry, "projectId").is_none() {
+        entry.insert("projectId".into(), Value::String(String::new()));
+    }
+    if !entry.get("discovered").is_some_and(Value::is_boolean) {
+        let empty = ["messageCount", "toolCount", "lastSeq"].iter().all(|key| entry.get(*key).and_then(Value::as_f64) == Some(0.0));
+        entry.insert("discovered".into(), Value::Bool(empty));
+    }
+    if entry.get("kind").and_then(Value::as_str) != Some("quick") {
+        entry.remove("kind");
     }
     Some(entry)
 }
