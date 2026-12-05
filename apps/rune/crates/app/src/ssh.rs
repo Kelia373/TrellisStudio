@@ -113,6 +113,13 @@ fn failure(result: &Result<Option<Value>, WsError>) -> Option<(String, String)> 
 }
 
 impl State {
+    /// The native launch's config, kept where the web entry keeps it (`first_run_start`): the
+    /// desktop app's own server is told by its host-local credential (`ssh_available`, the
+    /// system folder dialog, Reveal in file manager), and only this config carries it.
+    pub(crate) fn remember_launch_config(&mut self, config: &client::Config) {
+        self.first_run.config = Some(config.clone());
+    }
+
     /// SSH is served to the desktop app's own server only.
     pub(crate) fn ssh_available(&self) -> bool {
         self.first_run.config.as_ref().is_some_and(|c| c.host_local.is_some())

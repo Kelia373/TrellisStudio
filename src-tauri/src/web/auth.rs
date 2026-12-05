@@ -758,3 +758,7 @@ fn well_known_sid(
 
 #[cfg(test)]
 mod tests;
+
+pub mod identity;
+pub mod registry;
+pub mod persistence;
