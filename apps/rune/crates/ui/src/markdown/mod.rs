@@ -21,6 +21,8 @@ mod fences_tests;
 #[cfg(test)]
 mod links_tests;
 #[cfg(test)]
+mod reveal_tests;
+#[cfg(test)]
 mod stream_tests;
 
 use std::rc::Rc;
@@ -134,7 +136,9 @@ pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bo
     let parts = segments(&src);
     let last = parts.len().saturating_sub(1);
     let blocks = parts.into_iter().enumerate().map(|(n, part)| {
-        let live = streaming && n == last;
+        // Only the last segment is still being written, but every segment of a streaming reply
+        // keeps its reveal, so words still fading as a new segment opens finish their fade.
+        let live = Live { parse: streaming && n == last, fade: streaming };
         match part {
             Segment::Prose(src) => prose_run(t, src, live, hooks).key(format!("seg{n}")),
             Segment::Table(src) => table::framed(t, &src, live, hooks).key(format!("seg{n}")),
@@ -162,6 +166,23 @@ pub fn thought_prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, strea
         .table_font(body);
     let md = markdown(t, link_file_paths(raw), streaming, hooks).render(&style);
     col().key(key.to_owned()).w_full().min_w(0.0).child(md)
+}
+
+/// How one segment of a reply is still arriving.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Live {
+    /// The segment's source is still growing: parse its unfinished tail (`parseIncompleteMarkdown`).
+    pub parse: bool,
+    /// The reply is streaming: its new words fade in (`isAnimating`).
+    pub fade: bool,
+}
+
+/// Streamdown's `fadeIn` (`STREAMDOWN_ANIMATED` in `chat-agent-prose.tsx`): while a reply
+/// streams, each word that arrives fades in over `--stream-fade`, one word after another. A
+/// settled reply carries no reveal, so it never replays. Reduced motion is the toolkit's: it
+/// shortens the fade and drops the stagger.
+pub(crate) fn stream_reveal(t: &Tokens, md: Markdown, live: Live) -> Markdown {
+    if live.fade { md.reveal(t.numbers.stream_fade / 1000.0) } else { md }
 }
 
 /// The rune-kit `Markdown` for one prose run, with Troupe's hooks.
@@ -194,13 +215,13 @@ pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: b
     md
 }
 
-fn prose_run<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> El {
+fn prose_run<S: 'static>(t: &'static Tokens, src: String, live: Live, hooks: &Hooks<S>) -> El {
     let mut style = markdown_style(t);
     if hooks.link_chips.is_some() {
         style = style.link_icons(14.0, 4.0);
     }
     // Selectable as one selection with the rest of the transcript (`SelectionContextLayer`).
-    markdown(t, src, streaming, hooks)
+    stream_reveal(t, markdown(t, src, live.parse, hooks), live)
         .selectable(true)
         .code_frame(move |card, frame| {
             if frame.language == Some(PLAN_LANGUAGE) {
