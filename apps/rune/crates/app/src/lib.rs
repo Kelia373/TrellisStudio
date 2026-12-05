@@ -65,6 +65,8 @@ mod canvas_host_tests;
 mod canvas_web;
 #[cfg(test)]
 mod cards_tests;
+#[cfg(test)]
+mod elicitation_tests;
 mod chat;
 mod chat_changes;
 mod chat_images;
@@ -633,6 +635,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_viewers();
     state.sync_terminal_close_setting();
     changed |= state.pump_terminals(now);
+    state.refocus_after_close(tx);
     changed |= state.blink_flipped();
     state.sync_chats();
     // Before `sync_new_chat`, so the launcher New chat opened gets its focus this poll.

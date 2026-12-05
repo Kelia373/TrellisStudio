@@ -351,6 +351,18 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
             return WsReply::err(id, refusal.code, refusal.message);
         }
     };
+    if !conn.access.token_auth_allowed() {
+        warn!(
+            target: "termul::web::ws",
+            request_id = %request.id,
+            "administrator policy refused remote /ws authenticate"
+        );
+        return WsReply::err(
+            id,
+            WsErrorCode::Unauthorized,
+            crate::web::host_policy::ADMIN_OFF_MESSAGE,
+        );
+    }
     // CAP-1 interim (Story 1): when the server runs gated, validate the
     // presented token in constant time BEFORE marking authed. A wrong/absent
     // token is refused `unauthorized`; the connection stays pre-auth and open so
