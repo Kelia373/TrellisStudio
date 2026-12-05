@@ -341,3 +341,14 @@ fn an_hour_long_timer_turns_over_once_a_minute_as_its_label_does() {
     assert_ne!(clock(&s.acp, "c1", 3_660_000.0).0, shown, "the label turns over at 3_660_000 ms");
     assert_eq!(clock(&s.acp, "c1", 3_599_500.0).1, Some(500.0), "under an hour it still wakes each second");
 }
+
+#[test]
+fn a_settled_group_opened_by_hand_folds_after_it_runs_and_settles_again() {
+    let mut r = Reader::default();
+    r.toggle_subagent_group("g", false);
+    assert!(r.is_subagent_group_open("g", false), "the reader opens a settled group");
+    assert!(r.is_subagent_group_open("g", true), "a dispatch joins: open while it runs");
+    assert!(!r.is_subagent_group_open("g", false), "all settle again: it folds, the old pick forgotten");
+    r.toggle_subagent_group("g", false);
+    assert!(r.is_subagent_group_open("g", false), "a pick made after the change still holds");
+}
