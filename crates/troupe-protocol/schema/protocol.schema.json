@@ -1829,6 +1829,9 @@
     "WebTerminalFrame": {
       "anyOf": [
         {
+          "$ref": "#/$defs/WebTerminalAuthChallenge"
+        },
+        {
           "$ref": "#/$defs/WebTerminalReply"
         },
         {
@@ -2729,6 +2732,19 @@
       },
       "required": ["type", "watch", "scope", "revision", "reset", "state"],
       "type": "object"
+    },
+    "WebTerminalAuthChallenge": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "authChallenge"
+        },
+        "payload": {
+          "$ref": "#/$defs/AuthChallenge"
+        }
+      },
+      "required": ["type", "payload"]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

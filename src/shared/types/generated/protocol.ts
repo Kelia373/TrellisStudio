@@ -706,6 +706,11 @@ export type WatchResyncDelta = {
   resync: true
 }
 
+export type WebTerminalAuthChallenge = {
+  type: 'authChallenge'
+  payload: AuthChallenge
+}
+
 /** One sequenced output chunk of an attached terminal. */
 export type WebTerminalDataFrame = {
   /** Raw output bytes. */
@@ -800,6 +805,7 @@ export type WebTerminalEventPayload =
 
 /** Any frame the host writes on `/terminal/ws`. */
 export type WebTerminalFrame =
+  | WebTerminalAuthChallenge
   | WebTerminalReply
   | WebTerminalDataFrame
   | WebTerminalReplayFrame

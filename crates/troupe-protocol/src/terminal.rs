@@ -207,6 +207,7 @@ pub enum WebTerminalEventPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WebTerminalFrame {
+    AuthChallenge(WebTerminalAuthChallenge),
     Reply(WebTerminalReply),
     Data(WebTerminalDataFrame),
     Replay(WebTerminalReplayFrame),
@@ -309,4 +310,10 @@ pub struct TerminalAttachResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RotatedClaim {
     pub claim: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename = "authChallenge")]
+pub struct WebTerminalAuthChallenge {
+    pub payload: crate::ws::AuthChallenge,
 }

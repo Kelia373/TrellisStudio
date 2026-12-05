@@ -162,8 +162,8 @@ where
     let challenge = match state.web_auth.as_ref().and_then(|a| a.challenge_dir.get()) {
         Some(dir) => match crate::web::auth::challenge::Challenge::new(dir.clone(), "terminal/ws") {
             Ok(c) => {
-                let frame = json!({"type":"authChallenge","payload":c.payload()});
-                if tx.send(Message::Text(frame.to_string().into())).await.is_err() { event_task.abort(); write_task.abort(); return; }
+                let frame = WebTerminalFrame::AuthChallenge(troupe_protocol::terminal::WebTerminalAuthChallenge { payload: serde_json::from_value(c.payload()).expect("valid challenge") });
+                if tx.send(Message::Text(serde_json::to_string(&frame).expect("serialize challenge").into())).await.is_err() { event_task.abort(); write_task.abort(); return; }
                 Some(c)
             },
             Err(_) => { warn!("Signed terminal challenge unavailable"); None }
