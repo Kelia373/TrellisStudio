@@ -86,7 +86,8 @@ fn a_warm_launch_clears_the_launch_contexts() {
     mention_loaded_chat(&mut s, &host);
     s.composer_send(&host);
     s.flush_chat();
-    assert!(calls(&s, WsRequestType::SendPrompt).pop().is_some(), "the warm session took the send");
+    let (_, prompt) = calls(&s, WsRequestType::SendPrompt).pop().expect("the warm session took the send");
+    assert!(prompt.to_string().contains("<termul-conversation id="), "the contexts rode the send: {prompt}");
     assert!(s.composer.launch_chats.is_none(), "no stale contexts outlive the warm launch");
 }
 
