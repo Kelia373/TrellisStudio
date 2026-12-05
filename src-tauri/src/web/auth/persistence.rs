@@ -6,14 +6,72 @@ pub enum Error { Io(io::Error), Corrupt, UnknownVersion, UnsafePath, Crypto, Mis
 impl From<io::Error> for Error { fn from(e: io::Error) -> Self { Self::Io(e) } }
 pub type Result<T> = std::result::Result<T, Error>;
 
-pub(crate) fn remote(dir: &Path) -> Result<PathBuf> {
-    let path = dir.join("remote");
-    match fs::symlink_metadata(&path) {
-        Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(Error::UnsafePath),
-        Ok(_) => (),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&path)?,
-        Err(e) => return Err(e.into()),
+fn validate_dir(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(Error::UnsafePath);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(Error::UnsafePath);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no memory-safety preconditions.
+        let euid = unsafe { libc::geteuid() };
+        if metadata.uid() != euid || metadata.permissions().mode() & 0o022 != 0 {
+            return Err(Error::UnsafePath);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_remote_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_remote_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
+#[cfg(unix)]
+fn sync_parent_after_create(parent: &Path, created: bool) -> Result<()> {
+    if created {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_parent_after_create(_parent: &Path, _created: bool) -> Result<()> {
+    Ok(())
+}
+
+pub(crate) fn remote(dir: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    validate_dir(dir)?;
+    let path = dir.join("remote");
+    let created = match fs::symlink_metadata(&path) {
+        Ok(_) => { validate_dir(&path)?; false },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match create_remote_dir(&path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e.into()),
+        },
+        Err(e) => return Err(e.into()),
+    };
+    sync_parent_after_create(dir, created)?;
+    validate_dir(&path)?;
     Ok(path)
 }
 pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -49,3 +107,7 @@ pub(crate) fn write<T: Serialize>(path: &Path, value: &T, first: bool) -> Result
     if result.is_err() { log::warn!("Remote state persistence failed"); }
     result
 }
+
+#[cfg(test)]
+#[path = "persistence_tests.rs"]
+mod tests;

@@ -35,3 +35,16 @@ fn typed_refusals() {
     let (mut c, r, _) = fixture();
     assert_eq!(c.verify(&json!({"pairingCode":"code"}), &r, 1).unwrap_err(), Error::PairingUnavailable);
 }
+
+#[test]
+fn stale_registry_generation_rejects_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = HostIdentity::load_or_create(dir.path(), "Host").unwrap();
+    let (mut challenge, mut registry, payload) = fixture();
+    registry.identity_generation = host.generation + 1;
+    registry.save(dir.path()).unwrap();
+    let loaded = DeviceRegistry::load(dir.path()).unwrap();
+    assert!(loaded.devices.is_empty());
+    assert_eq!(loaded.identity_generation, host.generation);
+    assert_eq!(challenge.verify(&payload, &loaded, 1).unwrap_err(), Error::UnknownCredential);
+}
