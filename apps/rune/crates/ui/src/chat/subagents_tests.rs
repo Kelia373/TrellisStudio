@@ -326,3 +326,18 @@ fn a_settled_group_earlier_in_a_running_turn_adds_no_turnover() {
     assert_eq!(turnovers(&s.acp, 10_050.0), 1, "one turnover a second: the settled group adds none");
     assert_eq!(clock(&s.acp, "c1", 10_050.0).1, Some(950.0), "the wake follows c alone");
 }
+
+#[test]
+fn an_hour_long_timer_turns_over_once_a_minute_as_its_label_does() {
+    let mut s = S::default();
+    s.acp.messages.insert("c1".into(), vec![message("u", "user", 1.0, "Go"), message("r", "agent", 20.0, "Waiting.")]);
+    s.acp.tool_calls.insert("c1".into(), vec![at(dispatch("c", json!({ "startedAt": 0.0 })), 6.0)]);
+    assert_eq!(crate::chat::background::elapsed(3_600_500.0), "1h 00m");
+    let (shown, next) = clock(&s.acp, "c1", 3_600_500.0);
+    assert_eq!(next, Some(59_500.0), "the next wake lands on 3_660_000 ms, when the label reads 1h 01m");
+    for now in [3_601_000.0, 3_630_000.0, 3_659_999.0] {
+        assert_eq!(clock(&s.acp, "c1", now).0, shown, "no change at {now} while the label reads 1h 00m");
+    }
+    assert_ne!(clock(&s.acp, "c1", 3_660_000.0).0, shown, "the label turns over at 3_660_000 ms");
+    assert_eq!(clock(&s.acp, "c1", 3_599_500.0).1, Some(500.0), "under an hour it still wakes each second");
+}

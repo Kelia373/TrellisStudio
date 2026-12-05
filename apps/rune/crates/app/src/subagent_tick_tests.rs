@@ -84,7 +84,7 @@ fn a_quiet_chat_repaints_its_running_subagents_elapsed_time_each_second() {
     rt.frame(0.2);
     let before = elapsed(&rt, "a").expect("the row shows its elapsed time");
     assert!(!poll(&mut rt, 1.01), "nothing turned over: no repaint");
-    let wake = rt.state.subagent_clock_tick(1.02).1.expect("a wake at the next turnover");
+    let wake = rt.state.subagent_clock_tick(1.02, true).1.expect("a wake at the next turnover");
     assert!(wake > 1.02 && wake <= 2.03, "the wake lands on the next second: {wake}");
     std::thread::sleep(std::time::Duration::from_millis(turnover(&rt) + 20));
     assert!(poll(&mut rt, 2.03), "the elapsed second turned over: the poll reports a change");
@@ -98,7 +98,7 @@ fn quick_chat_covers_the_workspace_chats_timers() {
     let mut rt = chat_at((1280.0, 800.0));
     ask(&mut rt, prompt("chat-1"));
     ask(&mut rt, running("chat-1", "a", 2_000.0));
-    assert!(rt.state.subagent_clock_tick(1.0).1.is_some(), "the workspace chat's timer ticks");
+    assert!(rt.state.subagent_clock_tick(1.0, true).1.is_some(), "the workspace chat's timer ticks");
     rt.update_if(|s, _| {
         s.install_new_chat("chat-q", "agent-1");
         s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
@@ -106,7 +106,7 @@ fn quick_chat_covers_the_workspace_chats_timers() {
     });
     rt.frame(0.2);
     assert_eq!(rt.state.drawn_chats(), ["chat-q"], "only the quick chat is drawn");
-    assert_eq!(rt.state.subagent_clock_tick(2.0).1, None, "the covered chat's timer does not wake the app");
+    assert_eq!(rt.state.subagent_clock_tick(2.0, true).1, None, "the covered chat's timer does not wake the app");
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn every_split_panes_chat_ticks_not_only_the_active_panes() {
     let mut drawn = rt.state.drawn_chats();
     drawn.sort();
     assert_eq!(drawn, ["chat-1", "chat-2"], "the inactive pane's chat is drawn too");
-    assert!(rt.state.subagent_clock_tick(1.0).1.is_some(), "so its running subagent's timer ticks");
+    assert!(rt.state.subagent_clock_tick(1.0, true).1.is_some(), "so its running subagent's timer ticks");
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn quick_chat_running(rt: &mut Runtime<State>) {
     ask(rt, prompt("chat-q"));
     ask(rt, running("chat-q", "q", 3_000.0));
     assert_eq!(rt.state.drawn_chats(), ["chat-q"], "the quick chat is drawn");
-    assert!(rt.state.subagent_clock_tick(1.0).1.is_some(), "and its timer ticks");
+    assert!(rt.state.subagent_clock_tick(1.0, true).1.is_some(), "and its timer ticks");
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn snapshots_over_a_quick_chat_stop_its_tick() {
     rt.frame(0.3);
     assert!(rt.state.new_chat.quick.is_some(), "Snapshots keeps the quick view behind it");
     assert_eq!(rt.state.drawn_chats(), Vec::<String>::new(), "no chat is drawn under Snapshots");
-    assert_eq!(rt.state.subagent_clock_tick(2.0).1, None, "the hidden quick chat does not wake the app");
+    assert_eq!(rt.state.subagent_clock_tick(2.0, true).1, None, "the hidden quick chat does not wake the app");
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn the_ssh_workspace_over_a_quick_chat_stops_its_tick() {
     rt.frame(0.3);
     assert!(crate::tests::present(&rt, "ssh-workspace"), "the SSH workspace owns the main area");
     assert_eq!(rt.state.drawn_chats(), Vec::<String>::new(), "no chat is drawn under it");
-    assert_eq!(rt.state.subagent_clock_tick(2.0).1, None, "the hidden quick chat does not wake the app");
+    assert_eq!(rt.state.subagent_clock_tick(2.0, true).1, None, "the hidden quick chat does not wake the app");
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn the_phone_launcher_over_a_running_chat_stops_its_tick() {
     ask(&mut rt, prompt("chat-1"));
     ask(&mut rt, running("chat-1", "a", 2_000.0));
     assert_eq!(rt.state.drawn_chats(), ["chat-1"], "the phone shows the chat");
-    assert!(rt.state.subagent_clock_tick(1.0).1.is_some(), "and its timer ticks");
+    assert!(rt.state.subagent_clock_tick(1.0, true).1.is_some(), "and its timer ticks");
     rt.update_if(|s, _| {
         let pane = s.workspace.tree().active_pane_id.clone();
         s.workspace.step(model::workspace::Event::ShowAgentLauncher(pane));
@@ -221,5 +221,33 @@ fn the_phone_launcher_over_a_running_chat_stops_its_tick() {
     rt.frame(0.3);
     assert!(rt.state.workspace.launcher_pane().is_some(), "the pane's New chat launcher is open");
     assert_eq!(rt.state.drawn_chats(), Vec::<String>::new(), "it covers the chat");
-    assert_eq!(rt.state.subagent_clock_tick(2.0).1, None, "the hidden chat does not wake the app");
+    assert_eq!(rt.state.subagent_clock_tick(2.0, true).1, None, "the hidden chat does not wake the app");
+}
+
+#[test]
+fn a_hidden_window_stops_the_tick_until_it_shows_again() {
+    let mut rt = chat_at((1280.0, 800.0));
+    ask(&mut rt, prompt("chat-1"));
+    ask(&mut rt, running("chat-1", "a", 2_000.0));
+    poll(&mut rt, 1.0);
+    rt.frame(0.2);
+    rt.set_live_visible(false);
+    assert_eq!(rt.state.drawn_chats(), ["chat-1"], "a hidden window keeps the last frame's chat");
+    // Past a turnover: a visible window would repaint and wake again.
+    std::thread::sleep(std::time::Duration::from_millis(turnover(&rt) + 20));
+    let (changed, wake) = {
+        let mut seen = (true, Some(0.0));
+        rt.update_if(|s, tx| {
+            assert!(!tx.window_visible(), "the poll reads the window hidden");
+            seen = s.subagent_clock_tick(2.0, tx.window_visible());
+            false
+        });
+        seen
+    };
+    assert!(!changed, "hidden: no change");
+    assert_eq!(wake, None, "hidden: no subagent wake");
+    assert!(!poll(&mut rt, 2.01), "nor does the whole poll report one");
+    rt.set_live_visible(true);
+    assert!(poll(&mut rt, 2.02), "the visibility wake's poll reads the turned-over timer");
+    assert!(rt.state.subagent_clock_tick(2.03, true).1.is_some(), "and the tick resumes");
 }

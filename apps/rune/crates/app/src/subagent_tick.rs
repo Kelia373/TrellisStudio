@@ -2,6 +2,8 @@
 //! chats' timers show with the last poll and reports a change when one turned over, so the
 //! view rebuilds; it wakes again at the next turnover. No running subagent on screen, no wake.
 //! "On screen" is what the last view build drew (`ChatUi::drawn`), not a second guess at it.
+//! A window that is not visible draws no frames, so `drawn` goes stale: it neither changes nor
+//! wakes until the visibility wake, whose poll reads the timers afresh.
 
 use crate::State;
 
@@ -12,8 +14,11 @@ impl State {
     }
 
     /// Whether a drawn chat's running subagent timer turned over since the last poll, and when
-    /// (in `now`'s clock) the next one does.
-    pub(crate) fn subagent_clock_tick(&mut self, now: f64) -> (bool, Option<f64>) {
+    /// (in `now`'s clock) the next one does. Nothing while the window is not `visible`.
+    pub(crate) fn subagent_clock_tick(&mut self, now: f64, visible: bool) -> (bool, Option<f64>) {
+        if !visible {
+            return (false, None);
+        }
         let wall = ui::chat::subagents::now_ms();
         let (mut shown, mut next_ms): (Vec<u64>, Option<f64>) = (Vec::new(), None);
         for session_id in self.drawn_chats() {
@@ -31,7 +36,7 @@ impl State {
         if changed {
             self.chat.subagent_clock = shown;
         }
-        // A hair past the turnover, so the next poll reads the new second.
+        // A hair past the turnover, so the next poll reads the new label.
         (changed, next_ms.map(|ms| now + ms / 1000.0 + 0.002))
     }
 }

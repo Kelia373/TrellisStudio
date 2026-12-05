@@ -101,9 +101,9 @@ pub fn dispatches<'a>(state: &'a model::acp::State, session_id: &str) -> Vec<Dis
 }
 
 /// What the session's ticking timers show at `now` (epoch ms): per subagent group with a running
-/// member (`SubagentGroup`, split at narration), the whole seconds each running row's elapsed
-/// time reads and, for a group of two or more, its span; and the milliseconds until the next
-/// one turns over. Settled rows show a fixed total and a settled group a fixed span, so they
+/// member (`SubagentGroup`, split at narration), what each running row's elapsed label reads
+/// and, for a group of two or more, its span's (`background::elapsed_step`: seconds under an
+/// hour, minutes after); and the milliseconds until the next label changes. Settled rows show a fixed total and a settled group a fixed span, so they
 /// add nothing, even in a turn that still runs. Nothing running, nothing ticks.
 pub fn clock(state: &model::acp::State, session_id: &str, now: f64) -> (Vec<u64>, Option<f64>) {
     let messages = state.messages.get(session_id).map_or(&[][..], Vec::as_slice);
@@ -125,14 +125,13 @@ pub fn clock(state: &model::acp::State, session_id: &str, now: f64) -> (Vec<u64>
             }
         }
     }
-    let (mut seconds, mut next): (Vec<u64>, Option<f64>) = (Vec::new(), None);
+    let (mut shown, mut next): (Vec<u64>, Option<f64>) = (Vec::new(), None);
     for ms in ticking {
-        let ms = ms.max(0.0);
-        seconds.push((ms / 1000.0).floor() as u64);
-        let due = 1000.0 - ms % 1000.0;
+        let (label, due) = super::background::elapsed_step(ms);
+        shown.push(label);
         next = Some(next.map_or(due, |n: f64| n.min(due)));
     }
-    (seconds, next)
+    (shown, next)
 }
 
 /// `subagentTitle`.

@@ -681,7 +681,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_accounts = state.accounts_tick(now);
     let next_chips = state.account_chips_tick(now);
     let next_limits = state.limits_tick(now);
-    let (clock_changed, next_clock) = state.subagent_clock_tick(now);
+    let (clock_changed, next_clock) = state.subagent_clock_tick(now, tx.window_visible());
     changed |= clock_changed;
     let next_compact = state.compact_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
