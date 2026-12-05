@@ -70,3 +70,27 @@ fn the_table_stays_while_its_chat_shows() {
     assert!(rt.state.overlays.is_open(TABLE_ZOOM));
     assert_eq!(rt.state.chat.zoomed_session.as_deref(), Some(CHAT));
 }
+
+#[test]
+fn a_quick_chats_table_stays_while_the_quick_chat_shows() {
+    let mut rt = claude_chat();
+    rt.update_if(|s, _| {
+        s.new_chat.quick = Some(crate::new_chat::QuickView::Chat("chat-q".into()));
+        s.chat.zoomed_table = Some(ZoomedTable { src: "| a |\n".into(), drawn: "| a |\n".into() });
+        s.chat.zoomed_session = Some("chat-q".into());
+        s.overlays.open(TABLE_ZOOM);
+        true
+    });
+    settle(&mut rt);
+    rt.state.chat_changes_tick();
+    assert!(rt.state.overlays.is_open(TABLE_ZOOM), "the quick chat is the main view");
+    assert_eq!(rt.state.chat.zoomed_session.as_deref(), Some("chat-q"));
+    // Leaving the quick chat for the workspace, where chat-1 shows, closes it.
+    rt.update_if(|s, _| {
+        s.new_chat.quick = None;
+        true
+    });
+    settle(&mut rt);
+    rt.state.chat_changes_tick();
+    let_go(&rt);
+}

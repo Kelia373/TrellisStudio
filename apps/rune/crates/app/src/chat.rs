@@ -591,7 +591,14 @@ impl State {
             }
             return;
         }
-        let shown = crate::view::active_chat_session(self);
+        // A quick chat, while one is open, is the main view; otherwise the active pane's chat.
+        let shown = match &self.new_chat.quick {
+            Some(_) => match self.quick_chat_tab() {
+                Some(Tab::AgentChat { session_id, .. }) => Some(session_id),
+                _ => None,
+            },
+            None => crate::view::active_chat_session(self),
+        };
         if self.chat.zoomed_session.as_ref().is_some_and(|z| Some(z) != shown.as_ref()) {
             log::info!("[chat] full-window table closed: its chat is no longer shown");
             self.close_table_zoom();

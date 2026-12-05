@@ -4,7 +4,7 @@
 //! keep what one document would have had: the margins the toolkit collapses between blocks,
 //! and reference-link definitions made in another run.
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::fences::{self, Fence};
 
@@ -73,7 +73,7 @@ pub fn segments(src: &str) -> Vec<Segment> {
             (Some(Open::Loose((ch, n))), Some((mch, m))) if ch == mch && m >= n && trimmed[m..].trim().is_empty() => None,
             (open, _) => open,
         };
-        let table = fence.is_none() && marker.is_none() && trimmed.starts_with('|');
+        let table = fence.is_none() && marker.is_none() && !in_indented && trimmed.starts_with('|');
         match (out.last_mut(), table) {
             (Some(Segment::Table(buf)), true) | (Some(Segment::Prose(buf)), false) => buf.push_str(line),
             (_, true) => out.push(Segment::Table(line.to_owned())),
@@ -178,9 +178,11 @@ fn written_definition(label: &str, dest: &str, title: Option<&str>) -> String {
             out
         })
     };
-    let mut out = format!("[{label}]: <{}>", escape(dest, &['<', '>']));
+    // The label is the parser's raw text, its backslash escapes kept, and labels match on that
+    // raw text: it goes back as it came. `&` is escaped so no entity forms in the decoded text.
+    let mut out = format!("[{label}]: <{}>", escape(dest, &['<', '>', '&']));
     if let Some(title) = title {
-        out.push_str(&format!(" \"{}\"", escape(title, &['"'])));
+        out.push_str(&format!(" \"{}\"", escape(title, &['"', '&'])));
     }
     out
 }
@@ -197,92 +199,173 @@ pub(super) fn seam_margin(prev: Option<&Segment>, part: &Segment) -> f32 {
     }
 }
 
-/// The kind of block a line starts, as far as its margins go.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Heading(usize),
-    Rule,
-    Quote,
-    Image,
-    List,
+/// A block of a prose run, as far as its margins go: the toolkit's `Block`s.
+enum Node {
     Para,
+    Heading(u8),
+    /// Code, an HTML block or a table: Troupe gives code and tables no margins
+    /// (`code_margin(0, 0)`, `table_margin(0, 0)`).
+    Flush,
+    Rule,
+    Image,
+    Quote(Vec<Node>),
+    List(Vec<Vec<Node>>),
 }
 
-fn kind(line: &str) -> Kind {
-    let line = line.trim_start();
-    let hashes = line.bytes().take_while(|&b| b == b'#').count();
-    let rule = b"-*_".iter().any(|&m| line.bytes().all(|b| b == m || b == b' ') && line.bytes().filter(|&b| b == m).count() >= 3);
-    let list = line.starts_with(['-', '*', '+']) && line[1..].starts_with(' ')
-        || line.split_once(['.', ')']).is_some_and(|(n, rest)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' '));
-    if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
-        Kind::Heading(hashes)
-    } else if rule {
-        Kind::Rule
-    } else if line.starts_with('>') {
-        Kind::Quote
-    } else if line.starts_with("![") && line.ends_with(')') {
-        Kind::Image
-    } else if list {
-        Kind::List
-    } else {
-        Kind::Para
+/// An open container while [`blocks_of`] reads: a list or list item carries `Some` (a list's
+/// finished items), a block quote or the run itself `None`; then its child blocks.
+type Frame = (Option<Vec<Vec<Node>>>, Vec<Node>);
+
+/// The run's blocks as the toolkit's parser (pulldown-cmark, same options) sees them. A
+/// reference definition draws nothing, so it makes no block; a Setext underline makes a
+/// heading; a paragraph that is one image alone is an image block.
+fn blocks_of(src: &str) -> Vec<Node> {
+    let mut stack: Vec<Frame> = vec![(None, Vec::new())];
+    // The open paragraph's (images, other content) and whether a tight item's text is open.
+    let mut para: Option<(usize, bool)> = None;
+    let mut image_depth = 0usize;
+    let mut loose_text = false;
+    // Inside a heading, code block, HTML block or table: their text is theirs.
+    let mut leaf = 0usize;
+    let push = |stack: &mut Vec<Frame>, node: Node| {
+        if let Some((_, children)) = stack.last_mut() {
+            children.push(node);
+        }
+    };
+    for event in Parser::new_ext(src, options()) {
+        let inline = matches!(event, Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) | Event::SoftBreak | Event::HardBreak)
+            || matches!(event, Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }));
+        if inline && para.is_none() && leaf == 0 && !loose_text && matches!(stack.last(), Some((Some(_), _))) {
+            // A tight list item's text: the toolkit draws it as the item's paragraph.
+            loose_text = true;
+            push(&mut stack, Node::Para);
+        }
+        match event {
+            Event::Start(Tag::Paragraph) => para = Some((0, false)),
+            Event::End(TagEnd::Paragraph) => {
+                let image_only = para.take().is_some_and(|(images, other)| images == 1 && !other);
+                push(&mut stack, if image_only { Node::Image } else { Node::Para });
+            }
+            Event::Start(Tag::Image { .. }) => {
+                image_depth += 1;
+                if let Some((images, _)) = para.as_mut() {
+                    *images += 1;
+                }
+            }
+            Event::End(TagEnd::Image) => image_depth = image_depth.saturating_sub(1),
+            Event::Text(ref t) if image_depth == 0 && !t.trim().is_empty() => {
+                if let Some((_, other)) = para.as_mut() {
+                    *other = true;
+                }
+            }
+            _ if inline && image_depth == 0 && !matches!(event, Event::Start(Tag::Image { .. }) | Event::Text(_) | Event::SoftBreak) => {
+                if let Some((_, other)) = para.as_mut() {
+                    *other = true;
+                }
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                loose_text = false;
+                leaf += 1;
+                push(&mut stack, Node::Heading(level as u8));
+            }
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::Table(_)) => {
+                loose_text = false;
+                leaf += 1;
+                push(&mut stack, Node::Flush);
+            }
+            Event::End(TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::Table) => leaf = leaf.saturating_sub(1),
+            Event::Rule => {
+                loose_text = false;
+                push(&mut stack, Node::Rule);
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                loose_text = false;
+                stack.push((None, Vec::new()));
+            }
+            Event::Start(Tag::List(_)) => {
+                loose_text = false;
+                stack.push((Some(Vec::new()), Vec::new()));
+            }
+            Event::Start(Tag::Item) => {
+                loose_text = false;
+                stack.push((Some(Vec::new()), Vec::new()));
+            }
+            Event::End(TagEnd::Item) => {
+                loose_text = false;
+                if let Some((_, item)) = stack.pop()
+                    && let Some((Some(items), _)) = stack.last_mut()
+                {
+                    items.push(item);
+                }
+            }
+            Event::End(TagEnd::List(_)) => {
+                loose_text = false;
+                if let Some((Some(items), _)) = stack.pop() {
+                    push(&mut stack, Node::List(items));
+                }
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                loose_text = false;
+                if let Some((None, children)) = stack.pop() {
+                    push(&mut stack, Node::Quote(children));
+                }
+            }
+            _ => {}
+        }
+    }
+    stack.into_iter().next().map(|(_, top)| top).unwrap_or_default()
+}
+
+/// rune-kit's own margins (`markdown::render::margins`/`own_margins`) for block `b`, `i` its
+/// place among its siblings and `in_item` whether they are a list item's.
+fn own_margins(b: &Node, i: usize, in_item: bool) -> (f32, f32) {
+    match b {
+        Node::Para if in_item => (if i == 0 { 0.0 } else { 8.0 }, if i == 0 { 0.0 } else { 12.0 }),
+        Node::List(_) if in_item => (4.0, 4.0),
+        Node::Para => (0.0, 12.0),
+        Node::Heading(1) => (28.0, 12.0),
+        Node::Heading(2) => (24.0, 10.0),
+        Node::Heading(_) => (20.0, 8.0),
+        Node::Flush => (0.0, 0.0),
+        Node::List(_) => (8.0, 12.0),
+        Node::Quote(_) => (16.0, 16.0),
+        Node::Rule => (32.0, 32.0),
+        Node::Image => (24.0, 24.0),
     }
 }
 
-/// A Setext underline's heading level: `=` makes an `h1`, `-` an `h2`.
-fn setext(line: &str) -> Option<usize> {
-    let t = line.trim();
-    if !t.is_empty() && t.bytes().all(|b| b == b'=') {
-        Some(1)
-    } else if !t.is_empty() && t.bytes().all(|b| b == b'-') {
-        Some(2)
-    } else {
-        None
-    }
-}
+/// The toolkit's list item gap (`MarkdownStyle::list_gap`; Troupe keeps the default).
+const LIST_GAP: f32 = 4.0;
 
-/// rune-kit's margin (`markdown::render::margins`) for the block that starts (`top`) or ends a
-/// prose run. A paragraph line followed by a Setext underline is a heading, not a rule. A
-/// reference definition draws no block, so its lines are passed over.
+/// rune-kit's margin (`markdown::render::collapsed`) at the top or bottom edge of a prose run:
+/// a quote or a list has no padding or border, so its first child's top margin and its last
+/// child's bottom margin collapse through it.
 fn edge_margin(src: &str, top: bool) -> f32 {
-    let defs: Vec<std::ops::Range<usize>> =
-        Parser::new_ext(src, options()).reference_definitions().iter().map(|(_, d)| d.span.clone()).collect();
-    let mut at = 0;
-    let lines: Vec<&str> = src
-        .split_inclusive('\n')
-        .filter_map(|l| {
-            let start = at;
-            at += l.len();
-            let in_def = defs.iter().any(|d| start < d.end && at > d.start);
-            (!in_def && !l.trim().is_empty()).then(|| l.trim_end_matches(['\n', '\r']))
-        })
-        .collect();
-    let block = if top {
-        match (lines.first(), lines.get(1)) {
-            (None, _) => return 0.0,
-            (Some(&l), Some(&next)) if kind(l) == Kind::Para && src.contains(&format!("{l}\n{next}")) => {
-                setext(next).map_or(kind(l), Kind::Heading)
+    let blocks = blocks_of(src);
+    let Some(mut b) = (if top { blocks.first() } else { blocks.last() }) else { return 0.0 };
+    let (mut i, mut in_item) = (if top { 0 } else { blocks.len() - 1 }, false);
+    let mut edge = 0.0f32;
+    loop {
+        let (mt, mb) = own_margins(b, i, in_item);
+        edge = edge.max(if top { mt } else { mb });
+        let next = match b {
+            Node::Quote(inner) => {
+                let at = if top { 0 } else { inner.len().saturating_sub(1) };
+                inner.get(at).map(|n| (n, at, false))
             }
-            (Some(&l), _) => kind(l),
-        }
-    } else {
-        match (lines.len().checked_sub(2).map(|i| lines[i]), lines.last()) {
-            (_, None) => return 0.0,
-            (Some(prev), Some(&l)) if kind(prev) == Kind::Para && src.contains(&format!("{prev}\n{l}")) => {
-                setext(l).map_or(kind(l), Kind::Heading)
+            Node::List(items) => {
+                let item = if top { items.first() } else { items.last() };
+                if !top && item.is_some() {
+                    edge = edge.max(LIST_GAP);
+                }
+                item.and_then(|item| {
+                    let at = if top { 0 } else { item.len().saturating_sub(1) };
+                    item.get(at).map(|n| (n, at, true))
+                })
             }
-            (_, Some(&l)) => kind(l),
-        }
-    };
-    let (mt, mb) = match block {
-        Kind::Heading(1) => (28.0, 12.0),
-        Kind::Heading(2) => (24.0, 10.0),
-        Kind::Heading(_) => (20.0, 8.0),
-        Kind::Rule => (32.0, 32.0),
-        Kind::Quote => (16.0, 16.0),
-        Kind::Image => (24.0, 24.0),
-        Kind::List => (8.0, 12.0),
-        Kind::Para => (0.0, 12.0),
-    };
-    if top { mt } else { mb }
+            _ => None,
+        };
+        let Some(n) = next else { return edge };
+        (b, i, in_item) = n;
+    }
 }

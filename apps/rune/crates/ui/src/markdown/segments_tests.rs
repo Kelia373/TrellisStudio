@@ -112,3 +112,37 @@ fn the_seam_below_a_fence_skips_a_definition_to_the_first_drawn_block() {
     let before = Segment::Prose("Text\n\n[r]: https://example.com/\n".into());
     assert_eq!(seam_margin(Some(&before), &code), 12.0, "the paragraph's bottom margin");
 }
+
+#[test]
+fn indented_pipe_lines_stay_in_their_code_block() {
+    let src = "    ```rust\n    | a | b |\n    | --- | --- |\n";
+    assert_eq!(segments(src), vec![Segment::Prose(src.into())]);
+}
+
+#[test]
+fn a_shared_definition_keeps_its_entities_and_escaped_label() {
+    // `&amp;amp;` decodes to `&amp;`; written back unescaped it would decode once more.
+    let src = "See [a][x\\]y].\n\n```\nc\n```\n\n> [x\\]y]: /p?q=&amp;amp; \"T &amp;amp;\"\n";
+    let parts = segments(src);
+    let defs = shared_definitions(src, &parts);
+    let joined = format!("{}See [a][x\\]y].\n", defs[0]);
+    let parser = pulldown_cmark::Parser::new(&joined);
+    let def = parser.reference_definitions().get("x\\]y").expect("the label still matches");
+    assert_eq!((&*def.dest, def.title.as_deref()), ("/p?q=&amp;", Some("T &amp;")));
+}
+
+#[test]
+fn the_seam_margin_collapses_through_quotes_and_lists() {
+    let code = Segment::Code("```\nx\n```\n".into());
+    let below = |p: &str| seam_margin(Some(&code), &Segment::Prose(p.into()));
+    let above = |p: &str| seam_margin(Some(&Segment::Prose(p.into())), &code);
+    assert_eq!(below("> # Heading\n"), 28.0, "the quote's 16 collapses with the H1's 28");
+    assert_eq!(below("> text\n"), 16.0);
+    assert_eq!(below("## Heading\n"), 24.0);
+    assert_eq!(below("Title\n=====\n"), 28.0, "a Setext heading");
+    assert_eq!(below("- item\n"), 8.0);
+    assert_eq!(below("![a](b.png)\n"), 24.0);
+    assert_eq!(above("- a\n- b\n"), 12.0);
+    assert_eq!(above("> text\n>\n> ---\n"), 32.0, "the rule's 32 passes through the quote");
+    assert_eq!(above("Text\n"), 12.0);
+}
