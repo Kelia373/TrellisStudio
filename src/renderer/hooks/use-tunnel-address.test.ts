@@ -16,11 +16,13 @@ vi.mock('@/stores/remote-status-store', () => ({
   useRemoteStatusStore: { getState: () => ({ setStatus }) }
 }))
 
+beforeEach(() => {
+  vi.clearAllMocks()
+  runtime.desktop = true
+  window.localStorage.clear()
+})
+
 describe('host-backed tunnel selection', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    runtime.desktop = true
-  })
   it('loads the persisted selection and sends the exact named IPC payload', async () => {
     invoke.mockResolvedValueOnce({
       success: true,
@@ -76,11 +78,12 @@ describe('host-backed tunnel selection', () => {
 describe('standalone HTTP tunnel controls', () => {
   it('loads and saves through the guarded standalone endpoints', async () => {
     runtime.desktop = false
+    window.localStorage.setItem('termul.webAuthToken', 'browser-token')
     request.mockResolvedValue({
       success: true,
       data: {
         tunnelMode: { mode: 'external', url: 'https://x.example' },
-        tunnel: 'https://x.example#token=private'
+        tunnel: 'https://x.example'
       }
     })
     const { result } = renderHook(() => useTunnelAddress())
@@ -93,7 +96,16 @@ describe('standalone HTTP tunnel controls', () => {
       mode: 'external',
       url: 'https://x.example'
     })
-    expect(result.current.shareUrl).toBe('https://x.example#token=private')
+    expect(result.current.shareUrl).toBe('https://x.example#token=browser-token')
+  })
+
+  it('keeps the ordinary QR fallback when the standalone status read fails', async () => {
+    runtime.desktop = false
+    request.mockResolvedValue({ success: false, error: 'read-only client' })
+    const { result } = renderHook(() => useTunnelAddress())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.error).toBeNull()
+    expect(result.current.shareUrl).toBeNull()
   })
   it('does not load while its popover is closed', () => {
     const previous = invoke.mock.calls.length
@@ -104,11 +116,12 @@ describe('standalone HTTP tunnel controls', () => {
 
 it('clears a stopped tunnel URL in a mounted panel', async () => {
   runtime.desktop = false
+  window.localStorage.setItem('termul.webAuthToken', 'browser-token')
   request.mockResolvedValueOnce({
     success: true,
     data: {
       tunnelMode: { mode: 'external', url: 'https://x.example' },
-      tunnel: 'https://x.example#token=private'
+      tunnel: 'https://x.example'
     }
   })
   request.mockResolvedValue({
@@ -116,6 +129,6 @@ it('clears a stopped tunnel URL in a mounted panel', async () => {
     data: { tunnelMode: { mode: 'external', url: 'https://x.example' }, tunnel: null }
   })
   const { result } = renderHook(() => useTunnelAddress())
-  await waitFor(() => expect(result.current.shareUrl).toBe('https://x.example#token=private'))
+  await waitFor(() => expect(result.current.shareUrl).toBe('https://x.example#token=browser-token'))
   await waitFor(() => expect(result.current.shareUrl).toBeNull(), { timeout: 4500 })
 })

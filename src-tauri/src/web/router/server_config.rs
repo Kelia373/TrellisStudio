@@ -401,27 +401,37 @@ fn tunnel_admin_refusal(
     ))
 }
 
-// POST keeps the browser Origin available for the ungated reverse-proxy guard.
-pub(super) async fn server_tunnel_status(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if state.web_auth.is_none()
-        && !state.allow_remote_writes
-        && !origin_is_loopback(&headers)
-    {
-        return StatusCode::FORBIDDEN.into_response();
+
+/// Non-secret tunnel status any read-authorized client may poll. Share URLs
+/// can carry bearer tokens in their fragment, so the public URL is always
+/// reduced to its bare form here.
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TunnelStatusRead {
+    tunnel_mode: Option<crate::remote::TunnelMode>,
+    tunnel: Option<String>,
+    tunnel_running: bool,
+}
+
+fn bare_public_url(url: &str) -> String {
+    url.split('#').next().unwrap_or(url).to_string()
+}
+
+fn tunnel_status_read(status: crate::web::listeners_api::ListenersStatus) -> TunnelStatusRead {
+    TunnelStatusRead {
+        tunnel_mode: status.tunnel_mode,
+        tunnel: status.tunnel.as_deref().map(bare_public_url),
+        tunnel_running: status.tunnel_running,
     }
-    if let Some(forbidden) = fs_api::check_local_only::<serde_json::Value>(
-        peer, state.allow_remote_writes, state.shared_live_writes_denied, "/server/tunnel",
-    ) {
-        return Json(forbidden).into_response();
-    }
+}
+
+// POST is the renderer's established control-read transport; this handler
+// intentionally performs no write admission.
+pub(super) async fn server_tunnel_status(State(state): State<AppState>) -> Response {
     let Some(listeners) = state.relay.listeners() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    Json(IpcBody::ok(listeners.status().await)).into_response()
+    Json(IpcBody::ok(tunnel_status_read(listeners.status().await))).into_response()
 }
 
 pub(super) async fn server_tunnel_post(

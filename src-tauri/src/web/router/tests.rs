@@ -2366,3 +2366,46 @@ async fn tunnel_save_allows_the_host_local_header_from_direct_loopback() {
     assert!(state_dir.path().join("remote/routes.json").exists());
     listeners.stop_all().await;
 }
+
+fn tunnel_status_request(peer: SocketAddr) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/server/tunnel/status")
+        .header("authorization", format!("Bearer {TUNNEL_BEARER}"))
+        .extension(ConnectInfo(peer))
+        .body(Body::empty())
+        .expect("build tunnel status request")
+}
+
+#[tokio::test]
+async fn tunnel_status_reads_for_a_view_only_remote_client_without_secrets() {
+    let dir = TempDir::new("tunnel-status-read-static");
+    let state_dir = TempDir::new("tunnel-status-read-state");
+    let (app, listeners) = standalone_router_with_tunnel_controls(
+        dir.path(),
+        state_dir.path(),
+        Some(tunnel_test_auth()),
+        false,
+    );
+    listeners
+        .start_tunnel(Some(crate::remote::TunnelMode::External {
+            url: "https://troupe.example.com".to_string(),
+        }))
+        .await
+        .expect("start external tunnel advertisement");
+
+    let response = app
+        .oneshot(tunnel_status_request(SocketAddr::from(([192, 0, 2, 8], 54321))))
+        .await
+        .expect("router response");
+    let parsed = body_json(response).await;
+    assert_eq!(parsed["success"], true, "{parsed}");
+    assert_eq!(parsed["data"]["tunnelMode"]["mode"], "external");
+    assert_eq!(parsed["data"]["tunnel"], "https://troupe.example.com");
+    assert_eq!(parsed["data"]["tunnelRunning"], true);
+    assert!(
+        !parsed.to_string().contains("#token="),
+        "read status must not disclose a share token: {parsed}"
+    );
+    listeners.stop_all().await;
+}

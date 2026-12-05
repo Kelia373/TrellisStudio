@@ -28,3 +28,21 @@ fn view_only_policy_refuses_tunnel_administration() {
 fn unrestricted_policy_has_no_tunnel_policy_refusal() {
     assert!(tunnel_policy_refusal(host_policy::RemotePolicy::Unrestricted).is_none());
 }
+
+#[test]
+fn tunnel_status_read_strips_a_share_token_fragment() {
+    let status = crate::web::listeners_api::ListenersStatus {
+        tunnel_mode: Some(crate::remote::TunnelMode::External {
+            url: "https://troupe.example.com".to_string(),
+        }),
+        tunnel_config_error: None,
+        lan: None,
+        tunnel: Some("https://troupe.example.com#token=secret".to_string()),
+        tunnel_running: true,
+        remote_writes: false,
+    };
+    let read = tunnel_status_read(status);
+    assert_eq!(read.tunnel.as_deref(), Some("https://troupe.example.com"));
+    assert!(!serde_json::to_string(&read).unwrap().contains("secret"));
+    assert!(read.tunnel_running);
+}

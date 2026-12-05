@@ -4,6 +4,7 @@ import { postJson } from '@/lib/ipc/http'
 import { logFrontendError } from '@/lib/log-api'
 import { remoteServerApi } from '@/lib/tauri-remote-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { getWebAuthToken } from '@/lib/web-auth-token'
 import { useRemoteStatusStore } from '@/stores/remote-status-store'
 
 interface TunnelStatus {
@@ -11,6 +12,25 @@ interface TunnelStatus {
   tunnelMode?: TunnelMode | null
   tunnelConfigError?: string | null
   tunnel?: string | null
+}
+
+/**
+ * Resolve the copyable share URL without requiring a secret in the read-only
+ * status route. External ingress targets the server this client already talks
+ * to, so its token is the browser's own web-auth token. A bare quick/named URL
+ * keeps a tokenized URL obtained from the save/start response, but otherwise
+ * yields no override so the ordinary LAN QR fallback remains.
+ */
+function shareUrlFromStatus(status: TunnelStatus, previous: string | null): string | null {
+  const url = status.tunnel ?? status.tunnelUrl ?? null
+  if (!url) return null
+  if (url.includes('#token=')) return url
+  if (previous?.startsWith(`${url}#token=`)) return previous
+  if (status.tunnelMode?.mode === 'external') {
+    const token = getWebAuthToken()
+    return token ? `${url}#token=${encodeURIComponent(token)}` : url
+  }
+  return null
 }
 export function useTunnelAddress(enabled = true) {
   const [saved, setSaved] = useState<TunnelMode>({ mode: 'quick' })
@@ -44,18 +64,24 @@ export function useTunnelAddress(enabled = true) {
           if (!result.success) throw new Error(result.error)
           status = result.data
         }
-        if (status.tunnelConfigError) throw new Error(status.tunnelConfigError)
+        if (status.tunnelConfigError) {
+          if (!cancelled) {
+            setError('Could not load the tunnel address.')
+            setShareUrl(null)
+          }
+          return
+        }
         if (!cancelled) {
           setError(null)
           const mode = status.tunnelMode ?? { mode: 'quick' as const }
           setSaved((previous) =>
             JSON.stringify(previous) === JSON.stringify(mode) ? previous : mode
           )
-          setShareUrl(status.tunnel ?? status.tunnelUrl ?? null)
+          setShareUrl((previous) => shareUrlFromStatus(status, previous))
         }
       } catch {
         if (!cancelled) {
-          setError('Could not load the tunnel address.')
+          setError(isTauriContext() ? 'Could not load the tunnel address.' : null)
           setShareUrl(null)
         }
       } finally {
@@ -84,11 +110,11 @@ export function useTunnelAddress(enabled = true) {
         })
         if (!result.success) throw new Error(result.error)
         useRemoteStatusStore.getState().setStatus(result.data)
-        setShareUrl(result.data.tunnelUrl)
+        setShareUrl(shareUrlFromStatus(result.data, null))
       } else {
         const result = await postJson<TunnelStatus>('/server/tunnel', mode)
         if (!result.success) throw new Error(result.error)
-        setShareUrl(result.data.tunnel ?? null)
+        setShareUrl(shareUrlFromStatus(result.data, null))
       }
       setSaved(mode)
       window.dispatchEvent(new Event('troupe:tunnel-address-changed'))
