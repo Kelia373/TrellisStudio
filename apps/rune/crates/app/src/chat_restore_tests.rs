@@ -245,3 +245,30 @@ fn close_tab_on_an_unavailable_quick_chat_leaves_the_quick_chat_view() {
     set(&mut rt, |s| s.close_unavailable_chat("gone"));
     assert_eq!(rt.state.new_chat.quick, None, "the quick chat view closes");
 }
+
+#[test]
+fn a_prompt_queued_during_the_automatic_resume_goes_out_once_the_chat_is_back() {
+    use crate::composer_accounts_tests::{answer, calls, claude_chat, reopen, settle};
+    let mut rt = claude_chat();
+    let host = Host::Chat("chat-1".into());
+    // The chat stopped idle: its agent closed it.
+    rt.update_if(|s, _| {
+        s.acp_step(model::acp::Event::CloseSession("chat-1".into()));
+        true
+    });
+    settle(&mut rt);
+    answer(&mut rt, WsRequestType::CloseSession, json!({}));
+    assert!(rt.state.resumable_stop("chat-1"), "a clean stop");
+    let sent = calls(&rt.state, WsRequestType::SendPrompt).len();
+    rt.update_if(|s, _| {
+        s.draft_mut(&host).edit = rune::TextEdit::new("hello").rich();
+        s.composer_send(&host);
+        true
+    });
+    settle(&mut rt);
+    assert_eq!(calls(&rt.state, WsRequestType::SendPrompt).len(), sent, "nothing goes to the stopped agent");
+    reopen(&mut rt, "agent-2");
+    let prompts = calls(&rt.state, WsRequestType::SendPrompt);
+    assert_eq!(prompts.len(), sent + 1, "the queued prompt goes out once the chat is back");
+    assert_eq!(prompts.last().map(|(_, p)| p["agentId"].clone()), Some(json!("agent-2")), "on the resumed agent");
+}
