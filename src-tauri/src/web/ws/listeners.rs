@@ -57,6 +57,7 @@ pub(super) async fn handle_listeners_request(
             Ok(Toggle {
                 enabled: true,
                 port,
+                ..
             }) => listeners.start_lan(port).await,
             Ok(Toggle { enabled: false, .. }) => Ok(listeners.stop_lan().await),
             Err(message) => Err(message),
