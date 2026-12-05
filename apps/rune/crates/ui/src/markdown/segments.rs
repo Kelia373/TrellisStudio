@@ -36,9 +36,14 @@ pub fn segments(src: &str) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut fence: Option<Open> = None;
     let mut at = 0;
+    // The indented code blocks come in source order; `next` is the first not yet behind us.
+    let mut next = 0;
     for line in src.split_inclusive('\n') {
         let line_start = at;
         at += line.len();
+        while indented.get(next).is_some_and(|r| r.end <= line_start) {
+            next += 1;
+        }
         match fence {
             Some(Open::Code(open)) => {
                 if let Some(Segment::Code(buf)) = out.last_mut() {
@@ -60,7 +65,7 @@ pub fn segments(src: &str) -> Vec<Segment> {
         }
         let trimmed = line.trim_start();
         // A line of an indented code block is code text: a fence marker there opens nothing.
-        let in_indented = indented.iter().any(|r| line_start < r.end && at > r.start);
+        let in_indented = indented.get(next).is_some_and(|r| at > r.start);
         let marker = fences::fence_marker(trimmed)
             .filter(|&(ch, n)| !in_indented && (ch != b'`' || !trimmed[n..].contains('`')));
         fence = match (fence, marker) {
@@ -119,11 +124,25 @@ fn blocks(src: &str) -> (Vec<usize>, Vec<std::ops::Range<usize>>) {
 /// toolkit's own parser (pulldown-cmark, same options) decides what a definition is and keeps
 /// the first of a label, as one document would; each is copied byte for byte from the reply,
 /// in reply order. Before the run, never after it: a run that ends inside an open fence would
-/// take them as code, and a live run only grows at its end. Code runs get none.
+/// take them as code, and a live run only grows at its end. Code runs get none. A definition
+/// inside a block quote or list item is written out from its parsed label, destination and
+/// title instead: its own lines carry the container's `>` or marker.
 pub(super) fn shared_definitions(src: &str, parts: &[Segment]) -> Vec<String> {
     let parser = Parser::new_ext(src, options());
-    let mut defs: Vec<std::ops::Range<usize>> = parser.reference_definitions().iter().map(|(_, d)| d.span.clone()).collect();
-    defs.sort_by_key(|r| r.start);
+    let mut defs: Vec<(std::ops::Range<usize>, String)> = parser
+        .reference_definitions()
+        .iter()
+        .filter_map(|(label, d)| {
+            let line = src[..d.span.start].rfind('\n').map_or(0, |n| n + 1);
+            let text = if src[line..d.span.start].trim().is_empty() {
+                src.get(d.span.clone())?.trim().to_owned()
+            } else {
+                written_definition(label, &d.dest, d.title.as_deref())
+            };
+            Some((d.span.clone(), text))
+        })
+        .collect();
+    defs.sort_by_key(|(r, _)| r.start);
     let mut at = 0;
     parts
         .iter()
@@ -136,11 +155,9 @@ pub(super) fn shared_definitions(src: &str, parts: &[Segment]) -> Vec<String> {
                 return String::new();
             }
             let mut out = String::new();
-            for d in defs.iter().filter(|d| !range.contains(&d.start)) {
-                if let Some(text) = src.get(d.clone()) {
-                    out.push_str(text.trim());
-                    out.push('\n');
-                }
+            for (_, text) in defs.iter().filter(|(d, _)| !range.contains(&d.start)) {
+                out.push_str(text);
+                out.push('\n');
             }
             if !out.is_empty() {
                 out.push('\n');
@@ -148,6 +165,24 @@ pub(super) fn shared_definitions(src: &str, parts: &[Segment]) -> Vec<String> {
             out
         })
         .collect()
+}
+
+/// `[label]: <dest> "title"`, escaped so it parses back to the same definition.
+fn written_definition(label: &str, dest: &str, title: Option<&str>) -> String {
+    let escape = |text: &str, special: &[char]| {
+        text.chars().fold(String::new(), |mut out, ch| {
+            if ch == '\\' || special.contains(&ch) {
+                out.push('\\');
+            }
+            out.push(ch);
+            out
+        })
+    };
+    let mut out = format!("[{label}]: <{}>", escape(dest, &['<', '>']));
+    if let Some(title) = title {
+        out.push_str(&format!(" \"{}\"", escape(title, &['"'])));
+    }
+    out
 }
 
 /// The space a code run and the prose beside it would have had as one document: the toolkit
@@ -207,9 +242,21 @@ fn setext(line: &str) -> Option<usize> {
 }
 
 /// rune-kit's margin (`markdown::render::margins`) for the block that starts (`top`) or ends a
-/// prose run. A paragraph line followed by a Setext underline is a heading, not a rule.
+/// prose run. A paragraph line followed by a Setext underline is a heading, not a rule. A
+/// reference definition draws no block, so its lines are passed over.
 fn edge_margin(src: &str, top: bool) -> f32 {
-    let lines: Vec<&str> = src.lines().filter(|l| !l.trim().is_empty()).collect();
+    let defs: Vec<std::ops::Range<usize>> =
+        Parser::new_ext(src, options()).reference_definitions().iter().map(|(_, d)| d.span.clone()).collect();
+    let mut at = 0;
+    let lines: Vec<&str> = src
+        .split_inclusive('\n')
+        .filter_map(|l| {
+            let start = at;
+            at += l.len();
+            let in_def = defs.iter().any(|d| start < d.end && at > d.start);
+            (!in_def && !l.trim().is_empty()).then(|| l.trim_end_matches(['\n', '\r']))
+        })
+        .collect();
     let block = if top {
         match (lines.first(), lines.get(1)) {
             (None, _) => return 0.0,

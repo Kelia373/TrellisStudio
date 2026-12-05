@@ -569,7 +569,8 @@ impl State {
 impl State {
     /// Closes the full-window table and lets its Markdown go.
     pub(crate) fn close_table_zoom(&mut self) {
-        self.overlays.close(ui::markdown::TABLE_ZOOM);
+        // The state-level close, so anything opened above the table gets its own cleanup.
+        self.close(ui::markdown::TABLE_ZOOM);
         self.table_zoom_closed();
     }
 

@@ -1,6 +1,6 @@
 //! How a reply splits into prose, table and code runs.
 
-use super::segments::shared_definitions;
+use super::segments::{seam_margin, shared_definitions};
 use super::{Segment, segments};
 
 #[test]
@@ -87,4 +87,28 @@ fn a_fence_marker_in_an_indented_code_block_does_not_swallow_a_later_table() {
     // A list item's fence four spaces in is still a fence of its prose run.
     let src = "1.  item\n\n    ```\n    | x |\n    ```\n";
     assert_eq!(segments(src), vec![Segment::Prose(src.into())]);
+}
+
+#[test]
+fn a_definition_in_a_block_quote_is_shared_without_its_quote_markers() {
+    let src = "See [docs][r].\n\n```\nx\n```\n\n> [r]:\n>   https://example.com/\n>   \"Do\\\"cs\"\n";
+    let parts = segments(src);
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    let defs = shared_definitions(src, &parts);
+    assert_eq!(defs[0], "[r]: <https://example.com/> \"Do\\\"cs\"\n\n");
+    // It parses back to the same definition, so `[docs][r]` resolves in the first run.
+    let joined = format!("{}{}", defs[0], "See [docs][r].\n");
+    let parser = pulldown_cmark::Parser::new(&joined);
+    let def = parser.reference_definitions().get("r").expect("the definition parses");
+    assert_eq!((&*def.dest, def.title.as_deref()), ("https://example.com/", Some("Do\"cs")));
+}
+
+#[test]
+fn the_seam_below_a_fence_skips_a_definition_to_the_first_drawn_block() {
+    let code = Segment::Code("```\nx\n```\n".into());
+    let after = Segment::Prose("[r]: https://example.com/\n\n## Heading\n".into());
+    assert_eq!(seam_margin(Some(&code), &after), 24.0, "the H2's top margin");
+    assert_eq!(seam_margin(Some(&code), &Segment::Prose("## Heading\n".into())), 24.0);
+    let before = Segment::Prose("Text\n\n[r]: https://example.com/\n".into());
+    assert_eq!(seam_margin(Some(&before), &code), 12.0, "the paragraph's bottom margin");
 }
