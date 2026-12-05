@@ -125,6 +125,39 @@ describe('useComposerFocusOnShow (#2379)', () => {
     }
   })
 
+  it('does not focus a restoring chat whose pane stopped being active while it waited', async () => {
+    const editor = mountChat('sess-1', false)
+    const { rerender } = render(SHOWN)
+    await nextFrame()
+    rerender({ ...SHOWN, activePane: false })
+    editor.setAttribute('contenteditable', 'true')
+    await nextFrame()
+    await nextFrame()
+    expect(document.activeElement).not.toBe(editor)
+  })
+
+  it('follows the panel when its launch placeholder becomes the session', async () => {
+    const editor = mountChat('launch-1', false)
+    const root = editor.parentElement as HTMLElement
+    const { rerender } = render({ ...SHOWN, sessionId: 'launch-1' })
+    await nextFrame()
+    // remapAgentChatSession keeps the panel mounted and swaps its session id.
+    root.dataset.chatSession = 'sess-1'
+    rerender({ ...SHOWN, sessionId: 'sess-1' })
+    editor.setAttribute('contenteditable', 'true')
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor))
+  })
+
+  it('takes focus from a checkbox or button elsewhere, which take no typing', async () => {
+    const checkbox = document.createElement('input')
+    checkbox.type = 'checkbox'
+    document.body.append(checkbox)
+    checkbox.focus()
+    const editor = mountChat('sess-1')
+    render(SHOWN)
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor))
+  })
+
   it('leaves focus alone in a pane that is not active', async () => {
     const editor = mountChat('sess-1')
     render({ ...SHOWN, activePane: false })

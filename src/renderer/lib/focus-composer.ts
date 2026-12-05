@@ -43,14 +43,31 @@ export function focusComposerWhenReady(
   return () => cancelAnimationFrame(frame)
 }
 
+/** Inputs that take no typing: a focused one never holds focus against a composer. */
+const NON_TEXT_INPUT = [
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit'
+]
+  .map((type) => `[type="${type}"]`)
+  .join(',')
+const TEXT_ENTRY = `input:not(${NON_TEXT_INPUT}), textarea, [contenteditable="true"]`
+
 /**
  * Whether the user is typing in a field outside `within`: a text input,
  * textarea or editable element that still shows. A field hidden with the tab
- * the user just left does not count.
+ * the user just left does not count, nor does a checkbox or button.
  */
 export function isTypingOutside(within: Element): boolean {
   const active = document.activeElement
   if (!(active instanceof HTMLElement) || within.contains(active)) return false
-  if (!active.matches('input, textarea, [contenteditable="true"]')) return false
+  if (!active.matches(TEXT_ENTRY)) return false
   return getComputedStyle(active).visibility !== 'hidden'
 }

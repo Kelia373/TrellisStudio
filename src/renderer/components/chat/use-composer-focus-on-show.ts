@@ -36,14 +36,14 @@ export function useComposerFocusOnShow({
   activePane,
   enabled
 }: ComposerFocusOnShow): void {
-  const sessionRef = useRef(sessionId)
-  sessionRef.current = sessionId
   const activePaneRef = useRef(activePane)
   activePaneRef.current = activePane
 
+  // `sessionId` too: a launch placeholder that becomes its session keeps this panel mounted but
+  // renames its `data-chat-session`, so the wait starts again under the new name.
   useEffect(() => {
     if (!enabled || !visible || !activePaneRef.current) return
-    const id = sessionRef.current
+    const id = sessionId
     const panel = `[data-chat-session="${id}"]`
     const stop = (): void => {
       cancel()
@@ -54,7 +54,8 @@ export function useComposerFocusOnShow({
       maxFrames: RESTORE_WAIT_FRAMES,
       canFocus: () => {
         const root = document.querySelector(panel)
-        return root !== null && !isTypingOutside(root)
+        // The pane can stop being active while a restoring chat waits.
+        return root !== null && activePaneRef.current && !isTypingOutside(root)
       },
       onMissed: (reason) => {
         void logFrontendError({
@@ -62,7 +63,7 @@ export function useComposerFocusOnShow({
           source: 'useComposerFocusOnShow',
           message:
             reason === 'declined'
-              ? `Chat ${id} showed while the user was typing elsewhere; focus left there`
+              ? `Chat ${id} showed while the user was typing elsewhere or its pane went inactive; focus left there`
               : `Chat ${id} showed with no editable composer; focus left where it was`
         })
       }
@@ -70,5 +71,5 @@ export function useComposerFocusOnShow({
     window.addEventListener('keydown', stop, true)
     window.addEventListener('pointerdown', stop, true)
     return stop
-  }, [visible, enabled])
+  }, [sessionId, visible, enabled])
 }
