@@ -32,8 +32,13 @@ export const remoteServerApi: RemoteServerApi = {
    * `allowWrites` gives remote clients full control; omitted → view-only.
    */
   async start(options?: RemoteServerStartOptions): Promise<IpcResult<RemoteStatus>> {
-    const args: { bindMode?: string; allowWrites?: boolean } = {}
+    const args: {
+      bindMode?: string
+      tunnelMode?: RemoteServerStartOptions['tunnelMode']
+      allowWrites?: boolean
+    } = {}
     if (options?.bindMode) args.bindMode = options.bindMode
+    if (options?.tunnelMode) args.tunnelMode = options.tunnelMode
     if (options?.allowWrites) args.allowWrites = true
     return invokeIpc<RemoteStatus>(
       IPC_COMMANDS.START,

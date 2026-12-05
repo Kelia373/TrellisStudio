@@ -746,6 +746,8 @@ export type TunnelMode =
 /** Options for starting the desktop-hosted shared-live server. */
 export interface RemoteServerStartOptions {
   bindMode?: RemoteBindMode
+  /** Persist and start the selected public tunnel mode. */
+  tunnelMode?: TunnelMode
   /** Give remote clients full control. Omitted or `false` → view-only. */
   allowWrites?: boolean
 }

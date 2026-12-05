@@ -1,8 +1,8 @@
-import type { RemoteStatus, TunnelMode } from '@shared/types/ipc.types'
+import type { TunnelMode } from '@shared/types/ipc.types'
 import { useEffect, useState } from 'react'
 import { postJson } from '@/lib/ipc/http'
-import { invokeIpc } from '@/lib/ipc/tauri'
 import { logFrontendError } from '@/lib/log-api'
+import { remoteServerApi } from '@/lib/tauri-remote-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useRemoteStatusStore } from '@/stores/remote-status-store'
 
@@ -36,7 +36,7 @@ export function useTunnelAddress(enabled = true) {
       try {
         let status: TunnelStatus
         if (isTauriContext()) {
-          const result = await invokeIpc<RemoteStatus & TunnelStatus>('remote_server_status')
+          const result = await remoteServerApi.status()
           if (!result.success) throw new Error(result.error)
           status = result.data
         } else {
@@ -78,7 +78,7 @@ export function useTunnelAddress(enabled = true) {
     })
     try {
       if (isTauriContext()) {
-        const result = await invokeIpc<RemoteStatus>('remote_server_start', {
+        const result = await remoteServerApi.start({
           tunnelMode: mode,
           allowWrites
         })
