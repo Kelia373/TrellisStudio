@@ -105,6 +105,13 @@ pub(crate) fn rows(s: &State, phone: bool) -> Vec<Row> {
     out.push(browser);
     out.push(command("open-project-settings", Navigation, "Project Settings", "Configure the active project workspace", &["settings", "project", "configure", "config"]));
     out.push(command("open-app-preferences", Navigation, "App Preferences", "Open global application preferences", &["preferences", "prefs", "settings", "app", "global"]));
+    out.push(command(
+        "open-comu-preferences",
+        Navigation,
+        "Computer Use Settings",
+        "Configure Troupe Comu allowed apps, cursor, and system permissions",
+        &["comu", "computer use", "desktop", "permissions", "accessibility"],
+    ));
     for (index, p) in s.projects.store.projects.iter().enumerate() {
         let mut keywords = vec!["project".to_owned(), "switch".to_owned(), p.name.clone()];
         keywords.extend(p.path.clone().filter(|path| !path.is_empty()));
@@ -129,6 +136,10 @@ pub(crate) fn rows(s: &State, phone: bool) -> Vec<Row> {
         out.push(command("open-shortcut-menu", Tools, "Open Shortcut Menu", "View and edit common keyboard shortcuts", &["keyboard", "shortcuts", "hotkeys", "keys"]));
     }
     out.push(command("report-bug", Tools, "Report a Bug", "File a GitHub issue with diagnostics and screenshots", &["bug", "report", "issue", "github", "feedback", "diagnostics"]));
+    if crate::client_switch::OFFERED {
+        let (id, label) = (crate::client_switch::PALETTE_ID, crate::client_switch::LABEL);
+        out.push(command(id, Navigation, label, "Open the classic client on this device", &["classic", "react", "rune", "switch", "client", "experimental", "old"]));
+    }
     out
 }
 
@@ -216,10 +227,12 @@ fn glyph(id: &str) -> &'static rune::Icon {
         "new-browser-tab" => "Globe",
         "open-project-settings" => "Settings",
         "open-app-preferences" => "SlidersHorizontal",
+        "open-comu-preferences" => "Monitor",
         "open-command-history" => "History",
         "change-color-theme" => "Palette",
         "open-shortcut-menu" => "Keyboard",
         "report-bug" => "Bug",
+        crate::client_switch::PALETTE_ID => "ArrowRightLeft",
         _ => "Terminal",
     };
     theme::icons::named(name).expect("bundled icon")
@@ -504,6 +517,12 @@ impl State {
         } else {
             self.palette.early.runs.push(id.to_owned());
         }
+        if id == crate::client_switch::PALETTE_ID {
+            // The page is leaving. Closing the palette pops its history entry, and that
+            // traversal would cancel the navigation.
+            self.switch_to_classic();
+            return;
+        }
         self.close(KEY);
         let later = |s: &mut State, what: &str| s.toast_later(what);
         match id {
@@ -512,6 +531,7 @@ impl State {
             "new-quick-chat" => self.open_new_quick_chat("command-palette-quick"),
             "new-project" => self.overlays.open(crate::rail::NEW_PROJECT),
             "open-app-preferences" => self.open_settings(None),
+            "open-comu-preferences" => self.open_settings(Some(crate::settings_comu::PAGE)),
             "open-project-settings" => self.open_project_settings(None, None),
             "open-command-history" => self.open_command_history(),
             "change-color-theme" => self.open_theme_picker(),

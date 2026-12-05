@@ -36,7 +36,20 @@ pub(super) fn build<S: 'static>(ctx: &Ctx<S>, s: &S, r: &Row, n: usize) -> El {
         RowKind::Worktree => (ctx.lenses.worktree_card)(s, ctx.t, &ctx.session),
     };
     // Rows pad inside rather than gap: virtual rows measure each row's own box.
-    col().w_full().child(body.unwrap_or_else(el))
+    let out = col().w_full().child(body.unwrap_or_else(el));
+    let Some((flashed, color)) = (ctx.lenses.note_flash)(s, &ctx.session) else { return out };
+    if flashed != r.key {
+        return out;
+    }
+    let c = &ctx.t.colors;
+    let ink = match color {
+        model::notes::NoteColor::Amber => c.project_yellow,
+        model::notes::NoteColor::Violet => c.project_purple,
+        model::notes::NoteColor::Blue => c.project_blue,
+        model::notes::NoteColor::Emerald => c.project_green,
+        model::notes::NoteColor::Neutral => c.muted_foreground,
+    };
+    out.radius(6.0).fill(ink.alpha(0.10)).border_sides([0.0, 0.0, 0.0, 2.0], ink)
 }
 
 /// `formatTurnDuration`.

@@ -25,6 +25,8 @@ pub const NEW_PROJECT: &str = "new-project";
 pub const NEW_GROUP: &str = "new-group";
 /// A group row's context menu (`GroupContextMenuContent`).
 pub const GROUP_MENU: &str = "group-menu";
+/// Its "Add project" submenu.
+pub const GROUP_ADD_MENU: &str = "group-add-project-menu";
 pub const DELETE_GROUP: &str = "delete-group";
 /// A chat row's "More actions" menu (`RailChatMenu`).
 pub const CHAT_MENU: &str = "chat-menu";
@@ -74,8 +76,27 @@ pub struct RailUi {
     pub hovered_project: Option<String>,
     /// The chat lists opened past their first rows ("Show N more"), by list key.
     pub shown_all: std::collections::BTreeSet<String>,
+    /// The Archived section is open (`showArchived` in `ProjectSidebar`).
+    pub show_archived: bool,
     /// The project logos asked for this session (`project_icons`).
     pub icon_attempts: crate::project_icons::Attempts,
+    /// Live work: the host's chat activity and recent terminal output (`rail_live`).
+    pub live: crate::rail_live::Live,
+    /// The read markers this client sent (`chat-read-sync.ts`).
+    pub read: crate::rail_read::ReadMarks,
+    /// The collapsed rail's hover panels (`rail_peek`).
+    pub peek: model::rail_peek::Peek,
+    /// Whether the last frame drew the desktop rail collapsed (the hover panels and the diff
+    /// stat watches exist only then).
+    pub collapsed_drawn: std::cell::Cell<bool>,
+    /// A chat row dragged onto the panes (`rail_drag`).
+    pub drag: crate::rail_drag::RailDrag,
+    /// The working copies the collapsed rail watches for its project cards' diff stat.
+    pub stat_watches: std::collections::BTreeSet<String>,
+    /// The project or group drag in flight, including its short snap-back lift.
+    pub project_drag: Option<crate::rail_project_drag::ProjectDrag>,
+    /// Last-layout rail row geometry for project/group drag hit testing.
+    pub project_drag_geometry: crate::rail_project_drag::DragGeometry,
 }
 
 impl State {

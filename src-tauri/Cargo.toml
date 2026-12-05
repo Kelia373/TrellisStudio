@@ -93,6 +93,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The /ws and /terminal/ws wire types, shared with the Rune client.
 troupe-protocol = { path = "../crates/troupe-protocol" }
+troupe-update = { path = "../crates/troupe-update" }
 # Derives JSON Schemas from the serde types for the OpenAPI spec (web::openapi);
 # already in the tree via rmcp.
 schemars = "1"
@@ -223,6 +224,7 @@ tower-http = { version = "0.6", features = ["cors", "fs", "trace", "compression-
 
 # Cryptographic random generation for auth tokens
 getrandom = "0.2"
+ring = "=0.17.14"
 
 # Terminal claim credentials (CAP-3 reclaimable terminal leases): SHA-256
 # digest-only storage of issued credentials + constant-time comparison.
@@ -274,6 +276,10 @@ tokio-util = { version = "0.7", features = ["compat", "rt"] }
 # Compact terminal QR rendering for `troupe-server qr` and interactive setup mode.
 # default-features = false keeps it pure Rust with zero image/SVG dependencies.
 qrcode = { version = "0.14", default-features = false }
+
+hkdf = "0.12"
+aes-gcm = "0.11"
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "ecdh"] }
 
 [dev-dependencies]
 tauri = { version = "2.12.3", features = ["test"] }

@@ -30,6 +30,13 @@ export const CHAT_GUTTER_X = 'px-3 @[400px]:px-5'
 export const STATUS_RAIL_GUTTER_X = 'in-data-[status-rail=shown]:@max-[892px]:pr-[72px]!'
 
 /**
+ * Left gutter while the note minimap rail shows: its 24px strip plus 8px, so
+ * the dots never cover an avatar or a bubble's edge. Important so it beats the
+ * `@[400px]:px-5` of `CHAT_GUTTER_X`.
+ */
+export const NOTE_RAIL_GUTTER_L = 'pl-8!'
+
+/**
  * Hit area for text controls in the chat pane.
  * 44px on a narrow pane, 40px when the pane is at least 400px.
  * No min width: a long label must not become a square.

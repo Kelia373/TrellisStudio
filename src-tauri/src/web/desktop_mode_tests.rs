@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::web::desktop_mode::{legacy_chat_history_dir, BrowserHostOptions, LaunchFlags};
+use crate::web::project_registry::ProjectRegistry;
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|arg| (*arg).to_string()).collect()
@@ -218,4 +219,26 @@ fn desktop_startup_migrations_run_where_the_tauri_app_runs_them() {
         );
     }
     assert!(migrations < only_position(server, "AcpManager::with_persistence_and_host_agents("));
+}
+
+#[test]
+fn a_desktop_server_starts_with_a_project_folder_that_was_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("projects.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({
+            "schemaVersion": 4,
+            "projects": [{"id": "p-1", "name": "Gone", "path": tmp.path().join("gone"), "color": "red", "isArchived": false}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (desktop, _) = LaunchFlags::take(args(&["--desktop"])).unwrap();
+    let registry = ProjectRegistry::open_durable(&file, desktop.project_roots()).unwrap();
+    assert_eq!(registry.len(), 1, "the project stays listed");
+
+    let (standalone, _) = LaunchFlags::take(args(&[])).unwrap();
+    assert!(ProjectRegistry::open_durable(&file, standalone.project_roots()).is_err());
 }

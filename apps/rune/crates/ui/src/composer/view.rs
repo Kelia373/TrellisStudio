@@ -252,6 +252,7 @@ fn pill_look(t: &Tokens, id: &str) -> PillStyle {
         Some(Pill::File { .. }) => &i::FILE_TEXT,
         Some(Pill::Context { .. } | Pill::Conversation { .. }) => &i::MESSAGE_SQUARE,
         Some(Pill::Tool { id }) => tool_icon(&id),
+        Some(Pill::Note { .. }) => &i::NOTE,
         None => &i::FILE_TEXT,
     };
     let ink = if matches!(pill_of(id), Some(Pill::Skill { .. })) {
@@ -371,8 +372,8 @@ fn add_button<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, lay
                 .icon(&i::PAPERCLIP)
                 .on_select_tx(pick("attach")),
         )
-        .item(MenuItem::new("Mention").shortcut("@").on_select_tx(pick("@")))
-        .item(MenuItem::new("Slash commands").shortcut("/").on_select_tx(pick("/")))
+        .item(MenuItem::new("Mention").icon(&i::AT_SIGN).shortcut("@").on_select_tx(pick("@")))
+        .item(MenuItem::new("Slash commands").icon(&i::TERMINAL).shortcut("/").on_select_tx(pick("/")))
         .separator()
         .item(
             MenuItem::new("Troupe tools")
@@ -632,6 +633,11 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
     let (glyph, tint, drill): (Option<&'static rune::Icon>, _, bool) = match &item.row {
         Row::Skill(_) => (Some(&i::SPARKLES), c.primary, false),
         Row::Command { .. } => (Some(&i::TERMINAL), c.muted_foreground, false),
+        Row::Notes | Row::Note(_) => (
+            Some(&i::NOTE),
+            c.muted_foreground,
+            matches!(item.row, Row::Notes),
+        ),
         Row::Conversations | Row::Chat(_) => (
             Some(&i::MESSAGE_SQUARE),
             c.muted_foreground,
@@ -641,9 +647,10 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
         Row::Dir(_) => (Some(&i::FOLDER), c.muted_foreground, true),
         Row::UseFolder(_) => (Some(&i::FOLDER), c.muted_foreground, false),
         Row::File(_) => (Some(&i::FILE), c.muted_foreground, false),
+        Row::Config { .. } | Row::Mode { .. } => (Some(&i::SLIDERS), c.muted_foreground, false),
     };
     let dimmed = matches!(&item.row, Row::Dir(e) | Row::File(e) if e.ignored);
-    let tile = matches!(item.row, Row::Conversations | Row::Explorer);
+    let tile = matches!(item.row, Row::Conversations | Row::Notes | Row::Explorer);
     let mut e = row()
         .key(format!("{key}-row-{n}"))
         .w_full()
@@ -689,6 +696,9 @@ fn menu_row<S: 'static>(t: &'static Tokens, key: &str, n: usize, item: &Item, li
         );
     } else {
         e = e.child(el().grow(1.0));
+    }
+    if item.row.selected() {
+        e = e.child(icon(&i::CHECK, 14.0).color(c.foreground));
     }
     if drill {
         e = e.child(icon(&i::CHEVRON_RIGHT, 14.0).color(c.muted_foreground));

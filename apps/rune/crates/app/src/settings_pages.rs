@@ -28,7 +28,8 @@ pub fn page(s: &State, t: &'static Tokens, id: &str, phone: bool, layer: &mut Ve
         "terminal" => terminal(s, t, layer),
         "ai-agents" => agents(s, t, phone, layer),
         "shortcuts" => settings_shortcuts::shortcuts(s, t),
-        "about" => settings_shortcuts::about(t),
+        "experimental" => vec![crate::client_switch::experimental_page(t)],
+        "about" => crate::settings_about::about(s, t, phone, layer),
         _ => Vec::new(),
     }
 }
@@ -299,7 +300,7 @@ pub(crate) fn swatches(t: &Tokens, label: &str, chosen: &str, coarse: bool, pick
 /// `SettingsDisclosure`: a card whose header row opens the rows under it. On a split page the
 /// title and help sit in the left column and the header reads the summary, "Show options" or
 /// "Hide options".
-fn disclosure(s: &State, t: &Tokens, id: &'static str, title: &str, description: &str, summary: &str, rows: Vec<El>) -> El {
+pub(crate) fn disclosure(s: &State, t: &Tokens, id: &'static str, title: &str, description: &str, summary: &str, rows: Vec<El>) -> El {
     let c = &t.colors;
     let open = s.settings_ui.open.contains(&id);
     let split = ui::settings::split();

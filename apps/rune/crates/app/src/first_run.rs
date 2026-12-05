@@ -263,35 +263,43 @@ impl State {
         }
     }
 
+    fn set_write_admission(&mut self, writes: Writes) {
+        self.first_run.writes = writes;
+        if writes != Writes::Admitted {
+            self.about.clear_connect_link();
+        }
+    }
+
     fn health_replied(&mut self, result: Result<Value, HttpError>) {
-        let f = &mut self.first_run;
         match result {
             Ok(body) => {
-                f.writes = if body["status"] == json!("ok") && body["allowRemoteWrites"] == json!(true) {
+                let writes = if body["status"] == json!("ok") && body["allowRemoteWrites"] == json!(true) {
                     Writes::Admitted
                 } else {
                     Writes::Refused
                 };
+                self.set_write_admission(writes);
                 if body["setupRequired"] == json!(true) {
                     log::info!("[first-run] /health reports setupRequired; showing the server setup wizard");
-                    f.gate = Gate::Setup;
+                    self.first_run.gate = Gate::Setup;
                     self.load_wizard();
                 } else {
-                    f.gate = Gate::Ok;
+                    self.first_run.gate = Gate::Ok;
                     self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
                 }
             }
             Err(e) => {
-                f.probes += 1;
-                if f.probes >= MAX_PROBES {
-                    log::warn!("[first-run] /health failed {} times; opening the app ({e})", f.probes);
-                    f.gate = Gate::Ok;
-                    f.writes = Writes::TimedOut;
+                self.first_run.probes += 1;
+                let probes = self.first_run.probes;
+                if probes >= MAX_PROBES {
+                    log::warn!("[first-run] /health failed {} times; opening the app ({e})", probes);
+                    self.first_run.gate = Gate::Ok;
+                    self.set_write_admission(Writes::TimedOut);
                     self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
                 } else {
-                    let delay = (2.0 * 2f64.powi(f.probes as i32 - 1)).min(16.0);
-                    log::warn!("[first-run] /health failed (attempt {}/{MAX_PROBES}); retrying in {delay} s: {e}", f.probes);
-                    f.retry_at = Some(self.now + delay);
+                    let delay = (2.0 * 2f64.powi(probes as i32 - 1)).min(16.0);
+                    log::warn!("[first-run] /health failed (attempt {}/{MAX_PROBES}); retrying in {delay} s: {e}", probes);
+                    self.first_run.retry_at = Some(self.now + delay);
                 }
             }
         }
@@ -397,7 +405,7 @@ impl State {
     }
 
     /// The answers with what the text fields hold.
-    fn wizard_answers(&self) -> Option<Answers> {
+    pub(crate) fn wizard_answers(&self) -> Option<Answers> {
         let w = &self.first_run.wizard;
         let mut a = w.answers.clone()?;
         a.port = w.port.text.trim().parse::<f64>().ok();
@@ -471,7 +479,7 @@ impl State {
         }
     }
 
-    fn apply_replied(&mut self, result: Result<Value, HttpError>) {
+    pub(crate) fn apply_replied(&mut self, result: Result<Value, HttpError>) {
         let now = self.now;
         let w = &mut self.first_run.wizard;
         w.submitting = false;

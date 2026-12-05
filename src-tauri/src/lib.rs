@@ -47,6 +47,9 @@ mod logging;
 pub mod mcp_catalog;
 mod media_bytes;
 mod migrations;
+// macOS: lift WKWebView's 60 fps pacing so the UI runs at the panel's rate.
+#[cfg(target_os = "macos")]
+mod native_frame_rate;
 mod path_validation;
 // Console-window hiding + Windows kill-on-close Job Objects for spawned processes.
 mod link_preview;
@@ -54,6 +57,7 @@ mod process_util;
 mod project_icon;
 mod pty;
 mod remote;
+mod rune_handoff;
 mod secure_storage;
 // Opt-in `termul-server` self-update subsystem. The library module itself is
 // intentionally NOT feature-gated so its full test suite — including signature
@@ -253,6 +257,7 @@ pub mod conformance_support {
     pub use crate::browser_tab_manager::{BrowserBounds, BrowserTabManager};
 }
 pub use pty::PtyManager;
+pub use remote::tunnel_config::TunnelMode;
 pub use trackers::{CwdTracker, ExitCodeTracker, GitTracker, TerminalEventHub};
 use web::{PermissionRendezvous, ProjectRegistry, QuestionRendezvous, WsRelaySink};
 
@@ -1171,7 +1176,6 @@ static RESTART_AFTER_CLEANUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// True once an exit (quit or recovery restart) has claimed the cleanup path.
-#[cfg(target_os = "windows")]
 pub(crate) fn exit_cleanup_in_progress() -> bool {
     CLEANUP_IN_PROGRESS.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -1197,7 +1201,11 @@ pub(crate) fn request_restart_after_cleanup(app: &tauri::AppHandle) -> bool {
 /// requested, otherwise exits with code 0. `CLEANUP_DONE` is already set, so
 /// the `ExitRequested` either call raises returns early.
 fn finish_exit(app: &tauri::AppHandle) {
-    if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
+    if rune_handoff::relaunch_requested() {
+        // The switch to Rune: start again once this process ends, and hand off there.
+        rune_handoff::relaunch();
+        app.exit(0);
+    } else if RESTART_AFTER_CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
         log::warn!("[exit] cleanup finished; relaunching (restart requested)");
         app.request_restart();
     } else {
@@ -1217,6 +1225,21 @@ pub fn run() {
     // Install the panic hook before anything can panic so Rust panics are
     // captured to the log file with a backtrace (issue #244).
     logging::install_panic_hook();
+    // Before Tauri builds anything: a device that chose Rune starts it and ends here, with no
+    // window (rune_handoff).
+    let context: tauri::Context<tauri::Wry> = app_context();
+    let updater_pubkey = context
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("pubkey"))
+        .and_then(|key| key.as_str());
+    if let rune_handoff::Startup::Exit =
+        rune_handoff::at_startup(&context.config().identifier, updater_pubkey)
+    {
+        return;
+    }
     // Before any webview exists: the engines read these at creation.
     let engine_scrub = host_perimeter::scrub_engine_debug_env();
 
@@ -1335,6 +1358,11 @@ pub fn run() {
             // Startup diagnostic banner (issue #244): version, OS/arch, build
             // channel, session id, and resolved log path on a single line.
             logging::log_startup_banner(&handle);
+            let remote_policy = web::host_policy::load_at_startup();
+            log::info!(
+                "administrator remote-access policy active: {}",
+                remote_policy.as_str()
+            );
             // A leftover 0.4.x uninstaller can delete the shared agent
             // history through the account junctions (#2156).
             #[cfg(windows)]
@@ -1458,6 +1486,7 @@ pub fn run() {
                     if let Err(e) = window.set_title_bar_style(tauri::TitleBarStyle::Overlay) {
                         log::warn!("[macOS] Failed to set overlay title bar style: {}", e);
                     }
+                    native_frame_rate::unlock_native_refresh_rate(&window);
                 }
             }
             #[cfg(not(target_os = "macos"))]
@@ -2191,6 +2220,11 @@ pub fn run() {
         .invoke_handler(host_perimeter::main_webview_only(tauri::generate_handler![
             // OS notification with click-to-focus (issue #865)
             commands::notification_show,
+            // The per-device switch to the Rune desktop app (rune_handoff)
+            rune_handoff::rune_handoff_status,
+            rune_handoff::rune_handoff_take_notice,
+            rune_handoff::rune_handoff_install,
+            rune_handoff::rune_handoff_switch,
             // Desktop `/ws` carrier over a Tauri `ipc::Channel`
             web::ws::channel::commands::ws_channel_open,
             web::ws::channel::commands::ws_channel_send,
@@ -2495,7 +2529,7 @@ pub fn run() {
             commands::html_preview_update,
             commands::html_preview_close,
         ]))
-        .build(app_context())
+        .build(context)
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {

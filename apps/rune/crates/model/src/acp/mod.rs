@@ -289,6 +289,11 @@ pub struct Book {
     /// Send-nows waiting for the turn they stopped, by session.
     #[serde(skip)]
     pub send_now: BTreeMap<String, SendNow>,
+    /// The CAP-6 guard of each read-only GitHub chat (Ask, Review) this
+    /// client linked (`readOnlyGuardOfSession`): every turn carries it, the
+    /// first included. The app fills it from the project's chat links.
+    #[serde(skip)]
+    pub read_only_guards: BTreeMap<String, String>,
     /// Sessions a chat tab shows, in any project's tree. The app keeps this
     /// equal to the workspace; a closed session it lists keeps its transcript.
     #[serde(skip)]
@@ -416,6 +421,21 @@ pub struct Book {
     pub mcp_shared_sync: bool,
     #[serde(skip)]
     pub(crate) mcp: McpBook,
+}
+
+impl State {
+    /// `isHistoryHeadLoaded`: the loaded window starts at the session's durable head.
+    pub fn history_complete(&self, session_id: &str) -> bool {
+        let Some(head) = self.messages.get(session_id).and_then(|m| m.first()) else {
+            return false;
+        };
+        self.book.at_oldest.get(session_id) == Some(&head.id)
+    }
+
+    /// Whether an older-history page is in flight for `session_id`.
+    pub fn loading_older(&self, session_id: &str) -> bool {
+        self.book.loading_older.contains(session_id)
+    }
 }
 
 impl Book {

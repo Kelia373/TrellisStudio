@@ -1,7 +1,7 @@
-//! Starting a chat from the launcher's composer (`AgentLauncher.launch`): spawn the picked
-//! agent for the project, create a session in the project's folder, open its tab, then send
-//! the draft through `model::acp` as a chat's composer does. The model's launch slice (warm
-//! sessions, configs) is a later R6a unit; until then the app runs these three commands.
+//! Starting a chat from the launcher's composer (`AgentLauncher.launch`): take the warm
+//! session the launcher prepared in the project folder (`claimPreparedChat`), or else spawn the
+//! picked agent and create a session, then open its tab and send the draft through
+//! `model::acp` as a chat's composer does.
 
 use model::acp::Event;
 use model::acp::prompt::SendOptions;
@@ -17,6 +17,8 @@ use crate::sync::Pending;
 
 /// Request ids the launch holds take, apart from any other caller's.
 const LAUNCH_HOLD_BASE: u64 = 0x4C41_0000_0000;
+/// The request id of a Send's claim of the launcher's warm session (`claimPreparedChat`).
+const LAUNCH_CLAIM: u64 = 0x4C43_0000_0000;
 /// How long a first prompt waits on the launcher's picks before it goes anyway.
 const LAUNCH_HOLD_TIMEOUT_S: f64 = 30.0;
 
@@ -53,6 +55,8 @@ pub struct Launch {
     pub worktree_progress: Option<String>,
     /// The worktree the chat runs in (New or Existing worktree): `session/new` links it.
     pub worktree: Option<LaunchWorktree>,
+    /// A GitHub hand-off's own part (`runGithubHandoff`); None for the launcher's Send.
+    pub handoff: Option<Box<crate::github_handoff::HandoffLaunch>>,
 }
 
 /// A launch's worktree, sent as `worktreePath` and `worktreeBranch` (`PrepareLaunchWorktreeResult`).
@@ -138,23 +142,25 @@ impl State {
         } else {
             json!({ "config": config, "projectId": project_id })
         };
-        self.composer.launching = Some(Launch {
-            project_id: project_id.clone(),
-            config_id,
-            cwd,
-            send,
-            pane,
-            spawn,
-            worktree_progress: None,
-            worktree,
-        });
+        let launch = Launch { project_id: project_id.clone(), config_id, cwd, send, pane, spawn, worktree_progress: None, worktree, handoff: None };
+        // The project folder's warm session becomes the chat, as `AgentLauncher` claims it
+        // before `launchChat`: starting another agent would leave the warm one idle.
+        if !quick
+            && matches!(checkout, crate::worktree_launch::Checkout::Current)
+            && let Some((session_id, agent_id)) = self.claim_warm_chat(&launch)
+        {
+            log::info!("[launch] chat {session_id} on warm agent {agent_id}");
+            self.install_claimed_chat(&session_id, &launch);
+            return self.open_launched_chat(session_id, launch);
+        }
+        self.composer.launching = Some(launch);
         if quick && self.new_chat.quick == Some(QuickView::Launcher) {
             // The quick view moves to the starting chat, as `launchChat` opens its placeholder.
             self.new_chat.quick = Some(QuickView::Starting);
         }
         self.composer.launch_seq += 1;
         if let crate::worktree_launch::Checkout::New(base) = checkout {
-            return self.begin_launch_worktree(&root, &base);
+            return self.begin_launch_worktree(&root, &base, None);
         }
         self.launch_spawn();
     }
@@ -305,9 +311,6 @@ impl State {
             return;
         };
         log::info!("[launch] chat {session_id} on agent {agent_id}");
-        if let Some(progress) = launch.worktree_progress.clone() {
-            self.worktrees.session_cards.insert(session_id.clone(), progress);
-        }
         self.install_launched_chat(&session_id, &agent_id, &launch);
         // The modes, models and options the agent advertised with the session.
         let created = json!({
@@ -320,6 +323,42 @@ impl State {
         match serde_json::from_value(created) {
             Ok(created) => self.acp_step(model::acp::Event::SessionCreated(created)),
             Err(e) => log::warn!("[launch] the session reply's options are unreadable: {e}"),
+        }
+        self.open_launched_chat(session_id, launch);
+    }
+
+    /// The launch's warm session, when the model hands it over (`claimPreparedChat`) and its
+    /// agent takes every block the draft sends. Anything else starts the agent as before.
+    fn claim_warm_chat(&mut self, launch: &Launch) -> Option<(String, String)> {
+        let key = model::acp::State::prepare_key(&launch.config_id, &launch.cwd);
+        let warm = self.chat.acp.prepared_sessions.get(&key)?;
+        let agent_id = self.chat.acp.sessions.get(warm)?.agent_id.clone();
+        let takes = |name: &str| {
+            self.chat
+                .acp
+                .agents
+                .get(&agent_id)
+                .and_then(|a| a.pointer(&format!("/capabilities/promptCapabilities/{name}")))
+                .and_then(Value::as_bool)
+                == Some(true)
+        };
+        if (sends_block(&launch.send, "image") && !takes("image")) || (sends_block(&launch.send, "resource") && !takes("embeddedContext")) {
+            log::info!("[launch] the warm agent {agent_id} takes none of the draft's attachments; starting another");
+            return None;
+        }
+        self.composer.launch_claim = Some(None);
+        self.acp_step(Event::ClaimPreparedChat(key, launch.project_id.clone(), LAUNCH_CLAIM));
+        let claimed = self.composer.launch_claim.take().flatten()?;
+        Some((claimed, agent_id))
+    }
+
+    /// A launch's chat exists: the launcher's picks apply, its tab opens and the first prompt goes.
+    fn open_launched_chat(&mut self, session_id: String, launch: Launch) {
+        if let Some(progress) = launch.worktree_progress.clone() {
+            self.worktrees.session_cards.insert(session_id.clone(), progress);
+        }
+        if let Some(handoff) = launch.handoff.clone() {
+            return self.handoff_opened(session_id, launch, *handoff);
         }
         // The model and options the launcher's selector picked (`applyPendingLauncherOptions`).
         if let Some(picks) = self.take_launcher_picks(&launch.project_id, &launch.config_id) {
@@ -384,7 +423,7 @@ impl State {
     }
 
     /// Sends the first prompt, or holds it while the launcher's picks are still applied.
-    fn send_launch(&mut self, session_id: String, send: Send) {
+    pub(crate) fn send_launch(&mut self, session_id: String, send: Send) {
         if let Some(hold) = self.composer.launch_holds.values_mut().find(|h| h.session_id == session_id && h.send.is_none()) {
             log::info!("[launch] the first prompt waits for the launcher's picks");
             hold.send = Some(send);
@@ -444,6 +483,11 @@ impl State {
     }
 }
 
+/// Whether `request` is a Send's claim of the warm session.
+pub(crate) fn is_launch_claim(request: u64) -> bool {
+    request == LAUNCH_CLAIM
+}
+
 /// The `session/new` payload of a launch: a quick chat asks the host for its folder (`kind:
 /// "quick"`); a worktree launch links the chat to its worktree (`worktreePath`,
 /// `worktreeBranch`), as `newSession` sends them.
@@ -473,7 +517,7 @@ fn sends_block(send: &Send, kind: &str) -> bool {
 
 /// The `spawn_agent` config of a stored agent (`StoredAgentConfig` to `AgentConfig`): the host
 /// takes `configId`, `name`, `command`, `args`, `env` and `allowTerminal`, nothing else.
-fn spawn_config(stored: &Value) -> Value {
+pub(crate) fn spawn_config(stored: &Value) -> Value {
     let mut config = serde_json::Map::new();
     config.insert("configId".into(), stored.get("id").cloned().unwrap_or(Value::Null));
     for field in ["name", "command", "args", "env", "allowTerminal"] {

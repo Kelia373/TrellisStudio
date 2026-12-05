@@ -17,6 +17,7 @@ pub mod archive;
 pub mod atomic_file;
 pub mod browser_policy;
 pub mod browser_shim;
+pub mod stderr_sign_in;
 pub mod catalog;
 pub mod chat_history_store;
 pub mod chat_turn;

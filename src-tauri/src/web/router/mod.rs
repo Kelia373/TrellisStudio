@@ -63,6 +63,7 @@ pub(crate) mod server_config;
 use gate::maybe_gate_api;
 pub(crate) use gate::requires_token;
 use host_routes::{agent_idle_window, health_check, set_agent_idle_window};
+use crate::web::release_notes_api::release_notes;
 use server_config::{server_config_get, server_config_post};
 
 /// The desktop host pieces a local (in-process) relay connection needs: what
@@ -201,6 +202,7 @@ pub fn router(
             "/host/agent-idle-window",
             get(agent_idle_window).post(set_agent_idle_window),
         )
+        .route("/host/release-notes/{version}", get(release_notes))
         .route("/ws", get(ws_upgrade))
         .route("/terminal/ws", get(terminal_ws_upgrade))
         // The host's project registry: the web client reads the non-archived +
@@ -561,6 +563,7 @@ pub fn router_with_static(
             "/host/agent-idle-window",
             get(agent_idle_window).post(set_agent_idle_window),
         )
+        .route("/host/release-notes/{version}", get(release_notes))
         .route("/ws", get(ws_upgrade))
         .route("/terminal/ws", get(terminal_ws_upgrade))
         .route("/projects", get(projects_api::list))

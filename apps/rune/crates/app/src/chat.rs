@@ -53,6 +53,8 @@ pub struct ChatUi {
     pub changes: crate::chat_changes::ChatChanges,
     /// The transcript's selection that "Add to context" would add.
     pub selection: crate::chat_changes::ChatSelection,
+    /// Thread notes read and edited for visible chats.
+    pub notes: crate::notes::NotesUi,
     /// Resumes, the reload confirm and the reconnect graces.
     pub lifecycle: crate::chat_lifecycle::Lifecycle,
     /// What the user typed into each agent MCP install card, by request.
@@ -138,6 +140,7 @@ pub fn to_event(event: &WsEvent) -> Option<Result<Event, serde_json::Error>> {
 impl State {
     /// A rail chat row: show the chat's project, then its tab.
     pub fn open_chat(&mut self, session_id: &str) {
+        self.leave_ssh_workspace_if_open();
         // The chat opens as a tab: the quick chat view covering the panes closes
         // (`useMobileTabActions.selectTab`).
         self.leave_quick_view("open-chat");
@@ -332,6 +335,14 @@ impl State {
         self.install_chat(session_id, meta);
     }
 
+    /// The launcher's warm session, claimed as the new chat: the model holds its options
+    /// already, so the chat list learns its config and the app follows its log.
+    pub(crate) fn install_claimed_chat(&mut self, session_id: &str, launch: &crate::launch::Launch) {
+        let meta = json!({ "cwd": launch.cwd, "projectId": launch.project_id, "agentConfigId": launch.config_id });
+        self.index_chat(session_id, &meta);
+        self.follow_session(session_id);
+    }
+
     fn install_chat(&mut self, session_id: &str, meta: Value) {
         self.chat.requested.insert(session_id.to_owned());
         let payload = json!({ "messages": [], "toolCalls": [], "metadata": meta });
@@ -432,6 +443,9 @@ impl State {
                 Effect::RequestAutomationResync => self.automation_changed(None),
                 Effect::PersistModelCatalog { config_id, catalog } => self.persist_model_catalog(config_id, catalog),
                 Effect::ActionResolved { request, .. } if self.is_launch_hold(request) => self.launch_hold_released(request),
+                Effect::ActionResolved { request, value } if crate::launch::is_launch_claim(request) => {
+                    self.composer.launch_claim = Some(value.as_str().map(str::to_owned));
+                }
                 Effect::ActionResolved { request, .. } if self.is_resume(request) => self.resume_settled(request),
                 other => {
                     if let Some(other) = self

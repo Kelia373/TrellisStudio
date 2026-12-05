@@ -74,6 +74,7 @@ use crate::web::mcp_oauth_api::{
 use crate::web::link_preview_api::LinkPreviewRequest;
 use crate::web::project_icon_api::ProjectIconRequest;
 use crate::web::project_registry::{ProjectListPayload, ProjectSummary};
+use crate::web::release_notes_api::ReleaseNotes;
 use crate::web::projects_api::{
     RemoveProjectQuery, SetDefaultProjectRequest, UpdateProjectRequest, UpsertProjectRequest,
 };
@@ -142,6 +143,9 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<SetAgentIdleWindowRequest>()
         .ipc::<AgentIdleWindowStatus>()
         .describe("`secs: null` clears the override. `0` is refused with `INVALID_IDLE_WINDOW`."),
+    ApiRoute::get("/host/release-notes/{version}", Tag::Host, "GitHub release notes for one app version")
+        .ipc::<Option<ReleaseNotes>>()
+        .describe("Best-effort: `data` is null when the release is missing or GitHub cannot be reached."),
     ApiRoute::get("/host/browser-policy/app", Tag::BrowserPolicy, "App-wide browser policy")
         .ipc::<AppPolicyView>(),
     ApiRoute::post("/host/browser-policy/app", Tag::BrowserPolicy, "Change the app-wide browser policy")

@@ -11,7 +11,8 @@ import {
   Plug,
   Sliders,
   Sparkles,
-  Terminal
+  Terminal,
+  Zap
 } from '@/components/icons'
 import type { SettingsCategory } from '@/components/settings/SettingsLayout'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -113,6 +114,13 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
     label: 'Keyboard shortcuts',
     description: 'Select a shortcut, then press the new keys. Esc cancels.',
     icon: <Keyboard size={RAIL_ICON_SIZE} />
+  },
+  {
+    id: 'experimental',
+    group: 'App',
+    label: 'Experimental',
+    description: 'Early clients and features to try on this device.',
+    icon: <Zap size={RAIL_ICON_SIZE} />
   },
   {
     id: 'about',

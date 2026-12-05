@@ -231,6 +231,10 @@
     --success: 0.723 0.192 149.6;
     --success-fill: 0.551 0.153 149.5;
     --success-foreground: 1 0 0;
+    /* GitHub "done" purple: merged PR, issue closed as completed (text-on-card, AA) */
+    --done: 0.661 0.193 298.1;
+    --done-fill: 0.55 0.193 298;
+    --done-foreground: 1 0 0;
     /* Live connection lamp (info cyan — not the same as success green) */
     --connection: 0.754 0.139 232.7;
     --warning: 0.795 0.162 86;
@@ -2276,4 +2280,113 @@ html[data-translucent-rail] [data-shell-frame] {
 
 html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
   background-color: oklch(var(--background) / 0.6);
+}
+
+/* Thread note hues (Notes panel, in-chat highlights, the minimap rail).
+   Aliases of the project identity hues, so a theme that retunes those
+   retunes notes too. `neutral` is the freeform note. The strengths are the
+   resting tint and the jump pulse; light themes lift the tint because a 14%
+   wash vanishes on white (22% keeps foreground text above 4.5:1 on every
+   hue). Kept out of the first `:root` blocks, which the Rune client's theme
+   generator reads: Rune draws no notes. */
+:root {
+  --note-amber: var(--project-yellow);
+  --note-violet: var(--project-purple);
+  --note-blue: var(--project-blue);
+  --note-emerald: var(--project-green);
+  --note-neutral: var(--muted-foreground);
+  /* The dot swatch (rail dot, card meta, @ menu, chip): a control the eye has
+     to find, so it needs 3:1 against the surface (WCAG 1.4.11) where the tint
+     and pulse above only need to carry text. Dark themes use the hue as is. */
+  --note-dot-amber: var(--note-amber);
+  --note-dot-violet: var(--note-violet);
+  --note-dot-blue: var(--note-blue);
+  --note-dot-emerald: var(--note-emerald);
+  --note-dot-neutral: var(--note-neutral);
+  --note-tint-strength: 0.14;
+  --note-pulse-strength: 0.28;
+  --note-pulse-ring-strength: 0.7;
+}
+:root:not(.dark) {
+  --note-tint-strength: 0.22;
+  --note-pulse-strength: 0.34;
+  /* Same hues as the identity colors, lowered in lightness (chroma eased where
+     sRGB runs out) until each clears 3.5:1 on the Troupe Light page (#fcfcfc):
+     amber 3.87, emerald 3.89, blue 3.93, violet 5.25 (kept). On the white card
+     they read 3.97, 4.00, 4.04, 5.38. */
+  --note-dot-amber: 0.6 0.12 85.7;
+  --note-dot-emerald: 0.58 0.15 149.5;
+  --note-dot-blue: 0.6 0.187 259.7;
+}
+
+/* Thread notes: saved excerpts tinted in their source message (CSS Custom
+   Highlight API, set by `use-chat-notes.ts`), and the jump pulse drawn over
+   the excerpt's line boxes (`.note-pulse-rect`) or, when the text cannot be
+   placed, as a ring round the whole bubble (`.note-pulse-ring`). Both are
+   drawn by `NotePulseOverlay`, beside the rows, never inside them. The pulse
+   peaks then fades in 600ms on --ease-out; reduced motion holds a static
+   ring instead (the scroll is instant too). */
+::highlight(troupe-note-amber) {
+  background-color: oklch(var(--note-amber) / var(--note-tint-strength));
+}
+::highlight(troupe-note-violet) {
+  background-color: oklch(var(--note-violet) / var(--note-tint-strength));
+}
+::highlight(troupe-note-blue) {
+  background-color: oklch(var(--note-blue) / var(--note-tint-strength));
+}
+::highlight(troupe-note-emerald) {
+  background-color: oklch(var(--note-emerald) / var(--note-tint-strength));
+}
+
+.note-pulse-rect {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 2px;
+  background-color: oklch(var(--note-hue) / var(--note-pulse-strength));
+  box-shadow: 0 0 0 1px oklch(var(--note-hue) / var(--note-pulse-ring-strength));
+  animation: note-pulse 600ms var(--ease-out) forwards;
+}
+
+.note-pulse-ring {
+  position: absolute;
+  pointer-events: none;
+  border-radius: var(--radius);
+  animation: note-pulse-ring 600ms var(--ease-out) forwards;
+}
+
+@keyframes note-pulse {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes note-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 oklch(var(--note-hue) / 0);
+  }
+  20% {
+    box-shadow: 0 0 0 1px oklch(var(--note-hue) / var(--note-pulse-ring-strength));
+  }
+  100% {
+    box-shadow: 0 0 0 1px oklch(var(--note-hue) / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-pulse-rect {
+    animation: none;
+    opacity: 1;
+  }
+
+  .note-pulse-ring {
+    animation: none;
+    box-shadow: 0 0 0 1px oklch(var(--note-hue) / var(--note-pulse-ring-strength));
+  }
 }

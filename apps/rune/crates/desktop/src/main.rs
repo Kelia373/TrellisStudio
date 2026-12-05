@@ -7,6 +7,7 @@
 //! (`data_lock`). `TROUPE_SERVER_URL` attaches to a server instead of managing one,
 //! `TROUPE_RUNE_DATA_DIR` moves every file under one folder, and `RUNE_DRIVE_SOCK` links
 //! the live driver (the `drive` feature). Headless runs (`--snap`, `--tree`) start no server.
+//! Opened by the classic app (`TROUPE_CLASSIC_EXE`), it offers the way back (`switch_back`).
 
 #![deny(unsafe_code)]
 
@@ -17,6 +18,9 @@ mod menu;
 mod paths;
 mod refusal;
 mod services;
+mod switch_back;
+mod whats_new;
+mod updater;
 mod window;
 
 use std::sync::Mutex;
@@ -37,6 +41,14 @@ fn main() {
     };
     let log_file = logs::init(&paths.log_dir);
     services::set_log_file(log_file.clone());
+    troupe_app::set_build_version(env!("CARGO_PKG_VERSION"));
+    whats_new::install(&paths.data_dir);
+    troupe_app::set_log_actions(troupe_app::LogActions {
+        copy: services::copy_log,
+        save_as: |_, tx| services::export_log(tx),
+        save_to_downloads: |s, _| services::export_log_default(s),
+        reveal: |s, _| services::reveal_logs(s),
+    });
     log::info!(
         "[startup] troupe-rune v{} | {} {} | pid {} | data={} | log={}",
         env!("CARGO_PKG_VERSION"),
@@ -57,9 +69,15 @@ fn main() {
     if let Err(e) = std::fs::create_dir_all(&paths.data_dir) {
         log::warn!("[startup] cannot create {}: {e}", paths.data_dir.display());
     }
+    updater::wait_for_previous();
     if !rune::single_instance(&paths.instance_id()) {
         log::info!("[instance] troupe-rune already runs on this data dir; it takes focus");
         return;
+    }
+    let classic = switch_back::classic_exe(|name| std::env::var(name).ok());
+    updater::install(&paths.data_dir, classic.clone());
+    if switch_back::install(&paths.data_dir, classic) {
+        log::info!("[startup] opened by the classic app; Switch back is offered");
     }
     let started = match launcher::start(&paths) {
         Ok(started) => started,
@@ -89,6 +107,9 @@ fn stop_server() {
     if let Some(control) = CONTROL.lock().unwrap_or_else(|e| e.into_inner()).take() {
         control.stop();
     }
+    // After the server let go of the data dir, which the classic app locks as it starts.
+    switch_back::launch_pending(switch_back::launch);
+    updater::launch_pending();
     log::info!("[startup] quit");
     log::logger().flush();
 }
@@ -134,11 +155,16 @@ fn build(launch: Launch, control: Option<&Control>, paths: &Paths) -> rune::App<
         for item in menu::native_items() {
             app = app.menu_item(item);
         }
+        if switch_back::offered() {
+            // The app menu (no `.menu(..)`), where macOS apps put a mode switch.
+            app = app.menu_item(rune::MenuItem::new(switch_back::LABEL, switch_back::switch_back).id("switch-back-to-classic"));
+        }
     } else {
         // The shell's top row is the titlebar; only Windows replaces its native one at this pin.
         app = app.titlebar(rune::Titlebar::new(ui::shell::TOP_ROW));
     }
     services::route_clicks(app.handle());
+    updater::attach(app.handle());
     if let Some(control) = control {
         let handle = app.handle();
         control.on_notice(move |notice| {

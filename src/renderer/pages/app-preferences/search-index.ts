@@ -404,6 +404,13 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     description: 'Customize keyboard shortcuts to match your workflow.',
     keywords: ['hotkeys', 'bindings', 'keybindings']
   },
+  // The page, not its rows: whether a row shows depends on what this server offers.
+  {
+    categoryId: 'experimental',
+    label: 'Experimental',
+    description: 'Early clients and features to try on this device, such as the Rune client.',
+    keywords: ['rune', 'experimental', 'beta', 'preview', 'new client', 'classic']
+  },
   {
     categoryId: 'about',
     label: 'Check for updates',

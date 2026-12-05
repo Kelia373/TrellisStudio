@@ -15,6 +15,7 @@ pub mod changes;
 pub mod consent;
 pub mod diff;
 pub mod elicitation;
+pub mod elicitation_questions;
 pub mod lifecycle;
 pub mod notice;
 pub mod plan;
@@ -32,6 +33,8 @@ pub mod worktree_card;
 mod diff_tests;
 #[cfg(test)]
 mod elicitation_tests;
+#[cfg(test)]
+mod elicitation_questions_tests;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
@@ -288,6 +291,17 @@ pub struct Lenses<S> {
     /// The transcript's text selection changed (`SelectionContextLayer`): the session and
     /// what it would add to the composer, None once it clears or holds nothing to add.
     pub select: fn(&mut S, &str, Option<Selected>),
+    /// The message a note jump is flashing, and its note colour (`NOTE_FLASH_MS`).
+    pub note_flash: fn(&S, &str) -> Option<(String, model::notes::NoteColor)>,
+}
+
+/// The message a transcript selection started in (`SelectionSource`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectionSource {
+    pub message_id: String,
+    pub sender: String,
+    pub label: String,
+    pub turn_id: Option<String>,
 }
 
 /// A transcript selection that can become a selection context.
@@ -296,6 +310,48 @@ pub struct Selected {
     pub context: crate::composer::Context,
     /// A press is still making it: the "Add to context" button waits for the release.
     pub dragging: bool,
+    /// The message the selection began in, when its element path names one.
+    pub source: Option<SelectionSource>,
+}
+
+
+/// `readMessageSelection`'s source bubble: the first selected text whose element path or key
+/// names a message. Virtual row keys are message ids, and assistant prose keys are `md-<id>`.
+#[must_use]
+pub fn selection_source(selection: &rune::TextSelection, messages: &[model::acp::types::ChatMessage]) -> Option<SelectionSource> {
+    selection_source_of(selection, &message_sources(messages))
+}
+
+fn message_sources(messages: &[model::acp::types::ChatMessage]) -> Vec<SelectionSource> {
+    messages
+        .iter()
+        .map(|message| {
+            let sender = match message.role {
+                model::acp::types::Role::User => "user",
+                model::acp::types::Role::Agent => "agent",
+                model::acp::types::Role::Thought => "thought",
+            };
+            let label = match message.role {
+                model::acp::types::Role::User => "You",
+                model::acp::types::Role::Agent => "Agent",
+                model::acp::types::Role::Thought => "Thought",
+            };
+            let turn_id = message.rest.get("turnId").and_then(serde_json::Value::as_str).map(str::to_owned);
+            SelectionSource { message_id: message.id.clone(), sender: sender.to_owned(), label: label.to_owned(), turn_id }
+        })
+        .collect()
+}
+
+fn selection_source_of(selection: &rune::TextSelection, sources: &[SelectionSource]) -> Option<SelectionSource> {
+    for selected in selection.texts().iter().filter(|t| t.is_selected()) {
+        for source in sources {
+            let markdown_key = format!("md-{}", source.message_id);
+            if selected.path().contains(&source.message_id) || selected.key() == Some(markdown_key.as_str()) {
+                return Some(source.clone());
+            }
+        }
+    }
+    None
 }
 
 /// `readMessageSelection`'s context: the selected text, keeping the language when the whole
@@ -368,13 +424,20 @@ pub fn transcript<S: 'static>(
     let away = (lenses.reader)(state).is_away(session_id);
     let ctx = Rc::new(Ctx { t, session: session_id.to_owned(), rows, lenses, hooks });
     let (keys, build, visible) = (ctx.clone(), ctx.clone(), ctx.clone());
+    let sources = std::rc::Rc::new(message_sources(messages));
     let selecting = session_id.to_owned();
     let list = col()
         .key(format!("chat-rows-{session_id}"))
         // The messages' text is one selection, as a web page's paragraphs are.
         .selection_group(true)
         .on_selection_change(move |s: &mut S, change: &rune::SelectionChange, _tx: &mut rune::Tx| {
-            let selected = change.selection().and_then(selection_context).map(|context| Selected { context, dragging: change.dragging() });
+            let selected = change.selection().and_then(|selection| {
+                selection_context(selection).map(|context| Selected {
+                    context,
+                    dragging: change.dragging(),
+                    source: selection_source_of(selection, &sources),
+                })
+            });
             (lenses.select)(s, &selecting, selected);
         })
         .w_full()
