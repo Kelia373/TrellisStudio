@@ -2409,3 +2409,28 @@ async fn tunnel_status_reads_for_a_view_only_remote_client_without_secrets() {
     );
     listeners.stop_all().await;
 }
+
+#[tokio::test]
+async fn tunnel_share_requires_the_same_direct_host_proof_as_save() {
+    let dir = TempDir::new("tunnel-share-static");
+    let state_dir = TempDir::new("tunnel-share-state");
+    let (app, listeners) = standalone_router_with_tunnel_controls(
+        dir.path(), state_dir.path(), Some(tunnel_test_auth()), true,
+    );
+    for (peer, proof, proxy, allowed) in [
+        (SocketAddr::from(([127, 0, 0, 1], 54321)), false, false, false),
+        (SocketAddr::from(([127, 0, 0, 1], 54321)), true, true, false),
+        (SocketAddr::from(([192, 0, 2, 8], 54321)), true, false, false),
+        (SocketAddr::from(([127, 0, 0, 1], 54321)), true, false, true),
+    ] {
+        let mut request = tunnel_save_request(peer, proof, proxy);
+        *request.uri_mut() = "/server/tunnel/share".parse().unwrap();
+        let response = app.clone().oneshot(request).await.expect("router response");
+        let parsed = body_json(response).await;
+        assert_eq!(parsed["success"], allowed, "{parsed}");
+        if !allowed {
+            assert_eq!(parsed["code"], "FORBIDDEN");
+        }
+    }
+    listeners.stop_all().await;
+}

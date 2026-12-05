@@ -437,6 +437,27 @@ pub(super) async fn server_tunnel_status(State(state): State<AppState>) -> Respo
     Json(IpcBody::ok(tunnel_status_read(listeners.status().await))).into_response()
 }
 
+/// Return the auxiliary listener's share credential only to tunnel administrators.
+pub(super) async fn server_tunnel_share(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if state.web_auth.is_none()
+        && !state.allow_remote_writes
+        && !origin_is_loopback(&headers)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(forbidden) = tunnel_admin_refusal(peer, &headers, &state, host_policy::current()) {
+        return Json(forbidden).into_response();
+    }
+    let Some(listeners) = state.relay.listeners() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Json(IpcBody::ok(listeners.status().await)).into_response()
+}
+
 pub(super) async fn server_tunnel_post(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

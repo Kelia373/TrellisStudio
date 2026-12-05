@@ -10,7 +10,11 @@ const { invoke, request, setStatus, runtime } = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/ipc/tauri', () => ({ invokeIpc: invoke }))
 vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: () => runtime.desktop }))
-vi.mock('@/lib/ipc/http', () => ({ postJson: request }))
+vi.mock('@/lib/ipc/http', () => ({
+  postJson: request,
+  serverBase: () => '',
+  bodyToResult: (value: unknown) => value
+}))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
 vi.mock('@/stores/remote-status-store', () => ({
   useRemoteStatusStore: { getState: () => ({ setStatus }) }
@@ -131,4 +135,36 @@ it('clears a stopped tunnel URL in a mounted panel', async () => {
   const { result } = renderHook(() => useTunnelAddress())
   await waitFor(() => expect(result.current.shareUrl).toBe('https://x.example#token=browser-token'))
   await waitFor(() => expect(result.current.shareUrl).toBeNull(), { timeout: 4500 })
+})
+
+it('resolves a persisted Named auxiliary listener on a fresh administrator mount', async () => {
+  runtime.desktop = false
+  request.mockResolvedValue({
+    success: true,
+    data: {
+      tunnelMode: {
+        mode: 'named',
+        tunnelId: 'abc',
+        credentialsFile: '/host/c.json',
+        hostname: 'troupe.example.com'
+      },
+      tunnel: 'https://troupe.example.com'
+    }
+  })
+  const fetchMock = vi.fn().mockResolvedValue({
+    json: async () => ({
+      success: true,
+      data: { tunnel: 'https://troupe.example.com#token=auxiliary-token' }
+    })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const { result } = renderHook(() => useTunnelAddress(true, 'host-proof'))
+  await waitFor(() =>
+    expect(result.current.shareUrl).toBe('https://troupe.example.com#token=auxiliary-token')
+  )
+  expect(fetchMock).toHaveBeenCalledWith('/server/tunnel/share', {
+    method: 'POST',
+    headers: expect.objectContaining({ 'x-troupe-host-local': 'host-proof' })
+  })
+  vi.unstubAllGlobals()
 })

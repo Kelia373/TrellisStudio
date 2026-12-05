@@ -64,7 +64,7 @@ use gate::maybe_gate_api;
 pub(crate) use gate::requires_token;
 use host_routes::{agent_idle_window, health_check, set_agent_idle_window};
 use crate::web::release_notes_api::release_notes;
-use server_config::{server_config_get, server_config_post, server_tunnel_status, server_tunnel_post};
+use server_config::{server_config_get, server_config_post, server_tunnel_share, server_tunnel_status, server_tunnel_post};
 
 /// The desktop host pieces a local (in-process) relay connection needs: what
 /// `lib.rs` already built for the Tauri app, shared with every carrier.
@@ -461,6 +461,7 @@ pub fn router(
         r = r.route("/server/config", get(server_config_get).post(server_config_post));
         r = r.route("/server/tunnel", post(server_tunnel_post));
         r = r.route("/server/tunnel/status", post(server_tunnel_status));
+        r = r.route("/server/tunnel/share", post(server_tunnel_share));
     }
     // Static fallback: disk ServeDir in dev (dist-web/ on disk) or the embedded
     // bundle in release. `/health` + `/ws` are registered above so the static
@@ -703,6 +704,7 @@ pub fn router_with_static(
         r = r.route("/server/config", get(server_config_get).post(server_config_post));
         r = r.route("/server/tunnel", post(server_tunnel_post));
         r = r.route("/server/tunnel/status", post(server_tunnel_status));
+        r = r.route("/server/tunnel/share", post(server_tunnel_share));
     }
     let r = r.fallback_service(assets::static_service_from(static_dir));
     // PWA parity with `router`: mark the unversioned shell/PWA files no-cache

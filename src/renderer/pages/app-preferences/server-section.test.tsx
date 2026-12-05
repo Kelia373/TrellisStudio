@@ -160,3 +160,46 @@ it.each([
   expect(await screen.findByRole('button', { name: 'Save and start tunnel' })).toBeDisabled()
   if (copy) expect(screen.getAllByText(copy).length).toBeGreaterThan(0)
 })
+
+it('shares the auxiliary Named token on a fresh host-local mount', async () => {
+  remotePolicyRef.current = 'unrestricted'
+  api.getServerConfig.mockResolvedValue({ success: true, data: { config: CONFIG } })
+  window.sessionStorage.setItem('troupe.hostLocalToken', 'host-proof')
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: url.endsWith('/share')
+          ? {
+              tunnel: 'https://troupe.example.com#token=auxiliary-token'
+            }
+          : {
+              tunnelMode: {
+                mode: 'named',
+                tunnelId: 'abc',
+                credentialsFile: '/host/c.json',
+                hostname: 'troupe.example.com'
+              },
+              tunnel: 'https://troupe.example.com'
+            }
+      })
+    }))
+  )
+  render(<ServerSection />)
+  await waitFor(() =>
+    expect(screen.getByTestId('server-qr')).toHaveAttribute(
+      'data-value',
+      'https://troupe.example.com#token=auxiliary-token'
+    )
+  )
+  fireEvent.click(screen.getByRole('button', { name: /Copy.*link/i }))
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith('https://troupe.example.com#token=auxiliary-token')
+  )
+  window.sessionStorage.clear()
+  vi.unstubAllGlobals()
+})

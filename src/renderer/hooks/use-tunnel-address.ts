@@ -1,10 +1,10 @@
 import type { TunnelMode } from '@shared/types/ipc.types'
 import { useEffect, useState } from 'react'
-import { postJson } from '@/lib/ipc/http'
+import { bodyToResult, postJson, serverBase } from '@/lib/ipc/http'
 import { logFrontendError } from '@/lib/log-api'
 import { remoteServerApi } from '@/lib/tauri-remote-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
-import { getWebAuthToken } from '@/lib/web-auth-token'
+import { authHeader, getWebAuthToken } from '@/lib/web-auth-token'
 import { useRemoteStatusStore } from '@/stores/remote-status-store'
 
 interface TunnelStatus {
@@ -19,7 +19,8 @@ interface TunnelStatus {
  * status route. External ingress targets the server this client already talks
  * to, so its token is the browser's own web-auth token. A bare quick/named URL
  * keeps a tokenized URL obtained from the save/start response, but otherwise
- * yields no override so the ordinary LAN QR fallback remains.
+ * uses the administrator-only share route when host-local proof is available;
+ * other clients retain the ordinary LAN QR fallback.
  */
 function shareUrlFromStatus(status: TunnelStatus, previous: string | null): string | null {
   const url = status.tunnel ?? status.tunnelUrl ?? null
@@ -32,7 +33,29 @@ function shareUrlFromStatus(status: TunnelStatus, previous: string | null): stri
   }
   return null
 }
-export function useTunnelAddress(enabled = true) {
+// A host launcher may bootstrap its private credential in the fragment.
+// Keep it tab-local; ordinary bearer-authenticated browsers never receive it.
+function hostLocalCredential(): string | undefined {
+  try {
+    const fragment = new URLSearchParams(window.location.hash.slice(1))
+    const supplied = fragment.get('hostLocalToken')
+    if (supplied) {
+      window.sessionStorage.setItem('troupe.hostLocalToken', supplied)
+      fragment.delete('hostLocalToken')
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname +
+          window.location.search +
+          (fragment.size ? '#' + fragment.toString() : '')
+      )
+    }
+    return supplied ?? window.sessionStorage.getItem('troupe.hostLocalToken') ?? undefined
+  } catch {
+    return undefined
+  }
+}
+export function useTunnelAddress(enabled = true, hostLocalProof = hostLocalCredential()) {
   const [saved, setSaved] = useState<TunnelMode>({ mode: 'quick' })
   const [shareUrl, setShareUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -63,6 +86,14 @@ export function useTunnelAddress(enabled = true) {
           const result = await postJson<TunnelStatus>('/server/tunnel/status', {})
           if (!result.success) throw new Error(result.error)
           status = result.data
+          if (hostLocalProof && status.tunnel && status.tunnelMode?.mode !== 'external') {
+            const response = await fetch(`${serverBase()}/server/tunnel/share`, {
+              method: 'POST',
+              headers: { ...authHeader(), 'x-troupe-host-local': hostLocalProof }
+            })
+            const shared = bodyToResult<TunnelStatus>(await response.json())
+            if (shared?.success) status = shared.data
+          }
         }
         if (status.tunnelConfigError) {
           if (!cancelled) {
@@ -95,7 +126,7 @@ export function useTunnelAddress(enabled = true) {
       window.clearInterval(poll)
       cancelled = true
     }
-  }, [attempt, enabled])
+  }, [attempt, enabled, hostLocalProof])
   const save = async (mode: TunnelMode, allowWrites = false) => {
     void logFrontendError({
       level: 'info',
