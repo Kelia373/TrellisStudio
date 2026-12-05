@@ -102,6 +102,7 @@ fn element(rt: &Runtime<S>, key: &str) -> Option<rune::ElementInfo> {
 fn a_working_chat_tab_spins_draws_the_live_edge_and_speaks_its_status() {
     let rt = fixture(ChatTab {
         status: ChatTabStatus::Working,
+        busy: true,
         closed: false,
     });
     let status = element(&rt, "tab-status-chat-s1").expect("the status slot");
@@ -116,6 +117,7 @@ fn a_working_chat_tab_spins_draws_the_live_edge_and_speaks_its_status() {
 fn needs_you_and_new_activity_use_their_own_dots_and_spoken_names() {
     let mut rt = fixture(ChatTab {
         status: ChatTabStatus::NeedsYou,
+        busy: false,
         closed: false,
     });
     assert_eq!(
@@ -159,6 +161,7 @@ fn needs_you_and_new_activity_use_their_own_dots_and_spoken_names() {
 fn a_closed_chat_tab_dims_only_its_label() {
     let rt = fixture(ChatTab {
         status: ChatTabStatus::Idle,
+        busy: false,
         closed: true,
     });
     let label = rt
@@ -173,4 +176,24 @@ fn a_closed_chat_tab_dims_only_its_label() {
     );
     let tab = element(&rt, "tab-chat-s1").expect("the tab");
     assert_eq!(tab.label.as_deref(), Some("My Chat"));
+}
+
+#[test]
+fn a_busy_chat_that_needs_you_keeps_the_live_edge_under_the_needs_you_dot() {
+    // `alive={showWorking}` follows `turnBusy`, not the slot's priority.
+    let rt = fixture(ChatTab {
+        status: ChatTabStatus::NeedsYou,
+        busy: true,
+        closed: false,
+    });
+    assert!(element(&rt, "tab-live-chat-s1").is_some(), "the live edge is drawn while the turn runs");
+    assert_eq!(
+        element(&rt, "tab-status-chat-s1").and_then(|e| e.label).as_deref(),
+        Some("Needs you")
+    );
+    assert!(element(&rt, "tab-spinner-chat-s1").is_none(), "the slot shows Needs you, not the spinner");
+    assert_eq!(
+        element(&rt, "tab-chat-s1").and_then(|e| e.label).as_deref(),
+        Some("My Chat, Needs you")
+    );
 }

@@ -279,7 +279,7 @@ pub(super) fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab, l
     } else {
         chrome.hover(c.secondary)
     };
-    if chat.status == ChatTabStatus::Working {
+    if matches!(tab, Tab::AgentChat { .. }) && chat.busy {
         chrome = chrome.child(
             el().key(format!("tab-live-{}", tab.id()))
                 .h(2.0)

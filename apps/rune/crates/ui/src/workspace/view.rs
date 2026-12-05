@@ -46,6 +46,9 @@ impl ChatTabStatus {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChatTab {
     pub status: ChatTabStatus,
+    /// A turn is open (`turnBusy`): draws the moving live edge whatever the status slot shows,
+    /// so a busy chat that needs you keeps its edge under the Needs you dot.
+    pub busy: bool,
     /// A cleanly stopped or otherwise closed chat dims its label (`opacity-60`).
     pub closed: bool,
 }

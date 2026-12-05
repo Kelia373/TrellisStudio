@@ -97,13 +97,20 @@ impl State {
             .collect()
     }
 
+    /// A turn is open (`turnBusy`): the host's record says busy, or this client's live session
+    /// does. Warm-pool sessions are never busy.
+    pub(crate) fn chat_turn_busy(&self, session_id: &str) -> bool {
+        !self.chat.acp.is_ephemeral_session(session_id)
+            && (self.rail.live.activity.get(session_id).is_some_and(|r| r.busy) || self.local_busy(session_id))
+    }
+
     /// `useChatLiveState`: the host's record, plus this client's own running turn.
     pub(crate) fn chat_live_state(&self, session_id: &str) -> LiveState {
         if self.chat.acp.is_ephemeral_session(session_id) {
             return LiveState::Idle;
         }
         let record = self.rail.live.activity.get(session_id);
-        let busy = record.is_some_and(|r| r.busy) || self.local_busy(session_id);
+        let busy = self.chat_turn_busy(session_id);
         let unread = record.is_some_and(|r| r.unread) && !self.viewing().contains(session_id);
         live_state(record.is_some_and(|r| r.needs_you), busy, unread)
     }

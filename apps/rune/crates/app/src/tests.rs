@@ -377,6 +377,9 @@ fn a_chat_tab_reads_host_activity_and_local_unrecoverable_close_as_status() {
     assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NewActivity);
     s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "busy": true, "unread": true, "needsYou": true })).unwrap();
     assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NeedsYou);
+    assert!(crate::view::workspace_chat_tab(&s, "chat-1").busy, "a busy chat that needs you keeps its live edge");
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "unread": true })).unwrap();
+    assert!(!crate::view::workspace_chat_tab(&s, "chat-1").busy, "no turn, no live edge");
 
     s.rail.live.activity.apply(json!({ "sessionId": "chat-1" })).unwrap();
     s.chat.acp.agent_status.insert("agent-1".into(), json!("disconnected"));

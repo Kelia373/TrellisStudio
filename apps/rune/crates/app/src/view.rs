@@ -289,7 +289,9 @@ pub(crate) fn workspace_chat_tab(s: &State, session_id: &str) -> ui::workspace::
     let status = if needs_you { ChatTabStatus::NeedsYou } else { status };
     // Only this client's own session dims the tab (`session?.status === 'closed'`).
     let closed = session.is_some_and(|session| session.status == model::acp::types::SessionStatus::Closed);
-    ui::workspace::ChatTab { status, closed }
+    // The live edge follows the turn alone (`alive={showWorking}`), not the slot's priority.
+    let busy = s.chat_turn_busy(session_id);
+    ui::workspace::ChatTab { status, busy, closed }
 }
 
 fn main_area(
