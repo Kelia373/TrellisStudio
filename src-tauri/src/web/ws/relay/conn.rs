@@ -103,6 +103,7 @@ pub(in crate::web::ws) struct ConnState {
     /// Device presence, held for the connection's life: dropped with the read
     /// loop, so presence goes away exactly when the connection does.
     presence: Option<PresenceGuard>,
+    pub(super) challenge: Option<crate::web::auth::challenge::Challenge>,
 }
 
 impl ConnState {
@@ -117,7 +118,16 @@ impl ConnState {
             access,
             subscriptions,
             presence: None,
+            challenge: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::web::ws) fn set_challenge(
+        &mut self,
+        challenge: crate::web::auth::challenge::Challenge,
+    ) {
+        self.challenge = Some(challenge);
     }
 
     /// A connection that already passed `authenticate` (tests that skip the
@@ -335,10 +345,35 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
             "pre-auth: send an `authenticate` request first",
         );
     }
+    let mut payload = request.payload.clone();
+    let v2 = payload.get("version").is_some();
+    let mut structural = payload.clone();
+    if v2 && structural.get("deviceId").is_none() { structural["deviceId"] = json!("pending-signed-device"); }
+    if let Err(refusal) = validate_authenticate_handshake(&structural) { return WsReply::err(id, refusal.code, refusal.message); }
+    if v2 && payload["version"].as_u64() != Some(2) { return WsReply::err_with_code(id, "AUTH_VERSION", "Unsupported auth version"); }
+    if !conn.access.token_auth_allowed() {
+        warn!(
+            target: "termul::web::ws",
+            request_id = %request.id,
+            "administrator policy refused remote /ws authenticate"
+        );
+        return WsReply::err_with_code(
+            id,
+            crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
+            crate::web::host_policy::ADMIN_OFF_MESSAGE,
+        );
+    }
+    let signed = if v2 {
+        let result = conn.challenge.as_mut().ok_or(crate::web::auth::challenge::Error::Unavailable).and_then(|c| c.authenticate(&payload));
+        match result {
+            Ok((device, reply)) => { payload["deviceId"] = json!(device.id); Some((device, reply)) },
+            Err(e) => { warn!(code = e.code(), "Signed challenge refused"); return WsReply::err_with_code(id, e.code(), e.code()); }
+        }
+    } else { None };
     // Handshake checks run FIRST — on gated and ungated hosts alike — so a
     // stale tab learns it must reload even when its token is also wrong. A
     // refusal leaves the connection pre-auth.
-    let validated = match validate_authenticate_handshake(&request.payload) {
+    let validated = match validate_authenticate_handshake(&payload) {
         Ok(validated) => validated,
         Err(refusal) => {
             warn!(
@@ -351,24 +386,12 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
             return WsReply::err(id, refusal.code, refusal.message);
         }
     };
-    if !conn.access.token_auth_allowed() {
-        warn!(
-            target: "termul::web::ws",
-            request_id = %request.id,
-            "administrator policy refused remote /ws authenticate"
-        );
-        return WsReply::err(
-            id,
-            WsErrorCode::Unauthorized,
-            crate::web::host_policy::ADMIN_OFF_MESSAGE,
-        );
-    }
     // CAP-1 interim (Story 1): when the server runs gated, validate the
     // presented token in constant time BEFORE marking authed. A wrong/absent
     // token is refused `unauthorized`; the connection stays pre-auth and open so
     // the client may retry. Ungated servers (`web_auth: None`) accept any token
     // once the handshake checks pass.
-    if let Some(gate) = env.web_auth.as_deref() {
+    if let Some(gate) = env.web_auth.as_deref().filter(|_| !v2) {
         let presented = request.payload["token"].as_str().unwrap_or("");
         if !gate.accepts(presented) {
             // Durable boundary event (AGENTS.md logging policy). NEVER log the
@@ -395,7 +418,10 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     );
     // Capabilities are resolved ONCE, here (carrier + deployment flags + peer
     // + the host-local credential), and the device joins presence.
-    conn.access.grant(host_credential_accepted(request, env));
+    conn.access.grant(!v2 && host_credential_accepted(request, env));
+    if let Some((device, _)) = &signed {
+        conn.access.restrict_device(matches!(device.access, crate::web::auth::registry::Access::ViewOnly));
+    }
     let caps = conn.access.capabilities();
     let principal = if !caps.write {
         "remote-read-only"
@@ -418,6 +444,13 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     // First authenticate wins; the connection is authed from here on.
     let _ = conn.identity.set(validated);
     conn.authed = true;
+    if let Some((_, mut reply)) = signed {
+        reply["capabilities"] = json!({"write":caps.write,"hostLocal":caps.host_local});
+        reply["historyMode"] = json!(env.history_mode);
+        reply["runtimePolicy"] = json!(resolved_runtime_policy());
+        reply["protocolVersion"] = json!(WS_PROTOCOL_VERSION);
+        return WsReply::ok(id, Some(reply));
+    }
     ok_with_payload(
         id,
         &AcpAuthenticateReply {

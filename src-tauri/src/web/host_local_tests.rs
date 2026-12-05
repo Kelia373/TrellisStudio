@@ -77,6 +77,7 @@ fn policy(peer: [u8; 4], token_gated: bool, proxied: bool) -> CapabilityPolicy {
         },
         token_gated,
         proxied,
+        remote_policy: crate::web::host_policy::RemotePolicy::Unrestricted,
     }
 }
 

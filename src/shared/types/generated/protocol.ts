@@ -111,6 +111,28 @@ export type AuthCapabilities = {
   [key: string]: unknown
 }
 
+export type AuthChallenge = {
+  carrier: string
+  expiresAt: number
+  hostId: string
+  nonce: string
+  publicSpki: string
+  version: number
+}
+
+export type AuthDevice = {
+  access: string
+  approval: string
+  id: string
+}
+
+export type AuthHost = {
+  displayName: string
+  generation: number
+  id: string
+  publicSpki: string
+}
+
 /** A command the agent left running after its tool call or turn ended. */
 export type BackgroundCommand = {
   command: string | null
@@ -223,6 +245,27 @@ export type ChatTurnEnd = {
  */
 export type DeleteSessionPayload = {
   sessionId: string
+}
+
+export type DeviceAuthenticatePayload = {
+  clientInstanceId: string
+  credential?: string
+  cursor?: number
+  deviceId?: string
+  name?: string
+  pairingCode?: string
+  platform?: string
+  publicSpki?: string
+  signature?: string
+  token?: string
+  version: number
+  protocolVersion: number
+}
+
+export type DeviceAuthenticateReply = {
+  device: AuthDevice
+  host: AuthHost
+  version: number
 }
 
 /** One debounced batch of changed paths under the project root. */
@@ -663,6 +706,11 @@ export type WatchResyncDelta = {
   resync: true
 }
 
+export type WebTerminalAuthChallenge = {
+  type: 'authChallenge'
+  payload: AuthChallenge
+}
+
 /** One sequenced output chunk of an attached terminal. */
 export type WebTerminalDataFrame = {
   /** Raw output bytes. */
@@ -757,6 +805,7 @@ export type WebTerminalEventPayload =
 
 /** Any frame the host writes on `/terminal/ws`. */
 export type WebTerminalFrame =
+  | WebTerminalAuthChallenge
   | WebTerminalReply
   | WebTerminalDataFrame
   | WebTerminalReplayFrame
@@ -1092,6 +1141,7 @@ export type WsEventType =
   | 'claude_limit_action'
   | 'codex_limit_action'
   | 'antigravity_limit_action'
+  | 'authChallenge'
 
 export const WsEventTypeValues = [
   'agent_spawned',
@@ -1128,7 +1178,8 @@ export const WsEventTypeValues = [
   'browser_ticket_closed',
   'claude_limit_action',
   'codex_limit_action',
-  'antigravity_limit_action'
+  'antigravity_limit_action',
+  'authChallenge'
 ] as const
 
 /**

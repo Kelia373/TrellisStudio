@@ -27,6 +27,7 @@ fn string_field_rejects_empty_and_missing() {
 #[test]
 fn context_authorize_and_detach_roundtrip() {
     let mut ctx = ConnectionContext {
+        challenge: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
@@ -174,11 +175,13 @@ fn capability_policy(
         },
         token_gated: false,
         proxied: false,
+        remote_policy: crate::web::host_policy::RemotePolicy::Unrestricted,
     }
 }
 
 pub(super) fn gate_test_ctx(authed: bool) -> ConnectionContext {
     ConnectionContext {
+        challenge: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
@@ -416,6 +419,7 @@ async fn connection_detach_aborts_attachment_and_clears_authorization() {
     // generation teardown inside attachment tasks) requires a live
     // PtyManager seam and is covered in CI integration, not here.
     let mut ctx = ConnectionContext {
+        challenge: None,
         authorized: Arc::new(RwLock::new(HashMap::new())),
         attaching: Default::default(),
         attachments: HashMap::new(),
@@ -1769,4 +1773,136 @@ async fn attach_with_a_foreign_log_epoch_replays_everything_with_reset() {
     assert_eq!(frame["reset"], false);
     assert!(chunk_seqs(&frame).iter().all(|seq| *seq > last));
     assert_eq!(reply["reset"], false);
+}
+
+#[tokio::test]
+async fn challenge_socket_sends_no_terminal_data_before_authentication() {
+    let state = gate_test_state(Some("s3cret"));
+    let dir = tempfile::tempdir().unwrap();
+    state.web_auth.as_ref().unwrap().challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    let (mut peer, task) = serve_carrier(&state);
+    let frame = tokio::time::timeout(Duration::from_secs(10), peer.next_frame()).await.unwrap().unwrap();
+    let Message::Text(text) = frame else { panic!("expected challenge"); };
+    let challenge: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(challenge["type"], "authChallenge");
+    assert_eq!(challenge["payload"]["carrier"], "terminal/ws");
+    assert!(tokio::time::timeout(Duration::from_millis(100), peer.next_frame()).await.is_err());
+    peer.send_json(&json!({"id":"early","type":"attach","payload":{"terminalId":"secret"}}));
+    let denied = terminal_reply(&mut peer, "early").await;
+    assert_eq!(denied["success"], false);
+    assert!(tokio::time::timeout(Duration::from_millis(100), peer.next_frame()).await.is_err());
+    let mut payload = auth_payload(Some("s3cret"));
+    payload["token"] = json!("s3cret");
+    peer.send_json(&json!({"id":"auth","type":"authenticate","payload":payload}));
+    let reply = terminal_reply(&mut peer, "auth").await;
+    assert_eq!(reply["success"], true);
+    assert_eq!(reply, json!({"id":"auth","success":true,"data":{}}));
+    task.abort();
+}
+
+#[tokio::test]
+async fn legacy_token_survives_unavailable_challenge_identity() {
+    let state = gate_test_state(Some("s3cret"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::web::auth::identity::HostIdentity::load_or_create(dir.path(), "Host").unwrap();
+    std::fs::write(dir.path().join("remote/identity.json"), "corrupt").unwrap();
+    state.web_auth.as_ref().unwrap().challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    let (mut peer, task) = serve_carrier(&state);
+    let mut payload = auth_payload(Some("s3cret"));
+    payload["token"] = json!("s3cret");
+    peer.send_json(&json!({"id":"auth","type":"authenticate","payload":payload}));
+    let reply = terminal_reply(&mut peer, "auth").await;
+    assert_eq!(reply, json!({"id":"auth","success":true,"data":{}}));
+    assert_eq!(std::fs::read_to_string(dir.path().join("remote/identity.json")).unwrap(), "corrupt");
+    task.abort();
+}
+
+async fn signed_terminal_authentication_with_policy(
+    remote_policy: crate::web::host_policy::RemotePolicy,
+) -> (Result<Value, (&'static str, String)>, ConnectionContext) {
+    let state = gate_test_state(Some("s3cret"));
+    let dir = tempfile::tempdir().unwrap();
+    let challenge = crate::web::auth::challenge::Challenge::new(
+        dir.path().to_path_buf(),
+        "terminal/ws",
+    )
+    .unwrap();
+    let challenge_payload = challenge.payload();
+    let (payload, expected) =
+        crate::web::auth::challenge::signed_test_payload(dir.path(), &challenge_payload);
+    assert_eq!(expected["device"]["access"], json!("full-control"));
+
+    let (tx, _rx) = mpsc::channel(8);
+    let mut ctx = gate_test_ctx(false);
+    ctx.challenge = Some(challenge);
+    ctx.capability_policy = capability_policy([192, 168, 1, 50], true, false);
+    ctx.capability_policy.token_gated = true;
+    ctx.capability_policy.remote_policy = remote_policy;
+    let outcome = handle(
+        gate_request("signed", "authenticate", payload),
+        &state,
+        &tx,
+        &mut ctx,
+    )
+    .await;
+    (outcome, ctx)
+}
+
+#[tokio::test]
+async fn signed_v2_off_policy_refuses_remote_terminal_authentication() {
+    let (off, off_ctx) = signed_terminal_authentication_with_policy(
+        crate::web::host_policy::RemotePolicy::Off,
+    )
+    .await;
+    let (code, message) = off.expect_err("off must refuse a signed remote authenticate");
+    assert_eq!(code, "REMOTE_POLICY_OFF");
+    assert_eq!(message, crate::web::host_policy::ADMIN_OFF_MESSAGE);
+    assert!(!off_ctx.authed);
+
+}
+
+#[tokio::test]
+async fn signed_v2_view_only_terminal_authenticates_but_denies_writes() {
+    let (view, mut view_ctx) = signed_terminal_authentication_with_policy(
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    )
+    .await;
+    let reply = view.expect("view-only administrator policy still authenticates");
+    assert_eq!(reply["device"]["access"], json!("full-control"));
+    assert_eq!(reply["capabilities"]["write"], json!(false));
+    assert!(
+        !view_ctx.capabilities.write,
+        "administrator view-only caps a full-control signed device"
+    );
+    let state = gate_test_state(Some("s3cret"));
+    let (tx, _rx) = mpsc::channel(8);
+    let denied = handle(
+        gate_request("write", "write", json!({"terminalId":"t1", "data":"hello"})),
+        &state,
+        &tx,
+        &mut view_ctx,
+    )
+    .await
+    .expect_err("signed view-only device cannot write");
+    assert_eq!(denied.0, "FORBIDDEN");
+}
+
+#[tokio::test]
+async fn registry_signed_authentication_succeeds() {
+    let state = gate_test_state(Some("s3cret"));
+    let dir = tempfile::tempdir().unwrap();
+    state.web_auth.as_ref().unwrap().challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    let (mut peer, task) = serve_carrier(&state);
+    let Message::Text(text) = tokio::time::timeout(Duration::from_secs(10), peer.next_frame()).await.unwrap().unwrap() else { panic!("expected challenge"); };
+    let frame: troupe_protocol::terminal::WebTerminalFrame = serde_json::from_str(&text).unwrap();
+    let troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(challenge) = frame else { panic!("expected typed challenge"); };
+    let (payload, mut expected) = crate::web::auth::challenge::signed_test_payload(dir.path(), &serde_json::to_value(challenge.payload).unwrap());
+    expected["capabilities"] = json!({"write":true,"hostLocal":false});
+    let mut stale = payload.clone();
+    stale["protocolVersion"] = json!(0);
+    peer.send_json(&json!({"id":"stale","type":"authenticate","payload":stale}));
+    assert_eq!(terminal_reply(&mut peer, "stale").await["code"], "PROTOCOL_VERSION_MISMATCH");
+    peer.send_json(&json!({"id":"signed","type":"authenticate","payload":payload}));
+    assert_eq!(terminal_reply(&mut peer, "signed").await, json!({"id":"signed","success":true,"data":expected}));
+    task.abort();
 }

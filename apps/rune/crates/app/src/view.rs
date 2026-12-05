@@ -42,6 +42,8 @@ impl Caption {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
+    // Each build records afresh the chats it draws (`chat_view::tab_body`).
+    s.chat.drawn.borrow_mut().clear();
     let caption = Caption::of(cx.chrome_insets());
     if caption.titlebar {
         // Rune takes the height in window points and the top row lays out in zoomed ones.
@@ -85,6 +87,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     s.rail.drag.geometry.replace(std::rc::Rc::new(ui::workspace::drop_geometry(&s.workspace, cx)));
     s.rail.drag.still.set(cx.is_reduced_motion());
     ui::base::shimmer_text::sync_reduced_motion(cx.is_reduced_motion());
+    s.chat.motion.observe(cx.is_reduced_motion());
     s.rail.drag.desktop.set(!phone);
     let root = row().key(ROOT).w_full().h_full().fill(t.colors.background);
     if let Some(screen) = crate::first_run_view::screen(s, t, phone, layer) {

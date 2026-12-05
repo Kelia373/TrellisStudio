@@ -21,6 +21,8 @@ pub enum Fetch {
     LinkPreview(String),
     /// `/fs/ls` of a folder the mention menu's Explorer shows, under a project root.
     Listing { dir: String, root: String },
+    /// A mention menu's debounced `/search/file-names`, by composer and generation.
+    MentionSearch { host: crate::composer::Host, id: u64, root: String },
     /// `/host/release-notes/{version}` for the desktop What's New modal.
     ReleaseNotes,
     /// `/fs/read` of a file an editor tab opened.
