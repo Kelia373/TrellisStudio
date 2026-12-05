@@ -30,6 +30,8 @@ mod stream_tests;
 mod seam_tests;
 #[cfg(test)]
 mod segments_tests;
+#[cfg(test)]
+mod table_tests;
 
 use std::rc::Rc;
 
@@ -44,15 +46,15 @@ pub use highlight::{highlighter, recut};
 pub use links::{FILE_SCHEME, LinkTarget, classify, find_paths, link_file_paths};
 pub use segments::{Segment, segments};
 pub use style::{markdown_style, syntax_colour, syntax_theme};
-pub use table::{TABLE_ZOOM, table_zoom};
+pub use table::{TABLE_ZOOM, ZoomedTable, table_zoom};
 
 use crate::type_::mono;
 use crate::{IconActionButton, IconActionSize, icon_action_group};
 
 /// A press on a link: a file to open, a URL or a fragment.
 pub type OnLink<S> = Rc<dyn Fn(&mut S, LinkTarget, &mut rune::Tx)>;
-/// A request for a table's full-window view, with the table's Markdown.
-pub type OnTableZoom<S> = Rc<dyn Fn(&mut S, String)>;
+/// A request for a table's full-window view, with the table's own Markdown and what it draws.
+pub type OnTableZoom<S> = Rc<dyn Fn(&mut S, ZoomedTable)>;
 /// The app's picture for an image source, if it has one.
 pub type Images = Rc<dyn Fn(&str) -> Option<Image>>;
 /// The chip view for one bare web URL, or None to leave it a plain link.

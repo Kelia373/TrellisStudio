@@ -12,6 +12,14 @@ use crate::{IconActionButton, IconActionSize, icon_action_group};
 /// The overlay key of the full-window table.
 pub const TABLE_ZOOM: &str = "table-zoom";
 
+/// The table a full-window view shows: `src` is the table's own text (what Copy takes, as the
+/// inline Copy does); `drawn` is what renders, with the reply's reference definitions before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoomedTable {
+    pub src: String,
+    pub drawn: String,
+}
+
 /// The table's card: `my-1 rounded-md border border-border/40`, the toolbar band, then the
 /// table on `background`. `src` is the table's own text (Copy); `drawn` is what renders here and
 /// in the full view, with the reply's reference definitions before it.
@@ -20,7 +28,7 @@ pub(super) fn framed<S: 'static>(t: &'static Tokens, src: &str, drawn: &str, liv
     let c = &t.colors;
     let edge = c.border.alpha(0.4);
     let zoom = hooks.on_table_zoom.clone();
-    let zoomed = drawn.to_owned();
+    let zoomed = ZoomedTable { src: src.to_owned(), drawn: drawn.to_owned() };
     let buttons = vec![
         IconActionButton::new(&i::COPY, "Copy table")
             .size(IconActionSize::Sm)
@@ -62,11 +70,12 @@ pub(super) fn framed<S: 'static>(t: &'static Tokens, src: &str, drawn: &str, liv
         )
 }
 
-/// The full-window table (`TableFullscreen`) for `src`, pushed into `layer` when `open`.
+/// The full-window table (`TableFullscreen`) for `table`, pushed into `layer` when `open`.
+/// Copy takes the table's own source; the view draws it with the reply's definitions.
 /// `close` runs on Escape and on Exit fullscreen.
 pub fn table_zoom<S: 'static>(
     t: &'static Tokens,
-    src: &str,
+    table: &ZoomedTable,
     open: bool,
     hooks: &Hooks<S>,
     close: impl Fn(&mut S) + Clone + 'static,
@@ -80,7 +89,8 @@ pub fn table_zoom<S: 'static>(
     let buttons = vec![
         IconActionButton::new(&i::COPY, "Copy table")
             .build(t)
-            .on_press_tx(copies::<S>(src.to_owned())),
+            .key("table-zoom-copy")
+            .on_press_tx(copies::<S>(table.src.clone())),
         IconActionButton::new(&i::DOWNLOAD, "Download table").build(t),
         shut.press(IconActionButton::new(&i::X, "Exit fullscreen").build(t).key("table-zoom-exit")),
     ];
@@ -106,7 +116,7 @@ pub fn table_zoom<S: 'static>(
                     col()
                         .w_full()
                         .border(1.0, c.border)
-                        .child(markdown(t, src.to_owned(), false, hooks).render(&super::markdown_style(t))),
+                        .child(markdown(t, table.drawn.clone(), false, hooks).render(&super::markdown_style(t))),
                 ),
         );
     layer.push(shut.modal(body));

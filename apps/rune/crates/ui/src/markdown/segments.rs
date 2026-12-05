@@ -4,7 +4,7 @@
 //! keep what one document would have had: the margins the toolkit collapses between blocks,
 //! and reference-link definitions made in another run.
 
-use pulldown_cmark::{Options, Parser};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 use super::fences::{self, Fence};
 
@@ -13,8 +13,9 @@ use super::fences::{self, Fence};
 pub enum Segment {
     Prose(String),
     Table(String),
-    /// A CommonMark fence opened at the line's start, through its closing fence (or the end,
-    /// while it is still open). A fence indented under a list item stays in its prose run.
+    /// A top-level CommonMark fence (indented 0-3 spaces, outside any list item or block
+    /// quote), through its closing fence (or the end, while it is still open). A fence inside a
+    /// list item or a block quote stays in its prose run.
     Code(String),
 }
 
@@ -27,12 +28,17 @@ enum Open {
 }
 
 /// Splits a reply into prose, table and code runs. A line inside a fence is prose (or code,
-/// for a top-level fence); a line that starts with `|` outside one is a table line. Blank runs
+/// for a top-level fence, [`top_level_fences`]); a line that starts with `|` outside one is a
+/// table line. Blank runs
 /// are dropped.
 pub fn segments(src: &str) -> Vec<Segment> {
+    let starts = top_level_fences(src);
     let mut out: Vec<Segment> = Vec::new();
     let mut fence: Option<Open> = None;
+    let mut at = 0;
     for line in src.split_inclusive('\n') {
+        let line_start = at;
+        at += line.len();
         match fence {
             Some(Open::Code(open)) => {
                 if let Some(Segment::Code(buf)) = out.last_mut() {
@@ -43,7 +49,7 @@ pub fn segments(src: &str) -> Vec<Segment> {
                 }
                 continue;
             }
-            None if !line.starts_with(' ') => {
+            _ if starts.binary_search(&line_start).is_ok() => {
                 if let Some((open, _)) = fences::parse_fence(line) {
                     fence = Some(Open::Code(open));
                     out.push(Segment::Code(line.to_owned()));
@@ -72,6 +78,31 @@ pub fn segments(src: &str) -> Vec<Segment> {
     out
 }
 
+/// The parser options rune-kit's `Markdown` renders with.
+fn options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
+}
+
+/// The byte offsets of the lines that open a top-level fenced code block, ascending. The
+/// toolkit's parser decides, as one document would: a fence may sit 0-3 spaces in, and one in
+/// a list item, a block quote or an HTML block is not top level.
+fn top_level_fences(src: &str) -> Vec<usize> {
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for (event, range) in Parser::new_ext(src, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if depth == 0 => {
+                out.push(src[..range.start].rfind('\n').map_or(0, |n| n + 1));
+                depth += 1;
+            }
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// For each run, the reference-link definitions (`[label]: destination`) the reply makes in
 /// other runs, as Markdown to put before the run's own source. Each run parses only its own
 /// source, so a link defined across a fence would draw as literal text without them. The
@@ -80,8 +111,7 @@ pub fn segments(src: &str) -> Vec<Segment> {
 /// in reply order. Before the run, never after it: a run that ends inside an open fence would
 /// take them as code, and a live run only grows at its end. Code runs get none.
 pub(super) fn shared_definitions(src: &str, parts: &[Segment]) -> Vec<String> {
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    let parser = Parser::new_ext(src, opts);
+    let parser = Parser::new_ext(src, options());
     let mut defs: Vec<std::ops::Range<usize>> = parser.reference_definitions().iter().map(|(_, d)| d.span.clone()).collect();
     defs.sort_by_key(|r| r.start);
     let mut at = 0;

@@ -39,7 +39,7 @@ pub struct ChatUi {
     /// A chat to open once its project's workspace is showing.
     pub(crate) open_when_shown: Option<(String, String)>,
     /// The Markdown of the table the full-window view shows.
-    pub zoomed_table: Option<String>,
+    pub zoomed_table: Option<ui::markdown::ZoomedTable>,
     /// The chat the zoomed table came from.
     pub zoomed_session: Option<String>,
     /// The link waiting for the user's "Open" (`ExternalLinkConfirm`); only one at a time.

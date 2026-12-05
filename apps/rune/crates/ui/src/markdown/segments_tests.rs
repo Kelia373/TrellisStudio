@@ -45,3 +45,30 @@ fn each_run_gets_the_definitions_made_in_other_runs() {
     assert_eq!(defs[1], "", "code runs take none");
     assert_eq!(defs[2], "", "the run that makes the definition keeps its own");
 }
+
+#[test]
+fn a_top_level_fence_indented_one_to_three_spaces_is_its_own_segment() {
+    for pad in [" ", "  ", "   "] {
+        let fence = format!("{pad}```rust\n{pad}let x = 1;\n{pad}```\n");
+        let src = format!("Intro\n\n{fence}After\n");
+        assert_eq!(
+            segments(&src),
+            vec![Segment::Prose("Intro\n\n".into()), Segment::Code(fence.clone()), Segment::Prose("After\n".into())],
+            "{} space indent",
+            pad.len()
+        );
+    }
+    // The closing fence may sit at another 0-3 space indent than the opener.
+    assert_eq!(segments("  ```\nx\n```\nAfter\n")[0], Segment::Code("  ```\nx\n```\n".into()));
+}
+
+#[test]
+fn a_fence_indented_four_spaces_or_in_a_quote_or_list_stays_prose() {
+    // Four spaces make an indented code block, not a fence.
+    let src = "Intro\n\n    ```rust\n    let x = 1;\n    ```\n";
+    assert_eq!(segments(src), vec![Segment::Prose(src.into())]);
+    let src = "> ```\n> x\n> ```\n";
+    assert_eq!(segments(src), vec![Segment::Prose(src.into())]);
+    let src = "1. item\n\n   ```\n   y\n   ```\n";
+    assert_eq!(segments(src), vec![Segment::Prose(src.into())]);
+}
