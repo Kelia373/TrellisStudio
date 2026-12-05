@@ -29,7 +29,10 @@ export function useTunnelAddress(enabled = true) {
     let cancelled = false
     setLoading(true)
     setError(null)
+    let inFlight = false
     const load = async () => {
+      if (inFlight) return
+      inFlight = true
       try {
         let status: TunnelStatus
         if (isTauriContext()) {
@@ -56,6 +59,7 @@ export function useTunnelAddress(enabled = true) {
           setShareUrl(null)
         }
       } finally {
+        inFlight = false
         if (!cancelled) setLoading(false)
       }
     }
