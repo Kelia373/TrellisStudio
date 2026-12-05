@@ -619,6 +619,7 @@ fn setup(state: &mut State, wake: Waker) {
             state.first_run_start(config, wake);
             return;
         }
+        state.remember_launch_config(&config);
         state.terms.host = Some(term_host::TermHost::connect(config.clone(), wake.clone()));
         state.connect(Host::connect(config, wake));
     }
@@ -635,6 +636,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= state.pump_viewers();
     state.sync_terminal_close_setting();
     changed |= state.pump_terminals(now);
+    state.refocus_after_close(tx);
     changed |= state.blink_flipped();
     state.sync_chats();
     // Before `sync_new_chat`, so the launcher New chat opened gets its focus this poll.

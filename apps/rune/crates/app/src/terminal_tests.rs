@@ -298,6 +298,58 @@ fn a_failed_layout_read_is_read_again_before_any_save() {
     assert!(s.terms.layouts.contains_key("p-a"), "the layout is known now, so saves can run");
 }
 
+fn focused_key(rt: &mut rune::Runtime<crate::State>) -> Option<String> {
+    let mut key = None;
+    rt.update(|_, tx| key = tx.focused().map(str::to_owned));
+    key
+}
+
+#[test]
+fn closing_a_terminal_pane_hands_keyboard_focus_to_the_remaining_terminal() {
+    let mut rt = crate::term_select::tests::shown(b"one");
+    rt.update_if(|s, _| {
+        s.terms.views.insert("pty-2".into(), crate::terminal::TermView::new(std::sync::Arc::new(std::sync::Mutex::new(troupe_term::Term::new(80, 24)))));
+        let pane = s.workspace.tree().active_pane_id.clone();
+        s.workspace.step(model::workspace::Event::AddTerminalTab("pty-2".into(), Some(pane.clone())));
+        let (_, tab) = tab_of(s, "pty-2");
+        s.workspace.step(model::workspace::Event::MoveTabToNewSplit(
+            tab,
+            pane.clone(),
+            pane,
+            model::workspace::Position::Right,
+        ));
+        true
+    });
+    rt.frame(0.05);
+    rt.update_if(|s, _| {
+        s.reap_closed_tabs();
+        true
+    });
+    rt.update_if(|_, tx| {
+        tx.focus("terminal-surface-pty-2", false);
+        true
+    });
+    rt.frame(0.05);
+    assert_eq!(focused_key(&mut rt).as_deref(), Some("terminal-surface-pty-2"), "the second terminal has focus");
+    rt.update_if(|s, tx| {
+        s.refocus_after_close(tx);
+        true
+    });
+    rt.update_if(|s, _| {
+        let (pane, tab) = tab_of(s, "pty-2");
+        s.workspace.step(model::workspace::Event::CloseTab(pane, tab));
+        s.reap_closed_tabs();
+        true
+    });
+    rt.frame(0.05);
+    rt.update_if(|s, tx| {
+        s.refocus_after_close(tx);
+        true
+    });
+    rt.frame(0.05);
+    assert_eq!(focused_key(&mut rt).as_deref(), Some("terminal-surface-pty-1"), "typing continues in the remaining terminal");
+}
+
 /// Whether the screen shows `line` (and it is not leaving).
 fn shows(rt: &rune::Runtime<crate::State>, line: &str) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(line))
