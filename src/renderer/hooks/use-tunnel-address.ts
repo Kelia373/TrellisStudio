@@ -8,6 +8,7 @@ import { useRemoteStatusStore } from '@/stores/remote-status-store'
 
 let socket: WebStoreSocket | undefined
 interface TunnelStatus {
+  tunnelUrl?: string | null
   tunnelMode?: TunnelMode | null
   tunnel?: string | null
 }
@@ -21,6 +22,11 @@ export function useTunnelAddress() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const refresh = () => setAttempt((n) => n + 1)
+    window.addEventListener('troupe:tunnel-address-changed', refresh)
+    return () => window.removeEventListener('troupe:tunnel-address-changed', refresh)
+  }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry reloads the host selection
   useEffect(() => {
     let cancelled = false
@@ -38,7 +44,7 @@ export function useTunnelAddress() {
         }
         if (!cancelled) {
           setSaved(status.tunnelMode ?? { mode: 'quick' })
-          setShareUrl(status.tunnel ?? null)
+          setShareUrl(status.tunnel ?? status.tunnelUrl ?? null)
         }
       } catch {
         if (!cancelled) setError('Could not load the tunnel address.')
@@ -74,6 +80,7 @@ export function useTunnelAddress() {
         setShareUrl(result.tunnel ?? null)
       }
       setSaved(mode)
+      window.dispatchEvent(new Event('troupe:tunnel-address-changed'))
     } catch (error) {
       void logFrontendError({
         level: 'warn',

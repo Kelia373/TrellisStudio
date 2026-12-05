@@ -35,6 +35,18 @@ describe('host-backed tunnel selection', () => {
       success: true,
       data: { running: true, tunnelUrl: 'https://troupe.example.com#token=private' }
     })
+    invoke.mockResolvedValueOnce({
+      success: true,
+      data: {
+        tunnelMode: {
+          mode: 'named',
+          tunnelId: 'abc',
+          credentialsFile: '/host/credentials.json',
+          hostname: 'troupe.example.com'
+        },
+        tunnelUrl: 'https://troupe.example.com#token=private'
+      }
+    })
     await act(async () => {
       await result.current.save({
         mode: 'named',
@@ -43,7 +55,7 @@ describe('host-backed tunnel selection', () => {
         hostname: 'troupe.example.com'
       })
     })
-    expect(invoke).toHaveBeenLastCalledWith('remote_server_start', {
+    expect(invoke).toHaveBeenCalledWith('remote_server_start', {
       tunnelMode: {
         mode: 'named',
         tunnelId: 'abc',
