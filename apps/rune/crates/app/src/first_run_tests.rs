@@ -252,6 +252,13 @@ fn policy_retry_resolves_after_startup_timeout() {
         s.first_run_replied(Ask::Health, Err(HttpError::Network("down".into())));
     }
     assert!(!s.remote_controls_allowed());
+    assert!(!s.remote_writes_allowed());
+    assert_eq!(s.remote_policy_message(), "");
+    let health_requests = asked(&s).iter().filter(|ask| **ask == Ask::Health).count();
+    s.first_run_tick(29.0);
+    assert_eq!(asked(&s).iter().filter(|ask| **ask == Ask::Health).count(), health_requests);
+    s.first_run_tick(30.0);
+    assert_eq!(asked(&s).iter().filter(|ask| **ask == Ask::Health).count(), health_requests + 1);
     s.first_run_replied(Ask::Health, Ok(json!({"status":"ok"})));
     assert!(s.remote_controls_allowed());
     assert!(s.remote_writes_allowed());
