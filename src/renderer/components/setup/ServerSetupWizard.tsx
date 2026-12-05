@@ -660,17 +660,19 @@ export function ServerSetupWizard({
             layout="inline"
             label="Let other devices make changes"
             htmlFor="server-setup-remote-writes"
+            disabled={remoteWritesLocked}
             description={
               <RowHelp id="server-setup-remote-writes" error={fieldErrors.allowRemoteWrites}>
                 Off: other devices can watch terminals and browse files, but can't type or edit.
+                {remotePolicyText ? <span className="mt-0.5 block">{remotePolicyText}</span> : null}
               </RowHelp>
             }
           >
             <Switch
               id="server-setup-remote-writes"
-              checked={answers.allowRemoteWrites}
+              checked={remoteWritesLocked ? false : answers.allowRemoteWrites}
               onCheckedChange={(checked) => update('allowRemoteWrites', checked)}
-              disabled={submitting}
+              disabled={submitting || remoteWritesLocked}
               aria-describedby={rowDescribedBy(
                 'server-setup-remote-writes',
                 fieldErrors.allowRemoteWrites
