@@ -188,8 +188,15 @@ impl State {
                 draft.selector.set_query(query);
                 // Clearing a search can bring back a loading view nothing started yet.
                 self.selector_load_models(host);
+                self.selector_announce(host, tx);
             }
-            SelectorAct::SearchKey(key) => self.selector_key(host, key, tx),
+            SelectorAct::SearchKey(key) => {
+                let moved = matches!(key, NavKey::Down | NavKey::Up);
+                self.selector_key(host, key, tx);
+                if moved {
+                    self.selector_announce(host, tx);
+                }
+            }
             SelectorAct::SelectTab(config_id) => self.selector_open_agent(host, &config_id, tx),
             SelectorAct::ShowMore => self.draft_mut(host).selector.show_more(),
             SelectorAct::OpenSetup(config_id) => {
@@ -337,6 +344,14 @@ impl State {
                     None => {}
                 }
             }
+        }
+    }
+
+    /// `Enter picks <row>` for a screen reader while the search box has focus.
+    fn selector_announce(&self, host: &Host, tx: &mut Tx) {
+        let Some(spec) = self.selector_spec(host, ui::composer::view::Place::Chat) else { return };
+        if let Some(words) = sel::search_announcement(&spec.projection, spec.highlight) {
+            tx.announce(words, rune::LiveRegion::Polite);
         }
     }
 
@@ -564,7 +579,7 @@ impl State {
 
     /// An option from the footer or the Edit flyout: the chat's agent sets it (an armed switch
     /// holds it for its target); the launcher keeps it for the launch and saves it.
-    fn selector_set_option(&mut self, host: &Host, option_id: &str, value: Value) {
+    pub(crate) fn selector_set_option(&mut self, host: &Host, option_id: &str, value: Value) {
         match host {
             Host::Chat(session) => {
                 if self.armed_config(session).is_some() {

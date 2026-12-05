@@ -111,6 +111,9 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(key.key, Key::Escape) && s.close_top() {
         return true;
     }
+    if matches!(key.key, Key::Escape) && s.close_peek() {
+        return true;
+    }
     if matches!(key.key, Key::Escape) && s.close_launcher_overlay() {
         return true;
     }
@@ -135,6 +138,9 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     // shortcut has the key (`SelectionContextLayer`).
     if ui::chat::selection::is_add_shortcut(key, s.shortcuts.platform.mac) && s.can_add_selection(tx.focused()) {
         return s.add_selection_context(tx);
+    }
+    if ui::chat::selection::is_save_shortcut(key, s.shortcuts.platform.mac) && s.can_add_selection(tx.focused()) {
+        return s.save_selection_note(tx);
     }
     false
 }
@@ -206,6 +212,9 @@ impl State {
         log::info!("[keys] shortcut {id}");
         if let Some(fixed) = QUICK.iter().chain(OTHER.iter()).find(|q| **q == id) {
             self.keys.fired.push(fixed);
+        }
+        if self.ssh_workspace_shortcut(id) {
+            return;
         }
         match id {
             "sidebarToggle" => {

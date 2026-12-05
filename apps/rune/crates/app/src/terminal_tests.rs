@@ -341,3 +341,43 @@ fn a_failed_list_preserved_also_respawns_the_restored_tab() {
     s.terminal_restored(91, Err(err));
     assert_eq!(spawn_calls(&s).len(), 1);
 }
+
+/// Whether the screen shows `line` (and it is not leaving).
+fn shows(rt: &rune::Runtime<crate::State>, line: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(line))
+}
+
+/// #2363: when the shell exits on its own the host emits the PTY's exit event, and the native
+/// (desktop) client shows React's exited line under the screen, as the web client does.
+#[test]
+fn the_hosts_exit_event_shows_the_exited_line_under_the_screen() {
+    let mut rt = crate::term_select::tests::shown(b"$ sleep 8886 &\r\n$ exit\r\n");
+    rt.update_if(|s, _| {
+        s.terms.sessions.spawn(1, "p-a", None);
+        let pty = model::terminal::Spawned {
+            id: "pty-1".into(),
+            shell: "bash".into(),
+            cwd: "/a".into(),
+            pid: 10,
+            cols: 80,
+            rows: 24,
+            claim: "c".into(),
+        };
+        s.terms.sessions.spawned(1, pty);
+        true
+    });
+    rt.frame(0.1);
+    assert!(!shows(&rt, "Process exited with code 0"), "a live shell shows no exited line");
+
+    rt.update_if(|s, _| {
+        s.terminal_output(client::terminal::Output::Event(troupe_protocol::terminal::WebTerminalEventPayload::Exit {
+            terminal_id: "pty-1".into(),
+            exit_code: Some(0),
+            signal: None,
+        }));
+        true
+    });
+    rt.frame(0.2);
+    assert!(shows(&rt, "Process exited with code 0"));
+    assert_eq!(rt.state.terms.sessions.get("pty-1").map(|s| &s.status), Some(&model::terminal::Status::Exited { code: Some(0) }));
+}
