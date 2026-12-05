@@ -28,6 +28,7 @@ import {
   primeServerCapability,
   serverAdmitsRemoteWrites,
   serverPathsCaseInsensitive,
+  serverRemotePolicy,
   subscribeServerCapability
 } from '../tauri-runtime'
 
@@ -192,6 +193,15 @@ describe('server write-admission capability cache (web branch)', () => {
     unsubscribe()
   })
 
+  it('reads the administrator remote policy from /health', async () => {
+    mockFetch.mockResolvedValue(
+      jsonResponse({ status: 'ok', allowRemoteWrites: false, remotePolicy: 'view-only' })
+    )
+    primeServerCapability()
+    await flushMicrotasks()
+    expect(serverRemotePolicy()).toBe('view-only')
+  })
+
   it('returns the live snapshot from getServerCapabilitySnapshot', async () => {
     mockFetch.mockResolvedValue(jsonResponse({ status: 'ok', allowRemoteWrites: true }))
     primeServerCapability()
@@ -201,6 +211,7 @@ describe('server write-admission capability cache (web branch)', () => {
       admitted: true,
       caseInsensitivePaths: true,
       standaloneServer: false,
+      remotePolicy: 'unrestricted',
       inFlight: false,
       resolved: true,
       retryTimer: null,
@@ -234,6 +245,7 @@ describe('server write-admission capability cache (desktop branch)', () => {
       admitted: true,
       caseInsensitivePaths: true,
       standaloneServer: false,
+      remotePolicy: 'unrestricted',
       inFlight: false,
       resolved: true,
       retryTimer: null,
