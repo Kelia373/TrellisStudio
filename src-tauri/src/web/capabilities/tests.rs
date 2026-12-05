@@ -104,6 +104,7 @@ fn host_local_credential_unblocks_writes_but_not_ssh_privilege_off_ws() {
         flags: flags(true, false),
         token_gated: true,
         proxied: false,
+        remote_policy: crate::web::host_policy::RemotePolicy::Unrestricted,
     };
     let remote_token = policy.resolve_with_policy(
         false,

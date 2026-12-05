@@ -1146,6 +1146,7 @@ pub(super) fn test_policy(
         },
         token_gated: false,
         proxied: false,
+        remote_policy: crate::web::host_policy::RemotePolicy::Unrestricted,
     }
 }
 

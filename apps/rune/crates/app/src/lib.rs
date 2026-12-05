@@ -74,6 +74,9 @@ mod chat_lifecycle;
 #[cfg(test)]
 mod chat_lifecycle_tests;
 mod chat_view;
+mod subagent_tick;
+#[cfg(test)]
+mod subagent_tick_tests;
 mod command_editor;
 mod command_editor_view;
 mod command_history;
@@ -681,6 +684,8 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_accounts = state.accounts_tick(now);
     let next_chips = state.account_chips_tick(now);
     let next_limits = state.limits_tick(now);
+    let (clock_changed, next_clock) = state.subagent_clock_tick(now, tx.window_visible());
+    changed |= clock_changed;
     let next_compact = state.compact_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
@@ -734,6 +739,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_accounts,
         next_chips,
         next_limits,
+        next_clock,
         next_compact,
         next_launch_hold,
         next_selector,
