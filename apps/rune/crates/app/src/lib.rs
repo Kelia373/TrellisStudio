@@ -81,6 +81,7 @@ mod composer;
 mod composer_agents;
 mod composer_attach;
 mod composer_fold;
+mod host_motion;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -647,7 +648,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.read_agents();
     state.custom_agent_icon_tick();
     state.subagents_tick();
-    changed |= state.flush_chat();
+    changed |= state.chat_tick(tx);
     state.note_composer_focus(tx.focused());
     state.notes_tick();
     changed |= state.poll_note_jump(tx);

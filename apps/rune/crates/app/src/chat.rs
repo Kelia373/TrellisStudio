@@ -83,6 +83,8 @@ pub struct ChatUi {
     pub previews: std::rc::Rc<std::cell::RefCell<model::link_previews::LinkPreviews>>,
     /// Bare links reported by rendered rows, scanned once per message version.
     pub(crate) link_scan: std::rc::Rc<std::cell::RefCell<crate::link_previews::LinkScan>>,
+    /// Whether this poll's commit animates the chat updates the host brought.
+    pub motion: crate::host_motion::HostMotion,
 }
 
 /// `ACP_EVENTS` to store action, for the session events the model handles.
@@ -233,6 +235,10 @@ impl State {
             self.composer.namespaces.insert(session_id.clone(), ns);
         }
         log::info!("[chat] history of {session_id}: {} messages, {} tool calls", messages.len(), tools.len());
+        // A transcript that arrives whole shows in its final state, not row by row.
+        if !messages.is_empty() || !tools.is_empty() {
+            self.chat.motion.loaded();
+        }
         let session = Session {
             id: session_id.clone(),
             agent_id: text("agentId").unwrap_or_default(),
@@ -360,7 +366,10 @@ impl State {
             return;
         }
         match to_event(&event) {
-            Some(Ok(e)) => self.acp_step(e),
+            Some(Ok(e)) => {
+                self.chat.motion.note();
+                self.acp_step(e);
+            }
             Some(Err(e)) => log::warn!("[chat] unreadable {:?} event for {session}: {e}", event.kind),
             None => {}
         }
@@ -539,6 +548,14 @@ impl State {
         for event in deferred {
             self.acp_step(event);
         }
+        changed
+    }
+
+    /// `poll`'s chat step: the deferred turn ends, then this poll's commit animates if the host
+    /// brought live chat updates (`host_motion`).
+    pub(crate) fn chat_tick(&mut self, tx: &mut rune::Tx) -> bool {
+        let changed = self.flush_chat();
+        self.chat.motion.commit(tx);
         changed
     }
 }
