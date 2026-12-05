@@ -4,7 +4,8 @@
 //! full-window view, images from the app's cache, bare file paths that open the file, and
 //! `termul-plan` fences hidden.
 //!
-//! A reply renders as segments: runs of prose and runs of table lines, each its own
+//! A reply renders as segments: runs of prose, runs of table lines and top-level code
+//! fences (which never fade in while the reply streams), each its own
 //! `Markdown` keyed by its index. A stream only grows the last segment or adds one after it,
 //! so earlier segments keep their keys, and a byte-at-a-time stream ends on the same element
 //! tree as the whole reply drawn at once (`stream_tests.rs`).
@@ -24,6 +25,8 @@ mod links_tests;
 mod reveal_tests;
 #[cfg(test)]
 mod stream_tests;
+#[cfg(test)]
+mod seam_tests;
 
 use std::rc::Rc;
 
@@ -89,26 +92,44 @@ impl<S> Default for Hooks<S> {
     }
 }
 
-/// One run of a reply: prose, or the lines of one GFM table.
+/// One run of a reply: prose, the lines of one GFM table, or one top-level fenced code block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Segment {
     Prose(String),
     Table(String),
+    /// A fence opened at the line's start, through its closing fence (or the end, while it is
+    /// still open). Its own run so its text never fades in: Streamdown's animate plugin leaves
+    /// text under `pre` alone. A fence indented under a list item stays in its prose run.
+    Code(String),
 }
 
-/// Splits a reply into prose and table runs. A line inside a fence is prose; a line that
-/// starts with `|` outside one is a table line. Blank runs are dropped.
+/// Splits a reply into prose, table and code runs. A line inside a fence is prose (or code,
+/// for a fence that opened unindented); a line that starts with `|` outside one is a table
+/// line. Blank runs are dropped.
 pub fn segments(src: &str) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
+    // The open fence, and whether it opened unindented (a code run of its own).
+    let mut fence: Option<((u8, usize), bool)> = None;
     for line in src.split_inclusive('\n') {
         let trimmed = line.trim_start();
         let marker = fences::fence_marker(trimmed);
+        let opens = fence.is_none() && marker.is_some();
+        let in_code = match fence {
+            Some((_, top)) => top,
+            None => opens && fences::fence_marker(line).is_some(),
+        };
         fence = match (fence, marker) {
-            (None, Some(open)) => Some(open),
-            (Some((ch, n)), Some((mch, m))) if ch == mch && m >= n && trimmed[m..].trim().is_empty() => None,
+            (None, Some(open)) => Some((open, in_code)),
+            (Some(((ch, n), _)), Some((mch, m))) if ch == mch && m >= n && trimmed[m..].trim().is_empty() => None,
             (open, _) => open,
         };
+        if in_code {
+            match out.last_mut() {
+                Some(Segment::Code(buf)) if !opens => buf.push_str(line),
+                _ => out.push(Segment::Code(line.to_owned())),
+            }
+            continue;
+        }
         let table = fence.is_none() && marker.is_none() && trimmed.starts_with('|');
         match (out.last_mut(), table) {
             (Some(Segment::Table(buf)), true) | (Some(Segment::Prose(buf)), false) => buf.push_str(line),
@@ -117,9 +138,51 @@ pub fn segments(src: &str) -> Vec<Segment> {
         }
     }
     out.retain(|s| match s {
-        Segment::Prose(t) | Segment::Table(t) => !t.trim().is_empty(),
+        Segment::Prose(t) | Segment::Table(t) | Segment::Code(t) => !t.trim().is_empty(),
     });
     out
+}
+
+/// The space a code run and the prose beside it would have had as one document: the toolkit
+/// collapses a block's margins only inside one `Markdown`, and Troupe's code blocks have none
+/// of their own (`code_margin(0, 0)`; the card carries its `my-4`), so the seam takes the
+/// prose's last bottom margin above a fence, or its first top margin below one.
+fn seam_margin(prev: Option<&Segment>, part: &Segment) -> f32 {
+    match (prev, part) {
+        (Some(Segment::Prose(p)), Segment::Code(_)) => edge_margin(p.lines().rev(), false),
+        (Some(Segment::Code(_)), Segment::Prose(p)) => edge_margin(p.lines(), true),
+        _ => 0.0,
+    }
+}
+
+/// rune-kit's margin (`markdown::render::margins`) for the block that starts (`top`) or ends a
+/// prose run, read from its first or last non-blank line.
+fn edge_margin<'a>(mut lines: impl Iterator<Item = &'a str>, top: bool) -> f32 {
+    let Some(line) = lines.find(|l| !l.trim().is_empty()) else { return 0.0 };
+    let line = line.trim_start();
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    let rule = line.len() >= 3
+        && [b'-', b'*', b'_'].iter().any(|&m| line.bytes().all(|b| b == m || b == b' ') && line.bytes().filter(|&b| b == m).count() >= 3);
+    let list = line.starts_with(['-', '*', '+']) && line[1..].starts_with(' ')
+        || line.split_once(['.', ')']).is_some_and(|(n, rest)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' '));
+    let (mt, mb) = if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+        match hashes {
+            1 => (28.0, 12.0),
+            2 => (24.0, 10.0),
+            _ => (20.0, 8.0),
+        }
+    } else if rule {
+        (32.0, 32.0)
+    } else if line.starts_with('>') {
+        (16.0, 16.0)
+    } else if line.starts_with("![") && line.ends_with(')') {
+        (24.0, 24.0)
+    } else if list {
+        (8.0, 12.0)
+    } else {
+        (0.0, 12.0)
+    };
+    if top { mt } else { mb }
 }
 
 /// An agent reply's prose: `raw` is the message text as the store holds it (plan fences and
@@ -135,14 +198,21 @@ pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bo
     };
     let parts = segments(&src);
     let last = parts.len().saturating_sub(1);
+    let mut prev: Option<Segment> = None;
     let blocks = parts.into_iter().enumerate().map(|(n, part)| {
         // Only the last segment is still being written, but every segment of a streaming reply
         // keeps its reveal, so words still fading as a new segment opens finish their fade.
         let live = Live { parse: streaming && n == last, fade: streaming };
-        match part {
-            Segment::Prose(src) => prose_run(t, src, live, hooks).key(format!("seg{n}")),
-            Segment::Table(src) => table::framed(t, &src, live, hooks).key(format!("seg{n}")),
-        }
+        let top = seam_margin(prev.as_ref(), &part);
+        let block = match &part {
+            Segment::Prose(src) => prose_run(t, src.clone(), live, hooks),
+            Segment::Table(src) => table::framed(t, src, live, hooks),
+            // `pre` text never fades (Streamdown's animate plugin skips it).
+            Segment::Code(src) => prose_run(t, src.clone(), Live { fade: false, ..live }, hooks),
+        };
+        prev = Some(part);
+        let block = block.key(format!("seg{n}"));
+        if top > 0.0 { block.mt(top) } else { block }
     });
     col().key(key.to_owned()).w_full().min_w(0.0).children(blocks)
 }
@@ -179,10 +249,10 @@ pub(crate) struct Live {
 
 /// Streamdown's `fadeIn` (`STREAMDOWN_ANIMATED` in `chat-agent-prose.tsx`): while a reply
 /// streams, each word that arrives fades in over `--stream-fade`, one word after another. A
-/// settled reply carries no reveal, so it never replays. Reduced motion is the toolkit's: it
-/// shortens the fade and drops the stagger.
+/// settled reply carries no reveal, so it never replays. Under reduced motion there is no
+/// reveal at all (`animated={reduced ? false : ...}`): the toolkit would only shorten the fade.
 pub(crate) fn stream_reveal(t: &Tokens, md: Markdown, live: Live) -> Markdown {
-    if live.fade { md.reveal(t.numbers.stream_fade / 1000.0) } else { md }
+    if live.fade && !crate::base::shimmer_text::reduced_motion() { md.reveal(t.numbers.stream_fade / 1000.0) } else { md }
 }
 
 /// The rune-kit `Markdown` for one prose run, with Troupe's hooks.

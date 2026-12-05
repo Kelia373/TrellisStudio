@@ -33,14 +33,20 @@ thread_local! {
 /// (thought, tool call, worktree card and step rows) have no `Cx` and their chat `Ctx` carries no
 /// motion setting. (A wrapper loop hiding the band instead would be a cycle with children, which
 /// the toolkit's loop-only step refuses, so every frame would paint the whole scene again.)
+/// Streaming prose reads the same flag to leave its word fade out (`markdown::stream_reveal`).
 pub fn sync_reduced_motion(on: bool) {
     REDUCED.with(|r| r.set(on));
+}
+
+/// The window's reduced-motion setting, as last synced by [`sync_reduced_motion`].
+pub fn reduced_motion() -> bool {
+    REDUCED.with(Cell::get)
 }
 
 pub fn shimmer_text(t: &Tokens, s: impl Into<String>, font: TextStyle, still: bool) -> El {
     let s = s.into();
     let base = text(s.clone()).font(font).color(t.colors.shimmer_base);
-    if still || REDUCED.with(Cell::get) {
+    if still || reduced_motion() {
         return base;
     }
     let (w, _) = rune::text::measure(&s, &[], font, None);

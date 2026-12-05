@@ -81,3 +81,38 @@ fn a_streaming_thought_does_not_fade() {
     let rt = grow(true, true, "Looking at the code", " and the tests next to it");
     assert!(revealing(&rt).is_empty());
 }
+
+#[test]
+fn a_streaming_code_block_does_not_fade_while_the_prose_after_it_does() {
+    // Streamdown's animate plugin skips text under `pre`; prose and tables still fade.
+    let rt = grow(true, false, "Intro words\n\n```rust\nlet a = 1;\n", "let fresh_value = 2;\n```\n\nThen some closing words");
+    let fading = revealing(&rt);
+    assert!(fading.iter().any(|t| t.contains("closing words")), "the prose after the fence fades in: {fading:?}");
+    assert!(!fading.iter().any(|t| t.contains("fresh_value") || t.contains("let a")), "code text never fades: {fading:?}");
+}
+
+#[test]
+fn a_streaming_reply_under_reduced_motion_does_not_fade() {
+    // `chat-agent-prose.tsx`: `animated={reduced ? false : STREAMDOWN_ANIMATED}`.
+    crate::base::shimmer_text::sync_reduced_motion(true);
+    let rt = grow(true, false, "The first words", " and then some more of them");
+    let fading = revealing(&rt);
+    crate::base::shimmer_text::sync_reduced_motion(false);
+    assert!(fading.is_empty(), "reduced motion shows new words at once: {fading:?}");
+}
+
+#[test]
+fn an_unindented_fence_is_its_own_segment_and_a_list_items_fence_is_not() {
+    use super::{Segment, segments};
+    let src = "Intro\n```rust\nlet a = 1;\n```\nAfter\n- item\n  ```\n  y\n  ```\n";
+    assert_eq!(
+        segments(src),
+        vec![
+            Segment::Prose("Intro\n".into()),
+            Segment::Code("```rust\nlet a = 1;\n```\n".into()),
+            Segment::Prose("After\n- item\n  ```\n  y\n  ```\n".into()),
+        ]
+    );
+    // Still open while it streams: the code run grows to the end.
+    assert_eq!(segments("Intro\n```\nx\n")[1], Segment::Code("```\nx\n".into()));
+}
