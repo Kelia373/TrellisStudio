@@ -25,17 +25,37 @@ pub fn validate_endpoint(endpoint: &str) -> Result<reqwest::Url, Error> {
 fn public_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
-            let [a,b,_,_] = ip.octets();
-            !ip.is_private() && !ip.is_loopback() && !ip.is_link_local()
-                && !ip.is_unspecified() && !ip.is_multicast()
-                && a != 0 && a < 240 && !(a == 100 && (64..128).contains(&b))
-                && !(a == 192 && b == 0) && !ip.is_documentation()
-                && !(a == 198 && (b == 18 || b == 19))
+            let value = u32::from(ip);
+            const SPECIAL: &[(u32, u32)] = &[
+                (0x00000000, 8), (0x0a000000, 8), (0x64400000, 10),
+                (0x7f000000, 8), (0xa9fe0000, 16), (0xac100000, 12),
+                (0xc0000000, 24), (0xc0000200, 24), (0xc0586300, 24),
+                (0xc0a80000, 16), (0xc6120000, 15), (0xc6336400, 24),
+                (0xcb007100, 24), (0xe0000000, 4), (0xf0000000, 4),
+                (0xffffffff, 32),
+            ];
+            !SPECIAL.iter().any(|&(base, bits)| value >> (32 - bits) == base >> (32 - bits))
         }
         IpAddr::V6(ip) => {
-            let s = ip.segments();
-            s[0] & 0xe000 == 0x2000 && !(s[0] == 0x2001 && s[1] == 0xdb8)
-                && !(s[0] == 0x2002) && !(s[0] == 0x2001 && s[1] == 0)
+            let value = u128::from(ip);
+            // Translation prefixes carry an IPv4 destination in the low 32 bits.
+            if value >> 32 == 0xffff || value >> 32 == 0x0064ff9b0000000000000000
+                || value >> 80 == 0x0064ff9b0001 {
+                return public_address(IpAddr::V4(std::net::Ipv4Addr::from(value as u32)));
+            }
+            const SPECIAL: &[(u128, u32)] = &[
+                (0, 128), (1, 128),
+                (0x01000000000000000000000000000000, 64),
+                (0x20010000000000000000000000000000, 23),
+                (0x20010db8000000000000000000000000, 32),
+                (0x20020000000000000000000000000000, 16),
+                (0x3fff0000000000000000000000000000, 20),
+                (0xfc000000000000000000000000000000, 7),
+                (0xfe800000000000000000000000000000, 10),
+                (0xff000000000000000000000000000000, 8),
+            ];
+            !SPECIAL.iter().any(|&(base, bits)| value >> (128 - bits) == base >> (128 - bits))
+                && value >> 125 == 1
         }
     }
 }
