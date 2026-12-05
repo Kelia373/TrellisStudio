@@ -75,8 +75,8 @@ pub(crate) enum Pending {
     WritePrefs(String),
     /// A host command; a refusal shows as a toast with this text.
     Host(&'static str),
-    /// A quick chat's `rename_session`, by its request number.
-    RenameChat(String, u64),
+    /// A quick chat's `rename_session`, by its request number, with the title it sent.
+    RenameChat(String, u64, String),
     /// A delete, archive or folder change that can find the project busy; true for the
     /// busy dialog's cascade resend.
     ProjectCommand(Box<crate::project_busy::ProjectCommand>, Option<u64>),
@@ -793,8 +793,8 @@ impl State {
             Pending::ProjectCommand(command, resent) => self.project_command_replied(*command, resent, result),
             Pending::RestoreProject(project) => self.project_restored(&project, result),
             Pending::SetDefault(project) => self.default_project_set(&project, result),
-            Pending::RenameChat(session_id, seq) => {
-                self.chat_renamed(&session_id, seq, result.as_ref().map(|_| ()).map_err(|e| format!("{}: {}", e.code, e.message)));
+            Pending::RenameChat(session_id, seq, title) => {
+                self.chat_renamed(&session_id, seq, &title, result.as_ref().map(|_| ()).map_err(|e| format!("{}: {}", e.code, e.message)));
             }
             Pending::Host(what) => {
                 if let Err(e) = result {

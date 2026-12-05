@@ -184,13 +184,17 @@ fn rename_field(t: &Tokens, edit: &TextEdit, title: &str) -> El {
 
 impl State {
     /// A row's press: an open chat's tab shows, any other chat opens; the drawer closes.
-    fn recents_open(&mut self, session_id: &str, open: bool) {
+    pub(crate) fn recents_open(&mut self, session_id: &str, open: bool) {
         self.close(DRAWER);
         if open && let Some((tab, _)) = open_chat_tabs(self).into_iter().find(|(_, s)| s == session_id) {
             self.leave_quick_view("mobile-recents");
             self.route = crate::Route::Workspace;
             if let Some(leaf) = model::workspace::find_pane_containing_tab(self.workspace.root(), &tab) {
                 let pane = leaf.id.clone();
+                // A fullscreen pane would keep the active pane on itself.
+                if self.workspace.tree().fullscreen_pane_id.as_deref().is_some_and(|full| full != pane) {
+                    self.workspace.step(model::workspace::Event::ClearFullscreenPane);
+                }
                 self.workspace.select(&pane, &tab);
             }
             return;
@@ -240,19 +244,22 @@ impl State {
         self.call(
             WsRequestType::RenameSession,
             json!({ "sessionId": session_id, "title": title }),
-            crate::sync::Pending::RenameChat(session_id.to_owned(), seq),
+            crate::sync::Pending::RenameChat(session_id.to_owned(), seq, title.to_owned()),
         );
         true
     }
 
-    /// The host's answer to a rename. A refusal puts back the title the host last stored, but
-    /// only for the newest request, so an older failure never undoes a newer title.
-    pub(crate) fn chat_renamed(&mut self, session_id: &str, seq: u64, ok: Result<(), String>) {
+    /// The host's answer to a rename of `title`. A stored title becomes the one a later
+    /// refusal goes back to; a refusal puts back the title the host last stored, but only for
+    /// the newest request, so an older failure never undoes a newer title.
+    pub(crate) fn chat_renamed(&mut self, session_id: &str, seq: u64, title: &str, ok: Result<(), String>) {
         let newest = self.phone.renaming.get(session_id).is_some_and(|(n, _)| *n == seq);
         match ok {
             Ok(()) => {
                 if newest {
                     self.phone.renaming.remove(session_id);
+                } else if let Some((_, confirmed)) = self.phone.renaming.get_mut(session_id) {
+                    title.clone_into(confirmed);
                 }
             }
             Err(message) => {

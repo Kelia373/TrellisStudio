@@ -261,10 +261,32 @@ fn an_older_failed_rename_never_undoes_a_newer_one() {
     let mut s = seeded(&[("q1", None, 1.0)], json!({}));
     assert!(s.rename_quick_chat("q1", "One"));
     assert!(s.rename_quick_chat("q1", "Two"));
-    s.chat_renamed("q1", 1, Err("refused".into()));
+    s.chat_renamed("q1", 1, "One", Err("refused".into()));
     assert_eq!(s.chats.get("q1").map(|c| c.title.as_str()), Some("Two"));
-    s.chat_renamed("q1", 2, Err("refused".into()));
+    s.chat_renamed("q1", 2, "Two", Err("refused".into()));
     assert_eq!(s.chats.get("q1").map(|c| c.title.as_str()), Some("Title q1"), "back to what the host stored");
+}
+
+#[test]
+fn an_older_stored_rename_is_what_a_newer_refusal_goes_back_to() {
+    let mut s = seeded(&[("q1", None, 1.0)], json!({}));
+    assert!(s.rename_quick_chat("q1", "One"));
+    assert!(s.rename_quick_chat("q1", "Two"));
+    s.chat_renamed("q1", 1, "One", Ok(()));
+    s.chat_renamed("q1", 2, "Two", Err("refused".into()));
+    assert_eq!(s.chats.get("q1").map(|c| c.title.as_str()), Some("One"), "the host stored One");
+}
+
+#[test]
+fn an_open_chat_row_leaves_another_pane_fullscreen() {
+    let mut s = seeded(&[("c1", Some("p-a"), 1.0)], json!({}));
+    s.open_chat("c1");
+    let chat_pane = s.workspace.tree().active_pane_id.clone();
+    // Another pane fullscreen (the tree check for its leaf is not what this tests).
+    s.workspace.store.tree.fullscreen_pane_id = Some("elsewhere".into());
+    s.recents_open("c1", true);
+    assert_ne!(s.workspace.tree().fullscreen_pane_id.as_deref(), Some("elsewhere"));
+    assert_eq!(s.workspace.tree().active_pane_id, chat_pane);
 }
 
 #[test]
