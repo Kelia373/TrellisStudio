@@ -103,14 +103,17 @@ pub struct LanStatus {
     pub urls: Vec<String>,
 }
 
-/// What [`Listeners::status`] reports. No `Debug`: it carries share URLs.
+/// Status snapshot for the host's remote listeners: the configured public
+/// tunnel mode, whether it is running, and the share URL operator clients use.
+/// No `Debug`: it carries share URLs.
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListenersStatus {
     pub tunnel_mode: Option<TunnelMode>,
     pub tunnel_config_error: Option<String>,
     pub lan: Option<LanStatus>,
-    /// The tunnel's share URL (with the token fragment) once it is up.
+    /// The tunnel share URL once it is up. Quick and named tunnels carry their
+    /// token fragment; an external tunnel is the bare stable URL.
     pub tunnel: Option<String>,
     pub tunnel_running: bool,
     /// Remote clients may write (`--allow-remote-writes`).
