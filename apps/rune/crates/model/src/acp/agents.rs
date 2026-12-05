@@ -733,7 +733,9 @@ impl State {
                     .and_then(|c| c.get("name").and_then(Value::as_str))
                     .map(super::asking::shown)
                     .filter(|name| !name.is_empty());
-                name.or_else(|| (config_id == super::auth_retry::FACTORY_DROID).then(|| "Factory Droid".to_owned()))
+                // A registry config id carries the `acp-registry:` prefix.
+                let bare = config_id.strip_prefix("acp-registry:").unwrap_or(config_id);
+                name.or_else(|| (bare == super::auth_retry::FACTORY_DROID).then(|| "Factory Droid".to_owned()))
             })
     }
 

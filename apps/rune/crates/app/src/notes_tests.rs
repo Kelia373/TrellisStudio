@@ -142,6 +142,6 @@ fn a_refused_save_is_not_reported_written_so_select_mode_stays() {
     hold(&mut rt);
     assert!(!rt.update_if(|s, tx| s.save_selection_note_written(tx)), "the unreadable record refused it");
     assert!(rt.state.notes_of(CHAT).is_empty());
-    hold(&mut rt);
+    assert!(rt.state.chat.selection.held.is_some(), "a refused write keeps the selection");
     assert!(rt.update_if(|s, tx| s.save_selection_note(tx)), "the shortcut still counts as handled");
 }

@@ -83,6 +83,8 @@ fn the_agent_name_comes_from_its_config_or_is_factory_droid() {
     assert_eq!(state.agent_display_name("agent-1").as_deref(), Some("Codex"));
     state.config_to_live_agent.insert("factory-droid\0/work".into(), json!("agent-2"));
     assert_eq!(state.agent_display_name("agent-2").as_deref(), Some("Factory Droid"), "before its config is saved");
+    state.config_to_live_agent.insert("acp-registry:factory-droid\0/work".into(), json!("agent-4"));
+    assert_eq!(state.agent_display_name("agent-4").as_deref(), Some("Factory Droid"), "a registry config id too");
     assert_eq!(state.agent_display_name("agent-3"), None);
 }
 
