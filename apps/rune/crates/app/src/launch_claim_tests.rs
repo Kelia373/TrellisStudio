@@ -108,3 +108,20 @@ fn an_empty_panes_launcher_resumes_a_waiting_mention_send() {
     reply(&mut s, WsRequestType::GetSessionPayloadTail, records);
     assert!(!calls(&s, WsRequestType::SpawnAgent).is_empty(), "the shown launcher's Send resumed and started the agent");
 }
+
+#[test]
+fn the_quick_view_hides_an_empty_panes_launcher_and_drops_its_waiting_send() {
+    let mut s = ready();
+    let host = Host::Launcher("p-a".into());
+    let draft = s.draft_mut(&host);
+    draft.edit.insert("see @");
+    let t = ui::composer::field::trigger(&draft.edit).expect("mention");
+    let pill = ui::composer::Pill::Conversation { title: "Build fix".into(), session_id: "chat-2".into() };
+    ui::composer::field::put_pill(&mut draft.edit, t.range, &pill);
+    s.composer_send(&host);
+    // New quick chat: the quick view replaces the workspace; the empty pane is still there.
+    s.new_chat.quick = Some(crate::new_chat::QuickView::Launcher);
+    reply(&mut s, WsRequestType::GetSessionPayloadTail, json!({ "messages": [], "toolCalls": [] }));
+    assert!(calls(&s, WsRequestType::SpawnAgent).is_empty(), "the hidden launcher starts nothing");
+    assert!(s.draft(&host).is_some_and(|d| !d.edit.text.is_empty()), "its draft is kept");
+}

@@ -165,10 +165,14 @@ impl State {
     }
 }
 
-/// What `view.rs` paints: the visible project's launcher shows while a pane carries the
-/// launcher id (an overlay, or an empty pane it was opened on) or any pane has no tab (an
-/// empty pane's content is the launcher, with or without the id).
+/// What `view.rs` paints: with no quick view up, the visible project's launcher shows while
+/// a pane carries the launcher id (an overlay, or an empty pane it was opened on) or any pane
+/// has no tab (an empty pane's content is the launcher, with or without the id).
 fn launcher_on_screen(s: &State, project_id: &str) -> bool {
+    // The quick view replaces the whole workspace (`view.rs` `main_area` / `workspace_main`).
+    if s.new_chat.quick.is_some() {
+        return false;
+    }
     if s.workspace.project() != Some(project_id) || s.active_project().map(|p| p.id.as_str()) != Some(project_id) {
         return false;
     }
