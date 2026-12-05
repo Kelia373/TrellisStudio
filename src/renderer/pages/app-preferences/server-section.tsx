@@ -30,7 +30,7 @@ import { useTunnelAddress } from '@/hooks/use-tunnel-address'
  */
 
 import type { ServerSetupAnswers } from '@shared/types/server-setup.types'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ServerQrPanel } from '@/components/ServerQrPanel'
 import { rowId } from '@/components/settings/row-id'
 import { SETTINGS_CARD_CLASS, SettingsGroup } from '@/components/settings/SettingsGroup'
@@ -192,7 +192,9 @@ export function TunnelAddressSettings({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [success, setSuccess] = useState(false)
+  const preserveDraft = useRef(false)
   useEffect(() => {
+    if (preserveDraft.current) return
     setMode(saved.mode)
     if (saved.mode === 'named') {
       setTunnelId(saved.tunnelId)
@@ -240,8 +242,10 @@ export function TunnelAddressSettings({
       return
     }
     setBusy(true)
+    preserveDraft.current = true
     try {
       await onSave(value)
+      preserveDraft.current = false
       setSuccess(true)
     } catch (err) {
       setError(

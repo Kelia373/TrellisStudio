@@ -90,7 +90,7 @@ pub struct Listeners {
 
 /// The LAN listener as the settings page shows it. `urls` carry the token
 /// in the fragment: secrets, never logged.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LanStatus {
     pub port: u16,
@@ -98,7 +98,7 @@ pub struct LanStatus {
 }
 
 /// What [`Listeners::status`] reports. No `Debug`: it carries share URLs.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListenersStatus {
     pub tunnel_mode: Option<TunnelMode>,

@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TunnelAddressSettings } from '@/pages/app-preferences/server-section'
 import { ServerQrPanel } from './ServerQrPanel'
 
@@ -32,6 +32,8 @@ vi.mock('qrcode.react', () => ({
   QRCodeSVG: ({ value }: { value: string }) => <div data-testid="qr" data-value={value} />
 }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
+
+afterEach(cleanup)
 
 function choose(value: string) {
   fireEvent.change(screen.getByRole('combobox', { name: 'Tunnel address' }), { target: { value } })
@@ -132,4 +134,39 @@ describe('Stable tunnel address', () => {
       expect(writeText).toHaveBeenCalledWith('https://troupe.example.com#token=private')
     )
   })
+})
+
+it('keeps a failed draft when authoritative saved state refreshes', async () => {
+  const onSave = vi.fn().mockRejectedValue(new Error('cloudflared failed'))
+  const view = render(<TunnelAddressSettings onSave={onSave} />)
+  choose('external')
+  fireEvent.change(screen.getByLabelText('HTTPS URL'), {
+    target: { value: 'https://draft.example' }
+  })
+  save()
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('cloudflared failed'))
+  view.rerender(
+    <TunnelAddressSettings
+      saved={{ mode: 'external', url: 'https://saved.example' }}
+      onSave={onSave}
+    />
+  )
+  expect((screen.getByLabelText('HTTPS URL') as HTMLInputElement).value).toBe(
+    'https://draft.example'
+  )
+  expect(screen.getByRole('alert').textContent).toBe('cloudflared failed')
+})
+
+it.each(['', 'https://invalid.example'])('rejects invalid named hostname %s', (hostname) => {
+  const onSave = vi.fn()
+  render(<TunnelAddressSettings onSave={onSave} />)
+  choose('named')
+  fireEvent.change(screen.getByLabelText('Tunnel ID'), { target: { value: 'abc' } })
+  fireEvent.change(screen.getByLabelText('Credentials file path'), {
+    target: { value: '/host/creds.json' }
+  })
+  fireEvent.change(screen.getByLabelText('Hostname'), { target: { value: hostname } })
+  save()
+  expect(screen.getByRole('alert').textContent).toBe('invalid named tunnel configuration')
+  expect(onSave).not.toHaveBeenCalled()
 })

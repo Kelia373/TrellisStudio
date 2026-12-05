@@ -101,3 +101,21 @@ describe('standalone HTTP tunnel controls', () => {
     expect(invoke.mock.calls.length).toBe(previous)
   })
 })
+
+it('clears a stopped tunnel URL in a mounted panel', async () => {
+  runtime.desktop = false
+  request.mockResolvedValueOnce({
+    success: true,
+    data: {
+      tunnelMode: { mode: 'external', url: 'https://x.example' },
+      tunnel: 'https://x.example#token=private'
+    }
+  })
+  request.mockResolvedValue({
+    success: true,
+    data: { tunnelMode: { mode: 'external', url: 'https://x.example' }, tunnel: null }
+  })
+  const { result } = renderHook(() => useTunnelAddress())
+  await waitFor(() => expect(result.current.shareUrl).toBe('https://x.example#token=private'))
+  await waitFor(() => expect(result.current.shareUrl).toBeNull(), { timeout: 4500 })
+})

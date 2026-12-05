@@ -43,17 +43,26 @@ export function useTunnelAddress(enabled = true) {
         }
         if (status.tunnelConfigError) throw new Error(status.tunnelConfigError)
         if (!cancelled) {
-          setSaved(status.tunnelMode ?? { mode: 'quick' })
+          setError(null)
+          const mode = status.tunnelMode ?? { mode: 'quick' as const }
+          setSaved((previous) =>
+            JSON.stringify(previous) === JSON.stringify(mode) ? previous : mode
+          )
           setShareUrl(status.tunnel ?? status.tunnelUrl ?? null)
         }
       } catch {
-        if (!cancelled) setError('Could not load the tunnel address.')
+        if (!cancelled) {
+          setError('Could not load the tunnel address.')
+          setShareUrl(null)
+        }
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
     void load()
+    const poll = window.setInterval(() => void load(), 3000)
     return () => {
+      window.clearInterval(poll)
       cancelled = true
     }
   }, [attempt, enabled])
