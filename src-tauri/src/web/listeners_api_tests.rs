@@ -238,7 +238,10 @@ async fn off_blocks_lan_and_tunnel_start_with_the_typed_admin_error() {
         crate::web::host_policy::RemotePolicy::Off,
     );
 
-    let lan = listeners.start_lan(0).await.unwrap_err();
+    let lan = match listeners.start_lan(0).await {
+        Err(error) => error,
+        Ok(_) => panic!("off policy must refuse the LAN listener"),
+    };
     assert!(matches!(
         lan,
         crate::web::listeners_api::RemoteStartError::Policy(_)
@@ -246,7 +249,10 @@ async fn off_blocks_lan_and_tunnel_start_with_the_typed_admin_error() {
     assert_eq!(lan.code(), "REMOTE_POLICY_OFF");
     assert_eq!(lan.to_string(), "Turned off by your administrator");
 
-    let tunnel = listeners.start_tunnel().await.unwrap_err();
+    let tunnel = match listeners.start_tunnel().await {
+        Err(error) => error,
+        Ok(_) => panic!("off policy must refuse the tunnel"),
+    };
     assert!(matches!(
         tunnel,
         crate::web::listeners_api::RemoteStartError::Policy(_)
