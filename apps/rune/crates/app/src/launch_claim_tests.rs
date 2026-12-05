@@ -124,4 +124,5 @@ fn the_quick_view_hides_an_empty_panes_launcher_and_drops_its_waiting_send() {
     reply(&mut s, WsRequestType::GetSessionPayloadTail, json!({ "messages": [], "toolCalls": [] }));
     assert!(calls(&s, WsRequestType::SpawnAgent).is_empty(), "the hidden launcher starts nothing");
     assert!(s.draft(&host).is_some_and(|d| !d.edit.text.is_empty()), "its draft is kept");
+    assert!(!s.composer.mention_reads.contains_key(&host), "the dropped Send's read is cleared");
 }
