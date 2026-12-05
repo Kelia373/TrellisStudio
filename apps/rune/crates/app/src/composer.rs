@@ -554,7 +554,8 @@ impl State {
 
     /// `filesystemApi.readDirectory` for an Explorer folder; a ready listing is kept.
     fn read_listing(&mut self, host: &Host, dir: String) {
-        if matches!(self.composer.listings.get(&dir), Some(Listing::Ready(_))) {
+        // A ready listing is kept, and a read still out answers for this show too.
+        if matches!(self.composer.listings.get(&dir), Some(Listing::Ready(_) | Listing::Loading)) {
             return;
         }
         let root = menu::normalize_root(&self.root_of(host).unwrap_or_default());

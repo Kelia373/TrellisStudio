@@ -9,7 +9,7 @@ use model::selector as sel;
 use rune::Tx;
 use serde_json::Value;
 use ui::composer::controls::ControlAct;
-use ui::composer::menu::{self, Panel, Row, Section};
+use ui::composer::menu::{self, Row, Section};
 
 use crate::State;
 use crate::composer::Host;

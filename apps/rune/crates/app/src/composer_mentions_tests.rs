@@ -199,7 +199,7 @@ fn picking_a_file_pushes_a_deduped_recent_and_writes_the_scoped_device_key() {
         dir: false,
         ignored: false,
     };
-    s.composer.mention_recents.insert(partition.clone(), MentionRecents { entries: vec![stale.clone()], loaded: true, picked_early: false });
+    s.composer.mention_recents.insert(partition.clone(), MentionRecents { entries: vec![stale.clone()], loaded: true, picked_early: false, failed: false });
     s.draft_mut(&host).edit.insert("@mai");
     let item = Item { label: "main.rs".into(), description: Some("src/main.rs".into()), row: Row::File(stale) };
     let mut tx = rune::Tx::default();
@@ -366,4 +366,79 @@ fn a_project_at_the_filesystem_root_keeps_explorer_and_lists_slash() {
         .collect();
     assert!(rows.contains(&("etc".to_owned(), "/etc/".to_owned())), "{rows:?}");
     assert!(rows.contains(&("init".to_owned(), "/init".to_owned())), "{rows:?}");
+}
+
+#[test]
+fn a_failed_recents_read_stays_unresolved_and_retries_before_any_write() {
+    let (mut s, host) = chat();
+    s.device_id = "dev-1".into();
+    let root = s.root_of(&host).expect("chat-1 is in alpha");
+    let partition = mention_recents_partition("p-a", &root);
+    s.draft_mut(&host).edit.insert("@new");
+    let picked = menu::Entry {
+        name: "new.rs".into(),
+        rel_path: "src/new.rs".into(),
+        abs_path: format!("{root}/src/new.rs"),
+        dir: false,
+        ignored: false,
+    };
+    let item = Item { label: "new.rs".into(), description: None, row: Row::File(picked) };
+    let mut tx = rune::Tx::default();
+    s.composer_pick(&host, &item, &mut tx);
+    let recents_writes = |s: &crate::State| store_writes(s).into_iter().filter(|(key, _)| key.contains("mention-recents")).collect::<Vec<_>>();
+    let scoped_reads = |s: &crate::State| store_keys(s, WsRequestType::StoreRead).iter().filter(|k| k.contains("mention-recents/")).count();
+    assert_eq!(scoped_reads(&s), 1);
+    s.mention_recents_read(
+        partition.clone(),
+        false,
+        Err(WsError { code: "SOCKET_CLOSED".into(), message: "closed".into(), details: None }),
+    );
+    assert!(recents_writes(&s).is_empty(), "a failed read never writes the picks over the stored history");
+    assert!(!s.composer.mention_recents[&partition].loaded);
+    s.draft_mut(&host).edit.insert(" @");
+    s.composer_changed(&host);
+    assert_eq!(scoped_reads(&s), 2, "the next menu open reads the stored history again");
+    assert!(recents_writes(&s).is_empty());
+    s.mention_recents_read(
+        partition.clone(),
+        false,
+        Ok(Some(json!({ "revision": 1, "value": [{ "relPath": "src/old.rs", "name": "old.rs", "ignored": false }] }))),
+    );
+    let names: Vec<&str> = s.composer.mention_recents[&partition].entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["new.rs", "old.rs"], "the retried read merges the early pick on top");
+    assert_eq!(recents_writes(&s).len(), 1);
+}
+
+#[test]
+fn a_project_at_slash_searches_file_names_under_slash() {
+    assert_eq!(mention_search_path("", "ma"), "/search/file-names?root=%2F&query=ma&includeIgnored=true");
+    assert_eq!(mention_search_path("/w/alpha", "ma"), "/search/file-names?root=%2Fw%2Falpha&query=ma&includeIgnored=true");
+}
+
+#[test]
+fn a_recent_picked_from_another_roots_listing_is_stored_relative_to_this_composer() {
+    let (mut s, host) = chat();
+    s.device_id = "dev-1".into();
+    let mut list = s.chats.list.clone();
+    list[0].cwd = Some("/w/alpha/src".into());
+    s.chats.replace(list);
+    let partition = mention_recents_partition("p-a", "/w/alpha/src");
+    s.composer.mention_recents.insert(partition.clone(), MentionRecents { loaded: true, ..Default::default() });
+    // The `/w/alpha/src` listing was read by a composer rooted at `/w/alpha`.
+    let shared = menu::Entry {
+        name: "main.rs".into(),
+        rel_path: "src/main.rs".into(),
+        abs_path: "/w/alpha/src/main.rs".into(),
+        dir: false,
+        ignored: false,
+    };
+    s.draft_mut(&host).edit.insert("@");
+    let item = Item { label: "main.rs".into(), description: None, row: Row::File(shared) };
+    let mut tx = rune::Tx::default();
+    s.composer_pick(&host, &item, &mut tx);
+    let entries = &s.composer.mention_recents[&partition].entries;
+    assert_eq!(entries[0].rel_path, "main.rs");
+    let stored = menu::recents_value(entries);
+    let parsed = menu::parse_recent_entries(&stored, "/w/alpha/src").expect("stored recents parse");
+    assert_eq!(parsed[0].abs_path, "/w/alpha/src/main.rs", "the reloaded recent points at the picked file");
 }

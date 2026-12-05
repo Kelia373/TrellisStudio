@@ -46,6 +46,9 @@ pub(crate) struct MentionRecents {
     pub(crate) loaded: bool,
     /// A pick landed before the read: the read merges it instead of replacing it.
     pub(crate) picked_early: bool,
+    /// The last read failed (not a missing key): the next menu open or pick reads again,
+    /// and nothing is written over a history this client never saw.
+    pub(crate) failed: bool,
 }
 
 /// `compositeKey(projectId, cwd)`: the raw pair joined by NUL, not a filesystem-safe key.
@@ -62,12 +65,24 @@ fn partition_cwd(partition: &str) -> &str {
     partition.split_once('\0').map_or("", |(_, cwd)| cwd)
 }
 
+/// The entry's relative path against this composer's folder: a shared listing or search hit
+/// may have been read under another composer's root, and recents store the relative path.
+pub(crate) fn rebase_recent(entry: &Entry, cwd: &str) -> Entry {
+    let root = menu::normalize_root(cwd);
+    let rel = entry.abs_path.strip_prefix(&root).and_then(|rest| rest.strip_prefix('/'));
+    match rel.map(|rest| rest.trim_end_matches('/')).filter(|rest| !rest.is_empty()) {
+        Some(rel) => Entry { rel_path: rel.to_owned(), ..entry.clone() },
+        None => entry.clone(),
+    }
+}
+
 /// The mention filename-search route. Both query parts are URI-encoded exactly as the web
 /// facade encodes its one-shot `GET /search/file-names` URL.
 pub(crate) fn mention_search_path(root: &str, query: &str) -> String {
     format!(
         "/search/file-names?root={}&query={}&includeIgnored=true",
-        ui::composer::encode_query(root),
+        // A project at `/` normalizes to `""`, which the host cannot canonicalize.
+        ui::composer::encode_query(&menu::listing_path(root)),
         ui::composer::encode_query(query)
     )
 }
@@ -91,10 +106,16 @@ impl State {
     /// Reads this device's scoped recents once when a mention menu can show them.
     pub(crate) fn ensure_mention_recents(&mut self, host: &Host) {
         let Some(partition) = self.mention_partition(host) else { return };
-        if self.composer.mention_recents.contains_key(&partition) {
-            return;
+        match self.composer.mention_recents.get_mut(&partition) {
+            Some(recents) if recents.failed => {
+                log::info!("[composer] retrying the mention recents read");
+                recents.failed = false;
+            }
+            Some(_) => return,
+            None => {
+                self.composer.mention_recents.insert(partition.clone(), MentionRecents::default());
+            }
         }
-        self.composer.mention_recents.insert(partition.clone(), MentionRecents::default());
         let logical = mention_recents_key(&partition);
         let key = self.device_key(&logical);
         self.call(
@@ -151,7 +172,15 @@ impl State {
                     None => Vec::new(),
                 }
             }
-            Loaded::Missing | Loaded::Failed => Vec::new(),
+            Loaded::Missing => Vec::new(),
+            Loaded::Failed => {
+                // Keep the read unresolved: early picks wait for a retry instead of replacing
+                // the stored history with only themselves.
+                if let Some(recents) = self.composer.mention_recents.get_mut(&partition) {
+                    recents.failed = true;
+                }
+                return;
+            }
         };
         let Some(recents) = self.composer.mention_recents.get_mut(&partition) else { return };
         recents.loaded = true;
@@ -170,8 +199,9 @@ impl State {
     pub(crate) fn push_mention_recent(&mut self, host: &Host, entry: &Entry) {
         let Some(partition) = self.mention_partition(host) else { return };
         self.ensure_mention_recents(host);
+        let entry = rebase_recent(entry, partition_cwd(&partition));
         let recents = self.composer.mention_recents.entry(partition.clone()).or_default();
-        recents.entries = menu::push_recent(&recents.entries, entry);
+        recents.entries = menu::push_recent(&recents.entries, &entry);
         if !recents.loaded {
             // Writing now would replace the stored history the read has not returned yet.
             recents.picked_early = true;
