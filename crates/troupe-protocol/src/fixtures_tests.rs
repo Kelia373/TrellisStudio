@@ -352,6 +352,7 @@ fn every_terminal_frame_round_trips() {
         let label = format!("terminal-frame {name}");
         round_trip::<WebTerminalFrame>(&label, frame);
         match name.as_str() {
+            "auth_challenge" => drop(round_trip::<WebTerminalAuthChallenge>(&label, frame)),
             "data" => drop(round_trip::<WebTerminalDataFrame>(&label, frame)),
             "replay" => drop(round_trip::<WebTerminalReplayFrame>(&label, frame)),
             "gap" => drop(round_trip::<WebTerminalGapFrame>(&label, frame)),
