@@ -300,7 +300,7 @@ impl<S: 'static> Ctx<S> {
     }
 }
 
-fn ghost_icon<S: 'static>(t: &Tokens, glyph: &'static rune::Icon, label: &str, key: String, phone: bool, disabled: bool) -> El {
+fn ghost_icon(t: &Tokens, glyph: &'static rune::Icon, label: &str, key: String, phone: bool, disabled: bool) -> El {
     let b = Button::icon_only(glyph, label, ButtonSize::IconXs).variant(ButtonVariant::Ghost).ink(t.colors.muted_foreground).disabled(disabled).build(t).key(key);
     if phone { b.size(44.0, 44.0) } else { b }
 }
@@ -359,7 +359,7 @@ pub fn stepper<S: 'static>(t: &'static Tokens, id: &str, shape: Shape, note: Opt
         let go = |to: usize, glyph, label: &str, key: &str, off: bool| {
             let h = cx.hooks;
             let rid = cx.id.clone();
-            ghost_icon::<S>(t, glyph, label, format!("elicitation-q-{key}"), phone, off).on_press(move |s: &mut S| (h.form)(s, &rid).step = to)
+            ghost_icon(t, glyph, label, format!("elicitation-q-{key}"), phone, off).on_press(move |s: &mut S| (h.form)(s, &rid).step = to)
         };
         header = header.child(
             row()
@@ -378,7 +378,7 @@ pub fn stepper<S: 'static>(t: &'static Tokens, id: &str, shape: Shape, note: Opt
     }
     let cancel = {
         let cx = cx.clone();
-        ghost_icon::<S>(t, &i::X, "Cancel", "elicitation-q-cancel".into(), phone, false).on_press(move |s: &mut S| {
+        ghost_icon(t, &i::X, "Cancel", "elicitation-q-cancel".into(), phone, false).on_press(move |s: &mut S| {
             (cx.lenses.step)(s, Event::RespondElicitation(cx.id.clone(), "cancel".into(), None));
         })
     };
