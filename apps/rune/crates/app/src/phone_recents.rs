@@ -229,7 +229,8 @@ impl State {
     /// `renameQuickChat`: the new title shows at once and goes to the host (`rename_session`,
     /// the quick chat's local alias). A blank or unchanged title does nothing.
     pub(crate) fn rename_quick_chat(&mut self, session_id: &str, next: &str) -> bool {
-        let title = next.trim();
+        // `String.trim`, so a title of U+FEFF alone is blank and U+0085 is kept.
+        let title = model::js_trim(next);
         let Some(previous) = self.chats.get(session_id).map(|c| c.title.clone()) else { return false };
         if title.is_empty() || title == previous {
             return false;

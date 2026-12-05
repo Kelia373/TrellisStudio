@@ -15,7 +15,15 @@ fn seeded(chats: &[(&str, Option<&str>, f64)], activity: Value) -> State {
     let mut s = showing_alpha();
     let list: Vec<Value> = chats
         .iter()
-        .map(|(id, project, created)| json!({ "sessionId": id, "projectId": project, "title": format!("Title {id}"), "createdAt": created, "lastActivityAt": created }))
+        .map(|(id, project, created)| {
+            let mut row = json!({ "sessionId": id, "projectId": project, "title": format!("Title {id}"), "createdAt": created, "lastActivityAt": created });
+            // A quick chat as the host stores it: the unassigned sentinel and `kind: "quick"`.
+            if project.is_none() {
+                row["projectId"] = json!("__unassigned__");
+                row["kind"] = json!("quick");
+            }
+            row
+        })
         .collect();
     s.apply(Output::Reply { call: 6, result: Ok(Some(json!(list))) });
     // Alpha's workspace record and terminal layout: none saved.
@@ -75,6 +83,46 @@ fn the_chat_on_screen_is_not_counted() {
     s.open_chat("c1");
     let rt = runtime_with(s, PHONE);
     assert_eq!(label(&rt, "phone-attention"), "1 other chat needs you");
+}
+
+#[test]
+fn an_open_chat_that_cannot_resume_counts_without_a_host_request() {
+    let mut s = seeded(&[("c1", Some("p-a"), 1.0), ("c2", Some("p-a"), 2.0)], json!({}));
+    s.open_chat("c2");
+    let session = json!({
+        "id": "c2", "agentId": "a1", "status": "closed", "title": "Title c2", "activeTurn": false,
+        "openTurnId": null, "projectId": "p-a", "lastError": "Resume failed: agent exited"
+    });
+    s.chat.acp.sessions.insert("c2".into(), serde_json::from_value(session).expect("a session"));
+    s.open_chat("c1");
+    let rt = runtime_with(s, PHONE);
+    assert_eq!(label(&rt, "phone-attention"), "1 other chat needs you", "c2's local session cannot resume by itself");
+}
+
+#[test]
+fn a_chat_not_open_here_needs_the_host_request() {
+    let mut s = seeded(&[("c1", Some("p-a"), 1.0), ("c2", Some("p-a"), 2.0)], json!({}));
+    let session = json!({
+        "id": "c2", "agentId": "a1", "status": "closed", "title": "Title c2", "activeTurn": false,
+        "openTurnId": null, "projectId": "p-a", "lastError": "Resume failed: agent exited"
+    });
+    s.chat.acp.sessions.insert("c2".into(), serde_json::from_value(session).expect("a session"));
+    s.open_chat("c1");
+    let rt = runtime_with(s, PHONE);
+    assert!(!present(&rt, "phone-attention"), "React reads the local session of an open chat only");
+}
+
+#[test]
+fn host_quick_chats_list_under_quick_chats_newest_created_first() {
+    // q-old was created first but has the newest activity: Recents keeps creation order.
+    let mut s = seeded(&[("q-old", None, 1.0), ("q-new", None, 2.0), ("c1", Some("p-a"), 3.0)], json!({}));
+    let mut list = s.chats.list.clone();
+    list.iter_mut().find(|c| c.session_id == "q-old").unwrap().last_activity_at = 99.0;
+    s.chats.replace(list);
+    let mut rt = runtime_with(s, PHONE);
+    open_drawer(&mut rt);
+    let keys: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).filter(|k| k.starts_with("recent-q")).collect();
+    assert_eq!(keys, ["recent-q-new", "recent-q-old"]);
 }
 
 #[test]
@@ -252,6 +300,7 @@ fn escape_and_blank_titles_rename_nothing() {
     assert!(!present(&rt, super::RENAME_FIELD));
     assert!(rt.state.phone.chat_rename.is_none());
     assert!(!rt.state.rename_quick_chat("q1", "   "));
+    assert!(!rt.state.rename_quick_chat("q1", "\u{feff}"), "String.trim strips U+FEFF, so this title is blank");
     assert!(!rt.state.rename_quick_chat("q1", "Title q1"));
     assert!(calls(&rt, WsRequestType::RenameSession).is_empty());
 }

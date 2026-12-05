@@ -39,6 +39,9 @@ pub struct Chat {
     pub worktree_branch: Option<String>,
 }
 
+/// The project id the host files quick and older chats under (`UNASSIGNED_PROJECT_ID`).
+pub const UNASSIGNED_PROJECT: &str = "__unassigned__";
+
 fn untitled() -> String {
     "Untitled Chat".to_owned()
 }
@@ -48,10 +51,19 @@ fn null_as_untitled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D:
 }
 
 impl Chat {
-    /// A chat with no project is a quick chat.
+    /// A quick chat is one the host stamped `kind: "quick"` (`quickSessions`). The host
+    /// files it under the `__unassigned__` project sentinel, so the project id does not
+    /// decide it; a legacy unassigned chat with no `kind` is not a quick chat.
     #[must_use]
     pub fn is_quick(&self) -> bool {
-        self.project_id.as_deref().is_none_or(str::is_empty)
+        self.kind.as_deref() == Some("quick")
+    }
+
+    /// The chat's project; the host's unassigned sentinel (a quick or older chat) and an empty
+    /// id name none (`chatProjectId`).
+    #[must_use]
+    pub fn project(&self) -> Option<&str> {
+        self.project_id.as_deref().filter(|p| !p.is_empty() && *p != UNASSIGNED_PROJECT)
     }
 
     /// The title a row shows; an untitled chat reads "New chat".

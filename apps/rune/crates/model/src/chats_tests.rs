@@ -3,7 +3,8 @@ use super::*;
 fn reply() -> Vec<Chat> {
     serde_json::from_value(serde_json::json!([
         { "sessionId": "old", "projectId": "matrix-alpha", "title": "Older", "lastActivityAt": 10.0, "status": "active" },
-        { "sessionId": "quick", "projectId": null, "title": "", "lastActivityAt": 30.0 },
+        { "sessionId": "quick", "projectId": "__unassigned__", "kind": "quick", "title": "", "lastActivityAt": 30.0 },
+        { "sessionId": "legacy", "projectId": "__unassigned__", "title": "Legacy", "lastActivityAt": 5.0 },
         { "sessionId": "new", "projectId": "matrix-alpha", "title": "Newer", "lastActivityAt": 20.0 }
     ]))
     .unwrap()
@@ -30,4 +31,23 @@ fn a_removed_chat_leaves_the_lists() {
     chats.remove("new");
     assert_eq!(chats.of_project("matrix-alpha").count(), 1);
     assert!(chats.get("new").is_none());
+}
+
+#[test]
+fn a_host_quick_chat_is_quick_by_kind_not_by_a_missing_project() {
+    let mut chats = Chats::default();
+    chats.replace(reply());
+    let quick: Vec<&str> = chats.quick().map(|c| c.session_id.as_str()).collect();
+    assert_eq!(quick, ["quick"], "the host's `__unassigned__` + `kind: quick` row is a quick chat; a legacy unassigned row is not");
+    assert!(chats.get("quick").is_some_and(Chat::is_quick));
+    assert!(!chats.get("legacy").is_some_and(Chat::is_quick));
+}
+
+#[test]
+fn the_unassigned_sentinel_names_no_project() {
+    let mut chats = Chats::default();
+    chats.replace(reply());
+    assert_eq!(chats.get("quick").and_then(Chat::project), None);
+    assert_eq!(chats.get("legacy").and_then(Chat::project), None);
+    assert_eq!(chats.get("new").and_then(Chat::project), Some("matrix-alpha"));
 }

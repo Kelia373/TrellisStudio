@@ -376,7 +376,11 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     list = list.child(
         mobile::section(t, "Quick chats", Some(new_quick)).mt(if spaced { 12.0 } else { 0.0 }),
     );
-    for chat in s.chats.quick().filter(hit) {
+    // Newest created first, as the project Recents (`timeKey: 'createdAt'`): reopening a
+    // quick chat never moves it.
+    let mut quick: Vec<&Chat> = s.chats.quick().filter(hit).collect();
+    quick.sort_by(|a, b| b.created_at.total_cmp(&a.created_at));
+    for chat in quick {
         list = list.child(crate::phone_recents::row_view(s, t, chat, false));
     }
     // `ImportChatsButton`: none without a working copy; a read-only server shows it off,

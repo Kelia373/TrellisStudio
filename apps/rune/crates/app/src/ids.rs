@@ -62,8 +62,9 @@ pub fn age(now_ms: f64, then_ms: f64) -> String {
     }
 }
 
-/// A time of day as the phone's Recents rows print it (`4:30 AM`), in the page's locale
-/// time zone on the web and in UTC natively.
+/// A time of day as the phone's Recents rows print it (`4:30 AM`), in the user's local time
+/// zone: the browser's default locale and zone on the web (`toLocaleTimeString(undefined, …)`),
+/// the system zone natively.
 pub fn clock_time(ms: f64) -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -71,24 +72,15 @@ pub fn clock_time(ms: f64) -> String {
         let options = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&options, &"hour".into(), &"numeric".into());
         let _ = js_sys::Reflect::set(&options, &"minute".into(), &"2-digit".into());
-        String::from(date.to_locale_time_string_with_options("en-US", &options))
+        default_locale_string(&date, "toLocaleTimeString", &options)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let minutes = (ms / 60_000.0).floor() as i64;
-        let (h, m) = ((minutes / 60).rem_euclid(24), minutes.rem_euclid(60));
-        let (h12, half) = match h {
-            0 => (12, "AM"),
-            1..=11 => (h, "AM"),
-            12 => (12, "PM"),
-            _ => (h - 12, "PM"),
-        };
-        format!("{h12}:{m:02} {half}")
+        clock_time_in(ms, &chrono::Local)
     }
 }
 
-/// The midnight that starts the day `ms` falls in: local time on the web, UTC natively (as
-/// `clock_time`).
+/// The midnight that starts the day `ms` falls in, in the user's local time zone.
 pub fn day_start(ms: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     {
@@ -101,7 +93,7 @@ pub fn day_start(ms: f64) -> f64 {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        (ms / 86_400_000.0).floor() * 86_400_000.0
+        day_start_in(ms, &chrono::Local)
     }
 }
 
@@ -112,8 +104,8 @@ pub fn days(now_ms: f64) -> model::phone_shell::Days {
     model::phone_shell::Days { today, yesterday: day_start(today - 1.0) }
 }
 
-/// A date as `toLocaleDateString({ month: 'short', day: 'numeric' })` prints it (`Nov 3`),
-/// with the year (`Nov 3, 2025`) when it is not `now`'s.
+/// A date as `toLocaleDateString(undefined, { month: 'short', day: 'numeric' })` prints it
+/// (`Nov 3`), with the year (`Nov 3, 2025`) when it is not `now`'s; local time zone.
 pub fn short_date(ms: f64, now_ms: f64) -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -125,29 +117,62 @@ pub fn short_date(ms: f64, now_ms: f64) -> String {
         if date.get_full_year() != now.get_full_year() {
             let _ = js_sys::Reflect::set(&options, &"year".into(), &"numeric".into());
         }
-        String::from(date.to_locale_date_string("en-US", &options))
+        default_locale_string(&date, "toLocaleDateString", &options)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let (year, month, day) = civil((ms / 86_400_000.0).floor() as i64);
-        let (now_year, _, _) = civil((now_ms / 86_400_000.0).floor() as i64);
-        let name = MONTHS[(month - 1) as usize];
-        if year == now_year { format!("{name} {day}") } else { format!("{name} {day}, {year}") }
+        short_date_in(ms, now_ms, &chrono::Local)
     }
 }
 
-/// Days since the epoch to a (year, month, day) civil date (Howard Hinnant's algorithm).
-#[cfg(not(target_arch = "wasm32"))]
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
+/// `date[method](undefined, options)`: the browser's default locale, as React passes no
+/// locale. js-sys's typed bindings only take a locale string, so the call goes through
+/// `Reflect`.
+#[cfg(target_arch = "wasm32")]
+fn default_locale_string(date: &js_sys::Date, method: &str, options: &js_sys::Object) -> String {
+    use wasm_bindgen::JsCast;
+    let Some(f) = js_sys::Reflect::get(date, &method.into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else {
+        return String::new();
+    };
+    f.call2(date, &wasm_bindgen::JsValue::UNDEFINED, options).ok().and_then(|v| v.as_string()).unwrap_or_default()
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local<Tz: chrono::TimeZone>(ms: f64, tz: &Tz) -> Option<chrono::DateTime<Tz>> {
+    tz.timestamp_millis_opt(ms as i64).single()
+}
+
+/// [`clock_time`] in the zone `tz` (`4:30 AM`, the en-US 12-hour form).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn clock_time_in<Tz: chrono::TimeZone>(ms: f64, tz: &Tz) -> String {
+    use chrono::Timelike;
+    let Some(at) = local(ms, tz) else { return String::new() };
+    let (pm, h12) = at.hour12();
+    format!("{h12}:{:02} {}", at.minute(), if pm { "PM" } else { "AM" })
+}
+
+/// [`day_start`] in the zone `tz`. A midnight a clock change skips starts at the earliest time
+/// that day has.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn day_start_in<Tz: chrono::TimeZone>(ms: f64, tz: &Tz) -> f64 {
+    let Some(at) = local(ms, tz) else { return ms };
+    let date = at.date_naive();
+    let start = (0..24)
+        .filter_map(|h| date.and_hms_opt(h, 0, 0))
+        .find_map(|naive| tz.from_local_datetime(&naive).earliest());
+    start.map_or(ms, |start| start.timestamp_millis() as f64)
+}
+
+/// [`short_date`] in the zone `tz`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn short_date_in<Tz: chrono::TimeZone>(ms: f64, now_ms: f64, tz: &Tz) -> String {
+    use chrono::Datelike;
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (Some(at), Some(now)) = (local(ms, tz), local(now_ms, tz)) else { return String::new() };
+    let name = MONTHS[at.month0() as usize];
+    if at.year() == now.year() { format!("{name} {}", at.day()) } else { format!("{name} {}, {}", at.day(), at.year()) }
+}
+
+#[cfg(test)]
+#[path = "ids_tests.rs"]
+mod tests;
