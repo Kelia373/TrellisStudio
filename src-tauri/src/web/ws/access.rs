@@ -32,6 +32,10 @@ impl ConnectionAccess {
         self.capabilities = self.policy.resolve(host_credential);
     }
 
+    pub(super) fn restrict_device(&mut self, view_only: bool) {
+        if view_only { self.capabilities.write = false; self.capabilities.host_local = false; }
+    }
+
     pub(super) fn carrier(&self) -> Carrier {
         self.policy.carrier
     }
@@ -42,7 +46,11 @@ impl ConnectionAccess {
 
     /// Whether the administrator policy lets this origin authenticate remotely.
     pub(super) fn token_auth_allowed(&self) -> bool {
-        host_policy::token_auth_allowed(self.policy.peer, self.policy.proxied)
+        host_policy::token_auth_allowed_for_origin(
+            self.policy.peer,
+            self.policy.proxied,
+            self.policy.remote_policy,
+        )
     }
 
     /// The connection's own id: ticket answers (first-wins) are attributed to

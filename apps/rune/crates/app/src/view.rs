@@ -42,6 +42,8 @@ impl Caption {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
+    // Each build records afresh the chats it draws (`chat_view::tab_body`).
+    s.chat.drawn.borrow_mut().clear();
     let caption = Caption::of(cx.chrome_insets());
     if caption.titlebar {
         // Rune takes the height in window points and the top row lays out in zoomed ones.
