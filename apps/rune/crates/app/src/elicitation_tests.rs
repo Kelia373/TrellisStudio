@@ -148,3 +148,27 @@ fn a_phone_focuses_the_field_that_fails_and_a_select_clears() {
     press(&mut rt, Key::Up);
     assert_eq!(rt.state.chat.reader.form_of("el-1").map(|f| f.texts["runs"].text.clone()).as_deref(), Some("5"), "Up steps it");
 }
+
+/// `2.5` in an integer field: Down snaps it to the step grid (2, as the browser does), so the
+/// whole-number check passes and Submit sends it.
+#[test]
+fn down_snaps_an_off_grid_integer_so_submit_sends_it() {
+    let mut rt = chat_at((1280.0, 800.0));
+    ask(
+        &mut rt,
+        json!({
+            "agentId": "agent-1", "sessionId": "chat-1", "requestId": "el-2", "mode": "form", "message": "Settings",
+            "fields": [{ "name": "runs", "kind": "integer", "required": true, "title": "Runs", "options": [] }],
+        }),
+    );
+    tap(&mut rt, "elicitation-field-runs");
+    press(&mut rt, Key::Text("2.5".into()));
+    press(&mut rt, Key::Down);
+    assert_eq!(rt.state.chat.reader.form_of("el-2").map(|f| f.texts["runs"].text.clone()).as_deref(), Some("2"), "Down snaps 2.5 to 2");
+    tap(&mut rt, "elicitation-accept-el-2");
+    assert_eq!(
+        sent(&rt.state),
+        [json!({ "agentId": "agent-1", "requestId": "el-2", "action": "accept", "content": { "runs": 2 } })],
+        "the snapped whole number submits"
+    );
+}

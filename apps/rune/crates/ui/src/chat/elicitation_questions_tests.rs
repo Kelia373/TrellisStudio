@@ -120,8 +120,22 @@ fn number_fields_keep_numbers_and_step_with_arrows() {
     assert_eq!(number_chars("12a.5"), Some("12.5".into()));
     assert_eq!(number_chars("-1e3"), None, "already a number");
     assert_eq!(number_step("", true), Some("1".into()));
-    assert_eq!(number_step("2.5", false), Some("1.5".into()));
+    assert_eq!(number_step("", false), Some("-1".into()));
     assert_eq!(number_step("-1", false), Some("-2".into()));
+    assert_eq!(number_step("3", true), Some("4".into()));
+    assert_eq!(number_step("abc", true), None);
+}
+
+/// The browser snaps an off-grid value to the `step=1` grid (base 0) in the arrow's direction,
+/// so a stepped integer field passes Submit's whole-number check.
+#[test]
+fn arrows_snap_an_off_grid_number_to_the_step_grid() {
+    assert_eq!(number_step("2.5", false), Some("2".into()), "Down snaps 2.5 to 2, not 1.5");
+    assert_eq!(number_step("2.5", true), Some("3".into()), "Up snaps 2.5 to 3, not 3.5");
+    assert_eq!(number_step("-2.5", false), Some("-3".into()));
+    assert_eq!(number_step("-2.5", true), Some("-2".into()));
+    assert_eq!(number_step(" 0.1 ", false), Some("0".into()));
+    assert_eq!(number_step("1e-3", true), Some("1".into()));
     assert_eq!(number_step("abc", true), None);
 }
 

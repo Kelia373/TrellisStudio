@@ -142,10 +142,19 @@ pub fn number_chars(raw: &str) -> Option<String> {
     (kept != raw).then_some(kept)
 }
 
-/// ArrowUp / ArrowDown on a number field: one step (`step=1`) from its value, or from 0.
+/// ArrowUp / ArrowDown on a number field, as the browser steps React's `<input type="number">`:
+/// React passes `step={1}` for an integer and no `step` for a number (the default, also 1), and no
+/// `min`/`max`, so the step base is 0 and nothing clamps. A value on the grid moves one step; a
+/// value off it (`2.5`) snaps to the nearest grid value in the arrow's direction (Down 2, Up 3).
+/// An empty field steps from 0.
 pub fn number_step(raw: &str, up: bool) -> Option<String> {
     let n = if raw.trim().is_empty() { 0.0 } else { raw.trim().parse::<f64>().ok().filter(|n| n.is_finite())? };
-    let next = if up { n + 1.0 } else { n - 1.0 };
+    let next = match (n.fract() == 0.0, up) {
+        (true, true) => n + 1.0,
+        (true, false) => n - 1.0,
+        (false, true) => n.ceil(),
+        (false, false) => n.floor(),
+    };
     Some(if next.fract() == 0.0 && next.abs() < 9.0e15 { format!("{}", next as i64) } else { format!("{next}") })
 }
 
