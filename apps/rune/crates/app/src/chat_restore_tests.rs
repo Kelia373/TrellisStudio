@@ -468,3 +468,24 @@ fn a_chat_tab_under_the_ssh_workspace_waits_until_it_shows() {
     restore(&mut rt);
     assert!(read_of(&rt.state, "c1").is_some(), "it restores once uncovered");
 }
+
+#[test]
+fn a_tab_a_project_switch_parks_keeps_its_restore_failure() {
+    let mut rt = shell();
+    set(&mut rt, |s| {
+        index(s, "c1");
+        add_tab(s, "c1");
+    });
+    restore(&mut rt);
+    let call = read_of(&rt.state, "c1").expect("the restore reads the history");
+    reply(&mut rt, call, Err(WsError { code: "internal".into(), message: "store down".into(), details: None }));
+    set(&mut rt, |s| {
+        // Alpha's tree parks (another project shows); its chat tab stays open there.
+        let parked = s.workspace.store.tree.clone();
+        s.workspace.store.parked_trees.insert("p-a".into(), parked);
+        close_tab(s, "c1");
+        s.workspace.store.active_project_id = "p-b".into();
+        s.sync_chats();
+    });
+    assert_eq!(rt.state.chat.restore.error("c1"), Some("Error: store down"), "a parked tab is hidden, not closed");
+}

@@ -49,6 +49,9 @@ pub struct ChatRestore {
     started: BTreeMap<String, f64>,
     /// Per chat, why its restore failed (`rehydrateError`), until Retry.
     errors: BTreeMap<String, String>,
+    /// The chats open in any tree at the last sync, parked projects' included, so a closed
+    /// tab is told apart from one a project switch hid.
+    open: BTreeSet<String>,
     /// Resumable stopped chats whose draft was empty at the last render (`draftEmptyRef`):
     /// the first user edit or paste into one starts its resume.
     empty_drafts: RefCell<BTreeSet<String>>,
@@ -127,10 +130,30 @@ impl State {
         }
     }
 
+    /// Every open chat tab's session: the tree on screen, every parked project's tree (it
+    /// stays mounted, `useMountedProjectIds`) and the quick chat view.
+    fn chats_open_anywhere(&self) -> BTreeSet<String> {
+        std::iter::once(self.workspace.root())
+            .chain(self.workspace.store.parked_trees.values().map(|tree| &tree.root))
+            .flat_map(model::workspace::leaves)
+            .flat_map(|leaf| leaf.tabs.iter().cloned())
+            .chain(self.quick_chat_tab())
+            .filter_map(|tab| match tab {
+                Tab::AgentChat { session_id, .. } => Some(session_id),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Closed chat tabs drop their restore (the panel unmounts): no watchdog fires for them,
-    /// a pending open no longer settles into a failure, and a reopened tab starts afresh.
-    pub(crate) fn forget_closed_restores(&mut self, before: &BTreeSet<String>, open: &[String]) {
-        for session in before.iter().filter(|b| !open.contains(b)) {
+    /// a pending open no longer settles into a failure, and a reopened tab starts afresh. A
+    /// tab a project switch parked stays open and keeps its restore. The model's open itself
+    /// runs on, as React's store open does after the panel's `cancelled` flag is set.
+    pub(crate) fn forget_closed_restores(&mut self) {
+        let open = self.chats_open_anywhere();
+        let before = std::mem::replace(&mut self.chat.restore.open, open);
+        let closed: Vec<String> = before.difference(&self.chat.restore.open).cloned().collect();
+        for session in &closed {
             let restore = &mut self.chat.restore;
             let pending = restore.opens.len();
             restore.opens.retain(|_, why| !matches!(why, Why::Restore(id) if id == session));

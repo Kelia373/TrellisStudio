@@ -191,8 +191,8 @@ impl State {
         self.open_deferred_terminal();
         let tabs = self.open_chat_tabs();
         // The model remaps a switched chat's tab only when it knows the tab is open.
-        let before = std::mem::replace(&mut self.chat.acp.book.open_chat_tabs, tabs.iter().cloned().collect());
-        self.forget_closed_restores(&before, &tabs);
+        self.chat.acp.book.open_chat_tabs = tabs.iter().cloned().collect();
+        self.forget_closed_restores();
         // A closed chat's cancel-then-switch has no composer left to arm.
         self.chat.pending_arm.retain(|session, _| tabs.contains(session));
         if self.host.is_some() {
