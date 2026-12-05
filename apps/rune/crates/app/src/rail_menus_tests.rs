@@ -240,6 +240,33 @@ fn deleting_a_switched_chat_deletes_every_session_of_the_conversation() {
 }
 
 #[test]
+fn deleting_a_conversation_never_opened_here_follows_the_host_list() {
+    let mut rt = desktop();
+    rt.update_if(|s, _| {
+        // The host's chat list after a restart: chat-1 continues chat-0, neither opened here.
+        let row = |id: &str, from: Option<&str>, at: f64| {
+            let mut row = json!({ "sessionId": id, "projectId": "p-a", "title": "How does the web client decide", "runtimeAgentId": "agent-9", "createdAt": at, "lastActivityAt": at, "discovered": false });
+            if let Some(from) = from {
+                row["continuedFrom"] = json!(from);
+            }
+            row
+        };
+        s.chats_listed(Ok(Some(json!([row("chat-1", Some("chat-0"), 2.0), row("chat-0", None, 1.0)]))));
+        s.chat.acp.agents.insert("agent-9".into(), json!({ "capabilities": { "sessionCapabilities": { "delete": {} } } }));
+        true
+    });
+    rt.frame(0.016);
+    assert!(rt.state.chat.acp.session_index.iter().all(|e| e["id"] != json!("chat-0")), "listing alone leaves the chat index as it was");
+    secondary(&mut rt, "rail-chat-chat-1");
+    tap(&mut rt, "chat-menu-item10");
+    tap(&mut rt, "confirm");
+    assert_eq!(
+        calls(&rt, WsRequestType::DeleteAgentSession),
+        [json!({ "agentId": "agent-9", "sessionId": "chat-0" }), json!({ "agentId": "agent-9", "sessionId": "chat-1" })]
+    );
+}
+
+#[test]
 fn a_refused_history_delete_keeps_the_row() {
     let mut rt = desktop();
     secondary(&mut rt, "rail-chat-chat-1");

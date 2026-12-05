@@ -189,3 +189,64 @@ impl State {
         }
     }
 }
+
+/// `fromPersistedSessionSummary`: one row of the host's chat list as a session
+/// index row. Fields the summary lacks stay absent; None for a row with no id.
+#[must_use]
+pub fn index_entry_from_summary(row: &Value) -> Option<Object> {
+    let id = row.get("sessionId").and_then(Value::as_str)?;
+    let text = |key: &str| row.get(key).and_then(Value::as_str).map(|s| Value::String(s.to_owned()));
+    let number = |key: &str| row.get(key).filter(|v| v.is_number()).cloned();
+    let mut entry = Object::new();
+    entry.insert("id".into(), Value::String(id.to_owned()));
+    entry.insert("agentId".into(), text("runtimeAgentId").unwrap_or_else(|| Value::String(String::new())));
+    let config = row
+        .get("stableAgentNamespace")
+        .and_then(Value::as_str)
+        .and_then(|ns| ns.strip_prefix("config:"))
+        .map(|id| Value::String(id.to_owned()));
+    let title = text("title").unwrap_or_else(|| Value::String(crate::chats::UNTITLED_HOST_TITLE.to_owned()));
+    let discovered = row.get("discovered").and_then(Value::as_bool).unwrap_or_else(|| {
+        ["messageCount", "toolCount", "lastSeq"].iter().all(|key| row.get(*key).and_then(Value::as_f64) == Some(0.0))
+    });
+    let fields = [
+        ("agentConfigId", config),
+        ("title", Some(title)),
+        ("cwd", text("cwd")),
+        ("projectId", Some(text("projectId").unwrap_or_else(|| Value::String(String::new())))),
+        ("createdAt", number("createdAt")),
+        ("lastActivityAt", number("lastActivityAt")),
+        ("discovered", Some(Value::Bool(discovered))),
+        ("continuedFrom", text("continuedFrom")),
+        ("startedBy", text("startedBy")),
+        ("kind", (row.get("kind").and_then(Value::as_str) == Some("quick")).then(|| Value::String("quick".into()))),
+    ];
+    for (key, value) in fields {
+        if let Some(value) = value {
+            entry.insert(key.into(), value);
+        }
+    }
+    Some(entry)
+}
+
+impl State {
+    /// The host's chat list as index rows (React's index is built from that list): a row the
+    /// index has gains only the fields it lacks, and a chat never opened here is added, so a
+    /// delete resolves its whole conversation and its agent.
+    pub fn adopt_listed_index(&mut self, rows: &[Object]) {
+        for row in rows {
+            let Some(id) = id_of(row) else { continue };
+            match self.session_index.iter_mut().find(|entry| id_of(entry) == Some(id)) {
+                Some(entry) => {
+                    for (key, value) in row {
+                        let empty = entry.get(key).is_none_or(|v| v.is_null() || v.as_str() == Some(""));
+                        if empty {
+                            entry.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                None => self.session_index.push(row.clone()),
+            }
+        }
+    }
+}

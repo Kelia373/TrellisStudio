@@ -394,6 +394,9 @@ impl State {
 
     /// The chat list the host answered: the rail shows it.
     pub(crate) fn chats_listed(&mut self, result: Result<Option<Value>, WsError>) {
+        if let Ok(Some(Value::Array(rows))) = &result {
+            self.rail.listed = rows.iter().filter_map(model::acp::index_entry_from_summary).collect();
+        }
         match result.map(|r| r.map(parse_chat_list)) {
             Ok(Some(Ok((list, namespaces)))) => {
                 for (session_id, namespace) in namespaces {

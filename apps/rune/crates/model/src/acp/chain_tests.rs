@@ -80,3 +80,51 @@ fn a_live_switch_target_whose_edge_has_not_landed_is_deleted_too() {
     state.book.switch.live_sources.insert("c".into(), link("n", "c"));
     assert_eq!(state.conversation_delete_ids("a"), ["a", "b", "n", "c"]);
 }
+
+#[test]
+fn a_listed_chat_maps_like_from_persisted_session_summary() {
+    let row = json!({
+        "sessionId": "b", "runtimeAgentId": "agent-1", "stableAgentNamespace": "config:claude",
+        "title": null, "projectId": "p", "createdAt": 2.0, "lastActivityAt": 3.0,
+        "discovered": false, "continuedFrom": "a", "kind": "quick"
+    });
+    let entry = super::chain::index_entry_from_summary(&row).expect("an entry");
+    assert_eq!(
+        Value::Object(entry),
+        json!({
+            "id": "b", "agentId": "agent-1", "agentConfigId": "claude", "title": "Untitled Chat",
+            "projectId": "p", "createdAt": 2.0, "lastActivityAt": 3.0, "discovered": false,
+            "continuedFrom": "a", "kind": "quick"
+        })
+    );
+    // No `discovered` flag: an empty log reads as discovered.
+    let bare = json!({ "sessionId": "c", "messageCount": 0, "toolCount": 0, "lastSeq": 0 });
+    let entry = super::chain::index_entry_from_summary(&bare).expect("an entry");
+    assert_eq!(entry["discovered"], json!(true));
+    assert_eq!(entry["agentId"], json!(""));
+    assert_eq!(entry["projectId"], json!(""));
+    assert!(super::chain::index_entry_from_summary(&json!({ "title": "x" })).is_none());
+}
+
+#[test]
+fn listed_rows_fill_the_index_so_an_unopened_chain_is_deleted_whole() {
+    // `b` was opened here: its row has no edge. `a` was never opened.
+    let mut state = State {
+        session_index: vec![row(json!({ "id": "b", "projectId": "p", "agentConfigId": "claude" }))],
+        ..State::default()
+    };
+    assert_eq!(state.conversation_delete_ids("b"), ["b"]);
+    let listed = [
+        json!({ "sessionId": "a", "runtimeAgentId": "agent-1", "projectId": "p", "createdAt": 1.0, "discovered": false }),
+        json!({ "sessionId": "b", "runtimeAgentId": "agent-1", "projectId": "p", "createdAt": 2.0, "discovered": false, "continuedFrom": "a", "stableAgentNamespace": "config:codex" }),
+    ];
+    let rows: Vec<Object> = listed.iter().filter_map(super::chain::index_entry_from_summary).collect();
+    state.adopt_listed_index(&rows);
+    assert_eq!(state.conversation_delete_ids("b"), ["a", "b"]);
+    let b = state.session_index.iter().find(|e| e["id"] == json!("b")).expect("b");
+    assert_eq!(b["agentConfigId"], json!("claude"), "a field the row has is kept");
+    assert_eq!(b["agentId"], json!("agent-1"), "a field it lacks is filled");
+    // Adopting twice adds nothing.
+    state.adopt_listed_index(&rows);
+    assert_eq!(state.session_index.len(), 2);
+}
