@@ -56,3 +56,21 @@ fn challenge_from_before_reset_is_unavailable() {
     HostIdentity::reset(dir.path()).unwrap();
     assert_eq!(challenge.authenticate(&json!({})).unwrap_err(), Error::Unavailable);
 }
+
+#[test]
+fn deleted_identity_rejects_surviving_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = HostIdentity::load_or_create(dir.path(), "Host").unwrap();
+    let (mut challenge, mut registry, payload) = fixture();
+    registry.host_id = host.id.clone();
+    registry.identity_generation = host.generation;
+    registry.require_approval = true;
+    registry.save(dir.path()).unwrap();
+    std::fs::remove_file(dir.path().join("remote/identity.json")).unwrap();
+    let replacement = HostIdentity::load_or_create(dir.path(), "Host").unwrap();
+    assert_ne!(replacement.id, host.id);
+    let loaded = DeviceRegistry::load(dir.path()).unwrap();
+    assert!(loaded.devices.is_empty());
+    assert!(loaded.require_approval);
+    assert_eq!(challenge.verify(&payload, &loaded, 1).unwrap_err(), Error::UnknownCredential);
+}

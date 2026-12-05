@@ -32,14 +32,13 @@ impl Challenge {
     pub fn payload(&self) -> Value { json!({"version":2,"hostId":self.host.id,"publicSpki":self.host.public_spki,"nonce":self.nonce,"expiresAt":self.expires,"carrier":self.carrier}) }
     pub fn authenticate(&mut self, payload: &Value) -> Result<(Device, Value), Error> {
         let registry = DeviceRegistry::load(&self.dir).map_err(|_| Error::Unavailable)?;
-        if registry.identity_generation != self.host.generation { return Err(Error::Unavailable); }
+        if registry.identity_generation != self.host.generation || registry.host_id != self.host.id { return Err(Error::Unavailable); }
         let device = self.verify(payload, &registry, now())?;
         let reply = json!({"version":2,"host":{"id":self.host.id,"displayName":self.host.display_name,"publicSpki":self.host.public_spki,"generation":self.host.generation},"device":{"id":device.id,"approval":device.approval,"access":device.access}});
         Ok((device, reply))
     }
     fn verify(&mut self, p: &Value, registry: &DeviceRegistry, time: u64) -> Result<Device, Error> {
         if self.consumed { return Err(Error::Replay); }
-        self.consumed = true;
         if time > self.expires { return Err(Error::Expired); }
         if ["credential", "pairingCode", "token"].iter().filter(|k| p.get(**k).is_some()).count() != 1 { return Err(Error::InvalidSecret); }
         if p.get("pairingCode").is_some() { return Err(Error::PairingUnavailable); }
@@ -53,6 +52,7 @@ impl Challenge {
         if key != device.public_spki || p["deviceId"].as_str().is_some_and(|id| id != device.id) { return Err(Error::WrongKey); }
         let sig = B64.decode(p["signature"].as_str().ok_or(Error::InvalidSignature)?).map_err(|_| Error::InvalidSignature)?;
         if sig.len() != 64 { return Err(Error::InvalidSignature); }
+        self.consumed = true;
         UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &der[26..]).verify(transcript(&self.host.id, &self.carrier, &self.nonce, secret, key).as_bytes(), &sig).map_err(|_| Error::InvalidSignature)?;
         log::info!("Remote signed device challenge accepted");
         Ok(device.clone())

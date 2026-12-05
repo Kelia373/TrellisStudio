@@ -129,6 +129,7 @@ impl HostIdentity {
         persistence::write(&path, &value, false)?;
         let registry = DeviceRegistry {
             require_approval: old_registry.require_approval,
+            host_id: value.id.clone(),
             identity_generation: value.generation,
             ..DeviceRegistry::default()
         };
