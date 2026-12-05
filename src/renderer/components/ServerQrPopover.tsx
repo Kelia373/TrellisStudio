@@ -28,8 +28,8 @@ export function ServerQrPopover(): React.JSX.Element | null {
 }
 
 function ServerQrPopoverInner(): React.JSX.Element {
-  const tunnel = useTunnelAddress()
   const [open, setOpen] = useState(false)
+  const tunnel = useTunnelAddress(open)
   const [config, setConfig] = useState<ServerSetupAnswers | null>(null)
   const [lanHost, setLanHost] = useState<string | undefined>(undefined)
   const [loading, setLoading] = useState(false)
@@ -106,7 +106,7 @@ function ServerQrPopoverInner(): React.JSX.Element {
             shareUrl={tunnel.shareUrl}
             config={config}
             lanHost={lanHost}
-            loading={loading}
+            loading={loading || (tunnel.loading && !tunnel.error)}
             error={error}
             onRetry={() => setAttempt((n) => n + 1)}
             allowWrites={allowWrites}

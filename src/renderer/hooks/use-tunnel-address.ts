@@ -1,22 +1,18 @@
 import type { RemoteStatus, TunnelMode } from '@shared/types/ipc.types'
 import { useEffect, useState } from 'react'
+import { postJson } from '@/lib/ipc/http'
 import { invokeIpc } from '@/lib/ipc/tauri'
 import { logFrontendError } from '@/lib/log-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
-import { WebStoreSocket } from '@/lib/web-persistence-api'
 import { useRemoteStatusStore } from '@/stores/remote-status-store'
 
-let socket: WebStoreSocket | undefined
 interface TunnelStatus {
   tunnelUrl?: string | null
   tunnelMode?: TunnelMode | null
+  tunnelConfigError?: string | null
   tunnel?: string | null
 }
-async function webRequest<T>(type: string, payload: unknown): Promise<T> {
-  socket ??= new WebStoreSocket()
-  return socket.request<T>(type as never, payload)
-}
-export function useTunnelAddress() {
+export function useTunnelAddress(enabled = true) {
   const [saved, setSaved] = useState<TunnelMode>({ mode: 'quick' })
   const [shareUrl, setShareUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -29,6 +25,7 @@ export function useTunnelAddress() {
   }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry reloads the host selection
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     setLoading(true)
     setError(null)
@@ -40,8 +37,11 @@ export function useTunnelAddress() {
           if (!result.success) throw new Error(result.error)
           status = result.data
         } else {
-          status = await webRequest<TunnelStatus>('listeners_status', {})
+          const result = await postJson<TunnelStatus>('/server/tunnel/status', {})
+          if (!result.success) throw new Error(result.error)
+          status = result.data
         }
+        if (status.tunnelConfigError) throw new Error(status.tunnelConfigError)
         if (!cancelled) {
           setSaved(status.tunnelMode ?? { mode: 'quick' })
           setShareUrl(status.tunnel ?? status.tunnelUrl ?? null)
@@ -56,7 +56,7 @@ export function useTunnelAddress() {
     return () => {
       cancelled = true
     }
-  }, [attempt])
+  }, [attempt, enabled])
   const save = async (mode: TunnelMode, allowWrites = false) => {
     void logFrontendError({
       level: 'info',
@@ -73,11 +73,9 @@ export function useTunnelAddress() {
         useRemoteStatusStore.getState().setStatus(result.data)
         setShareUrl(result.data.tunnelUrl)
       } else {
-        const result = await webRequest<TunnelStatus>('listeners_set_tunnel', {
-          enabled: true,
-          tunnelMode: mode
-        })
-        setShareUrl(result.tunnel ?? null)
+        const result = await postJson<TunnelStatus>('/server/tunnel', mode)
+        if (!result.success) throw new Error(result.error)
+        setShareUrl(result.data.tunnel ?? null)
       }
       setSaved(mode)
       window.dispatchEvent(new Event('troupe:tunnel-address-changed'))

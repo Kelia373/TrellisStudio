@@ -351,3 +351,60 @@ fn post_restart_public_bind_token(state_dir: &std::path::Path) -> Result<String,
         ),
     }
 }
+
+
+// POST keeps the browser Origin available for the ungated reverse-proxy guard.
+pub(super) async fn server_tunnel_status(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if state.web_auth.is_none()
+        && !state.allow_remote_writes
+        && !origin_is_loopback(&headers)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(forbidden) = fs_api::check_local_only::<serde_json::Value>(
+        peer, state.allow_remote_writes, state.shared_live_writes_denied, "/server/tunnel",
+    ) {
+        return Json(forbidden).into_response();
+    }
+    let Some(listeners) = state.relay.listeners() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    Json(IpcBody::ok(listeners.status().await)).into_response()
+}
+
+pub(super) async fn server_tunnel_post(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(mode): Json<crate::remote::TunnelMode>,
+) -> Response {
+    if state.web_auth.is_none()
+        && !state.allow_remote_writes
+        && !origin_is_loopback(&headers)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(forbidden) = fs_api::check_local_only::<serde_json::Value>(
+        peer, state.allow_remote_writes, state.shared_live_writes_denied, "/server/tunnel",
+    ) {
+        return Json(forbidden).into_response();
+    }
+    let Some(listeners) = state.relay.listeners() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match listeners.start_tunnel(Some(mode)).await {
+        Ok(status) => {
+            tracing::info!(target: "termul::web::router", "tunnel address saved and started");
+            Json(IpcBody::ok(status)).into_response()
+        }
+        Err(error) => {
+            tracing::warn!(target: "termul::web::router", "tunnel address save failed");
+            Json(IpcBody::<serde_json::Value>::err(error, "REMOTE_TUNNEL_CONFIG_INVALID"))
+                .into_response()
+        }
+    }
+}

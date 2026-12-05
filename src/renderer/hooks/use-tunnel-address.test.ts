@@ -2,18 +2,15 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useTunnelAddress } from './use-tunnel-address'
 
-const { invoke, request, setStatus } = vi.hoisted(() => ({
+const { invoke, request, setStatus, runtime } = vi.hoisted(() => ({
+  runtime: { desktop: true },
   invoke: vi.fn(),
   request: vi.fn(),
   setStatus: vi.fn()
 }))
 vi.mock('@/lib/ipc/tauri', () => ({ invokeIpc: invoke }))
-vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: () => true }))
-vi.mock('@/lib/web-persistence-api', () => ({
-  WebStoreSocket: class {
-    request = request
-  }
-}))
+vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: () => runtime.desktop }))
+vi.mock('@/lib/ipc/http', () => ({ postJson: request }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
 vi.mock('@/stores/remote-status-store', () => ({
   useRemoteStatusStore: { getState: () => ({ setStatus }) }
@@ -22,6 +19,7 @@ vi.mock('@/stores/remote-status-store', () => ({
 describe('host-backed tunnel selection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    runtime.desktop = true
   })
   it('loads the persisted selection and sends the exact named IPC payload', async () => {
     invoke.mockResolvedValueOnce({
@@ -72,5 +70,34 @@ describe('host-backed tunnel selection', () => {
     const { result } = renderHook(() => useTunnelAddress())
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.error).toBe('Could not load the tunnel address.')
+  })
+})
+
+describe('standalone HTTP tunnel controls', () => {
+  it('loads and saves through the guarded standalone endpoints', async () => {
+    runtime.desktop = false
+    request.mockResolvedValue({
+      success: true,
+      data: {
+        tunnelMode: { mode: 'external', url: 'https://x.example' },
+        tunnel: 'https://x.example#token=private'
+      }
+    })
+    const { result } = renderHook(() => useTunnelAddress())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(request).toHaveBeenCalledWith('/server/tunnel/status', {})
+    await act(async () => {
+      await result.current.save({ mode: 'external', url: 'https://x.example' })
+    })
+    expect(request).toHaveBeenCalledWith('/server/tunnel', {
+      mode: 'external',
+      url: 'https://x.example'
+    })
+    expect(result.current.shareUrl).toBe('https://x.example#token=private')
+  })
+  it('does not load while its popover is closed', () => {
+    const previous = invoke.mock.calls.length
+    renderHook(() => useTunnelAddress(false))
+    expect(invoke.mock.calls.length).toBe(previous)
   })
 })

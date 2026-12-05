@@ -181,8 +181,8 @@ fn oauth_redirect_base(addr: SocketAddr) -> String {
 /// on exit. The desktop-hosted shared-live path calls [`serve_router`] directly
 /// and must NOT kill the desktop's live agents — see [`serve_router`].
 ///
-/// `remote_listeners` (`--desktop`) attaches the remote access controls
-/// ([`listeners_api`]) to the relay; they stop before the agents do.
+/// Remote access controls ([`listeners_api`]) are attached to every standalone
+/// server without starting a listener; they stop before the agents do.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     acp: Arc<AcpManager>,
@@ -198,9 +198,9 @@ pub async fn serve(
     acp_install: Option<Arc<crate::acp::install::AcpInstallService>>,
     store: Arc<WebStore>,
     web_auth: Option<Arc<auth::WebAuth>>,
-    remote_listeners: bool,
+    _remote_listeners: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if remote_listeners {
+    {
         ws_relay.set_listeners(Some(Arc::new(listeners_api::Listeners::new(
             listeners_api::ListenerParts {
                 acp: Arc::clone(&acp),

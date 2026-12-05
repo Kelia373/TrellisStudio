@@ -10,6 +10,9 @@ const { tauriRef, standaloneRef, getServerConfigMock, mockToken } = vi.hoisted((
   mockToken: vi.fn((): string | null => 'tok-abc')
 }))
 
+vi.mock('@/hooks/use-tunnel-address', () => ({
+  useTunnelAddress: () => ({ shareUrl: null, loading: false, error: null })
+}))
 vi.mock('@/lib/tauri-runtime', () => ({
   isTauriContext: () => tauriRef.current
 }))

@@ -138,7 +138,14 @@ export function RemoteAccessPopover(): React.JSX.Element {
           <TunnelAddressSettings
             running={isRunning}
             {...tunnel}
-            onSave={(mode) => tunnel.save(mode, allowWritesChoice)}
+            onSave={async (mode) => {
+              setRemoteBusy(true)
+              try {
+                await tunnel.save(mode, allowWritesChoice)
+              } finally {
+                setRemoteBusy(false)
+              }
+            }}
             onRetry={tunnel.retry}
           />
 
