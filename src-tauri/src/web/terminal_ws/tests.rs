@@ -1477,6 +1477,42 @@ async fn view_only_terminal_connection_is_refused_every_mutation() {
 }
 
 #[tokio::test]
+async fn view_only_policy_denies_remote_token_terminal_input_but_not_host_local_input() {
+    let state = gate_test_state(None);
+    let (tx, _rx) = mpsc::channel(8);
+    let mut policy = capability_policy([127, 0, 0, 1], true, false);
+    policy.token_gated = true;
+    let mut ctx = gate_test_ctx(true);
+    ctx.authorize("t1");
+    let input = || {
+        gate_request(
+            "w",
+            "write",
+            json!({ "terminalId": "t1", "data": "echo hello\n" }),
+        )
+    };
+
+    ctx.capabilities = policy.resolve_with_policy(
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let refused = handle(input(), &state, &tx, &mut ctx)
+        .await
+        .expect_err("remote-token terminal input");
+    assert_eq!(refused.0, "FORBIDDEN");
+
+    ctx.capabilities = policy.resolve_with_policy(
+        true,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let outcome = handle(input(), &state, &tx, &mut ctx).await;
+    assert!(
+        !matches!(&outcome, Err((code, _)) if *code == "FORBIDDEN"),
+        "the verified host-local desktop channel may still type: {outcome:?}"
+    );
+}
+
+#[tokio::test]
 async fn write_capable_terminal_connection_passes_the_capability_gate() {
     let state = gate_test_state(None);
     let (tx, _rx) = mpsc::channel(8);
@@ -1543,6 +1579,7 @@ fn serve_carrier(state: &crate::web::ws::AppState) -> (Peer, tokio::task::JoinHa
         carrier,
         state.clone(),
         SocketAddr::from(([127, 0, 0, 1], 0)),
+        false,
     ));
     (peer, task)
 }

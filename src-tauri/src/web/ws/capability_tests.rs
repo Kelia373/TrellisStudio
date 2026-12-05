@@ -204,6 +204,47 @@ async fn send_prompt_fast_path_enforces_the_capability_check() {
     assert!(rx.try_recv().is_err(), "no turn was started");
 }
 
+#[test]
+fn view_only_policy_denies_a_remote_token_prompt_but_not_the_host_local_channel() {
+    let mut policy = test_policy([127, 0, 0, 1], true, false);
+    policy.token_gated = true;
+    let prompt = frame(
+        "p",
+        "send_prompt",
+        json!({"agentId":"a","sessionId":"s","prompt":"hi"}),
+    );
+    let mut identity = Some(ClientIdentity {
+        device_id: "phone".into(),
+        client_instance_id: "tab".into(),
+    });
+
+    let mut remote = ConnectionAccess::granted_with_policy(
+        policy,
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let mut authed = true;
+    let reply = handle_sync_with_access(&prompt, &mut authed, &mut identity, &mut remote, None);
+    assert_eq!(
+        code(&reply),
+        "forbidden",
+        "a loopback peer bearing only the remote token is reverse-proxy indistinguishable"
+    );
+
+    let mut desktop = ConnectionAccess::granted_with_policy(
+        policy,
+        true,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+    );
+    let mut authed = true;
+    let reply = handle_sync_with_access(&prompt, &mut authed, &mut identity, &mut desktop, None);
+    assert_ne!(
+        code(&reply),
+        "forbidden",
+        "the verified host-local desktop channel may still prompt"
+    );
+}
+
 /// A refusal happens ahead of admission: a view-only connection's mutation
 /// with a `commandId` leaves no ledger entry, so the same id stays free for a
 /// connection that may write.

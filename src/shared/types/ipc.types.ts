@@ -712,6 +712,9 @@ export interface VisibilityApi {
 /** Network bind scope for the embedded remote terminal server. */
 export type RemoteBindMode = 'localhost' | 'all'
 
+/** Administrator remote-access policy pinned when the host started. */
+export type RemotePolicy = 'unrestricted' | 'view-only' | 'off'
+
 // Remote terminal server status (mirrors Rust remote::RemoteStatus)
 export interface RemoteStatus {
   /** Persisted selection and load failure are included in status replies. */
@@ -731,6 +734,8 @@ export interface RemoteStatus {
    * terminals, edit files); `false` when view-only or stopped.
    */
   allowWrites: boolean
+  /** Administrator policy the host pinned at startup. */
+  remotePolicy: RemotePolicy
 }
 
 export type TunnelMode =

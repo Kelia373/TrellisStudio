@@ -56,6 +56,7 @@ use crate::acp::{AcpCatalogService, AcpInstallService, AcpManager};
 use crate::pty::PtyManager;
 use crate::web::auth::{self, WebAuth, WebAuthOrigin, WebAuthResolution};
 use crate::web::host_allow::HostAllowList;
+use crate::web::host_policy;
 use crate::web::sink::WsRelaySink;
 use crate::web::store::WebStore;
 use crate::web::{serve_router, ProjectRegistry, ServerConfig};
@@ -200,6 +201,8 @@ pub struct RemoteStatus {
     /// `true` while running in [`RemoteAccess::FullControl`]: remote clients
     /// may mutate host state. `false` when view-only or stopped.
     pub allow_writes: bool,
+    /// Administrator remote-access policy pinned at host startup.
+    pub remote_policy: host_policy::RemotePolicy,
 }
 
 impl std::fmt::Debug for RemoteStatus {
@@ -212,6 +215,7 @@ impl std::fmt::Debug for RemoteStatus {
             .field("bind_host", &self.bind_host)
             .field("tunnel_url", &self.tunnel_url.as_ref().map(|_| "***"))
             .field("allow_writes", &self.allow_writes)
+            .field("remote_policy", &self.remote_policy)
             .finish()
     }
 }
@@ -226,6 +230,7 @@ impl RemoteStatus {
             bind_host: None,
             tunnel_url: None,
             allow_writes: false,
+            remote_policy: host_policy::current(),
         }
     }
 
@@ -252,6 +257,7 @@ impl RemoteStatus {
             bind_host: Some(bind_mode.display_host().to_string()),
             tunnel_url,
             allow_writes: access.allows_writes(),
+            remote_policy: host_policy::current(),
         }
     }
 }
@@ -430,6 +436,19 @@ impl RemoteServerState {
         acp_install: Option<Arc<AcpInstallService>>,
         access: RemoteAccess,
     ) -> Result<RemoteStatus, String> {
+        let policy = host_policy::current();
+        host_policy::ensure_remote_start_allowed(policy).map_err(|error| error.to_string())?;
+        let access = if policy.forces_view_only() {
+            if access.allows_writes() {
+                warn!(
+                    target: "termul::remote::host",
+                    "administrator policy caps remote access at view-only; full-control request denied"
+                );
+            }
+            RemoteAccess::ViewOnly
+        } else {
+            access
+        };
         // The built-in cloudflared quick-tunnel forwards to localhost, so the
         // desktop-hosted server always binds localhost regardless of the
         // caller's bind mode — the LAN `all` mode is removed from the popover

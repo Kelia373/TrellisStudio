@@ -6,10 +6,11 @@ import { ToolStrip } from '@/components/shell/tool-strip/ToolStrip'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useIsStandaloneServer } from '@/hooks/use-is-standalone-server'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { useTunnelAddress } from '@/hooks/use-tunnel-address'
 import { logFrontendError } from '@/lib/log-api'
 import { shareLinkAllowsWrites } from '@/lib/server-qr-url'
-import { isTauriContext } from '@/lib/tauri-runtime'
+import { isTauriContext, retryServerRemotePolicy } from '@/lib/tauri-runtime'
 import { webSetupApi } from '@/lib/web-setup-api'
 
 /**
@@ -36,6 +37,7 @@ function ServerQrPopoverInner(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const admitsWrites = useServerAdmitsRemoteWrites()
+  const remotePolicy = useServerRemotePolicy()
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt intentionally re-runs the load (Try again button)
   useEffect(() => {
@@ -109,10 +111,12 @@ function ServerQrPopoverInner(): React.JSX.Element {
             loading={loading || (tunnel.loading && !tunnel.error)}
             error={error ?? tunnel.error}
             onRetry={() => {
+              retryServerRemotePolicy()
               setAttempt((n) => n + 1)
               tunnel.retry()
             }}
             allowWrites={allowWrites}
+            remotePolicy={remotePolicy === 'unresolved' ? 'off' : remotePolicy}
           />
         </div>
       </PopoverContent>

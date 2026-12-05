@@ -7,6 +7,7 @@ use super::*;
 use crate::web::capabilities::{
     ws_request_permitted, ws_request_requirement, Capabilities, CapabilityPolicy, Requirement,
 };
+use crate::web::host_policy;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ConnectionAccess {
@@ -39,6 +40,11 @@ impl ConnectionAccess {
         self.capabilities
     }
 
+    /// Whether the administrator policy lets this origin authenticate remotely.
+    pub(super) fn token_auth_allowed(&self) -> bool {
+        host_policy::token_auth_allowed(self.policy.peer, self.policy.proxied)
+    }
+
     /// The connection's own id: ticket answers (first-wins) are attributed to
     /// it regardless of which sessions the connection subscribed to.
     pub(super) fn connection_id(&self) -> ClientId {
@@ -50,6 +56,18 @@ impl ConnectionAccess {
     pub(super) fn granted(policy: CapabilityPolicy) -> Self {
         let mut access = Self::new(policy);
         access.capabilities = policy.resolve(false);
+        access
+    }
+
+    /// An authenticated access under an explicit administrator policy.
+    #[cfg(test)]
+    pub(super) fn granted_with_policy(
+        policy: CapabilityPolicy,
+        host_credential: bool,
+        remote_policy: host_policy::RemotePolicy,
+    ) -> Self {
+        let mut access = Self::new(policy);
+        access.capabilities = policy.resolve_with_policy(host_credential, remote_policy);
         access
     }
 }

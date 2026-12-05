@@ -39,9 +39,10 @@ import { ServerSetupWizard } from '@/components/setup/ServerSetupWizard'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
+import { useServerRemotePolicy } from '@/hooks/use-server-remote-policy'
 import { logFrontendError } from '@/lib/log-api'
 import { shareLinkAllowsWrites } from '@/lib/server-qr-url'
-import { isTauriContext } from '@/lib/tauri-runtime'
+import { isTauriContext, retryServerRemotePolicy } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { webSetupApi } from '@/lib/web-setup-api'
 
@@ -60,6 +61,7 @@ function ServerSectionInner(): React.JSX.Element {
   const [attempt, setAttempt] = useState(0)
   const tunnel = useTunnelAddress()
   const admitsWrites = useServerAdmitsRemoteWrites()
+  const remotePolicy = useServerRemotePolicy()
   const allowWrites = shareLinkAllowsWrites({
     origin: typeof window !== 'undefined' ? window.location.origin : '',
     hostname: typeof window !== 'undefined' ? window.location.hostname : '',
@@ -128,6 +130,7 @@ function ServerSectionInner(): React.JSX.Element {
               config={config}
               lanHost={lanHost}
               allowWrites={allowWrites}
+              remotePolicy={remotePolicy === 'unresolved' ? 'off' : remotePolicy}
             />
           </div>
         </SettingsGroup>
@@ -151,7 +154,10 @@ function ServerSectionInner(): React.JSX.Element {
                 type="button"
                 size="xs"
                 variant="secondary"
-                onClick={() => setAttempt((n) => n + 1)}
+                onClick={() => {
+                  retryServerRemotePolicy()
+                  setAttempt((n) => n + 1)
+                }}
               >
                 Try again
               </Button>

@@ -210,6 +210,15 @@ pub async fn http_send(config: &Config, request: &HttpRequest) -> Result<Value, 
     if let Some(id) = &request.command_id {
         headers.set(COMMAND_ID_HEADER, id).map_err(js)?;
     }
+    if let Some(host_local) = config
+        .host_local
+        .as_ref()
+        .and_then(|credential| credential.read())
+    {
+        headers
+            .set(troupe_protocol::HOST_LOCAL_HEADER, &host_local)
+            .map_err(js)?;
+    }
     let init = RequestInit::new();
     init.set_method(request.method.as_str());
     if let (Some(body), Method::Post | Method::Put) = (&request.body, request.method) {
@@ -259,6 +268,15 @@ pub async fn http_send_ndjson(
     }
     if let Some(id) = &request.command_id {
         headers.set(COMMAND_ID_HEADER, id).map_err(js)?;
+    }
+    if let Some(host_local) = config
+        .host_local
+        .as_ref()
+        .and_then(|credential| credential.read())
+    {
+        headers
+            .set(troupe_protocol::HOST_LOCAL_HEADER, &host_local)
+            .map_err(js)?;
     }
     let init = RequestInit::new();
     init.set_method(Method::Post.as_str());
