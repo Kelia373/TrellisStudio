@@ -8887,6 +8887,7 @@ dependencies = [
 name = "termul-manager"
 version = "0.6.0"
 dependencies = [
+ "aes-gcm",
  "agent-client-protocol",
  "anyhow",
  "async-process",
@@ -8906,6 +8907,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "gtk",
+ "hkdf 0.12.4",
  "hmac 0.13.0",
  "javascriptcore-rs",
  "keyring 3.6.3",
@@ -8921,6 +8923,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
+ "p256",
  "parking_lot",
  "percent-encoding",
  "portable-pty",

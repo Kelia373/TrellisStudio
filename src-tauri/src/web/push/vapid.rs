@@ -1,6 +1,6 @@
 use std::{fs::{self, OpenOptions}, io::Write, path::Path, time::{SystemTime, UNIX_EPOCH}};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use p256::{ecdsa::{signature::Signer, Signature, SigningKey}, pkcs8::{DecodePrivateKey, EncodePrivateKey}, elliptic_curve::rand_core::OsRng};
+use p256::{ecdsa::{signature::Signer, Signature, SigningKey}, pkcs8::{DecodePrivateKey, EncodePrivateKey}, elliptic_curve::Generate};
 use serde::{Deserialize, Serialize};
 use super::Error;
 
@@ -19,7 +19,7 @@ pub struct VapidKey { key: SigningKey, subject: String }
 
 impl VapidKey {
     pub fn public_key(&self) -> String {
-        B64.encode(self.key.verifying_key().to_encoded_point(false).as_bytes())
+        B64.encode(self.key.verifying_key().to_sec1_point(false).as_bytes())
     }
 
     pub fn load_or_create(state: &Path, subject: &str) -> Result<Self, Error> {
@@ -29,9 +29,9 @@ impl VapidKey {
         fs::create_dir_all(&dir)?;
         let path = dir.join("vapid.json");
         if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            let key = SigningKey::random(&mut OsRng);
+            let key = SigningKey::generate();
             let stored = Stored { version: 1, private_pkcs8: B64.encode(key.to_pkcs8_der()?.as_bytes()), subject: subject.into() };
-            let temp = dir.join(format!(".vapid-{}.tmp", B64.encode(key.verifying_key().to_encoded_point(false).as_bytes())));
+            let temp = dir.join(format!(".vapid-{}.tmp", B64.encode(key.verifying_key().to_sec1_point(false).as_bytes())));
             let mut opts = OpenOptions::new();
             opts.write(true).create_new(true);
             #[cfg(unix)] {
