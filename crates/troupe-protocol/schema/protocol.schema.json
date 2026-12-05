@@ -546,7 +546,7 @@
           "minimum": 0
         }
       },
-      "required": ["clientInstanceId", "protocolVersion", "version"],
+      "required": ["protocolVersion", "version", "clientInstanceId"],
       "type": "object"
     },
     "DeviceAuthenticateReply": {
@@ -2744,7 +2744,7 @@
           "$ref": "#/$defs/AuthChallenge"
         }
       },
-      "required": ["payload", "type"]
+      "required": ["type", "payload"]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
