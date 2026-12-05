@@ -89,6 +89,9 @@ pub struct Listeners {
     /// The LAN listener; its lock also serializes every operation.
     lan: Mutex<Option<Lan>>,
     tunnel: RemoteServerState,
+    /// An external reverse proxy needs no auxiliary listener or child process;
+    /// this is its advertised bare public URL while enabled.
+    external_tunnel: std::sync::Mutex<Option<String>>,
 }
 
 /// The LAN listener as the settings page shows it. `urls` carry the token
@@ -171,6 +174,7 @@ impl Listeners {
             parts,
             lan: Mutex::new(None),
             tunnel: RemoteServerState::new(),
+            external_tunnel: std::sync::Mutex::new(None),
         }
     }
 
@@ -195,6 +199,8 @@ impl Listeners {
 
     fn status_with(&self, lan: Option<&Lan>) -> ListenersStatus {
         let tunnel = self.tunnel.status();
+        let external = self.external_url();
+        let external_enabled = external.is_some();
         let mode = TunnelMode::load(&self.parts.state_dir);
         ListenersStatus {
             tunnel_config_error: mode.as_ref().err().map(|error| error.to_string()),
@@ -206,10 +212,23 @@ impl Listeners {
                     .map(|url| lan.auth.share_url(url))
                     .collect(),
             }),
-            tunnel: tunnel.tunnel_url,
-            tunnel_running: tunnel.running,
+            tunnel: external.or(tunnel.tunnel_url),
+            tunnel_running: external_enabled || tunnel.running,
             remote_writes: self.access().allows_writes(),
         }
+    }
+
+    fn external_url(&self) -> Option<String> {
+        self.external_tunnel.lock().unwrap().clone()
+    }
+
+    fn set_external_url(&self, url: Option<String>) {
+        *self.external_tunnel.lock().unwrap() = url;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tunnel_listener_running_for_test(&self) -> bool {
+        self.tunnel.status().running
     }
 
     /// Bind the LAN listener on `0.0.0.0:port` (`0` picks a free port). A
@@ -330,6 +349,22 @@ impl Listeners {
             }
             let _ = self.tunnel.stop().await;
         }
+        if matches!(mode, TunnelMode::External { .. }) {
+            if self.tunnel.status().running {
+                let _ = self.tunnel.stop().await;
+            }
+            let url = mode
+                .public_url()
+                .map_err(RemoteStartError::Operation)?
+                .ok_or_else(|| {
+                    RemoteStartError::Operation(
+                        "external tunnel mode reported no URL".to_string(),
+                    )
+                })?;
+            self.set_external_url(Some(url));
+            return Ok(self.status_with(lan.as_ref()));
+        }
+        self.set_external_url(None);
         self.open_tunnel(&mode).await?;
         Ok(self.status_with(lan.as_ref()))
     }
@@ -405,7 +440,9 @@ impl Listeners {
     /// preview sessions.
     pub async fn stop_tunnel(&self) -> ListenersStatus {
         let lan = self.lan.lock().await;
-        if self.tunnel.stop().await.is_ok() {
+        let external_was_enabled = self.external_url().is_some();
+        self.set_external_url(None);
+        if self.tunnel.stop().await.is_ok() || external_was_enabled {
             close_previews();
         }
         info!(target: "termul::web::listeners", "tunnel off");
@@ -462,6 +499,7 @@ impl Listeners {
         if let Some(running) = self.lan.lock().await.take() {
             stop_lan(running).await;
         }
+        self.set_external_url(None);
         let _ = self.tunnel.stop().await;
         close_previews();
     }
