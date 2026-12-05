@@ -679,8 +679,8 @@ pub fn tab_title(s: &State, tab: &Tab) -> Option<String> {
     if let Some(title) = nonempty(index_title) {
         return Some(title);
     }
-    if let Some(title) = s.chats.get(session_id).and_then(|chat| nonempty(Some(chat.title.as_str()))) {
-        return Some(title);
+    if let Some(title) = s.chats.get(session_id).and_then(model::chats::Chat::named_title) {
+        return Some(title.to_owned());
     }
     Some(s.shown_agent_name(&crate::composer::Host::Chat(session_id.to_owned())).unwrap_or_else(|| "Agent Chat".to_owned()))
 }

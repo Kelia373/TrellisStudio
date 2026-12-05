@@ -197,3 +197,27 @@ fn a_busy_chat_that_needs_you_keeps_the_live_edge_under_the_needs_you_dot() {
         Some("My Chat, Needs you")
     );
 }
+
+fn a11y_find<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+    if node.get("key").and_then(Value::as_str) == Some(key) {
+        return Some(node);
+    }
+    node.get("children")?.as_array()?.iter().find_map(|child| a11y_find(child, key))
+}
+
+#[test]
+fn the_status_live_region_reaches_the_accessibility_tree_outside_the_tab() {
+    // A `tab` is one leaf control that already says its status, so a live region inside it,
+    // or one at zero opacity, would be pruned and never announce a background turn.
+    let rt = fixture(ChatTab {
+        status: ChatTabStatus::NeedsYou,
+        busy: true,
+        closed: false,
+    });
+    let tree = rt.accessibility_json();
+    let live = a11y_find(&tree, "tab-status-live-chat-s1").expect("the live region is in the accessibility tree");
+    assert_eq!(live.get("role").and_then(Value::as_str), Some("status"));
+    assert_eq!(live.get("name").and_then(Value::as_str), Some("Needs you"));
+    let tab = a11y_find(&tree, "tab-chat-s1").expect("the tab");
+    assert!(a11y_find(tab, "tab-status-live-chat-s1").is_none(), "it is not inside the tab");
+}

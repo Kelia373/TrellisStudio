@@ -462,6 +462,7 @@ fn tab_bar<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, leading: Vec<El>, layer: &
         .pr(6.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.colors.border)
         .children(leading)
+        .children(leaf.tabs.iter().filter_map(|tab| chrome::chat_status_live(ctx, tab)))
         .child(
             row()
                 .grow(1.0)

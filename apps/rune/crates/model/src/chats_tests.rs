@@ -33,3 +33,16 @@ fn a_removed_chat_leaves_the_lists() {
     assert_eq!(chats.of_project("matrix-alpha").count(), 1);
     assert!(chats.get("new").is_none());
 }
+
+#[test]
+fn a_null_or_placeholder_title_is_not_a_name() {
+    let chats: Vec<Chat> = serde_json::from_value(serde_json::json!([
+        { "sessionId": "a", "title": null },
+        { "sessionId": "b", "title": "  " },
+        { "sessionId": "c", "title": "Fix the login form" }
+    ]))
+    .unwrap();
+    assert_eq!(chats[0].title, UNTITLED_HOST_TITLE, "null reads as the host's placeholder");
+    let named: Vec<Option<&str>> = chats.iter().map(Chat::named_title).collect();
+    assert_eq!(named, [None, None, Some("Fix the login form")]);
+}

@@ -136,6 +136,24 @@ fn chat_status<S>(ctx: &Ctx<'_, S>, tab: &Tab) -> Option<El> {
     )
 }
 
+/// A chat tab's persistent live region (`role="status"`), announcing status changes on a
+/// background tab without focus. It sits beside the tab list, not inside the tab: a `tab` is
+/// one leaf control whose name already says the status, so a child there is pruned from the
+/// accessibility tree. It paints nothing, so it needs no opacity (zero opacity also prunes it).
+pub(super) fn chat_status_live<S>(ctx: &Ctx<'_, S>, tab: &Tab) -> Option<El> {
+    if !matches!(tab, Tab::AgentChat { .. }) {
+        return None;
+    }
+    let status = (ctx.chat_tab)(tab).status;
+    Some(
+        el().key(format!("tab-status-live-{}", tab.id()))
+            .role("status")
+            .label(status.label().unwrap_or_default())
+            .size(1.0, 1.0)
+            .pin(None, None, Some(0.0), Some(0.0)),
+    )
+}
+
 pub(super) fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab, layer: &mut Vec<El>) -> El {
     let t = ctx.t;
     let c = &t.colors;
@@ -287,16 +305,6 @@ pub(super) fn tab_chrome<S: 'static>(ctx: &Ctx<'_, S>, leaf: &Leaf, tab: &Tab, l
                 .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, c.primary), (1.0, c.primary.alpha(0.0))])
                 .pin(Some(4.0), None, Some(4.0), Some(0.0))
                 .a11y_hidden(),
-        );
-    }
-    if matches!(tab, Tab::AgentChat { .. }) {
-        chrome = chrome.child(
-            el().key(format!("tab-status-live-{}", tab.id()))
-                .role("status")
-                .label(status_label.unwrap_or_default())
-                .size(1.0, 1.0)
-                .opacity(0.0)
-                .pin(None, None, Some(0.0), Some(0.0)),
         );
     }
     if dragging {
