@@ -9,7 +9,7 @@ use model::acp::mention_transcript::{self, Plan, TRANSCRIPT_TAIL_LIMIT};
 use model::acp::types::{ChatMessage, Object};
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsRequestType};
-use ui::composer::ChatContexts;
+use ui::composer::{Attachment, ChatContexts};
 use ui::composer::field;
 
 use crate::State;
@@ -23,6 +23,8 @@ pub(crate) struct MentionRead {
     seq: u64,
     /// The draft's token text when Send was pressed; a later edit cancels the send.
     token_text: String,
+    /// The draft's attachments then; a change cancels the send too.
+    attachments: Vec<Attachment>,
     refs: Vec<(String, String)>,
     plans: BTreeMap<String, Plan>,
     /// Each chain member's durable tail: `None` while asked, then the records (or `None`).
@@ -76,9 +78,10 @@ impl State {
         let seq = self.composer.mention_read_seq;
         log::info!("[mention] reading {} mentioned chat transcript(s) before Send", reads.len());
         let members: Vec<String> = reads.keys().cloned().collect();
+        let attachments = self.draft(host).map(|d| d.attachments.clone()).unwrap_or_default();
         self.composer.mention_reads.insert(
             host.clone(),
-            MentionRead { seq, token_text: token_text.to_owned(), refs, plans, reads, ready: None },
+            MentionRead { seq, token_text: token_text.to_owned(), attachments, refs, plans, reads, ready: None },
         );
         for member in members {
             let payload = json!({ "sessionId": member, "limit": TRANSCRIPT_TAIL_LIMIT });
@@ -106,9 +109,12 @@ impl State {
         }
         let reads: BTreeMap<String, Option<Records>> = read.reads.iter().map(|(k, v)| (k.clone(), v.clone().flatten())).collect();
         let (refs, plans, token_text) = (read.refs.clone(), read.plans.clone(), read.token_text.clone());
+        let attachments = read.attachments.clone();
         let contexts = self.build_mention_contexts(&refs, &plans, &reads);
-        let now = self.draft(&host).map(|d| field::doc_of(&d.edit).display_text());
-        if now.as_deref() != Some(token_text.as_str()) {
+        let unchanged = self
+            .draft(&host)
+            .is_some_and(|d| field::doc_of(&d.edit).display_text() == token_text && d.attachments == attachments);
+        if !unchanged {
             log::info!("[mention] the draft changed while mentioned chats were read; Send dropped");
             self.composer.mention_reads.remove(&host);
             return;
@@ -117,6 +123,15 @@ impl State {
             read.ready = Some(contexts);
         }
         self.composer_send(&host);
+    }
+
+    /// Dismissing the launcher drops a launch Send still waiting on transcripts.
+    pub(crate) fn cancel_launcher_mention_reads(&mut self) {
+        let before = self.composer.mention_reads.len();
+        self.composer.mention_reads.retain(|host, _| !matches!(host, Host::Launcher(_)));
+        if self.composer.mention_reads.len() != before {
+            log::info!("[mention] the launcher closed; its waiting Send was dropped");
+        }
     }
 
     fn build_mention_contexts(

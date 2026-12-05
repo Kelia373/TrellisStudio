@@ -114,3 +114,10 @@ fn conversation_context_names_the_chat_and_keeps_the_last_reply_whole() {
     let empty = build_conversation_context("Empty", &[], &[], None);
     assert_eq!(empty, "Transcript of the Troupe chat \"Empty\" with an agent, attached by the user as context.\n\n(This chat has no messages yet.)");
 }
+
+#[test]
+fn an_empty_live_list_is_not_the_chats_history() {
+    let mut state = State::default();
+    state.messages.insert("a".into(), Vec::new());
+    assert_eq!(plan(&state, "a"), Plan::Read { members: vec!["a".into()], read: vec!["a".into()] });
+}

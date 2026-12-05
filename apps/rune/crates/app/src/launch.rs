@@ -148,6 +148,7 @@ impl State {
             json!({ "config": config, "projectId": project_id })
         };
         let launch = Launch { project_id: project_id.clone(), config_id, cwd, send, pane, spawn, worktree_progress: None, worktree, handoff: None };
+        self.composer.launch_chats = chats;
         // The project folder's warm session becomes the chat, as `AgentLauncher` claims it
         // before `launchChat`: starting another agent would leave the warm one idle.
         if !quick
@@ -470,7 +471,8 @@ impl State {
         }
         let Some(draft) = self.draft(&host) else { return Ok(None) };
         let doc = field::doc_of(&draft.edit);
-        Ok(ui::composer::compose(&doc, &[], None, &draft.attachments).ok().flatten())
+        let chats = self.composer.launch_chats.as_ref();
+        Ok(ui::composer::compose(&doc, &[], chats, &draft.attachments).ok().flatten())
     }
 
     fn dispatch_launch(&mut self, session_id: String, send: Send) {

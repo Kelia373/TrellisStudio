@@ -152,6 +152,8 @@ pub struct ComposerUi {
     /// Transcript reads a Send of `@conversation` pills waits on, by composer.
     pub(crate) mention_reads: BTreeMap<Host, crate::composer_mention_contexts::MentionRead>,
     pub(crate) mention_read_seq: u64,
+    /// The running launch's mentioned-chat contexts, for its image relink.
+    pub(crate) launch_chats: Option<ui::composer::ChatContexts>,
     pub agents: Vec<AgentConfig>,
     /// The `acp/agents` read came back (even empty): the selector shows, with its setup list.
     pub agents_read: bool,

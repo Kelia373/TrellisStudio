@@ -112,3 +112,40 @@ fn an_edit_while_reading_drops_the_send_and_keeps_the_draft() {
     assert!(prompts(&s).is_empty());
     assert!(s.draft(&host).is_some_and(|d| d.edit.text.ends_with(" more")));
 }
+
+#[test]
+fn an_attachment_change_while_reading_drops_the_send() {
+    let (mut s, host) = mentioning();
+    s.composer_send(&host);
+    let call = tail_reads(&s)[0].0;
+    s.draft_mut(&host).attachments.push(ui::composer::Attachment::FileRef {
+        id: "/w/a.txt".into(),
+        name: "a.txt".into(),
+        mime_type: "text/plain".into(),
+        path: "/w/a.txt".into(),
+        preview_url: None,
+        app_owned_temp: false,
+    });
+    s.apply(Output::Reply { call, result: Ok(Some(payload())) });
+    assert!(prompts(&s).is_empty());
+    assert_eq!(s.draft(&host).map(|d| d.attachments.len()), Some(1), "the draft is kept");
+}
+
+#[test]
+fn dismissing_the_launcher_drops_its_waiting_send() {
+    let mut s = loaded();
+    let host = Host::Launcher("p-a".into());
+    let draft = s.draft_mut(&host);
+    draft.edit.insert("see @");
+    let t = trigger(&draft.edit).expect("mention");
+    put_pill(&mut draft.edit, t.range, &Pill::Conversation { title: "Build fix".into(), session_id: "chat-2".into() });
+    assert!(matches!(
+        s.mention_contexts(&host, &ui::composer::field::doc_of(&s.draft(&host).expect("draft").edit).display_text()),
+        crate::composer_mention_contexts::MentionContexts::Waiting
+    ));
+    let call = tail_reads(&s)[0].0;
+    s.cancel_launcher_mention_reads();
+    s.apply(Output::Reply { call, result: Ok(Some(payload())) });
+    assert!(s.composer.launching.is_none(), "a late reply starts nothing");
+    assert!(s.composer.mention_reads.is_empty());
+}

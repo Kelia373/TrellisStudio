@@ -166,7 +166,8 @@ fn own_turns(state: &State, id: &str) -> Option<Transcript> {
 /// provably covers every ancestor, else the members and which of them to read.
 pub fn plan(state: &State, id: &str) -> Plan {
     let members = project_scoped_members(&state.session_index, id);
-    if let Some(loaded) = state.messages.get(id).filter(|_| !replaying(state, id)) {
+    // An empty live list (a cleared or failed reopen) is not the chat's history: read it.
+    if let Some(loaded) = state.messages.get(id).filter(|m| !m.is_empty() && !replaying(state, id)) {
         // A live switch re-splices the previous target's list, so an earlier hop's band nests
         // (`switch-splice:B:switch-splice:A:<id>`).
         let covers = members.iter().filter(|m| *m != id).all(|ancestor| {
