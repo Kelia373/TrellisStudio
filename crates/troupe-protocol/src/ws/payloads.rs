@@ -437,6 +437,7 @@ pub struct AuthChallenge {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAuthenticatePayload {
+    pub protocol_version: u32,
     pub version: u32,
     pub client_instance_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

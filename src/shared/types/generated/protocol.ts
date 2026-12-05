@@ -259,6 +259,7 @@ export type DeviceAuthenticatePayload = {
   signature?: string
   token?: string
   version: number
+  protocolVersion: number
 }
 
 export type DeviceAuthenticateReply = {

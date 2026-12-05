@@ -539,9 +539,14 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "protocolVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
-      "required": ["version", "clientInstanceId"],
+      "required": ["version", "clientInstanceId", "protocolVersion"],
       "type": "object"
     },
     "DeviceAuthenticateReply": {
