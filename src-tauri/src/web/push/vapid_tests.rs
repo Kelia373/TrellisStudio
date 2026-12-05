@@ -45,3 +45,13 @@ fn existing_key_is_never_replaced() {
     VapidKey::load_or_create(dir.path(), "mailto:b@example.com").unwrap();
     assert_eq!(std::fs::read(path).unwrap(), before);
 }
+
+#[cfg(unix)]
+#[test]
+fn loose_mode_rejected() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    VapidKey::load_or_create(dir.path(), "mailto:a@example.com").unwrap();
+    std::fs::set_permissions(dir.path().join("remote/vapid.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(VapidKey::load_or_create(dir.path(), "mailto:a@example.com").err().unwrap().downcast_ref::<PersistenceError>(), Some(PersistenceError::UnsafeFile)));
+}

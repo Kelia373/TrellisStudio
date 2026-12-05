@@ -1,4 +1,4 @@
-use std::{fs::{self, OpenOptions}, io::Write, path::Path, time::{SystemTime, UNIX_EPOCH}};
+use std::{fs::{self, OpenOptions}, io::{Read, Write}, path::Path, time::{SystemTime, UNIX_EPOCH}};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use p256::{ecdsa::{signature::Signer, Signature, SigningKey}, pkcs8::{DecodePrivateKey, EncodePrivateKey}, elliptic_curve::Generate};
 use serde::{Deserialize, Serialize};
@@ -55,13 +55,28 @@ impl VapidKey {
             let _ = fs::remove_file(temp);
             result?;
         }
-        let metadata = fs::symlink_metadata(&path)?;
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = opts.open(&path).map_err(|e| {
+            #[cfg(unix)]
+            if e.raw_os_error() == Some(libc::ELOOP) { return Error::from(PersistenceError::UnsafeFile); }
+            Error::from(e)
+        })?;
+        let metadata = file.metadata()?;
         if !metadata.is_file() { return Err(PersistenceError::UnsafeFile.into()); }
         #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o077 != 0 { return Err(PersistenceError::UnsafeFile.into()); }
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if metadata.permissions().mode() & 0o777 != 0o600 || metadata.uid() != unsafe { libc::geteuid() } {
+                return Err(PersistenceError::UnsafeFile.into());
+            }
         }
-        let stored: Stored = serde_json::from_slice(&fs::read(path)?).map_err(|_| PersistenceError::Corrupt)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let stored: Stored = serde_json::from_slice(&bytes).map_err(|_| PersistenceError::Corrupt)?;
         if stored.version != 1 { return Err(PersistenceError::UnknownVersion.into()); }
         Ok(Self { key: SigningKey::from_pkcs8_der(&B64.decode(stored.private_pkcs8).map_err(|_| PersistenceError::Corrupt)?).map_err(|_| PersistenceError::Corrupt)?, subject: stored.subject })
     }
