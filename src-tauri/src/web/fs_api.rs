@@ -33,7 +33,7 @@ pub(crate) use precondition::Expected;
 pub(crate) use precondition::{sha256_hex, write_checked, write_unchecked, CheckedWrite};
 
 use crate::trackers::git_tracker::GitTracker;
-use crate::web::capabilities::{write_decision, WriteDecision, WriteFlags};
+use crate::web::capabilities::{WriteDecision, WriteFlags};
 use crate::web::command_ledger::{fingerprint_of, no_entity, run_http, COMMAND_ID_HEADER};
 use crate::web::ws::AppState;
 
@@ -246,12 +246,32 @@ pub(super) fn check_local_only<T>(
     shared_live_writes_denied: bool,
     route: &str,
 ) -> Option<IpcBody<T>> {
-    let decision = write_decision(
+    check_local_only_with_policy(
+        peer,
+        allow_remote_writes,
+        shared_live_writes_denied,
+        crate::web::host_policy::current(),
+        route,
+    )
+}
+
+fn check_local_only_with_policy<T>(
+    peer: SocketAddr,
+    allow_remote_writes: bool,
+    shared_live_writes_denied: bool,
+    remote_policy: crate::web::host_policy::RemotePolicy,
+    route: &str,
+) -> Option<IpcBody<T>> {
+    let decision = crate::web::capabilities::write_decision_with_policy(
         peer,
         WriteFlags {
             allow_remote_writes,
             shared_live_writes_denied,
         },
+        remote_policy,
+        // HTTP bearer authentication is the remote token, not the host-local
+        // desktop credential proof.
+        false,
     );
     // Durable boundary log (AGENTS.md): refusals, and non-loopback peers
     // ADMITTED by the operator opt-in (the security-relevant event).
@@ -265,7 +285,9 @@ pub(super) fn check_local_only<T>(
             peer = %peer,
             "remote-write guard ADMITTED (--allow-remote-writes)",
         ),
-        WriteDecision::DeniedSharedLive | WriteDecision::DeniedRemotePeer => tracing::warn!(
+        WriteDecision::DeniedSharedLive
+        | WriteDecision::DeniedRemotePeer
+        | WriteDecision::DeniedAdminPolicy => tracing::warn!(
             target: "termul::web::fs_api",
             route = route,
             peer = %peer,

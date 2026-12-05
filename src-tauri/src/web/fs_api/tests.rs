@@ -273,6 +273,21 @@ async fn mkdir_returns_failure_body_on_invalid_path() {
     assert!(body.error.is_some(), "error message must be present");
 }
 
+#[test]
+fn view_only_policy_denies_the_file_write_guard_to_a_remote_token_loopback_peer() {
+    let peer = SocketAddr::from(([127, 0, 0, 1], 54321));
+    let refused = check_local_only_with_policy::<()>(
+        peer,
+        true,
+        false,
+        crate::web::host_policy::RemotePolicy::ViewOnly,
+        "/fs/write",
+    )
+    .expect("remote-token file write must be refused");
+    assert!(!refused.success);
+    assert_eq!(refused.code.as_deref(), Some("FORBIDDEN"));
+}
+
 #[tokio::test]
 async fn write_creates_file() {
     let dir = TempDir::new("write");

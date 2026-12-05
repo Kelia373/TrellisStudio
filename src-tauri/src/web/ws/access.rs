@@ -58,6 +58,18 @@ impl ConnectionAccess {
         access.capabilities = policy.resolve(false);
         access
     }
+
+    /// An authenticated access under an explicit administrator policy.
+    #[cfg(test)]
+    pub(super) fn granted_with_policy(
+        policy: CapabilityPolicy,
+        host_credential: bool,
+        remote_policy: host_policy::RemotePolicy,
+    ) -> Self {
+        let mut access = Self::new(policy);
+        access.capabilities = policy.resolve_with_policy(host_credential, remote_policy);
+        access
+    }
 }
 
 /// The required-capability check run before the post-auth dispatch: `Some`

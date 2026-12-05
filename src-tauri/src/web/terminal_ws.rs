@@ -473,8 +473,11 @@ async fn handle(
                     return Err(("UNAUTHORIZED", "Unauthorized".to_string()));
                 }
             }
+            let host_credential = state.web_auth.as_ref().is_some_and(|gate| {
+                gate.accepts_host_local(request.payload["hostLocalToken"].as_str().unwrap_or(""))
+            });
             ctx.authed = true;
-            ctx.capabilities = ctx.capability_policy.resolve(false);
+            ctx.capabilities = ctx.capability_policy.resolve(host_credential);
             ctx.presence = Some(
                 state
                     .relay
