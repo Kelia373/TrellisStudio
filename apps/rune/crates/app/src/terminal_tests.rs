@@ -342,6 +342,18 @@ fn a_failed_list_preserved_also_respawns_the_restored_tab() {
     assert_eq!(spawn_calls(&s).len(), 1);
 }
 
+#[test]
+fn a_restore_reply_during_a_project_switch_does_not_respawn_in_the_new_project() {
+    let mut s = alpha_with_layout(json!({ "terminals": [{ "id": "pty-1", "name": "x", "cwd": "/saved/dir" }] }));
+    let pane = s.workspace.tree().active_pane_id.clone();
+    s.workspace.step(model::workspace::Event::AddTerminalTab("pty-1".into(), Some(pane)));
+    s.terms.sessions.restore(92, "p-a", "pty-1");
+    // The switch to beta is picked but its workspace has not loaded: alpha is still shown.
+    s.projects.store.active_project_id = "p-b".into();
+    s.terminal_restored(92, Ok(json!({ "projectId": "p-a", "terminals": [] })));
+    assert!(spawn_calls(&s).is_empty(), "no shell spawned under beta with alpha's saved folder");
+}
+
 /// Whether the screen shows `line` (and it is not leaving).
 fn shows(rt: &rune::Runtime<crate::State>, line: &str) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(line))

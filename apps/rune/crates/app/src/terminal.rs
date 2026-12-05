@@ -344,7 +344,13 @@ impl State {
     /// with it): a fresh shell in the same tab, in the folder and shell the saved layout holds
     /// and under the saved name, as React's `restoreFromLayout` re-spawns it.
     fn respawn_restored_terminal(&mut self, project: &str, id: &str) {
-        if self.workspace.project() != Some(project) || self.terms.restarts.values().any(|old| old == id) {
+        // A project switch still loading: the spawn would go to the newly active project while the
+        // workspace still shows this one, and the new PTY would be released on arrival.
+        if self.active_project().map(|p| p.id.as_str()) != Some(project)
+            || self.workspace.project() != Some(project)
+            || self.terms.restarts.values().any(|old| old == id)
+        {
+            log::info!("[term] restored tab not respawned: its project is not the one shown");
             return;
         }
         let Some(pane) = model::workspace::leaves(self.workspace.root())
