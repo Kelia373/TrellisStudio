@@ -166,7 +166,7 @@ where
                 if tx.send(Message::Text(frame.to_string().into())).await.is_err() { event_task.abort(); write_task.abort(); return; }
                 Some(c)
             },
-            Err(_) => { warn!("Signed terminal challenge unavailable"); event_task.abort(); write_task.abort(); return; }
+            Err(_) => { warn!("Signed terminal challenge unavailable"); None }
         },
         None => None,
     };
@@ -439,7 +439,6 @@ async fn handle(
                 let (device, reply) = ctx.challenge.as_mut().ok_or(("AUTH_UNAVAILABLE", "Challenge unavailable".into()))?
                     .authenticate(&payload).map_err(|e| { warn!("Signed terminal challenge refused: {}", e.code()); (e.code(), e.code().to_string()) })?;
                 payload["deviceId"] = json!(device.id);
-                payload["protocolVersion"] = json!(crate::web::ws::WS_PROTOCOL_VERSION);
                 Some((device, reply))
             } else { None };
             // Handshake checks run FIRST (gated and ungated alike) so a stale

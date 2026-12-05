@@ -228,7 +228,7 @@ pub(super) async fn run_relay<S>(
                 if out_tx.enqueue(Outbound::Event(event)).await != EnqueueOutcome::Enqueued { return; }
                 conn.challenge = Some(challenge);
             },
-            Err(_) => { tracing::warn!("Signed challenge unavailable"); return; }
+            Err(_) => { tracing::warn!("Signed challenge unavailable"); }
         }
     }
     let env = HandlerEnv::new(&state, out_tx.clone(), &conn);

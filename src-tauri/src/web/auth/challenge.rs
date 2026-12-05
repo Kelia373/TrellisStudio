@@ -32,6 +32,7 @@ impl Challenge {
     pub fn payload(&self) -> Value { json!({"version":2,"hostId":self.host.id,"publicSpki":self.host.public_spki,"nonce":self.nonce,"expiresAt":self.expires,"carrier":self.carrier}) }
     pub fn authenticate(&mut self, payload: &Value) -> Result<(Device, Value), Error> {
         let registry = DeviceRegistry::load(&self.dir).map_err(|_| Error::Unavailable)?;
+        if registry.identity_generation != self.host.generation { return Err(Error::Unavailable); }
         let device = self.verify(payload, &registry, now())?;
         let reply = json!({"version":2,"host":{"id":self.host.id,"displayName":self.host.display_name,"publicSpki":self.host.public_spki,"generation":self.host.generation},"device":{"id":device.id,"approval":device.approval,"access":device.access}});
         Ok((device, reply))

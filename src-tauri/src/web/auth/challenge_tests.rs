@@ -48,3 +48,11 @@ fn stale_registry_generation_rejects_credential() {
     assert_eq!(loaded.identity_generation, host.generation);
     assert_eq!(challenge.verify(&payload, &loaded, 1).unwrap_err(), Error::UnknownCredential);
 }
+
+#[test]
+fn challenge_from_before_reset_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut challenge = Challenge::new(dir.path().to_path_buf(), "ws").unwrap();
+    HostIdentity::reset(dir.path()).unwrap();
+    assert_eq!(challenge.authenticate(&json!({})).unwrap_err(), Error::Unavailable);
+}

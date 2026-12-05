@@ -343,7 +343,7 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
         if payload["version"].as_u64() != Some(2) { return WsReply::err_with_code(id, "AUTH_VERSION", "Unsupported auth version"); }
         let result = conn.challenge.as_mut().ok_or(crate::web::auth::challenge::Error::Unavailable).and_then(|c| c.authenticate(&payload));
         match result {
-            Ok((device, reply)) => { payload["deviceId"] = json!(device.id); payload["protocolVersion"] = json!(WS_PROTOCOL_VERSION); Some((device, reply)) },
+            Ok((device, reply)) => { payload["deviceId"] = json!(device.id); Some((device, reply)) },
             Err(e) => { warn!(code = e.code(), "Signed challenge refused"); return WsReply::err_with_code(id, e.code(), e.code()); }
         }
     } else { None };
