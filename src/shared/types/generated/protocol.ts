@@ -286,7 +286,14 @@ export type DeviceAuthenticatePayload = {
 }
 
 export type DeviceAuthenticateReply = {
+  /** The six-digit human comparison code when enrollment is pending approval. */
+  approvalCode?: string
   capabilities: DeviceAuthCapabilities
+  /**
+   * The device credential, present only in the enrollment reply after a
+   * pairing-code redemption (including its same-key lost-reply recovery).
+   */
+  credential?: string
   device: AuthDevice
   historyMode?: HistoryMode
   host: AuthHost
@@ -294,6 +301,27 @@ export type DeviceAuthenticateReply = {
   routes?: Array<Route>
   runtimePolicy?: AcpRuntimePolicy
   version: number
+}
+
+/**
+ * `device.paired` event payload. The six-digit approval code is for human
+ * comparison only; it is not an authentication secret.
+ */
+export type DevicePairedEvent = {
+  approvalCode?: string
+  device: DevicePublic
+}
+
+/** The public projection of one paired device: no public key and no credential hash. */
+export type DevicePublic = {
+  access: DeviceAccess
+  approval: DeviceApproval
+  firstSeen: number
+  id: string
+  lastSeen: number
+  name: string
+  platform: string
+  revoked: boolean
 }
 
 /** One debounced batch of changed paths under the project root. */
@@ -337,6 +365,20 @@ export type McpCapabilities = {
   http?: boolean
   sse?: boolean
   [key: string]: unknown
+}
+
+/** `pairing.create` request payload. */
+export type PairingCreatePayload = {
+  access: DeviceAccess
+}
+
+/**
+ * `pairing.create` reply payload. `url` carries the one-time plaintext code
+ * in its fragment and is never logged or replayed by the host.
+ */
+export type PairingCreateReply = {
+  expiresAt: number
+  url: string
 }
 
 /** Lifecycle state of a persisted session. */
@@ -1160,8 +1202,8 @@ export type WsEventBatchFrame = {
 /**
  * The `type` of a `/ws` session log or host control event. `gap` and `heartbeat` name the
  * top-level delivery frames. The host publishes every session-scoped ACP
- * event, so this list also holds the nine types after `heartbeat` that the
- * hand-written `WS_EVENT_TYPES` lacks.
+ * event; the suffix after `heartbeat` holds the remaining session-scoped
+ * and relay-level types that the hand-written `WS_EVENT_TYPES` lacks.
  */
 export type WsEventType =
   | 'agent_spawned'
@@ -1201,6 +1243,7 @@ export type WsEventType =
   | 'antigravity_limit_action'
   | 'authChallenge'
   | 'routes.changed'
+  | 'device.paired'
 
 export const WsEventTypeValues = [
   'agent_spawned',
@@ -1239,7 +1282,8 @@ export const WsEventTypeValues = [
   'codex_limit_action',
   'antigravity_limit_action',
   'authChallenge',
-  'routes.changed'
+  'routes.changed',
+  'device.paired'
 ] as const
 
 /**
@@ -1313,6 +1357,7 @@ export type WsRequestType =
   | 'list_agents'
   | 'authenticate'
   | 'get_auth_status'
+  | 'pairing.create'
   | 'authenticate_agent'
   | 'logout_agent'
   | 'delete_agent_session'
@@ -1445,6 +1490,7 @@ export const WsRequestTypeValues = [
   'list_agents',
   'authenticate',
   'get_auth_status',
+  'pairing.create',
   'authenticate_agent',
   'logout_agent',
   'delete_agent_session',

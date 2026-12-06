@@ -102,6 +102,8 @@ pub(in crate::web::ws) struct ConnState {
     /// The device principal recorded by `authenticate`, distinct from the
     /// tab-scoped client instance id.
     pub(in crate::web::ws) principal: Option<DevicePrincipal>,
+    /// Shared with post-auth request handlers (first authenticate wins).
+    pub(in crate::web::ws) principal_shared: Arc<OnceLock<DevicePrincipal>>,
     /// Shared in-memory registry of a signed-device socket.
     pub(in crate::web::ws) remote_auth: Option<Arc<RemoteAuth>>,
     /// Registered subscriptions, shared with request tasks and the cleanup.
@@ -110,6 +112,10 @@ pub(in crate::web::ws) struct ConnState {
     /// loop, so presence goes away exactly when the connection does.
     presence: Option<PresenceGuard>,
     pub(super) challenge: Option<crate::web::auth::challenge::Challenge>,
+    /// Removes this signed socket from pairing-notice delivery on teardown.
+    pub(in crate::web::ws) trust_registration: Option<crate::web::auth::pairing::TrustSocketRegistration>,
+    /// Removes this host-local socket from the pre-activation trust registry.
+    pub(in crate::web::ws) host_local_trust_registration: Option<crate::web::auth::pairing::HostLocalTrustRegistration>,
 }
 
 impl ConnState {
@@ -123,10 +129,13 @@ impl ConnState {
             browser_principal: Arc::new(OnceLock::new()),
             access,
             principal: None,
+            principal_shared: Arc::new(OnceLock::new()),
             remote_auth: None,
             subscriptions,
             presence: None,
             challenge: None,
+            trust_registration: None,
+            host_local_trust_registration: None,
         }
     }
 
@@ -162,6 +171,12 @@ pub(in crate::web::ws) struct HandlerEnv {
     /// The connection's authenticated identity; empty until `authenticate`
     /// succeeds (request tasks only run after it).
     pub(in crate::web::ws) identity: Arc<OnceLock<ClientIdentity>>,
+    /// The device/host principal resolved by authenticate.
+    pub(in crate::web::ws) principal: Arc<OnceLock<DevicePrincipal>>,
+    /// The host runtime that lazily retains the shared remote-device authenticator.
+    pub(in crate::web::ws) connections: crate::web::connection_runtime::ConnectionRuntime,
+    /// Signed-state dir carried by a legacy token gate when the runtime has none.
+    pub(in crate::web::ws) remote_auth_dir: Option<std::path::PathBuf>,
     pub(in crate::web::ws) browser_principal: Arc<OnceLock<String>>,
     /// The carrier the connection arrived on (the desktop's `store_*` requests
     /// claim the pending plugin-store import).
@@ -190,6 +205,12 @@ impl HandlerEnv {
             acp_install: state.acp_install.clone(),
             store: state.store.clone(),
             identity: Arc::clone(&conn.identity),
+            principal: Arc::clone(&conn.principal_shared),
+            connections: state.connections.clone(),
+            remote_auth_dir: state
+                .web_auth
+                .as_ref()
+                .and_then(|auth| auth.challenge_dir.get().cloned()),
             browser_principal: Arc::clone(&conn.browser_principal),
             carrier: conn.access.carrier(),
             web_auth: state.web_auth.clone(),
@@ -197,6 +218,24 @@ impl HandlerEnv {
             subscriptions: Arc::clone(&conn.subscriptions),
             connection_id: conn.access.connection_id(),
         }
+    }
+
+    /// Open the shared remote-device authenticator when a trust operation
+    /// needs it. The runtime retains that service for the host lifetime.
+    pub(in crate::web::ws) fn remote_auth(&self) -> Option<Arc<RemoteAuth>> {
+        self.connections.remote_auth().or_else(|| {
+            self.remote_auth_dir
+                .clone()
+                .and_then(|dir| RemoteAuth::shared(dir).ok())
+        })
+    }
+
+    /// The state directory a trust registration belongs to, without opening it.
+    pub(in crate::web::ws) fn remote_auth_state_dir(&self) -> Option<std::path::PathBuf> {
+        self.connections
+            .remote_auth_dir()
+            .cloned()
+            .or_else(|| self.remote_auth_dir.clone())
     }
 }
 
@@ -475,7 +514,7 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
         );
     }
     let caps = conn.access.capabilities();
-    conn.principal = Some(if let Some((device, _)) = &signed {
+    let principal = if let Some((device, _)) = &signed {
         DevicePrincipal::Device {
             device_id: device.id.clone(),
             access: device.access.clone(),
@@ -485,9 +524,38 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
         DevicePrincipal::HostLocal { device_id: validated.device_id.clone() }
     } else {
         DevicePrincipal::Legacy { device_id: validated.device_id.clone() }
-    });
+    };
+    let _ = conn.principal_shared.set(principal.clone());
+    conn.principal = Some(principal);
     if signed.is_some() {
         conn.remote_auth = conn.challenge.as_ref().map(|challenge| challenge.remote_auth());
+    }
+    let trust_principal = conn.principal.as_ref().cloned();
+    if let Some(principal) = trust_principal {
+        match principal {
+            DevicePrincipal::HostLocal { .. } => {
+                if let Some(dir) = env.remote_auth_state_dir() {
+                    conn.host_local_trust_registration = Some(
+                        crate::web::auth::pairing::register_host_local_socket(
+                            dir,
+                            conn.access.connection_id().to_string(),
+                            principal,
+                            env.out_tx.clone(),
+                        ),
+                    );
+                }
+            }
+            DevicePrincipal::Device { .. } => {
+                if let Some(auth) = conn.remote_auth.clone() {
+                    conn.trust_registration = auth.register_trust_socket(
+                        conn.access.connection_id().to_string(),
+                        principal,
+                        env.out_tx.clone(),
+                    );
+                }
+            }
+            DevicePrincipal::Legacy { .. } => {}
+        }
     }
     let principal = if !caps.write {
         "remote-read-only"

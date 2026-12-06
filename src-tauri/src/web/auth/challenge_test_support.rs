@@ -18,6 +18,10 @@ pub(crate) struct SignedTestDevice {
 
 impl SignedTestDevice {
     fn register(dir: &std::path::Path, device_id: &str, credential: &str, approval: Approval) -> Self {
+        Self::register_with_access(dir, device_id, credential, approval, Access::FullControl)
+    }
+
+    fn register_with_access(dir: &std::path::Path, device_id: &str, credential: &str, approval: Approval, access: Access) -> Self {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
@@ -34,7 +38,7 @@ impl SignedTestDevice {
                     platform: "test".into(),
                     first_seen: 0,
                     last_seen: 0,
-                    access: Access::FullControl,
+                    access,
                     approval,
                     public_spki: public.clone(),
                     credential_hash: B64.encode(Sha256::digest(credential.as_bytes())),
@@ -111,6 +115,16 @@ pub(crate) fn register_signed_test_device(
     approval: Approval,
 ) -> SignedTestDevice {
     SignedTestDevice::register(dir, device_id, credential, approval)
+}
+
+pub(crate) fn register_signed_test_device_with_access(
+    dir: &std::path::Path,
+    device_id: &str,
+    credential: &str,
+    approval: Approval,
+    access: Access,
+) -> SignedTestDevice {
+    SignedTestDevice::register_with_access(dir, device_id, credential, approval, access)
 }
 
 pub(crate) fn signed_test_payload(dir: &std::path::Path, challenge: &Value) -> (Value, Value) {

@@ -31,6 +31,7 @@ check<Same<G.TerminalSpawnOptions, Ipc.TerminalSpawnOptions>>()
 type ExtraEventTypes =
   | 'authChallenge'
   | 'routes.changed'
+  | 'device.paired'
   | 'question_request'
   | 'question_cancelled'
   | 'elicitation_request'
@@ -191,6 +192,13 @@ describe('troupe-protocol fixtures', () => {
     expect(sessions.map((session) => session.quickChatId).filter(Boolean)).toEqual(['qc-fixture'])
   })
 
+  it('pairing fixtures match their generated payload types', () => {
+    const replies = Object.fromEntries(fixtures('ws-reply.json')) as Record<string, G.WsOkReply>
+    const events = Object.fromEntries(fixtures('ws-event.json')) as Record<string, G.WsEvent>
+    expect(mismatch(replies['pairing.create'].payload, schema.$defs.PairingCreateReply)).toBeNull()
+    expect(mismatch(events['device.paired'].payload, schema.$defs.DevicePairedEvent)).toBeNull()
+  })
+
   it('a watch frame carries exactly one of state and delta', () => {
     const base = {
       type: 'watch',
@@ -236,7 +244,8 @@ describe('generated constants', () => {
       'codex_limit_action',
       'antigravity_limit_action',
       'authChallenge',
-      'routes.changed'
+      'routes.changed',
+      'device.paired'
     ])
   })
 })

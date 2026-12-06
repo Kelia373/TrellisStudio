@@ -76,6 +76,8 @@ pub struct DesktopLocalParts {
     pub acp_catalog: Option<Arc<AcpCatalogService>>,
     pub acp_install: Option<Arc<AcpInstallService>>,
     pub store: Arc<WebStore>,
+    /// Desktop application state dir holding the remote host identity/device registry.
+    pub remote_auth_dir: Option<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -118,7 +120,9 @@ impl AppState {
             // The desktop's in-process channel state never carries the
             // standalone server's reconfigure context (gh-1105).
             server_admin: None,
-            connections: ConnectionRuntime::default(),
+            connections: parts.remote_auth_dir.map_or_else(ConnectionRuntime::default, |dir| {
+                ConnectionRuntime::default().with_remote_auth_dir(dir)
+            }),
         }
     }
 }

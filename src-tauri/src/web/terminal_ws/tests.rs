@@ -1663,6 +1663,7 @@ fn serve_carrier(state: &crate::web::ws::AppState) -> (Peer, tokio::task::JoinHa
         state.clone(),
         SocketAddr::from(([127, 0, 0, 1], 0)),
         false,
+        "127.0.0.1".to_string(),
     ));
     (peer, task)
 }

@@ -101,6 +101,9 @@ fn every_ws_request_round_trips() {
             }
             WsRequestType::MarkChatRead => drop(round_trip::<ChatReadMark>(&label, body)),
             WsRequestType::CanvasReply => drop(round_trip::<WsCanvasReplyPayload>(&label, body)),
+            WsRequestType::PairingCreate => {
+                let _ = round_trip::<PairingCreatePayload>(&label, body);
+            }
             WsRequestType::SshSessionRespondHostKey => {
                 drop(round_trip::<SshHostKeyAnswer>(&label, body));
             }
@@ -118,6 +121,7 @@ fn check_reply_payload(name: &str, label: &str, body: &Value) {
         }
         "authenticate" => drop(round_trip::<AcpAuthenticateReply>(label, body)),
         "get_auth_status" => drop(round_trip::<DeviceAuthStatus>(label, body)),
+        "pairing.create" => drop(round_trip::<PairingCreateReply>(label, body)),
         "subscribe" | "open_persisted_session" => {
             drop(round_trip::<SessionSubscribeReply>(label, body));
         }
@@ -151,7 +155,11 @@ fn every_ws_reply_round_trips() {
         match round_trip::<WsReply>(&label, frame) {
             WsReply::Ok(reply) => {
                 if let Some(body) = &reply.payload {
-                    let request = name.split('.').next().unwrap_or(name);
+                    let request = if WsRequestType::ALL.iter().any(|kind| kind.as_str() == name) {
+                        name.as_str()
+                    } else {
+                        name.split('.').next().unwrap_or(name)
+                    };
                     check_reply_payload(request, &label, body);
                 }
             }
@@ -203,6 +211,9 @@ fn every_ws_event_round_trips() {
         assert_eq!(event.kind.as_str(), name);
         if event.kind == WsEventType::UserPrompt {
             round_trip::<UserPromptEvent>(&label, &event.payload);
+        }
+        if event.kind == WsEventType::DevicePaired {
+            round_trip::<DevicePairedEvent>(&label, &event.payload);
         }
     }
 }
@@ -419,4 +430,49 @@ fn terminal_route_control_frames_round_trip() {
     for (name, frame) in fixtures("terminal-control-frame.json") {
         round_trip::<WebTerminalRoutesChanged>(&name, &frame);
     }
+}
+
+#[test]
+fn pairing_create_reply_debug_redacts_the_one_time_url() {
+    let reply = PairingCreateReply {
+        url: "https://host.example/#pair=pairing-plaintext-secret&host=h&key=k".to_string(),
+        expires_at: 123_456,
+    };
+    let rendered = format!("{reply:?}");
+    assert!(!rendered.contains("pairing-plaintext-secret"), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    assert!(rendered.contains("123456"), "{rendered}");
+}
+
+#[test]
+fn device_authenticate_reply_debug_redacts_enrollment_secrets() {
+    let reply = DeviceAuthenticateReply {
+        routes: None,
+        version: 2,
+        host: AuthHost {
+            id: "host-id".to_string(),
+            display_name: "Host".to_string(),
+            public_spki: "host-public-key".to_string(),
+            generation: 1,
+        },
+        device: AuthDevice {
+            id: "device-id".to_string(),
+            approval: DeviceApproval::Pending,
+            access: DeviceAccess::FullControl,
+        },
+        capabilities: DeviceAuthCapabilities {
+            write: false,
+            host_local: false,
+        },
+        history_mode: None,
+        runtime_policy: None,
+        protocol_version: Some(2),
+        credential: Some("device-credential-secret".to_string()),
+        approval_code: Some("approval-comparison-secret".to_string()),
+    };
+    let rendered = format!("{reply:?}");
+    assert!(!rendered.contains("device-credential-secret"), "{rendered}");
+    assert!(!rendered.contains("approval-comparison-secret"), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    assert!(rendered.contains("device-id"), "{rendered}");
 }

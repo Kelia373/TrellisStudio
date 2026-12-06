@@ -116,6 +116,8 @@ pub use ws::{AppState, HistoryMode, ReliabilityTier, RuntimePolicy, SequencedEve
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -213,21 +215,21 @@ pub async fn serve(
         cfg.allow_remote_writes = false;
     }
     {
-        ws_relay.set_listeners(Some(Arc::new(listeners_api::Listeners::new(
-            listeners_api::ListenerParts {
-                acp: Arc::clone(&acp),
-                pty: Arc::clone(&pty),
-                relay: Arc::clone(&ws_relay),
-                registry: Arc::clone(&registry),
-                acp_catalog: acp_catalog.clone(),
-                acp_install: acp_install.clone(),
-                store: Arc::clone(&store),
-                state_dir: cfg.service_account_state_dir(),
-                allow_remote_writes: cfg.allow_remote_writes,
-                remote_policy,
-                rune_client: cfg.rune_client.clone(),
-            },
-        ))));
+        let listeners = Arc::new(listeners_api::Listeners::new(listeners_api::ListenerParts {
+            acp: Arc::clone(&acp),
+            pty: Arc::clone(&pty),
+            relay: Arc::clone(&ws_relay),
+            registry: Arc::clone(&registry),
+            acp_catalog: acp_catalog.clone(),
+            acp_install: acp_install.clone(),
+            store: Arc::clone(&store),
+            state_dir: cfg.service_account_state_dir(),
+            allow_remote_writes: cfg.allow_remote_writes,
+            remote_policy,
+            rune_client: cfg.rune_client.clone(),
+        }));
+        ws_relay.set_listeners(Some(Arc::clone(&listeners)));
+        ws_relay.set_pairing_route_provider(Some(listeners));
     }
     let listeners_relay = Arc::clone(&ws_relay);
     // Idle agent reaper (standalone server; the desktop starts its own from
@@ -325,6 +327,8 @@ pub async fn serve(
         false,
         web_auth,
         server_admin,
+        None,
+        Arc::new(AtomicBool::new(false)),
     )
     .await?;
 
@@ -334,6 +338,7 @@ pub async fn serve(
     if let Some(listeners) = listeners_relay.listeners() {
         listeners.stop_all().await;
         listeners_relay.set_listeners(None);
+        listeners_relay.set_pairing_route_provider(None);
     }
 
     // Reap loop cleanup: signal it to stop (no-op if the OS signal already
@@ -465,6 +470,8 @@ pub async fn serve_router(
     shared_live_writes_denied: bool,
     web_auth: Option<Arc<auth::WebAuth>>,
     server_admin: Option<server_config_file::ServerAdminContext>,
+    remote_auth_dir: Option<PathBuf>,
+    cloudflared_tunnel_active: Arc<AtomicBool>,
 ) -> Result<(SocketAddr, JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>> {
     let bind_addr = cfg.bind_addr().ok_or_else(|| {
         format!(
@@ -518,8 +525,15 @@ pub async fn serve_router(
         }
     }
     // AD-19: one shutdown handle + overflow tolerance for every socket this
-    // host upgrades.
-    let connections = ConnectionRuntime::from_config(&cfg);
+    // host upgrades. Remote listeners may override the device-identity state
+    // dir: desktop shared-live keeps it in the desktop data dir rather than
+    // the standalone service-account dir.
+    let connections = remote_auth_dir
+        .map_or_else(
+            || ConnectionRuntime::from_config(&cfg),
+            |dir| ConnectionRuntime::new(cfg.overflow_tolerance).with_remote_auth_dir(dir),
+        )
+        .with_cloudflared_tunnel_active(cloudflared_tunnel_active);
     let route_dir = connections.remote_auth_dir().cloned().or_else(|| web_auth.as_ref().and_then(|a| a.challenge_dir.get().cloned())).unwrap_or_default();
     let advertised_routes = auth::routes::ListenerRoutes::new(&route_dir, addr);
     // A serve start is a new host epoch for the watch hub: a client that sees

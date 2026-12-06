@@ -511,7 +511,56 @@ pub struct DeviceAuthStatus {
     pub access: DeviceAccess,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// `pairing.create` request payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PairingCreatePayload {
+    pub access: DeviceAccess,
+}
+
+/// `pairing.create` reply payload. `url` carries the one-time plaintext code
+/// in its fragment and is never logged or replayed by the host.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCreateReply {
+    pub url: String,
+    pub expires_at: u64,
+}
+
+impl std::fmt::Debug for PairingCreateReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingCreateReply")
+            .field("url", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// The public projection of one paired device: no public key and no credential hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePublic {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub first_seen: u64,
+    pub last_seen: u64,
+    pub access: DeviceAccess,
+    pub approval: DeviceApproval,
+    pub revoked: bool,
+}
+
+/// `device.paired` event payload. The six-digit approval code is for human
+/// comparison only; it is not an authentication secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePairedEvent {
+    pub device: DevicePublic,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAuthenticateReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -526,6 +575,29 @@ pub struct DeviceAuthenticateReply {
     pub runtime_policy: Option<AcpRuntimePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<u32>,
+    /// The device credential, present only in the enrollment reply after a
+    /// pairing-code redemption (including its same-key lost-reply recovery).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    /// The six-digit human comparison code when enrollment is pending approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+}
+
+impl std::fmt::Debug for DeviceAuthenticateReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceAuthenticateReply")
+            .field("version", &self.version)
+            .field("host", &self.host)
+            .field("device", &self.device)
+            .field("capabilities", &self.capabilities)
+            .field("history_mode", &self.history_mode)
+            .field("runtime_policy", &self.runtime_policy)
+            .field("protocol_version", &self.protocol_version)
+            .field("credential", &self.credential.as_ref().map(|_| "<redacted>"))
+            .field("approval_code", &self.approval_code.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 wire_enum! {

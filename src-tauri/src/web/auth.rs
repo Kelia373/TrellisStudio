@@ -775,6 +775,7 @@ pub mod challenge;
 pub mod identity;
 pub mod registry;
 pub mod persistence;
+pub mod pairing;
 pub mod principal;
 
 pub mod session;

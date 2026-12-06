@@ -45,6 +45,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -346,10 +347,21 @@ pub struct RemoteServerState {
     route_source: usize,
     inner: Arc<std::sync::Mutex<Option<RemoteServer>>>,
     next_tunnel_generation: std::sync::atomic::AtomicU64,
+    /// `true` only while a managed cloudflared child is attached. The sockets
+    /// inside the server read this through their connection runtime before
+    /// trusting Cloudflare's edge forwarding header for rate limiting.
+    cloudflared_tunnel_active: Arc<AtomicBool>,
     #[cfg(test)]
     publish_routes_hook: TestHook,
     #[cfg(test)]
     tunnel_exit_hook: TestHook,
+}
+
+#[async_trait::async_trait]
+impl crate::web::sink::PairingRouteProvider for RemoteServerState {
+    async fn pairing_route(&self) -> Option<String> {
+        self.status().tunnel_url
+    }
 }
 
 impl RemoteServerState {
@@ -358,6 +370,7 @@ impl RemoteServerState {
             route_source: crate::web::auth::routes::source_key(),
             inner: Arc::new(std::sync::Mutex::new(None)),
             next_tunnel_generation: std::sync::atomic::AtomicU64::new(0),
+            cloudflared_tunnel_active: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             publish_routes_hook: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
@@ -482,6 +495,7 @@ impl RemoteServerState {
                 return Err("Remote server is already running".to_string());
             }
         }
+        self.cloudflared_tunnel_active.store(false, Ordering::Relaxed);
 
         // AD-3: decide BEFORE binding whether the bearer token is required, so
         // an exposed host is never open even for an instant. The token lives
@@ -585,7 +599,7 @@ impl RemoteServerState {
         } else {
             HostAllowList::loopback()
         };
-        let route_dir = cfg.service_account_state_dir();
+        let route_dir = data.data_dir.clone();
         let (addr, serve_handle) = serve_router(
             acp,
             Arc::clone(&pty),
@@ -614,6 +628,11 @@ impl RemoteServerState {
             // `/server/config` reconfigure routes or a `setupRequired`
             // health flag (gh-1105) — `server_admin` stays `None`.
             None,
+            // Signed device state belongs with the desktop bearer token in
+            // `app_data_dir`; the desktop channel carrier uses the same dir,
+            // so a host-local pairing code is redeemable on this listener.
+            Some(data.data_dir.clone()),
+            Arc::clone(&self.cloudflared_tunnel_active),
         )
         .await
         .map_err(|e| format!("Failed to start remote server: {}", e))?;
@@ -686,6 +705,7 @@ impl RemoteServerState {
         self.publish_routes();
         match server {
             Some(mut server) => {
+                self.cloudflared_tunnel_active.store(false, Ordering::Relaxed);
                 // Abort the cloudflared watchdog so the owned child is reaped
                 // via `kill_on_drop` (the child lives inside the watchdog task;
                 // aborting drops its future → drops the child). Done before
@@ -787,8 +807,10 @@ impl RemoteServerState {
                     + 1;
                 server.tunnel_generation = generation;
                 if let Some(child) = child.take() {
+                    self.cloudflared_tunnel_active.store(true, Ordering::Relaxed);
                     let dead_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let flag = dead_flag.clone();
+                    let tunnel_active = Arc::clone(&self.cloudflared_tunnel_active);
                     // The watchdog owns the child: `wait()` for natural exit, then
                     // flag death and withdraw the route under the same server-state
                     // lock route publication uses. Aborted on `stop()`/`Drop`; at
@@ -819,6 +841,7 @@ impl RemoteServerState {
                         }
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
                         crate::web::auth::routes::clear_source(route_key);
+                        tunnel_active.store(false, Ordering::Relaxed);
                     });
                     server.tunnel_dead = Some(dead_flag);
                     server.tunnel_watchdog = Some(watchdog);
