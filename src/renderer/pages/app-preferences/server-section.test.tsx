@@ -9,7 +9,7 @@
 
 import type { ServerSetupAnswers } from '@shared/types/server-setup.types'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { api, tauriRef, remotePolicyRef, retryServerRemotePolicyMock } = vi.hoisted(() => ({
   api: { getServerConfig: vi.fn(), validate: vi.fn(), applyServerConfig: vi.fn() },
@@ -54,22 +54,27 @@ const CONFIG: ServerSetupAnswers = {
   updateIntervalSecs: 21600
 }
 
-describe('ServerSection', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    tauriRef.current = false
-    remotePolicyRef.current = 'unrestricted'
-    api.getServerConfig.mockResolvedValue({
-      success: true,
-      data: { config: CONFIG, lanHost: '192.168.1.42' }
-    })
-    api.validate.mockResolvedValue({ success: true, data: { ok: true, fieldErrors: {} } })
-    api.applyServerConfig.mockResolvedValue({
-      success: true,
-      data: { ok: true, host: '0.0.0.0', port: 8080 }
-    })
+beforeEach(() => {
+  vi.clearAllMocks()
+  tauriRef.current = false
+  remotePolicyRef.current = 'unrestricted'
+  api.getServerConfig.mockResolvedValue({
+    success: true,
+    data: { config: CONFIG, lanHost: '192.168.1.42' }
   })
+  api.validate.mockResolvedValue({ success: true, data: { ok: true, fieldErrors: {} } })
+  api.applyServerConfig.mockResolvedValue({
+    success: true,
+    data: { ok: true, host: '0.0.0.0', port: 8080 }
+  })
+})
 
+afterEach(() => {
+  window.sessionStorage.clear()
+  vi.unstubAllGlobals()
+})
+
+describe('ServerSection', () => {
   it('renders nothing on the desktop runtime', () => {
     tauriRef.current = true
     const { container } = render(<ServerSection />)

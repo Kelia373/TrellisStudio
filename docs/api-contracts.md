@@ -1011,6 +1011,29 @@ A host that stops on purpose closes every socket (`/ws`, `/terminal/ws` and the 
 - The most important compatibility point is keeping Rust command payloads and shared TS types aligned.
 - Browser annotation features add an additional script-driven contract between injected page JS and native commands.
 
+### Signed device HTTP sessions
+
+`POST /api/auth/session/challenge` returns bare `{hostId, nonce, expiresAt}`.
+The base64url nonce contains 16 random bytes, an 8-byte big-endian expiry and
+a 32-byte HMAC-SHA256 tag under a memory-only startup secret. It expires after
+30 seconds and is consumed only after a valid device signature
+on one exchange. `POST /api/auth/session` accepts
+`{deviceId, credential, publicSpki, signature, nonce}`. Sign the UTF-8 transcript
+`troupe-http-auth-v1\n<hostId>\nhttp\n<nonce>\n<b64url sha256(credential)>\n<b64url sha256(publicSpki)>`
+with ECDSA P-256 SHA-256. `publicSpki` is DER SPKI encoded as unpadded
+base64url; `signature` is the 64-byte P1363 value encoded as unpadded base64url. Success returns bare
+`{session, expiresAt}`; send `Authorization: Bearer <session>` on API requests.
+Sessions are memory-only and expire after five minutes. Every request checks
+live approval/revocation. Pending, rejected and revoked devices receive typed
+`DEVICE_PENDING`, `DEVICE_REJECTED`, and `DEVICE_REVOKED` failures. Policy Off
+refuses non-loopback/proxied authentication with `REMOTE_POLICY_OFF`.
+Device access intersects deployment write permissions and administrator policy.
+Legacy bearer and host-local authorization remain available. These sessions
+are not socket credentials. Existing explicit-origin policy is unchanged;
+no wildcard credentialed CORS access is introduced. Challenge issuance stores no outstanding nonce state or per-peer quota;
+only successfully authenticated nonces are retained until expiry to prevent replay. Session exchange request bodies are
+limited to 16 KiB and a five-second read deadline.
+
 ---
 
 _Generated using BMAD Method `document-project` workflow_
