@@ -315,3 +315,20 @@ async fn an_external_tunnel_reports_the_same_url_across_three_start_cycles() {
         listeners.stop_tunnel().await;
     }
 }
+
+#[tokio::test]
+async fn spoofed_request_headers_do_not_enter_advertised_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = running_agent();
+    let listeners = listeners(dir.path(), &acp);
+    let status = listeners.start_lan(0).await.unwrap();
+    let port = status.lan.unwrap().port;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(b"GET /health HTTP/1.1\r\nHost: attacker.example:1234\r\nX-Forwarded-Host: proxy.attacker.example\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await.unwrap().unwrap();
+    let routes = serde_json::to_string(&crate::web::auth::routes::current(dir.path())).unwrap();
+    assert!(!routes.contains("attacker.example"), "{routes}");
+    listeners.stop_all().await;
+    assert_eq!(serde_json::to_value(crate::web::auth::routes::current(dir.path())).unwrap(), serde_json::json!([]));
+}
