@@ -201,7 +201,7 @@ impl Listeners {
     }
 
     fn status_with(&self, lan: Option<&Lan>) -> ListenersStatus {
-        let mut routes = lan.map(|lan| auth::routes::lan(lan.addr, auth::routes::interfaces())).unwrap_or_default();
+        let mut routes = Vec::new();
         let external_url = self.external_url();
         if let Some(url) = external_url.clone() {
             let kind = if external_url.is_some() { troupe_protocol::ws::RouteKind::Custom } else { troupe_protocol::ws::RouteKind::Tunnel };

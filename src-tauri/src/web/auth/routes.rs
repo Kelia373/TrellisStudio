@@ -78,8 +78,43 @@ pub fn interfaces() -> Vec<IpAddr> {
             libc::freeifaddrs(head);
         }
     }
-    #[cfg(not(unix))]
-    if let Some(ip) = crate::server_qr::detect_lan_ipv4() { ips.push(ip); }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
+        use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
+        let mut bytes = 15000u32;
+        for _ in 0..3 {
+            // u64 storage supplies the alignment required by the adapter list.
+            let mut buffer = vec![0u64; (bytes as usize + 7) / 8];
+            let head = buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+            let result = GetAdaptersAddresses(AF_UNSPEC as u32, 0, std::ptr::null(), head, &mut bytes);
+            if result == 111 { continue; } // ERROR_BUFFER_OVERFLOW: interfaces changed.
+            if result != 0 { break; }
+            let mut adapter = head;
+            while !adapter.is_null() {
+                let mut unicast = (*adapter).FirstUnicastAddress;
+                while !unicast.is_null() {
+                    let addr = (*unicast).Address.lpSockaddr;
+                    if !addr.is_null() {
+                        match (*addr).sa_family {
+                            AF_INET => {
+                                let v = &*(addr as *const SOCKADDR_IN);
+                                ips.push(IpAddr::V4(std::net::Ipv4Addr::from(v.sin_addr.S_un.S_addr.to_ne_bytes())));
+                            }
+                            AF_INET6 => {
+                                let v = &*(addr as *const SOCKADDR_IN6);
+                                ips.push(IpAddr::V6(std::net::Ipv6Addr::from(v.sin6_addr.u.Byte)));
+                            }
+                            _ => {}
+                        }
+                    }
+                    unicast = (*unicast).Next;
+                }
+                adapter = (*adapter).Next;
+            }
+            break;
+        }
+    }
     ips
 }
 
@@ -87,4 +122,17 @@ pub fn permitted(principal: Option<&super::principal::DevicePrincipal>, auth: Op
     matches!((principal.and_then(|p| p.signed_device()), auth),
         (Some((id, _, super::registry::Approval::Approved)), Some(auth))
         if auth.live_state(id) == super::principal::LiveDeviceState::Approved)
+}
+
+pub struct ListenerRoutes(usize);
+impl ListenerRoutes {
+    pub fn new(addr: SocketAddr) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let key = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        publish_source(key, lan(addr, interfaces()));
+        Self(key)
+    }
+}
+impl Drop for ListenerRoutes {
+    fn drop(&mut self) { publish_source(self.0, Vec::new()); }
 }

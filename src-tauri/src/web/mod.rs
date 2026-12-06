@@ -475,6 +475,7 @@ pub async fn serve_router(
 
     let listener = TcpListener::bind(bind_addr).await?;
     let addr = listener.local_addr()?;
+    let advertised_routes = auth::routes::ListenerRoutes::new(addr);
     let owned_port = crate::host_perimeter::OwnedPort::claim(addr.port());
     // The router serves `/preview/<token>/`; the browser host may load those
     // pages (and nothing else) from this own port (`perimeter::Policy`).
@@ -561,6 +562,7 @@ pub async fn serve_router(
     // task stops with it (the desktop shared-live host starts and stops).
     let store_gc = store::spawn_gc_task(store_for_gc, Arc::clone(ws_relay.presence()));
     let handle = tokio::spawn(async move {
+        let _advertised_routes = advertised_routes;
         let _owned_port = owned_port;
         let _preview_port = preview_port;
         // Patch D: `into_make_service_with_connect_info::<SocketAddr>()` so

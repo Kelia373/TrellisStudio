@@ -357,6 +357,7 @@ wire_enum! {
         CodexLimitAction = "codex_limit_action",
         AntigravityLimitAction = "antigravity_limit_action",
         AuthChallenge = "authChallenge",
+        RoutesChanged = "routes.changed",
     }
 }
 

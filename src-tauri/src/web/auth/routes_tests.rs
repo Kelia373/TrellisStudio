@@ -22,3 +22,35 @@ fn public_routes_strip_secrets_and_paths() {
         serde_json::json!({"url":"https://troupe.example.com","kind":"custom","source":"advertised"}));
     assert!(normalized("file:///tmp/secret", RouteKind::Custom).is_none());
 }
+
+#[test]
+fn pending_and_legacy_principals_never_receive_route_events() {
+    use super::{principal::DevicePrincipal, registry::{Access, Approval}};
+    let pending = DevicePrincipal::Device { device_id: "pending".into(), access: Access::FullControl, approval: Approval::Pending };
+    let legacy = DevicePrincipal::Legacy { device_id: "legacy".into() };
+    assert!(!super::routes::permitted(Some(&pending), None));
+    assert!(!super::routes::permitted(Some(&legacy), None));
+    assert!(!super::routes::permitted(None, None));
+}
+
+#[test]
+fn signed_receipts_advertise_routes_only_after_approval() {
+    use super::{challenge::{Challenge, register_signed_test_device}, registry::Approval};
+    let dir = tempfile::tempdir().unwrap();
+    let mut challenge = Challenge::new(dir.path().to_path_buf(), "ws").unwrap();
+    let device = register_signed_test_device(dir.path(), "approved-route", "secret", Approval::Approved);
+    let mut expected = lan("0.0.0.0:7777".parse().unwrap(), ["192.168.1.20".parse().unwrap()]);
+    expected.push(normalized("https://troupe.example.com/path?token=secret#secret", RouteKind::Tunnel).unwrap());
+    super::routes::publish_source(2382002, expected);
+    let payload = device.payload(&challenge.payload());
+    let (_, reply) = challenge.authenticate(&payload).unwrap();
+    let routes = serde_json::to_value(reply).unwrap()["routes"].as_array().unwrap().clone();
+    assert!(routes.contains(&serde_json::json!({"url":"http://192.168.1.20:7777","kind":"lan","source":"advertised"})));
+    assert!(routes.contains(&serde_json::json!({"url":"https://troupe.example.com","kind":"tunnel","source":"advertised"})));
+    let mut pending = Challenge::new(dir.path().to_path_buf(), "ws").unwrap();
+    let device = register_signed_test_device(dir.path(), "pending-route", "pending-secret", Approval::Pending);
+    let payload = device.payload(&pending.payload());
+    let (_, reply) = pending.authenticate(&payload).unwrap();
+    assert!(serde_json::to_value(reply).unwrap().get("routes").is_none());
+    super::routes::publish_source(2382002, Vec::new());
+}

@@ -30,6 +30,7 @@ check<Same<G.TerminalSpawnOptions, Ipc.TerminalSpawnOptions>>()
 // type is wider. Each gap is pinned here so it cannot grow unnoticed.
 type ExtraEventTypes =
   | 'authChallenge'
+  | 'routes.changed'
   | 'question_request'
   | 'question_cancelled'
   | 'elicitation_request'

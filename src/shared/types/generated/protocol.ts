@@ -291,7 +291,7 @@ export type DeviceAuthenticateReply = {
   historyMode?: HistoryMode
   host: AuthHost
   protocolVersion?: number
-  routes?: Array<Route> | null
+  routes?: Array<Route>
   runtimePolicy?: AcpRuntimePolicy
   version: number
 }
@@ -1198,6 +1198,7 @@ export type WsEventType =
   | 'codex_limit_action'
   | 'antigravity_limit_action'
   | 'authChallenge'
+  | 'routes.changed'
 
 export const WsEventTypeValues = [
   'agent_spawned',
@@ -1235,7 +1236,8 @@ export const WsEventTypeValues = [
   'claude_limit_action',
   'codex_limit_action',
   'antigravity_limit_action',
-  'authChallenge'
+  'authChallenge',
+  'routes.changed'
 ] as const
 
 /**

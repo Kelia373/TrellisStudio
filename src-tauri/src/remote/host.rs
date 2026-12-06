@@ -752,12 +752,11 @@ impl RemoteServerState {
                     // (not in `RemoteServer`) keeps `status()` sync — no
                     // `try_wait`-across-`.await` + no `!Send` MutexGuard hazard.
                     let route_key = self as *const Self as usize;
-                    let lan_routes = crate::web::auth::routes::lan(server.addr, crate::web::auth::routes::interfaces());
                     let watchdog = tokio::spawn(async move {
                         let mut child = child;
                         let _ = child.wait().await;
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                        crate::web::auth::routes::publish_source(route_key, lan_routes);
+                        crate::web::auth::routes::publish_source(route_key, Vec::new());
                     });
                     server.tunnel_dead = Some(dead_flag);
                     server.tunnel_watchdog = Some(watchdog);
@@ -782,10 +781,14 @@ impl RemoteServerState {
         let slot = self.inner.lock().unwrap();
         let mut routes = Vec::new();
         if let Some(server) = slot.as_ref().filter(|s| s.listener_live()) {
-            routes.extend(crate::web::auth::routes::lan(server.addr, crate::web::auth::routes::interfaces()));
             if !server.tunnel_child_dead() {
                 if let Some(url) = &public_url {
-                    routes.extend(crate::web::auth::routes::normalized(url, troupe_protocol::ws::RouteKind::Tunnel));
+                    let external = server.web_auth.as_ref()
+                        .and_then(|auth| auth.challenge_dir.get())
+                        .and_then(|dir| super::tunnel_config::TunnelMode::load(dir).ok())
+                        .is_some_and(|mode| matches!(mode, super::tunnel_config::TunnelMode::External { .. }));
+                    let kind = if external { troupe_protocol::ws::RouteKind::Custom } else { troupe_protocol::ws::RouteKind::Tunnel };
+                    routes.extend(crate::web::auth::routes::normalized(url, kind));
                 }
             }
         }

@@ -342,6 +342,9 @@ winreg = "0.55"
 webview2-com = "0.39"
 windows-core = "0.62"
 windows-sys = { version = "0.59", features = [
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Foundation",
     # Owner-only DACL on the persisted web auth token file (web::auth).
