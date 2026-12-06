@@ -129,7 +129,7 @@ impl DeviceRegistry {
     pub fn list_public(&self) -> Vec<PublicDevice> {
         self.devices.iter().map(|d| {
             let compat = matches!(d.origin, DeviceOrigin::Compat);
-            PublicDevice { id: d.id.clone(), name: d.name.clone(), platform: d.platform.clone(), first_seen: d.first_seen, last_seen: d.last_seen, access: d.access.clone(), approval: d.approval.clone(), revoked: d.revoked, origin: d.origin.clone(), compat, requires_token_rotation: compat }
+            PublicDevice { id: d.id.clone(), name: d.name.clone(), platform: d.platform.clone(), first_seen: d.first_seen, last_seen: d.last_seen, access: d.access.clone(), approval: d.approval.clone(), revoked: d.revoked, origin: d.origin, compat, requires_token_rotation: compat }
         }).collect()
     }
 }
