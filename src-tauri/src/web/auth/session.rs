@@ -1,0 +1,51 @@
+//! Memory-only HTTP challenge and device session authority.
+use std::{collections::HashMap, sync::Arc};
+use parking_lot::Mutex;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use subtle::ConstantTimeEq;
+use super::{challenge::{Challenge, now}, principal::{RemoteAuth, state_refusal}, registry::Device};
+
+#[derive(Default)]
+pub struct Sessions {
+    challenges: Mutex<HashMap<String, Challenge>>,
+    sessions: Mutex<Vec<(String, String, u64, Arc<RemoteAuth>)>>,
+}
+impl Sessions {
+    pub fn challenge(&self, dir: std::path::PathBuf) -> Result<serde_json::Value, &'static str> {
+        let challenge = Challenge::new(dir, "http").map_err(|e| e.code())?;
+        let payload = challenge.payload();
+        let mut challenges = self.challenges.lock();
+        challenges.retain(|_, c| c.payload()["expiresAt"].as_u64().unwrap_or(0) > now());
+        if challenges.len() >= 1024 { return Err("AUTH_UNAVAILABLE"); }
+        challenges.insert(payload["nonce"].as_str().unwrap().into(), challenge);
+        Ok(serde_json::json!({"hostId":payload["hostId"],"nonce":payload["nonce"],"expiresAt":payload["expiresAt"]}))
+    }
+    pub fn issue(&self, payload: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
+        let nonce = payload["nonce"].as_str().ok_or("AUTH_REPLAY")?;
+        let mut challenge = self.challenges.lock().remove(nonce).ok_or("AUTH_REPLAY")?;
+        let (device, _) = challenge.authenticate(payload).map_err(|e| match e {
+            super::challenge::Error::Revoked => "DEVICE_REVOKED",
+            super::challenge::Error::NotApproved => "DEVICE_REJECTED",
+            _ => e.code(),
+        })?;
+        let auth = challenge.remote_auth();
+        if let Some((code, _)) = state_refusal(auth.live_state(&device.id)) { return Err(code); }
+        let mut bytes = [0; 32];
+        getrandom::getrandom(&mut bytes).map_err(|_| "AUTH_UNAVAILABLE")?;
+        let token = B64.encode(bytes);
+        let expires = now() + 300_000;
+        let mut sessions = self.sessions.lock();
+        sessions.retain(|s| s.2 > now());
+        if sessions.len() >= 4096 { return Err("AUTH_UNAVAILABLE"); }
+        sessions.push((token.clone(), device.id, expires, auth));
+        log::info!("Signed HTTP device session issued");
+        Ok(serde_json::json!({"session":token,"expiresAt":expires}))
+    }
+    pub fn resolve(&self, token: &str) -> Result<Device, &'static str> {
+        let sessions = self.sessions.lock();
+        let entry = sessions.iter().find(|s| bool::from(s.0.as_bytes().ct_eq(token.as_bytes()))).ok_or("UNAUTHORIZED")?;
+        if now() >= entry.2 { return Err("AUTH_EXPIRED"); }
+        if let Some((code, _)) = state_refusal(entry.3.live_state(&entry.1)) { return Err(code); }
+        entry.3.device(&entry.1).ok_or("DEVICE_REVOKED")
+    }
+}

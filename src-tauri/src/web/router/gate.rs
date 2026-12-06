@@ -113,6 +113,32 @@ async fn web_auth_gate(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if matches!(request.uri().path(), "/api/auth/session/challenge" | "/api/auth/session") {
+        let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|p| p.0)
+            .unwrap_or_else(|| SocketAddr::from(([127,0,0,1],0)));
+        let result = if !host_policy::token_auth_allowed(peer, capabilities::names_a_proxy(request.headers())) {
+            Err("REMOTE_POLICY_OFF")
+        } else if request.method() != axum::http::Method::POST {
+            Err("METHOD_NOT_ALLOWED")
+        } else if request.uri().path().ends_with("/challenge") {
+            match auth.challenge_dir.get() {
+                Some(dir) => auth.sessions.challenge(dir.clone()),
+                None => Err("AUTH_UNAVAILABLE"),
+            }
+        } else {
+            match axum::body::to_bytes(request.into_body(), 16_384).await {
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(payload) => auth.sessions.issue(&payload),
+                    Err(_) => Err("AUTH_INVALID_REQUEST"),
+                },
+                Err(_) => Err("AUTH_INVALID_REQUEST"),
+            }
+        };
+        return match result {
+            Ok(value) => Json(value).into_response(),
+            Err(code) => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response(),
+        };
+    }
     if !requires_token(request.uri().path()) {
         return next.run(request).await;
     }
@@ -139,6 +165,21 @@ async fn web_auth_gate(
             .into_response();
     }
     let presented = presented_token(&request);
+    if let Some(token) = presented.as_deref() {
+        if !auth.accepts(token) {
+            match auth.sessions.resolve(token) {
+                Ok(device) => {
+                    if !matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS)
+                        && (device.access == crate::web::auth::registry::Access::ViewOnly || host_policy::current().forces_view_only()) {
+                        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"success":false,"code":"READ_ONLY","error":"Read only"}))).into_response();
+                    }
+                    request.extensions_mut().insert(device);
+                    return next.run(request).await;
+                }
+                Err(code) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response(),
+            }
+        }
+    }
     match presented {
         Some(token) if auth.accepts(&token) => {
             request.extensions_mut().insert(BearerVerified);

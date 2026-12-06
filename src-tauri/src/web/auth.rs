@@ -91,6 +91,7 @@ pub struct BearerVerified;
 pub struct WebAuth {
     token: WebAuthToken,
     pub challenge_dir: OnceLock<PathBuf>,
+    pub sessions: session::Sessions,
     host_local: OnceLock<WebAuthToken>,
 }
 
@@ -100,6 +101,7 @@ impl WebAuth {
         Self {
             token,
             challenge_dir: OnceLock::new(),
+            sessions: session::Sessions::default(),
             host_local: OnceLock::new(),
         }
     }
@@ -773,3 +775,5 @@ pub mod identity;
 pub mod registry;
 pub mod persistence;
 pub mod principal;
+
+pub mod session;

@@ -20,7 +20,8 @@ impl Error {
 }
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
 pub fn transcript(host: &str, carrier: &str, nonce: &str, secret: &str, key: &str) -> String {
-    format!("troupe-auth-v2\n{host}\n{carrier}\n{nonce}\n{}\n{}", B64.encode(Sha256::digest(secret.as_bytes())), B64.encode(Sha256::digest(key.as_bytes())))
+    let version = if carrier == "http" { "troupe-http-auth-v1" } else { "troupe-auth-v2" };
+    format!("{version}\n{host}\n{carrier}\n{nonce}\n{}\n{}", B64.encode(Sha256::digest(secret.as_bytes())), B64.encode(Sha256::digest(key.as_bytes())))
 }
 pub struct Challenge { host: HostIdentity, auth: std::sync::Arc<RemoteAuth>, carrier: String, nonce: String, expires: u64, consumed: bool }
 impl Challenge {
