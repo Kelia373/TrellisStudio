@@ -196,7 +196,7 @@ fn uncertain_save_outcome_fails_closed_until_the_registry_matches() {
     );
     assert!(DeviceRegistry::load(dir.path()).unwrap().devices.is_empty());
     assert!(auth.pairing.lock().uncertain.contains_key(&secret_hash(&grant.code)));
-    assert!(auth.pairing.lock().recovery.get(&secret_hash(&grant.code)).is_none());
+    assert!(!auth.pairing.lock().recovery.contains_key(&secret_hash(&grant.code)));
 }
 
 #[test]
