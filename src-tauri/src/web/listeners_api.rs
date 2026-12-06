@@ -86,6 +86,7 @@ struct Lan {
 /// The remote listeners of one host.
 pub struct Listeners {
     route_source: usize,
+    route_dir: PathBuf,
     parts: ListenerParts,
     /// The LAN listener; its lock also serializes every operation.
     lan: Mutex<Option<Lan>>,
@@ -174,8 +175,14 @@ impl From<String> for RemoteStartError {
 impl Listeners {
     #[must_use]
     pub fn new(parts: ListenerParts) -> Self {
+        let route_dir = ServerConfig::default().service_account_state_dir();
+        Self::with_auth_dir(parts, route_dir)
+    }
+
+    pub(crate) fn with_auth_dir(parts: ListenerParts, route_dir: PathBuf) -> Self {
         Self {
             route_source: auth::routes::source_key(),
+            route_dir,
             parts,
             lan: Mutex::new(None),
             tunnel: RemoteServerState::new(),
@@ -230,7 +237,7 @@ impl Listeners {
     fn set_external_url(&self, url: Option<String>) {
         let routes = url.as_deref().and_then(|url| auth::routes::normalized(url, troupe_protocol::ws::RouteKind::Custom)).into_iter().collect();
         *self.external_tunnel.lock().unwrap() = url;
-        auth::routes::publish_source(&self.parts.state_dir, self.route_source, routes);
+        auth::routes::publish_source(&self.route_dir, self.route_source, routes);
     }
 
     #[cfg(test)]
@@ -276,7 +283,7 @@ impl Listeners {
             parts.pty.exit_code_tracker(),
             Arc::clone(&parts.relay),
             Arc::clone(&parts.registry),
-            lan_config(port, parts),
+            ServerConfig { state_dir: Some(self.route_dir.clone()), ..lan_config(port, parts) },
             HostAllowList::any(),
             async move {
                 let _ = stopped.await;
@@ -595,7 +602,7 @@ fn lan_config(port: u16, parts: &ListenerParts) -> ServerConfig {
         allow_remote_writes: parts.allow_remote_writes && !parts.remote_policy.forces_view_only(),
         web_auth_token: None,
         allowed_origins: crate::web::origin::OriginPolicy::default(),
-        state_dir: Some(parts.state_dir.clone()),
+        state_dir: None,
         explicit_config: true,
         host_explicit: true,
         rune_client: parts.rune_client.clone(),

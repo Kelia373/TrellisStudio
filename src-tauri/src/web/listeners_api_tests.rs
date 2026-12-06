@@ -40,7 +40,7 @@ fn listeners_with_posture(
     allow_remote_writes: bool,
     remote_policy: crate::web::host_policy::RemotePolicy,
 ) -> Listeners {
-    Listeners::new(ListenerParts {
+    Listeners::with_auth_dir(ListenerParts {
         acp: Arc::clone(acp),
         pty: crate::web::test_pty_manager(),
         relay: Arc::new(WsRelaySink::new()),
@@ -52,7 +52,7 @@ fn listeners_with_posture(
         allow_remote_writes,
         remote_policy,
         rune_client: crate::web::assets::rune::RuneClient::Off,
-    })
+    }, dir.to_path_buf())
 }
 
 fn running_agent() -> Arc<AcpManager> {

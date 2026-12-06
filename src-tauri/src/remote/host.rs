@@ -270,6 +270,7 @@ struct RemoteServer {
     /// await its graceful drain and `status()` can detect a dead task.
     serve_handle: Option<tokio::task::JoinHandle<()>>,
     addr: SocketAddr,
+    route_dir: PathBuf,
     bind_mode: RemoteBindMode,
     /// What remote clients may do, fixed at start.
     access: RemoteAccess,
@@ -542,7 +543,7 @@ impl RemoteServerState {
             allowed_origins: crate::web::origin::OriginPolicy::default(),
             // `--state-dir` is standalone-only (onboard-generated launches);
             // the desktop host keeps env-based state dir resolution.
-            state_dir: Some(data.data_dir.clone()),
+            state_dir: None,
             // Desktop shared-live is always fully configured — these
             // provenance flags only drive the standalone setup-mode gate.
             explicit_config: true,
@@ -568,6 +569,7 @@ impl RemoteServerState {
         } else {
             HostAllowList::loopback()
         };
+        let route_dir = cfg.service_account_state_dir();
         let (addr, serve_handle) = serve_router(
             acp,
             Arc::clone(&pty),
@@ -639,6 +641,7 @@ impl RemoteServerState {
             shutdown_tx: Some(shutdown_tx),
             serve_handle: Some(serve_handle),
             addr,
+            route_dir,
             bind_mode,
             access,
             // Tunnel URL + watchdog are attached after
@@ -795,10 +798,7 @@ impl RemoteServerState {
         }
     }
 
-    fn publish_routes(&self) { let _ = self.current_public_url(); }
-
-    /// Snapshot and advertise the bare public URL under the server lock.
-    pub fn current_public_url(&self) -> Option<String> {
+    fn publish_routes(&self) {
         let slot = self.inner.lock().unwrap();
         let public_url = slot.as_ref().filter(|s| s.listener_live() && !s.tunnel_child_dead()).and_then(|s| s.tunnel_url.clone());
         let mut routes = Vec::new();
@@ -814,13 +814,18 @@ impl RemoteServerState {
                 }
             }
         }
-        let dir = slot.as_ref().and_then(|s| s.web_auth.as_ref()).and_then(|a| a.challenge_dir.get());
+        let dir = slot.as_ref().map(|s| &s.route_dir);
         if let Some(dir) = dir {
             crate::web::auth::routes::publish_source(dir, self.route_source, routes);
         } else {
             crate::web::auth::routes::clear_source(self.route_source);
         }
-        public_url
+    }
+
+    /// The bare public URL currently attached to a live listener and tunnel.
+    pub fn current_public_url(&self) -> Option<String> {
+        let slot = self.inner.lock().unwrap();
+        slot.as_ref().filter(|s| s.listener_live() && !s.tunnel_child_dead()).and_then(|s| s.tunnel_url.clone())
     }
 
 }

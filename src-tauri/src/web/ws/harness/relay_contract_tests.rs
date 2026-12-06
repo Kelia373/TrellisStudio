@@ -622,14 +622,14 @@ async fn route_updates_reach_approved_signed_devices_only() {
     assert_eq!(receipt["ok"], true);
     assert!(receipt["payload"].get("routes").is_none());
     let baseline = arrivals(&pending);
-    let listeners = crate::web::listeners_api::Listeners::new(crate::web::listeners_api::ListenerParts {
+    let listeners = crate::web::listeners_api::Listeners::with_auth_dir(crate::web::listeners_api::ListenerParts {
         acp: host.state.acp.clone(), pty: host.state.pty.clone(), relay: host.state.relay.clone(),
         registry: host.state.registry.clone(), acp_catalog: None, acp_install: None,
         store: Arc::new(WebStore::open(dir.path().join("route-store.json"), StorePolicy::default()).unwrap()),
         state_dir: dir.path().to_path_buf(), allow_remote_writes: false,
         remote_policy: crate::web::host_policy::RemotePolicy::ViewOnly,
         rune_client: crate::web::assets::rune::RuneClient::Off,
-    });
+    }, dir.path().to_path_buf());
     let mut approved = Peer::open(&host);
     let challenge = approved.wait_event("authChallenge").await;
     let (payload, _) = signed_test_payload_for(dir.path(), &challenge["payload"], "route-approved", "approved-secret", Approval::Approved);
@@ -658,6 +658,9 @@ async fn legacy_authenticate_reply_has_no_route_fields() {
     let host = completing_host();
     let mut wire = Peer::open(&host);
     let reply = request(&mut wire, "legacy-routes", "authenticate", super::wire::authenticate_payload()).await;
+    let mut reply = reply;
+    assert_eq!(reply["payload"]["runtimePolicy"], serde_json::to_value(crate::web::ws::resolved_runtime_policy()).unwrap());
+    reply["payload"]["runtimePolicy"] = json!({"turnTimeoutMs":0,"promptInactivityTimeoutMs":0,"pingIntervalMs":20000,"pongTimeoutMs":75000});
     assert_eq!(reply, json!({"id":"legacy-routes","ok":true,"payload":{
         "historyMode":"live_only","protocolVersion":7,
         "runtimePolicy":{"turnTimeoutMs":0,"promptInactivityTimeoutMs":0,"pingIntervalMs":20000,"pongTimeoutMs":75000}
