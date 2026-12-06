@@ -76,6 +76,12 @@ impl State {
                 return;
             }
         };
+        if data["tunnelConfigError"].as_str().is_some() {
+            self.about.tunnel.error = Some("Could not load the tunnel address.".into());
+            self.about.tunnel.load_failed = true;
+            return;
+        }
+        if let Some(writes) = data["remoteWrites"].as_bool() { self.about.allow_writes = writes; }
         let t = &mut self.about.tunnel;
         t.error = None;
         t.load_failed = false;
@@ -91,6 +97,9 @@ impl State {
         if saving { t.dirty = false; t.success = true; log::info!("[TunnelAddress] tunnel address saved"); }
         if tag == AboutFetch::TunnelStatus && self.tunnel_allowed() {
             self.about_send(AboutFetch::TunnelShare, post("/server/tunnel/share", json!({})));
+        }
+        if data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()).is_none() && self.about.tunnel.stable_share.take().is_some() {
+            self.about.clear_connect_link();
         }
         if let Some(url) = data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()) {
             let external = data["tunnelMode"]["mode"].as_str() == Some("external");
