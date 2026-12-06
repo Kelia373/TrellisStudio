@@ -1873,6 +1873,7 @@ async fn real_write_consumes_legacy_and_host_local_proofs_separately() {
         } else {
             headers.insert("authorization", HeaderValue::from_static("Bearer remote-bearer-token"));
         }
+        headers.insert(COMMAND_ID_HEADER, HeaderValue::from_static("auth-proof-write"));
         let response = write(State(state), ConnectInfo("127.0.0.1:8080".parse().unwrap()), headers,
             Json(WriteRequest { path: path.to_str().unwrap().into(), content: "proof consumed".into(), expected: None })).await.into_response();
         let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
