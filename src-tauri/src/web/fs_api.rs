@@ -277,7 +277,11 @@ fn check_local_only_with_policy<T>(
 /// loopback connection (no proxy headers), and shared-live writes are not
 /// denied. The comparison itself is constant-time inside
 /// `WebAuth::accepts_host_local`.
-fn host_local_http_proof(peer: SocketAddr, headers: &HeaderMap, state: &AppState) -> bool {
+pub(crate) fn host_local_http_proof(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    state: &AppState,
+) -> bool {
     peer.ip().is_loopback()
         && !state.shared_live_writes_denied
         && !names_a_proxy(headers)
@@ -327,7 +331,7 @@ fn check_local_only_with_headers<T>(
     )
 }
 
-fn check_local_only_with_policy_and_proof<T>(
+pub(super) fn check_local_only_with_policy_and_proof<T>(
     peer: SocketAddr,
     allow_remote_writes: bool,
     shared_live_writes_denied: bool,

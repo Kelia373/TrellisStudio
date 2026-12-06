@@ -101,6 +101,7 @@ pub mod stream_cutoff;
 #[cfg(test)]
 mod stream_cutoff_tests;
 pub mod terminal_ws;
+pub mod troupe_mcp;
 pub mod watch;
 pub mod worktree_api;
 pub mod worktree_rename_api;
@@ -183,8 +184,8 @@ fn oauth_redirect_base(addr: SocketAddr) -> String {
 /// on exit. The desktop-hosted shared-live path calls [`serve_router`] directly
 /// and must NOT kill the desktop's live agents — see [`serve_router`].
 ///
-/// `remote_listeners` (`--desktop`) attaches the remote access controls
-/// ([`listeners_api`]) to the relay; they stop before the agents do.
+/// Remote access controls ([`listeners_api`]) are attached to every standalone
+/// server without starting a listener; they stop before the agents do.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     acp: Arc<AcpManager>,
@@ -200,7 +201,7 @@ pub async fn serve(
     acp_install: Option<Arc<crate::acp::install::AcpInstallService>>,
     store: Arc<WebStore>,
     web_auth: Option<Arc<auth::WebAuth>>,
-    remote_listeners: bool,
+    _remote_listeners: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let remote_policy = host_policy::load_at_startup();
     if remote_policy.forces_view_only() && cfg.allow_remote_writes {
@@ -211,7 +212,7 @@ pub async fn serve(
         );
         cfg.allow_remote_writes = false;
     }
-    if remote_listeners {
+    {
         ws_relay.set_listeners(Some(Arc::new(listeners_api::Listeners::new(
             listeners_api::ListenerParts {
                 acp: Arc::clone(&acp),

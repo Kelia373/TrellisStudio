@@ -107,6 +107,15 @@ fn main() -> ExitCode {
     if termul_manager_lib::host_mcp::is_child_invocation() {
         return ExitCode::from(termul_manager_lib::host_mcp::child::run() as u8);
     }
+    // `--troupe-mcp <file>`: the Troupe MCP helper Rune desktop's launcher
+    // runs; relays stdio MCP to this host's local `/mcp`.
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(discovery_file) = termul_manager_lib::web::troupe_mcp::shim::invocation(&args) {
+            let code = termul_manager_lib::web::troupe_mcp::shim::run(&discovery_file);
+            return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        }
+    }
 
     // `openapi`: prints the API spec. Needs no state dir or config, so
     // it runs before the server parser and before tracing starts.
@@ -577,6 +586,18 @@ fn main() -> ExitCode {
             &ws_relay,
             &tokio::runtime::Handle::current(),
         );
+        termul_manager_lib::thread_control::install(
+            &acp,
+            &ws_relay,
+            &tokio::runtime::Handle::current(),
+        );
+        // Rune desktop (`--desktop`) is a desktop host: like the Tauri app it
+        // serves Troupe MCP on its own fixed loopback port when it is on.
+        termul_manager_lib::web::troupe_mcp::control::install(
+            &cfg.service_account_state_dir(),
+            launch.desktop,
+        );
+        tokio::spawn(termul_manager_lib::web::troupe_mcp::control::sync());
         // Attach the permission and question rendezvous. The relay snapshots
         // `acp:permission_request` and `acp:question_request` events into them
         // (at-most-one per session, first-response-wins, TOCTOU). A ticket has

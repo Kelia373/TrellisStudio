@@ -22,6 +22,7 @@ pub mod plan;
 mod rows;
 pub mod selection;
 pub mod subagents;
+pub mod subagents_pill;
 mod switch;
 pub mod thought;
 pub use switch::strip_handoff_header;
@@ -29,6 +30,8 @@ pub mod timeline;
 pub mod tool_call;
 pub mod worktree_card;
 
+#[cfg(test)]
+mod approvals_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
@@ -104,6 +107,9 @@ pub struct Reader {
     thoughts_overflow: BTreeSet<String>,
     /// Thought boxes the reader scrolled up from their end.
     thoughts_away: BTreeSet<String>,
+    /// Subagent groups the reader folded or opened, and whether one ran then. The view drops a
+    /// pick once it sees the group start or stop running, as `SubagentGroup`'s effect resets it.
+    subagent_folds: std::cell::RefCell<BTreeMap<String, (bool, bool)>>,
 }
 
 impl Reader {
@@ -153,6 +159,26 @@ impl Reader {
 
     pub fn is_stopping(&self, subagent_id: &str) -> bool {
         self.stopping.contains(subagent_id)
+    }
+
+    /// `SubagentGroup`'s open state: open while one runs, folded once all settle, else the
+    /// reader's pick until the group starts or stops running again. Seeing that change forgets
+    /// the pick, so a group opened while settled, then run and settled again, folds.
+    pub fn is_subagent_group_open(&self, key: &str, live: bool) -> bool {
+        let mut folds = self.subagent_folds.borrow_mut();
+        match folds.get(key) {
+            Some(&(open, was_live)) if was_live == live => open,
+            Some(_) => {
+                folds.remove(key);
+                live
+            }
+            None => live,
+        }
+    }
+
+    pub fn toggle_subagent_group(&mut self, key: &str, live: bool) {
+        let open = self.is_subagent_group_open(key, live);
+        self.subagent_folds.get_mut().insert(key.to_owned(), (!open, live));
     }
 
     pub fn is_tool_open(&self, key: &str) -> bool {
@@ -276,6 +302,7 @@ pub struct Lenses<S> {
     pub open_file: fn(&mut S, &str, String),
     /// The glyph of a subagent's agent (`SubagentGlyph`): agent id, optional persisted
     /// config id and display name; the host owns stored-config resolution and the cache.
+    /// An agent with no icon wears `Bot` (`AgentGlyph`), never the letter tile.
     pub agent_glyph: fn(&S, &Tokens, &str, Option<&str>, Option<&str>, f32) -> El,
     /// The glyph of the chat's own agent, for `ChatEmptyState`.
     pub session_glyph: fn(&S, &Tokens, &str, f32) -> El,
