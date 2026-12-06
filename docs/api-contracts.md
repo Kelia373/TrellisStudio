@@ -1025,7 +1025,7 @@ Legacy bearer and host-local authorization remain available. These sessions
 are not socket credentials. Existing explicit-origin policy is unchanged;
 no wildcard credentialed CORS access is introduced. Each direct peer may hold
 at most 32 outstanding challenges, with a global cap of 1024; excess per-peer
-requests receive HTTP 429 (`AUTH_RATE_LIMITED`). Session request bodies are
+requests receive HTTP 429 (`AUTH_RATE_LIMITED`). Session exchange request bodies are
 limited to 16 KiB and a five-second read deadline.
 
 ---

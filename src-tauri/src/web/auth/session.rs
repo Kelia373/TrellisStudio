@@ -18,17 +18,23 @@ pub struct Sessions {
     sessions: Mutex<Vec<Session>>,
 }
 impl Sessions {
+    fn check_challenge_capacity(challenges: &mut HashMap<String, (std::net::IpAddr, Challenge)>, peer: std::net::IpAddr) -> Result<(), &'static str> {
+        challenges.retain(|_, (_, c)| c.payload()["expiresAt"].as_u64().unwrap_or(0) > now());
+        if challenges.values().filter(|(ip, _)| *ip == peer).count() >= 32 { return Err("AUTH_RATE_LIMITED"); }
+        if challenges.len() >= 1024 { return Err("AUTH_UNAVAILABLE"); }
+        Ok(())
+    }
+
     pub fn challenge(&self, dir: std::path::PathBuf) -> Result<serde_json::Value, &'static str> {
         self.challenge_for(dir, std::net::Ipv4Addr::LOCALHOST.into())
     }
     pub fn challenge_for(&self, dir: std::path::PathBuf, peer: std::net::IpAddr) -> Result<serde_json::Value, &'static str> {
-        let mut challenges = self.challenges.lock();
-        challenges.retain(|_, (_, c)| c.payload()["expiresAt"].as_u64().unwrap_or(0) > now());
-        if challenges.values().filter(|(ip, _)| *ip == peer).count() >= 32 { return Err("AUTH_RATE_LIMITED"); }
-        if challenges.len() >= 1024 { return Err("AUTH_UNAVAILABLE"); }
+        Self::check_challenge_capacity(&mut self.challenges.lock(), peer)?;
         crate::web::host_secrets::protect(&dir.join("remote"));
         let challenge = Challenge::new(dir, "http").map_err(|e| e.code())?;
         let payload = challenge.payload();
+        let mut challenges = self.challenges.lock();
+        Self::check_challenge_capacity(&mut challenges, peer)?;
         challenges.insert(payload["nonce"].as_str().unwrap().into(), (peer, challenge));
         Ok(serde_json::json!({"hostId":payload["hostId"],"nonce":payload["nonce"],"expiresAt":payload["expiresAt"]}))
     }
