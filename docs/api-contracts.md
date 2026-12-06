@@ -734,7 +734,8 @@ The relay also sends three frames that are not `acp:*` events. They appear in `W
 | `auth_required` | First frame of every connection, with `seq = 0`. Asks the client to send `authenticate`. |
 | `gap` | `{type: "gap", sid}` with no `seq`. Lossy events of `sid` were dropped for this connection. The client answers with `recover_session_snapshot`. |
 | `heartbeat` | `{type: "heartbeat"}` with no `seq`. The host writes one every 10 seconds. |
-| `device.paired` | `{device, approvalCode?}` sent only to approved full-control and host-local `/ws` connections when a pairing code enrolls a device. `device` is the public projection (no public key or credential hash). The optional six-digit approval code is human-comparison material, not a credential. |
+
+`device.paired` is a sequenced relay event rather than one of the unsequenced frame types above: `{device, approvalCode?}` is sent only to approved full-control and host-local `/ws` connections when a pairing code enrolls a device. `device` is the public projection (no public key or credential hash). The optional six-digit approval code is human-comparison material, not a credential.
 
 ### HTTP routes
 
