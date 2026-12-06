@@ -263,3 +263,19 @@ fn policy_retry_resolves_after_startup_timeout() {
     assert!(s.remote_controls_allowed());
     assert!(s.remote_writes_allowed());
 }
+
+#[test]
+fn health_retries_after_startup_timeout_do_not_reconnect_the_live_host() {
+    let mut s = web();
+    for _ in 0..5 {
+        s.first_run_replied(Ask::Health, Err(HttpError::Network("offline".into())));
+    }
+    assert_eq!(asked(&s), vec![Ask::Projects { submitted: false }]);
+    s.first_run.sent.clear();
+    for _ in 0..3 {
+        s.first_run_replied(Ask::Health, Err(HttpError::Network("still offline".into())));
+    }
+    assert!(asked(&s).is_empty(), "retries must not issue another projects probe that reconnects the host");
+    assert_eq!(s.first_run.gate, Gate::Ok);
+    assert_eq!(s.first_run.writes, model::setup::Writes::TimedOut);
+}

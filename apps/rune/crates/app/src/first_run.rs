@@ -296,9 +296,11 @@ impl State {
                 if probes >= MAX_PROBES {
                     log::warn!("[first-run] /health failed {} times; opening the app ({e})", probes);
                     self.first_run.retry_at = Some(self.now + 30.0);
-                    self.first_run.gate = Gate::Ok;
-                    self.set_write_admission(Writes::TimedOut);
-                    self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
+                    if probes == MAX_PROBES {
+                        self.first_run.gate = Gate::Ok;
+                        self.set_write_admission(Writes::TimedOut);
+                        self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
+                    }
                 } else {
                     let delay = (2.0 * 2f64.powi(probes as i32 - 1)).min(16.0);
                     log::warn!("[first-run] /health failed (attempt {}/{MAX_PROBES}); retrying in {delay} s: {e}", probes);

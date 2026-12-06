@@ -55,6 +55,7 @@ pub struct AboutUi {
     pub load: Load,
     /// The server's answers as loaded (the QR reads these, not the form's edits).
     pub config: Option<Answers>,
+    pub lan_host: Option<String>,
     pub share: Option<Share>,
     pub allow_writes: bool,
     pub qr: Option<rune::Pixels>,
@@ -158,6 +159,15 @@ impl State {
         w.form_error = None;
         w.submitting = false;
         w.answers = Some(answers);
+        self.about.config = Some(config);
+        self.about.lan_host = lan_host;
+        self.about.load = Load::Ready;
+        self.rebuild_connect_link();
+    }
+
+    pub(crate) fn rebuild_connect_link(&mut self) {
+        let Some(config) = self.about.config.clone() else { return };
+        let lan_host = self.about.lan_host.clone();
         let (origin, hostname) = page_location();
         let admits = self.first_run.writes == Writes::Admitted;
         self.about.allow_writes = self.remote_writes_allowed() && share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
@@ -179,8 +189,6 @@ impl State {
             }
             self.about.share = Some(found);
         }
-        self.about.config = Some(config);
-        self.about.load = Load::Ready;
     }
 
     /// Save and restart: the port check here; the server checks the rest.

@@ -22,11 +22,16 @@ pub struct TunnelUi {
     pub success: bool,
     pub stable_share: Option<String>,
     pub dirty: bool,
+    pub share_pending: bool,
+    pub share_requested: bool,
 }
 impl TunnelUi {
     pub fn warning(&self) -> &'static str {
         if self.mode == 0 { "This address changes every time the tunnel restarts" }
         else { "This address stays the same across restarts" }
+    }
+    pub fn preview(&self) -> Option<String> {
+        (self.mode == 1 && !self.hostname.text.is_empty()).then(|| format!("https://{}", self.hostname.text))
     }
     pub fn payload(&self) -> Value {
         match self.mode {
@@ -46,6 +51,7 @@ impl State {
     pub(crate) fn load_tunnel(&mut self) {
         if self.about.tunnel.loading || self.about.tunnel.busy { return; }
         self.about.tunnel.loading = true;
+        self.about.tunnel.share_requested = false;
         self.about.tunnel.load_failed = false;
         self.about_send(AboutFetch::TunnelHealth, HttpRequest::get("/health"));
         self.about_send(AboutFetch::TunnelStatus, post("/server/tunnel/status", json!({})));
@@ -58,19 +64,31 @@ impl State {
         log::info!("[TunnelAddress] saving tunnel address");
         self.about_send(AboutFetch::TunnelSave, post("/server/tunnel", self.about.tunnel.payload()));
     }
+    fn request_tunnel_share(&mut self) {
+        if self.tunnel_allowed() && !self.about.tunnel.share_pending && !self.about.tunnel.share_requested {
+            self.about.tunnel.share_pending = true;
+            self.about.tunnel.share_requested = true;
+            self.about_send(AboutFetch::TunnelShare, post("/server/tunnel/share", json!({})));
+        }
+    }
     pub(crate) fn tunnel_fetched(&mut self, tag: AboutFetch, result: Result<Value, HttpError>) {
         if tag == AboutFetch::TunnelHealth {
             self.first_run.remote_policy = result.ok().and_then(|data| data["remotePolicy"].as_str().map(str::to_owned));
-            if self.tunnel_allowed() { self.about_send(AboutFetch::TunnelShare, post("/server/tunnel/share", json!({}))); }
+            self.rebuild_connect_link();
+            self.request_tunnel_share();
             return;
         }
         let saving = tag == AboutFetch::TunnelSave;
-        self.about.tunnel.loading = false;
-        self.about.tunnel.busy = false;
+        if tag == AboutFetch::TunnelStatus { self.about.tunnel.loading = false; }
+        if saving { self.about.tunnel.busy = false; }
+        if tag == AboutFetch::TunnelShare {
+            self.about.tunnel.share_pending = false;
+            if result.is_err() { log::warn!("[TunnelAddress] share read failed"); return; }
+        }
         let data = match result {
             Ok(data) => data,
             Err(error) => {
-                self.about.tunnel.load_failed = !saving;
+                self.about.tunnel.load_failed = tag == AboutFetch::TunnelStatus;
                 log::warn!("[TunnelAddress] request failed");
                 self.about.tunnel.error = Some(if saving { match error { HttpError::Refused { message, .. } => message, other => other.to_string() } } else { "Could not load the tunnel address.".into() });
                 return;
@@ -83,8 +101,7 @@ impl State {
         }
         if let Some(writes) = data["remoteWrites"].as_bool() { self.about.allow_writes = writes; }
         let t = &mut self.about.tunnel;
-        t.error = None;
-        t.load_failed = false;
+        if tag != AboutFetch::TunnelShare { t.error = None; t.load_failed = false; }
         t.running = data["tunnelRunning"].as_bool().unwrap_or(false);
         if tag == AboutFetch::TunnelStatus && !t.dirty {
             let mode = &data["tunnelMode"];
@@ -95,9 +112,7 @@ impl State {
             t.url = TextEdit::new(mode["url"].as_str().unwrap_or_default());
         }
         if saving { t.dirty = false; t.success = true; log::info!("[TunnelAddress] tunnel address saved"); }
-        if tag == AboutFetch::TunnelStatus && self.tunnel_allowed() {
-            self.about_send(AboutFetch::TunnelShare, post("/server/tunnel/share", json!({})));
-        }
+        if tag == AboutFetch::TunnelStatus { self.request_tunnel_share(); }
         if data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()).is_none() && self.about.tunnel.stable_share.take().is_some() {
             self.about.clear_connect_link();
         }
@@ -113,6 +128,10 @@ impl State {
                     pixels.set((side * 8) as u32, (side * 8) as u32, model::setup::share::qr_rgba(side, &dark, 8)); pixels
                 });
                 self.about.share = Some(model::setup::share::Share::Ready { display_origin: url.split('#').next().unwrap_or(&url).into(), has_token: url.contains("#token="), share_url: url });
+            } else if self.about.tunnel.stable_share.as_deref().is_some_and(|previous| previous.split('#').next() != Some(url.as_str())) {
+                self.about.tunnel.stable_share = None;
+                self.about.clear_connect_link();
+                self.rebuild_connect_link();
             }
         }
     }
@@ -140,7 +159,7 @@ pub(crate) fn view(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<E
     if state.mode == 1 {
         field!("Tunnel ID", id); field!("Credentials file path", credentials); field!("Hostname", hostname);
         body = body.child(words("Provision DNS and Cloudflare credentials on the host. Enter only the file path.".into()));
-        if !state.hostname.text.is_empty() { body = body.child(words(format!("https://{}", state.hostname.text))); }
+        if let Some(preview) = state.preview() { body = body.child(words(preview)); }
     } else if state.mode == 2 {
         field!("HTTPS URL", url);
         body = body.child(words("Route this address to the host before saving.".into()));

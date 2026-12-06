@@ -11,7 +11,7 @@ fn quick_default_and_named_payload_preview() {
     t.credentials = TextEdit::new("/host/credentials.json");
     t.hostname = TextEdit::new("troupe.example.com");
     assert_eq!(t.payload(), json!({"mode":"named","tunnelId":"tunnel-id","credentialsFile":"/host/credentials.json","hostname":"troupe.example.com"}));
-    assert_eq!(format!("https://{}", t.hostname.text), "https://troupe.example.com");
+    assert_eq!(t.preview().as_deref(), Some("https://troupe.example.com"));
     assert_eq!(t.warning(), "This address stays the same across restarts");
 }
 
@@ -114,4 +114,46 @@ fn host_admin_sends_exact_payload_and_share_after_health_race() {
         s.first_run.remote_policy = policy.map(str::to_owned);
         assert!(!s.tunnel_allowed());
     }
+}
+
+#[test]
+fn read_replies_cannot_release_an_in_flight_save() {
+    let mut s = host_admin();
+    s.save_tunnel();
+    assert!(s.about.tunnel.busy);
+    s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnelMode":{"mode":"quick"}})));
+    assert!(s.about.tunnel.busy);
+    s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({})));
+    assert!(s.about.tunnel.busy);
+    s.tunnel_fetched(AboutFetch::TunnelShare, Err(HttpError::Network("down".into())));
+    assert!(s.about.tunnel.busy);
+    assert!(!s.about.tunnel.load_failed);
+    assert!(s.about.tunnel.error.is_none());
+    let sent = s.about.sent.len();
+    s.save_tunnel();
+    assert_eq!(s.about.sent.len(), sent);
+    s.tunnel_fetched(AboutFetch::TunnelSave, Err(HttpError::Network("save failed".into())));
+    assert!(!s.about.tunnel.busy);
+}
+
+#[test]
+fn health_and_status_request_only_one_share_per_load() {
+    let mut s = host_admin();
+    s.load_tunnel();
+    s.tunnel_fetched(AboutFetch::TunnelHealth, Ok(json!({"remotePolicy":"unrestricted"})));
+    s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({})));
+    s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnelMode":{"mode":"quick"}})));
+    assert_eq!(s.about.sent.iter().filter(|(tag, _)| *tag == AboutFetch::TunnelShare).count(), 1);
+}
+
+#[test]
+fn changed_bare_status_clears_stale_share_but_same_url_preserves_it() {
+    let mut s = loaded();
+    s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({"tunnel":"https://old.example.com#token=old"})));
+    s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnel":"https://old.example.com"})));
+    assert_eq!(s.about.tunnel.stable_share.as_deref(), Some("https://old.example.com#token=old"));
+    s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnel":"https://new.example.com"})));
+    assert!(s.about.tunnel.stable_share.is_none());
+    assert!(s.about.share.is_none());
+    assert!(s.about.qr.is_none());
 }

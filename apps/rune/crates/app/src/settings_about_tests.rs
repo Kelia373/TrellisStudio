@@ -72,7 +72,7 @@ fn desktop_about_names_the_build_version_not_the_crate_placeholder() {
     let label = label_of(&rt, "check-updates").expect("the version card");
     assert_eq!(label, "Troupe v9.8.7");
     assert!(!shows(&rt, "0.0.1"), "the troupe-app crate placeholder is never shown");
-    assert!(rt.state.about.sent.iter().all(|(tag, _)| matches!(tag, AboutFetch::TunnelHealth | AboutFetch::TunnelStatus)), "desktop reads tunnel status, not server reconfiguration");
+    assert_eq!(rt.state.about.sent.iter().map(|(tag, _)| tag.clone()).collect::<Vec<_>>(), vec![AboutFetch::TunnelHealth, AboutFetch::TunnelStatus], "desktop probes tunnel health and status, not server reconfiguration");
     assert!(!present(&rt, "server-card"));
 }
 
@@ -297,4 +297,18 @@ fn save_and_restart_posts_the_answers_and_hands_off_to_the_restart_screen() {
     });
     reply(&mut rt, AboutFetch::Apply, Ok(json!({ "host": "127.0.0.1", "port": 8196 })));
     assert!(present(&rt, "setup-restarting"), "the restart screen takes over");
+}
+
+#[test]
+fn health_after_config_rebuilds_the_lan_pairing_link() {
+    let mut rt = about((1280.0, 800.0), true);
+    rt.update_if(|s, _| { s.first_run.remote_policy = None; true });
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert!(rt.state.about.share.is_none());
+    reply(&mut rt, AboutFetch::TunnelHealth, Ok(json!({"remotePolicy":"unrestricted"})));
+    match rt.state.about.share.as_ref().expect("health builds the deferred LAN share") {
+        model::setup::share::Share::Ready { display_origin, .. } => assert_eq!(display_origin, "http://192.168.1.4:8195"),
+        other => panic!("expected a LAN link: {other:?}"),
+    }
+    assert!(rt.state.about.qr.is_some());
 }
