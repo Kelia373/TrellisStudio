@@ -224,7 +224,7 @@ impl Listeners {
                     .map(|url| lan.auth.share_url(url))
                     .collect(),
             }),
-            tunnel: external.or(tunnel.tunnel_url),
+            tunnel: external.or_else(|| self.tunnel.current_public_url().and(tunnel.tunnel_url)),
             tunnel_running: external_enabled || tunnel.running,
             remote_writes: self.access().allows_writes(),
         }
