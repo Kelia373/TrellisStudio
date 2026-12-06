@@ -70,3 +70,18 @@ fn post_queries_remain_read_only_and_unknown_posts_require_write_access() {
     assert!(is_write_request(&axum::http::Method::POST, "/fs/write"));
     assert!(is_write_request(&axum::http::Method::POST, "/new-route"));
 }
+
+#[tokio::test]
+async fn ungated_host_bootstraps_sessions_without_requiring_legacy_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = maybe_gate_api(None, Some(dir.path().into()), capabilities::WriteFlags {
+        allow_remote_writes: false, shared_live_writes_denied: false,
+    }, Router::new().route("/fs/test", get(|| async { "readable" })));
+    let read = router.clone().oneshot(HttpRequest::builder().uri("/fs/test").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+    let challenge = router.oneshot(HttpRequest::builder().method("POST").uri("/api/auth/session/challenge").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(challenge.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(challenge.into_body(), 4096).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["nonce"].as_str().unwrap().len(), 43);
+}
