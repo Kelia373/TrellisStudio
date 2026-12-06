@@ -1,0 +1,550 @@
+use client::ws::{Command, Output};
+use rune::{Key, KeyEvent, Mods, Runtime};
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsRequestType, WsWatchName};
+
+use crate::State;
+use crate::rail::*;
+use crate::tests::{loaded, present, runtime_at, runtime_with, tap};
+
+fn desktop() -> Runtime<State> {
+    runtime_at((1280.0, 800.0))
+}
+
+fn calls(rt: &Runtime<State>, kind: WsRequestType) -> Vec<Value> {
+    rt.state
+        .sync
+        .sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::Call {
+                kind: k, payload, ..
+            } if *k == kind => Some(payload.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn secondary(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("no element keyed {key}"));
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.016);
+    rt.frame(0.032);
+}
+
+/// A system back press, as `poll` handles it.
+fn back(rt: &mut Runtime<State>) -> bool {
+    let closed = rt.update_if(|s, _| s.close_top());
+    rt.frame(0.016);
+    closed
+}
+
+fn typed(rt: &mut Runtime<State>, text: &str) {
+    for ch in text.chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::default(),
+        });
+    }
+    rt.frame(0.016);
+}
+
+fn enter(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+}
+
+#[test]
+fn the_project_menu_recolours_and_deletes_on_the_server() {
+    let mut rt = desktop();
+    secondary(&mut rt, "project-item-p-b");
+    assert_eq!(rt.state.overlays.top(), Some(PROJECT_MENU));
+    tap(&mut rt, "project-menu-item2");
+    assert_eq!(rt.state.overlays.top(), Some(COLOUR));
+    tap(&mut rt, "swatch-red");
+    assert!(!rt.state.overlays.is_open(COLOUR));
+    let updates = calls(&rt, WsRequestType::UpdateProject);
+    assert_eq!(updates, [json!({ "projectId": "p-b", "color": "red" })]);
+
+    secondary(&mut rt, "project-item-p-c");
+    tap(&mut rt, "project-menu-item8");
+    assert_eq!(rt.state.overlays.top(), Some(DELETE_PROJECT));
+    tap(&mut rt, "confirm");
+    assert_eq!(rt.state.overlays.top(), None);
+    assert_eq!(
+        calls(&rt, WsRequestType::RemoveProject),
+        [json!({ "projectId": "p-c" })]
+    );
+}
+
+#[test]
+fn rename_turns_the_row_into_a_field_and_return_saves_it() {
+    let mut rt = desktop();
+    secondary(&mut rt, "project-item-p-b");
+    tap(&mut rt, "project-menu-item1");
+    assert!(present(&rt, RENAME_FIELD_KEY));
+    typed(&mut rt, "omega");
+    enter(&mut rt);
+    assert!(rt.state.rail.rename.is_none());
+    assert_eq!(
+        calls(&rt, WsRequestType::UpdateProject),
+        [json!({ "projectId": "p-b", "name": "omega" })]
+    );
+}
+
+const RENAME_FIELD_KEY: &str = crate::rail_forms::RENAME_FIELD;
+
+#[test]
+fn the_add_menu_creates_a_project_and_a_group() {
+    let mut rt = desktop();
+    tap(&mut rt, "rail-add-project");
+    assert_eq!(rt.state.overlays.top(), Some(ADD_MENU));
+    tap(&mut rt, "add-project-menu-item0");
+    assert_eq!(rt.state.overlays.top(), Some(NEW_PROJECT));
+    typed(&mut rt, "/w/omega");
+    enter(&mut rt);
+    assert_eq!(rt.state.overlays.top(), None);
+    // The creation run makes the folder first, then registers it.
+    let run = rt.state.new_project.runs[0].id;
+    rt.state.answer_run(run, Ok(Value::Null));
+    rt.invalidate();
+    let added = calls(&rt, WsRequestType::AddProject);
+    assert_eq!(added.len(), 1);
+    assert_eq!(
+        (added[0]["name"].clone(), added[0]["path"].clone()),
+        (json!("omega"), json!("/w/omega"))
+    );
+
+    tap(&mut rt, "rail-add-project");
+    tap(&mut rt, "add-project-menu-item1");
+    assert_eq!(rt.state.overlays.top(), Some(NEW_GROUP));
+    typed(&mut rt, "Work");
+    tap(&mut rt, "create");
+    let groups: Vec<&str> = rt
+        .state
+        .projects
+        .store
+        .groups
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect();
+    assert_eq!(groups, ["Work"]);
+    let prefs = calls(&rt, WsRequestType::StoreWrite)
+        .into_iter()
+        .filter(|p| {
+            p["key"]
+                .as_str()
+                .is_some_and(|k| k.ends_with("/project-prefs"))
+        })
+        .count();
+    assert!(prefs >= 1, "the group layout was saved");
+    let group = rt.state.projects.store.groups[0].id.clone();
+    assert!(present(&rt, &format!("rail-group-{group}")));
+}
+
+#[test]
+fn the_chat_menu_copies_the_reference_and_deletes_after_confirming() {
+    let mut rt = desktop();
+    secondary(&mut rt, "rail-chat-chat-1");
+    assert_eq!(rt.state.overlays.top(), Some(CHAT_MENU));
+    let reference = crate::rail_menus::chat_reference(&rt.state, "chat-1");
+    assert_eq!(
+        reference,
+        "Troupe chat: How does the web client decide\nChat ID: chat-1\nProject: alpha (ID p-a)\nRead it with the Troupe read_chat tool."
+    );
+    tap(&mut rt, "chat-menu-item10");
+    assert_eq!(rt.state.overlays.top(), Some(DELETE_CHAT));
+    tap(&mut rt, "confirm");
+    assert_eq!(
+        calls(&rt, WsRequestType::DeleteSession),
+        [json!({ "sessionId": "chat-1" })]
+    );
+    assert!(!present(&rt, "rail-chat-chat-1"));
+}
+
+#[test]
+fn the_theme_picker_previews_on_arrows_and_saves_on_return() {
+    let mut rt = desktop();
+    tap(&mut rt, "rail-color-themes");
+    assert_eq!(rt.state.overlays.top(), Some(crate::theme_picker::KEY));
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.state.preview, Some("termul-light"));
+    assert!(!rt.state.tokens().dark, "the window paints the preview");
+    enter(&mut rt);
+    assert_eq!(
+        (rt.state.theme, rt.state.dark, rt.state.preview),
+        ("termul", false, None)
+    );
+    let saved: Vec<Value> = calls(&rt, WsRequestType::StoreWrite)
+        .into_iter()
+        .filter(|p| p["key"] == "shared/lww/settings/app")
+        .collect();
+    assert_eq!(saved.len(), 1);
+    let data = &saved[0]["value"]["data"];
+    assert_eq!(
+        (&data["colorTheme"], &data["appearanceMode"]),
+        (&json!("termul"), &json!("light"))
+    );
+    assert_eq!(data["uiZoomLevel"], json!(1), "the whole record, as the web client writes it");
+}
+
+#[test]
+fn escape_puts_the_saved_theme_back() {
+    let mut rt = desktop();
+    tap(&mut rt, "rail-color-themes");
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(0.016);
+    assert_eq!(rt.state.preview, Some("termul-light"));
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(0.016);
+    assert_eq!((rt.state.preview, rt.state.dark), (None, true));
+    assert!(!rt.state.overlays.is_open(crate::theme_picker::KEY));
+}
+
+#[test]
+fn on_a_phone_back_closes_one_overlay_per_press() {
+    let mut rt = runtime_at((390.0, 844.0));
+    assert!(present(&rt, "phone-header"));
+    tap(&mut rt, "phone-more-button");
+    assert!(present(&rt, "phone-more-sheet"));
+    assert!(back(&mut rt));
+    tap(&mut rt, "phone-menu");
+    assert!(present(&rt, crate::DRAWER));
+    tap(&mut rt, "actions");
+    assert_eq!(
+        rt.state.overlays.keys(),
+        [crate::DRAWER, crate::phone::RECENTS]
+    );
+    assert!(back(&mut rt));
+    assert_eq!(rt.state.overlays.keys(), [crate::DRAWER]);
+    assert!(back(&mut rt));
+    assert!(rt.state.overlays.keys().is_empty());
+    assert!(!back(&mut rt));
+}
+
+#[test]
+fn the_phone_project_sheet_switches_projects() {
+    let mut rt = runtime_at((390.0, 844.0));
+    tap(&mut rt, "phone-project-line");
+    assert!(present(&rt, "phone-projects-sheet"));
+    tap(&mut rt, "sheet-project-p-b");
+    assert_eq!(
+        rt.state.active_project().map(|p| p.name.as_str()),
+        Some("beta")
+    );
+    assert!(rt.state.overlays.keys().is_empty());
+}
+
+
+
+fn registry_with_import(id: &str) -> Output {
+    let project = |id: &str, name: &str, path: &str| json!({
+        "id": id,
+        "name": name,
+        "color": "blue",
+        "path": path,
+        "isArchived": false,
+        "isDefault": id == "p-a"
+    });
+    Output::WatchState {
+        watch: WsWatchName::Projects,
+        scope: String::new(),
+        state: json!({
+            "projects": [
+                project("p-a", "alpha", "/w/alpha"),
+                project("p-b", "beta", "/w/beta"),
+                project("p-c", "gamma", "/w/gamma"),
+                project(id, "omega", "/w/omega")
+            ],
+            "defaultProjectId": "p-a"
+        }),
+    }
+}
+
+fn grouped_desktop() -> Runtime<State> {
+    let mut s = loaded();
+    s.projects.store.groups.push(model::projects::Group {
+        id: "g-1".into(),
+        name: "Work".into(),
+        project_ids: vec!["p-a".into()],
+        is_collapsed: Some(false),
+        color: None,
+    });
+    runtime_with(s, (1280.0, 800.0))
+}
+
+#[test]
+fn the_groups_add_project_submenu_checks_projects_without_closing() {
+    let mut rt = grouped_desktop();
+    secondary(&mut rt, "rail-group-g-1");
+    assert_eq!(rt.state.overlays.top(), Some(GROUP_MENU));
+    tap(&mut rt, "group-menu-item2");
+    assert_eq!(rt.state.overlays.top(), Some(GROUP_ADD_MENU));
+    assert!(present(&rt, "group-add-project-menu-item0"));
+    assert!(present(&rt, "group-add-project-menu-item4"), "the projects then Import project");
+
+    tap(&mut rt, "group-add-project-menu-item1");
+    assert_eq!(rt.state.overlays.top(), Some(GROUP_ADD_MENU), "a checkbox flip keeps the submenu open");
+    assert_eq!(
+        rt.state.projects.store.groups[0].project_ids,
+        ["p-a".to_owned(), "p-b".to_owned()]
+    );
+    tap(&mut rt, "group-add-project-menu-item1");
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a".to_owned()]);
+}
+
+#[test]
+fn importing_an_already_registered_active_folder_moves_it_and_toasts() {
+    let mut rt = grouped_desktop();
+    rt.update_if(|s, _| {
+        s.import_project_into_group("g-1", "/w/beta");
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert!(calls(&rt, WsRequestType::AddProject).is_empty(), "no duplicate registration");
+    assert_eq!(
+        rt.state.projects.store.groups[0].project_ids,
+        ["p-a".to_owned(), "p-b".to_owned()]
+    );
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"));
+    let toast = &rt.state.toasts.visible()[0];
+    assert_eq!(toast.title, "Project moved");
+    assert_eq!(toast.description.as_deref(), Some("\"beta\" was already a project. Moved it to the group."));
+}
+
+#[test]
+fn importing_a_new_folder_registers_it_then_moves_it_once_the_watch_lists_it() {
+    let mut rt = grouped_desktop();
+    rt.update_if(|s, _| {
+        s.import_project_into_group("g-1", "/w/omega");
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    let added = calls(&rt, WsRequestType::AddProject);
+    assert_eq!(added.len(), 1);
+    assert_eq!((added[0]["name"].clone(), added[0]["path"].clone()), (json!("omega"), json!("/w/omega")));
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a".to_owned()], "the move waits for the host");
+    let id = added[0]["id"].as_str().expect("the registered id").to_owned();
+
+    let call = rt.state.sync.last_call();
+    rt.update_if(move |s, _| {
+        s.apply(Output::Reply { call, result: Ok(None) });
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a".to_owned()], "as in React, the reply still waits for the projects watch");
+
+    let listed = registry_with_import(&id);
+    rt.update_if(move |s, _| {
+        s.apply(listed.clone());
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(
+        rt.state.projects.store.groups[0].project_ids,
+        ["p-a".to_owned(), id.clone()]
+    );
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some(id.as_str()));
+    assert!(rt.state.worktrees.list_reads.contains_key(&id), "git detection starts for the imported folder");
+    let toast = &rt.state.toasts.visible()[0];
+    assert_eq!(toast.title, "Project created");
+    assert_eq!(toast.description.as_deref(), Some("Created project \"omega\" and added to group."));
+}
+
+#[test]
+fn a_second_import_of_the_same_folder_joins_the_first_registration() {
+    let mut rt = grouped_desktop();
+    rt.update_if(|s, _| {
+        s.import_project_into_group("g-1", "/w/omega/");
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(calls(&rt, WsRequestType::AddProject).len(), 1, "the folder registers once");
+    let id = calls(&rt, WsRequestType::AddProject)[0]["id"].as_str().expect("the registered id").to_owned();
+
+    let call = rt.state.sync.last_call();
+    rt.update_if(move |s, _| {
+        s.apply(Output::Reply { call, result: Ok(None) });
+        true
+    });
+    rt.frame(0.016);
+    rt.update_if(|s, _| {
+        s.import_project_into_group("g-1", "/w/omega");
+        true
+    });
+    rt.frame(0.032);
+    assert_eq!(calls(&rt, WsRequestType::AddProject).len(), 1, "a pick before the watch frame joins the first registration");
+
+    let listed = registry_with_import(&id);
+    rt.update_if(move |s, _| {
+        s.apply(listed.clone());
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(rt.state.toasts.visible().len(), 2, "each caller's continuation reports the move");
+    assert!(rt.state.new_project.group_import_inflight.is_empty());
+}
+
+#[test]
+fn a_failed_import_registration_does_not_move_and_reports_the_react_error_copy() {
+    let mut rt = grouped_desktop();
+    rt.update_if(|s, _| {
+        s.import_project_into_group("g-1", "/w/omega");
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    let id = calls(&rt, WsRequestType::AddProject)[0]["id"].as_str().expect("the registered id").to_owned();
+
+    let call = rt.state.sync.last_call();
+    rt.update_if(move |s, _| {
+        s.apply(Output::Reply {
+            call,
+            result: Err(troupe_protocol::ws::WsError { code: "ADD_FAILED".into(), message: "no folder".into(), details: None }),
+        });
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a".to_owned()]);
+    assert!(rt.state.new_project.group_import_inflight.is_empty());
+    assert!(!rt.state.new_project.group_imports.contains_key(&id));
+    let toast = &rt.state.toasts.visible()[0];
+    assert_eq!(toast.title, "Error");
+    assert_eq!(toast.description.as_deref(), Some("Failed to create project from folder: no folder"));
+}
+
+#[test]
+fn importing_an_archived_folder_restores_it_before_the_group_move() {
+    let mut s = loaded();
+    s.projects.store.projects.iter_mut().find(|p| p.id == "p-b").expect("beta").is_archived = Some(true);
+    s.projects.store.groups.push(model::projects::Group {
+        id: "g-1".into(),
+        name: "Work".into(),
+        project_ids: vec!["p-a".into()],
+        is_collapsed: Some(false),
+        color: None,
+    });
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    rt.update_if(|s, _| {
+        s.import_project_into_group("g-1", "/w/beta");
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(
+        calls(&rt, WsRequestType::UpdateProject),
+        [json!({ "projectId": "p-b", "isArchived": false })]
+    );
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a".to_owned()], "the move waits for restore");
+
+    let call = rt.state.sync.last_call();
+    rt.update_if(move |s, _| {
+        s.apply(Output::Reply { call, result: Ok(None) });
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(
+        rt.state.projects.store.groups[0].project_ids,
+        ["p-a".to_owned(), "p-b".to_owned()]
+    );
+    assert_eq!(rt.state.active_project().map(|p| p.id.as_str()), Some("p-b"));
+    let toast = &rt.state.toasts.visible()[0];
+    assert_eq!(toast.title, "Project moved");
+    assert_eq!(toast.description.as_deref(), Some("\"beta\" was already a project. Moved it to the group."));
+}
+
+#[test]
+fn a_failed_restore_before_a_group_import_does_not_move_and_reports() {
+    let mut s = loaded();
+    s.projects.store.projects.iter_mut().find(|p| p.id == "p-b").expect("beta").is_archived = Some(true);
+    s.projects.store.groups.push(model::projects::Group {
+        id: "g-1".into(),
+        name: "Work".into(),
+        project_ids: vec!["p-a".into()],
+        is_collapsed: Some(false),
+        color: None,
+    });
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    rt.update_if(|s, _| {
+        s.import_project_into_group("g-1", "/w/beta");
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+
+    let call = rt.state.sync.last_call();
+    rt.update_if(move |s, _| {
+        s.apply(Output::Reply {
+            call,
+            result: Err(troupe_protocol::ws::WsError { code: "UPDATE_FAILED".into(), message: "locked".into(), details: None }),
+        });
+        true
+    });
+    rt.frame(0.016);
+    rt.frame(0.032);
+    assert_eq!(rt.state.projects.store.groups[0].project_ids, ["p-a".to_owned()]);
+    assert!(rt.state.new_project.group_import_inflight.is_empty());
+    assert!(rt.state.new_project.restore_group_imports.is_empty());
+    let toast = &rt.state.toasts.visible()[0];
+    assert_eq!(toast.title, "Could not restore the project: locked");
+    assert_eq!(toast.description, None);
+}
+
+#[test]
+fn the_default_shell_submenu_checks_the_basename_match_and_saves_the_pick() {
+    let mut s = loaded();
+    s.settings_ui.shells = Some(vec![
+        crate::settings_profiles::ShellInfo { name: "bash".into(), path: "/bin/bash".into(), display_name: "Bash".into() },
+        crate::settings_profiles::ShellInfo { name: "zsh".into(), path: "/bin/zsh".into(), display_name: "Zsh".into() },
+    ]);
+    s.projects
+        .store
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "p-b")
+        .expect("beta")
+        .client
+        .default_shell = Some("zsh".into());
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+
+    secondary(&mut rt, "project-item-p-b");
+    assert!(present(&rt, "project-menu-item3"), "detected shells make the submenu visible");
+    tap(&mut rt, "project-menu-item3");
+    assert_eq!(rt.state.overlays.top(), Some(SHELL_MENU));
+    tap(&mut rt, "project-shell-menu-item0");
+    assert_eq!(
+        rt.state.projects.store.projects.iter().find(|p| p.id == "p-b").and_then(|p| p.client.default_shell.as_deref()),
+        Some("/bin/bash")
+    );
+    assert!(
+        calls(&rt, WsRequestType::StoreWrite)
+            .iter()
+            .any(|p| p["key"].as_str().is_some_and(|k| k.ends_with("/project-prefs"))),
+        "the device-scoped project prefs were saved"
+    );
+}

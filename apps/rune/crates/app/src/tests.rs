@@ -1,0 +1,437 @@
+use client::link::Status;
+use client::ws::{Command, Output};
+use rune::{Env, Runtime};
+use serde_json::{Value, json};
+use troupe_protocol::ws::WsWatchName;
+
+use crate::{State, view};
+
+pub(crate) fn projects_frame() -> Output {
+    let project = |id: &str, name: &str, color: &str| json!({ "id": id, "name": name, "color": color, "path": format!("/w/{name}"), "isArchived": false, "isDefault": id == "p-a" });
+    Output::WatchState {
+        watch: WsWatchName::Projects,
+        scope: String::new(),
+        state: json!({
+            "projects": [project("p-a", "alpha", "blue"), project("p-b", "beta", "green"), project("p-c", "gamma", "purple")],
+            "defaultProjectId": "p-a"
+        }),
+    }
+}
+
+pub(crate) fn read_reply(call: u64, value: Value) -> Output {
+    let revision = if value.is_null() { 0 } else { 3 };
+    Output::Reply {
+        call,
+        result: Ok(Some(
+            json!({ "value": value, "revision": revision, "clientInstanceId": null }),
+        )),
+    }
+}
+
+/// A state that asked for its projects, its layout (call 1), active project (call 2) and
+/// project prefs (call 3), `settings/app` (4), the shortcuts (5) and the chats (6).
+pub(crate) fn connected() -> State {
+    let mut s = State::default();
+    s.begin();
+    s.apply(Output::Status(Status::Live));
+    s
+}
+
+fn names(s: &State) -> Vec<&str> {
+    s.projects
+        .store
+        .projects
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect()
+}
+
+#[test]
+fn the_agents_watch_starts_with_the_connection() {
+    let s = connected();
+    assert!(
+        s.sync.sent.iter().any(|command| matches!(command, Command::Watch { watch, .. } if *watch == WsWatchName::Agents)),
+        "settings sign-in prompts do not wait for a workspace record"
+    );
+}
+
+#[test]
+fn the_registry_waits_for_the_saved_selection_then_selects_it() {
+    let mut s = connected();
+    s.apply(projects_frame());
+    assert!(
+        names(&s).is_empty(),
+        "held until the device's selection is read"
+    );
+    s.apply(read_reply(2, json!("p-b")));
+    assert!(names(&s).is_empty(), "held until the project prefs are read");
+    s.apply(read_reply(3, Value::Null));
+    assert_eq!(names(&s), ["alpha", "beta", "gamma"]);
+    assert_eq!(s.active_project().map(|p| p.name.as_str()), Some("beta"));
+}
+
+#[test]
+fn a_device_without_a_selection_lands_on_the_host_default() {
+    let mut s = connected();
+    s.apply(read_reply(2, Value::Null));
+    s.apply(read_reply(3, Value::Null));
+    s.apply(projects_frame());
+    assert_eq!(s.active_project().map(|p| p.name.as_str()), Some("alpha"));
+}
+
+#[test]
+fn the_saved_layout_hydrates_the_shell() {
+    let mut s = connected();
+    s.apply(read_reply(1, json!({ "version": 3, "railExpanded": false, "sidePanelVisible": true, "sidePanelWidth": 420 })));
+    assert_eq!(s.layout.status, model::shell_layout::Status::Ready);
+    assert!(!s.layout.record.rail_expanded);
+    assert_eq!(s.layout.record.side_panel_width, 420.0);
+}
+
+/// A state with every read answered: the seeded projects, no saved settings, and one chat in
+/// alpha.
+pub(crate) fn loaded() -> State {
+    let mut s = connected();
+    for call in 1..=5 {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(projects_frame());
+    let chat = json!({ "sessionId": "chat-1", "projectId": "p-a", "title": "How does the web client decide", "lastActivityAt": 0.0 });
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([chat]))) });
+    s
+}
+
+pub(crate) fn runtime_with(state: State, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    rt
+}
+
+pub(crate) fn runtime_at(size: (f32, f32)) -> Runtime<State> {
+    runtime_with(loaded(), size)
+}
+
+fn runtime() -> Runtime<State> {
+    runtime_at((1280.0, 800.0))
+}
+
+pub(crate) fn tap(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("no element keyed {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.frame(0.032);
+}
+
+pub(crate) fn present(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+#[test]
+fn the_rail_lists_the_server_projects_and_switches_between_them() {
+    let mut rt = runtime();
+    for id in ["p-a", "p-b", "p-c"] {
+        assert!(present(&rt, &format!("project-item-{id}")), "row for {id}");
+    }
+    tap(&mut rt, "project-item-p-c");
+    assert_eq!(
+        rt.state.active_project().map(|p| p.name.as_str()),
+        Some("gamma")
+    );
+}
+
+#[test]
+fn a_chat_without_a_title_still_lists_every_chat_in_the_rail() {
+    let mut s = connected();
+    for call in 1..=5 {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(projects_frame());
+    // `list_persisted_sessions` from a v0.6.0 host: a chat nobody has prompted yet has a null title.
+    let untitled = json!({
+        "storageKey": "d982272d", "sessionId": "chat-untitled", "stableAgentNamespace": "config:custom-chat-scenario",
+        "projectId": "p-b", "cwd": "/w/beta", "title": null, "createdAt": 1795765631829u64,
+        "lastActivityAt": 1795765631845u64, "status": "active", "messageCount": 0, "toolCount": 0,
+        "lastSeq": 1, "discovered": false, "resumeEligible": true
+    });
+    let titled = json!({
+        "storageKey": "d4f43b84", "sessionId": "chat-1", "stableAgentNamespace": "config:custom-chat-scenario",
+        "projectId": "p-a", "cwd": "/w/alpha", "title": "How does the web client decide",
+        "titleSource": "derived_first_message", "createdAt": 1795765627438u64,
+        "lastActivityAt": 1795765631675u64, "status": "active", "messageCount": 11, "toolCount": 12,
+        "lastSeq": 131, "discovered": false, "resumeEligible": true
+    });
+    s.apply(Output::Reply { call: 6, result: Ok(Some(json!([untitled, titled]))) });
+    let mut rt = Runtime::new(s, view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert!(present(&rt, "rail-chat-chat-1"), "alpha's chat row");
+    assert!(present(&rt, "rail-chat-chat-untitled"), "beta's untitled chat row");
+    assert_eq!(rt.state.chats.get("chat-untitled").map(model::chats::Chat::label), Some("Untitled Chat"));
+}
+
+#[test]
+fn the_tool_strip_opens_switches_and_closes_the_side_panel() {
+    let mut rt = runtime();
+    assert!(!present(&rt, "side-panel"));
+    tap(&mut rt, "tool-strip-changes");
+    settle_from(&mut rt, 2.0);
+    assert!(present(&rt, "side-panel-changes"));
+    tap(&mut rt, "tool-strip-github");
+    assert!(present(&rt, "side-panel-github"));
+    assert_eq!(rt.state.layout.tab("p-a"), model::shell_layout::Tab::Github);
+    tap(&mut rt, "tool-strip-github");
+    assert!(!present(&rt, "side-panel"));
+}
+
+#[test]
+fn the_rail_collapses_to_its_icon_column_and_expands_again() {
+    let mut rt = runtime();
+    assert!(present(&rt, "rail-resize"));
+    tap(&mut rt, "rail-toggle");
+    assert!(!rt.state.layout.record.rail_expanded);
+    assert!(!present(&rt, "rail-resize"));
+    tap(&mut rt, "rail-toggle");
+    assert!(rt.state.layout.record.rail_expanded);
+}
+
+#[test]
+fn a_hash_that_names_no_screen_routes_to_not_found() {
+    assert_eq!(crate::Route::from_hash(""), crate::Route::Workspace);
+    assert_eq!(crate::Route::from_hash("#/"), crate::Route::Workspace);
+    assert_eq!(
+        crate::Route::from_hash("#/nowhere"),
+        crate::Route::NotFound("/nowhere".to_owned())
+    );
+}
+
+fn failed(call: u64) -> Output {
+    Output::Reply {
+        call,
+        result: Err(troupe_protocol::ws::WsError {
+            code: "INTERNAL".into(),
+            message: "disk full".into(),
+            details: None,
+        }),
+    }
+}
+
+/// Alpha selected and shown, every read `begin` sent answered (calls 1 to 6): its workspace
+/// record is read with call 7 and its terminals with call 8.
+pub(crate) fn showing_alpha() -> State {
+    let mut s = connected();
+    s.apply(read_reply(2, json!("p-a")));
+    for call in [3, 4, 5] {
+        s.apply(read_reply(call, Value::Null));
+    }
+    s.apply(projects_frame());
+    s
+}
+
+fn tab_kinds(s: &State) -> Vec<String> {
+    let mut kinds = Vec::new();
+    let mut stack = vec![s.workspace.tree().root.clone()];
+    while let Some(node) = stack.pop() {
+        match node {
+            model::workspace::PaneNode::Leaf(leaf) => {
+                kinds.extend(leaf.tabs.iter().map(|tab| tab.id().to_owned()));
+            }
+            model::workspace::PaneNode::Split(split) => stack.extend(split.children),
+        }
+    }
+    kinds
+}
+
+#[test]
+fn a_workspace_record_that_failed_to_read_is_never_written_over() {
+    let mut s = showing_alpha();
+    s.apply(failed(7));
+    assert_eq!(s.workspace.project(), Some("p-a"), "a fresh workspace still shows");
+    s.workspace.focus_pane("elsewhere");
+    s.persist_workspace();
+    assert_eq!(s.workspace_writes(), Vec::<&str>::new());
+}
+
+#[test]
+fn a_workspace_record_that_does_not_decode_is_never_written_over() {
+    let mut s = showing_alpha();
+    s.apply(read_reply(7, json!({ "openFiles": "not a list" })));
+    s.apply(read_reply(8, Value::Null));
+    s.persist_workspace();
+    assert_eq!(s.workspace_writes(), Vec::<&str>::new());
+}
+
+#[test]
+fn saved_terminal_tabs_survive_while_no_terminal_is_live() {
+    let mut s = showing_alpha();
+    let record = json!({
+        "openFiles": [], "activeFilePath": null, "expandedDirs": [], "activeTabId": "term-t1",
+        "paneLayout": { "type": "leaf", "id": "l1", "activeTabId": "term-t1", "tabs": [
+            { "type": "terminal", "terminalId": "t1" }, { "type": "git", "id": "git-/w/alpha", "cwd": "/w/alpha" }
+        ] },
+        "activePaneId": "l1"
+    });
+    s.apply(read_reply(7, record));
+    s.apply(read_reply(8, json!({ "activeTerminalId": "t1", "terminals": [{ "id": "t1", "name": "Terminal 1", "shell": "bash", "cwd": "/w/alpha" }], "updatedAt": "2026-11-24T00:00:00Z" })));
+    assert_eq!(tab_kinds(&s), ["term-t1", "git-/w/alpha"]);
+    s.persist_workspace();
+    assert_eq!(s.workspace_writes(), ["p-a"]);
+}
+
+#[test]
+fn a_failed_workspace_write_is_sent_again_with_the_same_value() {
+    let mut s = showing_alpha();
+    s.apply(read_reply(7, Value::Null));
+    s.apply(read_reply(8, Value::Null));
+    s.persist_workspace();
+    assert_eq!(s.workspace_writes(), ["p-a"]);
+    s.apply(failed(9));
+    s.workspace.revision += 1;
+    s.persist_workspace();
+    assert_eq!(s.workspace_writes(), ["p-a"], "the same record goes out again");
+}
+
+/// What `Cx::chrome_insets` reports on Windows over the 44 point titlebar the desktop app
+/// declares: three 46 point caption buttons at the right edge.
+fn windows_caption(rt: &mut Runtime<State>) {
+    let mut insets = rune::ChromeInsets::default();
+    insets.trailing = 138.0;
+    insets.height = 44.0;
+    rt.set_chrome_insets(insets);
+    settle_from(rt, 0.05);
+}
+
+/// Frames for a second from `start`, so layout springs come to rest.
+fn settle_from(rt: &mut Runtime<State>, start: f64) {
+    for n in 0..20 {
+        rt.frame(start + f64::from(n) * 0.05);
+    }
+}
+
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element keyed {key}"))
+        .rect
+}
+
+/// The controls the caption buttons, at the top-right of a 1280 point window, would cover.
+fn under_caption(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && (e.focusable || matches!(e.role, "button" | "tab" | "menuitem" | "link")))
+        .filter(|e| {
+            let [x, y, w, h] = e.rect;
+            w > 0.0 && h > 0.0 && x + w > 1280.0 - 138.0 && y < 44.0
+        })
+        .map(|e| e.key.or(e.label).unwrap_or(e.path))
+        .collect()
+}
+
+#[test]
+fn windows_caption_buttons_sit_over_the_tool_strip_and_cover_no_control() {
+    let mut rt = runtime();
+    assert_eq!(rect(&rt, "tool-strip-explorer")[1], 6.0, "no caption: the strip starts at the top");
+    assert!(!present(&rt, "titlebar-band"));
+    windows_caption(&mut rt);
+    assert_eq!(rect(&rt, "tool-strip-explorer")[1], 50.0, "6 below the top row's 44");
+    assert_eq!(under_caption(&rt), Vec::<String>::new(), "main area top row");
+    tap(&mut rt, "tool-strip-changes");
+    settle_from(&mut rt, 2.0);
+    assert!(present(&rt, "side-panel-changes"));
+    assert_eq!(under_caption(&rt), Vec::<String>::new(), "side panel header");
+}
+
+#[test]
+fn a_screen_without_the_shell_keeps_a_drag_band_under_windows_caption_buttons() {
+    let mut s = loaded();
+    s.route = crate::Route::NotFound("/nowhere".to_owned());
+    let mut rt = runtime_with(s, (1280.0, 800.0));
+    assert!(!present(&rt, "titlebar-band"));
+    let before = rect(&rt, "return-to-workspace");
+    windows_caption(&mut rt);
+    assert_eq!(rect(&rt, "titlebar-band"), [0.0, 0.0, 1280.0, 44.0]);
+    assert_eq!(rect(&rt, "return-to-workspace")[1], before[1] + 22.0, "centred in 44 less height");
+}
+
+
+#[test]
+fn a_chat_tab_reads_host_activity_and_local_unrecoverable_close_as_status() {
+    use model::acp::types::SessionStatus;
+    use ui::workspace::ChatTabStatus;
+
+    let mut s = loaded();
+    s.install_new_chat("chat-1", "agent-1");
+    s.chat.acp.sessions.get_mut("chat-1").expect("the live session").rest.insert("projectId".into(), json!("p-a"));
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "busy": true })).unwrap();
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::Working);
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "busy": true, "unread": true })).unwrap();
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::Working, "Working outranks New activity");
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "unread": true })).unwrap();
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NewActivity);
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "busy": true, "unread": true, "needsYou": true })).unwrap();
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NeedsYou);
+    assert!(crate::view::workspace_chat_tab(&s, "chat-1").busy, "a busy chat that needs you keeps its live edge");
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1", "unread": true })).unwrap();
+    assert!(!crate::view::workspace_chat_tab(&s, "chat-1").busy, "no turn, no live edge");
+
+    s.rail.live.activity.apply(json!({ "sessionId": "chat-1" })).unwrap();
+    s.chat.acp.agent_status.insert("agent-1".into(), json!("disconnected"));
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NeedsYou);
+    s.chat.acp.agent_status.insert("agent-1".into(), json!("connected"));
+    {
+        let session = s.chat.acp.sessions.get_mut("chat-1").expect("the live session");
+        session.status = SessionStatus::Closed;
+        session.last_error = Some(Some("Resume failed: the stored transcript is missing".into()));
+    }
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NeedsYou);
+
+    let session = s.chat.acp.sessions.get_mut("chat-1").expect("the live session");
+    session.last_error = Some(None);
+    let tab = crate::view::workspace_chat_tab(&s, "chat-1");
+    assert_eq!(tab.status, ChatTabStatus::Idle, "a cleanly stopped chat only dims");
+    assert!(tab.closed);
+}
+
+#[test]
+fn a_closed_chat_that_cannot_resume_needs_you_on_its_tab_and_in_the_rail_alike() {
+    use model::acp::types::SessionStatus;
+    use ui::workspace::ChatTabStatus;
+
+    let mut s = loaded();
+    s.install_new_chat("chat-1", "agent-1");
+    s.workspace.step(model::workspace::Event::AddAgentChatTab("chat-1".into(), None));
+    let session = s.chat.acp.sessions.get_mut("chat-1").expect("the live session");
+    session.rest.insert("projectId".into(), json!("p-a"));
+    session.status = SessionStatus::Closed;
+    session.last_error = Some(Some(model::chat_activity::CODEX_SIGNED_OUT.into()));
+    assert_eq!(crate::view::workspace_chat_tab(&s, "chat-1").status, ChatTabStatus::NeedsYou, "Codex signed out cannot resume by itself");
+    assert!(s.chat_needs_you("chat-1", true), "the tab reads the shared chatNeedsYou");
+    assert_eq!(
+        s.needs_you_chats().get("chat-1").map(String::as_str),
+        Some("p-a"),
+        "so the rail and the phone pill count the same chat"
+    );
+}
+
+#[test]
+fn an_untitled_chat_tab_falls_back_to_its_agent_name() {
+    let mut s = loaded();
+    s.install_new_chat("chat-1", "agent-1");
+    s.composer.agents = vec![crate::composer::AgentConfig { id: "cfg-a".into(), name: "Claude Code".into(), raw: Value::Null }];
+    s.composer.namespaces.insert("chat-1".into(), "config:cfg-a".into());
+    s.chats.list.iter_mut().find(|chat| chat.session_id == "chat-1").expect("the chat").title.clear();
+    let tab = model::workspace::Tab::AgentChat { id: "chat-chat-1".into(), session_id: "chat-1".into(), mount_key: None };
+    assert_eq!(crate::chat_view::tab_title(&s, &tab).as_deref(), Some("Claude Code"));
+    // A listed chat whose title is null reads as the placeholder; it is not a name either.
+    s.chats.list.iter_mut().find(|chat| chat.session_id == "chat-1").expect("the chat").title = model::chats::UNTITLED_HOST_TITLE.into();
+    assert_eq!(crate::chat_view::tab_title(&s, &tab).as_deref(), Some("Claude Code"), "the untitled placeholder falls back to the agent");
+    s.chat.acp.sessions.get_mut("chat-1").expect("the live session").title = Some("Named chat".into());
+    assert_eq!(crate::chat_view::tab_title(&s, &tab).as_deref(), Some("Named chat"), "a live title still wins");
+}

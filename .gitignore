@@ -1,0 +1,119 @@
+# Local secrets (shadcn private registries, etc.)
+.env
+.env.local
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-ssr/
+dist-tauri/
+dist-web/
+out/
+*.tsbuildinfo
+
+# Rust/Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
+# Linux bundle staging for ripgrep (scripts/stage-linux-rg.mjs)
+src-tauri/bin/linux-package/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.local
+
+# Claude Code cache. The perf-toolkit skill is repo-shipped: git only
+# re-includes a file under an ignored DIRECTORY when the parent dirs are
+# themselves negated, so un-ignore each path component.
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/perf-toolkit/
+
+# Windows null file artifact
+nul
+/_bmad-output
+/_bmad
+/.github/agents
+
+# Auto Claude data directory
+.auto-claude/
+/.opencode
+
+# Claude Code temp directories
+tmpclaude-*/
+tmpclaude-*
+
+# Docs folder (local only, not tracked)
+# docs/
+
+# Auto Claude generated files
+.auto-claude-security.json
+.auto-claude-status
+.claude_settings.json
+.worktrees/
+.security-key
+logs/security/
+
+# Transient verification files (E2E reports, checklists)
+E2E_VERIFICATION_REPORT.md
+VERIFICATION_CHECKLIST.md
+*_VERIFICATION*.md
+/_bmad-bkp
+
+# Agent workflow & prompt files
+.agent/workflows/
+.github/prompts/
+.github/copilot-instructions.md
+/.pi
+/.pi-lens
+/.pi-subagents
+/.agents
+.pi-automator-active
+
+# Personal notes & specs (local only)
+/ntfd/
+.termul/
+
+# Local agent-skill installs & HyperFrames video-authoring artifacts
+# (kept out of the app repo; install locally via `skills add` / hyperframes)
+/agent/
+/video/
+/compositions/
+/plans
+.codebase-memory/
+
+# Perf-toolkit run outputs (result.json / report.html / scratch user-data dirs)
+tools/perf/results/
+
+# Playwright E2E (tests/e2e) transient output
+tests/e2e/.playwright-out/
+design-system/smoke/.playwright-out/
+tests/e2e/test-results/
+
+# docker-compose.yml workspace bind mount
+/workspace/
+canvas/bundle/
+
+# Canvas eval runs (scripts/canvas-eval)
+scripts/canvas-eval/out/
+
+# Test report the PR Validation Test shards upload (tools/ci-audit/test-parity.ts)
+/bun-junit.xml

@@ -1,0 +1,14 @@
+{
+  "title": "AI agents",
+  "pages": [
+    "index",
+    "start-a-chat",
+    "write-a-prompt",
+    "approvals",
+    "follow-the-work",
+    "thread-notes",
+    "start-other-agents",
+    "chat-history",
+    "switch-agents"
+  ]
+}

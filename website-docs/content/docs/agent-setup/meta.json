@@ -1,0 +1,14 @@
+{
+  "title": "Agent setup",
+  "pages": [
+    "index",
+    "install-agents",
+    "custom-agents",
+    "claude-accounts",
+    "codex-accounts",
+    "antigravity-accounts",
+    "mcp-servers",
+    "skills",
+    "timeouts"
+  ]
+}

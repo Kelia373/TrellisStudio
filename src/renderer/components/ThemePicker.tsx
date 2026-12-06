@@ -1,0 +1,370 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, Palette, Search, X } from '@/components/icons'
+import { FIELD_FOCUS_CLASS } from '@/components/ui/panel-styles'
+import { useUpdateAppSettings } from '@/hooks/use-app-settings'
+import { useEffectiveColorThemeId } from '@/hooks/use-color-theme'
+import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
+import {
+  COLOR_THEME_FAMILIES,
+  getColorThemeDefinition,
+  getPickerApplySettings,
+  THEME_PICKER_ROWS,
+  type ThemePickerRow
+} from '@/lib/themes'
+import { cn } from '@/lib/utils'
+import { useOverlayRegistration } from '@/stores/overlay-stack-store'
+import { useRailExpanded, useRailWidth } from '@/stores/shell-layout-store'
+import { useThemePickerStore } from '@/stores/theme-picker-store'
+
+/** Width of the collapsed Rail (`w-12`). */
+const COLLAPSED_RAIL_WIDTH = 48
+/** Gap between the Rail and the picker. */
+const RAIL_GUTTER = 8
+
+function ThemeSwatches({ themeId }: { themeId: string }): React.JSX.Element {
+  const palette = getColorThemeDefinition(themeId).dark.palette
+  const colors = [palette.neutral, palette.primary, palette.accent, palette.success]
+
+  return (
+    <span className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
+      {colors.map((color) => (
+        <span
+          key={`${themeId}-${color}`}
+          className="h-2.5 w-2.5 rounded-full border border-border/60"
+          style={{ backgroundColor: color }}
+        />
+      ))}
+    </span>
+  )
+}
+
+export function ThemePicker(): React.JSX.Element | null {
+  const isOpen = useThemePickerStore((state) => state.isOpen)
+  const highlightedThemeId = useThemePickerStore((state) => state.highlightedThemeId)
+  const preview = useThemePickerStore((state) => state.preview)
+  const cancel = useThemePickerStore((state) => state.cancel)
+  const close = useThemePickerStore((state) => state.close)
+
+  // The picker opens beside the Rail, which can be resized or collapsed.
+  const railExpanded = useRailExpanded()
+  const railWidth = useRailWidth()
+
+  const effectiveThemeId = useEffectiveColorThemeId()
+  const updateSettings = useUpdateAppSettings()
+
+  const [query, setQuery] = useState('')
+  const [focusIndex, setFocusIndex] = useState(0)
+  const listRef = useRef<HTMLDivElement>(null)
+  const dialogRef = useRef<HTMLElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const previousQueryRef = useRef(query)
+
+  const filteredRows = useMemo(() => {
+    const normalized = query.trim().toLowerCase()
+    if (!normalized) return THEME_PICKER_ROWS
+    return THEME_PICKER_ROWS.filter(
+      (row) =>
+        row.label.toLowerCase().includes(normalized) ||
+        row.familyId.toLowerCase().includes(normalized) ||
+        row.themeId.toLowerCase().includes(normalized)
+    )
+  }, [query])
+
+  const filteredFamilies = useMemo(() => {
+    const familyIds = new Set(filteredRows.map((row) => row.familyId))
+    return COLOR_THEME_FAMILIES.filter((family) => familyIds.has(family.familyId))
+  }, [filteredRows])
+
+  const flatFilteredRows = useMemo(() => {
+    return filteredFamilies.flatMap((family) =>
+      filteredRows.filter((row) => row.familyId === family.familyId)
+    )
+  }, [filteredFamilies, filteredRows])
+
+  const confirmRow = useCallback(
+    async (row: ThemePickerRow) => {
+      const apply = getPickerApplySettings(row.themeId)
+      await updateSettings({
+        colorTheme: apply.colorTheme,
+        appearanceMode: apply.appearanceMode
+      })
+      close()
+      setQuery('')
+    },
+    [close, updateSettings]
+  )
+
+  const handleCancel = useCallback(() => {
+    cancel()
+    setQuery('')
+  }, [cancel])
+
+  // Mobile web shell: system back cancels the picker (inert on desktop).
+  useOverlayRegistration('theme-picker', isOpen, handleCancel, { mobileShellOnly: true })
+  const isMobileShell = useMobileWebShell()
+
+  const scrollFocusedIntoView = useCallback((index: number) => {
+    const list = listRef.current
+    if (!list) return
+    const options = list.querySelectorAll<HTMLElement>('[data-theme-row]')
+    const child = options[index]
+    child?.scrollIntoView({ block: 'nearest' })
+  }, [])
+
+  const wasOpenRef = useRef(false)
+
+  useEffect(() => {
+    const justOpened = isOpen && !wasOpenRef.current
+    wasOpenRef.current = isOpen
+    if (!justOpened) return
+
+    const highlightedIndex = highlightedThemeId
+      ? flatFilteredRows.findIndex((row) => row.themeId === highlightedThemeId)
+      : 0
+    setFocusIndex(highlightedIndex >= 0 ? highlightedIndex : 0)
+  }, [flatFilteredRows, highlightedThemeId, isOpen])
+
+  // Schedule initial focus only on open so preview/filter changes never cancel
+  // the opening frame or pull focus out of the search input while typing.
+  const isMobileShellRef = useRef(isMobileShell)
+  isMobileShellRef.current = isMobileShell
+  useEffect(() => {
+    if (!isOpen) return
+    const frame = requestAnimationFrame(() => {
+      // On phones focusing the search field immediately pops the on-screen
+      // keyboard over the theme list; focus the dialog container instead.
+      if (isMobileShellRef.current) {
+        dialogRef.current?.focus()
+      } else {
+        inputRef.current?.focus()
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [isOpen])
+
+  useEffect(() => {
+    if (!isOpen) return
+    scrollFocusedIntoView(focusIndex)
+  }, [focusIndex, isOpen, scrollFocusedIntoView])
+
+  useEffect(() => {
+    if (!isOpen) {
+      previousQueryRef.current = query
+      return
+    }
+
+    if (previousQueryRef.current === query) return
+    previousQueryRef.current = query
+
+    const row = flatFilteredRows[0]
+    if (row) {
+      setFocusIndex(0)
+      preview(row.themeId)
+    }
+  }, [flatFilteredRows, isOpen, preview, query])
+
+  useEffect(() => {
+    if (!isOpen) return
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        handleCancel()
+        return
+      }
+
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        const next = Math.min(focusIndex + 1, flatFilteredRows.length - 1)
+        setFocusIndex(next)
+        const row = flatFilteredRows[next]
+        if (row) preview(row.themeId)
+        return
+      }
+
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        const next = Math.max(focusIndex - 1, 0)
+        setFocusIndex(next)
+        const row = flatFilteredRows[next]
+        if (row) preview(row.themeId)
+        return
+      }
+
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        const row =
+          flatFilteredRows[focusIndex] ??
+          flatFilteredRows.find((item) => item.themeId === highlightedThemeId)
+        if (row) {
+          void confirmRow(row)
+        }
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown, { capture: true })
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true })
+  }, [confirmRow, flatFilteredRows, focusIndex, handleCancel, highlightedThemeId, isOpen, preview])
+
+  useEffect(() => {
+    if (focusIndex >= flatFilteredRows.length) {
+      setFocusIndex(Math.max(0, flatFilteredRows.length - 1))
+    }
+  }, [flatFilteredRows.length, focusIndex])
+
+  if (!isOpen) return null
+
+  let rowCounter = 0
+
+  return (
+    <div className="fixed inset-0 z-[120] pointer-events-none">
+      <div
+        className="absolute inset-0 pointer-events-auto"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            handleCancel()
+          }
+        }}
+        aria-hidden="true"
+      />
+
+      <section
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Color theme picker"
+        className={cn(
+          'pointer-events-auto absolute flex flex-col rounded-xl border border-border bg-popover/95 shadow-2xl backdrop-blur-sm focus:outline-none',
+          // Phone: no Rail beside it, so the panel fills the screen inside a
+          // 16px gutter and clear of the notch and home bar.
+          isMobileShell
+            ? 'left-[max(1rem,env(safe-area-inset-left,0px))] right-[max(1rem,env(safe-area-inset-right,0px))] top-[calc(env(safe-area-inset-top,0px)+1rem)] bottom-[calc(env(safe-area-inset-bottom,0px)+1rem)]'
+            : 'top-4 bottom-4 w-[min(20rem,calc(100vw-2rem))]'
+        )}
+        style={
+          isMobileShell
+            ? undefined
+            : { left: (railExpanded ? railWidth : COLLAPSED_RAIL_WIDTH) + RAIL_GUTTER }
+        }
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header className="flex items-center gap-2 border-b border-border px-3 py-2.5">
+          <Palette size={16} className="text-primary shrink-0" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-medium text-foreground leading-none">Color Themes</h2>
+            <p className="text-2xs text-muted-foreground mt-0.5">
+              <span className="pointer-coarse:hidden">Hover to preview · Enter to apply</span>
+              <span className="hidden pointer-coarse:inline">Tap a theme to apply it</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="relative flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary active:bg-secondary hover:text-foreground transition-colors duration-150 ease-[var(--ease-out)] pointer-coarse:after:absolute pointer-coarse:after:-inset-2 pointer-coarse:after:content-['']"
+            aria-label="Close theme picker"
+          >
+            <X size={14} />
+          </button>
+        </header>
+
+        <div className="px-3 py-2 border-b border-border">
+          <div className="relative">
+            <Search
+              size={14}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <input
+              ref={inputRef}
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value)
+                setFocusIndex(0)
+              }}
+              placeholder="Search themes…"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="search"
+              className={`w-full rounded-md border border-border bg-secondary/50 py-1.5 pl-8 pr-3 text-sm pointer-coarse:text-base text-foreground placeholder:text-muted-foreground ${FIELD_FOCUS_CLASS}`}
+              aria-label="Search themes"
+            />
+          </div>
+        </div>
+
+        <div
+          ref={listRef}
+          className="flex-1 overflow-y-auto overscroll-contain p-2"
+          role="listbox"
+          aria-label="Themes"
+        >
+          {filteredFamilies.length === 0 ? (
+            <p className="px-2 py-6 text-center text-sm text-muted-foreground">No themes match.</p>
+          ) : (
+            filteredFamilies.map((family) => {
+              const rows = filteredRows.filter((row) => row.familyId === family.familyId)
+              return (
+                <div key={family.familyId} className="mb-3 last:mb-0">
+                  <p className="label-group px-2 pb-1 text-muted-foreground">{family.name}</p>
+                  {rows.map((row) => {
+                    const index = rowCounter
+                    rowCounter += 1
+                    const isApplied = row.themeId === effectiveThemeId
+                    const isHighlighted =
+                      row.themeId === highlightedThemeId ||
+                      (highlightedThemeId === null && index === focusIndex)
+                    const isFocused = index === focusIndex
+
+                    return (
+                      <button
+                        key={row.themeId}
+                        type="button"
+                        role="option"
+                        data-theme-row
+                        aria-selected={isHighlighted}
+                        className={cn(
+                          'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm transition-colors duration-100 ease-[var(--ease-out)] pointer-coarse:min-h-11 active:bg-foreground/[0.06]',
+                          isHighlighted || isFocused
+                            ? 'bg-foreground/[0.06] text-foreground'
+                            : 'text-foreground/90 hover:bg-foreground/[0.06]'
+                        )}
+                        onMouseEnter={() => {
+                          setFocusIndex(index)
+                          preview(row.themeId)
+                        }}
+                        onFocus={() => {
+                          setFocusIndex(index)
+                          preview(row.themeId)
+                        }}
+                        onClick={() => {
+                          void confirmRow(row)
+                        }}
+                      >
+                        <ThemeSwatches themeId={row.themeId} />
+                        <span className="flex-1 truncate font-medium">{row.label}</span>
+                        {isApplied ? (
+                          <Check
+                            size={14}
+                            className="text-primary shrink-0"
+                            aria-label="Currently applied"
+                          />
+                        ) : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              )
+            })
+          )}
+        </div>
+
+        <footer className="border-t border-border px-3 py-2 text-2xs text-muted-foreground pointer-coarse:hidden">
+          Esc cancel · Enter apply
+        </footer>
+      </section>
+    </div>
+  )
+}

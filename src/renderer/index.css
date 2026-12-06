@@ -1,0 +1,2392 @@
+@import "tailwindcss";
+@import "shadcn/tailwind.css";
+@config "../../tailwind.config.ts";
+
+/* App animations. Kept in CSS rather than tailwind.config.ts: JS-config
+   keyframes carry no source file, so Vite warns about a missing `from`.
+   `inline` writes each value into its utility, as the JS config did. After
+   the shadcn import so these accordion keyframes still win over its own. */
+@theme inline {
+  /* Custom ease-out (cubic-bezier(0.23, 1, 0.32, 1)) so these match the
+     tailwindcss-animate Radix overrides further down. */
+  --animate-accordion-down: accordion-down 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-accordion-up: accordion-up 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-fade-in: fade-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  --animate-slide-in: slide-in 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  --animate-panel-forward: panel-forward 250ms cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-panel-back: panel-back 250ms cubic-bezier(0.32, 0.72, 0, 1);
+  /* Tab bar live-turn edge: opacity-only fade-in so the 2px gradient edge
+     appears without a transform. Reduced motion renders it instantly via
+     motion-reduce:animate-none. */
+  --animate-alive-in: alive-in 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  /* Composer that opens on focus: a control's label (mode name, model effort)
+     fades in 60ms after the composer opens, once the placeholder has left the
+     toolbar row. Reduced motion: motion-reduce:animate-none. */
+  --animate-label-in: label-in 150ms cubic-bezier(0.23, 1, 0.32, 1) 60ms both;
+  /* The warning mode chip's tint widens from its 28px icon square with the
+     label, so the rising placeholder never passes over a wide yellow pill. */
+  --animate-chip-tint-in: chip-tint-in 150ms cubic-bezier(0.23, 1, 0.32, 1) 60ms both;
+  /* Chat "agent is typing" dots: a gentle hop + scale, staggered per dot via
+     animation-delay at the call site. */
+  --animate-typing-bounce: typing-bounce 1s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+  /* Streaming caret: a steady blink while the agent is writing. */
+  --animate-caret-blink: caret-blink 1s step-end infinite;
+  /* Status rail "new changes" dot: pops once when it mounts (--ease-bounce,
+     250ms). Reduced motion: motion-reduce:animate-none, it just shows. */
+  --animate-mark-pop: mark-pop 250ms cubic-bezier(0.34, 1.36, 0.64, 1) both;
+  /* Indeterminate progress bar: a sliver crosses the track. Reduced motion:
+     motion-reduce:animate-none, it stays still in the middle. */
+  --animate-progress-sliver: progress-sliver 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+
+  @keyframes progress-sliver {
+    from {
+      translate: -100% 0;
+    }
+    to {
+      translate: 500% 0;
+    }
+  }
+  @keyframes accordion-down {
+    from {
+      height: 0;
+    }
+    to {
+      height: var(--radix-accordion-content-height);
+    }
+  }
+  @keyframes accordion-up {
+    from {
+      height: var(--radix-accordion-content-height);
+    }
+    to {
+      height: 0;
+    }
+  }
+  @keyframes label-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes chip-tint-in {
+    from {
+      clip-path: inset(0 calc(100% - 1.75rem) 0 0 round 0.5rem);
+    }
+    to {
+      clip-path: inset(0 0 0 0 round 0.5rem);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(-10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes panel-forward {
+    from {
+      opacity: 0;
+      transform: translateX(28%);
+    }
+  }
+
+  @keyframes panel-back {
+    from {
+      opacity: 0;
+      transform: translateX(-28%);
+    }
+  }
+
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(-10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+  @keyframes alive-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes mark-pop {
+    from {
+      opacity: 0;
+      scale: 0.6;
+    }
+    to {
+      opacity: 1;
+      scale: 1;
+    }
+  }
+  @keyframes typing-bounce {
+    0%,
+    80%,
+    100% {
+      transform: translateY(0) scale(0.8);
+      opacity: 0.5;
+    }
+    40% {
+      transform: translateY(-3px) scale(1);
+      opacity: 1;
+    }
+  }
+  @keyframes caret-blink {
+    0%,
+    45% {
+      opacity: 1;
+    }
+    50%,
+    95% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+}
+
+/* Streamdown ships Tailwind utility classes in its dist bundles; Tailwind v4
+   must scan them to generate the matching CSS (chat markdown renderer). */
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@streamdown/code/dist/*.js";
+@source "../../node_modules/@streamdown/mermaid/dist/*.js";
+
+/* Paper Mono for every monospace surface. Weight axis 100–800, roman only.
+   SIL OFL 1.1 — see assets/fonts/paper-mono/OFL.txt.
+   Family name matches MONO_FONT_FAMILY in lib/font-stacks.ts. */
+@font-face {
+  font-family: "Paper Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("./assets/fonts/paper-mono/PaperMono[wght].woff2") format("woff2");
+}
+
+/* Symbol fallback: the PUA icons Paper Mono has no glyphs for (Nerd Font,
+   Powerline, Font Awesome). Same 1000 upm and 606/1000 advance, so it is
+   metric-compatible and xterm's cell grid is unchanged.
+   Nerd Fonts Symbols-only subset. Licenses and per-set attributions are in
+   assets/fonts/termul-symbols/LICENSE.
+   Family name matches MONO_FONT_FAMILY in lib/font-stacks.ts. */
+@font-face {
+  font-family: "Termul Symbols";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("./assets/fonts/termul-symbols/TermulSymbols.woff2") format("woff2");
+}
+
+@layer base {
+  :root {
+    /* Color tokens are OKLCH "L C H" components, read as oklch(var(--token)).
+       These match Troupe dark `applyColorTheme('termul')` so first paint
+       equals runtime. applyColorTheme overwrites them at startup. */
+
+    /* Troupe dark first paint. Neutrals are the Linear void scale.
+       Brand fill stays the composer blue. applyColorTheme overwrites these. */
+    --background: 0.139 0.003 246.3;
+    --foreground: 0.922 0.001 286.4;
+
+    /* Surface colors for layered UI */
+    --card: 0.172 0.003 248;
+    --card-foreground: 0.922 0.001 286.4;
+
+    --popover: 0.204 0.003 248;
+    --popover-foreground: 0.922 0.001 286.4;
+
+    /* --primary is AA text on card. Solid buttons use --primary-fill (L ≤ 0.55;
+       Troupe pins it to brand blue-11 #0d74ce, 4.77:1 with white). */
+    --primary: 0.688 0.169 251.4;
+    --primary-fill: 0.5558 0.1622 252.2;
+    --primary-foreground: 1 0 0;
+
+    /* Secondary - Muted surface */
+    --secondary: 0.204 0.003 248;
+    --secondary-foreground: 0.874 0.015 260.7;
+
+    /* Muted elements */
+    --muted: 0.234 0.002 247.9;
+    --muted-foreground: 0.649 0.015 262.4;
+    /* Quieter than muted text. Disabled controls use this token, not opacity. */
+    --disabled-foreground: 0.607 0.001 286.4;
+
+    /* Accent for highlights — same fill step as primary */
+    --accent: 0.5558 0.1622 252.2;
+    --accent-foreground: 1 0 0;
+
+    /* Status colors. --destructive / --success are text-on-card (AA).
+       Solid buttons use --*-fill (L ≤ 0.55) + --*-foreground. */
+    --destructive: 0.637 0.208 25.3;
+    --destructive-fill: 0.549 0.208 25.3;
+    --destructive-foreground: 1 0 0;
+    --success: 0.723 0.192 149.6;
+    --success-fill: 0.551 0.153 149.5;
+    --success-foreground: 1 0 0;
+    /* GitHub "done" purple: merged PR, issue closed as completed (text-on-card, AA) */
+    --done: 0.661 0.193 298.1;
+    --done-fill: 0.55 0.193 298;
+    --done-foreground: 1 0 0;
+    /* Live connection lamp (info cyan — not the same as success green) */
+    --connection: 0.754 0.139 232.7;
+    --warning: 0.795 0.162 86;
+    --warning-foreground: 0.217 0.044 85.9;
+    /* Changed-file marker in diff lists (not a warning) */
+    --diff-modified: 0.795 0.162 86;
+    --diff-added: 0.72 0.192 149.5;
+    --diff-added-foreground: 0.786 0.138 154;
+    --diff-added-border: 0.69 0.135 153;
+    --glow-green: 0.72 0.192 149.5;
+    --glow-blue: 0.625 0.187 259.7;
+    --glow-purple: 0.557 0.251 301.9;
+
+    /* Borders - subtle dark borders */
+    --border: 0.264 0.002 247.9;
+    --input: 0.264 0.002 247.9;
+    /* Edge of text fields and select triggers: 3:1 against card, background
+       and popover (WCAG 1.4.11). --input stays the quieter Switch track. */
+    --field-border: 0.503 0.002 247.9;
+    --ring: 0.922 0.001 286.4;
+
+    --radius: 0.5rem; /* 8px - rounded corners */
+
+    /* Custom easing curves — stronger than browser defaults so animations
+       feel intentional. Reference: easing.dev (Emil Kowalski). */
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+    /* transitions.dev motion scale. These names are new. --ease-out and
+       --ease-in-out above stay the app curves. */
+    --duration-stagger: 40ms;
+    --duration-micro: 80ms;
+    --duration-quick: 150ms;
+    --duration-fast: 250ms;
+    --duration-medium: 350ms;
+    --duration-slow: 400ms;
+    --duration-very-slow: 500ms;
+    --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-linear: linear;
+    --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+    --ease-bounce-strong: cubic-bezier(0.34, 3.85, 0.64, 1);
+    --distance-micro: 4px;
+    --distance-small: 6px;
+    --distance-base: 8px;
+    --distance-medium: 12px;
+    --distance-large: 30px;
+    --scale-large: 0.96;
+    --scale-medium: 0.97;
+    --scale-small: 0.98;
+    --scale-tiny: 0.99;
+    --blur-small: 2px;
+    --blur-medium: 3px;
+    --blur-large: 8px;
+
+    /* Thinking-state swap. Colors follow the theme, same as shimmer text. */
+    --think-hold: 2000ms;
+    --think-swap: 150ms;
+    --think-gap: 50ms;
+    --think-distance: 8px;
+    --think-blur: 2px;
+    --think-shimmer: 2000ms;
+    --think-base: oklch(var(--muted-foreground));
+    --think-highlight: oklch(var(--foreground));
+    --think-ease: ease-in-out;
+
+    /* Streaming word fade (Streamdown fadeIn). */
+    --stream-gap: 12ms;
+    --stream-fade: 350ms;
+    --stream-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* Accordion expand / collapse. Symmetric. */
+    --acc-expand: 250ms;
+    --acc-collapse: 250ms;
+    --acc-chevron: 250ms;
+    --acc-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* Transitions.dev tooltip open/close tokens (Radix maps delay via
+       TooltipProvider delayDuration — do not also set CSS transition-delay
+       on open, or tips double-wait). */
+    --tt-in-dur: 150ms;
+    --tt-out-dur: 50ms;
+    --tt-scale: 0.98;
+    --tt-delay: 80ms;
+    --tt-in-ease: ease-out;
+    --tt-out-ease: ease-out;
+
+    /* Terminal-specific */
+    --terminal-bg: 0.139 0.003 246.3;
+    --terminal-fg: 0.922 0.001 286.4;
+
+    /* Surface layers */
+    --surface-dark: 0.172 0.003 248;
+    --surface-darker: 0.139 0.003 246.3;
+
+    /* Status bar (VS Code style) */
+    --status-bar: 0.559 0.134 250.8;
+
+    /* Shimmer text (transitions.dev) */
+    --shimmer-dur: 2000ms;
+    --shimmer-base: oklch(var(--muted-foreground));
+    --shimmer-highlight: oklch(var(--foreground));
+    --shimmer-band: 400%;
+    --shimmer-ease: linear;
+
+    /* Rail row hover surface: the 3% foreground wash of the State table
+       (docs/design/colors.md). One strength feeds both forms: --row-hover is
+       the translucent wash (stacks on a group surface); --row-hover-solid is
+       the same wash flattened over the Rail's background surface, for a fade
+       that must end in the row's own colour. Both follow applyColorTheme
+       through --foreground and --background. */
+    --row-hover-strength: 3%;
+    --row-hover: oklch(var(--foreground) / var(--row-hover-strength));
+    --row-hover-solid: color-mix(
+      in oklab,
+      oklch(var(--foreground)) var(--row-hover-strength),
+      oklch(var(--background))
+    );
+
+    /* Rail keycap fill: the `.keycap` surface inside the Rail
+       (`[data-rail-surface]`). Computed from existing tokens, not a theme
+       token. Dark themes keep `muted`; light themes darken it a little (see
+       `:root:not(.dark)` below) because there `muted` sits on or near the
+       Rail's sidebar mist and the keycap would vanish. */
+    --rail-keycap: oklch(var(--muted));
+
+    /* Project colors */
+    --project-blue: 0.625 0.187 259.7;
+    --project-purple: 0.557 0.251 301.9;
+    --project-green: 0.72 0.192 149.5;
+    --project-yellow: 0.786 0.16 85.7;
+    --project-red: 0.636 0.209 25.4;
+    --project-cyan: 0.801 0.134 209.6;
+    --project-pink: 0.654 0.214 354.1;
+    --project-orange: 0.706 0.186 48.1;
+    --project-gray: 0.551 0.023 264.4; /* #6b7280 */
+
+    /* Chrome-bar fills. Same hue as --project-*; L dropped to ~0.47 so
+       primary-foreground (near-white) meets WCAG AA. applyColorTheme overwrites. */
+    --status-bar-blue: 0.471 0.187 259.7;
+    --status-bar-purple: 0.47 0.247 301.8;
+    --status-bar-green: 0.471 0.13 149.6;
+    --status-bar-yellow: 0.471 0.096 85.7;
+    --status-bar-red: 0.47 0.189 25.4;
+    --status-bar-cyan: 0.471 0.08 208.9;
+    --status-bar-pink: 0.469 0.192 353.9;
+    --status-bar-orange: 0.47 0.127 47.8;
+    --status-bar-gray: 0.47 0.023 262.9;
+
+    /* Scrollbar thumbs. applyColorTheme overwrites alpha for light chrome. */
+    --scrollbar-thumb-alpha: 0.4;
+    --scrollbar-thumb-hover-alpha: 0.65;
+    --scrollbar-thumb-active-alpha: 0.8;
+    --terminal-scrollbar-alpha: 0.15;
+    --terminal-scrollbar-hover-alpha: 0.25;
+
+    /* Terminal find-in-page. applyColorTheme overwrites from muted + warning. */
+    --search-match: 0.344 0.002 247.9;
+    --search-match-active: 0.795 0.162 86;
+
+    /* Sidebar — obsidian, one step above the void canvas */
+    --sidebar-background: 0.204 0.003 248;
+    --sidebar-foreground: 0.874 0.015 260.7;
+    --sidebar-primary: 0.5558 0.1622 252.2;
+    --sidebar-primary-foreground: 1 0 0;
+    --sidebar-accent: 0.204 0.003 248;
+    --sidebar-accent-foreground: 0.922 0.001 286.4;
+    --sidebar-border: 0.264 0.002 247.9;
+    --sidebar-ring: 0.922 0.001 286.4;
+
+    /* Modal / drawer scrim. Always near-black; alpha is applied at the call site. */
+    --overlay: 0 0 0;
+
+    /* Component tokens. Full CSS values read as var(--token); see component-tokens.ts. */
+    --primary-fill-hover: #0e6abe;
+    --primary-fill-active: #0e60ae;
+    --shadow-emboss:
+      0 0 0 0.5px #000000, 0 1px 3px #000000b3, inset 0 0 0 0.5px #ffffff1f,
+      inset 0 1px 0 #ffffff66, inset 0 -2px 0 #00000059;
+    --shadow-emboss-hover:
+      0 0 0 0.5px #000000, 0 2px 4px #000000cc, inset 0 0 0 0.5px #ffffff29,
+      inset 0 1px 0 #ffffff80, inset 0 -2px 0 #00000066;
+    --switch-track-on: #0090ff;
+    --switch-track-on-hover: #0588f0;
+    --switch-track-on-active: #0d74ce;
+    --switch-track-off: #ffffff12;
+    --switch-track-off-hover: #ffffff1b;
+    --switch-track-off-active: #ffffff22;
+    --switch-track-on-disabled: #ffffff09;
+    --switch-track-off-disabled: #ffffff09;
+    --switch-thumb-on: #ffffff;
+    --switch-thumb-off: #ffffff;
+    --switch-thumb-on-disabled: #ffffff55;
+    --switch-thumb-off-disabled: #ffffff55;
+    --switch-thumb-shadow: none;
+    --switch-disabled-opacity: 1;
+    --skeleton: oklch(var(--muted));
+    --ghost-hover-foreground: oklch(var(--foreground));
+    --elevation-2xs: 0 1px rgb(0 0 0 / 0.05);
+    --elevation-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+    --elevation-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+    --elevation-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+    --elevation-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+    --elevation-xl: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+    --elevation-2xl: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+    --elevation-pill: 0 4px 16px oklch(0 0 0 / 0.4);
+    --elevation-panel: 0 12px 32px oklch(0 0 0 / 0.45);
+    --elevation-menu: 0 12px 32px oklch(0 0 0 / 0.6);
+    --composer-shadow: 0 0 #0000;
+    --prompt-panel-shadow: var(--elevation-panel);
+    --control-fill: oklch(var(--muted));
+    --control-fill-hover: color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 5%);
+    --shadow-control: 0 0 0 0.5px var(--popover-edge), 0 1px 2px rgb(0 0 0 / 0.5);
+    --rail-fill: oklch(var(--muted));
+    --rail-edge: color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 15%);
+    --shadow-rail: 0 0 0 0.5px var(--rail-edge), 0 1px 2px rgb(0 0 0 / 0.5);
+    --rail-segment-hover: color-mix(in oklab, var(--rail-fill), oklch(var(--foreground)) 5%);
+    --rail-segment-active: color-mix(in oklab, var(--rail-fill), oklch(var(--foreground)) 10%);
+    --keycap-fill: oklch(var(--muted));
+    --keycap-shadow: inset 0 1px 0 oklch(var(--ring) / 0.08), 0 1px 2px #00000040;
+    --rail-keycap-fill: var(--rail-keycap);
+    --rail-keycap-shadow: var(--keycap-shadow);
+    /* Rail hover panels (collapsed Rail peek, project card, nav tooltip,
+       Sidebar V2): a 0.5px edge one step above the popover fill (#38393A on
+       Troupe dark) and a short two-step drop. Computed from existing tokens,
+       so every theme follows applyColorTheme. */
+    --popover-edge: color-mix(in oklab, oklch(var(--popover)), oklch(var(--foreground)) 19.5%);
+    --rail-hover-panel-shadow: 0 1px 2px #00000099, 0 4px 8px -4px #00000080;
+    --focus-ring: oklch(0.571 0.003 228.8);
+  }
+}
+
+/* Light themes: the Rail keycap steps 6% toward the ink (see --rail-keycap). */
+@layer base {
+  :root:not(.dark) {
+    --rail-keycap: color-mix(in oklab, oklch(var(--muted)), oklch(var(--foreground)) 6%);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  /* The shell is the page: `ShellFrame` is `h-screen overflow-hidden` and
+     every pane owns its own scroller. Nothing may scroll the document —
+     macOS WKWebView rubber-bands the root scroll view, so any root scroll
+     range (even a 1 px rounding of `100vh` at a fractional UI zoom) lets a
+     trackpad gesture drag the whole shell down and expose the background
+     above it. Lock the root; inner scrollers keep their own behavior. */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  #root {
+    height: 100%;
+  }
+
+  html {
+    /* Same fill as body: Safari on iOS reads the html background for the
+       area behind its bars. */
+    background-color: oklch(var(--background));
+    /* Crisp font rendering on Linux/Wayland (sub-pixel AA off by default) */
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizelegibility;
+    /* Hint native form controls (select dropdowns, scrollbars, date pickers,
+       autofill highlight) to render with the dark theme. Without this,
+       WebKitGTK on Linux paints <select> popups with the system light theme,
+       which clashes hard with our dark UI. */
+    color-scheme: dark;
+    /* Phone (mobile-native): no grey tap flash over pressed controls (each
+       control draws its own :active state), and no font inflation in
+       landscape. */
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  /* Links answer a tap at once (no double-tap-zoom wait) while keeping text selectable. */
+  a {
+    touch-action: manipulation;
+  }
+
+  /* Controls answer a tap at once (no double-tap-zoom wait) and a long press
+     does not select their label or open the link callout. Text that is
+     content (messages, code, links in prose) stays selectable. */
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="switch"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="radio"] {
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    /* Inter character variants have no font-variant property. Figures stay
+       proportional in prose; changing numbers opt in with `tabular-nums`. */
+    font-feature-settings: "cv11", "ss01", "ss03", "cv02";
+    font-variant-ligatures: contextual;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    /* Drop Inter's cv/ss tags. Paper Mono has no italic, so do not synthesize one. */
+    font-feature-settings: normal;
+    font-variant-ligatures: common-ligatures;
+    font-variant-numeric: slashed-zero;
+    font-synthesis-style: none;
+  }
+
+  /* Native <select> dropdown items: WebKitGTK ignores parent styling on the
+     popup menu, so set our theme tokens directly on <option>. */
+  select option {
+    background-color: oklch(var(--popover));
+    color: oklch(var(--popover-foreground));
+  }
+  /* Neutral, solid highlight: native popups may drop alpha, and --accent
+     is maroon in Troupe Light. --input is one step above popover in both. */
+  select option:checked,
+  select option:hover {
+    background-color: oklch(var(--input));
+    color: oklch(var(--popover-foreground));
+    transition-duration: var(--duration-quick, 150ms);
+  }
+
+  /* Custom scrollbar, app-wide — replaces the native scrollbar everywhere.
+     Two engine paths, mutually exclusive via @supports:
+     - Chromium & WebKit (WebView2 on Windows, WebKitGTK on Linux,
+       WKWebView on macOS, Edge/Chrome browsers): the ::-webkit-
+       pseudo-elements fully custom-render the scrollbar.
+     - Firefox (browser client): no ::-webkit- support; the standard
+       scrollbar-width/scrollbar-color properties give it a thin,
+       custom-coloured scrollbar instead.
+     IMPORTANT: the standard properties must NOT be set in Chromium/WebKit
+     — since Chrome 121 they disable ::-webkit- styling and fall back to
+     native. Hence the @supports guards on both blocks. The
+     -moz-appearance probe is a Firefox engine fingerprint (WebKit also
+     fails it, which is what we want: WebKit takes the webkit path).
+     10px so it's reachable on Linux/Wayland (4px is too thin to grab).
+     Inset thumb via background-clip + transparent border = thinner visual
+     while keeping the wider hit area. Note: transitions do NOT animate on
+     scrollbar pseudo-elements in Chromium (verified — colour changes
+     snap), so no transition is declared.
+     Thumb colour is --foreground (ink) at --scrollbar-thumb-alpha.
+     applyColorTheme sets a higher alpha on light chrome and a lower
+     alpha on dark chrome so the thumb stays visible without a .dark
+     colour fork. Hover/active raise alpha only. Firefox's
+     scrollbar-color has no hover state — accepted parity gap. */
+  @supports not (-moz-appearance: none) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background-color: oklch(var(--foreground) / var(--scrollbar-thumb-alpha));
+      background-clip: padding-box;
+      border: 2px solid transparent;
+      border-radius: 9999px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: oklch(var(--foreground) / var(--scrollbar-thumb-hover-alpha));
+      transition-duration: var(--duration-quick, 150ms);
+    }
+
+    ::-webkit-scrollbar-thumb:active {
+      background-color: oklch(var(--foreground) / var(--scrollbar-thumb-active-alpha));
+    }
+
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+  }
+
+  /* Firefox (browser client): no ::-webkit- support; style via the
+     standard properties. Must stay outside the Chromium @supports block.
+     .scrollbar-hide must reset to `none` here too — the webkit-only
+     display:none rule is a no-op in Firefox. */
+  @supports (-moz-appearance: none) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: oklch(var(--foreground) / var(--scrollbar-thumb-alpha)) transparent;
+    }
+    .scrollbar-hide {
+      scrollbar-width: none;
+    }
+  }
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* xterm v6 scrollbar: proper spacing, no text overlap.
+     Note: in xterm v6, the scrollbar thumb is rendered with class
+     `.xterm-slider`. `.xterm-scra` is the arrow-button class
+     (xterm-arrow-up / xterm-arrow-down) and is unrelated to the
+     thumb — earlier rules targeting `.xterm-scra` were no-ops. */
+  .xterm .xterm-scrollable-element > .xterm-scrollbar {
+    width: 8px;
+    background: transparent;
+  }
+  .xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
+    background: oklch(var(--foreground) / var(--terminal-scrollbar-alpha));
+    border-radius: 4px;
+  }
+  .xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider:hover {
+    background: oklch(var(--foreground) / var(--terminal-scrollbar-hover-alpha));
+    transition-duration: var(--duration-quick, 150ms);
+  }
+
+  /* Thin separator line between commands (OSC 133;A + xterm decoration) */
+  .xterm .termul-command-separator {
+    /* biome-ignore lint/complexity/noImportantStyles: override xterm inline decoration geometry */
+    height: 0 !important;
+    border-top: 1px solid oklch(var(--border));
+    /* biome-ignore lint/complexity/noImportantStyles: override xterm inline decoration geometry */
+    width: 100% !important;
+    /* biome-ignore lint/complexity/noImportantStyles: override xterm inline decoration geometry */
+    left: 0 !important;
+    pointer-events: none;
+  }
+
+  /* Success/failure dot left of each finished command (OSC 133;D;<exit>;termul).
+     Sits in the terminal's left padding, like an editor gutter. */
+  .xterm .termul-command-status {
+    /* biome-ignore lint/complexity/noImportantStyles: override xterm inline decoration geometry */
+    width: 10px !important;
+    /* biome-ignore lint/complexity/noImportantStyles: override xterm inline decoration geometry */
+    left: -13px !important;
+    cursor: default;
+  }
+  .xterm .termul-command-status::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 2px;
+    width: 6px;
+    height: 6px;
+    margin-top: -3px;
+    border-radius: 9999px;
+    background: currentColor;
+  }
+  /* Phone shell pads only 6px inside an overflow-hidden pane: shrink the dot
+     so it fits the padding instead of being clipped. */
+  .termul-terminal-compact .xterm .termul-command-status {
+    /* biome-ignore lint/complexity/noImportantStyles: override xterm inline decoration geometry */
+    width: 6px !important;
+    /* biome-ignore lint/complexity/noImportantStyles: override xterm inline decoration geometry */
+    left: -6px !important;
+  }
+  .termul-terminal-compact .xterm .termul-command-status::after {
+    left: 1px;
+    width: 4px;
+    height: 4px;
+    margin-top: -2px;
+  }
+  .xterm .termul-command-status--success {
+    color: oklch(var(--success));
+  }
+  .xterm .termul-command-status--failure {
+    color: oklch(var(--destructive));
+  }
+
+  /* ------------------------------------------------------------
+   * Radix popovers, tooltips, dropdowns, selects, menubars,
+   * context menus, hover cards: origin-aware scale + custom
+   * ease-out for entering. The default Radix CSS uses
+   * transform-origin: center which feels disconnected from the
+   * trigger. Radix exposes the correct origin via
+   * --radix-*-content-transform-origin per primitive.
+   *
+   * Timing is the transitions.dev "Menu dropdown" recipe on the
+   * motion tokens: open --duration-fast, close --duration-quick,
+   * both on --ease-smooth-out (scale lives in MENU_MOTION_CLASS).
+   * Modals (dialog) keep
+   * transform-origin: center on purpose — they are not
+   * anchored to a trigger.
+   * ------------------------------------------------------------ */
+  /* Keep anchored menus above the composer card (z-10). */
+  [data-radix-popper-content-wrapper] {
+    z-index: 50;
+  }
+
+  [data-radix-popper-content-wrapper] > * {
+    transform-origin: var(
+      --radix-popover-content-transform-origin,
+      var(
+        --radix-tooltip-content-transform-origin,
+        var(
+          --radix-dropdown-menu-content-transform-origin,
+          var(
+            --radix-context-menu-content-transform-origin,
+            var(
+              --radix-select-content-transform-origin,
+              var(
+                --radix-menubar-content-transform-origin,
+                var(
+                  --radix-hover-card-content-transform-origin,
+                  var(--radix-navigation-menu-viewport-transform-origin)
+                )
+              )
+            )
+          )
+        )
+      )
+    );
+    animation-duration: var(--duration-fast, 250ms);
+    animation-timing-function: var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  /* Closing is quicker than opening so dismiss feels instant. */
+  [data-radix-popper-content-wrapper] > [data-state="closed"] {
+    animation-duration: var(--duration-quick, 150ms);
+  }
+
+  /* ------------------------------------------------------------
+   * Modal / Dialog motion: timing only.
+   *
+   * Slide distance is set on the component className (8px instead
+   * of 48%), but timing & easing are tweaked here so we don't
+   * have to repeat them across dialog.tsx + alert-dialog.tsx +
+   * any future modal primitive.
+   *
+   * Asymmetric timing: 200ms in / 140ms out so dismiss feels
+   * instant. ease-out on both because closing modals don't need
+   * ease-in (user already committed to dismissing).
+   * Modals keep transform-origin: center (Emil's exception —
+   * not anchored to a trigger).
+   *
+   * IMPORTANT: Radix Popover / Tooltip / Dropdown / Select content
+   * also expose role="dialog" but live inside
+   * [data-radix-popper-content-wrapper]. We exclude those here
+   * via :where(...) so the popper rule above keeps owning their
+   * timing (180/130ms) and only true Dialog / AlertDialog get
+   * the 200/140ms treatment.
+   * ------------------------------------------------------------ */
+  :where([role="dialog"], [role="alertdialog"])[data-state]:not(
+    [data-radix-popper-content-wrapper] *
+  ):not([data-sheet]) {
+    animation-timing-function: var(--ease-out, ease-out);
+  }
+
+  :where([role="dialog"], [role="alertdialog"])[data-state="open"]:not(
+    [data-radix-popper-content-wrapper] *
+  ):not([data-sheet]) {
+    animation-duration: 200ms;
+  }
+
+  :where([role="dialog"], [role="alertdialog"])[data-state="closed"]:not(
+    [data-radix-popper-content-wrapper] *
+  ):not([data-sheet]) {
+    animation-duration: 140ms;
+  }
+
+  /* ------------------------------------------------------------
+   * Sheet (side drawer) motion. Sheet is built on Radix Dialog so
+   * it matches role="dialog", but it should NOT feel like a modal
+   * — drawers slide along an axis from outside the viewport, so
+   * they want a longer travel time and a drawer-shaped curve
+   * (--ease-drawer is iOS-like: starts fast, settles slowly).
+   *
+   * data-sheet is set on SheetContent in sheet.tsx and used to
+   * exclude Sheet from the modal rule above, then opt into this
+   * rule. Asymmetric 300/200ms in/out matches what Sheet already
+   * declares via className (animate-in/animate-out duration), but
+   * is restated here with !important so the modal rule's
+   * !important duration would not silently win on rule order.
+   * ------------------------------------------------------------ */
+  [data-sheet][data-state="open"] {
+    animation-timing-function: var(--ease-drawer);
+    animation-duration: 300ms;
+  }
+
+  [data-sheet][data-state="closed"] {
+    animation-timing-function: var(--ease-drawer);
+    animation-duration: 200ms;
+  }
+
+  /* ------------------------------------------------------------
+   * Tooltip open/close (transitions.dev recipe, Radix-adapted).
+   * Appear-only delay lives on TooltipProvider (--tt-delay / 80ms).
+   * Default rule = LEAVE (50ms, no delay). Open = 150ms fade+scale.
+   * Radix Tooltip open states are delayed-open | instant-open; a HoverCard
+   * (the collapsed Rail hover panels) uses "open", so it shares the motion.
+   * @starting-style so first mount still plays the enter transition.
+   * ------------------------------------------------------------ */
+  .animate-tooltip-in {
+    opacity: 0;
+    transform: scale(var(--tt-scale));
+    transition:
+      opacity var(--tt-out-dur) var(--tt-out-ease),
+      transform var(--tt-out-dur) var(--tt-out-ease);
+    transition-delay: var(--tt-delay, 80ms);
+  }
+
+  .animate-tooltip-in[data-state="delayed-open"],
+  .animate-tooltip-in[data-state="instant-open"],
+  .animate-tooltip-in[data-state="open"] {
+    opacity: 1;
+    transform: scale(1);
+    transition-duration: var(--tt-in-dur);
+    transition-timing-function: var(--tt-in-ease);
+  }
+
+  @starting-style {
+    .animate-tooltip-in[data-state="delayed-open"],
+    .animate-tooltip-in[data-state="instant-open"],
+    .animate-tooltip-in[data-state="open"] {
+      opacity: 0;
+      transform: scale(var(--tt-scale));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-tooltip-in {
+      /* biome-ignore lint/complexity/noImportantStyles: enforce reduced motion over tooltip transition styles */
+      transition: none !important;
+    }
+
+    .animate-tooltip-in[data-state="delayed-open"],
+    .animate-tooltip-in[data-state="instant-open"],
+    .animate-tooltip-in[data-state="open"] {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+/* Anchored menus: reduced motion is a fade, not a zoom or a slide.
+   Unlayered so it wins over tailwindcss-animate. */
+@media (prefers-reduced-motion: reduce) {
+  [data-radix-popper-content-wrapper] > [data-state="open"] {
+    animation-name: termul-popover-fade-in;
+    animation-duration: 150ms;
+  }
+
+  [data-radix-popper-content-wrapper] > [data-state="closed"] {
+    animation-name: termul-popover-fade-out;
+    animation-duration: 150ms;
+  }
+}
+
+/* A popup trigger (menu, popover, select, sheet: every element with
+   aria-haspopup) does not squeeze on press, even when its own classes ask
+   for it (Button's active:scale). Unlayered, so it wins over utilities. */
+[aria-haspopup]:active {
+  scale: none;
+}
+
+/* Phone text floor (tactile-design "Phone", touch-and-accessibility).
+   On a touch phone (the same viewports as `useMobileWebShell`: narrow, or a
+   short landscape phone) small text is hard to read at arm's length, so
+   every size under 15px becomes 15px with a 24px line. `text-base` and
+   larger keep their size; fields stay at 16px (`pointer-coarse:text-base`)
+   so iOS does not zoom. A mouse or trackpad never matches, so the desktop
+   app and a narrow desktop window keep the dense 12/14px scale.
+   `--font-size-micro` drives `text-2xs` / `text-3xs` / `text-4xs`
+   (tailwind.config.ts). Unlayered, so it wins over the theme layer. */
+:root {
+  --font-size-micro: 0.75rem;
+}
+
+@media (pointer: coarse) and (max-width: 767px), (pointer: coarse) and (max-height: 499px) {
+  :root {
+    --font-size-micro: 0.9375rem;
+    --text-xs: 0.9375rem;
+    --text-xs--line-height: calc(24 / 15);
+    --text-sm: 0.9375rem;
+    --text-sm--line-height: calc(24 / 15);
+  }
+
+  /* Safari on iOS evens out every line of a `text-wrap: pretty` paragraph,
+     so reply lines break well before the right padding and the column
+     looks inset on the right. On a phone the lines fill to the padding,
+     so both sides look the same. Unlayered, so it wins over `.chat-prose`. */
+  .chat-prose,
+  .chat-streamdown {
+    text-wrap: wrap;
+  }
+}
+
+/* The model menu drives open and close with a transition. */
+[data-radix-popper-content-wrapper] > .termul-popover-transition {
+  animation: none;
+}
+
+/* After a sheet or drawer snaps back from a gesture drag, suppress only its
+   open entry animation so clearing inline animation never replays slide-in,
+   while Radix's `data-state="closed"` slide-out exit still runs on close. */
+[data-sheet][data-state="open"][data-drag-settled] {
+  animation: none;
+}
+
+@keyframes termul-popover-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes termul-popover-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Rail expand/collapse: a part that sits at a different x in the two
+   densities travels by `--rail-travel-x` with the width (`RAIL_TRAVEL_CLASS`
+   in rail-motion.ts). `-out` runs while collapsing and holds its end until the
+   collapsed layout takes over; `-in` runs from the collapsed x while
+   expanding. */
+@keyframes rail-travel-out {
+  to {
+    translate: var(--rail-travel-x) 0;
+  }
+}
+
+@keyframes rail-travel-in {
+  from {
+    translate: var(--rail-travel-x) 0;
+  }
+}
+
+/* A project's chat row also closes its clip to the 30px collapsed square
+   (4px outset on the other sides keeps the keycap drop). */
+@keyframes rail-row-travel-out {
+  from {
+    clip-path: inset(-4px -4px -4px -4px round 8px);
+  }
+  to {
+    translate: var(--rail-travel-x) 0;
+    clip-path: inset(-4px calc(100% - 30px) -4px -4px round 8px);
+  }
+}
+
+@keyframes rail-row-travel-in {
+  from {
+    translate: var(--rail-travel-x) 0;
+    clip-path: inset(-4px calc(100% - 30px) -4px -4px round 8px);
+  }
+  to {
+    clip-path: inset(-4px -4px -4px -4px round 8px);
+  }
+}
+
+/* xterm.css is unlayered and paints `.xterm-viewport` `#000` when
+   `allowTransparency` is false. Keep that option off (xterm: it costs
+   performance and must be set before `open`). This rule sits outside
+   `@layer` so it wins. Padding lives here with the fill. */
+.xterm .xterm-viewport {
+  scrollbar-width: thin;
+  padding-right: 10px;
+  background-color: oklch(var(--terminal-bg));
+}
+
+@layer utilities {
+  /* Terminal text styling */
+  .terminal-text {
+    @apply font-mono text-sm leading-relaxed;
+  }
+
+  /* Blinking cursor */
+  .terminal-cursor {
+    @apply inline-block w-2.5 h-5 bg-muted-foreground animate-pulse;
+  }
+
+  /* Glass effect for modals - Codex style */
+  .glass-panel {
+    background: oklch(var(--card) / 0.95);
+    backdrop-filter: blur(12px);
+  }
+
+  /* Project color dot glow */
+  .project-dot-glow {
+    box-shadow: 0 0 8px currentColor;
+  }
+
+  /* Snapshot thumbnail lines */
+  .snapshot-line {
+    height: 2px;
+    border-radius: 1px;
+    margin-bottom: 2px;
+  }
+}
+
+/* One-line label that fades out over its last 24px instead of an ellipsis
+   (Sidebar V2). Give the label the full row width (`min-w-0 flex-1`) so a
+   short label never reaches the fade. Multi-line text keeps line-clamp. */
+@utility fade-end {
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+}
+
+/* `fade-end` that ends before a project row's hover actions (two 20px
+   buttons and a 4px gap = 44px, plus 4px of air), so the actions need no
+   backdrop. */
+@utility fade-before-row-actions {
+  mask-image: linear-gradient(to right, black calc(100% - 68px), transparent calc(100% - 48px));
+}
+
+/* `fade-end` for a label whose box hugs its text (a centred title, a label
+   next to a chevron): the fade shows only while the text overflows. The
+   `useOverflowFade` hook sets `data-overflowing` on the element. */
+@utility fade-end-overflow {
+  overflow: hidden;
+  white-space: nowrap;
+  &[data-overflowing] {
+    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  }
+}
+
+/* ------------------------------------------------------------
+ * Uppercase label scale.
+ *
+ * Two canonical typography-only roles for the small label element
+ * (eyebrow) that previously drifted across ~25 call sites
+ * (sizes 10/12px, weights normal/medium/semibold/bold, tracking
+ * wide/wider). The two classes intentionally NORMALIZE weight and
+ * tracking to a single value per role — this is a deliberate
+ * unification, so some migrated labels render slightly lighter or
+ * heavier than before by design.
+ *
+ *   .label-section -> 12px panel / section headers
+ *                     (Projects, Explorer, SSH, Terminal, settings)
+ *   .label-group   -> 12px menu / group / field micro-labels
+ *                     (command palette groups, dialog field labels)
+ *
+ * All label roles use sentence case with no tracking, the same as
+ * the Preferences group headings. Write the label text in sentence
+ * case; do not add `uppercase`.
+ *
+ * These set size / weight / line-height ONLY. Color and opacity stay at the call site because sidebar
+ * chrome (text-sidebar-foreground) and content surfaces
+ * (text-muted-foreground) legitimately differ. Behavioral classes
+ * (padding, hover, focus, truncate, cmdk selectors) also stay at
+ * the call site.
+ * ------------------------------------------------------------ */
+@layer components {
+  .label-section {
+    @apply text-xs font-medium;
+    line-height: 1.4;
+  }
+  .label-group {
+    @apply text-xs font-medium;
+    line-height: 1.4;
+  }
+  /* 12px panel / list-section / menu-group label (Projects, Explorer,
+     SSH, On this page, picker and menu groups). Unlike the two above it
+     carries its colour, muted; a text-* utility at the call site wins. */
+  .label-panel {
+    @apply text-xs font-medium text-muted-foreground;
+    line-height: 1.4;
+  }
+}
+
+/* ------------------------------------------------------------
+ * Switch: track and thumb read per-theme tokens (component-tokens.ts).
+ * Every rule names its data-state so hover on one state never paints
+ * the other state's color. Defaults reproduce the neutral switch.
+ * ------------------------------------------------------------ */
+@layer components {
+  .switch-track[data-state="unchecked"] {
+    background-color: var(--switch-track-off);
+  }
+  .switch-track[data-state="checked"] {
+    background-color: var(--switch-track-on);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .switch-track[data-state="unchecked"]:enabled:hover {
+      background-color: var(--switch-track-off-hover);
+      transition-duration: var(--duration-quick, 150ms);
+    }
+    .switch-track[data-state="checked"]:enabled:hover {
+      background-color: var(--switch-track-on-hover);
+      transition-duration: var(--duration-quick, 150ms);
+    }
+  }
+  .switch-track[data-state="unchecked"]:enabled:active {
+    background-color: var(--switch-track-off-active);
+  }
+  .switch-track[data-state="checked"]:enabled:active {
+    background-color: var(--switch-track-on-active);
+  }
+  /* `SwitchMark` is a span inside a menu item, so it takes the item's
+     highlight and press for the switch's hover and active. */
+  .switch-mark[data-state="unchecked"]:where([data-highlighted] *) {
+    background-color: var(--switch-track-off-hover);
+  }
+  .switch-mark[data-state="checked"]:where([data-highlighted] *) {
+    background-color: var(--switch-track-on-hover);
+  }
+  .switch-mark[data-state="unchecked"]:where(:active *) {
+    background-color: var(--switch-track-off-active);
+  }
+  .switch-mark[data-state="checked"]:where(:active *) {
+    background-color: var(--switch-track-on-active);
+  }
+  .switch-track:disabled {
+    opacity: var(--switch-disabled-opacity);
+  }
+  .switch-track[data-state="unchecked"]:disabled {
+    background-color: var(--switch-track-off-disabled);
+  }
+  .switch-track[data-state="checked"]:disabled {
+    background-color: var(--switch-track-on-disabled);
+  }
+  .switch-thumb {
+    box-shadow: var(--switch-thumb-shadow);
+  }
+  .switch-thumb[data-state="unchecked"] {
+    background-color: var(--switch-thumb-off);
+  }
+  .switch-thumb[data-state="checked"] {
+    background-color: var(--switch-thumb-on);
+  }
+  .switch-thumb[data-state="unchecked"][data-disabled] {
+    background-color: var(--switch-thumb-off-disabled);
+  }
+  .switch-thumb[data-state="checked"][data-disabled] {
+    background-color: var(--switch-thumb-on-disabled);
+  }
+}
+
+/* ------------------------------------------------------------
+ * Keycap: the raised "you are here" surface.
+ *
+ * One look for the active tab, project, file, outline heading and
+ * rail view on bg-background / bg-card, and on the Rail's bg-sidebar
+ * surface (`[data-rail-surface]`), where it takes --rail-keycap-fill and
+ * --rail-keycap-shadow. By default those are --rail-keycap (`muted` in dark
+ * themes, a slightly darker step in light themes so it reads on the sidebar
+ * mist) and --keycap-shadow. Off the Rail it takes --keycap-fill (`muted`)
+ * and --keycap-shadow. Troupe Light sets a white container with its
+ * s-default shadow for both. Inside a popover use a foreground wash
+ * instead (see components/ui/menu-styles.ts): `muted` sits too close to
+ * `popover` to read there.
+ * Fill and shadow only — radius stays at the call site.
+ * ------------------------------------------------------------ */
+@layer components {
+  .keycap {
+    background-color: var(--keycap-fill);
+    box-shadow: var(--keycap-shadow);
+  }
+  [data-rail-surface] .keycap {
+    background-color: var(--rail-keycap-fill);
+    box-shadow: var(--rail-keycap-shadow);
+  }
+}
+
+/* Chat composer (Tiptap) editable surface + empty-state placeholder.
+   `@tiptap/extension-placeholder` sets `data-placeholder` + the `is-empty`
+   class on the empty `<p>` node, but ships no CSS — the app must render the
+   hint via `::before { content: attr(data-placeholder) }`. Applies to both
+   the agent launcher and the existing-chat ChatInputBar (both share
+   ChatComposerEditor).
+
+   The min-height is applied to the ProseMirror element itself (not a wrapper)
+   via the `--composer-min-h` CSS variable set inline by ChatComposerEditor.
+   This makes the full area clickable — the caret appears wherever the user
+   clicks, eliminating the dead space below short/empty text that occurred
+   when min-height was on the outer wrapper.
+
+   The hint is one line, cut with an ellipsis. Out of flow it never moves the
+   caret, and clipped it adds no scroll height: a wrapped hint made the empty
+   editor scrollable, and a tap on the scrolled-off part focused nothing. */
+@layer components {
+  [data-composer-editor="true"] {
+    position: relative;
+    min-height: var(--composer-min-h, auto);
+  }
+  [data-composer-editor="true"] p.is-empty:first-child::before {
+    content: attr(data-placeholder);
+    color: oklch(var(--muted-foreground));
+    position: absolute;
+    inset-inline: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  /* First-send morph (chat-start-morph.tsx): the placeholder slides into the
+     one-line bar and would be clipped at the editor's top edge on the way,
+     so it fades out at the morph's start (120ms) and back in once it lands
+     (150ms). Only the morph sets the attribute; open and fold never fade. */
+  [data-composer-morphing] [data-composer-editor="true"] p.is-empty:first-child::before {
+    opacity: 0;
+    transition: opacity 120ms var(--ease-out);
+  }
+  [data-composer-settled] [data-composer-editor="true"] p.is-empty:first-child::before {
+    transition: opacity 150ms var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-composer-morphing] [data-composer-editor="true"] p.is-empty:first-child::before,
+    [data-composer-settled] [data-composer-editor="true"] p.is-empty:first-child::before {
+      transition: none;
+    }
+  }
+}
+
+/* Agent chat markdown prose (ref: key-agent-chat-pane mockup) */
+@layer components {
+  .chat-prose {
+    word-break: break-word;
+    text-wrap: pretty;
+  }
+  .chat-prose > :first-child {
+    margin-top: 0;
+  }
+  .chat-prose > :last-child {
+    margin-bottom: 0;
+  }
+  .chat-prose h1,
+  .chat-prose h2,
+  .chat-prose h3,
+  .chat-prose h4 {
+    font-weight: 600;
+    line-height: 1.3;
+    margin: 0.75em 0 0.4em;
+    color: oklch(var(--foreground));
+    text-wrap: balance;
+  }
+  .chat-prose h1 {
+    font-size: 1.25em;
+  }
+  .chat-prose h2 {
+    font-size: 1.1em;
+  }
+  .chat-prose h3 {
+    font-size: 1em;
+  }
+  .chat-prose p {
+    max-width: 65ch;
+    margin: 0 0 1.625em;
+  }
+  .chat-prose ul {
+    max-width: 65ch;
+    margin: 0 0 0.7em 1.3em;
+    padding-left: 0.4em;
+    list-style-type: disc;
+  }
+  .chat-prose ol {
+    max-width: 65ch;
+    margin: 0 0 0.7em 1.3em;
+    padding-left: 0.4em;
+    list-style-type: decimal;
+  }
+  .chat-prose li {
+    margin: 0.15em 0;
+    padding-left: 0.2em;
+  }
+  .chat-prose li::marker {
+    color: oklch(var(--muted-foreground) / 0.7);
+  }
+  .chat-prose a {
+    color: oklch(var(--primary));
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .chat-prose strong {
+    font-weight: 600;
+    color: oklch(var(--foreground));
+  }
+  .chat-prose blockquote {
+    max-width: 65ch;
+    border-left: 2px solid oklch(var(--border));
+    padding-left: 0.85em;
+    margin: 0 0 0.7em;
+    color: oklch(var(--muted-foreground));
+  }
+  .chat-prose code {
+    font-family: "Paper Mono", monospace;
+    font-size: 0.85em;
+    font-weight: 500;
+    padding: 0.1em 0.45em;
+    border-radius: 6px;
+    border: 1px solid oklch(var(--border) / 0.4);
+  }
+  .chat-prose code.chat-code-token {
+    background: oklch(var(--muted) / 0.55);
+    color: oklch(var(--foreground));
+  }
+  .chat-prose code.chat-code-path {
+    background: oklch(var(--diff-added) / 0.12);
+    color: oklch(var(--diff-added-foreground));
+    border-color: oklch(var(--diff-added-border) / 0.25);
+  }
+  .dark .chat-prose code.chat-code-path {
+    color: oklch(var(--diff-added-foreground));
+    border-color: oklch(var(--diff-added-border) / 0.3);
+  }
+  .chat-prose pre {
+    background: oklch(var(--muted) / 0.5);
+    border: 1px solid oklch(var(--border) / 0.6);
+    border-radius: 6px;
+    padding: 0.75em;
+    overflow-x: auto;
+    margin: 0 0 0.7em;
+    font-size: 0.85em;
+    line-height: 1.5;
+  }
+  .chat-prose pre code {
+    background: none;
+    padding: 0;
+    font-size: inherit;
+  }
+  /* Icon copy button injected onto code blocks by ChatMessage. */
+  .chat-code-copy {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    padding: 0;
+    color: oklch(var(--muted-foreground));
+    background: oklch(var(--background) / 0.85);
+    border: 1px solid oklch(var(--border));
+    border-radius: 4px;
+    opacity: 0;
+    transition:
+      opacity var(--duration-quick, 150ms) var(--ease-out, ease-out),
+      color var(--duration-quick, 150ms) var(--ease-out, ease-out);
+    cursor: pointer;
+  }
+  .chat-code-copy svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+  .chat-code-copy:focus-visible {
+    opacity: 1;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .chat-prose pre:hover .chat-code-copy {
+      opacity: 1;
+    }
+    .chat-code-copy:hover {
+      color: oklch(var(--foreground));
+    }
+  }
+  /* Touch devices have no hover: keep the copy control visible at a 44px target. */
+  @media (hover: none), (pointer: coarse) {
+    .chat-code-copy {
+      min-width: 2.75rem;
+      min-height: 2.75rem;
+      opacity: 1;
+    }
+  }
+  .chat-code-copy:active {
+    color: oklch(var(--foreground));
+    background: oklch(var(--secondary));
+  }
+  .chat-code-copy.is-copied {
+    opacity: 1;
+    color: oklch(var(--diff-added));
+  }
+  .chat-prose table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0 0 0.7em;
+    font-size: 0.92em;
+  }
+  .chat-prose th,
+  .chat-prose td {
+    border: 1px solid oklch(var(--border) / 0.6);
+    padding: 0.35em 0.6em;
+    text-align: left;
+  }
+  .chat-prose th {
+    background: oklch(var(--muted) / 0.5);
+    font-weight: 600;
+  }
+  .chat-prose hr {
+    border: none;
+    border-top: 1px solid oklch(var(--border) / 0.6);
+    margin: 1em 0;
+  }
+}
+
+/* Streamdown code blocks (agent chat): looser line-height for readable code,
+   and a comfortable min-height so short snippets don't feel cramped. */
+@layer components {
+  /* transitions.dev shimmer-text — highlight band sweeps across muted label */
+  .t-shimmer {
+    position: relative;
+    display: inline-block;
+    color: var(--shimmer-base);
+  }
+  .t-shimmer::before {
+    content: attr(data-text);
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    /* Truncated hosts: the highlight copy must ellipsize at the same point. */
+    overflow: hidden;
+    text-overflow: inherit;
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      transparent 40%,
+      var(--shimmer-highlight) 50%,
+      transparent 60%,
+      transparent 100%
+    );
+    background-size: var(--shimmer-band) 100%;
+    background-repeat: no-repeat;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: t-shimmer var(--shimmer-dur, 2000ms) var(--shimmer-ease) infinite;
+  }
+  @keyframes t-shimmer {
+    0% {
+      background-position: 100% 0;
+    }
+    100% {
+      background-position: 0% 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .t-shimmer::before {
+      /* biome-ignore lint/complexity/noImportantStyles: enforce reduced motion over shimmer animation styles */
+      animation: none !important;
+    }
+  }
+
+  /* Comet spinner (loading.dev). One ring, tail fades, head is the bright end.
+     700ms linear lap. Stroke is 12% of the diameter so 10–32px stays a ring. */
+  .tm-comet {
+    --tm-comet-size: 16px;
+    --tm-comet-stroke: calc(var(--tm-comet-size) * 0.12);
+    --tm-comet-play: running;
+    position: relative;
+    display: inline-block;
+    flex-shrink: 0;
+    width: var(--tm-comet-size);
+    height: var(--tm-comet-size);
+    color: currentColor;
+  }
+  .tm-comet-spin {
+    position: absolute;
+    inset: 0;
+    transform-origin: center;
+    animation: tm-comet-rotate var(--duration-very-slow, 500ms) var(--ease-linear, linear) infinite;
+    animation-play-state: var(--tm-comet-play);
+  }
+  .tm-comet-tail {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    background: conic-gradient(from 0deg, transparent, currentColor);
+    -webkit-mask: radial-gradient(
+      farthest-side,
+      transparent calc(100% - var(--tm-comet-stroke)),
+      #000 0
+    );
+    mask: radial-gradient(farthest-side, transparent calc(100% - var(--tm-comet-stroke)), #000 0);
+  }
+  .tm-comet-head {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: var(--tm-comet-stroke);
+    height: var(--tm-comet-stroke);
+    background: currentColor;
+    border-radius: 9999px;
+    transform: translateX(-50%);
+  }
+  @keyframes tm-comet-rotate {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tm-comet-spin {
+      animation: none;
+    }
+  }
+
+  /* transitions.dev thinking states. Left edge for chat status lines.
+     .is-settled drops the shimmer once the line has swapped to its result. */
+  .t-think {
+    position: relative;
+    display: inline-block;
+    text-align: center;
+  }
+  .t-think.is-start {
+    text-align: left;
+  }
+  .t-think-sizer {
+    display: block;
+    visibility: hidden;
+    white-space: nowrap;
+  }
+  .t-think-text {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    display: block;
+    color: var(--think-base);
+    white-space: nowrap;
+    transform: translateY(0);
+    filter: blur(0);
+    opacity: 1;
+    transition:
+      transform var(--think-swap, 150ms) var(--think-ease),
+      filter var(--think-swap, 150ms) var(--think-ease),
+      opacity var(--think-swap, 150ms) var(--think-ease);
+    will-change: transform, filter, opacity;
+  }
+  .t-think-text::before {
+    content: attr(data-text);
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      transparent 40%,
+      var(--think-highlight) 50%,
+      transparent 60%,
+      transparent 100%
+    );
+    background-size: 400% 100%;
+    background-repeat: no-repeat;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: t-think-shimmer var(--think-shimmer, 2000ms) var(--ease-linear, linear) infinite;
+  }
+  @keyframes t-think-shimmer {
+    0% {
+      background-position: 100% 0;
+    }
+    100% {
+      background-position: 0% 0;
+    }
+  }
+  .t-think-text.is-exit {
+    transform: translateY(calc(var(--think-distance) * -1));
+    filter: blur(var(--think-blur));
+    opacity: 0;
+  }
+  .t-think-text.is-enter-start {
+    transition: none;
+    transform: translateY(var(--think-distance));
+    filter: blur(var(--think-blur));
+    opacity: 0;
+  }
+  /* Chat status lines hug the current label. The live line stays in flow.
+     The outgoing line stays absolute so it can leave without stretching the row. */
+  .t-think.is-start .t-think-text:not(.is-exit) {
+    position: relative;
+    left: auto;
+    right: auto;
+  }
+  .t-think.is-settled .t-think-text {
+    color: inherit;
+    will-change: auto;
+  }
+  .t-think.is-settled .t-think-text::before {
+    /* biome-ignore lint/complexity/noImportantStyles: settled labels must suppress the live shimmer pseudo-element */
+    display: none !important;
+  }
+  .t-think.is-truncate .t-think-text,
+  .t-think.is-truncate .t-think-text::before {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .t-think-text {
+      /* biome-ignore lint/complexity/noImportantStyles: enforce reduced motion over status text animations */
+      transition: none !important;
+      /* biome-ignore lint/complexity/noImportantStyles: enforce reduced motion over status text animations */
+      transform: none !important;
+      /* biome-ignore lint/complexity/noImportantStyles: enforce reduced motion over status text animations */
+      filter: none !important;
+    }
+    .t-think-text::before {
+      /* biome-ignore lint/complexity/noImportantStyles: enforce reduced motion over the status shimmer pseudo-element */
+      display: none !important;
+    }
+  }
+
+  .chat-streamdown {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+  /* Thinking stays compact. A short gap between blocks, no trailing hole. */
+  .thought-markdown p,
+  .thought-markdown [data-streamdown^="heading-"],
+  .thought-markdown [data-streamdown="ordered-list"],
+  .thought-markdown [data-streamdown="unordered-list"],
+  .thought-markdown [data-streamdown="blockquote"] {
+    margin-block: 0;
+  }
+  .thought-markdown > * > * + * {
+    margin-top: 0.9em;
+  }
+  .thought-markdown [data-streamdown="strong"] {
+    font-weight: 600;
+    color: oklch(var(--foreground));
+  }
+  .chat-streamdown > :first-child {
+    margin-top: 0;
+  }
+  .chat-streamdown > :last-child {
+    margin-bottom: 0;
+  }
+  .chat-streamdown [data-streamdown^="heading-"] {
+    margin-block: 0.75em 0.3em;
+    font-size: 1em;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .chat-streamdown [data-streamdown="heading-1"] {
+    font-size: 1.08em;
+  }
+  .chat-streamdown p {
+    margin-block: 0 1.625em;
+  }
+  .chat-streamdown [data-streamdown="ordered-list"],
+  .chat-streamdown [data-streamdown="unordered-list"],
+  .chat-streamdown [data-streamdown="blockquote"],
+  .chat-streamdown pre {
+    margin-block: 0 0.55em;
+  }
+  .chat-streamdown [data-streamdown="ordered-list"],
+  .chat-streamdown [data-streamdown="unordered-list"] {
+    padding-left: 1.25rem;
+  }
+  .chat-streamdown [data-streamdown="list-item"] {
+    padding-block: 0.08em;
+  }
+  .chat-streamdown [data-streamdown="blockquote"] {
+    border-left-width: 2px;
+    padding-left: 0.65rem;
+  }
+  .chat-streamdown [data-streamdown="horizontal-rule"] {
+    margin-block: 0.8rem;
+  }
+  .chat-streamdown [data-streamdown="code-block-body"] {
+    line-height: 1.55;
+  }
+  .chat-streamdown [data-streamdown="code-block-body"] pre,
+  .chat-streamdown [data-streamdown="code-block-body"] code {
+    line-height: inherit;
+  }
+  /* Code actions sit in a short header. 24px keeps the hit box inside that row. */
+  .chat-streamdown [data-streamdown="code-block-actions"] button {
+    width: 1.5rem;
+    height: 1.5rem;
+    padding: 0;
+  }
+
+  /* Table toolbar triggers: same 24px slot so they do not cover the table. */
+  .chat-streamdown [data-streamdown="table-toolbar"] .relative {
+    display: contents;
+  }
+  .chat-streamdown [data-streamdown="table-toolbar"] button {
+    display: inline-flex;
+    width: 1.5rem;
+    height: 1.5rem;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    color: oklch(var(--muted-foreground));
+    transition-property: color;
+    transition-duration: var(--duration-quick, 150ms);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .chat-streamdown [data-streamdown="table-toolbar"] button:hover {
+      color: oklch(var(--foreground));
+    }
+  }
+  .chat-streamdown [data-streamdown="table-toolbar"] button:disabled {
+    cursor: not-allowed;
+    color: oklch(var(--disabled-foreground));
+    opacity: 1;
+  }
+  .chat-streamdown [data-streamdown="table-toolbar"] button svg {
+    display: block;
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+  }
+  /* Touch: the 24px code and table actions keep their look but get a 44px
+     hit area (an invisible ring 10px wide), and a press shows the hover ink. */
+  @media (pointer: coarse) {
+    .chat-streamdown [data-streamdown="code-block-actions"] button,
+    .chat-streamdown [data-streamdown="table-toolbar"] button {
+      position: relative;
+    }
+    .chat-streamdown [data-streamdown="code-block-actions"] button::after,
+    .chat-streamdown [data-streamdown="table-toolbar"] button::after {
+      content: "";
+      position: absolute;
+      inset: -0.625rem;
+    }
+    /* 20px apart so two hit areas never overlap. */
+    .chat-streamdown [data-streamdown="code-block-actions"] {
+      gap: 1.25rem;
+    }
+    .chat-streamdown [data-streamdown="code-block-actions"] button:active,
+    .chat-streamdown [data-streamdown="table-toolbar"] button:active {
+      color: oklch(var(--foreground));
+    }
+  }
+  /* Fullscreen table toolbar is portaled to document.body, so it's outside
+     .chat-streamdown. Keep a 44px hit area. */
+  [data-streamdown="table-fullscreen"] button {
+    display: inline-flex;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    color: oklch(var(--muted-foreground));
+    transition-property: color;
+    transition-duration: var(--duration-quick, 150ms);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    [data-streamdown="table-fullscreen"] button:hover {
+      color: oklch(var(--foreground));
+    }
+  }
+  [data-streamdown="table-fullscreen"] button:active {
+    color: oklch(var(--foreground));
+  }
+  [data-streamdown="table-fullscreen"] button:disabled {
+    cursor: not-allowed;
+    color: oklch(var(--disabled-foreground));
+    opacity: 1;
+  }
+  [data-streamdown="table-fullscreen"] button svg {
+    display: block;
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+  }
+  .chat-streamdown [data-streamdown="table"] {
+    min-width: max-content;
+    font-size: 0.875rem;
+  }
+  .chat-streamdown [data-streamdown="table"] th {
+    background: oklch(var(--muted) / 0.35);
+    font-weight: 600;
+  }
+
+  /* GitHub issue and PR bodies: long-form markdown written for github.com.
+     Tighter paragraphs than chat, scaled headings, and wide content scrolls
+     inside its own box instead of widening the page. */
+  .github-prose p,
+  .github-prose [data-streamdown="ordered-list"],
+  .github-prose [data-streamdown="unordered-list"],
+  .github-prose [data-streamdown="blockquote"],
+  .github-prose pre,
+  .github-prose details {
+    margin-block: 0 0.75em;
+  }
+  .github-prose > :first-child > :first-child {
+    margin-top: 0;
+  }
+  .github-prose pre,
+  .github-prose [data-streamdown="code-block-body"] {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .github-prose [data-streamdown="table-wrapper"] {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .github-prose details {
+    border: 1px solid oklch(var(--border));
+    border-radius: 0.5rem;
+    padding: 0.4rem 0.75rem;
+  }
+  .github-prose details[open] > summary {
+    margin-bottom: 0.5em;
+  }
+  .github-prose summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: oklch(var(--foreground));
+  }
+  .github-prose img {
+    display: inline-block;
+    max-width: 100%;
+    height: auto;
+  }
+  /* Streamdown's hover-only overlay and save button float over the page on
+     touch, where there is no hover to hide them again. */
+  .github-prose [data-streamdown="image-overlay"],
+  .github-prose [data-streamdown="image-wrapper"] > button {
+    display: none;
+  }
+}
+
+/* Unlayered: Streamdown puts size and margin utilities (`text-2xl mt-6`) on
+   its headings, and utilities outrank the components layer. */
+.github-prose [data-streamdown^="heading-"] {
+  margin-block: 1.1em 0.45em;
+  font-size: 1em;
+  line-height: 1.3;
+}
+.github-prose [data-streamdown="heading-1"] {
+  font-size: 1.2em;
+}
+.github-prose [data-streamdown="heading-2"] {
+  font-size: 1.1em;
+}
+.github-prose > :first-child > :first-child,
+.github-prose > :first-child[data-streamdown^="heading-"] {
+  margin-top: 0;
+}
+
+/* BlockNote ships unlayered defaults, so these locally scoped overrides remain
+   unlayered as well. This prevents the markdown document theme from leaking to
+   chat or any future BlockNote surfaces. */
+.markdown-editor {
+  container-name: markdown-editor;
+  container-type: inline-size;
+  --markdown-document-width: 48rem;
+  --markdown-document-gutter: clamp(1.25rem, 5cqi, 3.5rem);
+}
+
+.markdown-editor-document {
+  min-width: 0;
+  padding-bottom: 5rem;
+}
+
+.markdown-editor .frontmatter-properties-inner,
+.markdown-editor .bn-editor {
+  width: min(100%, calc(var(--markdown-document-width) + 2 * var(--markdown-document-gutter)));
+  margin-inline: auto;
+  padding-inline: var(--markdown-document-gutter);
+}
+
+.markdown-editor .frontmatter-properties-grid {
+  max-width: 40rem;
+}
+
+.markdown-editor .bn-container,
+.markdown-editor .bn-editor {
+  min-width: 0;
+  background: transparent;
+  color: oklch(var(--foreground));
+}
+
+.markdown-editor .bn-editor {
+  padding-top: 2.25rem;
+  padding-bottom: 1rem;
+  border-radius: 0;
+}
+
+.markdown-editor .bn-default-styles {
+  font-family: "Inter Variable", sans-serif;
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.markdown-editor .bn-block-outer {
+  line-height: inherit;
+}
+
+.markdown-editor .bn-block-content {
+  min-width: 0;
+  padding-block: 0.16rem;
+}
+
+.markdown-editor .bn-block-content[data-content-type="paragraph"] {
+  padding-block: 0.32rem;
+}
+
+.markdown-editor .bn-block-content[data-content-type="heading"],
+.markdown-editor .bn-block-outer[data-prev-type="heading"] > .bn-block > .bn-block-content {
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.018em;
+  text-wrap: balance;
+}
+
+.markdown-editor .bn-block-content[data-content-type="heading"][data-level="1"],
+.markdown-editor
+  .bn-block-outer[data-prev-type="heading"][data-prev-level="1"]
+  > .bn-block
+  > .bn-block-content {
+  font-size: 2rem;
+}
+
+.markdown-editor .bn-block-content[data-content-type="heading"][data-level="2"],
+.markdown-editor
+  .bn-block-outer[data-prev-type="heading"][data-prev-level="2"]
+  > .bn-block
+  > .bn-block-content {
+  font-size: 1.5rem;
+}
+
+.markdown-editor .bn-block-content[data-content-type="heading"][data-level="3"],
+.markdown-editor
+  .bn-block-outer[data-prev-type="heading"][data-prev-level="3"]
+  > .bn-block
+  > .bn-block-content {
+  font-size: 1.2rem;
+}
+
+.markdown-editor .bn-block-content[data-content-type="heading"][data-level="4"],
+.markdown-editor .bn-block-content[data-content-type="heading"][data-level="5"],
+.markdown-editor .bn-block-content[data-content-type="heading"][data-level="6"],
+.markdown-editor
+  .bn-block-outer[data-prev-type="heading"]:is(
+    [data-prev-level="4"],
+    [data-prev-level="5"],
+    [data-prev-level="6"]
+  )
+  > .bn-block
+  > .bn-block-content {
+  font-size: 1rem;
+}
+
+.markdown-editor .bn-block-outer:has(> .bn-block > [data-content-type="heading"]) {
+  margin-top: 1.75rem;
+  margin-bottom: 0.35rem;
+}
+
+.markdown-editor
+  .bn-block-group
+  > .bn-block-outer:first-child:has(> .bn-block > [data-content-type="heading"]) {
+  margin-top: 0;
+}
+
+.markdown-editor
+  .bn-block-outer:has(
+    > .bn-block
+      > :is(
+        [data-content-type="bulletListItem"],
+        [data-content-type="numberedListItem"],
+        [data-content-type="checkListItem"]
+      )
+  ) {
+  margin-block: 0.08rem;
+}
+
+.markdown-editor
+  .bn-block-content:is(
+    [data-content-type="bulletListItem"],
+    [data-content-type="numberedListItem"],
+    [data-content-type="checkListItem"]
+  )::before {
+  color: oklch(var(--muted-foreground) / 0.85);
+}
+
+.markdown-editor .bn-block-group .bn-block-group {
+  margin-left: 1.25rem;
+}
+
+.markdown-editor [data-content-type="quote"] blockquote {
+  margin-block: 0.45rem;
+  padding: 0.15rem 0 0.15rem 1rem;
+  border-left-color: oklch(var(--primary) / 0.55);
+  color: oklch(var(--muted-foreground));
+}
+
+.markdown-editor [data-content-type="divider"] hr {
+  margin-block: 1.5rem;
+  border-top-color: oklch(var(--border) / 0.8);
+}
+
+.markdown-editor .bn-inline-content a {
+  color: oklch(var(--primary));
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+.markdown-editor .bn-inline-content code {
+  padding: 0.12em 0.38em;
+  border: 1px solid oklch(var(--border) / 0.55);
+  border-radius: 0.3rem;
+  background: oklch(var(--muted) / 0.55);
+  font-family: "Paper Mono", monospace;
+  font-size: 0.88em;
+}
+
+.markdown-editor .bn-block-content[data-content-type="codeBlock"] {
+  margin-block: 0.7rem;
+  overflow: hidden;
+  border: 1px solid oklch(var(--border) / 0.7);
+  border-radius: calc(var(--radius) + 0.125rem);
+  background: oklch(var(--card));
+  color: oklch(var(--card-foreground));
+}
+
+.markdown-editor .bn-block-content[data-content-type="codeBlock"] > pre {
+  padding: 1.1rem 1.25rem;
+  line-height: 1.62;
+  font-family: "Paper Mono", monospace;
+  font-size: 0.88rem;
+}
+
+.markdown-editor [data-content-type="table"] .tableWrapper {
+  max-width: 100%;
+  margin-block: 0.8rem;
+  overflow-x: auto;
+  padding: 0;
+  border: 1px solid oklch(var(--border) / 0.75);
+  border-radius: var(--radius);
+}
+
+.markdown-editor .bn-editor .bn-block-content[data-content-type="table"] table {
+  /* biome-ignore lint/complexity/noImportantStyles: preserve intrinsic table width within the scrolling wrapper */
+  width: max-content !important;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.markdown-editor .bn-editor [data-content-type="table"] th,
+.markdown-editor .bn-editor [data-content-type="table"] td {
+  padding: 0.55rem 0.75rem;
+  border-color: oklch(var(--border) / 0.65);
+  vertical-align: top;
+}
+
+.markdown-editor .bn-editor [data-content-type="table"] th {
+  background: oklch(var(--muted) / 0.45);
+  font-weight: 600;
+}
+
+.markdown-editor .markdown-inline-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.markdown-editor [data-content-type="table"] .markdown-inline-image {
+  max-width: 12rem;
+  max-height: 12rem;
+}
+
+@container markdown-editor (max-width: 560px) {
+  .markdown-editor {
+    --markdown-document-gutter: 1rem;
+  }
+
+  .markdown-editor .frontmatter-properties-inner {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+  }
+
+  .markdown-editor .frontmatter-properties-grid > div {
+    flex-wrap: wrap;
+  }
+
+  .markdown-editor .frontmatter-properties-grid label {
+    width: calc(100% - 3.5rem);
+  }
+
+  .markdown-editor .frontmatter-properties-grid label + div {
+    flex-basis: calc(100% - 1.375rem);
+    margin-left: 1.375rem;
+  }
+
+  .markdown-editor .bn-editor {
+    padding-top: 1.5rem;
+  }
+
+  .markdown-editor .bn-block-content[data-content-type="heading"][data-level="1"],
+  .markdown-editor
+    .bn-block-outer[data-prev-type="heading"][data-prev-level="1"]
+    > .bn-block
+    > .bn-block-content {
+    font-size: 1.75rem;
+  }
+}
+
+/* Streamdown overrides that must beat Streamdown's own utilities.
+   Streamdown puts `px-1.5 py-0.5` on inline code and `px-4 py-2` on table
+   cells. The utilities layer beats `components` whatever the specificity,
+   so these live here (same layer, later source, higher specificity). */
+@layer utilities {
+  /* Inline-code chips: tight padding hugs the text instead of a tall pill. */
+  .chat-streamdown [data-streamdown="inline-code"] {
+    border-radius: 0.25rem;
+    background: oklch(var(--muted) / 0.55);
+    padding: 0.08em 0.3em;
+    font-size: 0.88em;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  /* Thought body is 12px. Streamdown's text-sm chip (14px + py-0.5) jumps the line. */
+  .thought-markdown [data-streamdown="inline-code"] {
+    border-radius: 0.2rem;
+    background: oklch(var(--muted) / 0.45);
+    padding: 0 0.22em;
+    font-size: 0.85em;
+    line-height: inherit;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+
+  /* Table cells: tighter padding for compact rows. */
+  .chat-streamdown [data-streamdown="table"] th,
+  .chat-streamdown [data-streamdown="table"] td {
+    border-color: oklch(var(--border) / 0.45);
+    padding: 0.3rem 0.5rem;
+    text-align: left;
+  }
+}
+
+@layer components {
+  /* Mobile drawer rows: an over-long title scrolls to its tail on a slow
+     scroll-pause-return loop (MarqueeText measures the overflow and sets
+     --termul-marquee-distance/-duration inline). Reduced motion never mounts
+     this class; the media query is the belt-and-braces fallback. */
+  .termul-marquee {
+    animation: termul-marquee var(--termul-marquee-duration, 8s) ease-in-out infinite;
+  }
+  /* WCAG 2.2.2 partial mitigation: hovering (on fine pointers), touching, or
+     keyboard-focusing its parent control pauses the loop so text can be read. */
+  @media (hover: hover) and (pointer: fine) {
+    .termul-marquee:hover {
+      animation-play-state: paused;
+    }
+  }
+  .termul-marquee:active,
+  *:focus-visible .termul-marquee {
+    animation-play-state: paused;
+  }
+  @keyframes termul-marquee {
+    0%,
+    18% {
+      transform: translateX(0);
+    }
+    46%,
+    54% {
+      transform: translateX(calc(-1 * var(--termul-marquee-distance, 0px)));
+    }
+    82%,
+    100% {
+      transform: translateX(0);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .termul-marquee {
+      animation: none;
+    }
+  }
+
+  /* Browser chrome micro-transitions: icon swap and grid-rows accordion.
+     Layered here so app :root curves (--ease-out, --ease-in-out) stay untouched. */
+  .t-icon-swap {
+    display: inline-grid;
+    place-items: center;
+  }
+  .t-icon-swap .t-icon {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition:
+      opacity var(--duration-fast, 250ms) var(--ease-in-out),
+      filter var(--duration-fast, 250ms) var(--ease-in-out),
+      transform var(--duration-fast, 250ms) var(--ease-in-out);
+  }
+  .t-icon-swap[data-state="a"] .t-icon[data-icon="a"],
+  .t-icon-swap[data-state="b"] .t-icon[data-icon="b"] {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+  .t-icon-swap[data-state="a"] .t-icon[data-icon="b"],
+  .t-icon-swap[data-state="b"] .t-icon[data-icon="a"] {
+    opacity: 0;
+    filter: blur(2px);
+    transform: scale(0.25);
+    pointer-events: none;
+  }
+  .t-acc-panel {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows var(--duration-fast, 250ms) var(--ease-out);
+  }
+  .t-acc-panel[data-open="true"] {
+    grid-template-rows: 1fr;
+  }
+  .t-acc-panel-inner {
+    overflow: hidden;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .t-icon-swap .t-icon,
+    .t-acc-panel {
+      transition: none;
+    }
+  }
+}
+
+/* Translucent Rail (macOS desktop, opt-in, `use-translucent-rail.ts`): the
+   window is transparent and the native sidebar material sits behind the
+   webview. The page and the shell frame let it through only while the shell
+   is on screen; the shell row paints its own solid surface, so the Rail is the
+   only glass. A 60% background tint keeps Rail text and row states readable on
+   any wallpaper. Unlayered so it wins over the `bg-background` utilities. */
+html[data-translucent-rail]:has([data-shell-frame]),
+html[data-translucent-rail]:has([data-shell-frame]) body,
+html[data-translucent-rail] [data-shell-frame] {
+  background-color: transparent;
+}
+
+html[data-translucent-rail] [data-shell-frame] [data-rail-surface] {
+  background-color: oklch(var(--background) / 0.6);
+}
+
+/* Thread note hues (Notes panel, in-chat highlights, the minimap rail).
+   Aliases of the project identity hues, so a theme that retunes those
+   retunes notes too. `neutral` is the freeform note. The strengths are the
+   resting tint and the jump pulse; light themes lift the tint because a 14%
+   wash vanishes on white (22% keeps foreground text above 4.5:1 on every
+   hue). Kept out of the first `:root` blocks, which the Rune client's theme
+   generator reads: Rune draws no notes. */
+:root {
+  --note-amber: var(--project-yellow);
+  --note-violet: var(--project-purple);
+  --note-blue: var(--project-blue);
+  --note-emerald: var(--project-green);
+  --note-neutral: var(--muted-foreground);
+  /* The dot swatch (rail dot, card meta, @ menu, chip): a control the eye has
+     to find, so it needs 3:1 against the surface (WCAG 1.4.11) where the tint
+     and pulse above only need to carry text. Dark themes use the hue as is. */
+  --note-dot-amber: var(--note-amber);
+  --note-dot-violet: var(--note-violet);
+  --note-dot-blue: var(--note-blue);
+  --note-dot-emerald: var(--note-emerald);
+  --note-dot-neutral: var(--note-neutral);
+  --note-tint-strength: 0.14;
+  --note-pulse-strength: 0.28;
+  --note-pulse-ring-strength: 0.7;
+}
+:root:not(.dark) {
+  --note-tint-strength: 0.22;
+  --note-pulse-strength: 0.34;
+  /* Same hues as the identity colors, lowered in lightness (chroma eased where
+     sRGB runs out) until each clears 3.5:1 on the Troupe Light page (#fcfcfc):
+     amber 3.87, emerald 3.89, blue 3.93, violet 5.25 (kept). On the white card
+     they read 3.97, 4.00, 4.04, 5.38. */
+  --note-dot-amber: 0.6 0.12 85.7;
+  --note-dot-emerald: 0.58 0.15 149.5;
+  --note-dot-blue: 0.6 0.187 259.7;
+}
+
+/* Thread notes: saved excerpts tinted in their source message (CSS Custom
+   Highlight API, set by `use-chat-notes.ts`), and the jump pulse drawn over
+   the excerpt's line boxes (`.note-pulse-rect`) or, when the text cannot be
+   placed, as a ring round the whole bubble (`.note-pulse-ring`). Both are
+   drawn by `NotePulseOverlay`, beside the rows, never inside them. The pulse
+   peaks then fades in 600ms on --ease-out; reduced motion holds a static
+   ring instead (the scroll is instant too). */
+::highlight(troupe-note-amber) {
+  background-color: oklch(var(--note-amber) / var(--note-tint-strength));
+}
+::highlight(troupe-note-violet) {
+  background-color: oklch(var(--note-violet) / var(--note-tint-strength));
+}
+::highlight(troupe-note-blue) {
+  background-color: oklch(var(--note-blue) / var(--note-tint-strength));
+}
+::highlight(troupe-note-emerald) {
+  background-color: oklch(var(--note-emerald) / var(--note-tint-strength));
+}
+
+.note-pulse-rect {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 2px;
+  background-color: oklch(var(--note-hue) / var(--note-pulse-strength));
+  box-shadow: 0 0 0 1px oklch(var(--note-hue) / var(--note-pulse-ring-strength));
+  animation: note-pulse 600ms var(--ease-out) forwards;
+}
+
+.note-pulse-ring {
+  position: absolute;
+  pointer-events: none;
+  border-radius: var(--radius);
+  animation: note-pulse-ring 600ms var(--ease-out) forwards;
+}
+
+@keyframes note-pulse {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes note-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 oklch(var(--note-hue) / 0);
+  }
+  20% {
+    box-shadow: 0 0 0 1px oklch(var(--note-hue) / var(--note-pulse-ring-strength));
+  }
+  100% {
+    box-shadow: 0 0 0 1px oklch(var(--note-hue) / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-pulse-rect {
+    animation: none;
+    opacity: 1;
+  }
+
+  .note-pulse-ring {
+    animation: none;
+    box-shadow: 0 0 0 1px oklch(var(--note-hue) / var(--note-pulse-ring-strength));
+  }
+}

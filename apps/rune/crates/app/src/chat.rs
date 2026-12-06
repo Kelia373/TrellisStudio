@@ -1,0 +1,615 @@
+//! Chats in the workspace: a rail row opens its chat's tab, a visible chat tab reopens through
+//! the model's history open (`history_host.rs`) and follows its live log (`subscribe`), and
+//! each session event the link delivers becomes a `model::acp` event. A chat the launcher
+//! started is installed here from the launch.
+
+use std::collections::BTreeSet;
+
+use client::cursor::Cursor;
+use client::ws::Command;
+use model::acp::{self, Effect, Env, Event, HistoryPayload};
+use model::acp::types::{ChatMessage, Object, Session, SessionStatus};
+use model::workspace::{Event as WorkspaceEvent, Tab};
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsError, WsEvent, WsEventType};
+
+use model::acp::prompt::{DispatchOutcome, PromptSettled};
+
+use crate::State;
+use crate::sync::{Pending, Uuid};
+
+/// `AGENT_DEAD_MARKERS`: a refusal that means the agent process went away.
+const AGENT_DEAD: [&str; 2] = ["agent thread is no longer running", "agent thread dropped the reply"];
+
+/// `isPromptTurnInProgressError`: the relay reports a busy turn as `rate_limited`, its message
+/// keeping the `ACP_TURN_IN_PROGRESS` prefix or not.
+fn is_turn_in_progress(e: &WsError) -> bool {
+    e.code == "rate_limited" || e.message.contains("ACP_TURN_IN_PROGRESS")
+}
+
+/// The chat side of the app state.
+#[derive(Default)]
+pub struct ChatUi {
+    pub acp: acp::State,
+    pub reader: ui::chat::Reader,
+    /// Sessions whose payload was asked for (loaded or not).
+    pub(crate) requested: BTreeSet<String>,
+    /// Sessions whose payload is in.
+    pub loaded: BTreeSet<String>,
+    /// A chat to open once its project's workspace is showing.
+    pub(crate) open_when_shown: Option<(String, String)>,
+    /// The Markdown of the table the full-window view shows.
+    pub zoomed_table: Option<ui::markdown::ZoomedTable>,
+    /// The chat the zoomed table came from.
+    pub zoomed_session: Option<String>,
+    /// The link waiting for the user's "Open" (`ExternalLinkConfirm`); only one at a time.
+    pub link_confirm: Option<String>,
+    /// File links being checked on the host, by request: the link as written and its probe.
+    pub(crate) file_links: std::collections::BTreeMap<u64, (String, model::file_links::Probe)>,
+    pub(crate) next_file_link: u64,
+    /// The chat whose Background status panel is open.
+    pub background_open: Option<String>,
+    /// The chat whose Subagents status panel is open.
+    pub subagents_open: Option<String>,
+    /// The phone Stop asking before it stops a subagent (`SubagentRowStop`).
+    pub subagent_stop_ask: Option<ui::chat::subagents_pill::StopAsk>,
+    /// What the drawn chats' running subagent timers showed at the last poll
+    /// (`subagent_tick`).
+    pub(crate) subagent_clock: Vec<u64>,
+    /// The chat sessions the last view build drew a body for (`chat_view::tab_body` fills it,
+    /// `view` clears it first), so the subagent tick follows what is on screen.
+    pub(crate) drawn: std::cell::RefCell<Vec<String>>,
+    /// The Changes panels: which is open, Discard all, the seen dots.
+    pub changes: crate::chat_changes::ChatChanges,
+    /// The transcript's selection that "Add to context" would add.
+    pub selection: crate::chat_changes::ChatSelection,
+    /// Thread notes read and edited for visible chats.
+    pub notes: crate::notes::NotesUi,
+    /// Resumes, the reload confirm and the reconnect graces.
+    pub lifecycle: crate::chat_lifecycle::Lifecycle,
+    /// What the user typed into each agent MCP install card, by request.
+    pub mcp_cards: std::collections::BTreeMap<String, crate::mcp_card::CardForm>,
+    /// Turn ends the model asked for, run after the events already delivered.
+    pub(crate) deferred: Vec<Event>,
+    /// Busy-queue retries the model asked for: (due on the frame clock, session, generation).
+    retries: Vec<(f64, String, u64)>,
+    /// One-shot timers the model started (`StartOneShotTimer`): (due on the frame clock, the
+    /// effect `OneShotTimerDue` hands back).
+    pub(crate) oneshot_timers: Vec<(f64, Effect)>,
+    /// Temporary one-shot sessions followed while their prompt runs (`sendPrompt` subscribes
+    /// before it sends); dropped once the model disposes them.
+    pub(crate) oneshot_sessions: BTreeSet<String>,
+    /// Waits for re-advertised options a model pick asked for: (due on the frame clock, run).
+    pub(crate) readvertise: Vec<(f64, model::acp::RunId)>,
+    /// Per agent config, the saved composer picks as last written, or the patches waiting
+    /// for the first read (`persistComposerOptions`' per-key queue).
+    pub(crate) saved_picks: std::collections::BTreeMap<String, crate::controls::SavedPicks>,
+    /// Cancel-then-switches waiting for their cancelled turns to end: session to (config,
+    /// when the wait gives up on the frame clock).
+    pub(crate) pending_arm: std::collections::BTreeMap<String, (String, f64)>,
+    /// Pictures for images in replies; set up with the app's waker.
+    pub images: Option<std::rc::Rc<crate::chat_images::ChatImages>>,
+    /// Link-chip previews for this renderer session.
+    pub previews: std::rc::Rc<std::cell::RefCell<model::link_previews::LinkPreviews>>,
+    /// Bare links reported by rendered rows, scanned once per message version.
+    pub(crate) link_scan: std::rc::Rc<std::cell::RefCell<crate::link_previews::LinkScan>>,
+    /// Whether this poll's commit animates the chat updates the host brought.
+    pub motion: crate::host_motion::HostMotion,
+}
+
+/// `ACP_EVENTS` to store action, for the session events the model handles.
+fn action(kind: WsEventType) -> Option<&'static str> {
+    Some(match kind {
+        WsEventType::UserPrompt => "_onUserPrompt",
+        WsEventType::MessageChunk => "_onMessageChunk",
+        WsEventType::ToolCall => "_onToolCall",
+        WsEventType::ToolCallUpdate => "_onToolCallUpdate",
+        WsEventType::PlanUpdate => "_onPlanUpdate",
+        WsEventType::CommandsUpdate => "_onCommandsUpdate",
+        WsEventType::SessionInfoUpdate => "_onSessionInfoUpdate",
+        WsEventType::UsageUpdate => "_onUsageUpdate",
+        WsEventType::ModeUpdate => "_onModeUpdate",
+        WsEventType::ModelsUpdate => "_onModelsUpdate",
+        WsEventType::ConfigOptionsUpdate => "_onConfigOptionsUpdate",
+        WsEventType::PermissionRequest => "_onPermissionRequest",
+        WsEventType::QuestionRequest => "_onQuestionRequest",
+        WsEventType::QuestionCancelled => "_onQuestionCancelled",
+        WsEventType::ElicitationRequest => "_onElicitationRequest",
+        WsEventType::BrowserTicketClosed => "_onBrowserTicketClosed",
+        WsEventType::PromptComplete => "_onPromptComplete",
+        WsEventType::AgentWorking => "_onAgentWorking",
+        WsEventType::BackgroundCommands => "_onBackgroundCommands",
+        WsEventType::McpInstallRequest => "_onMcpInstallRequest",
+        WsEventType::McpInstallResolved => "_onMcpInstallResolved",
+        _ => return None,
+    })
+}
+
+/// The model event for one delivered session event, with the event's seq where the action
+/// takes one (`commands_update` takes a log point).
+pub fn to_event(event: &WsEvent) -> Option<Result<Event, serde_json::Error>> {
+    let name = action(event.kind)?;
+    let seq = event.seq as f64;
+    let args = match event.kind {
+        WsEventType::CommandsUpdate => json!([event.payload, { "logEpoch": null, "seq": event.seq }]),
+        WsEventType::UserPrompt
+        | WsEventType::MessageChunk
+        | WsEventType::ToolCall
+        | WsEventType::ToolCallUpdate
+        | WsEventType::PermissionRequest
+        | WsEventType::QuestionRequest
+        | WsEventType::ElicitationRequest
+        | WsEventType::PromptComplete => json!([event.payload, seq]),
+        _ => json!([event.payload]),
+    };
+    let args = match args {
+        Value::Array(mut items) if items.len() == 1 => items.remove(0),
+        other => other,
+    };
+    Some(serde_json::from_value(json!({ name: args })))
+}
+
+impl State {
+    /// A rail chat row: show the chat's project, then its tab.
+    pub fn open_chat(&mut self, session_id: &str) {
+        self.leave_ssh_workspace_if_open();
+        // The chat opens as a tab: the quick chat view covering the panes closes
+        // (`useMobileTabActions.selectTab`).
+        self.leave_quick_view("open-chat");
+        // The host's chat list, else the live chat's own project (`sessionProjectId`): a chat
+        // the list has not caught up with yet still opens in its project.
+        let project = self
+            .chats
+            .get(session_id)
+            .and_then(|c| c.project().map(str::to_owned))
+            .or_else(|| self.chat.acp.session_project_id(session_id).map(str::to_owned));
+        match project {
+            Some(project) if self.workspace.project() != Some(project.as_str()) => {
+                self.chat.open_when_shown = Some((project.clone(), session_id.to_owned()));
+                self.select_project(&project);
+            }
+            _ => self.add_chat_tab(session_id),
+        }
+    }
+
+    fn add_chat_tab(&mut self, session_id: &str) {
+        log::info!("[chat] open {session_id}");
+        self.workspace.step(WorkspaceEvent::AddAgentChatTab(session_id.to_owned(), None));
+    }
+
+    /// Opens a deferred chat once its project shows, and loads every chat tab not loaded yet.
+    pub(crate) fn sync_chats(&mut self) {
+        if let Some((project, _)) = &self.chat.open_when_shown
+            && self.workspace.project() == Some(project.as_str())
+            && self.workspace.record().is_some()
+            && let Some((_, session)) = self.chat.open_when_shown.take()
+        {
+            self.add_chat_tab(&session);
+        }
+        self.open_deferred_terminal();
+        let tabs: Vec<String> = model::workspace::leaves(self.workspace.root())
+            .into_iter()
+            .flat_map(|leaf| leaf.tabs.iter())
+            .filter_map(|tab| match tab {
+                Tab::AgentChat { session_id, .. } => Some(session_id.clone()),
+                _ => None,
+            })
+            // The quick chat view's chat is open as a tab is.
+            .chain(self.quick_chat_tab().and_then(|tab| match tab {
+                Tab::AgentChat { session_id, .. } => Some(session_id),
+                _ => None,
+            }))
+            .collect();
+        // The model remaps a switched chat's tab only when it knows the tab is open.
+        self.chat.acp.book.open_chat_tabs = tabs.iter().cloned().collect();
+        // A closed chat's cancel-then-switch has no composer left to arm.
+        self.chat.pending_arm.retain(|session, _| tabs.contains(session));
+        for session in tabs {
+            if self.host.is_some() && self.chat.requested.insert(session.clone()) {
+                self.reopen_chat(&session);
+            }
+        }
+    }
+
+    /// The payload reply: install the transcript, then follow the log after it.
+    pub(crate) fn chat_payload(&mut self, session_id: String, result: Result<Option<Value>, WsError>) {
+        let payload = match result {
+            Ok(Some(payload)) => payload,
+            Ok(None) => {
+                log::warn!("[chat] no history for {session_id}");
+                return;
+            }
+            Err(e) => {
+                log::warn!("[chat] reading the history of {session_id} failed: {}: {}", e.code, e.message);
+                self.chat.requested.remove(&session_id);
+                return;
+            }
+        };
+        let messages: Vec<ChatMessage> = payload
+            .get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|m| serde_json::from_value(m.clone()).ok())
+            .collect();
+        let tools: Vec<Object> = payload
+            .get("toolCalls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_object().cloned())
+            .collect();
+        let meta = payload.get("metadata").cloned().unwrap_or(Value::Null);
+        let text = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_owned);
+        if let Some(ns) = text("stableAgentNamespace") {
+            self.composer.namespaces.insert(session_id.clone(), ns);
+        }
+        log::info!("[chat] history of {session_id}: {} messages, {} tool calls", messages.len(), tools.len());
+        // A transcript that arrives whole shows in its final state, not row by row.
+        if !messages.is_empty() || !tools.is_empty() {
+            self.chat.motion.loaded();
+        }
+        let session = Session {
+            id: session_id.clone(),
+            agent_id: text("agentId").unwrap_or_default(),
+            status: SessionStatus::Active,
+            title: text("title"),
+            active_turn: meta.get("turnActive").and_then(Value::as_bool).unwrap_or(false),
+            open_turn_id: None,
+            agent_working: None,
+            replaying: None,
+            opencode_notice: None,
+            last_error: None,
+            last_error_code: None,
+            last_error_data: None,
+            background_commands: None,
+            rest: ["cwd", "projectId"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_owned(), meta.get(k).filter(|v| !v.is_null())?.clone())))
+                .collect(),
+        };
+        self.index_chat(&session_id, &meta);
+        let acp = &mut self.chat.acp;
+        acp.sessions.insert(session_id.clone(), session);
+        acp.messages.insert(session_id.clone(), messages);
+        acp.tool_calls.insert(session_id.clone(), tools);
+        let watermark = match serde_json::from_value::<HistoryPayload>(payload) {
+            Ok(history) => {
+                self.acp_step(Event::NoteHistoryWatermark(session_id.clone(), history));
+                self.chat.acp.book.history_watermarks.get(&session_id).copied().unwrap_or(0.0)
+            }
+            Err(e) => {
+                log::warn!("[chat] history of {session_id} has no readable watermark: {e}");
+                0.0
+            }
+        };
+        self.chat.loaded.insert(session_id.clone());
+        let cursor = Cursor { last_seq: watermark as u64, head_seq: watermark as u64, ..Cursor::default() };
+        self.send(Command::Subscribe { session_id, cursor });
+    }
+
+    /// A session the model created holds its transcript already: follow its log from the
+    /// start instead of reading its history.
+    pub(crate) fn follow_session(&mut self, session_id: &str) {
+        self.chat.requested.insert(session_id.to_owned());
+        if self.chat.loaded.insert(session_id.to_owned()) {
+            log::info!("[chat] following {session_id}");
+            self.send(Command::Subscribe { session_id: session_id.to_owned(), cursor: Cursor::default() });
+        }
+    }
+
+    /// The index row the model reads a chat's agent config from (`useCurrentAgentConfigId`'s
+    /// index fallback), for a chat the app installed itself.
+    fn index_chat(&mut self, session_id: &str, meta: &Value) {
+        let index = &mut self.chat.acp.session_index;
+        let at = index.iter().position(|e| e.get("id").and_then(Value::as_str) == Some(session_id));
+        // A row the index already has (an index reload's) keeps its fields and gains the
+        // ones it lacks, so the chat's agent config is never lost to an earlier row.
+        let mut entry = match at {
+            Some(at) => index.remove(at),
+            None => {
+                let mut entry = serde_json::Map::new();
+                entry.insert("id".into(), json!(session_id));
+                entry
+            }
+        };
+        let config = meta.get("agentConfigId").cloned().or_else(|| {
+            let ns = meta.get("stableAgentNamespace").and_then(Value::as_str)?;
+            ns.strip_prefix("config:").map(|id| json!(id))
+        });
+        for (key, value) in [("agentConfigId", config), ("projectId", meta.get("projectId").cloned()), ("cwd", meta.get("cwd").cloned())] {
+            if let Some(value) = value.filter(|v| !v.is_null()) {
+                entry.entry(key).or_insert(value);
+            }
+        }
+        match at {
+            Some(at) => index.insert(at, entry),
+            None => index.push(entry),
+        }
+    }
+
+    /// A chat the launcher just created: an empty transcript on `agent_id`, followed live.
+    #[cfg(test)]
+    pub(crate) fn install_new_chat(&mut self, session_id: &str, agent_id: &str) {
+        self.install_chat(session_id, json!({ "agentId": agent_id, "turnActive": false }));
+    }
+
+    /// A launched chat: its folder, project and agent config come from the launch.
+    pub(crate) fn install_launched_chat(&mut self, session_id: &str, agent_id: &str, launch: &crate::launch::Launch) {
+        // A quick chat has no project; its folder is the host's.
+        let meta = if launch.quick() {
+            json!({ "agentId": agent_id, "turnActive": false, "kind": "quick", "agentConfigId": launch.config_id })
+        } else {
+            json!({
+                "agentId": agent_id,
+                "turnActive": false,
+                "cwd": launch.cwd,
+                "projectId": launch.project_id,
+                "agentConfigId": launch.config_id,
+            })
+        };
+        self.install_chat(session_id, meta);
+    }
+
+    /// The launcher's warm session, claimed as the new chat: the model holds its options
+    /// already, so the chat list learns its config and the app follows its log.
+    pub(crate) fn install_claimed_chat(&mut self, session_id: &str, launch: &crate::launch::Launch) {
+        let meta = json!({ "cwd": launch.cwd, "projectId": launch.project_id, "agentConfigId": launch.config_id });
+        self.index_chat(session_id, &meta);
+        self.follow_session(session_id);
+    }
+
+    fn install_chat(&mut self, session_id: &str, meta: Value) {
+        self.chat.requested.insert(session_id.to_owned());
+        let payload = json!({ "messages": [], "toolCalls": [], "metadata": meta });
+        self.chat_payload(session_id.to_owned(), Ok(Some(payload)));
+    }
+
+    /// One session event from the link.
+    pub(crate) fn chat_event(&mut self, event: WsEvent) {
+        if let Some(provider) = crate::limits::action_provider(event.kind) {
+            self.limit_action_event(provider, &event);
+            return;
+        }
+        let Some(session) = event.sid.as_deref() else { return };
+        if !self.chat.loaded.contains(session) && !self.chat.oneshot_sessions.contains(session) {
+            return;
+        }
+        match to_event(&event) {
+            Some(Ok(e)) => {
+                self.chat.motion.note();
+                self.acp_step(e);
+            }
+            Some(Err(e)) => log::warn!("[chat] unreadable {:?} event for {session}: {e}", event.kind),
+            None => {}
+        }
+    }
+
+    /// Applies one model event and runs its effects.
+    pub fn acp_step(&mut self, event: Event) {
+        let mut ids = Uuid;
+        let mut env = Env { now: crate::ids::now_ms(), ids: &mut ids, server_history: true };
+        for effect in acp::step(&mut self.chat.acp, event, &mut env) {
+            match effect {
+                Effect::Log { level, source, message } => match level {
+                    model::Level::Warn | model::Level::Error => log::warn!("[{source}] {message}"),
+                    _ => log::info!("[{source}] {message}"),
+                },
+                Effect::EndTurn(end) => self.chat.deferred.push(Event::TurnEnd(end)),
+                Effect::PersistSession { .. } => {}
+                Effect::DispatchPrompt { agent_id, session_id, turn_id, blocks, display_blocks } => {
+                    self.follow_oneshot_session(&session_id);
+                    if let Some(notice) = self.composer.limits.notice_send.as_mut() {
+                        notice.turn = Some(turn_id.clone());
+                    }
+                    self.dispatch_prompt(agent_id, session_id, turn_id, blocks, display_blocks)
+                }
+                Effect::CancelPrompt { agent_id, session_id } => self.command(
+                    troupe_protocol::ws::WsRequestType::CancelPrompt,
+                    json!({ "agentId": agent_id, "sessionId": session_id }),
+                    Pending::Host("Could not stop the turn"),
+                ),
+                // The Import chats dialog's listings and runs answer the dialog.
+                effect @ (Effect::ActionResolved { request, .. } | Effect::ActionRejected { request: Some(request), .. })
+                    if crate::import_chats::is_import_request(request) =>
+                {
+                    self.run_import_effect(effect);
+                }
+                Effect::ActionResolved { request, value } if self.is_generation(request) => self.git_generation_resolved(&value),
+                Effect::ActionRejected { message, request: Some(request) } if self.is_generation(request) => {
+                    self.git_generation_rejected(&message);
+                }
+                Effect::StartOneShotTimer { delay_ms, oneshot, cleanup } => {
+                    let timer = Effect::StartOneShotTimer { delay_ms, oneshot, cleanup };
+                    self.chat.oneshot_timers.push((self.now + delay_ms / 1000.0, timer));
+                }
+                // A terminal assist's answer goes to its card, never to the composer.
+                Effect::ActionResolved { request, value } if crate::term_menu::is_assist_request(request) => {
+                    self.terminal_assist_settled(request, Ok(value));
+                }
+                Effect::ActionRejected { message, request: Some(request) } if crate::term_menu::is_assist_request(request) => {
+                    self.terminal_assist_settled(request, Err(message));
+                }
+                // A limit switch's notice warns on its own ("The chat moved to the new account").
+                Effect::ActionRejected { .. } if self.composer.limits.notice_send.is_some() => {
+                    if let Some(notice) = self.composer.limits.notice_send.as_mut() {
+                        notice.rejected = true;
+                    }
+                }
+                Effect::ActionRejected { message, request }
+                    if self.accounts_ui.auth_rejection || self.agent_auth.response_rejection || self.mcp_rejected(&message) || self.resume_rejected(request) => {}
+                Effect::ActionRejected { message, .. } => {
+                    self.composer.rejected = true;
+                    self.toast_error("Could not send your message", &message);
+                }
+                Effect::RetryQueueAfter { session_id, delay_ms, generation } => {
+                    self.chat.retries.push((self.now + delay_ms / 1000.0, session_id, generation));
+                }
+                Effect::Answer(answer) => self.send_answer(answer),
+                Effect::PersistComposerOptions { config_id, patch } => self.save_picks(config_id, patch),
+                Effect::PublishBrowserPolicyChange { payload } => {
+                    self.policy_changed(crate::settings_policy::Kind::Browser, Some(&payload));
+                }
+                Effect::RequestBrowserPolicyResync => self.policy_changed(crate::settings_policy::Kind::Browser, None),
+                Effect::PublishComuPolicyChange { payload } => {
+                    self.policy_changed(crate::settings_policy::Kind::Comu, Some(&payload));
+                }
+                Effect::RequestComuPolicyResync => self.policy_changed(crate::settings_policy::Kind::Comu, None),
+                Effect::PublishAutomationChange { payload } => match serde_json::from_value(payload) {
+                    Ok(change) => self.automation_changed(Some(change)),
+                    Err(e) => log::warn!("[automations] ignored an automation_changed event with an unexpected shape: {e}"),
+                },
+                Effect::RequestAutomationResync => self.automation_changed(None),
+                Effect::PersistModelCatalog { config_id, catalog } => self.persist_model_catalog(config_id, catalog),
+                Effect::ActionResolved { request, .. } if self.is_launch_hold(request) => self.launch_hold_released(request),
+                Effect::ActionResolved { request, value } if crate::launch::is_launch_claim(request) => {
+                    self.composer.launch_claim = Some(value.as_str().map(str::to_owned));
+                }
+                Effect::ActionResolved { request, .. } if self.is_resume(request) => self.resume_settled(request),
+                other => {
+                    if let Some(other) = self
+                        .run_control(other)
+                        .and_then(|other| self.run_agent_command(other))
+                        .and_then(|other| self.run_history_effect(other))
+                        .and_then(|other| self.run_mcp_effect(other))
+                        .and_then(|other| self.run_import_effect(other))
+                    {
+                        log::info!("[chat] effect not wired in the Rune client yet: {other:?}");
+                    }
+                }
+            }
+        }
+        self.agent_auth_prune();
+        self.arm_when_turn_cleared();
+        self.mcp_cards_sync();
+    }
+
+    /// The prompt command's reply: the receipt, a busy host, or a refusal.
+    pub(crate) fn prompt_settled(&mut self, session_id: String, turn_id: String, result: Result<Option<Value>, WsError>) {
+        let outcome = match result {
+            Ok(reply) => DispatchOutcome::Answered(reply.unwrap_or(Value::Null)),
+            Err(e) if is_turn_in_progress(&e) => DispatchOutcome::Busy,
+            Err(e) => {
+                log::warn!("[chat] the prompt for {session_id} was refused: {}: {}", e.code, e.message);
+                let agent_dead = AGENT_DEAD.iter().any(|m| e.message.contains(m));
+                DispatchOutcome::Failed { message: e.message, agent_dead }
+            }
+        };
+        let failed = matches!(outcome, DispatchOutcome::Failed { .. });
+        let busy = matches!(outcome, DispatchOutcome::Busy);
+        self.limit_notice_settled(&session_id, &turn_id, failed, busy);
+        self.acp_step(Event::PromptSettled(PromptSettled { session_id, turn_id, outcome }));
+    }
+
+    /// Fires the busy-queue retries and one-shot timers that came due; returns when the next
+    /// one is due.
+    pub(crate) fn fire_retries(&mut self, now: f64) -> (bool, Option<f64>) {
+        let (due, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.chat.retries).into_iter().partition(|r| r.0 <= now);
+        self.chat.retries = waiting;
+        let (timers, later): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.chat.oneshot_timers).into_iter().partition(|t| t.0 <= now);
+        self.chat.oneshot_timers = later;
+        let fired = !due.is_empty() || !timers.is_empty();
+        for (_, session_id, generation) in due {
+            self.acp_step(Event::QueueRetryDue(session_id, generation));
+        }
+        for (_, timer) in timers {
+            self.acp_step(Event::OneShotTimerDue(timer));
+        }
+        self.sweep_oneshot_sessions();
+        let next_retry = self.chat.retries.iter().map(|r| r.0);
+        (fired, next_retry.chain(self.chat.oneshot_timers.iter().map(|t| t.0)).reduce(f64::min))
+    }
+
+    /// A temporary one-shot session about to get its prompt: follow its events, as the web
+    /// transport's `sendPrompt` subscribes first.
+    fn follow_oneshot_session(&mut self, session_id: &str) {
+        if self.chat.loaded.contains(session_id) || !self.chat.acp.is_ephemeral_session(session_id) {
+            return;
+        }
+        if self.chat.oneshot_sessions.insert(session_id.to_owned()) {
+            self.send(Command::Subscribe { session_id: session_id.to_owned(), cursor: Cursor::default() });
+        }
+    }
+
+    /// A one-shot session the model disposed (or gave up disposing): stop following it.
+    pub(crate) fn forget_oneshot_session(&mut self, session_id: &str) {
+        if self.chat.oneshot_sessions.remove(session_id) {
+            self.send(Command::Unsubscribe { session_id: session_id.to_owned() });
+        }
+    }
+
+    /// Stops following every one-shot session the model let go of without a dispose reply
+    /// (the cleanup timer ran out), so a lost `DisposeEphemeralSession` answer never leaves
+    /// a subscription behind.
+    fn sweep_oneshot_sessions(&mut self) {
+        let gone: Vec<String> =
+            self.chat.oneshot_sessions.iter().filter(|id| !self.chat.acp.is_ephemeral_session(id)).cloned().collect();
+        for session_id in gone {
+            self.forget_oneshot_session(&session_id);
+        }
+    }
+
+    /// Runs the turn ends the events of this pump asked for.
+    pub(crate) fn flush_chat(&mut self) -> bool {
+        let deferred = std::mem::take(&mut self.chat.deferred);
+        let changed = !deferred.is_empty();
+        for event in deferred {
+            self.acp_step(event);
+        }
+        changed
+    }
+
+    /// `poll`'s chat step: the deferred turn ends, then this poll's commit animates if the host
+    /// brought live chat updates (`host_motion`).
+    pub(crate) fn chat_tick(&mut self, tx: &mut rune::Tx) -> bool {
+        let changed = self.flush_chat();
+        self.chat.motion.commit(tx);
+        changed
+    }
+}
+
+impl State {
+    /// Closes the full-window table and lets its Markdown go.
+    pub(crate) fn close_table_zoom(&mut self) {
+        // The state-level close, so anything opened above the table gets its own cleanup.
+        self.close(ui::markdown::TABLE_ZOOM);
+        self.table_zoom_closed();
+    }
+
+    /// The full-window table's overlay is gone (closed, popped by Back or the stack): drop the
+    /// table and the chat it came from.
+    pub(crate) fn table_zoom_closed(&mut self) {
+        self.chat.zoomed_table = None;
+        self.chat.zoomed_session = None;
+    }
+
+    /// Each frame: the full-window table belongs to its chat's message, as React's does, so it
+    /// closes when that chat is no longer the one shown, and a table whose overlay went some
+    /// other way is let go.
+    pub(crate) fn table_zoom_tick(&mut self) {
+        if !self.overlays.is_open(ui::markdown::TABLE_ZOOM) {
+            if self.chat.zoomed_table.is_some() || self.chat.zoomed_session.is_some() {
+                self.table_zoom_closed();
+            }
+            return;
+        }
+        // A quick chat, while one is open, is the main view; otherwise the active pane's chat.
+        let shown = match &self.new_chat.quick {
+            Some(_) => match self.quick_chat_tab() {
+                Some(Tab::AgentChat { session_id, .. }) => Some(session_id),
+                _ => None,
+            },
+            None => crate::view::active_chat_session(self),
+        };
+        if self.chat.zoomed_session.as_ref().is_some_and(|z| Some(z) != shown.as_ref()) {
+            log::info!("[chat] full-window table closed: its chat is no longer shown");
+            self.close_table_zoom();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "table_zoom_tests.rs"]
+mod table_zoom_tests;

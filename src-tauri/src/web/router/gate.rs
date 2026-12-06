@@ -1,0 +1,268 @@
+//! The bearer-token gate in front of the API routes.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::{
+    extract::{ConnectInfo, Request, State},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+
+use crate::canvas::bundle_path::{is_bundle_path, redact_canvas_path};
+use crate::web::auth::{BearerVerified, WebAuth};
+use crate::web::capabilities;
+use crate::web::host_policy;
+
+/// Apply the web auth middleware to the router when the gate is active.
+/// Public paths (`/health`, `/ws`, `/terminal/ws`, `/oauth/callback`, and all
+/// non-API static/SPA paths) always pass — see [`web_auth_gate`]. Generic over
+/// the router's (still-missing) state type so both `router` and
+/// `router_with_static` can call it before `with_state`.
+pub(super) fn maybe_gate_api<S>(web_auth: Option<Arc<WebAuth>>, remote_dir: Option<std::path::PathBuf>, flags: capabilities::WriteFlags, r: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let legacy_gate = web_auth.is_some();
+    let auth = web_auth.or_else(|| remote_dir.as_ref().and_then(|_| {
+        use base64::Engine;
+        let mut bytes = [0; 32];
+        getrandom::getrandom(&mut bytes).ok()?;
+        let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        Some(Arc::new(WebAuth::new(crate::web::auth::WebAuthToken::new(secret)?)))
+    }));
+    match auth {
+        Some(auth) => {
+            let dir = remote_dir.or_else(|| auth.challenge_dir.get().cloned());
+            if let Some(dir) = &dir { crate::web::host_secrets::protect_auth_dir(dir); }
+            r.layer(middleware::from_fn_with_state((auth, flags, legacy_gate, dir), web_auth_gate))
+        }
+        None => r,
+    }
+}
+
+/// Exact paths that never require the token: the liveness probe, both WS
+/// endpoints (they gate in-protocol, after the upgrade), and the OAuth
+/// redirect target (the authorization server cannot carry the token).
+pub(super) const PUBLIC_PATHS: &[&str] = &["/health", "/ws", "/terminal/ws", "/oauth/callback", "/api/auth/session/challenge", "/api/auth/session"];
+
+/// API route prefixes that require the token when the gate is active
+/// (every endpoint). Everything else — the static bundle and
+/// SPA client routes — stays public so the login page can load.
+const GATED_PREFIXES: &[&str] = &[
+    "/host/",
+    "/projects",
+    "/project/",
+    "/mcp-servers",
+    "/mcp-catalog/",
+    "/fs/",
+    "/git/",
+    "/github/",
+    "/search/",
+    "/skills",
+    "/log/",
+    "/shells",
+    "/acp/",
+    "/worktree/",
+    // Chat link previews (favicon + title) — the host fetches public pages
+    // for the caller, so only an authenticated client may ask.
+    "/link/",
+    // The OpenAPI description of these routes.
+    "/openapi.json",
+    // Automations and their runs, agents and secrets.
+    "/api/automation",
+    // gh-1105: `/server/config` host-administration reconfigure routes —
+    // registered only on the standalone `termul-server` (`server_admin`).
+    "/server/",
+    // HTML preview sessions. The /preview/<token>/* pages are not under a
+    // gated prefix: the session token in the path authorizes them.
+    "/html-preview/",
+    // The /canvas/ API routes require the token. The /canvas/<id>/* bundle
+    // paths are exempt — see [`is_bundle_path`] (canvas-token authed
+    // in the sub-router).
+    "/canvas/",
+];
+
+/// Whether `path` is a gated API route. Pure decision fn (unit-testable).
+pub(crate) fn requires_token(path: &str) -> bool {
+    if PUBLIC_PATHS.contains(&path) {
+        return false;
+    }
+    // Canvas bundle paths carry their own canvas token in the path; the
+    // outer bearer gate skips them.
+    if is_bundle_path(path) {
+        return false;
+    }
+    GATED_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
+}
+
+/// Extract the presented token from the `Authorization: Bearer <token>`
+/// header (scheme match is case-insensitive, RFC 7235). There is
+/// deliberately NO `?token=` query-param fallback on gated API routes:
+/// query strings end up in access logs, proxy logs, and `Referer` headers,
+/// which is exactly where a bearer credential must not live. The bootstrap
+/// URL carries the token in the URL FRAGMENT (`#token=`) instead —
+/// fragments are never sent to the server — and the browser client moves it
+/// to localStorage + the `Authorization` header on first load
+/// (`src/renderer/lib/web-auth-token.ts`).
+fn presented_token(request: &Request) -> Option<String> {
+    let value = request.headers().get(axum::http::header::AUTHORIZATION)?;
+    let value = value.to_str().ok()?;
+    let bytes = value.as_bytes();
+    if bytes.len() > 7 && value[..6].eq_ignore_ascii_case("bearer") && bytes[6] == b' ' {
+        return Some(value[7..].to_string());
+    }
+    None
+}
+
+/// Axum middleware enforcing the web auth gate on gated API routes. The 401
+/// body mirrors the `IpcBody` failure shape (`{success, error, code}`) the
+/// renderer's REST helpers parse; the token is never logged or echoed.
+async fn web_auth_gate(
+    State((auth, flags, legacy_gate, challenge_dir)): State<(Arc<WebAuth>, capabilities::WriteFlags, bool, Option<std::path::PathBuf>)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    web_auth_gate_with_policy(State((auth, flags, legacy_gate, challenge_dir)), request, next, host_policy::current()).await
+}
+
+async fn web_auth_gate_with_policy(
+    State((auth, flags, legacy_gate, challenge_dir)): State<(Arc<WebAuth>, capabilities::WriteFlags, bool, Option<std::path::PathBuf>)>,
+    mut request: Request,
+    next: Next,
+    policy: host_policy::RemotePolicy,
+) -> Response {
+    if matches!(request.uri().path(), "/api/auth/session/challenge" | "/api/auth/session") {
+        let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|p| p.0)
+            .unwrap_or_else(|| SocketAddr::from(([127,0,0,1],0)));
+        let result = if let Err(code) = session_admission(peer, capabilities::names_a_proxy(request.headers()), policy) {
+            Err(code)
+        } else if request.method() != axum::http::Method::POST {
+            Err("METHOD_NOT_ALLOWED")
+        } else if request.uri().path().ends_with("/challenge") {
+            match challenge_dir.as_ref() {
+                Some(dir) => auth.sessions.challenge_for(dir.clone(), peer.ip()),
+                None => Err("AUTH_UNAVAILABLE"),
+            }
+        } else {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), axum::body::to_bytes(request.into_body(), 16_384)).await {
+                Ok(Ok(bytes)) => match serde_json::from_slice(&bytes) {
+                    Ok(payload) => auth.sessions.issue(&payload),
+                    _ => Err("AUTH_INVALID_REQUEST"),
+                },
+                _ => Err("AUTH_INVALID_REQUEST"),
+            }
+        };
+        return match result {
+            Ok(value) => Json(value).into_response(),
+            Err(code) => {
+                log::warn!("Signed HTTP session exchange refused: {code}");
+                (match code { "AUTH_RATE_LIMITED" => StatusCode::TOO_MANY_REQUESTS, "METHOD_NOT_ALLOWED" => StatusCode::METHOD_NOT_ALLOWED, "REMOTE_POLICY_OFF" => StatusCode::FORBIDDEN, _ => StatusCode::UNAUTHORIZED }, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response()
+            },
+        };
+    }
+    if !requires_token(request.uri().path()) {
+        return next.run(request).await;
+    }
+    if !legacy_gate && presented_token(&request).is_none() { return next.run(request).await; }
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0)
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+    let proxied = capabilities::names_a_proxy(request.headers());
+    if !host_policy::token_auth_allowed(peer, proxied) {
+        tracing::warn!(
+            target: "termul::web::router",
+            path = %redact_canvas_path(request.uri().path()),
+            "administrator policy refused remote API token authentication"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "success": false,
+                "error": host_policy::ADMIN_OFF_MESSAGE,
+                "code": host_policy::REMOTE_POLICY_OFF_CODE,
+            })),
+        )
+            .into_response();
+    }
+    let presented = presented_token(&request);
+    if let Some(token) = presented.as_deref() {
+        if !legacy_gate || !auth.accepts(token) {
+            match auth.sessions.resolve(token) {
+                Ok(device) => {
+                    if is_write_request(request.method(), request.uri().path())
+                        && (device.access == crate::web::auth::registry::Access::ViewOnly || !capabilities::write_decision_with_policy(peer, flags, host_policy::current(), false).is_allowed()) {
+                        log::warn!("Signed HTTP session write refused: peer={peer} route={}", redact_canvas_path(request.uri().path()));
+                        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"success":false,"code":"READ_ONLY","error":"Read only"}))).into_response();
+                    }
+                    request.extensions_mut().insert(BearerVerified);
+                    request.extensions_mut().insert(crate::web::auth::principal::DevicePrincipal::Device {
+                        device_id: device.id, access: device.access, approval: device.approval,
+                    });
+                    return next.run(request).await;
+                }
+                Err("UNAUTHORIZED") => {}
+                Err(code) => {
+                    log::warn!("Signed HTTP session request refused: {code}");
+                    return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response();
+                },
+            }
+        }
+    }
+    if !legacy_gate { return next.run(request).await; }
+    match presented {
+        Some(token) if legacy_gate && auth.accepts(&token) => {
+            request.extensions_mut().insert(BearerVerified);
+            next.run(request).await
+        }
+        _ => {
+            tracing::warn!(
+                target: "termul::web::router",
+                path = %redact_canvas_path(request.uri().path()),
+                "web auth gate refused API request"
+            );
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "success": false,
+                    "error": "Unauthorized",
+                    "code": "UNAUTHORIZED",
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+
+
+fn session_admission(peer: SocketAddr, proxied: bool, policy: host_policy::RemotePolicy) -> Result<(), &'static str> {
+    if host_policy::token_auth_allowed_for_origin(peer, proxied, policy) { Ok(()) }
+    else { Err(host_policy::REMOTE_POLICY_OFF_CODE) }
+}
+
+// These read APIs use POST to carry structured queries. New POST routes fail
+// closed as writes until their read-only behavior is explicitly classified.
+fn is_write_request(method: &axum::http::Method, path: &str) -> bool {
+    if matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS) { return false; }
+    if *method != axum::http::Method::POST { return true; }
+    !matches!(path,
+        "/project/icon" | "/link/preview" | "/git/status" | "/git/diff" |
+        "/git/log" | "/git/commit-detail" | "/git/commit-file-diff" |
+        "/git/commit-context" | "/git/diff-stat" | "/github/context" |
+        "/github/items" | "/github/item" | "/github/checks" | "/github/check-log" |
+        "/github/repo-meta" | "/worktree/list" | "/worktree/resolve-base-branch" |
+        "/worktree/parse-gitignore" | "/search/content" |
+        "/mcp-servers/oauth/status" |
+        "/api/automations/preview-schedule" | "/api/automation-suggestions/match" |
+        "/server/tunnel/status" | "/mcp-catalog/install/form"
+    ) && !(path.starts_with("/api/automations/") && path.ends_with("/ops/preview"))
+}
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod session_tests;

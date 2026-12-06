@@ -1,0 +1,13 @@
+{
+  "title": "Getting started",
+  "pages": [
+    "index",
+    "install",
+    "agent-quickstart",
+    "first-project",
+    "tour",
+    "projects",
+    "command-palette",
+    "keyboard-shortcuts"
+  ]
+}

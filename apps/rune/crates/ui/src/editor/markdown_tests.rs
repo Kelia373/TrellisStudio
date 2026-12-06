@@ -1,0 +1,396 @@
+//! The Markdown editor keeps a file's bytes: 20 fixture files (repository docs and edge cases:
+//! CRLF, a byte order mark, no final newline, trailing spaces and tabs, mermaid, setext
+//! headings, raw HTML, nested lists, unclosed fences, an empty file) are opened in the document
+//! view, walked block by block with the caret so every block is drawn as source and rendered
+//! again, and saved. Each save must write nothing, and the buffer as the disk would hold it must
+//! equal the input byte for byte. Adding a heading must write exactly that line in front.
+
+use std::path::{Path, PathBuf};
+
+use model::editor::{Effect, Event, Read, sha256_hex};
+use rune::{El, Env, Key, KeyEvent, Mods, Runtime};
+
+use super::Editors;
+
+fn fixtures() -> Vec<(PathBuf, Vec<u8>)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor/fixtures/markdown");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("fixture folder")
+        .map(|e| e.expect("fixture entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .map(|p| {
+            let bytes = std::fs::read(&p).expect("fixture bytes");
+            (p, bytes)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn view(s: &Editors, _cx: &mut rune::Cx<Editors>) -> El {
+    let t = theme::tokens("termul", true);
+    let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
+    super::view(s, |e| e, |e| e, t, &path).unwrap_or_else(rune::el)
+}
+
+/// `path` opened with `disk` read from the host, in a headless window.
+fn open(path: &str, disk: &str) -> Runtime<Editors> {
+    let mut e = Editors::default();
+    e.open(path, None);
+    let read = Read { content: disk.to_owned(), modified_at: 1.0, content_hash: Some(sha256_hex(disk)) };
+    e.step(Event::Loaded { path: path.to_owned(), result: Ok(read) });
+    e.effects.clear();
+    e.focused = Some(path.to_owned());
+    let mut rt = Runtime::new(e, view, (1000.0, 2400.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    rt
+}
+
+fn key(rt: &mut Runtime<Editors>, path: &str, key: Key, mods: Mods) {
+    rt.update(|e, _| {
+        e.key(path, &KeyEvent { key, mods });
+    });
+    rt.frame(0.016);
+}
+
+fn ctrl(c: char) -> (Key, Mods) {
+    (Key::Command(c), Mods { cmd: true, ..Mods::default() })
+}
+
+/// Whether a block of the document is drawn rendered.
+fn rendered_blocks(rt: &Runtime<Editors>) -> usize {
+    rt.elements().iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("markdown-block-"))).count()
+}
+
+#[test]
+fn twenty_fixtures_open_walk_and_save_byte_for_byte() {
+    let files = fixtures();
+    assert_eq!(files.len(), 20, "the plan's 20 fixture files");
+    for (file, bytes) in files {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let disk = String::from_utf8(bytes.clone()).expect("fixtures are UTF-8");
+        let path = format!("/p/docs/{name}");
+        let mut rt = open(&path, &disk);
+        assert!(rt.state.previewing(&path), "{name} opens as a document");
+        let blocks = {
+            let e = &rt.state;
+            e.panes[&path].blocks(&e.docs.docs[&path]).len()
+        };
+        for i in 0..blocks {
+            rt.update(|e, _| e.edit_block(&path, i));
+            rt.frame(0.016);
+        }
+        // Every line, by the caret: each block in turn is drawn as source.
+        let lines = rt.state.docs.docs[&path].editor.len_lines();
+        key(&mut rt, &path, Key::Home, Mods { ctrl: true, ..Mods::default() });
+        for _ in 0..lines {
+            key(&mut rt, &path, Key::Down, Mods::default());
+        }
+        rt.update(|e, _| e.focused = None);
+        rt.frame(0.016);
+        assert_eq!(rendered_blocks(&rt), blocks, "{name}: every block draws rendered once the editor is left");
+        let (k, m) = ctrl('s');
+        key(&mut rt, &path, k, m);
+        let doc = &rt.state.docs.docs[&path];
+        assert_eq!(rt.state.effects, [Effect::Saved { path: path.clone(), clean: true }], "{name}: nothing to write");
+        assert_eq!(doc.disk_text().as_bytes(), bytes.as_slice(), "{name}: the buffer is the file's bytes");
+    }
+}
+
+#[test]
+fn a_heading_added_in_the_document_is_the_only_change_written() {
+    for (file, bytes) in fixtures() {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let disk = String::from_utf8(bytes.clone()).expect("fixtures are UTF-8");
+        let path = format!("/p/docs/{name}");
+        let mut rt = open(&path, &disk);
+        rt.update(|e, _| e.edit_block(&path, 0));
+        rt.frame(0.016);
+        for c in "# Added".chars() {
+            key(&mut rt, &path, Key::Text(c.to_string()), Mods::default());
+        }
+        key(&mut rt, &path, Key::Enter, Mods::default());
+        let (k, m) = ctrl('s');
+        key(&mut rt, &path, k, m);
+        let crlf = rt.state.docs.docs[&path].crlf;
+        let bom = if disk.starts_with('\u{feff}') { "\u{feff}" } else { "" };
+        let rest = disk.strip_prefix('\u{feff}').unwrap_or(&disk);
+        // The heading goes in front of the first block's first line (after front matter or
+        // leading blank lines).
+        let first = rt.state.panes[&path].blocks(&rt.state.docs.docs[&path]).first().map_or(0, |b| b.lines.start);
+        let line_starts: Vec<usize> = std::iter::once(0).chain(rest.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let at = line_starts.get(first).copied().unwrap_or(rest.len());
+        let added = if crlf { "# Added\r\n" } else { "# Added\n" };
+        let want = format!("{bom}{}{added}{}", &rest[..at], &rest[at..]);
+        let wrote = rt.state.effects.iter().find_map(|fx| match fx {
+            Effect::Write { content, expected, .. } => Some((content.clone(), expected.clone())),
+            _ => None,
+        });
+        assert_eq!(wrote, Some((want, Some(sha256_hex(&disk)))), "{name}: only the heading line is new");
+    }
+}
+
+#[test]
+fn the_caret_block_draws_as_source_and_a_mermaid_fence_as_a_diagram_elsewhere() {
+    let disk = "# Flow\n\n```mermaid\ngraph TD\n  A-->B\n```\n\nAfter.\n";
+    let path = "/p/flow.md";
+    let mut rt = open(path, disk);
+    rt.update(|e, _| e.edit_block(path, 2));
+    rt.frame(0.016);
+    assert_eq!(rendered_blocks(&rt), 2, "the heading and the diagram render; the caret's paragraph is source");
+    assert!(rt.find("markdown-source-2").is_some(), "the caret's block is drawn as source");
+    rt.update(|e, _| e.set_preview(path, false));
+    rt.frame(0.016);
+    assert_eq!(rendered_blocks(&rt), 0, "Source shows the code editor");
+    assert!(rt.find("editor-lines-/p/flow.md").is_some());
+}
+
+#[test]
+fn only_markdown_files_have_the_document_view() {
+    assert!(super::is_markdown("/p/README.md"));
+    assert!(super::is_markdown("/p/NOTES.MD"));
+    assert!(!super::is_markdown("/p/.md"));
+    assert!(!super::is_markdown("/p/main.rs"));
+    let mut e = Editors::default();
+    e.open("/p/main.rs", None);
+    e.set_preview("/p/main.rs", true);
+    assert!(!e.previewing("/p/main.rs"));
+}
+
+#[test]
+fn a_reloaded_file_is_split_again() {
+    let path = "/p/reload.md";
+    let mut rt = open(path, "# One\nTwo\n");
+    let first = rt.state.panes[path].blocks(&rt.state.docs.docs[path]);
+    rt.update(|e, _| {
+        e.step(Event::Reload { path: path.into() });
+        let read = Read { content: "One\nTwo\nX\n".into(), modified_at: 2.0, content_hash: None };
+        e.step(Event::Loaded { path: path.into(), result: Ok(read) });
+    });
+    let e = &rt.state;
+    assert_eq!(first.len(), 2, "a heading and a paragraph");
+    assert_eq!(e.panes[path].blocks(&e.docs.docs[path]).len(), 1, "same revision 0 and length, new text: one paragraph");
+}
+
+fn keys(rt: &Runtime<Editors>) -> Vec<String> {
+    rt.elements().iter().filter(|e| !e.exiting).filter_map(|e| e.key.clone()).collect()
+}
+
+fn html_view(s: &Editors, _cx: &mut rune::Cx<Editors>, phone: bool) -> El {
+    let t = theme::tokens("termul", true);
+    let path = s.docs.docs.keys().next().cloned().unwrap_or_default();
+    let pane = |_: &Editors, p: &str| rune::el().key(format!("app-preview-{p}"));
+    let host = super::PreviewHost { phone, html: &pane };
+    super::view_with(s, |e| e, |e| e, t, &path, &host).unwrap_or_else(rune::el)
+}
+
+fn open_html(phone: bool) -> Runtime<Editors> {
+    let path = "/p/site/index.html";
+    let mut e = Editors::default();
+    e.open(path, None);
+    let read = Read { content: "<p>hi</p>".into(), modified_at: 1.0, content_hash: Some(sha256_hex("<p>hi</p>")) };
+    e.step(Event::Loaded { path: path.to_owned(), result: Ok(read) });
+    e.effects.clear();
+    let view: fn(&Editors, &mut rune::Cx<Editors>) -> El = if phone { |s, cx| html_view(s, cx, true) } else { |s, cx| html_view(s, cx, false) };
+    let mut rt = Runtime::new(e, view, (1000.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    rt
+}
+
+#[test]
+fn an_html_file_opens_split_with_source_beside_the_preview_and_switches_modes() {
+    let path = "/p/site/index.html";
+    let mut rt = open_html(false);
+    let shown = keys(&rt);
+    let mode = |i: usize| format!("editor-view-mode-{path}/{i}");
+    assert!(shown.contains(&mode(2)), "Preview, Split and Source");
+    assert!(shown.contains(&format!("editor-split-{path}")));
+    assert!(shown.contains(&super::surface_key(path)), "the source half");
+    assert!(shown.contains(&format!("app-preview-{path}")), "the app's preview half");
+    rt.update(|e, _| e.set_html_mode(path, super::HtmlMode::Preview));
+    rt.frame(0.032);
+    let shown = keys(&rt);
+    assert!(shown.contains(&format!("app-preview-{path}")));
+    assert!(!shown.contains(&super::surface_key(path)), "no source in Preview");
+    rt.update(|e, _| e.set_html_mode(path, super::HtmlMode::Source));
+    rt.frame(0.048);
+    let shown = keys(&rt);
+    assert!(shown.contains(&super::surface_key(path)));
+    assert!(!shown.contains(&format!("app-preview-{path}")), "no preview in Source");
+}
+
+#[test]
+fn a_phone_shows_a_split_html_file_as_its_preview_without_the_split_segment() {
+    let path = "/p/site/index.html";
+    let rt = open_html(true);
+    let shown = keys(&rt);
+    assert!(shown.contains(&format!("editor-view-mode-{path}/1")));
+    assert!(!shown.contains(&format!("editor-view-mode-{path}/2")), "Preview and Source only");
+    assert!(shown.contains(&format!("app-preview-{path}")));
+    assert!(!shown.contains(&super::surface_key(path)));
+    assert_eq!(rt.state.html_mode(path), Some(super::HtmlMode::Split), "the file keeps its split for a wider window");
+}
+
+#[test]
+fn a_markdown_preview_asks_the_apps_store_for_its_images_by_file() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let asked: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
+    let path = "/p/docs/guide.md";
+    let mut e = Editors::default();
+    let log = asked.clone();
+    e.images = Some(Rc::new(move |file: &str, src: &str| {
+        log.borrow_mut().push((file.to_owned(), src.to_owned()));
+        None
+    }));
+    e.open(path, None);
+    let disk = "# Guide\n\n![Turntable](assets/turntable.png)\n";
+    let read = Read { content: disk.into(), modified_at: 1.0, content_hash: Some(sha256_hex(disk)) };
+    e.step(Event::Loaded { path: path.to_owned(), result: Ok(read) });
+    let mut rt = Runtime::new(e, view, (1000.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    assert!(asked.borrow().contains(&(path.to_owned(), "assets/turntable.png".to_owned())));
+    let broken = rt.elements().iter().any(|e| e.label.as_deref() == Some("Turntable"));
+    assert!(broken, "without a picture the image shows its alt text");
+}
+
+fn tap(rt: &mut Runtime<Editors>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element keyed {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.frame(0.032);
+}
+
+#[test]
+fn a_phone_editor_shows_save_and_pressing_it_writes_the_dirty_buffer() {
+    let path = "/p/site/index.html";
+    let mut rt = open_html(true);
+    assert!(rt.find(&format!("editor-save-{path}")).is_some(), "phone Save button");
+    assert!(rt.state.effects.is_empty(), "clean: the button is disabled");
+    rt.update(|e, _| {
+        e.focused = Some(path.to_owned());
+        e.key(path, &KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
+    });
+    rt.frame(0.016);
+    tap(&mut rt, &format!("editor-save-{path}"));
+    assert!(matches!(rt.state.effects.first(), Some(Effect::Write { path: p, .. }) if p == path));
+}
+
+#[test]
+fn a_markdown_file_has_an_outline_panel_whose_rows_jump_and_whose_toggle_hides_it() {
+    let path = "/p/outline.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    assert!(rt.find(&format!("toc-panel-{path}")).is_some(), "wide pane outline");
+    assert!(rt.find(&format!("editor-outline-toggle-{path}")).is_some(), "toolbar outline toggle");
+    assert!(rt.find(&format!("toc-row-{path}-2:Install:0")).is_some(), "nested heading row");
+    tap(&mut rt, &format!("toc-row-{path}-2:Install:0"));
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (3, 1));
+    assert_eq!(rt.state.focused.as_deref(), Some(path));
+    tap(&mut rt, &format!("editor-outline-toggle-{path}"));
+    assert!(rt.find(&format!("toc-panel-{path}")).is_none(), "toggle hides the panel");
+    assert!(!rt.state.toc.open);
+}
+
+#[test]
+fn the_outline_footer_top_is_a_focusable_button_that_returns_to_the_first_line() {
+    let path = "/p/top.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    tap(&mut rt, &format!("toc-row-{path}-2:Install:0"));
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (3, 1));
+    let top = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&format!("toc-top-{path}")))
+        .cloned()
+        .expect("outline footer Top button");
+    assert_eq!(top.role, "button");
+    assert_eq!(top.label.as_deref(), Some("Scroll to top"));
+    assert!(top.focusable, "Top takes keyboard focus");
+    tap(&mut rt, &format!("toc-top-{path}"));
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (1, 1));
+}
+
+#[test]
+fn a_read_only_buffer_keeps_the_phone_save_button_disabled() {
+    let path = "/p/site/index.html";
+    let mut rt = open_html(true);
+    rt.update(|e, _| {
+        e.focused = Some(path.to_owned());
+        e.key(path, &KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
+        let doc = e.docs.docs.get_mut(path).unwrap();
+        assert!(doc.is_dirty());
+        doc.draft_conflict = Some(model::editor::Draft { content: "draft".into(), saved_at: 0.0 });
+        assert!(doc.read_only());
+    });
+    rt.frame(0.016);
+    let save = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("editor-save-{path}"))).expect("phone Save");
+    assert!(!save.focusable, "a disabled Save takes no focus");
+    tap(&mut rt, &format!("editor-save-{path}"));
+    assert!(rt.state.effects.iter().all(|e| !matches!(e, Effect::Write { .. })), "a read-only buffer is not written");
+}
+
+fn row_info(rt: &Runtime<Editors>, key: &str) -> Option<rune::ElementInfo> {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn focused_key(rt: &Runtime<Editors>) -> Option<String> {
+    rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+}
+
+fn press(rt: &mut Runtime<Editors>, key: Key) {
+    rt.key(KeyEvent { key, mods: Mods::default() });
+    rt.frame(0.016);
+    rt.frame(0.032);
+}
+
+#[test]
+fn a_focused_outline_parent_collapses_with_left_and_expands_with_right() {
+    let path = "/p/keys.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    let parent = format!("toc-row-{path}-1:Guide:0");
+    let child = format!("toc-row-{path}-2:Install:0");
+    let focus = parent.clone();
+    rt.update(move |_, tx| tx.focus(focus, true));
+    rt.frame(0.016);
+    assert_eq!(focused_key(&rt).as_deref(), Some(parent.as_str()));
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true));
+
+    press(&mut rt, Key::Left);
+    assert!(row_info(&rt, &child).is_none(), "Left hides the children");
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(false));
+    assert_eq!(focused_key(&rt).as_deref(), Some(parent.as_str()), "focus stays on the parent");
+    press(&mut rt, Key::Left);
+    assert!(row_info(&rt, &child).is_none(), "Left on a collapsed parent does nothing");
+
+    press(&mut rt, Key::Right);
+    assert!(row_info(&rt, &child).is_some(), "Right shows the children again");
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true));
+    press(&mut rt, Key::Right);
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true), "Right on an open parent does nothing");
+    assert_eq!(rt.state.docs.docs[path].editor.line_col(), (1, 1), "disclosure keys never jump");
+}
+
+#[test]
+fn outline_arrows_move_focus_and_a_leaf_ignores_left_and_right() {
+    let path = "/p/leaf.md";
+    let mut rt = open(path, "# Guide\n\n## Install\n\nText\n");
+    let parent = format!("toc-row-{path}-1:Guide:0");
+    let child = format!("toc-row-{path}-2:Install:0");
+    let focus = parent.clone();
+    rt.update(move |_, tx| tx.focus(focus, true));
+    rt.frame(0.016);
+    press(&mut rt, Key::Down);
+    assert_eq!(focused_key(&rt).as_deref(), Some(child.as_str()), "Down moves to the next heading");
+    assert_eq!(row_info(&rt, &child).expect("leaf row").expanded, None, "a leaf has no aria-expanded");
+    press(&mut rt, Key::Left);
+    press(&mut rt, Key::Right);
+    assert_eq!(focused_key(&rt).as_deref(), Some(child.as_str()));
+    assert!(row_info(&rt, &child).is_some());
+    assert_eq!(row_info(&rt, &parent).expect("parent row").expanded, Some(true), "a leaf's arrows leave its parent open");
+    press(&mut rt, Key::Up);
+    assert_eq!(focused_key(&rt).as_deref(), Some(parent.as_str()), "Up moves back");
+}

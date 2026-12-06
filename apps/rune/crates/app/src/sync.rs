@@ -1,0 +1,1228 @@
+//! Between the server and the model: what the app asks the host for once connected, how
+//! `/ws` outputs become model events, and how model effects become host requests.
+//!
+//! Stored values travel in the React client's envelope (`{ _version, data }`), so both clients
+//! read what the other wrote. Shared keys (`shared/lww/...`) carry the revision this client
+//! last saw as `baseRevision`; a shared key is never written before it was read.
+
+use std::collections::{HashMap, HashSet};
+
+use client::CallId;
+use client::link::Status;
+use client::ws::{Command, Output};
+use model::chats::Chat;
+use model::prefs::Record;
+use model::projects::{Event as ProjectEvent, ProjectList};
+use model::shell_layout::{Event as LayoutEvent, ReadOutcome};
+use model::persistence;
+use model::{Effect, Ids, Level, shell_layout};
+use serde_json::{Value, json};
+use troupe_protocol::ws::{WsError, WsRequestType, WsWatchName};
+
+use crate::{Host, State};
+
+const ACTIVE_PROJECT_KEY: &str = "active-project";
+const PREFS_KEY: &str = "project-prefs";
+/// The code the link fails an unledgered call with when its socket drops.
+pub(crate) const CLOSED: &str = "closed";
+
+/// A key every device shares, written last-writer-wins on the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Shared {
+    /// `settings/app`: the colour theme and appearance, among fields other screens own.
+    AppSettings,
+    /// `settings/keyboard-shortcuts`.
+    Shortcuts,
+    /// `settings/pinned-commands`: the palette's pinned rows.
+    PinnedCommands,
+    /// `acp/agents`: the agent configs (the selector's setup saves one).
+    AcpAgents,
+}
+
+impl Shared {
+    fn host_key(self) -> &'static str {
+        match self {
+            Shared::AppSettings => "shared/lww/settings/app",
+            Shared::Shortcuts => "shared/lww/settings/keyboard-shortcuts",
+            Shared::PinnedCommands => "shared/lww/settings/pinned-commands",
+            Shared::AcpAgents => "shared/lww/acp/agents",
+        }
+    }
+}
+
+/// What a pending call's reply is for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Pending {
+    ReadLayout,
+    ReadActiveProject,
+    ReadPrefs,
+    ReadShared(Shared),
+    /// This device's recent palette commands.
+    ReadRecentCommands,
+    /// This device's diff layout (`git/diff-view-mode`).
+    ReadDiffMode,
+    /// Mention recents for one `(project, cwd)` partition; `legacy` reads the unscoped key.
+    ReadMentionRecents { partition: String, legacy: bool },
+    WriteShared(Shared),
+    ListChats,
+    /// An index reload the ACP store asked for (`RefreshSessionIndex`).
+    IndexReload(Box<model::acp::Effect>),
+    Write(String),
+    /// A project's terminal layout (`terminals/<id>`): a failed write is tried again.
+    WriteTerminalLayout(String),
+    /// The terminal layout read again just before a write, to merge into what it holds now.
+    RefreshTerminalLayout(String),
+    /// The terminal layout read again after the first read failed.
+    RereadTerminalLayout(String),
+    WritePrefs(String),
+    /// A host command; a refusal shows as a toast with this text.
+    Host(&'static str),
+    /// A quick chat's `rename_session`, by its request number, with the title it sent.
+    RenameChat(String, u64, String),
+    /// A delete, archive or folder change that can find the project busy; true for the
+    /// busy dialog's cascade resend.
+    ProjectCommand(Box<crate::project_busy::ProjectCommand>, Option<u64>),
+    /// `update_project { isArchived: false }` for this project.
+    RestoreProject(String),
+    /// `set_default_project` for this project.
+    SetDefault(String),
+    /// `add_project`: select the new project once the host has it.
+    AddProject(String),
+    /// A project's workspace record, read when the project becomes visible.
+    ReadWorkspace(String),
+    /// Then its terminal layout (`loadPersistedTerminals`), with the record read before it.
+    ReadTerminals {
+        project_id: String,
+        record: Option<Value>,
+    },
+    WriteWorkspace(String),
+    /// A chat's thread-note record.
+    ReadNotes(String),
+    WriteNotes(String),
+    /// A session payload the model's history read asked for (`get_session_payload`).
+    Payload(Box<model::acp::Effect>),
+    /// The agent configs (`acp/agents`).
+    ReadAgents,
+    /// Troupe's agent-logo/name/brand overlay (`get_acp_agent_overlay`).
+    ReadAgentOverlay,
+    /// The launcher's last agent (`agents/last-selected`).
+    ReadLastAgent,
+    /// A prompt the model dispatched; its reply settles the turn.
+    Prompt { session_id: String, turn_id: String },
+    /// The user's answer to a permission request, question or elicitation.
+    Answer(Box<model::acp::answer::Answer>),
+    /// A set command a model pick sent; its reply goes back to the model.
+    Control(Box<model::acp::Effect>),
+    /// The saved composer picks a model pick reads first.
+    ComposerOptions(Box<model::acp::Effect>),
+    /// The saved composer picks of a config, read before the first write merges into them.
+    SavedPicks(String),
+    /// A subagent's `stop_subagent`, by the record's id.
+    StopSubagent(String),
+    /// A `mark_chat_read` for a chat's turn end, on its `attempt`th resend.
+    ChatRead { session_id: String, point: model::chat_activity::TurnEnd, attempt: usize },
+    /// A browser consent answer, with the ticket to restore if the host refuses it.
+    BrowserConsent(Box<Value>),
+    /// An agent, session or switch command the model sent; its reply goes back to the model.
+    Agent(Box<model::acp::Effect>),
+    /// The launcher's `spawn_agent`, by the launch's number (`ComposerUi::launch_seq`).
+    LaunchSpawn(u64),
+    /// Then its `create_session`, on that agent.
+    LaunchSession(String, u64),
+    /// A project's saved commands, for the command history modal.
+    ReadHistory(String),
+    /// The acp model's MCP registry read.
+    Mcp(Box<model::acp::Effect>),
+    /// The answer to an agent's MCP install request (`answer_mcp_install`).
+    McpInstallAnswer(Box<model::acp::Effect>),
+    /// Its registry write, with what the Settings page does once it lands.
+    McpSave(Box<model::acp::Effect>, Option<crate::settings_mcp::Action>),
+    /// The Sub-agents page's read or change.
+    Subagents(crate::settings_subagents::SubagentCall),
+    /// A Settings → Agents registry check, opt-in or agent install.
+    Agents(crate::settings_agents::AgentsCall),
+    /// An Accounts page read or change.
+    Accounts(crate::settings_accounts::AccountsCall),
+    /// A loopback redirect pasted into an agent browser-auth prompt.
+    AgentAuthRedirect(String),
+    /// The empty list the history's Clear wrote for a project.
+    ClearHistory(String),
+    Snapshots(crate::snapshots::Call),
+    Ssh(crate::ssh::Call),
+    Canvas(crate::canvas_host::CanvasWsPending),
+    Browser(crate::browser_host::BrowserWsPending),
+    /// A favorites or saved model list read or write of the composer's selector.
+    Selector(crate::composer_selector::SelectorCall),
+    /// A session command of the model (`close_session`).
+    SessionCommand(Box<model::acp::Effect>),
+    /// An account chip's pick (`set_chat_*_account`, `set_project_*_account`).
+    AccountChip(Box<crate::composer_accounts::ChipCall>),
+    /// A limit dock's `set_*_resume`.
+    LimitResume(Box<crate::limits::ResumeCall>),
+    /// A project's GitHub chat links read or write.
+    GithubLinks(crate::github_handoff::LinksCall),
+}
+
+/// A device read: not answered yet, or answered (`None` when the key is empty).
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Read<T> {
+    #[default]
+    Unread,
+    Read(T),
+}
+
+#[derive(Default)]
+pub struct Sync {
+    pending: HashMap<CallId, Pending>,
+    next_call: CallId,
+    saved_active: Read<Option<String>>,
+    prefs: Read<()>,
+    /// A registry list that came before the device's selection and prefs.
+    held: Option<ProjectList>,
+    /// The revision of each shared key this client last read or wrote.
+    revisions: HashMap<Shared, u64>,
+    /// Shared keys with a write on the wire: one at a time per key, as the web client
+    /// serializes them, so each write goes over the revision the one before it made.
+    writing: HashSet<Shared>,
+    /// The newest value written while its key had a write on the wire; it goes next.
+    queued: HashMap<Shared, Value>,
+    /// A project `add_project` created, selected when its registry row lands.
+    select_when_listed: Option<String>,
+    /// The project a `set_default_project` is in flight for; one at a time.
+    pub(crate) defaulting: Option<String>,
+    /// Every command sent, for the tests (a test state has no host).
+    #[cfg(test)]
+    pub(crate) sent: Vec<Command>,
+    /// The project whose workspace record is being read.
+    reading: Option<String>,
+    /// The last record written per project, so an unchanged one is not written again.
+    written: HashMap<String, Value>,
+    /// The workspace revision the last persist saw.
+    persisted_revision: u64,
+    /// Projects whose stored record failed to read or decode: this session never writes over it.
+    unwritable: HashSet<String>,
+}
+
+/// Fresh ids for groups and projects: UUID v4 text, as `randomUUID` gives.
+pub struct Uuid;
+
+impl Ids for Uuid {
+    fn next_id(&mut self) -> String {
+        crate::ids::uuid()
+    }
+}
+
+impl Sync {
+    /// The id the last call went out under.
+    #[cfg(test)]
+    pub(crate) fn last_call(&self) -> CallId {
+        self.next_call
+    }
+}
+
+impl State {
+    /// Takes the link and asks for everything the shell shows.
+    pub(crate) fn connect(&mut self, host: Host) {
+        self.chat.previews.borrow_mut().requeue_inflight();
+        if self.host.is_some() {
+            self.new_project_link_replaced();
+        }
+        self.host = Some(host);
+        self.whats_new_start();
+        self.begin();
+        self.link_previews_tick();
+    }
+
+    /// The requests a fresh link sends: the projects and chat watches, then the device and
+    /// shared reads (calls 1 to 5) and the chat list (call 6).
+    pub(crate) fn begin(&mut self) {
+        self.status = Status::Connecting;
+        self.composer.agents_asked = false;
+        self.selector_reconnected();
+        // Agent-level facts (spawn, disconnect, browser and sign-in prompts)
+        // arrive on this watch rather than on a session log. Settings can start
+        // an account sign-in before a workspace record exists, so it is part of
+        // the connection's first subscriptions.
+        for watch in [WsWatchName::Projects, WsWatchName::ChatHistory, WsWatchName::Agents, WsWatchName::ChatActivity] {
+            self.send(Command::Watch {
+                watch,
+                scope: String::new(),
+            });
+        }
+        self.call(
+            WsRequestType::StoreRead,
+            json!({ "key": self.device_key(shell_layout::KEY) }),
+            Pending::ReadLayout,
+        );
+        self.call(
+            WsRequestType::StoreRead,
+            json!({ "key": self.device_key(ACTIVE_PROJECT_KEY) }),
+            Pending::ReadActiveProject,
+        );
+        self.call(
+            WsRequestType::StoreRead,
+            json!({ "key": self.device_key(PREFS_KEY) }),
+            Pending::ReadPrefs,
+        );
+        for shared in [Shared::AppSettings, Shared::Shortcuts] {
+            self.call(
+                WsRequestType::StoreRead,
+                json!({ "key": shared.host_key() }),
+                Pending::ReadShared(shared),
+            );
+        }
+        self.list_chats();
+        // ProjectSidebar reads the detected shells once on mount; the rail's Default shell
+        // submenu and the terminal menus share that list.
+        self.fetch_shells();
+        self.ssh_begin();
+        self.layout_step(LayoutEvent::StartHydrate);
+        self.palette_link_reset();
+    }
+
+    /// A watched store key changed (`StoreWatchState`: `exists` and the stored `value`). While
+    /// this client's own write to the key is out, its reply settles the value instead.
+    fn store_watched(&mut self, scope: &str, state: &Value) {
+        if scope == model::settings::mcp::KEY {
+            return self.mcp_watched(state);
+        }
+        let shared = Shared::PinnedCommands;
+        if scope != shared.host_key() || self.sync.writing.contains(&shared) {
+            return;
+        }
+        if state.get("exists").and_then(Value::as_bool) != Some(true) {
+            return;
+        }
+        if let Some(value) = state.get("value").cloned().map(persistence::unwrap_stored) {
+            self.pinned_commands_changed(value);
+        }
+    }
+
+    /// The palette's pinned and recent lists, read the first time it opens on this link.
+    pub(crate) fn read_palette_lists(&mut self) {
+        if self.palette.read {
+            return;
+        }
+        self.palette.read = true;
+        // `useSharedKeySync`: a pin another device saves shows without a reload.
+        self.send(Command::Watch {
+            watch: WsWatchName::Store,
+            scope: Shared::PinnedCommands.host_key().to_owned(),
+        });
+        self.call(
+            WsRequestType::StoreRead,
+            json!({ "key": Shared::PinnedCommands.host_key() }),
+            Pending::ReadShared(Shared::PinnedCommands),
+        );
+        self.call(
+            WsRequestType::StoreRead,
+            json!({ "key": self.device_key(model::settings::palette::RECENT_KEY) }),
+            Pending::ReadRecentCommands,
+        );
+    }
+
+    /// The composers' agent reads (`acp/agents`, `agents/last-selected`); asked
+    /// again after a reconnect. Settings can need them before a workspace shows.
+    pub(crate) fn read_agents(&mut self) {
+        let down = matches!(self.status, Status::Reconnecting { .. } | Status::Halted { .. } | Status::Stopped);
+        if self.host.is_none() || down || self.composer.agents_asked {
+            return;
+        }
+        self.composer.agents_asked = true;
+        self.call(WsRequestType::StoreRead, json!({ "key": Shared::AcpAgents.host_key() }), Pending::ReadAgents);
+        self.call(WsRequestType::GetAcpAgentOverlay, json!({}), Pending::ReadAgentOverlay);
+        let key = self.device_key("agents/last-selected");
+        self.call(WsRequestType::StoreRead, json!({ "key": key }), Pending::ReadLastAgent);
+    }
+
+    /// A read the dropped socket failed (`closed`) is asked again once the link is live.
+    fn agents_read_lost(&mut self, e: &WsError) {
+        if e.code == CLOSED {
+            self.composer.agents_asked = false;
+        }
+    }
+
+    pub(crate) fn device_key(&self, key: &str) -> String {
+        format!("device/{}/{key}", self.device_id)
+    }
+
+    pub(crate) fn send(&mut self, command: Command) {
+        #[cfg(test)]
+        self.sync.sent.push(command.clone());
+        if let Some(host) = &mut self.host {
+            host.send(command);
+        }
+    }
+
+    pub(crate) fn call(&mut self, kind: WsRequestType, payload: Value, pending: Pending) {
+        self.request(kind, payload, pending, false);
+    }
+
+    /// Sends a raw `/ws` request type outside `WsRequestType` (e.g. `browser_tab_*`).
+    pub(crate) fn raw_call(
+        &mut self,
+        kind: impl Into<String>,
+        payload: Value,
+        pending: Pending,
+    ) {
+        self.sync.next_call += 1;
+        let call = self.sync.next_call;
+        self.sync.pending.insert(call, pending);
+        self.send(Command::RawCall {
+            call,
+            kind: kind.into(),
+            payload,
+        });
+    }
+
+    /// A mutating request the host ledgers: it carries a command id and survives a reconnect.
+    pub(crate) fn command(&mut self, kind: WsRequestType, payload: Value, pending: Pending) {
+        self.request(kind, payload, pending, true);
+    }
+
+    fn request(&mut self, kind: WsRequestType, payload: Value, pending: Pending, ledgered: bool) {
+        self.sync.next_call += 1;
+        let call = self.sync.next_call;
+        self.sync.pending.insert(call, pending);
+        self.send(Command::Call {
+            call,
+            kind,
+            payload,
+            ledgered,
+        });
+    }
+
+    /// The chat list the host answered: the rail shows it.
+    pub(crate) fn chats_listed(&mut self, result: Result<Option<Value>, WsError>) {
+        match result.map(|r| r.map(parse_chat_list)) {
+            Ok(Some(Ok((list, namespaces)))) => {
+                for (session_id, namespace) in namespaces {
+                    self.composer.namespaces.insert(session_id, namespace);
+                }
+                self.chats.replace(list);
+            }
+            Ok(Some(Err(e))) => log::warn!("[app] unreadable chat list: {e}"),
+            Ok(None) => self.chats.replace(Vec::new()),
+            Err(e) => log::warn!("[app] listing chats failed: {}: {}", e.code, e.message),
+        }
+    }
+
+    fn list_chats(&mut self) {
+        self.call(
+            WsRequestType::ListPersistedSessions,
+            json!({}),
+            Pending::ListChats,
+        );
+    }
+
+    /// Runs the outputs the link queued; true when the state changed.
+    pub(crate) fn pump(&mut self, now: f64) -> bool {
+        let Some(host) = &mut self.host else {
+            return false;
+        };
+        let outputs = host.drain(now);
+        let fetched = host.fetched();
+        let streamed = host.streamed();
+        let changed = !outputs.is_empty() || !fetched.is_empty() || !streamed.is_empty();
+        for output in outputs {
+            self.apply(output);
+        }
+        for (tag, frame) in streamed {
+            if let crate::host::Fetch::Worktree(tag) = tag {
+                self.worktree_frame(&tag, &frame);
+            }
+        }
+        for (tag, result) in fetched {
+            match tag {
+                crate::host::Fetch::Skills(root) => self.skills_listed(root, result),
+                crate::host::Fetch::AcpCatalog => self.acp_catalog_fetched(result),
+                crate::host::Fetch::ReleaseNotes => self.whats_new_fetched(result),
+                crate::host::Fetch::LinkPreview(url) => self.link_preview_fetched(url, result),
+                crate::host::Fetch::ProjectIcon { project, path } => self.project_icon_fetched(project, path, result),
+                crate::host::Fetch::Listing { dir, root } => self.listing_read(dir, &root, result),
+                crate::host::Fetch::MentionSearch { host, id, root } => self.mention_searched(&host, id, &root, result),
+                tag @ (crate::host::Fetch::ExplorerList(_) | crate::host::Fetch::ExplorerOp(_) | crate::host::Fetch::ExplorerSearch(_)) => self.explorer_fetched(tag, result),
+                crate::host::Fetch::Git(task) => self.git_replied(task, result),
+                crate::host::Fetch::Github(task) => self.github_replied(task, result),
+                crate::host::Fetch::GithubHandoff(tag) => self.github_handoff_fetched(tag, result),
+                crate::host::Fetch::History(tag) => self.history_replied(tag, result),
+                crate::host::Fetch::Settings(tag) => self.idle_replied(tag, result),
+                crate::host::Fetch::Policy(tag) => self.policy_fetched(tag, result),
+                crate::host::Fetch::ComuPermissions(tag) => self.comu_permissions_fetched(tag, result),
+                crate::host::Fetch::TroupeMcp(tag) => self.troupe_mcp_fetched(tag, result),
+                crate::host::Fetch::Shells => self.shells_listed(result),
+                crate::host::Fetch::ProjectEnv { request, project, root } => self.env_read((request, project, root), result),
+                crate::host::Fetch::Gitignore { project, why } => self.gitignore_parsed(&project, why, result),
+                crate::host::Fetch::Mcp(effect) => self.mcp_fetched(*effect, result),
+                crate::host::Fetch::McpPoll(url) => self.mcp_polled(&url, result),
+                crate::host::Fetch::BugReport(step) => self.bug_report_fetched(step, result),
+                crate::host::Fetch::About(tag) => self.about_fetched(tag, result),
+                crate::host::Fetch::Catalog(tag) => self.catalog_fetched(tag, result),
+                crate::host::Fetch::Automation(tag) => self.automation_replied(tag, result),
+                crate::host::Fetch::Canvas(tag) => self.canvas_fetched(tag, result),
+                crate::host::Fetch::Worktree(tag) => self.worktree_replied(tag, result),
+                crate::host::Fetch::Browse { session, path } => self.folder_picker_listed(session, &path, result),
+                crate::host::Fetch::FileLink(request) => self.file_link_answered(request, result),
+                crate::host::Fetch::FolderEmpty(path) => self.folder_emptiness(path, result),
+                crate::host::Fetch::NewProject(run) => self.new_project_answered(run, result),
+                crate::host::Fetch::HtmlPreview(tag) => self.html_preview_replied(tag, result),
+                tag => self.editor_fetched(tag, result),
+            }
+        }
+        changed
+    }
+
+    /// One `/ws` output.
+    pub fn apply(&mut self, output: Output) {
+        match output {
+            Output::Status(status) => {
+                if let Status::Halted { code, message } = &status {
+                    log::warn!("[app] the server refused this client: {code}: {message}");
+                }
+                let became_live = status == Status::Live && self.status != Status::Live;
+                self.status = status;
+                if became_live {
+                    self.selector_reconnected();
+                    self.agents_link_live();
+                    self.canvas_reconnected();
+                    self.browser_reconnected();
+                }
+            }
+            Output::WatchState {
+                watch: WsWatchName::Projects,
+                state,
+                ..
+            }
+            | Output::WatchDelta {
+                watch: WsWatchName::Projects,
+                delta: state,
+                ..
+            } => match serde_json::from_value::<ProjectList>(state) {
+                Ok(list) => self.registry_list(list),
+                Err(e) => log::warn!("[app] unreadable projects frame: {e}"),
+            },
+            Output::WatchState {
+                watch: WsWatchName::Store,
+                scope,
+                state,
+            }
+            | Output::WatchDelta {
+                watch: WsWatchName::Store,
+                scope,
+                delta: state,
+            } => self.store_watched(&scope, &state),
+            Output::WatchState {
+                watch: WsWatchName::Agents,
+                state,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchState(state)),
+            Output::WatchDelta {
+                watch: WsWatchName::Agents,
+                delta,
+                ..
+            } => self.acp_step(model::acp::Event::AgentsWatchDelta(delta)),
+            Output::WatchDelta {
+                watch: WsWatchName::ChatHistory,
+                ..
+            } => self.list_chats(),
+            Output::WatchState {
+                watch: WsWatchName::BrowserScreencast,
+                scope,
+                state,
+            }
+            | Output::WatchDelta {
+                watch: WsWatchName::BrowserScreencast,
+                scope,
+                delta: state,
+            } => self.browser_screencast_frame(&scope, &state),
+            Output::WatchState { watch: WsWatchName::ChatActivity, state, .. } => self.chat_activity_watched(Some(state), None),
+            Output::WatchDelta { watch: WsWatchName::ChatActivity, delta, .. } => self.chat_activity_watched(None, Some(delta)),
+            Output::WatchState { watch: WsWatchName::Ssh, state, .. } => self.ssh_watched(Some(state), None),
+            Output::WatchDelta { watch: WsWatchName::Ssh, delta, .. } => self.ssh_watched(None, Some(delta)),
+            Output::WatchRefused { watch, error, .. } => {
+                log::warn!(
+                    "[app] watch {watch:?} refused: {}: {}",
+                    error.code,
+                    error.message
+                );
+            }
+            Output::Reply { call, result } => self.reply(call, result),
+            Output::Event(event) => self.chat_event(event),
+            Output::Subscribed(reply) => self.replay_mcp_installs(&reply.session_id, reply.pending_mcp_installs),
+            Output::Snapshot(snapshot) => self.replay_mcp_installs(&snapshot.session_id, snapshot.pending_mcp_installs),
+            Output::RawEvent {
+                sid, kind, payload, ..
+            } => self.browser_raw_event(sid, &kind, payload),
+            Output::Unhandled(frame) => self.canvas_ws_frame(*frame),
+            _ => {}
+        }
+    }
+
+    fn reply(&mut self, call: CallId, result: Result<Option<Value>, WsError>) {
+        let Some(pending) = self.sync.pending.remove(&call) else {
+            return;
+        };
+        match pending {
+            Pending::ReadLayout => {
+                let outcome = match result {
+                    Ok(reply) => stored_value(reply).map(|data| ReadOutcome::Found { data }),
+                    Err(e) => Some(ReadOutcome::Failed { code: e.code }),
+                };
+                self.layout_step(LayoutEvent::Hydrate(outcome));
+            }
+            Pending::ReadActiveProject => {
+                let saved = match result {
+                    Ok(reply) => stored_value(reply)
+                        .and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)),
+                    Err(e) => {
+                        log::warn!("[app] reading the active project failed: {}", e.code);
+                        None
+                    }
+                };
+                self.sync.saved_active = Read::Read(saved);
+                self.release_held();
+            }
+            Pending::ReadPrefs => {
+                let record = match result {
+                    Ok(reply) => stored_value(reply).and_then(|v| {
+                        match serde_json::from_value::<Record>(v) {
+                            Ok(record) => Some(record),
+                            Err(e) => {
+                                log::warn!("[app] unreadable project prefs: {e}");
+                                None
+                            }
+                        }
+                    }),
+                    Err(e) => {
+                        log::warn!("[app] reading the project prefs failed: {}", e.code);
+                        None
+                    }
+                };
+                self.projects_step(ProjectEvent::LoadProjectPrefs(record));
+                self.sync.prefs = Read::Read(());
+                self.release_held();
+            }
+            Pending::ReadRecentCommands => match result {
+                Ok(reply) => self.recent_commands_loaded(stored_value(reply)),
+                Err(e) => self.recent_commands_unread(&e.code),
+            },
+            Pending::ReadDiffMode => match result {
+                Ok(reply) => self.diff_mode_loaded(stored_value(reply)),
+                Err(e) => self.diff_mode_unread(&e.code),
+            },
+            Pending::ReadMentionRecents { partition, legacy } => self.mention_recents_read(partition, legacy, result),
+            Pending::ReadShared(shared) => match result {
+                Ok(reply) => {
+                    let revision = reply
+                        .as_ref()
+                        .and_then(|r| r.get("revision"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    self.sync.revisions.insert(shared, revision);
+                    self.shared_loaded(shared, stored_value(reply));
+                }
+                Err(e) => {
+                    log::warn!("[app] reading {} failed: {}", shared.host_key(), e.code);
+                    match shared {
+                        Shared::AppSettings => self.settings_loaded(Err(e.code.clone())),
+                        Shared::PinnedCommands => self.pinned_commands_unread(&e.code),
+                        Shared::Shortcuts | Shared::AcpAgents => {}
+                    }
+                }
+            },
+            Pending::WriteShared(shared) => match result {
+                Ok(reply) => {
+                    if let Some(revision) = reply
+                        .as_ref()
+                        .and_then(|r| r.get("revision"))
+                        .and_then(Value::as_u64)
+                    {
+                        self.sync.revisions.insert(shared, revision);
+                    }
+                    self.sync.writing.remove(&shared);
+                    if shared == Shared::AcpAgents {
+                        self.selector_agents_saved(Ok(()));
+                    }
+                    if let Some(next) = self.sync.queued.remove(&shared) {
+                        self.write_shared(shared, next);
+                    } else if let Some(merged) = merged_value(reply.as_ref()) {
+                        // The host kept fields another device wrote since our read: show
+                        // what it holds now, as the web client's `notifyShared` does.
+                        self.shared_changed(shared, merged);
+                    }
+                    if shared == Shared::AcpAgents {
+                        self.agents_saved(Ok(()));
+                    }
+                }
+                Err(e) => {
+                    self.sync.writing.remove(&shared);
+                    if let Some(next) = self.sync.queued.remove(&shared) {
+                        self.write_shared(shared, next);
+                    }
+                    log::warn!(
+                        "[app] writing {} failed: {}: {}",
+                        shared.host_key(),
+                        e.code,
+                        e.message
+                    );
+                    if shared == Shared::AcpAgents {
+                        // The selector's setup screen shows the failure itself.
+                        self.selector_agents_saved(Err(e.message.clone()));
+                        self.agents_saved(Err(e.message.clone()));
+                    } else {
+                        self.toast_error("Failed to save the setting", &e.message);
+                    }
+                }
+            },
+            Pending::ReadAgents => match result {
+                Ok(reply) => {
+                    let revision = reply.as_ref().and_then(|r| r.get("revision")).and_then(Value::as_u64).unwrap_or(0);
+                    self.sync.revisions.insert(Shared::AcpAgents, revision);
+                    self.agents_loaded(stored_value(reply));
+                }
+                Err(e) => {
+                    log::warn!("[app] reading the agent configs failed: {}", e.code);
+                    self.agents_read_lost(&e);
+                }
+            },
+            Pending::ReadLastAgent => match result {
+                Ok(reply) => self.last_agent_loaded(stored_value(reply)),
+                Err(e) => {
+                    log::warn!("[app] reading the last agent failed: {}", e.code);
+                    self.agents_read_lost(&e);
+                    if e.code != CLOSED {
+                        self.last_agent_loaded(None);
+                    }
+                }
+            },
+            Pending::ReadAgentOverlay => match result {
+                Ok(Some(reply)) => self.agent_icons.apply_overlay(&reply),
+                Ok(None) => {}
+                Err(e) => log::warn!("[app] reading the agent overlay failed: {}", e.code),
+            },
+            Pending::Prompt { session_id, turn_id } => self.prompt_settled(session_id, turn_id, result),
+            Pending::Answer(answer) => self.answer_settled(*answer, result),
+            Pending::StopSubagent(id) => self.subagent_stop_settled(id, result),
+            Pending::ChatRead { session_id, point, attempt } => self.chat_read_replied(session_id, point, attempt, result),
+            Pending::BrowserConsent(ticket) => self.browser_consent_settled(*ticket, result),
+            Pending::Control(effect) => self.control_settled(*effect, result),
+            Pending::ComposerOptions(effect) => self.composer_options_read(*effect, result),
+            Pending::SavedPicks(config_id) => self.saved_picks_read(config_id, result),
+            Pending::Agent(effect) => self.agent_command_settled(*effect, result),
+            Pending::LaunchSpawn(seq) if seq == self.composer.launch_seq => self.launch_spawned(result),
+            Pending::LaunchSession(agent_id, seq) if seq == self.composer.launch_seq => self.launch_created(agent_id, result),
+            Pending::LaunchSpawn(_) => self.cancelled_launch_replied(None, result),
+            Pending::LaunchSession(agent_id, _) => self.cancelled_launch_replied(Some(agent_id), result),
+            Pending::ReadHistory(project) => self.history_read(project, result),
+            Pending::ClearHistory(project) => self.history_cleared(project, result),
+            Pending::Snapshots(call) => self.snapshots_replied(call, result),
+            Pending::Ssh(call) => self.ssh_replied(call, result),
+            Pending::Canvas(call) => self.canvas_ws_reply(call, result),
+            Pending::Browser(call) => self.browser_ws_reply(call, result),
+            Pending::Mcp(effect) => self.mcp_loaded(*effect, result),
+            Pending::McpInstallAnswer(effect) => self.mcp_install_answered(*effect, result),
+            Pending::McpSave(effect, action) => self.mcp_saved(*effect, action, result),
+            Pending::Subagents(call) => self.subagents_answered(call, result),
+            Pending::Agents(call) => self.agents_answered(call, result),
+            Pending::Accounts(call) => self.accounts_answered(call, result),
+            Pending::Selector(call) => self.selector_replied(call, result),
+            Pending::SessionCommand(effect) => self.session_command_settled(*effect, result),
+            Pending::AccountChip(call) => self.account_chip_answered(*call, result),
+            Pending::LimitResume(call) => self.limit_resume_answered(*call, result),
+            Pending::GithubLinks(call) => self.github_links_replied(call, result),
+            Pending::AgentAuthRedirect(agent_id) => self.agent_auth_redirect_settled(agent_id, result),
+            Pending::ListChats => self.chats_listed(result),
+            Pending::IndexReload(effect) => self.index_reloaded(*effect, result),
+            Pending::ReadWorkspace(project_id) => match result {
+                Ok(reply) => {
+                    let key = self.device_key(&format!("terminals/{project_id}"));
+                    let record = stored_value(reply);
+                    self.call(
+                        WsRequestType::StoreRead,
+                        json!({ "key": key }),
+                        Pending::ReadTerminals { project_id, record },
+                    );
+                }
+                Err(e) => {
+                    log::warn!(
+                        "[app] reading the workspace of {project_id} failed: {}; its stored record is left unwritten",
+                        e.code
+                    );
+                    self.sync.unwritable.insert(project_id.clone());
+                    self.workspace_read(&project_id, None, None);
+                }
+            },
+            Pending::ReadTerminals { project_id, record } => {
+                let terminals = match result {
+                    Ok(reply) => {
+                        let list = stored_value(reply).and_then(|layout| layout.get("terminals").cloned());
+                        self.terminal_layout_read(&project_id, list.as_ref());
+                        list.and_then(|list| serde_json::from_value(list).ok())
+                    }
+                    Err(e) => {
+                        log::warn!("[app] reading a terminal layout failed: {}", e.code);
+                        // Read again later: no layout save runs until it is read.
+                        self.terminal_layout_unread(&project_id);
+                        None
+                    }
+                };
+                self.workspace_read(&project_id, record, terminals);
+            }
+            Pending::WriteTerminalLayout(project_id) => self.terminal_layout_written(&project_id, result.map(|_| ())),
+            Pending::RefreshTerminalLayout(project_id) => self.terminal_layout_refreshed(&project_id, result.map(stored_value)),
+            Pending::RereadTerminalLayout(project_id) => match result.map(stored_value) {
+                Ok(layout) => {
+                    let list = layout.and_then(|layout| layout.get("terminals").cloned());
+                    self.terminal_layout_read(&project_id, list.as_ref());
+                }
+                Err(e) => {
+                    log::warn!("[app] reading a terminal layout again failed: {}", e.code);
+                    self.terminal_layout_unread(&project_id);
+                }
+            },
+            Pending::Write(key) => {
+                if let Err(e) = result {
+                    log::warn!("[app] writing {key} failed: {}: {}", e.code, e.message);
+                }
+            }
+            Pending::WritePrefs(signature) => {
+                if let Err(e) = result {
+                    log::warn!(
+                        "[app] writing the project prefs failed: {}: {}",
+                        e.code,
+                        e.message
+                    );
+                    self.projects_step(ProjectEvent::PrefsWriteFailed(signature));
+                }
+            }
+            Pending::ProjectCommand(command, resent) => self.project_command_replied(*command, resent, result),
+            Pending::RestoreProject(project) => self.project_restored(&project, result),
+            Pending::SetDefault(project) => self.default_project_set(&project, result),
+            Pending::RenameChat(session_id, seq, title) => {
+                self.chat_renamed(&session_id, seq, &title, result.as_ref().map(|_| ()).map_err(|e| format!("{}: {}", e.code, e.message)));
+            }
+            Pending::Host(what) => {
+                if let Err(e) = result {
+                    log::warn!("[app] {what} failed: {}: {}", e.code, e.message);
+                    self.toast_error(what, &e.message);
+                }
+            }
+            Pending::AddProject(id) => {
+                // A new project's creation run reports its own failure.
+                let ran = self.new_project_registered(&id, result.as_ref().map(|_| ()).map_err(|e| e.message.clone()));
+                let imported = self.group_import_registered(&id, result.is_ok());
+                match result {
+                    Ok(_) => {
+                        self.sync.select_when_listed = Some(id.clone());
+                        if self.projects.store.projects.iter().any(|p| p.id == id) {
+                            self.select_project(&id);
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("[app] add_project failed: {}: {}", e.code, e.message);
+                        if imported {
+                            self.toast_error("Error", &format!("Failed to create project from folder: {}", e.message));
+                        } else if !ran {
+                            self.toast_error("Failed to create the project", &e.message);
+                        }
+                    }
+                }
+            }
+            Pending::Payload(effect) => self.history_payload_read(*effect, result),
+            Pending::ReadNotes(chat) => self.notes_loaded(chat, result),
+            Pending::WriteNotes(chat) => self.notes_written(chat, result),
+            Pending::WriteWorkspace(project_id) => {
+                if let Err(e) = result {
+                    log::warn!(
+                        "[app] writing the workspace of {project_id} failed: {}: {}",
+                        e.code,
+                        e.message
+                    );
+                    // The next change writes again, even back to the value that failed.
+                    self.sync.written.remove(&project_id);
+                }
+            }
+        }
+    }
+
+    fn release_held(&mut self) {
+        if let Some(list) = self.sync.held.take() {
+            self.registry_list(list);
+        }
+    }
+
+    fn registry_list(&mut self, list: ProjectList) {
+        let ready =
+            matches!(self.sync.saved_active, Read::Read(_)) && self.sync.prefs == Read::Read(());
+        if !ready && !self.projects.store.is_loaded {
+            self.sync.held = Some(list);
+            return;
+        }
+        let saved = match &self.sync.saved_active {
+            Read::Read(saved) => saved.clone(),
+            Read::Unread => None,
+        };
+        self.projects_step(ProjectEvent::ApplyRegistryList(list, saved));
+        if let Some(id) = self.sync.select_when_listed.take() {
+            if self.projects.store.projects.iter().any(|p| p.id == id) {
+                self.select_project(&id);
+            } else {
+                self.sync.select_when_listed = Some(id);
+            }
+        }
+        self.group_imports_listed();
+    }
+
+    pub fn projects_step(&mut self, event: ProjectEvent) {
+        let out = projects::step(&mut self.projects, event, &mut Uuid);
+        self.run(out.effects);
+        self.show_active_project();
+        self.project_settings_check_target();
+    }
+
+    /// Activate a project workspace. A bulk close's writes may still be on the wire when its
+    /// project is left; forget that operation here so its completion cannot resolve a dialog
+    /// opened in the project being entered.
+    pub(crate) fn activate_workspace(&mut self, project_id: &str, hydrated: Option<persistence::Hydrated>) {
+        if self.workspace.project() != Some(project_id) && self.editor_host.bulk.take().is_some() {
+            log::warn!("[editor] abandoned bulk close saves: the project switched while they were in flight");
+        }
+        self.workspace.activate(project_id, hydrated);
+    }
+
+    /// Bring the selected project's tree on screen: its parked tree at once, else after its
+    /// record is read. The project being left is saved first.
+    fn show_active_project(&mut self) {
+        let Some(project_id) = self.active_project().map(|p| p.id.clone()) else {
+            return;
+        };
+        if self.workspace.project() == Some(project_id.as_str())
+            || self.sync.reading.as_deref() == Some(project_id.as_str())
+        {
+            return;
+        }
+        // The leaving project's drafts reach its record before it is saved and parked; the
+        // debounce would let the buffers close first.
+        self.flush_drafts();
+        self.persist_workspace();
+        if self.workspace.has_tree(&project_id) {
+            self.activate_workspace(&project_id, None);
+            return;
+        }
+        self.sync.reading = Some(project_id.clone());
+        let key = self.device_key(&persistence::key(&project_id));
+        self.call(
+            WsRequestType::StoreRead,
+            json!({ "key": key }),
+            Pending::ReadWorkspace(project_id),
+        );
+    }
+
+    fn workspace_read(
+        &mut self,
+        project_id: &str,
+        raw: Option<Value>,
+        terminals: Option<Vec<persistence::TerminalInfo>>,
+    ) {
+        if self.sync.reading.as_deref() != Some(project_id) {
+            return;
+        }
+        self.sync.reading = None;
+        let root = self
+            .projects
+            .store
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .and_then(|p| p.path.clone());
+        let mut effects = Vec::new();
+        // No terminal is live in the Rune shell yet, so the layout keeps the saved terminal tabs.
+        let hydrated = persistence::hydrate(
+            raw,
+            root.as_deref(),
+            &[],
+            terminals.as_deref(),
+            self.workspace.ids(),
+            &mut effects,
+        );
+        self.run(effects);
+        if hydrated.unreadable {
+            self.sync.unwritable.insert(project_id.to_owned());
+        }
+        self.flush_drafts();
+        self.persist_workspace();
+        self.activate_workspace(project_id, Some(hydrated));
+        if self.active_project().map(|p| p.id.as_str()) != Some(project_id) {
+            self.show_active_project();
+        }
+    }
+
+    /// Write the visible project's record when it changed (`persistState`), and carry out what
+    /// the workspace asked for.
+    /// Carries out what the workspace asked for (the `+` menu's New chat, a terminal). True
+    /// when it asked anything, so the frame redraws: a request changes what is on screen (the
+    /// launcher overlay) after the press that made it.
+    pub(crate) fn run_workspace_requests(&mut self) -> bool {
+        let requests = std::mem::take(&mut self.workspace.requests);
+        let asked = !requests.is_empty();
+        for request in requests {
+            // A tab for a pane opens only in the selected project's tree (`committedPaneProject`):
+            // a request made before a project switch settled is dropped.
+            let pane = match &request {
+                ui::workspace::Request::NewChat { pane }
+                | ui::workspace::Request::NewTerminal { pane }
+                | ui::workspace::Request::NewBrowser { pane }
+                | ui::workspace::Request::NewTerminalWith { pane, .. } => Some(pane.as_str()),
+                _ => None,
+            };
+            if pane.is_some_and(|pane| !self.pane_committed(pane)) {
+                log::info!("[workspace] new tab request dropped: the project switch has not settled");
+                continue;
+            }
+            match request {
+                ui::workspace::Request::NewChat { pane } => self.open_new_chat(None, Some(pane), "new-tab-menu"),
+                ui::workspace::Request::NewTerminal { pane } => self.new_terminal(Some(pane)),
+                ui::workspace::Request::NewBrowser { pane } => self.open_browser_tab(Some(pane), None),
+                ui::workspace::Request::NewTerminalWith { pane, shell } => {
+                    log::info!("[term] new tab menu opens a terminal with a detected shell");
+                    self.spawn_terminal_with(Some(pane), None, Some(shell));
+                }
+                ui::workspace::Request::DetectShells => self.detect_shells(),
+                ui::workspace::Request::SaveAndClose { path, .. } => self.save_and_close(path),
+                ui::workspace::Request::RenameTerminal { terminal_id, name } => self.rename_terminal(&terminal_id, &name),
+                ui::workspace::Request::KillTerminal { terminal_id } => self.kill_terminal_process(&terminal_id),
+                ui::workspace::Request::ReloadChat { session_id } => self.reload_chat(&session_id),
+                ui::workspace::Request::SaveAndCloseBulk { token, tabs } => self.save_and_close_bulk(token, tabs),
+            }
+        }
+        asked
+    }
+
+    pub(crate) fn persist_workspace(&mut self) {
+        let logs = std::mem::take(&mut self.workspace.logs);
+        self.run(logs);
+        // A request a handler made after this frame's poll began.
+        self.run_workspace_requests();
+        if self.workspace.revision == self.sync.persisted_revision {
+            return;
+        }
+        self.sync.persisted_revision = self.workspace.revision;
+        let (Some(project_id), Some(record)) = (
+            self.workspace.project().map(str::to_owned),
+            self.workspace.record(),
+        ) else {
+            return;
+        };
+        if self.sync.unwritable.contains(&project_id) {
+            return;
+        }
+        let value = persistence::js_numbers(serde_json::to_value(record).unwrap_or(Value::Null));
+        if self.sync.written.get(&project_id) == Some(&value) {
+            return;
+        }
+        self.sync.written.insert(project_id.clone(), value.clone());
+        let key = self.device_key(&persistence::key(&project_id));
+        self.call(
+            WsRequestType::StoreWrite,
+            json!({ "key": key, "value": persistence::stored(value) }),
+            Pending::WriteWorkspace(project_id),
+        );
+    }
+
+    /// The projects whose workspace record has a write in flight.
+    #[cfg(test)]
+    pub(crate) fn workspace_writes(&self) -> Vec<&str> {
+        self.sync
+            .pending
+            .values()
+            .filter_map(|pending| match pending {
+                Pending::WriteWorkspace(project_id) => Some(project_id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A group change: apply it, then save the sidebar layout.
+    pub fn group_step(&mut self, event: ProjectEvent) {
+        self.projects_step(event);
+        self.projects_step(ProjectEvent::PersistProjectPrefs);
+    }
+
+    pub fn layout_step(&mut self, event: LayoutEvent) {
+        let effects = shell_layout::step(&mut self.layout, event);
+        self.run(effects);
+    }
+
+    pub(crate) fn write(&mut self, key: &str, value: Value, pending: Pending) {
+        let key = self.device_key(key);
+        self.call(
+            WsRequestType::StoreWrite,
+            json!({ "key": key, "value": persistence::stored(value) }),
+            pending,
+        );
+    }
+
+    /// Whether this client has read (or written) a shared key, so it may write it.
+    /// A write of the shared key is on the wire.
+    pub(crate) fn shared_writing(&self, shared: Shared) -> bool {
+        self.sync.writing.contains(&shared)
+    }
+
+    pub(crate) fn shared_read(&self, shared: Shared) -> bool {
+        self.sync.revisions.contains_key(&shared)
+    }
+
+    /// Writes a shared key over the revision this client read; a key never read stays
+    /// unwritten, so defaults cannot overwrite what another device saved.
+    /// While the key has a write on the wire the value waits, and a newer one replaces it.
+    pub(crate) fn write_shared(&mut self, shared: Shared, data: Value) {
+        let Some(&base) = self.sync.revisions.get(&shared) else {
+            log::warn!("[app] not writing {}: it was never read", shared.host_key());
+            return;
+        };
+        if self.sync.writing.contains(&shared) {
+            self.sync.queued.insert(shared, data);
+            return;
+        }
+        self.sync.writing.insert(shared);
+        self.call(
+            WsRequestType::StoreWrite,
+            json!({ "key": shared.host_key(), "value": persistence::stored(data), "baseRevision": base }),
+            Pending::WriteShared(shared),
+        );
+    }
+
+    /// Sends a project registry command; a refusal raises a toast titled `what`.
+    pub(crate) fn host_command(&mut self, kind: WsRequestType, payload: Value, what: &'static str) {
+        self.call(kind, payload, Pending::Host(what));
+    }
+
+    /// `add_project` under the id the caller minted, then a switch to it once the registry
+    /// lists it.
+    pub(crate) fn register_project(&mut self, id: &str, name: &str, path: &str, color: &str) {
+        let id = id.to_owned();
+        self.call(
+            WsRequestType::AddProject,
+            json!({ "id": id, "name": name, "path": path, "color": color }),
+            Pending::AddProject(id),
+        );
+    }
+
+    fn run(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Log {
+                    level,
+                    source,
+                    message,
+                } => match level {
+                    Level::Info => log::info!("[{source}] {message}"),
+                    Level::Warn | Level::Error => log::warn!("[{source}] {message}"),
+                },
+                Effect::WriteShellLayout { record, .. } => {
+                    let value = serde_json::to_value(record).unwrap_or(Value::Null);
+                    let key = self.device_key(shell_layout::KEY);
+                    self.write(shell_layout::KEY, value, Pending::Write(key));
+                }
+                Effect::SaveActiveProject { project_id } => {
+                    let key = self.device_key(ACTIVE_PROJECT_KEY);
+                    self.write(
+                        ACTIVE_PROJECT_KEY,
+                        Value::from(project_id),
+                        Pending::Write(key),
+                    );
+                }
+                Effect::WritePrefs { record, signature } => {
+                    let value = serde_json::to_value(record).unwrap_or(Value::Null);
+                    self.write(PREFS_KEY, value, Pending::WritePrefs(signature));
+                }
+                Effect::UpdateProjectOnHost { project_id, patch } => {
+                    let moves = patch.path.is_some();
+                    let mut payload = serde_json::to_value(patch).unwrap_or_else(|_| json!({}));
+                    payload["projectId"] = Value::from(project_id.clone());
+                    if moves {
+                        // Moving the root of a busy project asks first (`requestBusyConfirmation('move')`).
+                        self.project_command(crate::project_busy::ProjectCommand {
+                            kind: model::working_copies::BusyKind::Move,
+                            project_id,
+                            request: WsRequestType::UpdateProject,
+                            payload,
+                            what: "Failed to update the project",
+                        });
+                    } else {
+                        self.host_command(WsRequestType::UpdateProject, payload, "Failed to update the project");
+                    }
+                }
+                Effect::DeleteProject { project_id } => self.delete_project(&project_id),
+                other => log::info!("[app] effect not wired in the shell yet: {other:?}"),
+            }
+        }
+    }
+}
+
+use model::projects;
+
+/// A `store_read` reply's value without the web client's envelope, or `None` when the key
+/// is absent (revision 0).
+/// The stored value of a shared write's reply when the host merged it with a newer one
+/// (`merged`, sent by current hosts), else None.
+fn merged_value(reply: Option<&Value>) -> Option<Value> {
+    let reply = reply?;
+    if reply.get("merged").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    reply.get("value").cloned().map(persistence::unwrap_stored).filter(|v| !v.is_null())
+}
+
+pub(crate) fn stored_value(reply: Option<Value>) -> Option<Value> {
+    let reply = reply?;
+    if reply.get("revision").and_then(Value::as_u64).unwrap_or(0) == 0 {
+        return None;
+    }
+    reply
+        .get("value")
+        .cloned()
+        .map(persistence::unwrap_stored)
+        .filter(|v| !v.is_null())
+}
+
+/// One chat-list row: the summary `Chat` owns, plus the durable agent namespace
+/// the row carries beside it (`stableAgentNamespace`). The summary type predates
+/// the namespace; keeping the newer field here avoids widening every persisted-row
+/// consumer for one lookup.
+#[derive(serde::Deserialize)]
+struct ListedChat {
+    #[serde(flatten)]
+    chat: Chat,
+    #[serde(default, rename = "stableAgentNamespace")]
+    stable_agent_namespace: Option<String>,
+}
+
+fn parse_chat_list(value: Value) -> Result<(Vec<Chat>, Vec<(String, String)>), &'static str> {
+    let rows = value.as_array().ok_or("expected chat list array")?;
+    let mut chats = Vec::new();
+    let mut namespaces = Vec::new();
+    for row in rows {
+        match serde_json::from_value::<ListedChat>(row.clone()) {
+            Ok(listed) => {
+                if let Some(namespace) = listed.stable_agent_namespace.filter(|ns| !ns.is_empty()) {
+                    namespaces.push((listed.chat.session_id.clone(), namespace));
+                }
+                chats.push(listed.chat);
+            }
+            Err(_) => {
+                let id = row.get("sessionId").and_then(Value::as_str).unwrap_or("unknown");
+                log::warn!("[app] skipping unreadable chat id={id}");
+            }
+        }
+    }
+    Ok((chats, namespaces))
+}
+
+#[cfg(test)]
+#[path = "sync_chat_tests.rs"]
+mod sync_chat_tests;
+
+#[cfg(test)]
+#[path = "sync_ledger_tests.rs"]
+mod sync_ledger_tests;

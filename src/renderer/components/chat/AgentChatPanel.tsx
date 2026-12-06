@@ -1,0 +1,1208 @@
+import { useReducedMotion } from 'framer-motion'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { useShallow } from 'zustand/shallow'
+import {
+  emptyPendingLauncherOptions,
+  overlayPendingLauncherOptions
+} from '@/components/agents/pending-launcher-options'
+import { ChatAutomationSuggestion } from '@/components/automations/ChatAutomationSuggestion'
+import { BrowserAgentIndicator } from '@/components/browser/BrowserAgentStop'
+import { armModelPick } from '@/components/chat/agent-model-selector/use-agent-switch'
+import { MODEL_CATEGORY } from '@/components/chat/chat-input-bar-config'
+import { SkillFilesProvider } from '@/components/chat/skill-file-links'
+import { openChangesTab } from '@/components/shell/column-tab-focus'
+import { TermulMark } from '@/components/TermulMark'
+import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
+import { useAgentSkills } from '@/hooks/use-agent-skills'
+import { RECONNECT_GRACE_MS, useDelayedFlag } from '@/hooks/use-delayed-flag'
+import { useDockClearance } from '@/hooks/use-dock-clearance'
+import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
+import { useInterfaceOverlayOpen } from '@/hooks/use-native-webview-occlusion'
+import { useOskViewport } from '@/hooks/use-osk-viewport'
+import type { AvailableCommand, ContentBlock, PlanEntry, SessionId } from '@/lib/acp-api'
+import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
+import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
+import { retryWireBlocks } from '@/lib/composer/retry-wire'
+import type { SelectionContext } from '@/lib/composer/selection-context'
+import { logFrontendError } from '@/lib/log-api'
+import { extractSkillNames } from '@/lib/skill-tokens'
+import { getProjectRootPath } from '@/lib/worktree-context'
+import { prepareChatKey, useAcpSession, useAcpStore, usePromptQueue } from '@/stores/acp-store'
+import type { OptionValues } from '@/stores/acp-store/composer-options'
+import { isResumeFailureError } from '@/stores/acp-store/helpers'
+import { isLaunchPlaceholderSessionId } from '@/stores/acp-store/live-turn'
+import { useConsentCardHost } from '@/stores/browser-consent-card-store'
+import { useIsConsentStripHosting } from '@/stores/browser-consent-strip-store'
+import { useSessionDrivesBrowser } from '@/stores/browser-control-store'
+import { useComuControlStore, useSessionDrivesComu } from '@/stores/comu-control-store'
+import { useConnectionStatusStore } from '@/stores/connection-status-store'
+import { useGitSheetStore } from '@/stores/git-sheet-store'
+import { hydrateGithubChatLinks } from '@/stores/github-chat-links-store'
+import { useProjectStore } from '@/stores/project-store'
+import { isAgentDeadError, sessionTurnBusy } from '@/stores/prompt-queue-orchestration'
+import { useQuickChatStore } from '@/stores/quick-chat-store'
+import { agentChatTabId, useWorkspaceStore } from '@/stores/workspace-store'
+import { ComuAgentIndicator, ComuConsentCard } from '../comu/ComuConsentCardHost'
+import { AgentConnectionLamp } from './AgentConnectionLamp'
+import { AskUserQuestion } from './AskUserQuestion'
+import { AntigravityLimitNotice } from './antigravity-account/AntigravityLimitNotice'
+import {
+  isAtLimit as isAtAntigravityLimit,
+  useAntigravityLimit
+} from './antigravity-account/use-antigravity-limit'
+import { BrowserConsentCard } from './BrowserConsentCard'
+import { ChatEmptyState } from './ChatEmptyState'
+import { ChatErrorNotice } from './ChatErrorNotice'
+import { ChatInputBar } from './ChatInputBar'
+import { ChatStartContextRow } from './ChatStartContextRow'
+import { CHAT_GUTTER_X, COMPOSER_CARD_CLASS, STATUS_RAIL_GUTTER_X } from './chat-layout'
+import {
+  ChatTimelineView,
+  LiveChatStatusChips,
+  LiveSubagentSurface,
+  useChatTimelineEmpty,
+  useLastUserBlocks
+} from './chat-live-sections'
+import { ChatStartFooter, ChatStartGlow, ChatTimelineStage } from './chat-start-morph'
+import { ClaudeLimitNotice } from './claude-account/ClaudeLimitNotice'
+import { isAtLimit, useClaudeLimit } from './claude-account/use-claude-limit'
+import { CodexLimitNotice } from './codex-account/CodexLimitNotice'
+import { isAtLimit as isAtCodexLimit, useCodexLimit } from './codex-account/use-codex-limit'
+import { ComposerWorktreeLabel } from './composer/ComposerFoot'
+import type { SelectionContextInsertRequest } from './composer/insert-selection-context'
+import { ElicitationPrompt } from './ElicitationPrompt'
+import { McpInstallCard } from './McpInstallCard'
+import { sendFromChatStart } from './new-chat/send-from-chat-start'
+import { PendingRestartBanner } from './PendingRestartBanner'
+import { PermissionPrompt } from './PermissionPrompt'
+import { PlanPanel } from './PlanPanel'
+import { PromptReconcileNotice } from './PromptReconcileNotice'
+import { ReloadChatConfirmDialog } from './ReloadChatConfirmDialog'
+import { StoppedChatDock } from './StoppedChatDock'
+import { useAdoptedLaunchSession } from './use-adopted-launch-session'
+import { useApprovalDock } from './use-approval-dock'
+import { useChatRehydrate } from './use-chat-rehydrate'
+import { AUTO_RESUME_FAILED_REASON, useIdleStopAutoResume } from './use-idle-stop-auto-resume'
+
+/** Concatenate the text blocks of a message into a single string. */
+function messageText(blocks: ContentBlock[]): string {
+  return blocks
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text ?? '')
+    .join('')
+}
+
+const EMPTY_COMMANDS: AvailableCommand[] = []
+const EMPTY_PLAN: PlanEntry[] = []
+
+/**
+ * Fades in only after 150 ms: a chat whose
+ * transcript arrives sooner never flashes it, a slow one still gets feedback.
+ */
+function ChatRestorePreload(): React.JSX.Element {
+  return (
+    <div
+      className="flex h-full flex-col items-center justify-center gap-4 bg-background text-muted-foreground animate-in fade-in-0 fill-mode-both duration-200 [animation-delay:150ms] motion-reduce:animate-none"
+      role="status"
+      aria-live="polite"
+      aria-label="Restoring chat"
+    >
+      <div className="flex size-16 items-center justify-center">
+        <TermulMark
+          size={52}
+          className="animate-pulse text-foreground motion-reduce:animate-none"
+        />
+      </div>
+      <div className="space-y-1 text-center">
+        <div className="text-sm font-medium text-foreground/90">Restoring chat</div>
+        <div className="text-xs text-muted-foreground">Loading your conversation…</div>
+      </div>
+    </div>
+  )
+}
+
+interface AgentChatPanelProps {
+  sessionId: SessionId
+  /**
+   * Whether this panel's tab is the pane's active tab. Gates the restored-tab
+   * rehydrate so only visible chats trigger `openHistorySession` (a hidden
+   * restored tab must not cold-spawn an agent in the background).
+   */
+  isVisible?: boolean
+}
+
+/**
+ * Top-level agent-chat pane body. Renders the header, message thread, and input
+ * for a single session. Mounted by PaneContent for `agent-chat` tabs.
+ */
+export function AgentChatPanel({
+  sessionId,
+  isVisible = true
+}: AgentChatPanelProps): React.JSX.Element {
+  const session = useAcpSession(sessionId)
+  // The transcript (messages, tool calls, switch markers) is read by the
+  // sections in `chat-live-sections.tsx`, not here: a stream flush re-renders
+  // the message list and status rail, never this panel and its composer.
+  // Their selectors are visibility-gated (`useAcpStoreVisible`): a hidden
+  // panel pays no render work per flush and re-syncs when its tab shows.
+  // token names in the last user message (skill paths are not persisted with
+  // the message — see the spec's Never: no new ContentBlock type).
+  // Skills live at {project.path}/.agents/skills/ which is gitignored and
+  // excluded from worktree symlinks, so resolve against the main project root
+  // — not session.cwd which may be a worktree path with no .agents/skills/.
+  const skillsProjectRoot = session ? getProjectRootPath(session.projectId) : undefined
+  // A chat started from a GitHub item may be read-only (CAP-6): load the
+  // project's chat links before the user can send, so its guard applies.
+  const sessionProjectId = session?.projectId
+  useEffect(() => {
+    if (sessionProjectId) void hydrateGithubChatLinks(sessionProjectId)
+  }, [sessionProjectId])
+  const { skills: availableSkills } = useAgentSkills(skillsProjectRoot)
+  const switching = session?.switching ?? null
+  const switchToConfigId = switching?.toConfigId ?? null
+  const switchPreparedSessionId = useAcpStore((s) =>
+    switchToConfigId && session
+      ? (s.preparedSessions[prepareChatKey(switchToConfigId, session.cwd, undefined)] ?? null)
+      : null
+  )
+  const switchPreparedSession = useAcpStore(
+    useShallow((s) => {
+      const prepared = switchPreparedSessionId ? s.sessions[switchPreparedSessionId] : undefined
+      return {
+        agentId: prepared?.agentId ?? null,
+        models: prepared?.models,
+        modes: prepared?.modes,
+        configOptions: prepared?.configOptions,
+        mcpServerCount: prepared?.mcpServerCount
+      }
+    })
+  )
+  const promptAgentId = switching ? switchPreparedSession.agentId : (session?.agentId ?? null)
+  const promptSessionId = switching ? switchPreparedSessionId : sessionId
+  const imageCapable = useAcpStore((s) =>
+    promptAgentId
+      ? Boolean(s.agents[promptAgentId]?.capabilities?.promptCapabilities?.image)
+      : false
+  )
+  const embedCapable = useAcpStore((s) =>
+    promptAgentId
+      ? Boolean(s.agents[promptAgentId]?.capabilities?.promptCapabilities?.embeddedContext)
+      : false
+  )
+  const commands = useAcpStore((s) =>
+    promptSessionId ? (s.commands[promptSessionId] ?? EMPTY_COMMANDS) : EMPTY_COMMANDS
+  )
+  const plan = useAcpStore((s) => s.plans[sessionId] ?? EMPTY_PLAN)
+  // The oldest pending permission for THIS session (resolve one to reveal the next).
+  const pendingPermission = useAcpStore(
+    useShallow(
+      (s) => Object.values(s.pendingPermissions).find((p) => p.sessionId === sessionId) ?? null
+    )
+  )
+  // The oldest pending structured question for THIS session (issue #411).
+  const pendingQuestion = useAcpStore(
+    useShallow(
+      (s) => Object.values(s.pendingQuestions).find((q) => q.sessionId === sessionId) ?? null
+    )
+  )
+  const pendingElicitation = useAcpStore(
+    useShallow(
+      (s) =>
+        Object.values(s.pendingElicitations ?? {}).find((item) => item.sessionId === sessionId) ??
+        null
+    )
+  )
+  const pendingMcpInstall = useAcpStore(
+    useShallow(
+      (s) =>
+        Object.values(s.pendingMcpInstalls ?? {}).find((item) => item.sessionId === sessionId) ??
+        null
+    )
+  )
+  // Pending browser-automation consent for THIS session (CAP-5): the in-chat
+  // card renders adjacent to the input while the in-pane strip is not hosting.
+  const pendingBrowserConsent = useAcpStore(
+    useShallow(
+      (s) =>
+        Object.values(s.pendingBrowserConsents ?? {}).find((c) => c.sessionId === sessionId) ?? null
+    )
+  )
+  // CAP-5: the panel owns the fallback card while the strip is not hosting —
+  // mirrored by the render gate below (`showBrowserConsentCard`).
+  const stripHosting = useIsConsentStripHosting()
+  // The agent-control indicator with Stop shows while an agent drives a tab.
+  const drivesBrowser = useSessionDrivesBrowser(sessionId)
+  const drivesComu = useSessionDrivesComu(sessionId)
+  const pendingComuConsent = useComuControlStore(
+    useShallow(
+      (s) => Object.values(s.pendingConsents).find((c) => c.sessionId === sessionId) ?? null
+    )
+  )
+  const registerComuCard = useComuControlStore((s) => s.registerHostedSession)
+  const unregisterComuCard = useComuControlStore((s) => s.unregisterHostedSession)
+  const overlayOpen = useInterfaceOverlayOpen()
+  const registerConsentCard = useConsentCardHost((s) => s.register)
+  const unregisterConsentCard = useConsentCardHost((s) => s.unregister)
+  // A registered session means "a visible consent card is on screen in this
+  // panel" — the root-level BrowserConsentCardHost renders fallback cards only
+  // for unhosted sessions. Registration requires the chat tab to be its pane's
+  // active tab (isVisible): a card hidden behind another tab is registered by
+  // nobody, so the root host takes over. Closed sessions never host (the
+  // request is stale — the host timed it out).
+  const consentCardHosted =
+    pendingBrowserConsent != null && isVisible && session?.status !== 'closed'
+  useEffect(() => {
+    if (!consentCardHosted) return
+    registerConsentCard(sessionId)
+    return () => unregisterConsentCard(sessionId)
+  }, [consentCardHosted, sessionId, registerConsentCard, unregisterConsentCard])
+
+  const sendPrompt = useAcpStore((s) => s.sendPrompt)
+  const sendPromptBlocks = useAcpStore((s) => s.sendPromptBlocks)
+  const cancelPrompt = useAcpStore((s) => s.cancelPrompt)
+  const removeQueuedPrompt = useAcpStore((s) => s.removeQueuedPrompt)
+  const sendQueuedPromptNow = useAcpStore((s) => s.sendQueuedPromptNow)
+  const moveQueuedPrompt = useAcpStore((s) => s.moveQueuedPrompt)
+  const clearQueuedPrompts = useAcpStore((s) => s.clearQueuedPrompts)
+  const retryCrashedSession = useAcpStore((s) => s.retryCrashedSession)
+  // A turn error (auth required, timeout) can retire the chat's agent while
+  // the chat itself stays live with its error banner.
+  const agentRetired = useAcpStore((s) =>
+    session ? s.agentStatus[session.agentId] === 'error' : false
+  )
+  const markResumeFailed = useAcpStore((s) => s.markResumeFailed)
+  const retryFailedLaunch = useAcpStore((s) => s.retryFailedLaunch)
+  const promptQueue = usePromptQueue(sessionId)
+  const setConfigOption = useAcpStore((s) => s.setConfigOption)
+  const setMode = useAcpStore((s) => s.setMode)
+  const pickModel = useAcpStore((s) => s.pickModel)
+  const setSwitchPendingOption = useAcpStore((s) => s.setSwitchPendingOption)
+  // Story 5.3 (AC3): reconnecting until the socket is back AND this chat is
+  // resubscribed (a reconnect resubscribes off-screen chats in the background).
+  // Separate from the session-level `isClosed && isOpeningHistory` banner.
+  const transportReconnecting = useAcpStore((s) => s.transportReconnecting)
+  const sessionResyncing = useAcpStore((s) => s.resyncingSessions[sessionId] === true)
+  const chatReconnecting = transportReconnecting || sessionResyncing
+  const prioritizeResync = useAcpStore((s) => s.prioritizeResync)
+  // A chat that comes on screen while the reconnect still owes it goes next.
+  useEffect(() => {
+    if (isVisible && sessionResyncing) prioritizeResync(sessionId)
+  }, [isVisible, sessionResyncing, prioritizeResync, sessionId])
+  const hostOffline = useConnectionStatusStore((s) => s.controlChannel === 'host-offline')
+  const promptCommand = useAcpStore((s) => s.promptCommandStates[sessionId])
+  const recheckPromptCommand = useAcpStore((s) => s.recheckPromptCommand)
+  // Quiet resume: a socket replaced on returning to the tab usually reconnects
+  // (and settles any unconfirmed prompt) in well under a second, so the
+  // "Reconnecting…" overlay and the "Waiting to confirm" pill only show once the
+  // state has lasted the grace period. "Host offline" is not delayed. Above the
+  // early returns so the hook order never changes.
+  const showReconnecting = useDelayedFlag(chatReconnecting, RECONNECT_GRACE_MS)
+  const showTransportOverlay = chatReconnecting && (hostOffline || showReconnecting)
+  const showPromptReconcile = useDelayedFlag(
+    promptCommand != null && session?.activeTurn === true,
+    RECONNECT_GRACE_MS
+  )
+
+  // Story 5.3 (AC1): OSK awareness on mobile web. On Tauri desktop, the hook
+  // returns a no-OSK default and `useMobileWebShell()` is always false — the
+  // spacer and scroll-into-view are inert (desktop non-regression).
+  const osk = useOskViewport()
+  const isMobileShell = useMobileWebShell()
+  const showOskSpacer = isMobileShell && osk.isOskOpen && osk.keyboardHeight > 0
+  // Track closed→open OSK transitions so we can scroll the latest message
+  // into view exactly once per OSK-open window (T2.2).
+  const prevOskOpenRef = useRef(false)
+  useEffect(() => {
+    const wasOpen = prevOskOpenRef.current
+    prevOskOpenRef.current = osk.isOskOpen
+    if (!wasOpen && osk.isOskOpen && isMobileShell) {
+      // OSK just opened — scroll the latest message into view so the
+      // conversation timeline keeps the latest message visible above the OSK.
+      // We locate the inner MessageScrollerViewport (it has
+      // `data-slot="message-scroller-viewport"`) and scroll it to the bottom.
+      // The list's virtualizer keeps the live edge pinned while streaming;
+      // this handles the OSK-open transition case.
+      const root = rootRef.current
+      if (root) {
+        const scroller = root.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]')
+        if (scroller) {
+          requestAnimationFrame(() => {
+            scroller.scrollTop = scroller.scrollHeight
+          })
+        }
+      }
+    }
+  }, [osk.isOskOpen, isMobileShell])
+
+  // Restored-tab rehydration (missing or errored record → reopen from history).
+  const openHistorySession = useAcpStore((s) => s.openHistorySession)
+  const openDiscoveredSession = useAcpStore((s) => s.openDiscoveredSession)
+  const discoveredReopenContext = useAcpStore((s) => s.discoveredReopenContexts[sessionId] ?? null)
+  const hasHistoryEntry = useAcpStore((s) => s.sessionIndex.some((e) => e.id === sessionId))
+  const isOpeningHistory = useAcpStore((s) => Boolean(s.openingHistoryIds[sessionId]))
+  const isRestoringChat = useAcpStore((s) => Boolean(s.restoringChatIds[sessionId]))
+  const isLaunchingSession = useAcpStore((s) => Boolean(s.launchingSessionIds[sessionId]))
+  // This panel showed the launch placeholder that became `sessionId`.
+  const adoptedLaunch = useAdoptedLaunchSession(sessionId)
+  const { rehydrateError, retryRehydrate } = useChatRehydrate({
+    sessionId,
+    session,
+    isVisible,
+    hasHistoryEntry,
+    openHistorySession
+  })
+
+  // A chat the idle reaper stopped resumes on the first keystroke or send
+  // (never on view alone; the effect above deliberately skips 'closed').
+  const { isResumableStop, autoResumeActive, startAutoResume } = useIdleStopAutoResume({
+    sessionId,
+    session,
+    hasHistoryEntry,
+    hasDiscoveredReopenContext: discoveredReopenContext != null,
+    isOpeningHistory,
+    isRestoringChat,
+    isLaunchingSession,
+    queuedCount: promptQueue.length,
+    openHistorySession,
+    markResumeFailed
+  })
+
+  const restoringPreload =
+    isRestoringChat && !(session != null && (autoResumeActive || adoptedLaunch))
+  const showComuConsentCard =
+    pendingComuConsent != null &&
+    session != null &&
+    session.status !== 'closed' &&
+    !restoringPreload &&
+    !overlayOpen
+  const comuCardHosted = isVisible && showComuConsentCard
+  useEffect(() => {
+    if (!comuCardHosted) return
+    registerComuCard(sessionId)
+    return () => unregisterComuCard(sessionId)
+  }, [comuCardHosted, sessionId, registerComuCard, unregisterComuCard])
+
+  // Manual "Resume chat" on a stopped chat (stopped bar or error notice). A
+  // reopen can resolve still `closed` (read-only strategy) after clearing
+  // `lastError`; record that as a failed resume so the bar, Needs you and a
+  // remount keep agreeing (the store skips a Codex sign-out / existing failure).
+  const resumeStoppedChat = useCallback(() => {
+    void openHistorySession(sessionId).then(
+      () => {
+        if (useAcpStore.getState().sessions[sessionId]?.status === 'closed') {
+          markResumeFailed(sessionId, AUTO_RESUME_FAILED_REASON)
+        }
+      },
+      (err) => {
+        if (isAgentDeadError(err)) return
+        toast.error('Could not resume this chat. Try again.')
+      }
+    )
+  }, [openHistorySession, markResumeFailed, sessionId])
+
+  // A persisted launch-* tab is a failed-launch corpse. deserialize drops it
+  // and reattach must not put it back; if one still mounts with no session
+  // and no history, close it instead of "The session no longer exists."
+  // Live launches create the session record before the tab, so they keep
+  // `session` and are left alone.
+  useEffect(() => {
+    if (session || hasHistoryEntry || isOpeningHistory || isLaunchingSession) return
+    if (!isLaunchPlaceholderSessionId(sessionId)) return
+    void logFrontendError({
+      level: 'warn',
+      source: 'AgentChatPanel.launchPlaceholder',
+      message: `Closing dropped launch placeholder tab ${sessionId}; a persisted session is restored from the history index when one exists`
+    })
+    useWorkspaceStore.getState().removeTab(agentChatTabId(sessionId))
+  }, [session, hasHistoryEntry, isOpeningHistory, isLaunchingSession, sessionId])
+
+  // Composer seed (edit a message) + dismissed-error tracking.
+  const [seed, setSeed] = useState<{ text: string; nonce: number } | null>(null)
+  const [dismissedError, setDismissedError] = useState<string | null>(null)
+  // At the usage limit, the limit dock replaces the provider's quota error.
+  const claudeLimit = useClaudeLimit(sessionId)
+  const codexLimit = useCodexLimit(sessionId)
+  const antigravityLimit = useAntigravityLimit(sessionId)
+  const atRetainedUsageLimit =
+    (claudeLimit !== null && isAtLimit(claudeLimit.limit)) ||
+    (codexLimit !== null && isAtCodexLimit(codexLimit.limit)) ||
+    (antigravityLimit !== null && isAtAntigravityLimit(antigravityLimit.limit))
+  const seedComposer = useCallback((text: string) => setSeed({ text, nonce: Date.now() }), [])
+  const [contextInsert, setContextInsert] = useState<SelectionContextInsertRequest>()
+  const addSelectionContext = useCallback(
+    (context: SelectionContext) =>
+      setContextInsert((prev) => ({ context, nonce: (prev?.nonce ?? 0) + 1 })),
+    []
+  )
+
+  const handleRemoveQueued = useCallback(
+    (queueId: string) => {
+      removeQueuedPrompt(sessionId, queueId)
+    },
+    [removeQueuedPrompt, sessionId]
+  )
+
+  const handleMoveQueued = useCallback(
+    (queueId: string, toIndex: number) => moveQueuedPrompt(sessionId, queueId, toIndex),
+    [moveQueuedPrompt, sessionId]
+  )
+  const handleClearQueued = useCallback(
+    () => clearQueuedPrompts(sessionId),
+    [clearQueuedPrompts, sessionId]
+  )
+
+  const handleSendQueuedNow = useCallback(
+    (queueId: string) => {
+      void sendQueuedPromptNow(sessionId, queueId).catch((err) => {
+        if (isAgentDeadError(err)) return
+        toast.error('Could not send the queued message. Try again.')
+      })
+    },
+    [sendQueuedPromptNow, sessionId]
+  )
+
+  // A send into a cleanly stopped chat starts the resume FIRST: the open marks
+  // `openingHistoryIds` synchronously, so `runPromptTurn` queues the prompt
+  // and the open dispatches it once the agent is back.
+  // An empty chat's first send applies its context-row pick (another folder
+  // or a new worktree): the chat starts again there with this message.
+  // `false` tells the composer nothing was sent, so it keeps the draft.
+  const handleSend = useCallback(
+    (text: string): false | undefined => {
+      const start = sendFromChatStart({ sessionId, blocks: [{ type: 'text', text }] })
+      if (start === 'blocked') return false
+      if (start === 'restarted') return
+      startAutoResume()
+      void sendPrompt(sessionId, text).catch((err) => {
+        if (isAgentDeadError(err)) return
+        toast.error('Could not send your message. Try again.')
+      })
+    },
+    [sendPrompt, sessionId, startAutoResume]
+  )
+
+  const handleSendBlocks = useCallback(
+    (blocks: ContentBlock[], displayBlocks?: ContentBlock[]): false | undefined => {
+      const start = sendFromChatStart({ sessionId, blocks, displayBlocks })
+      if (start === 'blocked') return false
+      if (start === 'restarted') return
+      startAutoResume()
+      void sendPromptBlocks(sessionId, blocks, { displayBlocks }).catch((err) => {
+        if (isAgentDeadError(err)) return
+        toast.error('Could not send your message. Try again.')
+      })
+    },
+    [sendPromptBlocks, sessionId, startAutoResume]
+  )
+
+  const handleCancel = useCallback(() => {
+    void cancelPrompt(sessionId).catch(() => {
+      toast.error('Could not cancel the turn. Try again.')
+    })
+  }, [cancelPrompt, sessionId])
+
+  const switchOptionsCache = useAcpStore((s) =>
+    switchToConfigId ? (s.agentOptionsCache[switchToConfigId] ?? null) : null
+  )
+  const armedOptions = useMemo(
+    () =>
+      switching == null
+        ? null
+        : overlayPendingLauncherOptions({
+            models: switchPreparedSession.models ?? switchOptionsCache?.models ?? null,
+            modes: switchPreparedSession.modes ?? switchOptionsCache?.modes ?? null,
+            configOptions:
+              switchPreparedSession.configOptions ?? switchOptionsCache?.configOptions ?? [],
+            pending: switching.pendingOptions ?? emptyPendingLauncherOptions()
+          }),
+    [switching, switchPreparedSession, switchOptionsCache]
+  )
+  const switchMcpServerCount = switchPreparedSession.mcpServerCount
+  const composerSession = useMemo(() => {
+    if (!session || !armedOptions) return session
+    return {
+      ...session,
+      models: armedOptions.models,
+      modes: armedOptions.modes,
+      configOptions: armedOptions.configOptions,
+      mcpServerCount: switchMcpServerCount
+    }
+  }, [session, armedOptions, switchMcpServerCount])
+
+  // A model pick, from any surface: the model, then its values (a favorite's
+  // snapshot, else the ones saved for that model).
+  const handleSetModel = useCallback(
+    async (modelId: string, values?: OptionValues) => {
+      if (switchToConfigId) {
+        // Mirror the launcher's dual-write: when the target's model resolves
+        // via a config option (not the native models state), record it in
+        // configValues too so the pick applies through whichever surface the
+        // new session advertises.
+        const modelConfigOption = armedOptions?.configOptions.find(
+          (o) => o.category === MODEL_CATEGORY
+        )
+        await armModelPick(sessionId, switchToConfigId, {
+          modelId,
+          modelConfigId: modelConfigOption?.id ?? null,
+          values
+        })
+        return
+      }
+      try {
+        await pickModel(sessionId, modelId, values)
+      } catch (err) {
+        toast.error('Could not switch model. Try again.')
+        throw err
+      }
+    },
+    [armedOptions, pickModel, sessionId, switchToConfigId]
+  )
+
+  const handleSetConfig = useCallback(
+    async (configId: string, valueId: string | boolean) => {
+      const modelConfigOption = composerSession?.configOptions.find(
+        (o) => o.category === MODEL_CATEGORY
+      )
+      if (typeof valueId === 'string' && configId === modelConfigOption?.id) {
+        await handleSetModel(valueId)
+        return
+      }
+      if (switchToConfigId) {
+        await setSwitchPendingOption(sessionId, {
+          configValues: { [configId]: typeof valueId === 'boolean' ? String(valueId) : valueId }
+        })
+        return
+      }
+      try {
+        await setConfigOption(sessionId, configId, valueId)
+      } catch (err) {
+        toast.error('Could not update that setting. Try again.')
+        throw err
+      }
+    },
+    [
+      composerSession,
+      handleSetModel,
+      setConfigOption,
+      setSwitchPendingOption,
+      sessionId,
+      switchToConfigId
+    ]
+  )
+
+  const handleSetMode = useCallback(
+    async (modeId: string) => {
+      if (switchToConfigId) {
+        await setSwitchPendingOption(sessionId, { modeId })
+        return
+      }
+      try {
+        await setMode(sessionId, modeId)
+      } catch (err) {
+        toast.error('Could not switch mode. Try again.')
+        throw err
+      }
+    },
+    [setMode, setSwitchPendingOption, sessionId, switchToConfigId]
+  )
+
+  // Most recent user turn — drives the regenerate/retry affordances. We keep
+  // the original blocks so retrying re-sends structured attachments (images,
+  // resource/file-ref), not just the concatenated text; an attachment-only
+  // prompt (no text) is still retryable via the blocks.
+  const lastUserBlocks = useLastUserBlocks(sessionId, isVisible)
+  const lastUserText = lastUserBlocks ? messageText(lastUserBlocks) : ''
+  const canRetryLastUserTurn = Boolean(
+    lastUserBlocks?.some((b) => b.type !== 'text' || (b.text ?? '').trim().length > 0)
+  )
+
+  const retryInFlightRef = useRef(false)
+  const handleRetry = useCallback(() => {
+    // Failed launch (prepare/spawn never produced a session): re-run prepare
+    // against the recorded launch config. Clear the dismissal FIRST so a
+    // repeated failure re-surfaces the banner — no circular "Could not retry"
+    // toast (the banner is the error surface for this path).
+    if (session?.status === 'error' && session.launchConfigId) {
+      setDismissedError(null)
+      void retryFailedLaunch(sessionId).catch(() => {
+        // The failure already lands in session.lastError via finalizeChatLaunch.
+      })
+      return
+    }
+    // A stopped (closed) chat whose resume failed: reopen like the stopped
+    // bar's Resume chat (never re-sends the finished last turn; keeps the
+    // recorded failure until the open succeeds; flushes a queued prompt).
+    // Offered even without a user turn. Clear the dismissal first so an
+    // identical repeat failure re-surfaces the notice.
+    if (
+      session?.status === 'closed' &&
+      !discoveredReopenContext &&
+      isResumeFailureError(session.lastError)
+    ) {
+      setDismissedError(null)
+      resumeStoppedChat()
+      return
+    }
+    if (!lastUserBlocks || !canRetryLastUserTurn) return
+    // Reading a mentioned conversation is async: any Retry before the pending
+    // one sends (even a crash relaunch) would send the turn twice.
+    if (retryInFlightRef.current) return
+    setDismissedError(session?.lastError ?? null)
+    // A crashed/disconnected chat can't re-send into the dead agent — restart
+    // the agent + replay history first (user-initiated Retry; honors ADR-003's
+    // no-silent-respawn: the crash is still surfaced, respawn is on click).
+    // A retired agent cannot take the re-send either: the restart stops it
+    // and reopens the chat on a fresh one.
+    if (session?.status === 'error' || session?.status === 'closed' || agentRetired) {
+      void retryCrashedSession(sessionId).catch((err) => {
+        if (isAgentDeadError(err)) return
+        toast.error('Could not retry. Try again.')
+      })
+      return
+    }
+    // Re-frame the wire from the token text in the last user message's text
+    // blocks + the currently-available skills' paths (skill paths are not
+    // persisted with the message, so the wire is rebuilt at retry time like
+    // the composer does). The display (token) blocks go through unchanged so
+    // the timeline keeps rendering inline chips. A skill that no longer
+    // resolves to a path (uninstalled) aborts with a clear error.
+    const skills = extractSkillNames(lastUserText).map((name) => ({
+      name,
+      path: availableSkills.find((s) => s.name === name)?.path ?? ''
+    }))
+    const missingPath = skills.find((s) => !s.path)
+    if (missingPath) {
+      toast.error(`Skill '${missingPath.name}' is missing a path`)
+      return
+    }
+    retryInFlightRef.current = true
+    const userBlocks = lastUserBlocks
+    void retryWireBlocks(userBlocks, skills, sessionProjectId)
+      .then((wireBlocks) => sendPromptBlocks(sessionId, wireBlocks, { displayBlocks: userBlocks }))
+      .catch((err) => {
+        if (isAgentDeadError(err)) return
+        toast.error('Could not send your message. Try again.')
+      })
+      .finally(() => {
+        retryInFlightRef.current = false
+      })
+  }, [
+    lastUserBlocks,
+    canRetryLastUserTurn,
+    lastUserText,
+    availableSkills,
+    sendPromptBlocks,
+    retryCrashedSession,
+    agentRetired,
+    retryFailedLaunch,
+    resumeStoppedChat,
+    discoveredReopenContext,
+    sessionId,
+    session?.status,
+    session?.launchConfigId,
+    session?.lastError,
+    sessionProjectId
+  ])
+
+  // Desktop + web parity: the open-in-editor chain is transport-agnostic —
+  // where `/fs/info` is loopback-guarded on remote peers, resolution falls
+  // back to the deliberately unguarded `/fs/read` open path (the same one
+  // the changed-files list in ChatStatusChips uses).
+  const projects = useProjectStore((state) => state.projects)
+  const indexQuick = useAcpStore((state) =>
+    state.sessionIndex.some((entry) => entry.id === sessionId && entry.kind === 'quick')
+  )
+  const quickChat = session?.kind === 'quick' || indexQuick
+  const olderReadOnly = useQuickChatStore(
+    (state) =>
+      state.view.mode === 'chat' &&
+      state.view.readOnly === true &&
+      state.view.sessionId === sessionId
+  )
+  const filePathContext = useMemo(
+    () =>
+      quickChat
+        ? undefined
+        : {
+            cwd: session?.cwd,
+            projectRoot: session
+              ? projects.find((p) => p.id === session.projectId)?.path || session.cwd
+              : undefined
+          },
+    [quickChat, session, projects]
+  )
+  // Keep the bottom cue visible for the complete turn, including while thought,
+  // tool, and agent-message surfaces stream their own local progress.
+  // Agent work outside a prompt turn (a turn Claude Code started itself after a
+  // background task finished) shows the same cue, Stop and queue as a turn.
+  const showRunningIndicator = sessionTurnBusy(session ?? undefined)
+  // Same rule as ChatMessageList's empty state.
+  const isEmptyChat =
+    useChatTimelineEmpty(sessionId, isVisible, session?.worktreeProgressId) && !showRunningIndicator
+  // The first-send morph (chat-start-morph.tsx) switches at once under reduced motion.
+  const reducedMotion = useReducedMotion() ?? false
+
+  // Story 5.3 (T2.1): the AgentChatPanel root doubles as the OSK-aware
+  // container. We attach a ref so the OSK-open transition effect can locate
+  // the inner message-scroller viewport and scroll the latest message into
+  // view (T2.2).
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  // Mobile dock around approvals: compact the plan bar while
+  // the keyboard is up with an approval pending, and return focus to the
+  // composer card when a prompt that held focus resolves. The ids mirror the
+  // render gates below (a closed session renders no prompt). Above the early
+  // returns so the hook order never changes.
+  const approvalsLive = session != null && session.status !== 'closed'
+  const { compactDock, onFocus, onBlur } = useApprovalDock({
+    rootRef,
+    enabled: isMobileShell && isVisible,
+    oskOpen: osk.isOskOpen,
+    permissionId: approvalsLive ? (pendingPermission?.requestId ?? null) : null,
+    questionId: approvalsLive ? (pendingQuestion?.questionId ?? null) : null,
+    elicitationId: approvalsLive ? (pendingElicitation?.requestId ?? null) : null
+  })
+  const openGitSheet = useGitSheetStore((s) => s.openGitSheet)
+  // The mobile dock (prompts, or the composer)
+  // reports its top edge so the toast stack clears it. The wrapper is a plain
+  // box on the mobile shell and `display: contents` on desktop, so desktop
+  // layout (the spacer's `flex-1`) is unchanged. The hook is also above the
+  // early returns: the wrapper may mount long after the first render.
+  const dockRef = useDockClearance(isMobileShell && isVisible)
+  // The status rail (subagents, background commands, changes) at the top right
+  // of the chat root. While it shows, the root says so (`data-status-rail`) and
+  // narrow desktop panes keep a right gutter clear of it. On the phone shell it
+  // floats below the plan bar with no gutter, so it never shifts the layout.
+  const [statusRailShown, setStatusRailShown] = useState(false)
+  const statusRail = session ? (
+    <LiveChatStatusChips
+      sessionId={session.id}
+      cwd={session.cwd}
+      projectId={session.projectId}
+      turnActive={session.activeTurn}
+      hideChanges={quickChat}
+      onOpenGitChanges={
+        quickChat
+          ? undefined
+          : (opener) =>
+              isMobileShell
+                ? openGitSheet(session.cwd, opener)
+                : openChangesTab(session.projectId, session.cwd)
+      }
+      hidden={(isMobileShell && osk.isOskOpen) || showTransportOverlay}
+      isVisible={isVisible}
+      onShownChange={setStatusRailShown}
+    />
+  ) : null
+  const dockClassName = isMobileShell ? 'flex shrink-0 flex-col' : 'contents'
+
+  // An automatic resume keeps the composer (and the draft being typed)
+  // mounted; the "Resuming chat…" strip covers the reconnect instead. So does
+  // a chat that started here on a launch placeholder: it is already on screen,
+  // and the preload would remount the composer empty (#1941).
+  // A failed or stalled restore shows Retry even while the restore preload is
+  // still marked: a history fetch that never settles keeps that mark, and the
+  // watchdog's error must not sit behind the preload.
+  if (!session && rehydrateError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        <div className="max-w-md space-y-1 px-6 text-center">
+          <div className="text-foreground">Failed to restore chat.</div>
+          <div className="break-words text-xs text-muted-foreground">{rehydrateError}</div>
+        </div>
+        <Button type="button" variant="outline" size="sm" onClick={retryRehydrate}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
+
+  if (isRestoringChat && !(session && (autoResumeActive || adoptedLaunch))) {
+    return <ChatRestorePreload />
+  }
+
+  if (!session) {
+    if (isOpeningHistory || hasHistoryEntry || isLaunchPlaceholderSessionId(sessionId)) {
+      return <ChatRestorePreload />
+    }
+    // Corpse tab: the tab outlived its session (failed launch, pruned history).
+    // Offer an explicit way out instead of a dead-end label.
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        <div className="max-w-md space-y-1 px-6 text-center">
+          <div className="text-foreground">This chat is unavailable.</div>
+          <div className="text-xs text-muted-foreground">
+            The session no longer exists. Close this tab, or open another chat from history.
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => useWorkspaceStore.getState().removeTab(agentChatTabId(sessionId))}
+        >
+          Close tab
+        </Button>
+      </div>
+    )
+  }
+
+  const isClosed = session.status === 'closed'
+  // No add while the composer is unmounted (stopped chat, or a question replaces it).
+  const composerHidden =
+    (isClosed && !isResumableStop) ||
+    (!isClosed && (pendingElicitation || pendingQuestion || pendingMcpInstall))
+  const showBrowserConsentCard =
+    pendingBrowserConsent != null && !isClosed && !stripHosting && !overlayOpen
+  // Failed launches keep the Retry affordance even without a user prompt in
+  // the transcript (the retry relaunches without re-sending).
+  const isFailedLaunch = session.status === 'error' && Boolean(session.launchConfigId)
+  const canOfferRetry = (canRetryLastUserTurn || isFailedLaunch) && !sessionTurnBusy(session)
+  // The error notice's "Resume chat" for a stopped chat whose resume failed
+  // reopens without re-sending, so it needs no user turn in the transcript.
+  const isClosedResumeFailure =
+    isClosed && !discoveredReopenContext && isResumeFailureError(session.lastError)
+  const canOfferNoticeRetry = (canOfferRetry || isClosedResumeFailure) && !sessionTurnBusy(session)
+  const retryDiscoveredReopen = discoveredReopenContext
+    ? () => {
+        void openDiscoveredSession(
+          discoveredReopenContext.agentId,
+          sessionId,
+          discoveredReopenContext.cwd,
+          discoveredReopenContext.projectId
+        ).catch(() => {
+          toast.error('Could not open that chat. Try again.')
+        })
+      }
+    : undefined
+  const codexSignedOut = session.lastError === CODEX_CLI_SIGNED_OUT_MESSAGE
+  // A crashed chat keeps its error and Retry: the retained limit state may be
+  // older than the crash, so only a live chat lets the limit dock take over.
+  const atUsageLimit = atRetainedUsageLimit && session.status !== 'error'
+  const activeError =
+    !codexSignedOut && session.lastError && session.lastError !== dismissedError
+      ? formatAcpAgentError(session.lastError)
+      : null
+  // The composer dock shows one notice at a time: a stopped chat (with the
+  // failed resume as its reason), else the usage limit, else a turn error.
+  const showStoppedNotice =
+    isClosed &&
+    !isResumableStop &&
+    !isOpeningHistory &&
+    !isLaunchingSession &&
+    !discoveredReopenContext &&
+    (hasHistoryEntry || codexSignedOut)
+  const errorNotice = (
+    <ChatErrorNotice
+      message={atUsageLimit ? null : activeError}
+      title={isClosed ? 'This chat stopped.' : undefined}
+      code={session.lastErrorCode}
+      data={session.lastErrorData}
+      onRetry={canOfferNoticeRetry ? handleRetry : undefined}
+      retryLabel={
+        !session.launchConfigId && (session.status === 'error' || session.status === 'closed')
+          ? 'Resume chat'
+          : 'Retry'
+      }
+      onDismiss={() => setDismissedError(session.lastError)}
+    />
+  )
+  const composerNotice = showStoppedNotice ? (
+    <StoppedChatDock
+      session={session}
+      codexSignedOut={codexSignedOut}
+      activeError={activeError}
+      retryResume={isClosedResumeFailure && activeError ? handleRetry : undefined}
+      onResume={resumeStoppedChat}
+    />
+  ) : atUsageLimit && !isClosed ? (
+    <>
+      <ClaudeLimitNotice sessionId={sessionId} />
+      <CodexLimitNotice sessionId={sessionId} />
+      <AntigravityLimitNotice sessionId={sessionId} />
+    </>
+  ) : (
+    errorNotice
+  )
+
+  const chat = (
+    // biome-ignore lint/a11y/noStaticElementInteractions: onFocus / onBlur only observe bubbled focus to track approval prompts; the root is not itself interactive
+    <div
+      ref={rootRef}
+      onFocus={onFocus}
+      onBlur={onBlur}
+      data-status-rail={statusRailShown && !isMobileShell ? 'shown' : undefined}
+      className="@container relative isolate flex h-full flex-col bg-terminal-bg"
+      // Story 5.3 (T2.1): apply OSK spacer as bottom padding so the sticky
+      // composer card stays visible above the on-screen keyboard. iOS Safari
+      // ignores `interactive-widget=resizes-content` (T3.1) — the layout
+      // viewport doesn't shrink, so we push the composer up manually. On
+      // Android Chrome 108+ with the meta, the layout viewport already
+      // shrinks; this spacer is a no-op (keyboardHeight mirrors visualViewport
+      // shrink, which is already accounted for by the shrunk h-full). The
+      // `showOskSpacer` gate ensures this only fires in the mobile web shell.
+      style={
+        showOskSpacer
+          ? { paddingBottom: `var(--termul-keyboard-height, ${osk.keyboardHeight}px)` }
+          : undefined
+      }
+    >
+      <ChatStartGlow show={isEmptyChat} reduced={reducedMotion} />
+      <PendingRestartBanner sessionId={sessionId} />
+      {isClosed && isOpeningHistory && !isLaunchingSession && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground ${STATUS_RAIL_GUTTER_X}`}
+        >
+          <Spinner size={12} decorative />
+          Resuming chat…
+        </div>
+      )}
+      {isClosed &&
+        !isOpeningHistory &&
+        !isLaunchingSession &&
+        discoveredReopenContext &&
+        session.lastError && (
+          <div
+            className={`flex items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs text-destructive ${STATUS_RAIL_GUTTER_X}`}
+          >
+            <span>Failed to restore agent chat.</span>
+            <button
+              type="button"
+              onClick={retryDiscoveredReopen}
+              className="inline-flex min-h-11 items-center rounded-md border border-destructive/40 px-3 text-xs font-medium transition-colors hover:bg-destructive/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:ring-offset-2 @[400px]:pointer-fine:min-h-10"
+            >
+              Retry restore
+            </button>
+          </div>
+        )}
+      {showTransportOverlay && (
+        <div
+          className="pointer-events-none absolute right-2 top-2 z-20 flex items-center gap-1.5 rounded-full border border-border/60 bg-background/80 px-2 py-1 text-xs text-muted-foreground shadow-sm backdrop-blur-sm"
+          role="status"
+          aria-live="polite"
+        >
+          <AgentConnectionLamp
+            connected={false}
+            reconnecting={!hostOffline}
+            hostOffline={hostOffline}
+            decorative
+            size={8}
+          />
+          <span>{hostOffline ? 'Host offline' : 'Reconnecting…'}</span>
+        </div>
+      )}
+      {!isMobileShell && statusRail}
+      <PlanPanel
+        key={`plan-${session.id}`}
+        entries={plan}
+        defaultCollapsed={isMobileShell}
+        forceCollapsed={compactDock}
+      />
+      {isMobileShell && (
+        // Phone: the rail floats over the transcript just below the plan bar.
+        // A zero-height anchor, so it takes no layout and no gutter.
+        <div data-status-rail-anchor="" className="relative h-0 shrink-0">
+          {statusRail}
+        </div>
+      )}
+      <ChatTimelineStage
+        isEmptyChat={isEmptyChat}
+        isMobileShell={isMobileShell}
+        reduced={reducedMotion}
+        hero={<ChatEmptyState sessionId={session.id} />}
+      >
+        <SkillFilesProvider projectRoot={skillsProjectRoot}>
+          <ChatTimelineView
+            sessionId={session.id}
+            isVisible={isVisible}
+            worktreeProgressId={session.worktreeProgressId}
+            showRunningIndicator={showRunningIndicator}
+            filePathContext={filePathContext}
+            onEditMessage={seedComposer}
+            onAddSelectionContext={composerHidden ? undefined : addSelectionContext}
+            onRetry={canOfferRetry ? handleRetry : undefined}
+          />
+        </SkillFilesProvider>
+      </ChatTimelineStage>
+      <ReloadChatConfirmDialog sessionId={sessionId} />
+      {showPromptReconcile && promptCommand && session.activeTurn && (
+        // AD-6: the host has not yet confirmed the last prompt (the connection
+        // dropped before the reply). Not an error — the same turn id is resent, and
+        // the user can re-check it (same id; a new send only after a rejection).
+        // In flow above the composer so it never covers the transcript.
+        <div className={`${CHAT_GUTTER_X} pb-1 pt-2`}>
+          <div className="mx-auto w-full max-w-3xl">
+            <PromptReconcileNotice
+              state={promptCommand}
+              onRecheck={() => recheckPromptCommand(sessionId)}
+            />
+          </div>
+        </div>
+      )}
+      {/* Browser-automation consent (CAP-5): the in-chat card is the fallback
+          surface for any non-browser focus — mounted once so it shows both
+          next to the composer and while a structured question is pending.
+          The gate covers every suppression term so the strip, remote clients,
+          and closed sessions never leave an empty gutter block. */}
+      {!isClosed && drivesBrowser && (
+        <div className={`${CHAT_GUTTER_X} pt-2`}>
+          <div className="mx-auto w-full max-w-3xl">
+            <BrowserAgentIndicator sessionId={sessionId} />
+          </div>
+        </div>
+      )}
+      {!isClosed && drivesComu && (
+        <div className={`${CHAT_GUTTER_X} pt-2`}>
+          <div className="mx-auto w-full max-w-3xl">
+            <ComuAgentIndicator sessionId={sessionId} />
+          </div>
+        </div>
+      )}
+      {showBrowserConsentCard && (
+        <div className={`${CHAT_GUTTER_X} pb-2 pt-3`}>
+          <div className="mx-auto w-full max-w-3xl">
+            <BrowserConsentCard consent={pendingBrowserConsent} />
+          </div>
+        </div>
+      )}
+      {showComuConsentCard && pendingComuConsent != null && (
+        <div className={`${CHAT_GUTTER_X} pb-2 pt-3`}>
+          <div className="mx-auto w-full max-w-3xl">
+            <ComuConsentCard consent={pendingComuConsent} />
+          </div>
+        </div>
+      )}
+      {!isClosed && (
+        <ChatAutomationSuggestion sessionId={sessionId} projectId={session.projectId} />
+      )}
+      {/* Any pending agent prompt morphs the composer into the question
+          dialog — the composer and queued prompts all
+          hide until the prompt resolves. */}
+      {!isClosed && (pendingElicitation || pendingQuestion || pendingMcpInstall) ? (
+        <div ref={dockRef} data-chat-dock="true" className={dockClassName}>
+          {activeError && !atUsageLimit && (
+            <div className={`${CHAT_GUTTER_X} pt-3`}>
+              <div className={`mx-auto w-full max-w-3xl overflow-hidden ${COMPOSER_CARD_CLASS}`}>
+                {errorNotice}
+              </div>
+            </div>
+          )}
+          {pendingElicitation && (
+            <ElicitationPrompt
+              key={pendingElicitation.requestId}
+              request={pendingElicitation}
+              autoFocusHeading={isMobileShell && isVisible}
+            />
+          )}
+          {pendingPermission && (
+            <div className={`${CHAT_GUTTER_X} pb-2 pt-3`}>
+              <div className="mx-auto w-full max-w-3xl">
+                <PermissionPrompt
+                  permission={pendingPermission}
+                  embedded={false}
+                  isVisible={isVisible}
+                />
+              </div>
+            </div>
+          )}
+          {pendingMcpInstall && (
+            <McpInstallCard
+              key={pendingMcpInstall.requestId}
+              install={pendingMcpInstall}
+              projectId={session.projectId ?? null}
+            />
+          )}
+          {pendingQuestion && (
+            <AskUserQuestion
+              key={pendingQuestion.questionId}
+              question={pendingQuestion}
+              autoFocusFirstOption={isMobileShell && isVisible}
+            />
+          )}
+        </div>
+      ) : (
+        <div ref={dockRef} data-chat-dock="true" className={dockClassName}>
+          <ChatInputBar
+            session={composerSession ?? session}
+            projectRoot={skillsProjectRoot}
+            busy={sessionTurnBusy(session)}
+            disabled={olderReadOnly || (isClosed && !isResumableStop)}
+            notice={composerNotice}
+            noticeShown={
+              showStoppedNotice ||
+              (atUsageLimit && !isClosed) ||
+              (Boolean(activeError) && !atUsageLimit)
+            }
+            disabledPlaceholder={
+              olderReadOnly
+                ? 'This older chat is read-only'
+                : showStoppedNotice && !codexSignedOut
+                  ? 'Resume the chat to send a message'
+                  : undefined
+            }
+            controlsDisabled={isClosed}
+            onDraftStart={isResumableStop ? startAutoResume : undefined}
+            imageCapable={imageCapable}
+            embedCapable={embedCapable}
+            onSend={handleSend}
+            onSendBlocks={handleSendBlocks}
+            onCancel={handleCancel}
+            queue={promptQueue}
+            permission={pendingPermission && !isClosed ? pendingPermission : null}
+            onRemoveQueued={handleRemoveQueued}
+            onSendQueuedNow={handleSendQueuedNow}
+            onMoveQueued={handleMoveQueued}
+            onClearQueued={handleClearQueued}
+            commands={commands}
+            configOptions={armedOptions ? armedOptions.configOptions : session.configOptions}
+            modes={armedOptions ? armedOptions.modes : session.modes}
+            onSetConfig={handleSetConfig}
+            onSetMode={handleSetMode}
+            onSetModel={handleSetModel}
+            seedText={seed?.text}
+            seedNonce={seed?.nonce}
+            selectionContextInsert={contextInsert}
+            isVisible={isVisible}
+            startScreen={isEmptyChat}
+            worktree={
+              quickChat ? null : isEmptyChat ? (
+                <ChatStartContextRow
+                  session={composerSession ?? session}
+                  inFootRow={!isMobileShell}
+                  phone={isMobileShell}
+                />
+              ) : (
+                <ComposerWorktreeLabel session={composerSession ?? session} />
+              )
+            }
+          />
+          {/* Empty chat (desktop): the bottom part of the start block, the
+              launcher's layout rule (chat-start.tsx). The worktree pick lives
+              in the composer's foot row (Composer V2). Mobile keeps the
+              composer alone at the bottom. */}
+          <ChatStartFooter
+            show={isEmptyChat && !isMobileShell}
+            reduced={reducedMotion}
+            row={null}
+          />
+        </div>
+      )}
+    </div>
+  )
+
+  return (
+    <LiveSubagentSurface
+      sessionId={session.id}
+      agentId={session.agentId}
+      turnActive={session.activeTurn}
+      filePathContext={filePathContext}
+      isVisible={isVisible}
+    >
+      {chat}
+    </LiveSubagentSurface>
+  )
+}
