@@ -485,6 +485,12 @@ async fn tunnel_death_cannot_race_a_route_republication() {
         serde_json::to_value(crate::web::auth::routes::current(dir.path())).unwrap(),
         serde_json::json!([])
     );
+    state.publish_tunnel_routes(generation);
+    assert_eq!(
+        serde_json::to_value(crate::web::auth::routes::current(dir.path())).unwrap(),
+        serde_json::json!([]),
+        "a publication for the dead generation is refused"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -550,8 +556,9 @@ fn quick_exit_command() -> tokio::process::Command {
 
 #[cfg(target_os = "windows")]
 fn kill_child(pid: u32) {
+    let pid = pid.to_string();
     let status = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
+        .args(["/PID", pid.as_str(), "/F"])
         .status()
         .expect("taskkill runs");
     assert!(status.success(), "taskkill terminates the tunnel child");
