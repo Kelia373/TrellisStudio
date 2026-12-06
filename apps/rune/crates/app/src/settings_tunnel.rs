@@ -9,6 +9,8 @@ use crate::{State, settings_server::AboutFetch};
 
 #[derive(Default)]
 pub struct TunnelUi {
+    pub generation: u64,
+    pub share_generation: u64,
     pub next_poll: f64,
     pub status: Option<Value>,
     pub mode: usize,
@@ -61,6 +63,7 @@ impl State {
     }
     pub(crate) fn save_tunnel(&mut self) {
         if !self.tunnel_allowed() || self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.running || self.about.tunnel.load_failed { return; }
+        self.about.tunnel.generation += 1;
         self.about.tunnel.busy = true;
         self.about.tunnel.error = None;
         self.about.tunnel.success = false;
@@ -69,6 +72,7 @@ impl State {
     }
     fn request_tunnel_share(&mut self) {
         if self.tunnel_allowed() && !self.about.tunnel.share_pending && !self.about.tunnel.share_requested {
+            self.about.tunnel.share_generation = self.about.tunnel.generation;
             self.about.tunnel.share_pending = true;
             self.about.tunnel.share_requested = true;
             self.about_send(AboutFetch::TunnelShare, post("/server/tunnel/share", json!({})));
@@ -86,6 +90,7 @@ impl State {
         if saving { self.about.tunnel.busy = false; }
         if tag == AboutFetch::TunnelShare {
             self.about.tunnel.share_pending = false;
+            if self.about.tunnel.share_generation != self.about.tunnel.generation { self.about.tunnel.share_requested = false; return; }
             if result.is_err() { log::warn!("[TunnelAddress] share read failed"); return; }
         }
         let data = match result {
@@ -104,6 +109,7 @@ impl State {
         }
         if let Some(writes) = data["remoteWrites"].as_bool() { self.about.allow_writes = writes; }
         if tag == AboutFetch::TunnelStatus && self.about.tunnel.status.as_ref() != Some(&data) {
+            self.about.tunnel.generation += 1;
             self.about.tunnel.status = Some(data.clone());
             self.about.tunnel.share_requested = false;
             self.about.tunnel.stable_share = None;
