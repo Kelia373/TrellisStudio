@@ -447,19 +447,19 @@ async fn revoked_ws_device_fails_next_request_while_second_device_continues() {
     registry.revoke("revoked-device").unwrap();
     let denied = request(
         &mut first,
-        "cursor-one",
-        "get_session_cursor",
+        "sub-one",
+        "subscribe",
         json!({"sessionId":SESSION}),
     )
     .await;
     assert_eq!(
         denied,
-        json!({"id":"cursor-one","ok":false,"err":{"code":"DEVICE_REVOKED","message":"device authorization was revoked"}})
+        json!({"id":"sub-one","ok":false,"err":{"code":"DEVICE_REVOKED","message":"device authorization was revoked"}})
     );
     let surviving = request(
         &mut second,
-        "cursor-two",
-        "get_session_cursor",
+        "sub-two",
+        "subscribe",
         json!({"sessionId":SESSION}),
     )
     .await;
