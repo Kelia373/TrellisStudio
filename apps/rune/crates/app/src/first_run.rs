@@ -275,10 +275,26 @@ impl State {
         self.refresh_connect_link();
     }
 
+    /// React's resolved-policy coercion: unresolved and unrestricted answers stay as entered;
+    /// any other confirmed policy disables remote writes, and off also binds loopback.
+    pub(crate) fn coerce_remote_policy_answers(&mut self) {
+        let policy = self.first_run.remote_policy.as_deref();
+        if matches!(policy, None | Some("unresolved" | "unrestricted")) {
+            return;
+        }
+        if let Some(answers) = self.first_run.wizard.answers.as_mut() {
+            if policy == Some("off") {
+                answers.set_host(setup::LOOPBACK);
+            }
+            answers.allow_remote_writes = false;
+        }
+    }
+
     fn health_replied(&mut self, result: Result<Value, HttpError>) {
         match result {
             Ok(body) => {
                 self.first_run.remote_policy = Some(body["remotePolicy"].as_str().unwrap_or("unrestricted").to_owned());
+                self.coerce_remote_policy_answers();
                 let writes = if body["status"] == json!("ok") && body["allowRemoteWrites"] == json!(true) {
                     Writes::Admitted
                 } else {
@@ -411,7 +427,6 @@ impl State {
     }
 
     fn status_replied(&mut self, result: Result<Value, HttpError>) {
-        let w = &mut self.first_run.wizard;
         let parsed = result.ok().and_then(|data| {
             let answers = serde_json::from_value::<Answers>(data["defaults"].clone()).ok()?;
             Some((answers, data["configError"].as_str().map(str::to_owned)))
@@ -419,16 +434,20 @@ impl State {
         match parsed {
             Some((answers, config_error)) => {
                 let answers = answers.normalized();
-                w.port = TextEdit::new(&number_text(answers.port));
-                w.sessions_dir = TextEdit::new(&answers.sessions_dir);
-                w.projects_file = TextEdit::new(&answers.projects_file);
-                w.interval = TextEdit::new(&number_text(answers.update_interval_secs));
-                w.config_error = config_error;
-                w.answers = Some(answers);
+                {
+                    let w = &mut self.first_run.wizard;
+                    w.port = TextEdit::new(&number_text(answers.port));
+                    w.sessions_dir = TextEdit::new(&answers.sessions_dir);
+                    w.projects_file = TextEdit::new(&answers.projects_file);
+                    w.interval = TextEdit::new(&number_text(answers.update_interval_secs));
+                    w.config_error = config_error;
+                    w.answers = Some(answers);
+                }
+                self.coerce_remote_policy_answers();
             }
             None => {
                 log::warn!("[first-run] setup answer load failed");
-                w.load_error = true;
+                self.first_run.wizard.load_error = true;
             }
         }
     }

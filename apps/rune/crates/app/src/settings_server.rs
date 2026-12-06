@@ -153,6 +153,7 @@ impl State {
         w.form_error = None;
         w.submitting = false;
         w.answers = Some(answers);
+        self.coerce_remote_policy_answers();
         self.about.lan_host = lan_host;
         self.about.config = Some(config);
         self.refresh_connect_link();
