@@ -1894,9 +1894,7 @@ async fn legacy_token_survives_unavailable_challenge_identity() {
     payload["token"] = json!("s3cret");
     peer.send_json(&json!({"id":"auth","type":"authenticate","payload":payload}));
     let reply = terminal_reply(&mut peer, "auth").await;
-    let credential = reply["data"]["credential"].as_str().expect("compat enrollment credential");
-    assert_eq!(credential.len(), 43);
-    assert_eq!(reply["data"].as_object().unwrap().len(), 1, "v1 reply changed beyond the additive credential: {reply}");
+    assert_eq!(reply, json!({"id":"auth","success":true,"data":{}}));
     assert_eq!(std::fs::read_to_string(dir.path().join("remote/identity.json")).unwrap(), "corrupt");
     task.abort();
 }
