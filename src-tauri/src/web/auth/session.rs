@@ -5,10 +5,17 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use subtle::ConstantTimeEq;
 use super::{challenge::{Challenge, now}, principal::{RemoteAuth, state_refusal}, registry::Device};
 
+struct Session {
+    bearer: String,
+    device_id: String,
+    expires_at: u64,
+    auth: Arc<RemoteAuth>,
+}
+
 #[derive(Default)]
 pub struct Sessions {
     challenges: Mutex<HashMap<String, Challenge>>,
-    sessions: Mutex<Vec<(String, String, u64, Arc<RemoteAuth>)>>,
+    sessions: Mutex<Vec<Session>>,
 }
 impl Sessions {
     pub fn challenge(&self, dir: std::path::PathBuf) -> Result<serde_json::Value, &'static str> {
@@ -36,9 +43,9 @@ impl Sessions {
         let token = B64.encode(bytes);
         let expires = now() + 300_000;
         let mut sessions = self.sessions.lock();
-        sessions.retain(|s| s.2 > now());
+        sessions.retain(|s| s.expires_at > now());
         if sessions.len() >= 4096 { return Err("AUTH_UNAVAILABLE"); }
-        sessions.push((token.clone(), device.id, expires, auth));
+        sessions.push(Session { bearer: token.clone(), device_id: device.id, expires_at: expires, auth });
         log::info!("Signed HTTP device session issued");
         Ok(serde_json::json!({"session":token,"expiresAt":expires}))
     }
@@ -47,10 +54,10 @@ impl Sessions {
     }
     fn resolve_at(&self, token: &str, time: u64) -> Result<Device, &'static str> {
         let sessions = self.sessions.lock();
-        let entry = sessions.iter().find(|s| bool::from(s.0.as_bytes().ct_eq(token.as_bytes()))).ok_or("UNAUTHORIZED")?;
-        if time >= entry.2 { return Err("AUTH_EXPIRED"); }
-        if let Some((code, _)) = state_refusal(entry.3.live_state(&entry.1)) { return Err(code); }
-        entry.3.device(&entry.1).ok_or("DEVICE_REVOKED")
+        let entry = sessions.iter().find(|s| bool::from(s.bearer.as_bytes().ct_eq(token.as_bytes()))).ok_or("UNAUTHORIZED")?;
+        if time >= entry.expires_at { return Err("AUTH_EXPIRED"); }
+        if let Some((code, _)) = state_refusal(entry.auth.live_state(&entry.device_id)) { return Err(code); }
+        entry.auth.device(&entry.device_id).ok_or("DEVICE_REVOKED")
     }
 }
 
