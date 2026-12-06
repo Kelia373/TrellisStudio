@@ -1173,8 +1173,8 @@ export type WsEventBatchFrame = {
 /**
  * The `type` of a `/ws` session log event. `gap` and `heartbeat` name the
  * top-level delivery frames. The host publishes every session-scoped ACP
- * event, so this list also holds the nine types after `heartbeat` that the
- * hand-written `WS_EVENT_TYPES` lacks.
+ * event, so this list also holds the relay-level types after `heartbeat`
+ * that the hand-written `WS_EVENT_TYPES` lacks.
  */
 export type WsEventType =
   | 'agent_spawned'

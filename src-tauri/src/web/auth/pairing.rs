@@ -14,7 +14,7 @@ use crate::web::host_policy::RemotePolicy;
 use crate::web::ws::{Outbound, OutboundSender, SequencedEvent};
 
 use super::principal::{DevicePrincipal, RemoteAuth};
-use super::registry::{Access, Approval, Device};
+use super::registry::{Access, Approval, Device, DeviceRegistry};
 use troupe_protocol::ws::{DeviceAccess, DeviceApproval, DevicePairedEvent, DevicePublic};
 
 pub const PAIRING_TTL_MS: u64 = 120_000;
@@ -34,6 +34,8 @@ pub enum Error {
     RateLimited,
     PendingLimit,
     InvalidDeviceField,
+    Revoked,
+    NotApproved,
 }
 
 impl Error {
@@ -48,6 +50,8 @@ impl Error {
             Self::RateLimited => "PAIRING_RATE_LIMITED",
             Self::PendingLimit => "PAIRING_PENDING_LIMIT",
             Self::InvalidDeviceField => "PAIRING_INVALID_DEVICE",
+            Self::Revoked => "AUTH_REVOKED",
+            Self::NotApproved => "AUTH_NOT_APPROVED",
         }
     }
 }
@@ -109,6 +113,8 @@ impl PairingStore {
         self.codes
             .retain(|_, code| now.saturating_sub(code.expires_at) <= PAIRING_TTL_MS);
         self.recovery.retain(|_, recovery| recovery.expires_at > now);
+        self.peers
+            .retain(|_, bucket| now.saturating_sub(bucket.window_start) < RATE_WINDOW_MS);
     }
 
     fn admit_attempt(&mut self, peer: &str, now: u64) -> bool {
@@ -204,9 +210,26 @@ fn six_digits() -> Result<String, Error> {
     Ok(format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000))
 }
 
+fn hidden_unicode_control(c: char) -> bool {
+    matches!(
+        c,
+        // Zero-width spaces/joiners and directional marks.
+        '\u{200b}'..='\u{200f}'
+        // Directional embeddings and overrides.
+        | '\u{202a}'..='\u{202e}'
+        // Word joiner, invisible operators, and directional isolates.
+        | '\u{2060}'..='\u{206f}'
+        // Soft hyphen, BOM/zero-width no-break space and Unicode tag characters.
+        | '\u{00ad}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
 fn validate_device_field(value: Option<&str>, limit: usize) -> Result<String, Error> {
     let value = value.ok_or(Error::InvalidDeviceField)?;
-    if value.is_empty() || value.chars().count() > limit || value.chars().any(char::is_control) {
+    if value.is_empty()
+        || value.chars().count() > limit
+        || value.chars().any(|c| c.is_control() || hidden_unicode_control(c))
+    {
         return Err(Error::InvalidDeviceField);
     }
     Ok(value.to_string())
@@ -308,6 +331,12 @@ impl RemoteAuth {
                 .find(|device| device.id == recovery.device_id)
                 .cloned()
                 .ok_or(Error::InvalidCode)?;
+            if device.revoked {
+                return Err(Error::Revoked);
+            }
+            if matches!(device.approval, Approval::Rejected) {
+                return Err(Error::NotApproved);
+            }
             return Ok(PairingRedemption {
                 device,
                 credential: recovery.credential.clone(),
@@ -351,8 +380,23 @@ impl RemoteAuth {
         };
         let mut next = registry.clone();
         next.devices.push(device.clone());
-        next.save(&self.dir).map_err(|_| Error::Unavailable)?;
-        *registry = next;
+        if next.save(&self.dir).is_err() {
+            // The atomic writer can report an error after its rename has
+            // already landed (for example while syncing the parent). Treat a
+            // visible post-write device as committed; otherwise this retry
+            // path could mint a second device for the same one-time code.
+            let persisted = DeviceRegistry::load(&self.dir).map_err(|_| Error::Unavailable)?;
+            if !persisted.devices.iter().any(|stored| {
+                stored.id == device.id
+                    && stored.public_spki == device.public_spki
+                    && stored.credential_hash == device.credential_hash
+            }) {
+                return Err(Error::Unavailable);
+            }
+            *registry = persisted;
+        } else {
+            *registry = next;
+        }
         entry.consumed = true;
         pairing.recovery.insert(
             hash,
@@ -373,15 +417,16 @@ impl RemoteAuth {
         })
     }
 
-    /// Register a `/ws` trust-administrator socket for pairing notices. The
-    /// guard removes the registration when the connection state drops.
+    /// Register a signed or host-local `/ws` socket for later pairing notices.
+    /// Live access is checked when a notice is emitted; the guard removes the
+    /// registration when the connection state drops.
     pub(crate) fn register_trust_socket(
         self: &std::sync::Arc<Self>,
         connection_id: String,
         principal: DevicePrincipal,
         outbound: OutboundSender,
     ) -> Option<TrustSocketRegistration> {
-        if !can_create_pairing(&principal) {
+        if matches!(principal, DevicePrincipal::Legacy { .. }) {
             return None;
         }
         let outbound = outbound.with_connection_label(connection_id.clone());
@@ -402,9 +447,11 @@ impl RemoteAuth {
         })
         .expect("device paired event serializes");
         let event = SequencedEvent::new(None, 0, "device.paired", payload);
-        let mut sockets = self.trust_sockets.lock();
-        sockets.retain(|socket| {
-            let eligible = match &socket.principal {
+        let targets: Vec<OutboundSender> = self
+            .trust_sockets
+            .lock()
+            .iter()
+            .filter(|socket| match &socket.principal {
                 DevicePrincipal::HostLocal { .. } => true,
                 DevicePrincipal::Device { device_id, .. } => self.device(device_id).is_some_and(|device| {
                     matches!(device.access, Access::FullControl)
@@ -412,13 +459,22 @@ impl RemoteAuth {
                         && !device.revoked
                 }),
                 DevicePrincipal::Legacy { .. } => false,
-            };
-            eligible
-                && socket
-                    .outbound
-                    .try_enqueue(Outbound::Event(event.clone()))
-                    != crate::web::ws::EnqueueOutcome::Closed
-        });
+            })
+            .map(|socket| socket.outbound.clone())
+            .collect();
+        for outbound in targets {
+            let event = event.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = outbound.enqueue(Outbound::Event(event)).await;
+                });
+            } else {
+                // Synchronous unit authentication has no socket audience in
+                // practice; if one is ever registered there, keep this a
+                // best-effort push rather than panicking outside Tokio.
+                let _ = outbound.try_enqueue(Outbound::Event(event));
+            }
+        }
     }
 }
 

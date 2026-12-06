@@ -594,6 +594,10 @@ impl RemoteServerState {
             // `/server/config` reconfigure routes or a `setupRequired`
             // health flag (gh-1105) — `server_admin` stays `None`.
             None,
+            // Signed device state belongs with the desktop bearer token in
+            // `app_data_dir`; the desktop channel carrier uses the same dir,
+            // so a host-local pairing code is redeemable on this listener.
+            Some(data.data_dir.clone()),
         )
         .await
         .map_err(|e| format!("Failed to start remote server: {}", e))?;

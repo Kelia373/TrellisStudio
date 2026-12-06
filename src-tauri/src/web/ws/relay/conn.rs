@@ -170,7 +170,9 @@ pub(in crate::web::ws) struct HandlerEnv {
     pub(in crate::web::ws) identity: Arc<OnceLock<ClientIdentity>>,
     /// The device/host principal resolved by authenticate.
     pub(in crate::web::ws) principal: Arc<OnceLock<DevicePrincipal>>,
-    /// State dir of the shared remote-device authenticator, when this host has one.
+    /// The host runtime that lazily retains the shared remote-device authenticator.
+    pub(in crate::web::ws) connections: crate::web::connection_runtime::ConnectionRuntime,
+    /// Signed-state dir carried by a legacy token gate when the runtime has none.
     pub(in crate::web::ws) remote_auth_dir: Option<std::path::PathBuf>,
     pub(in crate::web::ws) browser_principal: Arc<OnceLock<String>>,
     /// The carrier the connection arrived on (the desktop's `store_*` requests
@@ -201,11 +203,11 @@ impl HandlerEnv {
             store: state.store.clone(),
             identity: Arc::clone(&conn.identity),
             principal: Arc::clone(&conn.principal_shared),
+            connections: state.connections.clone(),
             remote_auth_dir: state
-                .connections
-                .remote_auth_dir()
-                .cloned()
-                .or_else(|| state.web_auth.as_ref().and_then(|auth| auth.challenge_dir.get().cloned())),
+                .web_auth
+                .as_ref()
+                .and_then(|auth| auth.challenge_dir.get().cloned()),
             browser_principal: Arc::clone(&conn.browser_principal),
             carrier: conn.access.carrier(),
             web_auth: state.web_auth.clone(),
@@ -215,12 +217,14 @@ impl HandlerEnv {
         }
     }
 
-    /// Open the shared remote-device authenticator for this host, if the host
-    /// carries remote identity state.
+    /// Open the shared remote-device authenticator when a trust operation
+    /// needs it. The runtime retains that service for the host lifetime.
     pub(in crate::web::ws) fn remote_auth(&self) -> Option<Arc<RemoteAuth>> {
-        self.remote_auth_dir
-            .clone()
-            .and_then(|dir| RemoteAuth::shared(dir).ok())
+        self.connections.remote_auth().or_else(|| {
+            self.remote_auth_dir
+                .clone()
+                .and_then(|dir| RemoteAuth::shared(dir).ok())
+        })
     }
 }
 
@@ -515,11 +519,7 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     if signed.is_some() {
         conn.remote_auth = conn.challenge.as_ref().map(|challenge| challenge.remote_auth());
     }
-    let trust_principal = conn
-        .principal
-        .as_ref()
-        .filter(|principal| crate::web::auth::pairing::can_create_pairing(principal))
-        .cloned();
+    let trust_principal = conn.principal.as_ref().cloned();
     if let (Some(principal), Some(auth)) = (trust_principal, env.remote_auth()) {
         conn.trust_registration = auth.register_trust_socket(
             conn.access.connection_id().to_string(),

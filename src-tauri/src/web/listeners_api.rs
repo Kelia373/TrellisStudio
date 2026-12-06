@@ -283,6 +283,7 @@ impl Listeners {
             false,
             Some(Arc::clone(&auth)),
             None,
+            Some(parts.state_dir.clone()),
         )
         .await
         .map_err(|error| LanBindError::from_serve_error(port, error))?;

@@ -53,7 +53,9 @@ fn signed_payload(challenge: &Value, secret: &str, key: &TestKey, pairing: bool)
 }
 
 fn redeem_with_challenge(dir: &std::path::Path, code: &str, key: &TestKey) -> Result<(Device, troupe_protocol::ws::DeviceAuthenticateReply), crate::web::auth::challenge::Error> {
-    let mut challenge = Challenge::new(dir.to_path_buf(), "ws").unwrap();
+    let mut challenge = Challenge::new(dir.to_path_buf(), "ws")
+        .unwrap()
+        .with_policy_for_test(RemotePolicy::Unrestricted);
     let payload = signed_payload(&challenge.payload(), code, key, true);
     challenge.authenticate(&payload)
 }
@@ -114,6 +116,23 @@ fn redeem_once_recovers_same_key_and_credential_then_authenticates() {
     let error = redeem_with_challenge(dir.path(), &grant.code, &other).unwrap_err();
     assert_eq!(error, crate::web::auth::challenge::Error::Pairing(Error::WrongKey));
     assert_eq!(DeviceRegistry::load(dir.path()).unwrap().devices.len(), 1);
+}
+
+#[test]
+fn same_key_recovery_rechecks_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let grant = auth
+        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    let redemption = auth
+        .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    auth.revoke(&redemption.device.id).unwrap();
+    assert_eq!(
+        auth.redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 3_000, RemotePolicy::Unrestricted).unwrap_err(),
+        Error::Revoked
+    );
 }
 
 #[test]
@@ -215,6 +234,18 @@ fn device_field_limits_are_literal() {
     let long_platform = "x".repeat(41);
     assert_eq!(
         auth.redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some(&long_platform), "peer", 2_000, RemotePolicy::Unrestricted).unwrap_err(),
+        Error::InvalidDeviceField
+    );
+    assert_eq!(
+        auth.redeem_pairing(&grant.code, KEY, Some("Alice\u{202e} phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted).unwrap_err(),
+        Error::InvalidDeviceField
+    );
+    assert_eq!(
+        auth.redeem_pairing(&grant.code, KEY, Some("Alice\u{200b}phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted).unwrap_err(),
+        Error::InvalidDeviceField
+    );
+    assert_eq!(
+        auth.redeem_pairing(&grant.code, KEY, Some("Alice\u{00ad}phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted).unwrap_err(),
         Error::InvalidDeviceField
     );
 }

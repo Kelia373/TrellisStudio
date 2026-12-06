@@ -613,9 +613,7 @@ async fn ungated_loopback_ws_host_sends_auth_challenge() {
 // ---- one-time pairing -------------------------------------------------------
 
 fn attach_pairing_route(host: &Host, dir: &std::path::Path) {
-    let scratch = tempfile::tempdir().unwrap();
-    let store_path = scratch.path().join("store.json");
-    std::mem::forget(scratch);
+    let store_path = dir.join("pairing-listeners-store.json");
     let store = Arc::new(WebStore::open(store_path, StorePolicy::default()).unwrap());
     let listeners = Arc::new(crate::web::listeners_api::Listeners::new(
         crate::web::listeners_api::ListenerParts {
@@ -712,7 +710,9 @@ async fn pairing_create_permission_matrix_and_url_shape() {
 
     let mut full = Peer::open(&host);
     authenticate_signed(&mut full, dir.path(), "full-device", "full-credential", crate::web::auth::registry::Access::FullControl).await;
+    let before_create = crate::web::auth::challenge::now();
     let created = request(&mut full, "pair-create", "pairing.create", json!({"access":"full-control"})).await;
+    let after_create = crate::web::auth::challenge::now();
     assert_eq!(created["ok"], true, "full-control create refused: {created}");
     let url = created["payload"]["url"].as_str().unwrap();
     assert!(url.starts_with("https://pair.example/app/#pair="), "{url}");
@@ -720,9 +720,11 @@ async fn pairing_create_permission_matrix_and_url_shape() {
     assert!(url.contains("&key="), "{url}");
     assert!(!url.contains("legacy-secret"), "{url}");
     assert_eq!(pairing_code(url).len(), 43);
-    let issued_at = crate::web::auth::challenge::now();
     let expires_at = created["payload"]["expiresAt"].as_u64().unwrap();
-    assert!((issued_at + 119_000..=issued_at + 120_000).contains(&expires_at), "{expires_at} vs {issued_at}");
+    assert!(
+        (before_create + 120_000..=after_create + 120_000).contains(&expires_at),
+        "{expires_at} outside {before_create}..={after_create} + TTL"
+    );
 
     let mut host_local = ChannelPeer::open(&host);
     authenticate(&mut host_local).await;
@@ -753,6 +755,56 @@ async fn pairing_create_permission_matrix_and_url_shape() {
     assert_eq!(request(&mut pending_wire, "pending-auth", "authenticate", pending.payload(&challenge["payload"])).await["ok"], true);
     let denied_pending = request(&mut pending_wire, "pending-create", "pairing.create", json!({"access":"view-only"})).await;
     assert_eq!(denied_pending["err"]["code"], "DEVICE_PENDING");
+}
+
+
+#[tokio::test(start_paused = true)]
+async fn host_local_pairing_code_survives_create_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = pairing_host(dir.path());
+
+    let mut host_local = ChannelPeer::open(&host);
+    authenticate(&mut host_local).await;
+    let created = request(&mut host_local, "host-create", "pairing.create", json!({"access":"full-control"})).await;
+    assert_eq!(created["ok"], true, "host-local create refused: {created}");
+    let code = pairing_code(created["payload"]["url"].as_str().unwrap()).to_string();
+
+    // Host-local IPC has no signed challenge of its own. The service must be
+    // held by the host runtime, not by this request handler, or the in-memory
+    // code dies before the remote device can redeem it.
+    let key = PairingClientKey::new();
+    let mut enrollee = Peer::open(&host);
+    let challenge = enrollee.wait_event("authChallenge").await;
+    let enrolled = request(&mut enrollee, "enroll", "authenticate", key.payload(&challenge["payload"], &code)).await;
+    assert_eq!(enrolled["ok"], true, "host-local pairing code did not survive: {enrolled}");
+    assert_eq!(enrolled["payload"]["device"]["access"], "full-control");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pairing_create_and_notices_recheck_live_device_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = pairing_host(dir.path());
+
+    let mut admin = Peer::open(&host);
+    authenticate_signed(&mut admin, dir.path(), "live-admin", "live-admin-credential", crate::web::auth::registry::Access::FullControl).await;
+    let created = request(&mut admin, "before-downgrade", "pairing.create", json!({"access":"full-control"})).await;
+    assert_eq!(created["ok"], true, "approved full-control create refused: {created}");
+    let code = pairing_code(created["payload"]["url"].as_str().unwrap()).to_string();
+
+    let auth = crate::web::auth::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    auth.approve("live-admin", crate::web::auth::registry::Access::ViewOnly).unwrap();
+    let denied = request(&mut admin, "after-downgrade", "pairing.create", json!({"access":"full-control"})).await;
+    assert_eq!(denied["err"]["code"], "PAIRING_NOT_AUTHORIZED", "{denied}");
+
+    // A downgrade also removes the already-open socket from future pairing
+    // notices, even though the device remains connected.
+    let key = PairingClientKey::new();
+    let mut enrollee = Peer::open(&host);
+    let challenge = enrollee.wait_event("authChallenge").await;
+    let enrolled = request(&mut enrollee, "enroll", "authenticate", key.payload(&challenge["payload"], &code)).await;
+    assert_eq!(enrolled["ok"], true, "pre-downgrade code refused: {enrolled}");
+    admin.read_for(Duration::from_millis(100)).await;
+    assert!(admin.events_of("device.paired").is_empty(), "downgraded admin received a trust notice");
 }
 
 #[tokio::test(start_paused = true)]

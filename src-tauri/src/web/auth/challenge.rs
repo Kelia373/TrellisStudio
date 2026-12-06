@@ -46,6 +46,7 @@ pub struct Challenge {
     nonce: String,
     expires: u64,
     consumed: bool,
+    policy_override: Option<super::super::host_policy::RemotePolicy>,
 }
 impl Challenge {
     pub fn new(dir: PathBuf, carrier: &str) -> Result<Self, Error> {
@@ -57,11 +58,17 @@ impl Challenge {
         let host = auth.host().clone();
         let mut bytes = [0; 32];
         getrandom::getrandom(&mut bytes).map_err(|_| Error::Unavailable)?;
-        Ok(Self { host, auth, carrier: carrier.into(), peer: peer.into(), nonce: B64.encode(bytes), expires: now() + 30_000, consumed: false })
+        Ok(Self { host, auth, carrier: carrier.into(), peer: peer.into(), nonce: B64.encode(bytes), expires: now() + 30_000, consumed: false, policy_override: None })
     }
     pub fn payload(&self) -> Value { json!({"version":2,"hostId":self.host.id,"publicSpki":self.host.public_spki,"nonce":self.nonce,"expiresAt":self.expires,"carrier":self.carrier}) }
     pub fn remote_auth(&self) -> std::sync::Arc<RemoteAuth> {
         std::sync::Arc::clone(&self.auth)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_policy_for_test(mut self, policy: super::super::host_policy::RemotePolicy) -> Self {
+        self.policy_override = Some(policy);
+        self
     }
 
     pub fn authenticate(&mut self, payload: &Value) -> Result<(Device, DeviceAuthenticateReply), Error> {
@@ -145,7 +152,7 @@ impl Challenge {
             p["platform"].as_str(),
             &self.peer,
             time,
-            crate::web::host_policy::current(),
+            self.policy_override.unwrap_or_else(crate::web::host_policy::current),
         )?;
         log::info!("Remote pairing redemption accepted");
         Ok((redemption.device, redemption.credential, redemption.approval_code, redemption.recovered))

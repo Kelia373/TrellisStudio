@@ -116,6 +116,7 @@ pub use ws::{AppState, HistoryMode, ReliabilityTier, RuntimePolicy, SequencedEve
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -325,6 +326,7 @@ pub async fn serve(
         false,
         web_auth,
         server_admin,
+        None,
     )
     .await?;
 
@@ -465,6 +467,7 @@ pub async fn serve_router(
     shared_live_writes_denied: bool,
     web_auth: Option<Arc<auth::WebAuth>>,
     server_admin: Option<server_config_file::ServerAdminContext>,
+    remote_auth_dir: Option<PathBuf>,
 ) -> Result<(SocketAddr, JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>> {
     let bind_addr = cfg.bind_addr().ok_or_else(|| {
         format!(
@@ -518,8 +521,13 @@ pub async fn serve_router(
         }
     }
     // AD-19: one shutdown handle + overflow tolerance for every socket this
-    // host upgrades.
-    let connections = ConnectionRuntime::from_config(&cfg);
+    // host upgrades. Remote listeners may override the device-identity state
+    // dir: desktop shared-live keeps it in the desktop data dir rather than
+    // the standalone service-account dir.
+    let connections = remote_auth_dir.map_or_else(
+        || ConnectionRuntime::from_config(&cfg),
+        |dir| ConnectionRuntime::new(cfg.overflow_tolerance).with_remote_auth_dir(dir),
+    );
     // A serve start is a new host epoch for the watch hub: a client that sees
     // the epoch change rebuilds its watched state from a fresh full-state frame.
     ws_relay.watches().renew_epoch();

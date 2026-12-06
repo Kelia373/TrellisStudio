@@ -155,7 +155,11 @@ fn every_ws_reply_round_trips() {
         match round_trip::<WsReply>(&label, frame) {
             WsReply::Ok(reply) => {
                 if let Some(body) = &reply.payload {
-                    let request = name.split('.').next().unwrap_or(name);
+                    let request = if WsRequestType::ALL.iter().any(|kind| kind.as_str() == name) {
+                        name.as_str()
+                    } else {
+                        name.split('.').next().unwrap_or(name)
+                    };
                     check_reply_payload(request, &label, body);
                 }
             }
