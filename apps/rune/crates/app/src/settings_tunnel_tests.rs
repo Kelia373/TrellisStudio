@@ -240,3 +240,14 @@ fn tunnel_tick_requests_runtime_deadline() {
     assert_eq!(wakes, vec![3.0]);
     assert_eq!(s.about.sent.len(), 2);
 }
+
+#[test]
+fn project_settings_after_about_requests_no_poll_or_wake() {
+    let mut s = loaded();
+    s.settings_ui.page = Some("about");
+    s.overlays.open(crate::settings_view::APP);
+    s.close_settings();
+    s.overlays.open(crate::project_settings::PROJECT);
+    s.tunnel_tick(|_| panic!("closed App settings must not schedule polling"));
+    assert!(s.about.sent.is_empty());
+}
