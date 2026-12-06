@@ -851,10 +851,12 @@ export type WebTerminalEventPayload =
       type: 'exit_code_changed'
     }
 
-/** Any frame the host writes on `/terminal/ws`. */
+/**
+ * Terminal session frames. Additive host control messages use dedicated types
+ * so existing clients can adopt them without changing exhaustive matches.
+ */
 export type WebTerminalFrame =
   | WebTerminalAuthChallenge
-  | WebTerminalRoutesChanged
   | WebTerminalReply
   | WebTerminalDataFrame
   | WebTerminalReplayFrame

@@ -1941,9 +1941,6 @@
           "$ref": "#/$defs/WebTerminalAuthChallenge"
         },
         {
-          "$ref": "#/$defs/WebTerminalRoutesChanged"
-        },
-        {
           "$ref": "#/$defs/WebTerminalReply"
         },
         {
@@ -1959,7 +1956,7 @@
           "$ref": "#/$defs/WebTerminalEventFrame"
         }
       ],
-      "description": "Any frame the host writes on `/terminal/ws`."
+      "description": "Terminal session frames. Additive host control messages use dedicated types\nso existing clients can adopt them without changing exhaustive matches."
     },
     "WebTerminalGapFrame": {
       "description": "The output stream lagged and lost chunks after `lastSeq`.",

@@ -1536,7 +1536,7 @@
     }
   },
   {
-    "file": "terminal-frame.json",
+    "file": "terminal-control-frame.json",
     "name": "routes.changed",
     "_handwritten": true,
     "source": "src-tauri/src/web/auth/routes.rs advertised route updates",

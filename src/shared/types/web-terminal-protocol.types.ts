@@ -85,7 +85,6 @@ export type WebTerminalReply<T = unknown> =
 
 export type WebTerminalFrame<T = unknown> =
   | import('./generated/protocol').WebTerminalAuthChallenge
-  | import('./generated/protocol').WebTerminalRoutesChanged
   | WebTerminalReply<T>
   | WebTerminalDataFrame
   | WebTerminalReplayFrame

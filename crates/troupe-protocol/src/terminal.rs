@@ -205,12 +205,12 @@ pub enum WebTerminalEventPayload {
     },
 }
 
-/// Any frame the host writes on `/terminal/ws`.
+/// Terminal session frames. Additive host control messages use dedicated types
+/// so existing clients can adopt them without changing exhaustive matches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WebTerminalFrame {
     AuthChallenge(WebTerminalAuthChallenge),
-    RoutesChanged(WebTerminalRoutesChanged),
     Reply(WebTerminalReply),
     Data(WebTerminalDataFrame),
     Replay(WebTerminalReplayFrame),

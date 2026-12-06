@@ -148,7 +148,8 @@ const FILE_TYPES: Array<[string, string]> = [
   ['ws-watch.json', 'WsServerFrame'],
   ['terminal-request.json', 'WebTerminalRequest'],
   ['terminal-reply.json', 'WebTerminalFrame'],
-  ['terminal-frame.json', 'WebTerminalFrame']
+  ['terminal-frame.json', 'WebTerminalFrame'],
+  ['terminal-control-frame.json', 'WebTerminalRoutesChanged']
 ]
 
 describe('troupe-protocol fixtures', () => {
