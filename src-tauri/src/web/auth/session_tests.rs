@@ -49,3 +49,17 @@ fn view_only_access_is_live_and_nonce_is_single_use() {
     assert_eq!(sessions.issue(&payload).unwrap_err(), "AUTH_INVALID_SECRET");
     assert_eq!(sessions.issue(&payload).unwrap_err(), "AUTH_REPLAY");
 }
+
+#[test]
+fn successful_signed_exchange_consumes_nonce() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = Sessions::default();
+    sessions.challenge(dir.path().into()).unwrap();
+    let device = register_signed_test_device(dir.path(), "device", "credential", Approval::Approved);
+    let mut challenge = sessions.challenge(dir.path().into()).unwrap();
+    challenge["carrier"] = serde_json::json!("http");
+    let mut payload = device.payload(&challenge);
+    payload["nonce"] = challenge["nonce"].clone();
+    assert!(sessions.issue(&payload).is_ok());
+    assert_eq!(sessions.issue(&payload).unwrap_err(), "AUTH_REPLAY");
+}

@@ -12,9 +12,11 @@ fn token(auth: &WebAuth, dir: &std::path::Path, id: &str) -> String {
     auth.sessions.issue(&proof).unwrap()["session"].as_str().unwrap().into()
 }
 fn request(method: &str, token: &str) -> HttpRequest<Body> {
-    HttpRequest::builder().method(method).uri("/fs/test")
+    let mut request = HttpRequest::builder().method(method).uri("/fs/test")
         .header("authorization", format!("Bearer {token}"))
-        .body(Body::empty()).unwrap()
+        .body(Body::empty()).unwrap();
+    request.extensions_mut().insert(ConnectInfo("192.0.2.1:8080".parse::<SocketAddr>().unwrap()));
+    request
 }
 
 #[tokio::test]
@@ -29,7 +31,7 @@ async fn sessions_read_write_revoke_and_preserve_legacy() {
     live.approve("viewer", Access::ViewOnly).unwrap();
     let read = path.clone();
     let write = path.clone();
-    let router = maybe_gate_api(Some(auth.clone()), capabilities::WriteFlags { allow_remote_writes: true, shared_live_writes_denied: false }, Router::new().route("/fs/test", get(move || async move { std::fs::read_to_string(read).unwrap() }).post(move || async move { std::fs::write(write, "after").unwrap(); "written" })));
+    let router = maybe_gate_api(Some(auth.clone()), None, capabilities::WriteFlags { allow_remote_writes: true, shared_live_writes_denied: false }, Router::new().route("/fs/test", get(move || async move { std::fs::read_to_string(read).unwrap() }).post(move || async move { std::fs::write(write, "after").unwrap(); "written" })));
     assert_eq!(router.clone().oneshot(request("GET", &viewer)).await.unwrap().status(), StatusCode::OK);
     assert_eq!(router.clone().oneshot(request("POST", &viewer)).await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");

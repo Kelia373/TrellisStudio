@@ -540,7 +540,7 @@ pub fn router(
     // a rejected origin does not reach a handler. Token checks still run
     // for every request this layer allows.
     host_allow::layer(
-        origin::layer(maybe_gate_api(state.web_auth.clone(), crate::web::capabilities::WriteFlags { allow_remote_writes, shared_live_writes_denied }, r), allowed_origins),
+        origin::layer(maybe_gate_api(state.web_auth.clone(), state.connections.remote_auth_dir().cloned(), crate::web::capabilities::WriteFlags { allow_remote_writes, shared_live_writes_denied }, r), allowed_origins),
         host_allow,
     )
     .with_state(state)
@@ -758,7 +758,7 @@ pub fn router_with_static(
         .layer(assets::static_compression_layer());
     let host_allow = HostAllowList::from_origins(&allowed_origins);
     host_allow::layer(
-        origin::layer(maybe_gate_api(web_auth.clone(), crate::web::capabilities::WriteFlags { allow_remote_writes, shared_live_writes_denied }, r), allowed_origins),
+        origin::layer(maybe_gate_api(web_auth.clone(), None, crate::web::capabilities::WriteFlags { allow_remote_writes, shared_live_writes_denied }, r), allowed_origins),
         host_allow,
     )
     .with_state({

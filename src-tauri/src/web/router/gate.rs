@@ -21,12 +21,19 @@ use crate::web::host_policy;
 /// non-API static/SPA paths) always pass — see [`web_auth_gate`]. Generic over
 /// the router's (still-missing) state type so both `router` and
 /// `router_with_static` can call it before `with_state`.
-pub(super) fn maybe_gate_api<S>(web_auth: Option<Arc<WebAuth>>, flags: capabilities::WriteFlags, r: Router<S>) -> Router<S>
+pub(super) fn maybe_gate_api<S>(web_auth: Option<Arc<WebAuth>>, remote_dir: Option<std::path::PathBuf>, flags: capabilities::WriteFlags, r: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    match web_auth {
-        Some(auth) => r.layer(middleware::from_fn_with_state((auth, flags), web_auth_gate)),
+    let legacy_gate = web_auth.is_some();
+    let auth = web_auth.or_else(|| remote_dir.as_ref().map(|_| Arc::new(WebAuth::new(
+        crate::web::auth::WebAuthToken::new("unused-ungated-http-authority").unwrap(),
+    ))));
+    match auth {
+        Some(auth) => {
+            if let Some(dir) = remote_dir { let _ = auth.challenge_dir.set(dir); }
+            r.layer(middleware::from_fn_with_state((auth, flags, legacy_gate), web_auth_gate))
+        }
         None => r,
     }
 }
@@ -109,7 +116,7 @@ fn presented_token(request: &Request) -> Option<String> {
 /// body mirrors the `IpcBody` failure shape (`{success, error, code}`) the
 /// renderer's REST helpers parse; the token is never logged or echoed.
 async fn web_auth_gate(
-    State((auth, flags)): State<(Arc<WebAuth>, capabilities::WriteFlags)>,
+    State((auth, flags, legacy_gate)): State<(Arc<WebAuth>, capabilities::WriteFlags, bool)>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -138,13 +145,14 @@ async fn web_auth_gate(
             Ok(value) => Json(value).into_response(),
             Err(code) => {
                 log::warn!("Signed HTTP session exchange refused: {code}");
-                (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response()
+                (match code { "METHOD_NOT_ALLOWED" => StatusCode::METHOD_NOT_ALLOWED, "REMOTE_POLICY_OFF" => StatusCode::FORBIDDEN, _ => StatusCode::UNAUTHORIZED }, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response()
             },
         };
     }
     if !requires_token(request.uri().path()) {
         return next.run(request).await;
     }
+    if !legacy_gate && presented_token(&request).is_none() { return next.run(request).await; }
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -169,7 +177,7 @@ async fn web_auth_gate(
     }
     let presented = presented_token(&request);
     if let Some(token) = presented.as_deref() {
-        if !auth.accepts(token) {
+        if !legacy_gate || !auth.accepts(token) {
             match auth.sessions.resolve(token) {
                 Ok(device) => {
                     if is_write_request(request.method(), request.uri().path())
@@ -190,8 +198,9 @@ async fn web_auth_gate(
             }
         }
     }
+    if !legacy_gate { return next.run(request).await; }
     match presented {
-        Some(token) if auth.accepts(&token) => {
+        Some(token) if legacy_gate && auth.accepts(&token) => {
             request.extensions_mut().insert(BearerVerified);
             next.run(request).await
         }

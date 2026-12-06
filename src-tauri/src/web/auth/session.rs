@@ -56,8 +56,15 @@ impl Sessions {
         let sessions = self.sessions.lock();
         let entry = sessions.iter().find(|s| bool::from(s.bearer.as_bytes().ct_eq(token.as_bytes()))).ok_or("UNAUTHORIZED")?;
         if time >= entry.expires_at { return Err("AUTH_EXPIRED"); }
-        if let Some((code, _)) = state_refusal(entry.auth.live_state(&entry.device_id)) { return Err(code); }
-        entry.auth.device(&entry.device_id).ok_or("DEVICE_REVOKED")
+        entry.auth.with_registry(|registry| {
+            let device = registry.devices.iter().find(|d| d.id == entry.device_id).ok_or("DEVICE_REVOKED")?;
+            if device.revoked { return Err("DEVICE_REVOKED"); }
+            match device.approval {
+                super::registry::Approval::Approved => Ok(device.clone()),
+                super::registry::Approval::Pending => Err("DEVICE_PENDING"),
+                super::registry::Approval::Rejected => Err("DEVICE_REJECTED"),
+            }
+        })
     }
 }
 
