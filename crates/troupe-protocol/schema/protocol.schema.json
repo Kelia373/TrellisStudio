@@ -565,6 +565,11 @@
         "platform": {
           "type": "string"
         },
+        "protocolVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "publicSpki": {
           "type": "string"
         },
@@ -578,11 +583,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "protocolVersion": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
         }
       },
       "required": ["protocolVersion", "version", "clientInstanceId"],
@@ -606,6 +606,12 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/Route"
+          },
+          "type": ["array", "null"]
         },
         "runtimePolicy": {
           "$ref": "#/$defs/AcpRuntimePolicy"
@@ -933,6 +939,31 @@
       },
       "required": ["claim"],
       "type": "object"
+    },
+    "Route": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/RouteKind"
+        },
+        "source": {
+          "$ref": "#/$defs/RouteSource"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": ["url", "kind", "source"],
+      "type": "object"
+    },
+    "RouteKind": {
+      "description": "Address transport advertised by the host.",
+      "enum": ["lan", "tailnet", "tunnel", "custom"],
+      "type": "string"
+    },
+    "RouteSource": {
+      "description": "Origin of a host route.",
+      "enum": ["advertised"],
+      "type": "string"
     },
     "SessionCapabilities": {
       "additionalProperties": true,
@@ -1650,6 +1681,19 @@
         }
       },
       "required": ["resync"],
+      "type": "object"
+    },
+    "WebTerminalAuthChallenge": {
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AuthChallenge"
+        },
+        "type": {
+          "const": "authChallenge",
+          "type": "string"
+        }
+      },
+      "required": ["type", "payload"],
       "type": "object"
     },
     "WebTerminalDataFrame": {
@@ -2787,19 +2831,6 @@
       },
       "required": ["type", "watch", "scope", "revision", "reset", "state"],
       "type": "object"
-    },
-    "WebTerminalAuthChallenge": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "authChallenge"
-        },
-        "payload": {
-          "$ref": "#/$defs/AuthChallenge"
-        }
-      },
-      "required": ["type", "payload"]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

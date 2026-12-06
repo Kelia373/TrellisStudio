@@ -514,6 +514,8 @@ pub struct DeviceAuthStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAuthenticateReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<Vec<Route>>,
     pub version: u32,
     pub host: AuthHost,
     pub device: AuthDevice,
@@ -524,4 +526,19 @@ pub struct DeviceAuthenticateReply {
     pub runtime_policy: Option<AcpRuntimePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<u32>,
+}
+
+wire_enum! {
+    /// Address transport advertised by the host.
+    pub enum RouteKind { Lan = "lan", Tailnet = "tailnet", Tunnel = "tunnel", Custom = "custom", }
+}
+wire_enum! {
+    /// Origin of a host route.
+    pub enum RouteSource { Advertised = "advertised", }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Route {
+    pub url: String,
+    pub kind: RouteKind,
+    pub source: RouteSource,
 }

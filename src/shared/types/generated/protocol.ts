@@ -278,11 +278,11 @@ export type DeviceAuthenticatePayload = {
   name?: string
   pairingCode?: string
   platform?: string
+  protocolVersion: number
   publicSpki?: string
   signature?: string
   token?: string
   version: number
-  protocolVersion: number
 }
 
 export type DeviceAuthenticateReply = {
@@ -291,6 +291,7 @@ export type DeviceAuthenticateReply = {
   historyMode?: HistoryMode
   host: AuthHost
   protocolVersion?: number
+  routes?: Array<Route> | null
   runtimePolicy?: AcpRuntimePolicy
   version: number
 }
@@ -424,6 +425,22 @@ export type RemoveProjectPayload = {
 export type RotatedClaim = {
   claim: string
 }
+
+export type Route = {
+  kind: RouteKind
+  source: RouteSource
+  url: string
+}
+
+/** Address transport advertised by the host. */
+export type RouteKind = 'lan' | 'tailnet' | 'tunnel' | 'custom'
+
+export const RouteKindValues = ['lan', 'tailnet', 'tunnel', 'custom'] as const
+
+/** Origin of a host route. */
+export type RouteSource = 'advertised'
+
+export const RouteSourceValues = ['advertised'] as const
 
 /** Which optional session methods the agent serves. */
 export type SessionCapabilities = {
@@ -734,8 +751,8 @@ export type WatchResyncDelta = {
 }
 
 export type WebTerminalAuthChallenge = {
-  type: 'authChallenge'
   payload: AuthChallenge
+  type: 'authChallenge'
 }
 
 /** One sequenced output chunk of an attached terminal. */
