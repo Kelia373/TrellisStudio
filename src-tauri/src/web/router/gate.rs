@@ -36,6 +36,7 @@ where
     match auth {
         Some(auth) => {
             let dir = remote_dir.or_else(|| auth.challenge_dir.get().cloned());
+            if let Some(dir) = &dir { crate::web::host_secrets::protect_auth_dir(dir); }
             r.layer(middleware::from_fn_with_state((auth, flags, legacy_gate, dir), web_auth_gate))
         }
         None => r,

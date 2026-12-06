@@ -30,7 +30,6 @@ impl Sessions {
     }
     pub fn challenge_for(&self, dir: std::path::PathBuf, peer: std::net::IpAddr) -> Result<serde_json::Value, &'static str> {
         Self::check_challenge_capacity(&mut self.challenges.lock(), peer)?;
-        crate::web::host_secrets::protect(&dir.join("remote"));
         let challenge = Challenge::new(dir, "http").map_err(|e| e.code())?;
         let payload = challenge.payload();
         let mut challenges = self.challenges.lock();
