@@ -637,7 +637,7 @@ fn attach_pairing_route(host: &Host, dir: &std::path::Path) {
 }
 
 fn pairing_host(dir: &std::path::Path) -> Host {
-    let mut host = signed_host(dir);
+    let mut host = completing_host();
     host.state.connections = crate::web::connection_runtime::ConnectionRuntime::default()
         .with_remote_auth_dir(dir.to_path_buf());
     attach_pairing_route(&host, dir);
