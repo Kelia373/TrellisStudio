@@ -5,9 +5,18 @@ import { connect } from 'node:net'
 
 const args = process.argv.slice(2)
 const at = args.indexOf('--port')
-if (at < 0 || !process.env.TROUPE_POLICY_SERVER_BIN)
-  throw new Error('server binary and port required')
+if (
+  at < 0 ||
+  !process.env.TROUPE_POLICY_SERVER_BIN ||
+  !['off', 'view-only', 'unrestricted'].includes(process.env.TROUPE_REMOTE_POLICY ?? '')
+)
+  throw new Error('server binary, port and valid TROUPE_REMOTE_POLICY required')
 const port = Number(args[at + 1])
+await new Promise<void>((resolve, reject) => {
+  const probe = createServer()
+  probe.once('error', reject)
+  probe.listen(port + 100, '127.0.0.1', () => probe.close(() => resolve()))
+})
 args[args.indexOf('--host') + 1] = '0.0.0.0'
 args[at + 1] = String(port + 100)
 const child = Bun.spawn([process.env.TROUPE_POLICY_SERVER_BIN, ...args], {
@@ -64,8 +73,9 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('close', () => upstream.destroy())
 })
 server.listen(port, '127.0.0.1')
-process.on('SIGTERM', () => {
+process.on('SIGTERM', async () => {
   child.kill()
   server.close()
+  await child.exited
   process.exit(0)
 })
