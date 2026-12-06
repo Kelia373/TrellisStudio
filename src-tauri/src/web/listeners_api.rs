@@ -175,7 +175,7 @@ impl From<String> for RemoteStartError {
 impl Listeners {
     #[must_use]
     pub fn new(parts: ListenerParts) -> Self {
-        let route_dir = ServerConfig::default().service_account_state_dir();
+        let route_dir = lan_config(0, &parts).service_account_state_dir();
         Self::with_auth_dir(parts, route_dir)
     }
 
