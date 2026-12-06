@@ -69,6 +69,39 @@ fn signed_receipts_advertise_routes_only_after_approval() {
 }
 
 #[test]
+fn relative_and_absolute_state_dirs_share_one_route_channel() {
+    let cwd = std::env::current_dir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("route-dir-")
+        .tempdir_in(&cwd)
+        .unwrap();
+    let relative = std::path::PathBuf::from(dir.path().file_name().unwrap());
+    let key = super::routes::source_key();
+    let receiver = super::routes::subscribe(dir.path());
+    super::routes::publish_source(
+        &relative,
+        key,
+        vec![normalized("https://relative.example.com", RouteKind::Custom).unwrap()],
+    );
+
+    assert_eq!(
+        serde_json::to_value(super::routes::current(dir.path())).unwrap(),
+        serde_json::json!([
+            {"url":"https://relative.example.com","kind":"custom","source":"advertised"}
+        ])
+    );
+    assert!(receiver.has_changed().unwrap());
+    let relative_auth = super::principal::RemoteAuth::shared(relative).unwrap();
+    let absolute_auth = super::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&relative_auth, &absolute_auth));
+    assert_eq!(
+        relative_auth.dir(),
+        super::principal::normalized_state_dir(dir.path())
+    );
+    super::routes::clear_source(key);
+}
+
+#[test]
 fn different_hosts_do_not_share_routes_or_notifications() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();

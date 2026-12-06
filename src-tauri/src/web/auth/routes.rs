@@ -15,7 +15,8 @@ fn state() -> &'static std::sync::Mutex<Routes> {
     STATE.get_or_init(Default::default)
 }
 fn channel(dir: &Path) -> watch::Sender<Vec<Route>> {
-    state().lock().unwrap().channels.entry(dir.to_path_buf()).or_insert_with(|| watch::channel(Vec::new()).0).clone()
+    let dir = super::principal::normalized_state_dir(dir);
+    state().lock().unwrap().channels.entry(dir).or_insert_with(|| watch::channel(Vec::new()).0).clone()
 }
 pub fn current(dir: &Path) -> Vec<Route> { channel(dir).borrow().clone() }
 pub fn subscribe(dir: &Path) -> watch::Receiver<Vec<Route>> { channel(dir).subscribe() }
@@ -24,10 +25,11 @@ pub fn clear_source(key: usize) {
     if let Some(dir) = dir { publish_source(&dir, key, Vec::new()); }
 }
 pub fn publish_source(dir: &Path, key: usize, routes: Vec<Route>) {
-    let channel = channel(dir);
+    let dir = super::principal::normalized_state_dir(dir);
+    let channel = channel(&dir);
     let mut state = state().lock().unwrap();
-    if routes.is_empty() { state.sources.remove(&key); } else { state.sources.insert(key, (dir.to_path_buf(), routes)); }
-    let mut routes: Vec<Route> = state.sources.values().filter(|(path, _)| path == dir).flat_map(|(_, routes)| routes.iter().cloned()).collect();
+    if routes.is_empty() { state.sources.remove(&key); } else { state.sources.insert(key, (dir.clone(), routes)); }
+    let mut routes: Vec<Route> = state.sources.values().filter(|(path, _)| path == &dir).flat_map(|(_, routes)| routes.iter().cloned()).collect();
     routes.sort_by(|a, b| a.url.cmp(&b.url));
     routes.dedup();
     channel.send_if_modified(|old| {
