@@ -520,11 +520,20 @@ pub struct PairingCreatePayload {
 
 /// `pairing.create` reply payload. `url` carries the one-time plaintext code
 /// in its fragment and is never logged or replayed by the host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingCreateReply {
     pub url: String,
     pub expires_at: u64,
+}
+
+impl std::fmt::Debug for PairingCreateReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingCreateReply")
+            .field("url", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// The public projection of one paired device: no public key and no credential hash.
@@ -551,7 +560,7 @@ pub struct DevicePairedEvent {
     pub approval_code: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAuthenticateReply {
     pub version: u32,
@@ -571,4 +580,20 @@ pub struct DeviceAuthenticateReply {
     /// The six-digit human comparison code when enrollment is pending approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_code: Option<String>,
+}
+
+impl std::fmt::Debug for DeviceAuthenticateReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceAuthenticateReply")
+            .field("version", &self.version)
+            .field("host", &self.host)
+            .field("device", &self.device)
+            .field("capabilities", &self.capabilities)
+            .field("history_mode", &self.history_mode)
+            .field("runtime_policy", &self.runtime_policy)
+            .field("protocol_version", &self.protocol_version)
+            .field("credential", &self.credential.as_ref().map(|_| "<redacted>"))
+            .field("approval_code", &self.approval_code.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }

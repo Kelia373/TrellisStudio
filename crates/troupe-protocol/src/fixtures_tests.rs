@@ -424,3 +424,47 @@ fn a_read_mark_reply_with_a_new_field_still_parses_and_a_request_does_not() {
     );
     assert!(serde_json::from_value::<ChatReadMark>(body).is_err());
 }
+
+#[test]
+fn pairing_create_reply_debug_redacts_the_one_time_url() {
+    let reply = PairingCreateReply {
+        url: "https://host.example/#pair=pairing-plaintext-secret&host=h&key=k".to_string(),
+        expires_at: 123_456,
+    };
+    let rendered = format!("{reply:?}");
+    assert!(!rendered.contains("pairing-plaintext-secret"), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    assert!(rendered.contains("123456"), "{rendered}");
+}
+
+#[test]
+fn device_authenticate_reply_debug_redacts_enrollment_secrets() {
+    let reply = DeviceAuthenticateReply {
+        version: 2,
+        host: AuthHost {
+            id: "host-id".to_string(),
+            display_name: "Host".to_string(),
+            public_spki: "host-public-key".to_string(),
+            generation: 1,
+        },
+        device: AuthDevice {
+            id: "device-id".to_string(),
+            approval: DeviceApproval::Pending,
+            access: DeviceAccess::FullControl,
+        },
+        capabilities: DeviceAuthCapabilities {
+            write: false,
+            host_local: false,
+        },
+        history_mode: None,
+        runtime_policy: None,
+        protocol_version: Some(2),
+        credential: Some("device-credential-secret".to_string()),
+        approval_code: Some("approval-comparison-secret".to_string()),
+    };
+    let rendered = format!("{reply:?}");
+    assert!(!rendered.contains("device-credential-secret"), "{rendered}");
+    assert!(!rendered.contains("approval-comparison-secret"), "{rendered}");
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    assert!(rendered.contains("device-id"), "{rendered}");
+}
