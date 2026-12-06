@@ -386,19 +386,32 @@ async fn production_listeners_scope_external_routes_to_their_own_state_dirs() {
     second.stop_all().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn spoofed_request_headers_do_not_enter_advertised_routes() {
     let dir = tempfile::tempdir().unwrap();
     let acp = running_agent();
     let listeners = listeners(dir.path(), &acp);
+    let _interfaces = crate::web::auth::routes::override_interfaces_for_test(vec![
+        "192.168.1.20".parse().unwrap(),
+    ]);
     let status = listeners.start_lan(0).await.unwrap();
     let port = status.lan.unwrap().port;
+    let expected = serde_json::json!([
+        {"url":format!("http://192.168.1.20:{port}"),"kind":"lan","source":"advertised"}
+    ]);
+    assert_eq!(
+        serde_json::to_value(crate::web::auth::routes::current(dir.path())).unwrap(),
+        expected
+    );
+
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     stream.write_all(b"GET /health HTTP/1.1\r\nHost: attacker.example:1234\r\nX-Forwarded-Host: proxy.attacker.example\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n").await.unwrap();
     let mut response = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await.unwrap().unwrap();
-    let routes = serde_json::to_string(&crate::web::auth::routes::current(dir.path())).unwrap();
-    assert!(!routes.contains("attacker.example"), "{routes}");
+    assert_eq!(
+        serde_json::to_value(crate::web::auth::routes::current(dir.path())).unwrap(),
+        expected
+    );
     listeners.stop_all().await;
     assert_eq!(serde_json::to_value(crate::web::auth::routes::current(dir.path())).unwrap(), serde_json::json!([]));
 }

@@ -67,7 +67,34 @@ pub fn lan(addr: SocketAddr, interfaces: impl IntoIterator<Item = IpAddr>) -> Ve
     routes
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_INTERFACES: std::cell::RefCell<Option<Vec<IpAddr>>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(crate) struct TestInterfacesOverride(Option<Vec<IpAddr>>);
+
+#[cfg(test)]
+pub(crate) fn override_interfaces_for_test(interfaces: Vec<IpAddr>) -> TestInterfacesOverride {
+    let previous = TEST_INTERFACES.with(|current| current.replace(Some(interfaces)));
+    TestInterfacesOverride(previous)
+}
+
+#[cfg(test)]
+impl Drop for TestInterfacesOverride {
+    fn drop(&mut self) {
+        TEST_INTERFACES.with(|current| {
+            let _ = current.replace(self.0.take());
+        });
+    }
+}
+
 pub fn interfaces() -> Vec<IpAddr> {
+    #[cfg(test)]
+    if let Some(interfaces) = TEST_INTERFACES.with(|current| current.borrow().clone()) {
+        return interfaces;
+    }
     let mut ips = Vec::new();
     #[cfg(unix)]
     unsafe {
