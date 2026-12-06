@@ -1,7 +1,7 @@
-# Parity matrix: rune-web against react (/root/termul/.termul/worktrees/sub-2412dc303e6b/dist-web), desktop profile
+# Parity matrix: rune-web against react (dist-web), desktop profile
 
 Surfaces: 181 (ported 0, needs-review 1, partial 0, broken 0, blocked 73, unverified 107, pending-unit 0).
-Zero difference on every step: exact 0 of 181, perceptual 0 of 181.
+Surfaces with zero difference on every step: exact 0 of 181, perceptual 0 of 181.
 
 | Score | All surfaces | Measured surfaces only |
 | --- | ---: | ---: |
@@ -147,7 +147,7 @@ Status is `ported` only when no step differs perceptually, or when a review in `
 | `settings.app-mcp-servers` App preferences: MCP servers | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.app-browser` App preferences: Browser | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.app-shortcuts` App preferences: Keyboard shortcuts | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
-| `settings.app-about` App preferences: About | settings | needs-review | 10/10 | 10/10 | 38.5% / 3.04% |  | 10.58% | 6.31% | 1.71% | 393909 | 31563 |
+| `settings.app-about` App preferences: About | settings | needs-review | 10/10 | 10/10 | 38.5% / 3.05% |  | 10.58% | 6.31% | 1.71% | 393909 | 31563 |
 | `settings.app-updates` App preferences: About, Updates | settings | blocked | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.project-shell` Project settings: Shell | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.project-env-vars` Project settings: Environment variables | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
@@ -224,7 +224,7 @@ Status is `ported` only when no step differs perceptually, or when a review in `
 
 - `settings.app-about` `a-dashboard`: 7338 px in the 1250x783 region at 22,17 (text 8.86%, icons 6.38%, boxes 0.23%)
 - `settings.app-about` `b-preferences`: 31563 px in the 1219x688 region at 21,27 (text 10.21%, icons 9.43%, boxes 1.81%)
-- `settings.app-about` `c-page`: 31175 px in the 1219x772 region at 21,28 (text 10.58%, icons 6.31%, boxes 1.71%)
+- `settings.app-about` `c-page`: 31181 px in the 1219x772 region at 21,28 (text 10.58%, icons 6.31%, boxes 1.71%)
 
 ## Flakes
 
@@ -342,9 +342,9 @@ No surface needed a rerun.
 - `settings.app-browser`: not run
 - `settings.app-shortcuts`: not run
 - `settings.app-about`:
-  - `a-dashboard`: present "What should we do in alpha?": reference pass 536 ms, candidate pass 335 ms; present "Chat Scenario Agent": reference pass 1346 ms, candidate pass 349 ms
-  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 184 ms, candidate pass 671 ms; present "Interface zoom": reference pass 260 ms, candidate pass 80 ms
-  - `c-page`: click nav[aria-label="Settings pages"] >> role=button[name="About"s] (reference ok; candidate ok via recorded-point); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 6 ms, candidate pass 112 ms; present "Tunnel address": reference pass 7 ms, candidate pass 10 ms; present "This address changes every time the tunnel restarts": reference pass 6 ms, candidate pass 48 ms; present "Save and start tunnel": reference pass 4 ms, candidate pass 8 ms
+  - `a-dashboard`: present "What should we do in alpha?": reference pass 599 ms, candidate pass 38 ms; present "Chat Scenario Agent": reference pass 1374 ms, candidate pass 20 ms
+  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 39 ms, candidate pass 26 ms; present "Interface zoom": reference pass 477 ms, candidate pass 27 ms
+  - `c-page`: click nav[aria-label="Settings pages"] >> role=button[name="About"s] (reference ok; candidate ok via recorded-point); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 51 ms, candidate pass 7 ms; present "Tunnel address": reference pass 24 ms, candidate pass 3 ms; present "This address changes every time the tunnel restarts": reference pass 60 ms, candidate pass 3 ms; present "Save and start tunnel": reference pass 10 ms, candidate pass 4 ms
 - `settings.app-updates`: the version card and Updates are desktop-only (the web client updates with its server)
 - `settings.project-shell`: not run
 - `settings.project-env-vars`: not run

@@ -1,14 +1,14 @@
 {
-  "comparison": "rune-web against react (/root/termul/.termul/worktrees/sub-2412dc303e6b/dist-web), desktop profile",
+  "comparison": "rune-web against react (dist-web), desktop profile",
   "surfaces": {
     "settings.app-about": {
       "id": "settings.app-about",
-      "ranAt": "2026-12-06T01:15:14.536Z",
+      "ranAt": "2026-12-06T02:06:04.859Z",
       "auto": "needs-review",
       "reference": {
         "client": "react",
         "ok": true,
-        "ms": 5341,
+        "ms": 5899,
         "actions": [
           {
             "step": "b-preferences",
@@ -29,68 +29,63 @@
             "text": "What should we do in alpha?",
             "expect": "present",
             "pass": true,
-            "ms": 536
+            "ms": 599
           },
           {
             "step": "a-dashboard",
             "text": "Chat Scenario Agent",
             "expect": "present",
             "pass": true,
-            "ms": 1346
+            "ms": 1374
           },
           {
             "step": "b-preferences",
             "text": "Preferences",
             "expect": "present",
             "pass": true,
-            "ms": 184
+            "ms": 39
           },
           {
             "step": "b-preferences",
             "text": "Interface zoom",
             "expect": "present",
             "pass": true,
-            "ms": 260
+            "ms": 477
           },
           {
             "step": "c-page",
             "text": "This Troupe server, logs for bug reports, and a full reset.",
             "expect": "present",
             "pass": true,
-            "ms": 6
+            "ms": 51
           },
           {
             "step": "c-page",
             "text": "Tunnel address",
             "expect": "present",
             "pass": true,
-            "ms": 7
+            "ms": 24
           },
           {
             "step": "c-page",
             "text": "This address changes every time the tunnel restarts",
             "expect": "present",
             "pass": true,
-            "ms": 6
+            "ms": 60
           },
           {
             "step": "c-page",
             "text": "Save and start tunnel",
             "expect": "present",
             "pass": true,
-            "ms": 4
+            "ms": 10
           }
-        ],
-        "frames": [
-          "/tmp/s3-parity-final/settings-app-about/a-dashboard/reference.png",
-          "/tmp/s3-parity-final/settings-app-about/b-preferences/reference.png",
-          "/tmp/s3-parity-final/settings-app-about/c-page/reference.png"
         ]
       },
       "candidate": {
         "client": "rune-web",
         "ok": true,
-        "ms": 10953,
+        "ms": 4185,
         "actions": [
           {
             "step": "b-preferences",
@@ -111,62 +106,57 @@
             "text": "What should we do in alpha?",
             "expect": "present",
             "pass": true,
-            "ms": 335
+            "ms": 38
           },
           {
             "step": "a-dashboard",
             "text": "Chat Scenario Agent",
             "expect": "present",
             "pass": true,
-            "ms": 349
+            "ms": 20
           },
           {
             "step": "b-preferences",
             "text": "Preferences",
             "expect": "present",
             "pass": true,
-            "ms": 671
+            "ms": 26
           },
           {
             "step": "b-preferences",
             "text": "Interface zoom",
             "expect": "present",
             "pass": true,
-            "ms": 80
+            "ms": 27
           },
           {
             "step": "c-page",
             "text": "This Troupe server, logs for bug reports, and a full reset.",
             "expect": "present",
             "pass": true,
-            "ms": 112
+            "ms": 7
           },
           {
             "step": "c-page",
             "text": "Tunnel address",
             "expect": "present",
             "pass": true,
-            "ms": 10
+            "ms": 3
           },
           {
             "step": "c-page",
             "text": "This address changes every time the tunnel restarts",
             "expect": "present",
             "pass": true,
-            "ms": 48
+            "ms": 3
           },
           {
             "step": "c-page",
             "text": "Save and start tunnel",
             "expect": "present",
             "pass": true,
-            "ms": 8
+            "ms": 4
           }
-        ],
-        "frames": [
-          "/tmp/s3-parity-final/settings-app-about/a-dashboard/candidate.png",
-          "/tmp/s3-parity-final/settings-app-about/b-preferences/candidate.png",
-          "/tmp/s3-parity-final/settings-app-about/c-page/candidate.png"
         ]
       },
       "diffs": [
@@ -225,8 +215,7 @@
               "width": 1250,
               "height": 783
             }
-          },
-          "diffPng": "/tmp/s3-parity-final/settings-app-about/a-dashboard/diff.png"
+          }
         },
         {
           "step": "b-preferences",
@@ -283,8 +272,7 @@
               "width": 1219,
               "height": 688
             }
-          },
-          "diffPng": "/tmp/s3-parity-final/settings-app-about/b-preferences/diff.png"
+          }
         },
         {
           "step": "c-page",
@@ -297,8 +285,8 @@
               "percent": 38.46767578125
             },
             "perceptual": {
-              "mismatched": 31175,
-              "percent": 3.04443359375
+              "mismatched": 31181,
+              "percent": 3.04501953125
             },
             "parts": {
               "boxes": {
@@ -319,8 +307,8 @@
                   "percent": 71.60940817771002
                 },
                 "perceptual": {
-                  "mismatched": 15544,
-                  "percent": 10.578755376490445
+                  "mismatched": 15550,
+                  "percent": 10.582838786954865
                 }
               },
               "icons": {
@@ -341,11 +329,11 @@
               "width": 1219,
               "height": 772
             }
-          },
-          "diffPng": "/tmp/s3-parity-final/settings-app-about/c-page/diff.png"
+          }
         }
       ],
       "reruns": []
     }
-  }
+  },
+  "pairFrames": ["a-dashboard-pair.png", "b-preferences-pair.png", "c-page-pair.png"]
 }

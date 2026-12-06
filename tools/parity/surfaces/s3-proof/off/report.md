@@ -1,7 +1,7 @@
-# Parity matrix: rune-web against react (/root/termul/.termul/worktrees/sub-2412dc303e6b/dist-web), desktop profile
+# Parity matrix: rune-web against react (dist-web), desktop profile
 
 Surfaces: 181 (ported 0, needs-review 1, partial 0, broken 0, blocked 73, unverified 107, pending-unit 0).
-Zero difference on every step: exact 0 of 181, perceptual 0 of 181.
+Surfaces with zero difference on every step: exact 0 of 181, perceptual 0 of 181.
 
 | Score | All surfaces | Measured surfaces only |
 | --- | ---: | ---: |
@@ -342,9 +342,9 @@ No surface needed a rerun.
 - `settings.app-browser`: not run
 - `settings.app-shortcuts`: not run
 - `settings.app-about`:
-  - `a-dashboard`: present "What should we do in alpha?": reference pass 527 ms, candidate pass 11 ms; present "Chat Scenario Agent": reference pass 1674 ms, candidate pass 47 ms
-  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 231 ms, candidate pass 17 ms; present "Interface zoom": reference pass 30 ms, candidate pass 14 ms
-  - `c-page`: click nav[aria-label="Settings pages"] >> role=button[name="About"s] (reference ok; candidate ok via recorded-point); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 19 ms, candidate pass 6 ms; present "Turned off by your administrator": reference pass 11 ms, candidate pass 6 ms
+  - `a-dashboard`: present "What should we do in alpha?": reference pass 311 ms, candidate pass 42 ms; present "Chat Scenario Agent": reference pass 1730 ms, candidate pass 24 ms
+  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 88 ms, candidate pass 18 ms; present "Interface zoom": reference pass 178 ms, candidate pass 8 ms
+  - `c-page`: click nav[aria-label="Settings pages"] >> role=button[name="About"s] (reference ok; candidate ok via recorded-point); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 11 ms, candidate pass 3 ms; present "Turned off by your administrator": reference pass 9 ms, candidate pass 3 ms
 - `settings.app-updates`: the version card and Updates are desktop-only (the web client updates with its server)
 - `settings.project-shell`: not run
 - `settings.project-env-vars`: not run

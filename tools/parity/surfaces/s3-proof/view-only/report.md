@@ -1,7 +1,7 @@
-# Parity matrix: rune-web against react (/root/termul/.termul/worktrees/sub-2412dc303e6b/dist-web), desktop profile
+# Parity matrix: rune-web against react (dist-web), desktop profile
 
 Surfaces: 181 (ported 0, needs-review 1, partial 0, broken 0, blocked 73, unverified 107, pending-unit 0).
-Zero difference on every step: exact 0 of 181, perceptual 0 of 181.
+Surfaces with zero difference on every step: exact 0 of 181, perceptual 0 of 181.
 
 | Score | All surfaces | Measured surfaces only |
 | --- | ---: | ---: |
@@ -342,9 +342,9 @@ No surface needed a rerun.
 - `settings.app-browser`: not run
 - `settings.app-shortcuts`: not run
 - `settings.app-about`:
-  - `a-dashboard`: present "What should we do in alpha?": reference pass 189 ms, candidate pass 58 ms; present "Chat Scenario Agent": reference pass 2056 ms, candidate pass 26 ms
-  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 113 ms, candidate pass 7 ms; present "Interface zoom": reference pass 400 ms, candidate pass 6 ms
-  - `c-page`: click nav[aria-label="Settings pages"] >> role=button[name="About"s] (reference ok; candidate ok via recorded-point); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 31 ms, candidate pass 52 ms; present "Limited to view-only by your administrator": reference pass 12 ms, candidate pass 28 ms
+  - `a-dashboard`: present "What should we do in alpha?": reference pass 295 ms, candidate pass 20 ms; present "Chat Scenario Agent": reference pass 1487 ms, candidate pass 50 ms
+  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 35 ms, candidate pass 15 ms; present "Interface zoom": reference pass 240 ms, candidate pass 5 ms
+  - `c-page`: click nav[aria-label="Settings pages"] >> role=button[name="About"s] (reference ok; candidate ok via recorded-point); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 5 ms, candidate pass 11 ms; present "Limited to view-only by your administrator": reference pass 8 ms, candidate pass 8 ms
 - `settings.app-updates`: the version card and Updates are desktop-only (the web client updates with its server)
 - `settings.project-shell`: not run
 - `settings.project-env-vars`: not run
