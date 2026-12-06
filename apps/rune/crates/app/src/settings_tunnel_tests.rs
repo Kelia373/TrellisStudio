@@ -142,9 +142,9 @@ fn health_and_status_request_only_one_share_per_load() {
     let mut s = host_admin();
     s.load_tunnel();
     s.tunnel_fetched(AboutFetch::TunnelHealth, Ok(json!({"remotePolicy":"unrestricted"})));
-    s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({})));
+    assert_eq!(s.about.sent.iter().filter(|(tag, _)| *tag == AboutFetch::TunnelShare).count(), 0);
     s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnelMode":{"mode":"quick"}})));
-    assert_eq!(s.about.sent.iter().filter(|(tag, _)| *tag == AboutFetch::TunnelShare).count(), 2);
+    assert_eq!(s.about.sent.iter().filter(|(tag, _)| *tag == AboutFetch::TunnelShare).count(), 1);
 }
 
 #[test]
@@ -166,11 +166,11 @@ fn reopen_during_share_load_keeps_the_request_guard() {
     s.tunnel_fetched(AboutFetch::TunnelHealth, Ok(json!({"remotePolicy":"unrestricted"})));
     s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnelMode":{"mode":"quick"}})));
     assert!(s.about.tunnel.share_pending);
-    assert!(!s.about.tunnel.share_requested);
+    assert!(s.about.tunnel.share_requested);
     let sent = s.about.sent.len();
     s.load_tunnel();
     assert_eq!(s.about.sent.len(), sent);
-    assert!(!s.about.tunnel.share_requested);
+    assert!(s.about.tunnel.share_requested);
     s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({})));
     s.load_tunnel();
     assert_eq!(s.about.sent.len(), sent + 2);

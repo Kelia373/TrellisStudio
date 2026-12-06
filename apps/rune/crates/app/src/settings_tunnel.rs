@@ -14,6 +14,8 @@ pub struct TunnelUi {
     pub share_generation: u64,
     pub next_poll: f64,
     pub status: Option<Value>,
+    pub health_received: bool,
+    pub status_received: bool,
     pub mode: usize,
     pub id: TextEdit,
     pub credentials: TextEdit,
@@ -74,6 +76,8 @@ impl State {
         self.about.tunnel.credential_available = self.first_run.config.as_ref().and_then(|c| c.host_local.as_ref()).and_then(|c| c.read()).is_some();
         self.about.tunnel.next_poll = self.now + 3.0;
         self.about.tunnel.loading = true;
+        self.about.tunnel.health_received = false;
+        self.about.tunnel.status_received = false;
         self.about.tunnel.share_requested = false;
         self.about.tunnel.load_failed = false;
         self.about_send(AboutFetch::TunnelHealth, HttpRequest::get("/health"));
@@ -90,7 +94,7 @@ impl State {
         self.about_send(AboutFetch::TunnelSave, post("/server/tunnel", self.about.tunnel.payload()));
     }
     fn request_tunnel_share(&mut self) {
-        if self.tunnel_allowed() && !self.about.tunnel.share_pending && !self.about.tunnel.share_requested {
+        if self.about.tunnel.health_received && self.about.tunnel.status_received && self.tunnel_allowed() && !self.about.tunnel.share_pending && !self.about.tunnel.share_requested {
             self.about.tunnel.share_generation = self.about.tunnel.generation;
             self.about.tunnel.share_pending = true;
             self.about.tunnel.share_requested = true;
@@ -99,6 +103,7 @@ impl State {
     }
     pub(crate) fn tunnel_fetched(&mut self, tag: AboutFetch, result: Result<Value, HttpError>) {
         if tag == AboutFetch::TunnelHealth {
+            self.about.tunnel.health_received = result.is_ok();
             self.first_run.remote_policy = result.ok().and_then(|data| data["remotePolicy"].as_str().map(str::to_owned));
             self.refresh_connect_link();
             self.request_tunnel_share();
@@ -146,7 +151,10 @@ impl State {
             t.url = TextEdit::new(mode["url"].as_str().unwrap_or_default());
         }
         if saving { t.dirty = false; t.success = true; log::info!("[TunnelAddress] tunnel address saved"); }
-        if tag == AboutFetch::TunnelStatus { self.request_tunnel_share(); }
+        if tag == AboutFetch::TunnelStatus {
+            self.about.tunnel.status_received = true;
+            self.request_tunnel_share();
+        }
         if data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()).is_none() && self.about.tunnel.stable_share.take().is_some() {
             self.about.clear_connect_link();
         }
