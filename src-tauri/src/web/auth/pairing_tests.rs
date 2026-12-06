@@ -153,7 +153,7 @@ fn concurrent_redemption_creates_exactly_one_device() {
         let two = scope.spawn(|| {
             auth.redeem_pairing(&grant.code, &second.public, Some("Two"), Some("android"), "two", 2_000, RemotePolicy::Unrestricted)
         });
-        vec![one.join().unwrap(), two.join().unwrap()]
+        [one.join().unwrap(), two.join().unwrap()]
     });
     assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
     assert_eq!(DeviceRegistry::load(dir.path()).unwrap().devices.len(), 1);

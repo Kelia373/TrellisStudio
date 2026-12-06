@@ -275,6 +275,7 @@ impl RemoteAuth {
     /// Redeem a pairing code after the caller has proved possession of
     /// `public_spki` by signature. The registry write and the consume mark are
     /// one critical section, so concurrent redemptions cannot create two devices.
+    #[allow(clippy::too_many_arguments)]
     pub fn redeem_pairing(
         &self,
         code: &str,
