@@ -32,6 +32,12 @@ impl Challenge {
         getrandom::getrandom(&mut bytes).map_err(|_| Error::Unavailable)?;
         Ok(Self { host, auth, carrier: carrier.into(), nonce: B64.encode(bytes), expires: now() + 30_000, consumed: false })
     }
+    pub(crate) fn http(dir: PathBuf, nonce: String, expires: u64) -> Result<Self, Error> {
+        let mut challenge = Self::new(dir, "http")?;
+        challenge.nonce = nonce;
+        challenge.expires = expires;
+        Ok(challenge)
+    }
     pub fn payload(&self) -> Value { json!({"version":2,"hostId":self.host.id,"publicSpki":self.host.public_spki,"nonce":self.nonce,"expiresAt":self.expires,"carrier":self.carrier}) }
     pub fn remote_auth(&self) -> std::sync::Arc<RemoteAuth> {
         std::sync::Arc::clone(&self.auth)

@@ -85,7 +85,7 @@ async fn ungated_host_bootstraps_sessions_without_requiring_legacy_token() {
     assert_eq!(challenge.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(challenge.into_body(), 4096).await.unwrap();
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(value["nonce"].as_str().unwrap().len(), 43);
+    assert_eq!(value["nonce"].as_str().unwrap().len(), 75);
 }
 
 #[tokio::test]
