@@ -1,3 +1,4 @@
+use client::Config;
 use client::http::HttpError;
 use model::setup::{AuthGate, Submit};
 use rune::{Env, Runtime};
@@ -243,6 +244,37 @@ fn administrator_remote_policy_states() {
         assert_eq!(s.remote_writes_allowed(), writes);
         assert_eq!(s.remote_policy_message(), message);
     }
+}
+
+
+#[test]
+fn health_recovery_keeps_the_startup_connection() {
+    let mut s = State::default();
+    s.first_run_start(
+        Config {
+            base_url: "http://127.0.0.1:9".into(),
+            token: Some("boot-token".into()),
+            device_id: "device".into(),
+            client_instance_id: "client".into(),
+            seed: 0,
+            host_local: None,
+        },
+        std::sync::Arc::new(|| {}),
+    );
+    for _ in 0..5 {
+        s.first_run_replied(Ask::Health, Err(HttpError::Network("down".into())));
+    }
+    let projects = |s: &State| asked(s).iter().filter(|ask| **ask == Ask::Projects { submitted: false }).count();
+    assert_eq!(projects(&s), 1, "the startup timeout probes the token once");
+    s.first_run_replied(Ask::Projects { submitted: false }, Err(HttpError::Network("down".into())));
+    assert_eq!(s.first_run.connect_attempts, 1, "the shell opened its one startup link");
+    let projects_before_recovery = projects(&s);
+    s.first_run_tick(30.0);
+    s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "remotePolicy": "view-only", "allowRemoteWrites": false })));
+    assert_eq!(projects(&s), projects_before_recovery, "health recovery does not repeat the boot probe");
+    assert_eq!(s.first_run.connect_attempts, 1, "health recovery does not replace the live startup link");
+    assert_eq!(s.first_run.remote_policy.as_deref(), Some("view-only"));
+    assert_eq!(s.first_run.writes, model::setup::Writes::Refused);
 }
 
 #[test]

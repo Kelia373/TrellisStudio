@@ -105,11 +105,17 @@ pub struct FirstRun {
     /// A submitted token waiting for its check.
     pending_token: Option<String>,
     pub(crate) config: Option<Config>,
+    /// The config the startup link was opened with, so a policy retry does not replace it.
+    connected_config: Option<Config>,
+    /// Startup timed out and opened the shell; later health replies are recovery probes.
+    recovering: bool,
     waker: Option<Waker>,
     inbox: Inbox,
     /// Every request sent, for the tests.
     #[cfg(test)]
     pub(crate) sent: Vec<(Ask, HttpRequest)>,
+    #[cfg(test)]
+    pub(crate) connect_attempts: usize,
 }
 
 type Reply = (Ask, Result<Value, HttpError>);
@@ -279,13 +285,15 @@ impl State {
                     Writes::Refused
                 };
                 self.set_write_admission(writes);
-                if body["setupRequired"] == json!(true) {
-                    log::info!("[first-run] /health reports setupRequired; showing the server setup wizard");
-                    self.first_run.gate = Gate::Setup;
-                    self.load_wizard();
-                } else {
-                    self.first_run.gate = Gate::Ok;
-                    self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
+                if !self.first_run.recovering {
+                    if body["setupRequired"] == json!(true) {
+                        log::info!("[first-run] /health reports setupRequired; showing the server setup wizard");
+                        self.first_run.gate = Gate::Setup;
+                        self.load_wizard();
+                    } else {
+                        self.first_run.gate = Gate::Ok;
+                        self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
+                    }
                 }
             }
             Err(e) => {
@@ -295,6 +303,7 @@ impl State {
                     log::warn!("[first-run] /health failed {} times; opening the app ({e})", probes);
                     self.first_run.retry_at = Some(self.now + 30.0);
                     self.first_run.gate = Gate::Ok;
+                    self.first_run.recovering = true;
                     self.set_write_admission(Writes::TimedOut);
                     self.first_run_send(Ask::Projects { submitted: false }, HttpRequest::get("/projects"));
                 } else {
@@ -346,11 +355,30 @@ impl State {
         }
     }
 
+    /// Whether the startup link for this exact config is already live or trying to connect.
+    fn first_run_link_active(&self, config: &Config) -> bool {
+        self.first_run.connected_config.as_ref() == Some(config)
+            && self.host.is_some()
+            && matches!(
+                self.status,
+                client::link::Status::Connecting | client::link::Status::Live | client::link::Status::Reconnecting { .. }
+            )
+    }
+
     /// Starts the link with the token the gates settled on.
     fn first_run_connect(&mut self) {
         let (Some(config), Some(wake)) = (self.first_run.config.clone(), self.first_run.waker.clone()) else {
             return;
         };
+        if self.first_run_link_active(&config) {
+            log::info!("[first-run] the startup link is already connecting; keeping it");
+            return;
+        }
+        self.first_run.connected_config = Some(config.clone());
+        #[cfg(test)]
+        {
+            self.first_run.connect_attempts += 1;
+        }
         self.terms.host = Some(crate::term_host::TermHost::connect(config.clone(), wake.clone()));
         self.connect(crate::Host::connect(config, wake));
     }
