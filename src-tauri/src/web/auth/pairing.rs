@@ -6,6 +6,8 @@
 //! cannot redeem it later.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use sha2::{Digest, Sha256};
@@ -177,9 +179,80 @@ impl std::fmt::Debug for PairingRedemption {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct TrustSocket {
     principal: DevicePrincipal,
     outbound: OutboundSender,
+}
+
+fn auth_cache_key(dir: &Path) -> PathBuf {
+    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// Host-local sockets are trust notice recipients before remote access exists.
+/// Keeping these registrations outside `RemoteAuth` is what lets a desktop
+/// IPC client authenticate without creating `<state>/remote/`; the entries are
+/// copied into the service when pairing or a remote challenge first opens it.
+static PENDING_HOST_LOCAL_SOCKETS: OnceLock<parking_lot::RwLock<HashMap<PathBuf, Vec<TrustSocket>>>> =
+    OnceLock::new();
+
+fn pending_host_local_sockets(
+) -> &'static parking_lot::RwLock<HashMap<PathBuf, Vec<TrustSocket>>> {
+    PENDING_HOST_LOCAL_SOCKETS.get_or_init(|| parking_lot::RwLock::new(HashMap::new()))
+}
+
+/// Removes a host-local socket from the pre-activation registry and, when the
+/// remote service has since opened, from that service's live trust sockets.
+pub(crate) struct HostLocalTrustRegistration {
+    dir: PathBuf,
+    connection_id: String,
+}
+
+impl Drop for HostLocalTrustRegistration {
+    fn drop(&mut self) {
+        let key = auth_cache_key(&self.dir);
+        let mut pending = pending_host_local_sockets().write();
+        let empty = if let Some(sockets) = pending.get_mut(&key) {
+            sockets.retain(|socket| socket.outbound.connection_label() != self.connection_id);
+            sockets.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            pending.remove(&key);
+        }
+        drop(pending);
+        if let Some(auth) = RemoteAuth::shared_open(&self.dir) {
+            auth.remove_trust_socket(&self.connection_id);
+        }
+    }
+}
+
+/// Remember a host-local socket without opening the remote-device service.
+/// If that service is already open, the socket joins its live registry at
+/// once; otherwise `RemoteAuth::activate_host_local_sockets` copies this
+/// registration when pairing or a remote challenge first opens the service.
+pub(crate) fn register_host_local_socket(
+    dir: PathBuf,
+    connection_id: String,
+    principal: DevicePrincipal,
+    outbound: OutboundSender,
+) -> HostLocalTrustRegistration {
+    let socket = TrustSocket {
+        principal,
+        outbound: outbound.with_connection_label(connection_id.clone()),
+    };
+    let key = auth_cache_key(&dir);
+    {
+        let mut pending = pending_host_local_sockets().write();
+        let sockets = pending.entry(key).or_default();
+        sockets.retain(|existing| existing.outbound.connection_label() != connection_id);
+        sockets.push(socket.clone());
+    }
+    if let Some(auth) = RemoteAuth::shared_open(&dir) {
+        auth.add_trust_socket(connection_id.clone(), socket.principal.clone(), socket.outbound.clone());
+    }
+    HostLocalTrustRegistration { dir, connection_id }
 }
 
 pub(crate) struct TrustSocketRegistration {
@@ -190,9 +263,7 @@ pub(crate) struct TrustSocketRegistration {
 impl Drop for TrustSocketRegistration {
     fn drop(&mut self) {
         if let Some(auth) = self.auth.upgrade() {
-            auth.trust_sockets
-                .lock()
-                .retain(|socket| socket.outbound.connection_label() != self.connection_id);
+            auth.remove_trust_socket(&self.connection_id);
         }
     }
 }
@@ -493,9 +564,42 @@ impl RemoteAuth {
         })
     }
 
-    /// Register a signed or host-local `/ws` socket for later pairing notices.
-    /// Live access is checked when a notice is emitted; the guard removes the
-    /// registration when the connection state drops.
+    fn add_trust_socket(
+        &self,
+        connection_id: String,
+        principal: DevicePrincipal,
+        outbound: OutboundSender,
+    ) {
+        let outbound = outbound.with_connection_label(connection_id.clone());
+        let mut sockets = self.trust_sockets.lock();
+        sockets.retain(|socket| socket.outbound.connection_label() != connection_id);
+        sockets.push(TrustSocket { principal, outbound });
+    }
+
+    fn remove_trust_socket(&self, connection_id: &str) {
+        self.trust_sockets
+            .lock()
+            .retain(|socket| socket.outbound.connection_label() != connection_id);
+    }
+
+    /// Copy host-local sockets recorded before this service existed. The
+    /// pre-activation entries stay in their own registry for the connection's
+    /// life, so a dropped and reopened service can activate them again.
+    pub(crate) fn activate_host_local_sockets(&self) {
+        let key = auth_cache_key(&self.dir);
+        let pending = pending_host_local_sockets().read().get(&key).cloned();
+        for socket in pending.unwrap_or_default() {
+            self.add_trust_socket(
+                socket.outbound.connection_label().to_string(),
+                socket.principal,
+                socket.outbound,
+            );
+        }
+    }
+
+    /// Register a signed `/ws` socket for later pairing notices. Live access is
+    /// checked when a notice is emitted; the guard removes the registration
+    /// when the connection state drops.
     pub(crate) fn register_trust_socket(
         self: &std::sync::Arc<Self>,
         connection_id: String,
@@ -505,8 +609,7 @@ impl RemoteAuth {
         if matches!(principal, DevicePrincipal::Legacy { .. }) {
             return None;
         }
-        let outbound = outbound.with_connection_label(connection_id.clone());
-        self.trust_sockets.lock().push(TrustSocket { principal, outbound });
+        self.add_trust_socket(connection_id.clone(), principal, outbound);
         Some(TrustSocketRegistration {
             auth: std::sync::Arc::downgrade(self),
             connection_id,

@@ -723,6 +723,38 @@ async fn pairing_create_waits_for_a_live_share_route() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn host_local_auth_alone_leaves_remote_state_uncreated_until_pairing_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = completing_host();
+    host.state.connections = crate::web::connection_runtime::ConnectionRuntime::default()
+        .with_remote_auth_dir(dir.path().to_path_buf());
+    let mut host_local = ChannelPeer::open(&host);
+    authenticate(&mut host_local).await;
+
+    assert!(
+        !dir.path().join("remote").exists(),
+        "host-local IPC authentication created remote identity state"
+    );
+
+    attach_pairing_route(&host, dir.path());
+    let created = request(&mut host_local, "host-create", "pairing.create", json!({"access":"full-control"})).await;
+    assert_eq!(created["ok"], true, "host-local create refused: {created}");
+    assert!(
+        dir.path().join("remote").is_dir(),
+        "pairing activation did not open the remote identity state"
+    );
+    let code = pairing_code(created["payload"]["url"].as_str().unwrap()).to_string();
+
+    let key = PairingClientKey::new();
+    let mut enrollee = Peer::open(&host);
+    let challenge = enrollee.wait_event("authChallenge").await;
+    let enrolled = request(&mut enrollee, "enroll", "authenticate", key.payload(&challenge["payload"], &code)).await;
+    assert_eq!(enrolled["ok"], true, "pairing enrollment refused: {enrolled}");
+    let notice = host_local.wait_event("device.paired").await;
+    assert_eq!(notice["payload"]["device"]["name"], "Alice phone");
+}
+
+#[tokio::test(start_paused = true)]
 async fn pairing_create_permission_matrix_and_url_shape() {
     let dir = tempfile::tempdir().unwrap();
     let host = pairing_host(dir.path());

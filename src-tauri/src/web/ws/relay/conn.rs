@@ -112,8 +112,10 @@ pub(in crate::web::ws) struct ConnState {
     /// loop, so presence goes away exactly when the connection does.
     presence: Option<PresenceGuard>,
     pub(super) challenge: Option<crate::web::auth::challenge::Challenge>,
-    /// Removes this socket from pairing-notice delivery on teardown.
+    /// Removes this signed socket from pairing-notice delivery on teardown.
     pub(in crate::web::ws) trust_registration: Option<crate::web::auth::pairing::TrustSocketRegistration>,
+    /// Removes this host-local socket from the pre-activation trust registry.
+    pub(in crate::web::ws) host_local_trust_registration: Option<crate::web::auth::pairing::HostLocalTrustRegistration>,
 }
 
 impl ConnState {
@@ -133,6 +135,7 @@ impl ConnState {
             presence: None,
             challenge: None,
             trust_registration: None,
+            host_local_trust_registration: None,
         }
     }
 
@@ -225,6 +228,14 @@ impl HandlerEnv {
                 .clone()
                 .and_then(|dir| RemoteAuth::shared(dir).ok())
         })
+    }
+
+    /// The state directory a trust registration belongs to, without opening it.
+    pub(in crate::web::ws) fn remote_auth_state_dir(&self) -> Option<std::path::PathBuf> {
+        self.connections
+            .remote_auth_dir()
+            .cloned()
+            .or_else(|| self.remote_auth_dir.clone())
     }
 }
 
@@ -520,12 +531,31 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
         conn.remote_auth = conn.challenge.as_ref().map(|challenge| challenge.remote_auth());
     }
     let trust_principal = conn.principal.as_ref().cloned();
-    if let (Some(principal), Some(auth)) = (trust_principal, env.remote_auth()) {
-        conn.trust_registration = auth.register_trust_socket(
-            conn.access.connection_id().to_string(),
-            principal,
-            env.out_tx.clone(),
-        );
+    if let Some(principal) = trust_principal {
+        match principal {
+            DevicePrincipal::HostLocal { .. } => {
+                if let Some(dir) = env.remote_auth_state_dir() {
+                    conn.host_local_trust_registration = Some(
+                        crate::web::auth::pairing::register_host_local_socket(
+                            dir,
+                            conn.access.connection_id().to_string(),
+                            principal,
+                            env.out_tx.clone(),
+                        ),
+                    );
+                }
+            }
+            DevicePrincipal::Device { .. } => {
+                if let Some(auth) = conn.remote_auth.clone() {
+                    conn.trust_registration = auth.register_trust_socket(
+                        conn.access.connection_id().to_string(),
+                        principal,
+                        env.out_tx.clone(),
+                    );
+                }
+            }
+            DevicePrincipal::Legacy { .. } => {}
+        }
     }
     let principal = if !caps.write {
         "remote-read-only"
