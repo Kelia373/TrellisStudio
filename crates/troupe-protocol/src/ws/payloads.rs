@@ -48,6 +48,12 @@ pub struct AcpAuthenticateReply {
     /// The protocol version the host speaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<u32>,
+    /// One freshly minted per-device credential for a legacy token client.
+    /// Compat enrollments rotate this value on every reconnect because the
+    /// host only stores its SHA-256 digest; a legacy-enrolled signed device
+    /// receives one exactly once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
 }
 
 /// Turn and keepalive budgets the host hands out at `authenticate`, in ms.
@@ -486,6 +492,30 @@ wire_enum! {
     }
 }
 
+wire_enum! {
+    /// How a device entered the host trust registry. `paired` is the default
+    /// and is omitted on the wire so older clients can read new projections.
+    pub enum DeviceOrigin {
+        Paired = "paired",
+        LegacyEnrolled = "legacy-enrolled",
+        Compat = "compat",
+    }
+}
+
+impl Default for DeviceOrigin {
+    fn default() -> Self {
+        Self::Paired
+    }
+}
+
+fn device_origin_is_paired(origin: &DeviceOrigin) -> bool {
+    matches!(origin, DeviceOrigin::Paired)
+}
+
+fn bool_is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthDevice {
@@ -548,6 +578,12 @@ pub struct DevicePublic {
     pub access: DeviceAccess,
     pub approval: DeviceApproval,
     pub revoked: bool,
+    #[serde(default, skip_serializing_if = "device_origin_is_paired")]
+    pub origin: DeviceOrigin,
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub compat: bool,
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub requires_token_rotation: bool,
 }
 
 /// `device.paired` event payload. The six-digit approval code is for human
@@ -558,6 +594,8 @@ pub struct DevicePairedEvent {
     pub device: DevicePublic,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_code: Option<String>,
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub legacy: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
