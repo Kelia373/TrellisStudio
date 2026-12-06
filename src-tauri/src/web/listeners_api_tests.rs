@@ -258,6 +258,7 @@ async fn off_blocks_lan_and_tunnel_start_with_the_typed_admin_error() {
         crate::web::listeners_api::RemoteStartError::Policy(_)
     ));
     assert_eq!(tunnel.to_string(), "Turned off by your administrator");
+    assert_eq!(serde_json::to_value(crate::web::auth::routes::current(dir.path())).unwrap(), serde_json::json!([]));
 }
 
 #[tokio::test]
