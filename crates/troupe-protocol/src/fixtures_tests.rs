@@ -102,7 +102,7 @@ fn every_ws_request_round_trips() {
             WsRequestType::MarkChatRead => drop(round_trip::<ChatReadMark>(&label, body)),
             WsRequestType::CanvasReply => drop(round_trip::<WsCanvasReplyPayload>(&label, body)),
             WsRequestType::PairingCreate => {
-                drop(round_trip::<PairingCreatePayload>(&label, body));
+                let _ = round_trip::<PairingCreatePayload>(&label, body);
             }
             WsRequestType::SshSessionRespondHostKey => {
                 drop(round_trip::<SshHostKeyAnswer>(&label, body));
