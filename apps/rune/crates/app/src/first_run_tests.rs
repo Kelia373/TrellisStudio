@@ -365,6 +365,39 @@ fn health_recovery_keeps_the_startup_connection() {
 }
 
 #[test]
+fn failed_health_retries_preserve_the_live_startup_connection() {
+    let mut s = State::default();
+    s.first_run_start(
+        Config {
+            base_url: "http://127.0.0.1:9".into(),
+            token: Some("boot-token".into()),
+            device_id: "device".into(),
+            client_instance_id: "client".into(),
+            seed: 0,
+            host_local: None,
+        },
+        std::sync::Arc::new(|| {}),
+    );
+    for _ in 0..5 {
+        s.first_run_replied(Ask::Health, Err(HttpError::Network("down".into())));
+    }
+    let projects = |s: &State| asked(s).iter().filter(|ask| **ask == Ask::Projects { submitted: false }).count();
+    assert_eq!(projects(&s), 1, "the startup timeout probes the token once");
+    s.first_run_replied(Ask::Projects { submitted: false }, Err(HttpError::Network("down".into())));
+    assert_eq!(s.first_run.connect_attempts, 1, "the shell opened its one startup link");
+    s.status = client::link::Status::Live;
+    let auth = s.first_run.auth;
+    for now in [30.0, 60.0, 90.0] {
+        s.first_run_tick(now);
+        s.first_run_replied(Ask::Health, Err(HttpError::Network("down".into())));
+        assert_eq!(projects(&s), 1);
+        assert_eq!(s.first_run.auth, auth);
+        assert_eq!(s.first_run.connect_attempts, 1);
+        assert_eq!(s.status, client::link::Status::Live);
+    }
+}
+
+#[test]
 fn policy_retry_resolves_after_startup_timeout() {
     let mut s = web();
     for _ in 0..5 {

@@ -31,7 +31,11 @@ Remaining visual differences: Rune's existing experimental-client banner adds a
 section and shifts the About layout; its form groups, spacing, text wrapping and
 icons differ from React. These complete-page comparisons therefore remain
 `needs-review`, not pixel-identical parity. QR contents depend on the disposable
-server address and token. No human parity verdict is asserted.
+server address and token. The view-only token-warning sentence also differs:
+React derives the loopback-substituted LAN link's admission from the writable
+seeding config, while Rune also applies the confirmed view-only policy. In a real
+restricted host the config is coerced read-only; the writable backing server is a
+fixture limitation. No human parity verdict is asserted.
 
 Unresolved policy and timed retry are covered by Rune unit tests; this settled-page
 fixture does not capture unresolved startup. See the PR for test output and CI.
