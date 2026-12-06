@@ -294,6 +294,7 @@ impl Listeners {
             Some(Arc::clone(&auth)),
             None,
             Some(parts.state_dir.clone()),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
         .await
         .map_err(|error| LanBindError::from_serve_error(port, error))?;

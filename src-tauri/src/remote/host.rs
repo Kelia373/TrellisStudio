@@ -45,6 +45,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -337,6 +338,10 @@ const STOP_DRAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// Tauri-managed wrapper tracking the in-process web server's start/stop state.
 pub struct RemoteServerState {
     inner: std::sync::Mutex<Option<RemoteServer>>,
+    /// `true` only while a managed cloudflared child is attached. The sockets
+    /// inside the server read this through their connection runtime before
+    /// trusting Cloudflare's edge forwarding header for rate limiting.
+    cloudflared_tunnel_active: Arc<AtomicBool>,
 }
 
 #[async_trait::async_trait]
@@ -350,6 +355,7 @@ impl RemoteServerState {
     pub fn new() -> Self {
         Self {
             inner: std::sync::Mutex::new(None),
+            cloudflared_tunnel_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -470,6 +476,7 @@ impl RemoteServerState {
                 return Err("Remote server is already running".to_string());
             }
         }
+        self.cloudflared_tunnel_active.store(false, Ordering::Relaxed);
 
         // AD-3: decide BEFORE binding whether the bearer token is required, so
         // an exposed host is never open even for an instant. The token lives
@@ -605,6 +612,7 @@ impl RemoteServerState {
             // `app_data_dir`; the desktop channel carrier uses the same dir,
             // so a host-local pairing code is redeemable on this listener.
             Some(data.data_dir.clone()),
+            Arc::clone(&self.cloudflared_tunnel_active),
         )
         .await
         .map_err(|e| format!("Failed to start remote server: {}", e))?;
@@ -656,6 +664,7 @@ impl RemoteServerState {
         let server = { self.inner.lock().unwrap().take() };
         match server {
             Some(mut server) => {
+                self.cloudflared_tunnel_active.store(false, Ordering::Relaxed);
                 // Abort the cloudflared watchdog so the owned child is reaped
                 // via `kill_on_drop` (the child lives inside the watchdog task;
                 // aborting drops its future → drops the child). Done before
@@ -751,8 +760,10 @@ impl RemoteServerState {
         match slot.as_mut() {
             Some(server) if server.listener_live() => {
                 if let Some(child) = child.take() {
+                    self.cloudflared_tunnel_active.store(true, Ordering::Relaxed);
                     let dead_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let flag = dead_flag.clone();
+                    let tunnel_active = Arc::clone(&self.cloudflared_tunnel_active);
                     // The watchdog owns the child: `wait()` for natural exit, then
                     // flag death so the next `status()` poll clears the stale URL.
                     // Aborted on `stop()`/`Drop`; at that point the owned child is
@@ -763,6 +774,7 @@ impl RemoteServerState {
                         let mut child = child;
                         let _ = child.wait().await;
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        tunnel_active.store(false, Ordering::Relaxed);
                     });
                     server.tunnel_dead = Some(dead_flag);
                     server.tunnel_watchdog = Some(watchdog);

@@ -123,7 +123,11 @@ pub async fn ws_upgrade(
 ) -> impl IntoResponse {
     let lease = state.connections.shutdown.admit();
     let proxied = crate::web::capabilities::names_a_proxy(&headers);
-    let rate_peer = crate::web::capabilities::rate_limit_peer(peer, &headers);
+    let rate_peer = crate::web::capabilities::rate_limit_peer(
+        peer,
+        &headers,
+        state.connections.cloudflared_tunnel_active(),
+    );
     // No size override: a connection cannot raise tungstenite's limits once it
     // has authenticated, so a bigger one would apply to every peer.
     ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, Carrier::Ws, proxied, rate_peer))

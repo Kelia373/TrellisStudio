@@ -76,7 +76,11 @@ pub async fn terminal_ws_upgrade(
     // cannot miss a socket whose upgrade is still completing.
     let lease = state.connections.shutdown.admit();
     let proxied = crate::web::capabilities::names_a_proxy(&headers);
-    let rate_peer = crate::web::capabilities::rate_limit_peer(peer, &headers);
+    let rate_peer = crate::web::capabilities::rate_limit_peer(
+        peer,
+        &headers,
+        state.connections.cloudflared_tunnel_active(),
+    );
     ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, proxied, rate_peer))
 }
 

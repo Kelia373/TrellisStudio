@@ -14,6 +14,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -160,6 +161,10 @@ pub struct ConnectionRuntime {
     /// memory-only, so the runtime must keep the service alive even when the
     /// connection that created a pairing code disconnects before redemption.
     remote_auth: Arc<OnceLock<Arc<RemoteAuth>>>,
+    /// `true` only while this host has a managed cloudflared child attached.
+    /// Forwarding headers are never edge proof without it: a direct loopback
+    /// client can write them itself.
+    cloudflared_tunnel_active: Arc<AtomicBool>,
 }
 
 impl ConnectionRuntime {
@@ -178,6 +183,7 @@ impl ConnectionRuntime {
             overflow_tolerance,
             remote_auth_dir: None,
             remote_auth: Arc::new(OnceLock::new()),
+            cloudflared_tunnel_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -190,6 +196,20 @@ impl ConnectionRuntime {
     #[must_use]
     pub fn remote_auth_dir(&self) -> Option<&PathBuf> {
         self.remote_auth_dir.as_ref()
+    }
+
+    /// Share the managed-cloudflared activity flag owned by the remote-server
+    /// lifecycle with every upgrade this runtime handles.
+    #[must_use]
+    pub fn with_cloudflared_tunnel_active(mut self, active: Arc<AtomicBool>) -> Self {
+        self.cloudflared_tunnel_active = active;
+        self
+    }
+
+    /// Whether a managed cloudflared child is currently attached to this host.
+    #[must_use]
+    pub fn cloudflared_tunnel_active(&self) -> bool {
+        self.cloudflared_tunnel_active.load(Ordering::Relaxed)
     }
 
     /// Open the shared remote-device authenticator once and keep it alive for
