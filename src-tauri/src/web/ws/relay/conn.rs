@@ -102,6 +102,8 @@ pub(in crate::web::ws) struct ConnState {
     /// The device principal recorded by `authenticate`, distinct from the
     /// tab-scoped client instance id.
     pub(in crate::web::ws) principal: Option<DevicePrincipal>,
+    /// Shared with post-auth request handlers (first authenticate wins).
+    pub(in crate::web::ws) principal_shared: Arc<OnceLock<DevicePrincipal>>,
     /// Shared in-memory registry of a signed-device socket.
     pub(in crate::web::ws) remote_auth: Option<Arc<RemoteAuth>>,
     /// Registered subscriptions, shared with request tasks and the cleanup.
@@ -110,6 +112,8 @@ pub(in crate::web::ws) struct ConnState {
     /// loop, so presence goes away exactly when the connection does.
     presence: Option<PresenceGuard>,
     pub(super) challenge: Option<crate::web::auth::challenge::Challenge>,
+    /// Removes this socket from pairing-notice delivery on teardown.
+    pub(in crate::web::ws) trust_registration: Option<crate::web::auth::pairing::TrustSocketRegistration>,
 }
 
 impl ConnState {
@@ -123,10 +127,12 @@ impl ConnState {
             browser_principal: Arc::new(OnceLock::new()),
             access,
             principal: None,
+            principal_shared: Arc::new(OnceLock::new()),
             remote_auth: None,
             subscriptions,
             presence: None,
             challenge: None,
+            trust_registration: None,
         }
     }
 
@@ -162,6 +168,10 @@ pub(in crate::web::ws) struct HandlerEnv {
     /// The connection's authenticated identity; empty until `authenticate`
     /// succeeds (request tasks only run after it).
     pub(in crate::web::ws) identity: Arc<OnceLock<ClientIdentity>>,
+    /// The device/host principal resolved by authenticate.
+    pub(in crate::web::ws) principal: Arc<OnceLock<DevicePrincipal>>,
+    /// State dir of the shared remote-device authenticator, when this host has one.
+    pub(in crate::web::ws) remote_auth_dir: Option<std::path::PathBuf>,
     pub(in crate::web::ws) browser_principal: Arc<OnceLock<String>>,
     /// The carrier the connection arrived on (the desktop's `store_*` requests
     /// claim the pending plugin-store import).
@@ -190,6 +200,12 @@ impl HandlerEnv {
             acp_install: state.acp_install.clone(),
             store: state.store.clone(),
             identity: Arc::clone(&conn.identity),
+            principal: Arc::clone(&conn.principal_shared),
+            remote_auth_dir: state
+                .connections
+                .remote_auth_dir()
+                .cloned()
+                .or_else(|| state.web_auth.as_ref().and_then(|auth| auth.challenge_dir.get().cloned())),
             browser_principal: Arc::clone(&conn.browser_principal),
             carrier: conn.access.carrier(),
             web_auth: state.web_auth.clone(),
@@ -197,6 +213,14 @@ impl HandlerEnv {
             subscriptions: Arc::clone(&conn.subscriptions),
             connection_id: conn.access.connection_id(),
         }
+    }
+
+    /// Open the shared remote-device authenticator for this host, if the host
+    /// carries remote identity state.
+    pub(in crate::web::ws) fn remote_auth(&self) -> Option<Arc<RemoteAuth>> {
+        self.remote_auth_dir
+            .clone()
+            .and_then(|dir| RemoteAuth::shared(dir).ok())
     }
 }
 
@@ -475,7 +499,7 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
         );
     }
     let caps = conn.access.capabilities();
-    conn.principal = Some(if let Some((device, _)) = &signed {
+    let principal = if let Some((device, _)) = &signed {
         DevicePrincipal::Device {
             device_id: device.id.clone(),
             access: device.access.clone(),
@@ -485,9 +509,23 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
         DevicePrincipal::HostLocal { device_id: validated.device_id.clone() }
     } else {
         DevicePrincipal::Legacy { device_id: validated.device_id.clone() }
-    });
+    };
+    let _ = conn.principal_shared.set(principal.clone());
+    conn.principal = Some(principal);
     if signed.is_some() {
         conn.remote_auth = conn.challenge.as_ref().map(|challenge| challenge.remote_auth());
+    }
+    let trust_principal = conn
+        .principal
+        .as_ref()
+        .filter(|principal| crate::web::auth::pairing::can_create_pairing(principal))
+        .cloned();
+    if let (Some(principal), Some(auth)) = (trust_principal, env.remote_auth()) {
+        conn.trust_registration = auth.register_trust_socket(
+            conn.access.connection_id().to_string(),
+            principal,
+            env.out_tx.clone(),
+        );
     }
     let principal = if !caps.write {
         "remote-read-only"

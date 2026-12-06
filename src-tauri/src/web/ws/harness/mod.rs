@@ -166,6 +166,7 @@ impl Host {
                     acp_catalog: None,
                     acp_install: None,
                     store,
+                    remote_auth_dir: self.state.connections.remote_auth_dir().cloned(),
                 });
                 (crate::web::ws::channel::WsChannelHost::new(state), scratch)
             })

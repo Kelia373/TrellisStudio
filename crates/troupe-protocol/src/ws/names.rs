@@ -39,6 +39,9 @@ wire_enum! {
         Authenticate = "authenticate",
         // A signed device polls its own approval state while it is pending.
         GetAuthStatus = "get_auth_status",
+        // A trusted full-control device or host-local operator mints a
+        // short-lived single-use pairing URL.
+        PairingCreate = "pairing.create",
         // ACP agent-advertised `authenticate` method (e.g. `pi_terminal_login`).
         // Post-auth request routed to `AcpManager::authenticate` on the host.
         AuthenticateAgent = "authenticate_agent",
@@ -357,6 +360,7 @@ wire_enum! {
         CodexLimitAction = "codex_limit_action",
         AntigravityLimitAction = "antigravity_limit_action",
         AuthChallenge = "authChallenge",
+        DevicePaired = "device.paired",
     }
 }
 

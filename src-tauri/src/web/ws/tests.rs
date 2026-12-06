@@ -1188,6 +1188,8 @@ pub(super) fn test_env(
         acp_install: None,
         store: None,
         identity: Arc::new(std::sync::OnceLock::new()),
+        principal: Arc::new(std::sync::OnceLock::new()),
+        remote_auth_dir: None,
         browser_principal: Arc::new(std::sync::OnceLock::new()),
         carrier: Carrier::Ws,
         web_auth: None,

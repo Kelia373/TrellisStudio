@@ -2103,6 +2103,7 @@ pub fn run() {
                     acp_catalog: acp_catalog_service.clone(),
                     acp_install: acp_install_service.clone(),
                     store: handle.state::<remote::SharedLiveData>().store.clone(),
+                    remote_auth_dir: Some(handle.state::<remote::SharedLiveData>().data_dir.clone()),
                 }),
             ));
 

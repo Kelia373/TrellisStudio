@@ -101,6 +101,9 @@ fn every_ws_request_round_trips() {
             }
             WsRequestType::MarkChatRead => drop(round_trip::<ChatReadMark>(&label, body)),
             WsRequestType::CanvasReply => drop(round_trip::<WsCanvasReplyPayload>(&label, body)),
+            WsRequestType::PairingCreate => {
+                drop(round_trip::<PairingCreatePayload>(&label, body));
+            }
             WsRequestType::SshSessionRespondHostKey => {
                 drop(round_trip::<SshHostKeyAnswer>(&label, body));
             }
@@ -118,6 +121,7 @@ fn check_reply_payload(name: &str, label: &str, body: &Value) {
         }
         "authenticate" => drop(round_trip::<AcpAuthenticateReply>(label, body)),
         "get_auth_status" => drop(round_trip::<DeviceAuthStatus>(label, body)),
+        "pairing.create" => drop(round_trip::<PairingCreateReply>(label, body)),
         "subscribe" | "open_persisted_session" => {
             drop(round_trip::<SessionSubscribeReply>(label, body));
         }
@@ -203,6 +207,9 @@ fn every_ws_event_round_trips() {
         assert_eq!(event.kind.as_str(), name);
         if event.kind == WsEventType::UserPrompt {
             round_trip::<UserPromptEvent>(&label, &event.payload);
+        }
+        if event.kind == WsEventType::DevicePaired {
+            round_trip::<DevicePairedEvent>(&label, &event.payload);
         }
     }
 }

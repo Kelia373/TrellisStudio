@@ -201,10 +201,14 @@ pub(super) async fn run_relay<S>(
         + 'static,
 {
     let (sink, stream) = socket.split();
+    let access = ConnectionAccess::new(
+        CapabilityPolicy::for_connection(carrier, peer, &state).through_proxy(proxied),
+    );
     let (out_tx, out_rx) = outbound_channel(
         OUTBOUND_QUEUE_CAPACITY,
         state.connections.overflow_tolerance,
     );
+    let out_tx = out_tx.with_connection_label(access.connection_id().to_string());
     let closing = out_tx.closing().clone();
     let subscriptions = Arc::new(Subscriptions::default());
     let cleanup = ConnectionCleanup::new(Arc::clone(&state.relay), Arc::clone(&subscriptions))
@@ -215,12 +219,7 @@ pub(super) async fn run_relay<S>(
     }
 
     let liveness = Arc::new(watchdog::Liveness::new());
-    let mut conn = ConnState::new(
-        ConnectionAccess::new(
-            CapabilityPolicy::for_connection(carrier, peer, &state).through_proxy(proxied),
-        ),
-        subscriptions,
-    );
+    let mut conn = ConnState::new(access, subscriptions);
     let challenge_dir = state
         .connections
         .remote_auth_dir()
@@ -228,7 +227,7 @@ pub(super) async fn run_relay<S>(
         .or_else(|| state.web_auth.as_ref().and_then(|auth| auth.challenge_dir.get().cloned()));
     if carrier != Carrier::Ipc {
         if let Some(dir) = challenge_dir {
-            match crate::web::auth::challenge::Challenge::new(dir.clone(), "ws") {
+            match crate::web::auth::challenge::Challenge::new_for_peer(dir.clone(), "ws", peer.ip().to_string()) {
                 Ok(challenge) => {
                     let event = SequencedEvent::new(None, 0, "authChallenge", challenge.payload());
                     if out_tx.enqueue(Outbound::Event(event)).await != EnqueueOutcome::Enqueued { return; }

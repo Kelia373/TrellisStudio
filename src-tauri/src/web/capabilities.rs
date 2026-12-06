@@ -378,6 +378,9 @@ pub fn ws_requirement(request_type: &str) -> Requirement {
     match request_type {
         "authenticate"
         | "get_auth_status"
+        // Trust administration is narrower than write and is authorized
+        // explicitly by its handler (approved full-control or host-local).
+        | "pairing.create"
         | "ping"
         | "subscribe"
         // The watches (projects, chat history, agents, file changes, store

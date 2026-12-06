@@ -278,21 +278,49 @@ export type DeviceAuthenticatePayload = {
   name?: string
   pairingCode?: string
   platform?: string
+  protocolVersion: number
   publicSpki?: string
   signature?: string
   token?: string
   version: number
-  protocolVersion: number
 }
 
 export type DeviceAuthenticateReply = {
+  /** The six-digit human comparison code when enrollment is pending approval. */
+  approvalCode?: string
   capabilities: DeviceAuthCapabilities
+  /**
+   * The device credential, present only in the enrollment reply after a
+   * pairing-code redemption (including its same-key lost-reply recovery).
+   */
+  credential?: string
   device: AuthDevice
   historyMode?: HistoryMode
   host: AuthHost
   protocolVersion?: number
   runtimePolicy?: AcpRuntimePolicy
   version: number
+}
+
+/**
+ * `device.paired` event payload. The six-digit approval code is for human
+ * comparison only; it is not an authentication secret.
+ */
+export type DevicePairedEvent = {
+  approvalCode?: string
+  device: DevicePublic
+}
+
+/** The public projection of one paired device: no public key and no credential hash. */
+export type DevicePublic = {
+  access: DeviceAccess
+  approval: DeviceApproval
+  firstSeen: number
+  id: string
+  lastSeen: number
+  name: string
+  platform: string
+  revoked: boolean
 }
 
 /** One debounced batch of changed paths under the project root. */
@@ -336,6 +364,20 @@ export type McpCapabilities = {
   http?: boolean
   sse?: boolean
   [key: string]: unknown
+}
+
+/** `pairing.create` request payload. */
+export type PairingCreatePayload = {
+  access: DeviceAccess
+}
+
+/**
+ * `pairing.create` reply payload. `url` carries the one-time plaintext code
+ * in its fragment and is never logged or replayed by the host.
+ */
+export type PairingCreateReply = {
+  expiresAt: number
+  url: string
 }
 
 /** Lifecycle state of a persisted session. */
@@ -734,8 +776,8 @@ export type WatchResyncDelta = {
 }
 
 export type WebTerminalAuthChallenge = {
-  type: 'authChallenge'
   payload: AuthChallenge
+  type: 'authChallenge'
 }
 
 /** One sequenced output chunk of an attached terminal. */
@@ -1171,6 +1213,7 @@ export type WsEventType =
   | 'codex_limit_action'
   | 'antigravity_limit_action'
   | 'authChallenge'
+  | 'device.paired'
 
 export const WsEventTypeValues = [
   'agent_spawned',
@@ -1208,7 +1251,8 @@ export const WsEventTypeValues = [
   'claude_limit_action',
   'codex_limit_action',
   'antigravity_limit_action',
-  'authChallenge'
+  'authChallenge',
+  'device.paired'
 ] as const
 
 /**
@@ -1282,6 +1326,7 @@ export type WsRequestType =
   | 'list_agents'
   | 'authenticate'
   | 'get_auth_status'
+  | 'pairing.create'
   | 'authenticate_agent'
   | 'logout_agent'
   | 'delete_agent_session'
@@ -1414,6 +1459,7 @@ export const WsRequestTypeValues = [
   'list_agents',
   'authenticate',
   'get_auth_status',
+  'pairing.create',
   'authenticate_agent',
   'logout_agent',
   'delete_agent_session',

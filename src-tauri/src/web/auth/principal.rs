@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 
 use super::identity::HostIdentity;
@@ -67,9 +67,11 @@ pub enum LiveDeviceState {
 /// shared handle. Mutations go through this service so a revoke or approval
 /// is visible to every live socket as soon as it is committed.
 pub struct RemoteAuth {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     host: HostIdentity,
-    registry: RwLock<DeviceRegistry>,
+    pub(crate) registry: RwLock<DeviceRegistry>,
+    pub(crate) pairing: Mutex<super::pairing::PairingStore>,
+    pub(crate) trust_sockets: Mutex<Vec<super::pairing::TrustSocket>>,
 }
 
 impl RemoteAuth {
@@ -80,6 +82,8 @@ impl RemoteAuth {
             dir,
             host,
             registry: RwLock::new(registry),
+            pairing: Mutex::new(super::pairing::PairingStore::new()),
+            trust_sockets: Mutex::new(Vec::new()),
         }))
     }
 

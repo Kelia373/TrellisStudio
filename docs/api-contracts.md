@@ -540,8 +540,9 @@ The class column is the request's command class, defined in `src-tauri/src/web/c
 <!-- acp-reference:ws-requests -->
 | Request | Class | Purpose |
 | --- | --- | --- |
-| `authenticate` | read | Connection handshake, not agent sign-in. Checks `protocolVersion` and the `deviceId` and `clientInstanceId` identity, then the web token when the host has a gate. |
+| `authenticate` | read | Connection handshake, not agent sign-in. Checks `protocolVersion` and the `deviceId` and `clientInstanceId` identity, then exactly one secret: the web token, a device credential, or a signed one-time `pairingCode`. Pairing redemption creates the device and returns its credential once; a same-key retry inside the 120-second window recovers the same credential. |
 | `get_auth_status` | read | A signed device's own registry state: `{deviceId, approval, access}`. The only request a pending (not yet approved) device may make; everything else is `DEVICE_PENDING`. Legacy token and host-local connections carry no registry device and are refused `AUTH_NOT_A_DEVICE`. |
+| `pairing.create` | command | Mints a short-lived single-use pairing URL, `{access}` → `{url, expiresAt}`. Only an approved full-control device or the host-local operator may call it; view-only, pending and legacy-token principals are refused `PAIRING_NOT_AUTHORIZED`. Remote policy `Off` is refused `REMOTE_POLICY_OFF`, and `ViewOnly` caps the grant. The plaintext code exists only in this reply URL; the host keeps only `sha256(code)` in memory, accepts it inside the 120-second TTL, and never logs or ledgers it. |
 | `ping` | read | Keeps the host's silent-peer watchdog fed and returns an ok reply. |
 | `spawn_agent` | create | Starts an agent subprocess, completes `initialize`, and returns the spawn metadata and the agent's capabilities. Optional `projectId` selects the Project's Claude, Codex and Antigravity Account. Optional `sessionId` names the existing chat the agent opens; a managed Claude agent then runs that chat's own Account when it has one. |
 | `kill_agent` | idempotent | Stops an agent. Every live session of the agent ends with `session_closed`. |
@@ -733,6 +734,7 @@ The relay also sends three frames that are not `acp:*` events. They appear in `W
 | `auth_required` | First frame of every connection, with `seq = 0`. Asks the client to send `authenticate`. |
 | `gap` | `{type: "gap", sid}` with no `seq`. Lossy events of `sid` were dropped for this connection. The client answers with `recover_session_snapshot`. |
 | `heartbeat` | `{type: "heartbeat"}` with no `seq`. The host writes one every 10 seconds. |
+| `device.paired` | `{device, approvalCode?}` sent only to approved full-control and host-local `/ws` connections when a pairing code enrolls a device. `device` is the public projection (no public key or credential hash). The optional six-digit approval code is human-comparison material, not a credential. |
 
 ### HTTP routes
 

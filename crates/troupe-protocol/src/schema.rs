@@ -113,6 +113,10 @@ pub fn protocol_schema() -> Value {
     add::<ws::DeviceAuthenticateReply>(g);
     add::<ws::AuthChallenge>(g);
     add::<ws::DeviceAuthenticatePayload>(g);
+    add::<ws::PairingCreatePayload>(g);
+    add::<ws::PairingCreateReply>(g);
+    add::<ws::DevicePublic>(g);
+    add::<ws::DevicePairedEvent>(g);
     add::<ws::AcpAuthenticatePayload>(g);
     add::<ws::AcpAuthenticateReply>(g);
     add::<ws::DeleteSessionPayload>(g);

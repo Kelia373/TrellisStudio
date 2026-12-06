@@ -1,0 +1,426 @@
+//! Short-lived single-use device pairing codes.
+//!
+//! The plaintext code exists only in the create reply and the redeeming
+//! client's memory. The host keeps its SHA-256 digest, in memory and under the
+//! same service lock as registry mutation, so a restart or a host state copy
+//! cannot redeem it later.
+
+use std::collections::HashMap;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use sha2::{Digest, Sha256};
+
+use crate::web::host_policy::RemotePolicy;
+use crate::web::ws::{Outbound, OutboundSender, SequencedEvent};
+
+use super::principal::{DevicePrincipal, RemoteAuth};
+use super::registry::{Access, Approval, Device};
+use troupe_protocol::ws::{DeviceAccess, DeviceApproval, DevicePairedEvent, DevicePublic};
+
+pub const PAIRING_TTL_MS: u64 = 120_000;
+pub const MAX_PENDING_DEVICES: usize = 32;
+const PEER_ATTEMPT_LIMIT: u32 = 10;
+const GLOBAL_ATTEMPT_LIMIT: u32 = 60;
+const RATE_WINDOW_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Unavailable,
+    PolicyOff,
+    InvalidCode,
+    ExpiredCode,
+    ConsumedCode,
+    WrongKey,
+    RateLimited,
+    PendingLimit,
+    InvalidDeviceField,
+}
+
+impl Error {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unavailable => "AUTH_UNAVAILABLE",
+            Self::PolicyOff => crate::web::host_policy::REMOTE_POLICY_OFF_CODE,
+            Self::InvalidCode => "PAIRING_INVALID",
+            Self::ExpiredCode => "PAIRING_EXPIRED",
+            Self::ConsumedCode => "PAIRING_CONSUMED",
+            Self::WrongKey => "PAIRING_WRONG_KEY",
+            Self::RateLimited => "PAIRING_RATE_LIMITED",
+            Self::PendingLimit => "PAIRING_PENDING_LIMIT",
+            Self::InvalidDeviceField => "PAIRING_INVALID_DEVICE",
+        }
+    }
+}
+
+struct PairingCode {
+    expires_at: u64,
+    access: Access,
+    consumed: bool,
+}
+
+struct Recovery {
+    device_id: String,
+    public_spki: String,
+    credential: String,
+    approval_code: Option<String>,
+    expires_at: u64,
+}
+
+#[derive(Default)]
+struct RateBucket {
+    window_start: u64,
+    count: u32,
+}
+
+impl RateBucket {
+    fn admit(&mut self, now: u64, limit: u32) -> bool {
+        if now.saturating_sub(self.window_start) >= RATE_WINDOW_MS {
+            self.window_start = now;
+            self.count = 0;
+        }
+        if self.count >= limit {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+pub(crate) struct PairingStore {
+    codes: HashMap<String, PairingCode>,
+    recovery: HashMap<String, Recovery>,
+    peers: HashMap<String, RateBucket>,
+    global: RateBucket,
+}
+
+impl PairingStore {
+    pub(crate) fn new() -> Self {
+        Self {
+            codes: HashMap::new(),
+            recovery: HashMap::new(),
+            peers: HashMap::new(),
+            global: RateBucket::default(),
+        }
+    }
+
+    fn prune(&mut self, now: u64) {
+        // Expired codes stay for one extra TTL so redemption can distinguish
+        // an expired code from an unknown one, then leave memory altogether.
+        self.codes
+            .retain(|_, code| now.saturating_sub(code.expires_at) <= PAIRING_TTL_MS);
+        self.recovery.retain(|_, recovery| recovery.expires_at > now);
+    }
+
+    fn admit_attempt(&mut self, peer: &str, now: u64) -> bool {
+        if !self.global.admit(now, GLOBAL_ATTEMPT_LIMIT) {
+            return false;
+        }
+        self.peers.entry(peer.to_string()).or_default().admit(now, PEER_ATTEMPT_LIMIT)
+    }
+}
+
+/// The plaintext grant returned once to the trusted operator.
+pub struct PairingGrant {
+    pub code: String,
+    pub expires_at: u64,
+    pub access: Access,
+}
+
+/// A successful redemption. `credential` is plaintext only in memory long
+/// enough to serialize the lost-or-delivered enrollment reply.
+pub struct PairingRedemption {
+    pub device: Device,
+    pub credential: String,
+    pub approval_code: Option<String>,
+    pub recovered: bool,
+}
+
+impl std::fmt::Debug for PairingGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingGrant")
+            .field("code", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .field("access", &self.access)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for PairingRedemption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingRedemption")
+            .field("device", &self.device)
+            .field("credential", &"[REDACTED]")
+            .field("approval_code", &self.approval_code.as_ref().map(|_| "[REDACTED]"))
+            .field("recovered", &self.recovered)
+            .finish()
+    }
+}
+
+pub(crate) struct TrustSocket {
+    principal: DevicePrincipal,
+    outbound: OutboundSender,
+}
+
+pub(crate) struct TrustSocketRegistration {
+    auth: std::sync::Weak<RemoteAuth>,
+    connection_id: String,
+}
+
+impl Drop for TrustSocketRegistration {
+    fn drop(&mut self) {
+        if let Some(auth) = self.auth.upgrade() {
+            auth.trust_sockets
+                .lock()
+                .retain(|socket| socket.outbound.connection_label() != self.connection_id);
+        }
+    }
+}
+
+/// Whether this principal may create pairing codes.
+pub fn can_create_pairing(principal: &DevicePrincipal) -> bool {
+    match principal {
+        DevicePrincipal::HostLocal { .. } => true,
+        DevicePrincipal::Device { access, approval, .. } => {
+            matches!(access, Access::FullControl) && matches!(approval, Approval::Approved)
+        }
+        DevicePrincipal::Legacy { .. } => false,
+    }
+}
+
+fn random_bytes() -> Result<[u8; 32], Error> {
+    let mut bytes = [0; 32];
+    getrandom::getrandom(&mut bytes).map_err(|_| Error::Unavailable)?;
+    Ok(bytes)
+}
+
+fn secret_hash(secret: &str) -> String {
+    B64.encode(Sha256::digest(secret.as_bytes()))
+}
+
+
+fn six_digits() -> Result<String, Error> {
+    let mut bytes = [0; 4];
+    getrandom::getrandom(&mut bytes).map_err(|_| Error::Unavailable)?;
+    Ok(format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000))
+}
+
+fn validate_device_field(value: Option<&str>, limit: usize) -> Result<String, Error> {
+    let value = value.ok_or(Error::InvalidDeviceField)?;
+    if value.is_empty() || value.chars().count() > limit || value.chars().any(char::is_control) {
+        return Err(Error::InvalidDeviceField);
+    }
+    Ok(value.to_string())
+}
+
+fn public_device(device: &Device) -> DevicePublic {
+    DevicePublic {
+        id: device.id.clone(),
+        name: device.name.clone(),
+        platform: device.platform.clone(),
+        first_seen: device.first_seen,
+        last_seen: device.last_seen,
+        access: match &device.access {
+            Access::ViewOnly => DeviceAccess::ViewOnly,
+            Access::FullControl => DeviceAccess::FullControl,
+        },
+        approval: match &device.approval {
+            Approval::Pending => DeviceApproval::Pending,
+            Approval::Approved => DeviceApproval::Approved,
+            Approval::Rejected => DeviceApproval::Rejected,
+        },
+        revoked: device.revoked,
+    }
+}
+
+/// Build the pairing URL. The route is first stripped of any existing
+/// fragment, especially a legacy `#token=` share fragment.
+pub fn pairing_url(route: &str, code: &str, host_id: &str, public_spki: &str) -> Result<String, Error> {
+    let der = B64.decode(public_spki).map_err(|_| Error::Unavailable)?;
+    let digest = Sha256::digest(&der);
+    let key = B64.encode(&digest[..16]);
+    let route = route.split('#').next().unwrap_or(route);
+    let route = if route.ends_with('/') { route.to_string() } else { format!("{route}/") };
+    Ok(format!("{route}#pair={code}&host={host_id}&key={key}"))
+}
+
+impl RemoteAuth {
+    /// Create a single-use code. The returned plaintext is never stored.
+    pub fn create_pairing(
+        &self,
+        access: Access,
+        now: u64,
+        policy: RemotePolicy,
+    ) -> Result<PairingGrant, Error> {
+        if policy.is_off() {
+            return Err(Error::PolicyOff);
+        }
+        let access = if policy.forces_view_only() { Access::ViewOnly } else { access };
+        let bytes = random_bytes()?;
+        let code = B64.encode(bytes);
+        let expires_at = now.saturating_add(PAIRING_TTL_MS);
+        let _registry = self.registry.write();
+        let mut pairing = self.pairing.lock();
+        pairing.prune(now);
+        pairing.codes.insert(
+            secret_hash(&code),
+            PairingCode {
+                expires_at,
+                access: access.clone(),
+                consumed: false,
+            },
+        );
+        Ok(PairingGrant { code, expires_at, access })
+    }
+
+    /// Redeem a pairing code after the caller has proved possession of
+    /// `public_spki` by signature. The registry write and the consume mark are
+    /// one critical section, so concurrent redemptions cannot create two devices.
+    pub fn redeem_pairing(
+        &self,
+        code: &str,
+        public_spki: &str,
+        name: Option<&str>,
+        platform: Option<&str>,
+        peer: &str,
+        now: u64,
+        policy: RemotePolicy,
+    ) -> Result<PairingRedemption, Error> {
+        if policy.is_off() {
+            return Err(Error::PolicyOff);
+        }
+        let name = validate_device_field(name, 80)?;
+        let platform = validate_device_field(platform, 40)?;
+        let mut registry = self.registry.write();
+        let mut pairing = self.pairing.lock();
+        pairing.prune(now);
+        if !pairing.admit_attempt(peer, now) {
+            return Err(Error::RateLimited);
+        }
+        let hash = secret_hash(code);
+        if let Some(recovery) = pairing.recovery.get(&hash) {
+            if recovery.public_spki != public_spki {
+                return Err(Error::WrongKey);
+            }
+            let device = registry
+                .devices
+                .iter()
+                .find(|device| device.id == recovery.device_id)
+                .cloned()
+                .ok_or(Error::InvalidCode)?;
+            return Ok(PairingRedemption {
+                device,
+                credential: recovery.credential.clone(),
+                approval_code: recovery.approval_code.clone(),
+                recovered: true,
+            });
+        }
+        if !pairing.codes.contains_key(&hash) {
+            return Err(Error::InvalidCode);
+        }
+        let Some(entry) = pairing.codes.get_mut(&hash) else {
+            return Err(Error::InvalidCode);
+        };
+        if entry.expires_at <= now {
+            return Err(Error::ExpiredCode);
+        }
+        if entry.consumed {
+            return Err(Error::ConsumedCode);
+        }
+        if registry.require_approval
+            && registry.devices.iter().filter(|device| matches!(device.approval, Approval::Pending)).count()
+                >= MAX_PENDING_DEVICES
+        {
+            return Err(Error::PendingLimit);
+        }
+
+        let access = if policy.forces_view_only() { Access::ViewOnly } else { entry.access.clone() };
+        let credential = super::registry::Credential::generate().map_err(|_| Error::Unavailable)?;
+        let approval_code = if registry.require_approval { Some(six_digits()?) } else { None };
+        let device = Device {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            platform,
+            first_seen: now,
+            last_seen: now,
+            access,
+            approval: if registry.require_approval { Approval::Pending } else { Approval::Approved },
+            public_spki: public_spki.to_string(),
+            credential_hash: credential.hash(),
+            revoked: false,
+        };
+        let mut next = registry.clone();
+        next.devices.push(device.clone());
+        next.save(&self.dir).map_err(|_| Error::Unavailable)?;
+        *registry = next;
+        entry.consumed = true;
+        pairing.recovery.insert(
+            hash,
+            Recovery {
+                device_id: device.id.clone(),
+                public_spki: public_spki.to_string(),
+                credential: credential.expose().to_string(),
+                approval_code: approval_code.clone(),
+                expires_at: now.saturating_add(PAIRING_TTL_MS),
+            },
+        );
+        log::info!("Remote device paired");
+        Ok(PairingRedemption {
+            device,
+            credential: credential.expose().to_string(),
+            approval_code,
+            recovered: false,
+        })
+    }
+
+    /// Register a `/ws` trust-administrator socket for pairing notices. The
+    /// guard removes the registration when the connection state drops.
+    pub(crate) fn register_trust_socket(
+        self: &std::sync::Arc<Self>,
+        connection_id: String,
+        principal: DevicePrincipal,
+        outbound: OutboundSender,
+    ) -> Option<TrustSocketRegistration> {
+        if !can_create_pairing(&principal) {
+            return None;
+        }
+        let outbound = outbound.with_connection_label(connection_id.clone());
+        self.trust_sockets.lock().push(TrustSocket { principal, outbound });
+        Some(TrustSocketRegistration {
+            auth: std::sync::Arc::downgrade(self),
+            connection_id,
+        })
+    }
+
+    /// Send `device.paired` to live approved full-control and host-local
+    /// sockets only. The payload never carries the credential, pairing code,
+    /// public key, or credential digest.
+    pub fn emit_device_paired(&self, device: &Device, approval_code: Option<String>) {
+        let payload = serde_json::to_value(DevicePairedEvent {
+            device: public_device(device),
+            approval_code,
+        })
+        .expect("device paired event serializes");
+        let event = SequencedEvent::new(None, 0, "device.paired", payload);
+        let mut sockets = self.trust_sockets.lock();
+        sockets.retain(|socket| {
+            let eligible = match &socket.principal {
+                DevicePrincipal::HostLocal { .. } => true,
+                DevicePrincipal::Device { device_id, .. } => self.device(device_id).is_some_and(|device| {
+                    matches!(device.access, Access::FullControl)
+                        && matches!(device.approval, Approval::Approved)
+                        && !device.revoked
+                }),
+                DevicePrincipal::Legacy { .. } => false,
+            };
+            eligible
+                && socket
+                    .outbound
+                    .try_enqueue(Outbound::Event(event.clone()))
+                    != crate::web::ws::EnqueueOutcome::Closed
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "pairing_tests.rs"]
+mod tests;

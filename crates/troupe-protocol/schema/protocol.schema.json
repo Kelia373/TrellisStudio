@@ -565,6 +565,11 @@
         "platform": {
           "type": "string"
         },
+        "protocolVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "publicSpki": {
           "type": "string"
         },
@@ -578,11 +583,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "protocolVersion": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0
         }
       },
       "required": ["protocolVersion", "version", "clientInstanceId"],
@@ -590,8 +590,16 @@
     },
     "DeviceAuthenticateReply": {
       "properties": {
+        "approvalCode": {
+          "description": "The six-digit human comparison code when enrollment is pending approval.",
+          "type": "string"
+        },
         "capabilities": {
           "$ref": "#/$defs/DeviceAuthCapabilities"
+        },
+        "credential": {
+          "description": "The device credential, present only in the enrollment reply after a\npairing-code redemption (including its same-key lost-reply recovery).",
+          "type": "string"
         },
         "device": {
           "$ref": "#/$defs/AuthDevice"
@@ -617,6 +625,63 @@
         }
       },
       "required": ["version", "host", "device", "capabilities"],
+      "type": "object"
+    },
+    "DevicePairedEvent": {
+      "description": "`device.paired` event payload. The six-digit approval code is for human\ncomparison only; it is not an authentication secret.",
+      "properties": {
+        "approvalCode": {
+          "type": "string"
+        },
+        "device": {
+          "$ref": "#/$defs/DevicePublic"
+        }
+      },
+      "required": ["device"],
+      "type": "object"
+    },
+    "DevicePublic": {
+      "description": "The public projection of one paired device: no public key and no credential hash.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/DeviceAccess"
+        },
+        "approval": {
+          "$ref": "#/$defs/DeviceApproval"
+        },
+        "firstSeen": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastSeen": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "revoked": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "platform",
+        "firstSeen",
+        "lastSeen",
+        "access",
+        "approval",
+        "revoked"
+      ],
       "type": "object"
     },
     "FsWatchChangeDelta": {
@@ -724,6 +789,32 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "PairingCreatePayload": {
+      "additionalProperties": false,
+      "description": "`pairing.create` request payload.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/DeviceAccess"
+        }
+      },
+      "required": ["access"],
+      "type": "object"
+    },
+    "PairingCreateReply": {
+      "description": "`pairing.create` reply payload. `url` carries the one-time plaintext code\nin its fragment and is never logged or replayed by the host.",
+      "properties": {
+        "expiresAt": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": ["url", "expiresAt"],
       "type": "object"
     },
     "PersistedSessionStatus": {
@@ -1652,6 +1743,19 @@
       "required": ["resync"],
       "type": "object"
     },
+    "WebTerminalAuthChallenge": {
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/AuthChallenge"
+        },
+        "type": {
+          "const": "authChallenge",
+          "type": "string"
+        }
+      },
+      "required": ["type", "payload"],
+      "type": "object"
+    },
     "WebTerminalDataFrame": {
       "description": "One sequenced output chunk of an attached terminal.",
       "properties": {
@@ -2418,7 +2522,8 @@
         "claude_limit_action",
         "codex_limit_action",
         "antigravity_limit_action",
-        "authChallenge"
+        "authChallenge",
+        "device.paired"
       ],
       "type": "string"
     },
@@ -2524,6 +2629,7 @@
         "list_agents",
         "authenticate",
         "get_auth_status",
+        "pairing.create",
         "authenticate_agent",
         "logout_agent",
         "delete_agent_session",
@@ -2787,19 +2893,6 @@
       },
       "required": ["type", "watch", "scope", "revision", "reset", "state"],
       "type": "object"
-    },
-    "WebTerminalAuthChallenge": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "authChallenge"
-        },
-        "payload": {
-          "$ref": "#/$defs/AuthChallenge"
-        }
-      },
-      "required": ["type", "payload"]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

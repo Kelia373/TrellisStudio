@@ -5,7 +5,7 @@ fn fixture() -> (Challenge, DeviceRegistry, Value) {
     let key = KEY.to_string();
     let scratch = tempfile::tempdir().unwrap();
     let auth = crate::web::auth::principal::RemoteAuth::shared(scratch.path().to_path_buf()).unwrap();
-    let challenge = Challenge { host: HostIdentity { version: 1, id: "host".into(), private_pkcs8: String::new(), public_spki: key.clone(), display_name: "Host".into(), generation: 1 }, auth, carrier: "ws".into(), nonce: "nonce".into(), expires: 30_000, consumed: false };
+    let challenge = Challenge { host: HostIdentity { version: 1, id: "host".into(), private_pkcs8: String::new(), public_spki: key.clone(), display_name: "Host".into(), generation: 1 }, auth, carrier: "ws".into(), peer: "test".into(), nonce: "nonce".into(), expires: 30_000, consumed: false };
     let registry = DeviceRegistry { devices: vec![Device { id: "device".into(), name: "Device".into(), platform: "test".into(), first_seen: 0, last_seen: 0, access: Access::FullControl, approval: Approval::Approved, public_spki: key.clone(), credential_hash: B64.encode(Sha256::digest(b"credential")), revoked: false }], ..Default::default() };
     (challenge, registry, json!({"version":2,"credential":"credential","publicSpki":key,"signature":SIGNATURE,"clientInstanceId":"tab"}))
 }
@@ -38,8 +38,6 @@ fn typed_refusals() {
         let (mut c, r, mut p) = fixture(); p["publicSpki"] = json!(key);
         assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::InvalidKey);
     }
-    let (mut c, r, _) = fixture();
-    assert_eq!(c.verify(&json!({"pairingCode":"code"}), &r, 1).unwrap_err(), Error::PairingUnavailable);
 }
 
 #[test]

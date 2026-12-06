@@ -225,7 +225,7 @@ impl Listeners {
         self.external_tunnel.lock().unwrap().clone()
     }
 
-    fn set_external_url(&self, url: Option<String>) {
+    pub(crate) fn set_external_url(&self, url: Option<String>) {
         *self.external_tunnel.lock().unwrap() = url;
     }
 

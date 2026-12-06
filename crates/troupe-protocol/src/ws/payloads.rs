@@ -511,6 +511,46 @@ pub struct DeviceAuthStatus {
     pub access: DeviceAccess,
 }
 
+/// `pairing.create` request payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PairingCreatePayload {
+    pub access: DeviceAccess,
+}
+
+/// `pairing.create` reply payload. `url` carries the one-time plaintext code
+/// in its fragment and is never logged or replayed by the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCreateReply {
+    pub url: String,
+    pub expires_at: u64,
+}
+
+/// The public projection of one paired device: no public key and no credential hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePublic {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub first_seen: u64,
+    pub last_seen: u64,
+    pub access: DeviceAccess,
+    pub approval: DeviceApproval,
+    pub revoked: bool,
+}
+
+/// `device.paired` event payload. The six-digit approval code is for human
+/// comparison only; it is not an authentication secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePairedEvent {
+    pub device: DevicePublic,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAuthenticateReply {
@@ -524,4 +564,11 @@ pub struct DeviceAuthenticateReply {
     pub runtime_policy: Option<AcpRuntimePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<u32>,
+    /// The device credential, present only in the enrollment reply after a
+    /// pairing-code redemption (including its same-key lost-reply recovery).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    /// The six-digit human comparison code when enrollment is pending approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
 }
