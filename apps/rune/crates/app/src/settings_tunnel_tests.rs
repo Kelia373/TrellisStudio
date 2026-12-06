@@ -210,3 +210,22 @@ fn stopped_status_clears_qr() {
     assert!(s.about.qr.is_none());
     assert!(s.about.share.is_none());
 }
+
+#[test]
+fn polling_is_serialized_and_stops_when_closed() {
+    let mut s = loaded();
+    s.poll_tunnel(false);
+    assert!(s.about.sent.is_empty());
+    s.poll_tunnel(true);
+    assert_eq!(s.about.sent.len(), 2);
+    s.now = 4.0;
+    s.poll_tunnel(true);
+    assert_eq!(s.about.sent.len(), 2);
+    s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({})));
+    s.now = 2.9;
+    s.poll_tunnel(true);
+    assert_eq!(s.about.sent.len(), 2);
+    s.now = 3.0;
+    s.poll_tunnel(true);
+    assert_eq!(s.about.sent.len(), 4);
+}

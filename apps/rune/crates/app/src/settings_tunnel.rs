@@ -61,6 +61,9 @@ impl State {
     pub(crate) fn tunnel_allowed(&self) -> bool {
         self.remote_writes_allowed() && self.about.tunnel.credential_available
     }
+    pub(crate) fn poll_tunnel(&mut self, open: bool) {
+        if open && self.now >= self.about.tunnel.next_poll { self.load_tunnel(); }
+    }
     pub(crate) fn load_tunnel(&mut self) {
         if self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.share_pending { return; }
         self.about.tunnel.credential_available = self.first_run.config.as_ref().and_then(|c| c.host_local.as_ref()).and_then(|c| c.read()).is_some();
