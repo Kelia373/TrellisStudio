@@ -70,6 +70,18 @@ struct Recovery {
     expires_at: u64,
 }
 
+/// A redemption whose atomic registry write reported an error without
+/// proving whether the rename landed. The code is already burned: retrying it
+/// may reconcile the persisted device and recover this same credential, but
+/// it must never mint a second device.
+#[derive(Clone)]
+struct UncertainRedemption {
+    device: Device,
+    credential: String,
+    approval_code: Option<String>,
+    expires_at: u64,
+}
+
 #[derive(Default)]
 struct RateBucket {
     window_start: u64,
@@ -93,6 +105,7 @@ impl RateBucket {
 pub(crate) struct PairingStore {
     codes: HashMap<String, PairingCode>,
     recovery: HashMap<String, Recovery>,
+    uncertain: HashMap<String, UncertainRedemption>,
     peers: HashMap<String, RateBucket>,
     global: RateBucket,
 }
@@ -102,6 +115,7 @@ impl PairingStore {
         Self {
             codes: HashMap::new(),
             recovery: HashMap::new(),
+            uncertain: HashMap::new(),
             peers: HashMap::new(),
             global: RateBucket::default(),
         }
@@ -113,6 +127,7 @@ impl PairingStore {
         self.codes
             .retain(|_, code| now.saturating_sub(code.expires_at) <= PAIRING_TTL_MS);
         self.recovery.retain(|_, recovery| recovery.expires_at > now);
+        self.uncertain.retain(|_, uncertain| uncertain.expires_at > now);
         self.peers
             .retain(|_, bucket| now.saturating_sub(bucket.window_start) < RATE_WINDOW_MS);
     }
@@ -255,6 +270,18 @@ fn public_device(device: &Device) -> DevicePublic {
     }
 }
 
+fn persisted_redemption(registry: &DeviceRegistry, device: &Device) -> Option<Device> {
+    registry
+        .devices
+        .iter()
+        .find(|stored| {
+            stored.id == device.id
+                && stored.public_spki == device.public_spki
+                && stored.credential_hash == device.credential_hash
+        })
+        .cloned()
+}
+
 /// Build the pairing URL. The route is first stripped of any existing
 /// fragment, especially a legacy `#token=` share fragment.
 pub fn pairing_url(route: &str, code: &str, host_id: &str, public_spki: &str) -> Result<String, Error> {
@@ -321,6 +348,44 @@ impl RemoteAuth {
             return Err(Error::RateLimited);
         }
         let hash = secret_hash(code);
+        if let Some(uncertain) = pairing.uncertain.get(&hash).cloned() {
+            if uncertain.device.public_spki != public_spki {
+                return Err(Error::WrongKey);
+            }
+            // The first attempt could not prove whether its post-write error
+            // happened before or after the rename. Re-read the durable registry
+            // now: only a visible exact device reconciles the redemption. While
+            // that remains unknown the burned code fails closed and can never
+            // take the fresh-device path again.
+            let persisted = DeviceRegistry::load(&self.dir).map_err(|_| Error::Unavailable)?;
+            let Some(device) = persisted_redemption(&persisted, &uncertain.device) else {
+                return Err(Error::Unavailable);
+            };
+            if device.revoked {
+                return Err(Error::Revoked);
+            }
+            if matches!(device.approval, Approval::Rejected) {
+                return Err(Error::NotApproved);
+            }
+            *registry = persisted;
+            pairing.uncertain.remove(&hash);
+            pairing.recovery.insert(
+                hash,
+                Recovery {
+                    device_id: device.id.clone(),
+                    public_spki: device.public_spki.clone(),
+                    credential: uncertain.credential.clone(),
+                    approval_code: uncertain.approval_code.clone(),
+                    expires_at: uncertain.expires_at,
+                },
+            );
+            return Ok(PairingRedemption {
+                device,
+                credential: uncertain.credential,
+                approval_code: uncertain.approval_code,
+                recovered: true,
+            });
+        }
         if let Some(recovery) = pairing.recovery.get(&hash) {
             if recovery.public_spki != public_spki {
                 return Err(Error::WrongKey);
@@ -383,17 +448,28 @@ impl RemoteAuth {
         if next.save(&self.dir).is_err() {
             // The atomic writer can report an error after its rename has
             // already landed (for example while syncing the parent). Treat a
-            // visible post-write device as committed; otherwise this retry
-            // path could mint a second device for the same one-time code.
-            let persisted = DeviceRegistry::load(&self.dir).map_err(|_| Error::Unavailable)?;
-            if !persisted.devices.iter().any(|stored| {
-                stored.id == device.id
-                    && stored.public_spki == device.public_spki
-                    && stored.credential_hash == device.credential_hash
-            }) {
-                return Err(Error::Unavailable);
+            // visible post-write device as committed. If reloading cannot
+            // prove that outcome, burn this code and remember the exact pending
+            // redemption: a later retry may reconcile the same credential, but
+            // it can never re-enter the fresh-device path and mint a duplicate.
+            match DeviceRegistry::load(&self.dir) {
+                Ok(persisted) if persisted_redemption(&persisted, &device).is_some() => {
+                    *registry = persisted;
+                }
+                _ => {
+                    entry.consumed = true;
+                    pairing.uncertain.insert(
+                        hash,
+                        UncertainRedemption {
+                            device,
+                            credential: credential.expose().to_string(),
+                            approval_code,
+                            expires_at: now.saturating_add(PAIRING_TTL_MS),
+                        },
+                    );
+                    return Err(Error::Unavailable);
+                }
             }
-            *registry = persisted;
         } else {
             *registry = next;
         }

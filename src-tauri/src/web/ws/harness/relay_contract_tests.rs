@@ -631,7 +631,8 @@ fn attach_pairing_route(host: &Host, dir: &std::path::Path) {
         },
     ));
     listeners.set_external_url(Some("https://pair.example/app#token=legacy-secret".to_string()));
-    host.relay.set_listeners(Some(listeners));
+    host.relay.set_listeners(Some(Arc::clone(&listeners)));
+    host.relay.set_pairing_route_provider(Some(listeners));
 }
 
 fn pairing_host(dir: &std::path::Path) -> Host {
@@ -701,6 +702,24 @@ impl PairingClientKey {
 
 fn pairing_code(url: &str) -> &str {
     url.split("#pair=").nth(1).unwrap().split('&').next().unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn pairing_create_waits_for_a_live_share_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = completing_host();
+    host.state.connections = crate::web::connection_runtime::ConnectionRuntime::default()
+        .with_remote_auth_dir(dir.path().to_path_buf());
+    let mut host_local = ChannelPeer::open(&host);
+    authenticate(&mut host_local).await;
+
+    let inactive = request(&mut host_local, "inactive-create", "pairing.create", json!({"access":"view-only"})).await;
+    assert_eq!(inactive["err"]["code"], "PAIRING_UNAVAILABLE", "{inactive}");
+
+    attach_pairing_route(&host, dir.path());
+    let active = request(&mut host_local, "active-create", "pairing.create", json!({"access":"view-only"})).await;
+    assert_eq!(active["ok"], true, "active share route refused pairing create: {active}");
+    assert!(active["payload"]["url"].as_str().unwrap().starts_with("https://pair.example/app/#pair="));
 }
 
 #[tokio::test(start_paused = true)]

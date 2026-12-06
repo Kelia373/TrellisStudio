@@ -170,6 +170,16 @@ impl From<String> for RemoteStartError {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::web::sink::PairingRouteProvider for Listeners {
+    async fn pairing_route(&self) -> Option<String> {
+        let status = self.status().await;
+        status
+            .tunnel
+            .or_else(|| status.lan.and_then(|lan| lan.urls.into_iter().next()))
+    }
+}
+
 impl Listeners {
     #[must_use]
     pub fn new(parts: ListenerParts) -> Self {

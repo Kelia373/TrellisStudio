@@ -243,6 +243,31 @@ pub fn names_a_proxy(headers: &HeaderMap) -> bool {
     PROXY_HEADERS.iter().any(|name| headers.contains_key(*name))
 }
 
+/// The identity used for pairing-attempt rate limits. A cloudflared tunnel
+/// reaches the host from loopback, so the socket address alone shares one
+/// bucket across every tunnel client. Only for that loopback/proxy shape,
+/// recover the edge-supplied client address; a non-loopback peer is already
+/// the real client and its spoofed forwarding headers are ignored.
+#[must_use]
+pub fn rate_limit_peer(peer: SocketAddr, headers: &HeaderMap) -> String {
+    if peer.ip().is_loopback() {
+        let header_ip = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(',').next())
+                .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok())
+        };
+        if let Some(ip) = header_ip("cf-connecting-ip")
+            .or_else(|| header_ip("x-forwarded-for"))
+            .or_else(|| header_ip("x-real-ip"))
+        {
+            return ip.to_string();
+        }
+    }
+    peer.ip().to_string()
+}
+
 /// Everything needed to resolve [`Capabilities`] at `authenticate`, captured
 /// when the socket upgrades.
 #[derive(Debug, Clone, Copy)]

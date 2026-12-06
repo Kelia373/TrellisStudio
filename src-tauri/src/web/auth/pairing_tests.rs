@@ -135,6 +135,70 @@ fn same_key_recovery_rechecks_revocation() {
     );
 }
 
+fn move_recovery_into_uncertain(auth: &RemoteAuth, code: &str, redemption: &PairingRedemption, expires_at: u64) {
+    let hash = secret_hash(code);
+    let mut pairing = auth.pairing.lock();
+    assert!(pairing.recovery.remove(&hash).is_some());
+    pairing.uncertain.insert(
+        hash,
+        UncertainRedemption {
+            device: redemption.device.clone(),
+            credential: redemption.credential.clone(),
+            approval_code: redemption.approval_code.clone(),
+            expires_at,
+        },
+    );
+}
+
+#[test]
+fn uncertain_save_outcome_recovers_same_credential_without_a_second_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let grant = auth
+        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    let first = auth
+        .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    move_recovery_into_uncertain(&auth, &grant.code, &first, 122_000);
+
+    let retry = auth
+        .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 3_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    assert!(retry.recovered);
+    assert_eq!(retry.device.id, first.device.id);
+    assert_eq!(retry.credential, first.credential);
+    assert_eq!(DeviceRegistry::load(dir.path()).unwrap().devices.len(), 1);
+    assert!(!auth.pairing.lock().uncertain.contains_key(&secret_hash(&grant.code)));
+}
+
+#[test]
+fn uncertain_save_outcome_fails_closed_until_the_registry_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let grant = auth
+        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    let first = auth
+        .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted)
+        .unwrap();
+    move_recovery_into_uncertain(&auth, &grant.code, &first, 122_000);
+
+    // The exact device is not visible in the durable registry, so the write
+    // outcome is still unresolved. The burned code must fail closed rather
+    // than re-enter the fresh-device path.
+    let mut missing = DeviceRegistry::load(dir.path()).unwrap();
+    missing.devices.clear();
+    missing.save(dir.path()).unwrap();
+    assert_eq!(
+        auth.redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 3_000, RemotePolicy::Unrestricted).unwrap_err(),
+        Error::Unavailable
+    );
+    assert!(DeviceRegistry::load(dir.path()).unwrap().devices.is_empty());
+    assert!(auth.pairing.lock().uncertain.contains_key(&secret_hash(&grant.code)));
+    assert!(auth.pairing.lock().recovery.get(&secret_hash(&grant.code)).is_none());
+}
+
 #[test]
 fn expired_code_is_refused_after_the_literal_ttl() {
     let dir = tempfile::tempdir().unwrap();

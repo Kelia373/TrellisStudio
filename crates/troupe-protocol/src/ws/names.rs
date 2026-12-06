@@ -321,8 +321,8 @@ wire_enum! {
 wire_enum! {
     /// The `type` of a `/ws` session log event. `gap` and `heartbeat` name the
     /// top-level delivery frames. The host publishes every session-scoped ACP
-    /// event, so this list also holds the relay-level types after `heartbeat`
-    /// that the hand-written `WS_EVENT_TYPES` lacks.
+    /// event; the suffix after `heartbeat` holds the remaining session-scoped
+    /// and relay-level types that the hand-written `WS_EVENT_TYPES` lacks.
     pub enum WsEventType {
         AgentSpawned = "agent_spawned",
         SessionCreated = "session_created",

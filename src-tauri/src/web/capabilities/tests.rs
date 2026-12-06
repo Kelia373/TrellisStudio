@@ -27,6 +27,26 @@ const WRITER: Capabilities = Capabilities {
 };
 
 #[test]
+fn rate_limit_peer_uses_edge_address_only_for_loopback_proxy_peers() {
+    let mut headers = HeaderMap::new();
+    headers.insert("cf-connecting-ip", axum::http::HeaderValue::from_static("203.0.113.9"));
+    assert_eq!(rate_limit_peer(peer([127, 0, 0, 1]), &headers), "203.0.113.9");
+    assert_eq!(
+        rate_limit_peer(peer([192, 168, 1, 20]), &headers),
+        "192.168.1.20",
+        "a direct LAN peer cannot spoof a different rate-limit identity"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-forwarded-for",
+        axum::http::HeaderValue::from_static("198.51.100.8, 10.0.0.1"),
+    );
+    assert_eq!(rate_limit_peer(peer([127, 0, 0, 1]), &headers), "198.51.100.8");
+    assert_eq!(rate_limit_peer(peer([127, 0, 0, 1]), &HeaderMap::new()), "127.0.0.1");
+}
+
+#[test]
 fn write_decision_matrix() {
     let local = peer([127, 0, 0, 1]);
     let lan = peer([192, 168, 1, 50]);

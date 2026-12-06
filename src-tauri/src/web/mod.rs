@@ -214,21 +214,21 @@ pub async fn serve(
         cfg.allow_remote_writes = false;
     }
     {
-        ws_relay.set_listeners(Some(Arc::new(listeners_api::Listeners::new(
-            listeners_api::ListenerParts {
-                acp: Arc::clone(&acp),
-                pty: Arc::clone(&pty),
-                relay: Arc::clone(&ws_relay),
-                registry: Arc::clone(&registry),
-                acp_catalog: acp_catalog.clone(),
-                acp_install: acp_install.clone(),
-                store: Arc::clone(&store),
-                state_dir: cfg.service_account_state_dir(),
-                allow_remote_writes: cfg.allow_remote_writes,
-                remote_policy,
-                rune_client: cfg.rune_client.clone(),
-            },
-        ))));
+        let listeners = Arc::new(listeners_api::Listeners::new(listeners_api::ListenerParts {
+            acp: Arc::clone(&acp),
+            pty: Arc::clone(&pty),
+            relay: Arc::clone(&ws_relay),
+            registry: Arc::clone(&registry),
+            acp_catalog: acp_catalog.clone(),
+            acp_install: acp_install.clone(),
+            store: Arc::clone(&store),
+            state_dir: cfg.service_account_state_dir(),
+            allow_remote_writes: cfg.allow_remote_writes,
+            remote_policy,
+            rune_client: cfg.rune_client.clone(),
+        }));
+        ws_relay.set_listeners(Some(Arc::clone(&listeners)));
+        ws_relay.set_pairing_route_provider(Some(listeners));
     }
     let listeners_relay = Arc::clone(&ws_relay);
     // Idle agent reaper (standalone server; the desktop starts its own from
@@ -336,6 +336,7 @@ pub async fn serve(
     if let Some(listeners) = listeners_relay.listeners() {
         listeners.stop_all().await;
         listeners_relay.set_listeners(None);
+        listeners_relay.set_pairing_route_provider(None);
     }
 
     // Reap loop cleanup: signal it to stop (no-op if the OS signal already

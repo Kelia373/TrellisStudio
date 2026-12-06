@@ -76,7 +76,8 @@ pub async fn terminal_ws_upgrade(
     // cannot miss a socket whose upgrade is still completing.
     let lease = state.connections.shutdown.admit();
     let proxied = crate::web::capabilities::names_a_proxy(&headers);
-    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, proxied))
+    let rate_peer = crate::web::capabilities::rate_limit_peer(peer, &headers);
+    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, proxied, rate_peer))
 }
 
 /// Serve an upgraded socket under its shutdown `lease`: [`run`] until it ends,
@@ -87,6 +88,7 @@ async fn serve_socket<S>(
     state: AppState,
     peer: SocketAddr,
     proxied: bool,
+    rate_peer: String,
 ) where
     S: Stream<Item = Result<Message, axum::Error>>
         + Sink<Message, Error = axum::Error>
@@ -94,7 +96,7 @@ async fn serve_socket<S>(
         + 'static,
 {
     let stop = lease.stop_token();
-    lease.run(run(socket, state, peer, proxied, stop)).await;
+    lease.run(run(socket, state, peer, proxied, rate_peer, stop)).await;
 }
 
 /// The write half: forwards queued frames to the socket. A host stop jumps the
@@ -130,6 +132,7 @@ async fn run<S>(
     state: AppState,
     peer: SocketAddr,
     proxied: bool,
+    rate_peer: String,
     stop: CancellationToken,
 )
 where
@@ -179,7 +182,7 @@ where
         .cloned()
         .or_else(|| state.web_auth.as_ref().and_then(|auth| auth.challenge_dir.get().cloned()));
     let challenge = match challenge_dir {
-        Some(dir) => match crate::web::auth::challenge::Challenge::new_for_peer(dir.clone(), "terminal/ws", peer.ip().to_string()) {
+        Some(dir) => match crate::web::auth::challenge::Challenge::new_for_peer(dir.clone(), "terminal/ws", rate_peer) {
             Ok(c) => {
                 let frame = troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(troupe_protocol::terminal::WebTerminalAuthChallenge { kind: troupe_protocol::terminal::TerminalAuthChallengeTag, payload: serde_json::from_value(c.payload()).expect("valid challenge") });
                 if tx.send(Message::Text(serde_json::to_string(&frame).expect("serialize challenge").into())).await.is_err() { event_task.abort(); write_task.abort(); return; }

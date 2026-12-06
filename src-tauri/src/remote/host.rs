@@ -339,6 +339,13 @@ pub struct RemoteServerState {
     inner: std::sync::Mutex<Option<RemoteServer>>,
 }
 
+#[async_trait::async_trait]
+impl crate::web::sink::PairingRouteProvider for RemoteServerState {
+    async fn pairing_route(&self) -> Option<String> {
+        self.status().tunnel_url
+    }
+}
+
 impl RemoteServerState {
     pub fn new() -> Self {
         Self {

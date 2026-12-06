@@ -53,14 +53,7 @@ pub(super) async fn handle_pairing_create(id: String, payload: &Value, env: &Han
     if !live_can_create_pairing(principal, &auth) {
         return refusal(id, "PAIRING_NOT_AUTHORIZED", "only an approved full-control device or the host-local operator may create a pairing");
     }
-    let Some(listeners) = env.relay.listeners() else {
-        return refusal(id, "PAIRING_UNAVAILABLE", "this host has no remote access route");
-    };
-    let status = listeners.status().await;
-    let route = status
-        .tunnel
-        .or_else(|| status.lan.and_then(|lan| lan.urls.into_iter().next()));
-    let Some(route) = route else {
+    let Some(route) = env.relay.pairing_route().await else {
         return refusal(id, "PAIRING_UNAVAILABLE", "no LAN listener or tunnel is sharing this host");
     };
     let grant = match auth.create_pairing(access, crate::web::auth::challenge::now(), crate::web::host_policy::current()) {

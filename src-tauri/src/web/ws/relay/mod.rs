@@ -123,9 +123,10 @@ pub async fn ws_upgrade(
 ) -> impl IntoResponse {
     let lease = state.connections.shutdown.admit();
     let proxied = crate::web::capabilities::names_a_proxy(&headers);
+    let rate_peer = crate::web::capabilities::rate_limit_peer(peer, &headers);
     // No size override: a connection cannot raise tungstenite's limits once it
     // has authenticated, so a bigger one would apply to every peer.
-    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, Carrier::Ws, proxied))
+    ws.on_upgrade(move |socket| serve_socket(lease, socket, state, peer, Carrier::Ws, proxied, rate_peer))
 }
 
 /// Serve an upgraded socket under its shutdown `lease`: [`run_relay`] until it
@@ -139,11 +140,12 @@ pub(super) async fn serve_socket<S>(
     peer: SocketAddr,
     carrier: Carrier,
     proxied: bool,
+    rate_peer: String,
 ) where
     S: Stream<Item = Result<Message, axum::Error>> + Sink<Message, Error = axum::Error> + Send + 'static,
 {
     let stop = lease.stop_token();
-    lease.run(run_relay(socket, state, peer, carrier, proxied, stop)).await;
+    lease.run(run_relay(socket, state, peer, carrier, proxied, rate_peer, stop)).await;
 }
 
 /// CAP-3: consume an id-less `background`/`foreground` lifecycle control frame.
@@ -193,6 +195,7 @@ pub(super) async fn run_relay<S>(
     peer: SocketAddr,
     carrier: Carrier,
     proxied: bool,
+    rate_peer: String,
     stop: CancellationToken,
 ) where
     S: Stream<Item = Result<Message, axum::Error>>
@@ -227,7 +230,7 @@ pub(super) async fn run_relay<S>(
         .or_else(|| state.web_auth.as_ref().and_then(|auth| auth.challenge_dir.get().cloned()));
     if carrier != Carrier::Ipc {
         if let Some(dir) = challenge_dir {
-            match crate::web::auth::challenge::Challenge::new_for_peer(dir.clone(), "ws", peer.ip().to_string()) {
+            match crate::web::auth::challenge::Challenge::new_for_peer(dir.clone(), "ws", rate_peer) {
                 Ok(challenge) => {
                     let event = SequencedEvent::new(None, 0, "authChallenge", challenge.payload());
                     if out_tx.enqueue(Outbound::Event(event)).await != EnqueueOutcome::Enqueued { return; }
