@@ -254,6 +254,8 @@ pub struct CapabilityPolicy {
     pub token_gated: bool,
     /// The upgrade carried a [`PROXY_HEADERS`] header.
     pub proxied: bool,
+    /// The administrator policy pinned for this connection.
+    pub remote_policy: RemotePolicy,
 }
 
 impl CapabilityPolicy {
@@ -266,6 +268,7 @@ impl CapabilityPolicy {
             flags: WriteFlags::from_state(state),
             token_gated: state.web_auth.is_some(),
             proxied: false,
+            remote_policy: host_policy::current(),
         }
     }
 
@@ -281,7 +284,7 @@ impl CapabilityPolicy {
     /// `host_credential`: the client presented the host-local credential.
     #[must_use]
     pub fn resolve(&self, host_credential: bool) -> Capabilities {
-        self.resolve_with_policy(host_credential, host_policy::current())
+        self.resolve_with_policy(host_credential, self.remote_policy)
     }
 
     /// Resolve with an explicit administrator policy. The host-local credential

@@ -217,6 +217,7 @@ pub use acp::claude_admin;
 pub use acp::claude_limit;
 pub use acp::codex_admin;
 pub use acp::codex_limit;
+pub use acp::thread_control;
 pub use acp::worker_chats;
 // Codex Account store (PR1). The desktop and `troupe-server` reach it through
 // `AcpManager`; this re-export keeps the secret-free types part of the host
@@ -1861,6 +1862,13 @@ pub fn run() {
                 &ws_relay,
                 tauri::async_runtime::handle().inner(),
             );
+            acp::thread_control::install(
+                &acp_manager,
+                &ws_relay,
+                tauri::async_runtime::handle().inner(),
+            );
+            web::troupe_mcp::control::install(&app_data_dir, true);
+            tauri::async_runtime::spawn(web::troupe_mcp::control::sync());
             // Attach the permission and question rendezvous: every `/ws` client
             // (the desktop renderer's channel, a phone, a browser) answers
             // `acp:permission_request` and structured questions through them.
@@ -2262,6 +2270,9 @@ pub fn run() {
             commands::browser_policy_get_app,
             commands::browser_policy_apply_project,
             commands::browser_policy_apply_app,
+            commands::troupe_mcp_get_status,
+            commands::troupe_mcp_update_settings,
+            commands::troupe_mcp_forget_client,
             // Troupe Comu (local Computer Use, main webview only)
             commands::comu_policy_get_app,
             commands::comu_policy_apply_app,

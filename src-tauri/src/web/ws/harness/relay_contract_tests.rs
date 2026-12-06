@@ -257,3 +257,45 @@ async fn unknown_frames_behave_as_on_ws<W: Wire>() {
     );
 }
 on_both_carriers!(unknown_frames_behave_as_on_ws);
+
+#[tokio::test(start_paused = true)]
+async fn signed_challenge_has_no_pre_auth_data_and_legacy_token_still_works() {
+    let mut host = completing_host();
+    let dir = tempfile::tempdir().unwrap();
+    let gate = crate::web::auth::WebAuth::new(crate::web::auth::WebAuthToken::new("legacy-token").unwrap());
+    gate.challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    host.state.web_auth = Some(Arc::new(gate));
+    let mut wire = Peer::open(&host);
+    wire.wait_event("authChallenge").await;
+    wire.read_for(Duration::from_millis(100)).await;
+    assert_eq!(arrivals(&wire), ["event:auth_required", "event:authChallenge"]);
+    assert!(host.relay.presence().device("device-harness").is_none());
+    let denied = request(&mut wire, "sub", "subscribe", json!({"sessionId":SESSION})).await;
+    assert_eq!(denied["ok"], false);
+    wire.read_for(Duration::from_millis(100)).await;
+    assert_eq!(arrivals(&wire), ["event:auth_required", "event:authChallenge", "reply:sub"]);
+    let mut payload = super::wire::authenticate_payload();
+    payload["token"] = json!("legacy-token");
+    let reply = request(&mut wire, "auth", "authenticate", payload).await;
+    assert_eq!(reply, json!({"id":"auth","ok":true,"payload":{"historyMode":"live_only","protocolVersion":7,"runtimePolicy":crate::web::ws::resolved_runtime_policy()}}));
+}
+
+#[tokio::test(start_paused = true)]
+async fn registry_signed_authentication_succeeds() {
+    let mut host = completing_host();
+    let dir = tempfile::tempdir().unwrap();
+    let gate = crate::web::auth::WebAuth::new(crate::web::auth::WebAuthToken::new("legacy-token").unwrap());
+    gate.challenge_dir.set(dir.path().to_path_buf()).unwrap();
+    host.state.web_auth = Some(Arc::new(gate));
+    let mut wire = Peer::open(&host);
+    let challenge = wire.wait_event("authChallenge").await;
+    let (payload, mut expected) = crate::web::auth::challenge::signed_test_payload(dir.path(), &challenge["payload"]);
+    let mut stale = payload.clone();
+    stale["protocolVersion"] = json!(0);
+    assert_eq!(request(&mut wire, "stale", "authenticate", stale).await["err"]["code"], "protocol_version_mismatch");
+    expected["capabilities"] = json!({"write":true,"hostLocal":false});
+    expected["historyMode"] = json!("live_only");
+    expected["runtimePolicy"] = serde_json::to_value(crate::web::ws::resolved_runtime_policy()).unwrap();
+    expected["protocolVersion"] = json!(7);
+    assert_eq!(request(&mut wire, "signed", "authenticate", payload).await, json!({"id":"signed","ok":true,"payload":expected}));
+}

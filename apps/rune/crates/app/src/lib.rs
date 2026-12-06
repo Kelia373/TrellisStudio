@@ -38,6 +38,8 @@ mod composer_fold_tests;
 #[cfg(test)]
 mod composer_slash_tests;
 #[cfg(test)]
+mod composer_mentions_tests;
+#[cfg(test)]
 mod limits_tests;
 mod answers;
 mod browser_host;
@@ -74,6 +76,10 @@ mod chat_lifecycle;
 #[cfg(test)]
 mod chat_lifecycle_tests;
 mod chat_view;
+mod chat_status_rail;
+mod subagent_tick;
+#[cfg(test)]
+mod subagent_tick_tests;
 mod command_editor;
 mod command_editor_view;
 mod command_history;
@@ -81,6 +87,8 @@ mod composer;
 mod composer_agents;
 mod composer_attach;
 mod composer_fold;
+mod composer_mentions;
+mod host_motion;
 #[cfg(target_arch = "wasm32")]
 mod composer_attach_web;
 mod composer_accounts;
@@ -108,6 +116,7 @@ mod first_run_view;
 #[cfg(test)]
 mod first_run_tests;
 mod phone_files;
+mod phone_recents;
 mod phone_terminals;
 #[cfg(test)]
 mod explorer_host_tests;
@@ -202,6 +211,9 @@ mod settings_browser_tests;
 mod settings_comu;
 #[cfg(test)]
 mod settings_comu_tests;
+mod settings_troupe_mcp;
+#[cfg(test)]
+mod settings_troupe_mcp_tests;
 mod settings_policy;
 mod settings_policy_view;
 mod settings_accounts_dialogs;
@@ -372,6 +384,8 @@ pub struct State {
     pub policies: settings_policy::PoliciesUi,
     /// The Computer Use page's OS permissions check.
     pub comu_perms: settings_comu::PermissionsUi,
+    /// Settings → Troupe MCP: the host's status, its refresh and the copy labels.
+    pub troupe_mcp: settings_troupe_mcp::TroupeMcpUi,
     /// The browser-auth paste-back and device-code prompts.
     pub agent_auth: agent_auth::AgentAuthUi,
     pub(crate) sync: sync::Sync,
@@ -477,6 +491,7 @@ impl Default for State {
             accounts_ui: settings_accounts::AccountsUi::default(),
             policies: settings_policy::PoliciesUi::default(),
             comu_perms: settings_comu::PermissionsUi::default(),
+            troupe_mcp: settings_troupe_mcp::TroupeMcpUi::default(),
             agent_auth: agent_auth::AgentAuthUi::default(),
             sync: sync::Sync::default(),
             bug: bug_report::BugReportUi::default(),
@@ -646,9 +661,12 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.link_previews_tick();
     state.project_icons_tick();
     state.read_agents();
+    let (mention_search_changed, next_mention_search) = state.mention_search_tick();
+    changed |= mention_search_changed;
     state.custom_agent_icon_tick();
     state.subagents_tick();
-    changed |= state.flush_chat();
+    state.approval_guard_tick(tx.window_visible());
+    changed |= state.chat_tick(tx);
     state.note_composer_focus(tx.focused());
     state.notes_tick();
     changed |= state.poll_note_jump(tx);
@@ -678,9 +696,12 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let next_github = state.github_tick();
     let next_mcp = state.mcp_tick(now);
     let next_catalog = state.catalog_tick(now);
+    let next_troupe_mcp = state.troupe_mcp_tick(now);
     let next_accounts = state.accounts_tick(now);
     let next_chips = state.account_chips_tick(now);
     let next_limits = state.limits_tick(now);
+    let (clock_changed, next_clock) = state.subagent_clock_tick(now, tx.window_visible());
+    changed |= clock_changed;
     let next_compact = state.compact_tick(now);
     let next_launch_hold = state.launch_holds_tick(now);
     let next_selector = state.selector_tick(now);
@@ -731,15 +752,18 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_mcp,
         next_first_run,
         next_catalog,
+        next_troupe_mcp,
         next_accounts,
         next_chips,
         next_limits,
+        next_clock,
         next_compact,
         next_launch_hold,
         next_selector,
         next_agents,
         next_sheet,
         next_completion,
+        next_mention_search,
         next_automation,
         next_preview,
         next_canvas,
