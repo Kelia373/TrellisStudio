@@ -643,6 +643,20 @@ fn pairing_host(dir: &std::path::Path) -> Host {
     host
 }
 
+struct SuspendedPairingRoute {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl crate::web::sink::PairingRouteProvider for SuspendedPairingRoute {
+    async fn pairing_route(&self) -> Option<String> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Some("https://pair.example/app#token=legacy-secret".to_string())
+    }
+}
+
 async fn authenticate_signed<W: Wire>(wire: &mut W, dir: &std::path::Path, device_id: &str, credential: &str, access: crate::web::auth::registry::Access) {
     let device = crate::web::auth::challenge::register_signed_test_device_with_access(
         dir,
@@ -752,6 +766,48 @@ async fn host_local_auth_alone_leaves_remote_state_uncreated_until_pairing_activ
     assert_eq!(enrolled["ok"], true, "pairing enrollment refused: {enrolled}");
     let notice = host_local.wait_event("device.paired").await;
     assert_eq!(notice["payload"]["device"]["name"], "Alice phone");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pairing_create_rechecks_authorization_after_route_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = completing_host();
+    host.state.connections = crate::web::connection_runtime::ConnectionRuntime::default()
+        .with_remote_auth_dir(dir.path().to_path_buf());
+    let route = Arc::new(SuspendedPairingRoute {
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    host.relay.set_pairing_route_provider(Some(route.clone()));
+
+    let mut admin = Peer::open(&host);
+    authenticate_signed(
+        &mut admin,
+        dir.path(),
+        "route-race-device",
+        "route-race-credential",
+        crate::web::auth::registry::Access::FullControl,
+    ).await;
+
+    let mut create = std::pin::pin!(request(
+        &mut admin,
+        "race-create",
+        "pairing.create",
+        json!({"access":"full-control"}),
+    ));
+    tokio::select! {
+        () = route.entered.notified() => {}
+        reply = &mut create => panic!("pairing.create completed before the suspended route test could revoke the device: {reply}"),
+    }
+
+    let auth = crate::web::auth::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    auth.revoke("route-race-device").unwrap();
+    route.release.notify_one();
+    let denied = create.await;
+    assert_eq!(
+        denied["err"]["code"], "PAIRING_NOT_AUTHORIZED",
+        "a revocation landing while the share route resolved still minted a pairing code: {denied}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

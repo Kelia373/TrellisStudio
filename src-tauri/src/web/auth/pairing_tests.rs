@@ -28,6 +28,12 @@ impl TestKey {
     }
 }
 
+fn host_principal() -> DevicePrincipal {
+    DevicePrincipal::HostLocal {
+        device_id: "pairing-test-host".to_string(),
+    }
+}
+
 fn signed_payload(challenge: &Value, secret: &str, key: &TestKey, pairing: bool) -> Value {
     let text = transcript(
         challenge["hostId"].as_str().unwrap(),
@@ -89,7 +95,7 @@ fn redeem_once_recovers_same_key_and_credential_then_authenticates() {
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let start = crate::web::auth::challenge::now();
     let grant = auth
-        .create_pairing(Access::FullControl, start, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, start, RemotePolicy::Unrestricted)
         .unwrap();
     assert_eq!(grant.expires_at, start + 120_000);
     assert_eq!(grant.code.len(), 43);
@@ -123,7 +129,7 @@ fn same_key_recovery_rechecks_revocation() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     let redemption = auth
         .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted)
@@ -155,7 +161,7 @@ fn uncertain_save_outcome_recovers_same_credential_without_a_second_device() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     let first = auth
         .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted)
@@ -177,7 +183,7 @@ fn uncertain_save_outcome_fails_closed_until_the_registry_matches() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     let first = auth
         .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted)
@@ -204,7 +210,7 @@ fn expired_code_is_refused_after_the_literal_ttl() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     let error = auth
         .redeem_pairing(
@@ -225,7 +231,7 @@ fn concurrent_redemption_creates_exactly_one_device() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     let first = TestKey::new();
     let second = TestKey::new();
@@ -250,7 +256,7 @@ fn approval_mode_creates_pending_device_with_six_digit_code() {
     registry.save(dir.path()).unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     let redemption = auth
         .redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted)
@@ -266,11 +272,11 @@ fn policy_off_refuses_and_view_only_caps_the_grant() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     assert_eq!(
-        auth.create_pairing(Access::FullControl, 1_000, RemotePolicy::Off).unwrap_err(),
+        auth.create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Off).unwrap_err(),
         Error::PolicyOff
     );
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::ViewOnly)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::ViewOnly)
         .unwrap();
     assert_eq!(grant.access, Access::ViewOnly);
     assert_eq!(
@@ -288,7 +294,7 @@ fn device_field_limits_are_literal() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     let long_name = "x".repeat(81);
     assert_eq!(
@@ -318,7 +324,7 @@ fn device_field_limits_are_literal() {
 fn redemption_attempt_limits_are_literal_per_peer_and_global() {
     let dir = tempfile::tempdir().unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
-    auth.create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+    auth.create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     for _ in 0..10 {
         assert_eq!(
@@ -368,7 +374,7 @@ fn pending_device_cap_is_literal() {
     registry.save(dir.path()).unwrap();
     let auth = RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     let grant = auth
-        .create_pairing(Access::FullControl, 1_000, RemotePolicy::Unrestricted)
+        .create_pairing(&host_principal(), Access::FullControl, 1_000, RemotePolicy::Unrestricted)
         .unwrap();
     assert_eq!(
         auth.redeem_pairing(&grant.code, KEY, Some("Alice phone"), Some("ios"), "peer", 2_000, RemotePolicy::Unrestricted).unwrap_err(),

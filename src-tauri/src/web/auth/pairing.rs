@@ -35,6 +35,7 @@ pub enum Error {
     WrongKey,
     RateLimited,
     PendingLimit,
+    NotAuthorized,
     InvalidDeviceField,
     Revoked,
     NotApproved,
@@ -51,6 +52,7 @@ impl Error {
             Self::WrongKey => "PAIRING_WRONG_KEY",
             Self::RateLimited => "PAIRING_RATE_LIMITED",
             Self::PendingLimit => "PAIRING_PENDING_LIMIT",
+            Self::NotAuthorized => "PAIRING_NOT_AUTHORIZED",
             Self::InvalidDeviceField => "PAIRING_INVALID_DEVICE",
             Self::Revoked => "AUTH_REVOKED",
             Self::NotApproved => "AUTH_NOT_APPROVED",
@@ -279,6 +281,29 @@ pub fn can_create_pairing(principal: &DevicePrincipal) -> bool {
     }
 }
 
+/// Whether this principal may create pairing codes under the registry's live
+/// state. `create_pairing` evaluates this inside its registry critical
+/// section so a downgrade, revocation or rejection landing while the share
+/// route resolves cannot mint a code afterward.
+pub(crate) fn live_can_create_pairing(
+    principal: &DevicePrincipal,
+    registry: &DeviceRegistry,
+) -> bool {
+    match principal {
+        DevicePrincipal::HostLocal { .. } => true,
+        DevicePrincipal::Device { device_id, .. } => registry
+            .devices
+            .iter()
+            .find(|device| device.id == *device_id)
+            .is_some_and(|device| {
+                !device.revoked
+                    && matches!(device.access, Access::FullControl)
+                    && matches!(device.approval, Approval::Approved)
+            }),
+        DevicePrincipal::Legacy { .. } => false,
+    }
+}
+
 fn random_bytes() -> Result<[u8; 32], Error> {
     let mut bytes = [0; 32];
     getrandom::getrandom(&mut bytes).map_err(|_| Error::Unavailable)?;
@@ -368,6 +393,7 @@ impl RemoteAuth {
     /// Create a single-use code. The returned plaintext is never stored.
     pub fn create_pairing(
         &self,
+        principal: &DevicePrincipal,
         access: Access,
         now: u64,
         policy: RemotePolicy,
@@ -379,7 +405,10 @@ impl RemoteAuth {
         let bytes = random_bytes()?;
         let code = B64.encode(bytes);
         let expires_at = now.saturating_add(PAIRING_TTL_MS);
-        let _registry = self.registry.write();
+        let registry = self.registry.write();
+        if !live_can_create_pairing(principal, &registry) {
+            return Err(Error::NotAuthorized);
+        }
         let mut pairing = self.pairing.lock();
         pairing.prune(now);
         pairing.codes.insert(
