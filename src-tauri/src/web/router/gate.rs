@@ -248,7 +248,7 @@ fn is_write_request(method: &axum::http::Method, path: &str) -> bool {
         "/github/items" | "/github/item" | "/github/checks" | "/github/check-log" |
         "/github/repo-meta" | "/worktree/list" | "/worktree/resolve-base-branch" |
         "/worktree/parse-gitignore" | "/search/content" |
-        "/mcp-servers/oauth/status" | "/canvas/read-document" |
+        "/mcp-servers/oauth/status" |
         "/api/automations/preview-schedule" | "/api/automation-suggestions/match" |
         "/server/tunnel/status" | "/mcp-catalog/install/form"
     ) && !(path.starts_with("/api/automations/") && path.ends_with("/ops/preview"))
