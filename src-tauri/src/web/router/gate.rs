@@ -26,9 +26,13 @@ where
     S: Clone + Send + Sync + 'static,
 {
     let legacy_gate = web_auth.is_some();
-    let auth = web_auth.or_else(|| remote_dir.as_ref().map(|_| Arc::new(WebAuth::new(
-        crate::web::auth::WebAuthToken::new("unused-ungated-http-authority").unwrap(),
-    ))));
+    let auth = web_auth.or_else(|| remote_dir.as_ref().and_then(|_| {
+        use base64::Engine;
+        let mut bytes = [0; 32];
+        getrandom::getrandom(&mut bytes).ok()?;
+        let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        Some(Arc::new(WebAuth::new(crate::web::auth::WebAuthToken::new(secret)?)))
+    }));
     match auth {
         Some(auth) => {
             if let Some(dir) = remote_dir { let _ = auth.challenge_dir.set(dir); }
@@ -236,7 +240,7 @@ fn is_write_request(method: &axum::http::Method, path: &str) -> bool {
         "/git/commit-context" | "/git/diff-stat" | "/github/context" |
         "/github/items" | "/github/item" | "/github/checks" | "/github/check-log" |
         "/github/repo-meta" | "/worktree/list" | "/worktree/resolve-base-branch" |
-        "/worktree/parse-gitignore" | "/search/content" | "/search/cancel" |
+        "/worktree/parse-gitignore" | "/search/content" |
         "/mcp-servers/oauth/status" | "/canvas/read-document" |
         "/api/automations/preview-schedule" | "/api/automation-suggestions/match" |
         "/server/tunnel/status" | "/log/diagnostics"
