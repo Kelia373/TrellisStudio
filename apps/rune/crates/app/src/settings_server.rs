@@ -170,6 +170,7 @@ impl State {
     /// Builds the share link when the confirmed policy allows remote access. This client's own
     /// write admission only decides what the link's warning says, never whether the link exists.
     pub(crate) fn refresh_connect_link(&mut self) {
+        if self.about.tunnel.stable_share.is_some() && self.remote_controls_allowed() { return; }
         self.about.clear_connect_link();
         let Some(config) = self.about.config.clone() else { return };
         let (origin, hostname) = page_location();
@@ -240,7 +241,7 @@ impl State {
 
     /// Puts a read log on the clipboard.
     pub(crate) fn about_tick(&mut self, tx: &mut Tx) {
-        if self.settings_ui.page.is_some() && self.now >= self.about.tunnel.next_poll { self.load_tunnel(); }
+        if self.settings_window().is_some() && self.settings_ui.page == Some("about") && self.now >= self.about.tunnel.next_poll { self.load_tunnel(); }
         if let Some(log) = self.about.copy_text.take() {
             tx.copy(log);
             self.toasts.push(self.now, ToastKind::Success, "Log contents copied", None);

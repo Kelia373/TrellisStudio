@@ -62,8 +62,8 @@ impl State {
         self.remote_writes_allowed() && self.about.tunnel.credential_available
     }
     pub(crate) fn load_tunnel(&mut self) {
-        self.about.tunnel.credential_available = self.first_run.config.as_ref().and_then(|c| c.host_local.as_ref()).and_then(|c| c.read()).is_some();
         if self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.share_pending { return; }
+        self.about.tunnel.credential_available = self.first_run.config.as_ref().and_then(|c| c.host_local.as_ref()).and_then(|c| c.read()).is_some();
         self.about.tunnel.next_poll = self.now + 3.0;
         self.about.tunnel.loading = true;
         self.about.tunnel.share_requested = false;
@@ -128,7 +128,7 @@ impl State {
         }
         let t = &mut self.about.tunnel;
         if tag != AboutFetch::TunnelShare { t.error = None; t.load_failed = false; }
-        t.running = data["tunnelRunning"].as_bool().unwrap_or(false);
+        if tag != AboutFetch::TunnelShare { t.running = data["tunnelRunning"].as_bool().unwrap_or(false); }
         if tag == AboutFetch::TunnelStatus && !t.dirty {
             let mode = &data["tunnelMode"];
             t.mode = match mode["mode"].as_str() { Some("named") => 1, Some("external") => 2, _ => 0 };
@@ -141,7 +141,6 @@ impl State {
         if tag == AboutFetch::TunnelStatus { self.request_tunnel_share(); }
         if data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()).is_none() && self.about.tunnel.stable_share.take().is_some() {
             self.about.clear_connect_link();
-            self.refresh_connect_link();
         }
         if let Some(url) = data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()) {
             let external = data["tunnelMode"]["mode"].as_str() == Some("external");

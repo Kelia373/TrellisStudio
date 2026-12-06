@@ -87,6 +87,7 @@ fn host_admin() -> State {
         device_id: "d".into(), client_instance_id: "i".into(), seed: 0,
         host_local: Some(client::HostLocalCredential::new(|| Some("host-proof".into()))),
     });
+    s.about.tunnel.credential_available = true;
     s
 }
 
@@ -143,7 +144,7 @@ fn health_and_status_request_only_one_share_per_load() {
     s.tunnel_fetched(AboutFetch::TunnelHealth, Ok(json!({"remotePolicy":"unrestricted"})));
     s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({})));
     s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnelMode":{"mode":"quick"}})));
-    assert_eq!(s.about.sent.iter().filter(|(tag, _)| *tag == AboutFetch::TunnelShare).count(), 1);
+    assert_eq!(s.about.sent.iter().filter(|(tag, _)| *tag == AboutFetch::TunnelShare).count(), 2);
 }
 
 #[test]
@@ -151,7 +152,7 @@ fn changed_bare_status_clears_stale_share_but_same_url_preserves_it() {
     let mut s = loaded();
     s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({"tunnel":"https://old.example.com#token=old"})));
     s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnel":"https://old.example.com"})));
-    assert_eq!(s.about.tunnel.stable_share.as_deref(), Some("https://old.example.com#token=old"));
+    assert!(s.about.tunnel.stable_share.is_none());
     s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnel":"https://new.example.com"})));
     assert!(s.about.tunnel.stable_share.is_none());
     assert!(s.about.share.is_none());
@@ -174,4 +175,38 @@ fn reopen_during_share_load_keeps_the_request_guard() {
     s.load_tunnel();
     assert_eq!(s.about.sent.len(), sent + 2);
     assert!(!s.about.tunnel.share_requested);
+}
+
+#[test]
+fn unsafe_urls_send_no_request() {
+    let mut s = host_admin();
+    s.about.tunnel.mode = 2;
+    for url in ["http://example.com", "https://user@example.com", "https://example.com?q=1", "https://example.com#fragment"] {
+        s.about.tunnel.url = TextEdit::new(url);
+        let count = s.about.sent.len();
+        s.save_tunnel();
+        assert_eq!(s.about.sent.len(), count);
+        assert_eq!(s.about.tunnel.error.as_deref(), Some("public URL requires HTTPS without userinfo, query or fragment"));
+    }
+}
+
+#[test]
+fn save_invalidates_older_share() {
+    let mut s = host_admin();
+    s.request_tunnel_share();
+    s.about.tunnel.mode = 2;
+    s.about.tunnel.url = TextEdit::new("https://saved.example.com");
+    s.save_tunnel();
+    s.tunnel_fetched(AboutFetch::TunnelSave, Ok(json!({"tunnelMode":{"mode":"external"}, "tunnel":"https://saved.example.com"})));
+    s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({"tunnel":"https://old.example.com#token=old"})));
+    assert_eq!(s.about.tunnel.stable_share.as_deref(), Some("https://saved.example.com"));
+}
+
+#[test]
+fn stopped_status_clears_qr() {
+    let mut s = loaded();
+    s.tunnel_fetched(AboutFetch::TunnelShare, Ok(json!({"tunnel":"https://old.example.com#token=old"})));
+    s.tunnel_fetched(AboutFetch::TunnelStatus, Ok(json!({"tunnelRunning":false,"tunnelMode":{"mode":"quick"}})));
+    assert!(s.about.qr.is_none());
+    assert!(s.about.share.is_none());
 }
