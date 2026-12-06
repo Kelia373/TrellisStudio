@@ -337,14 +337,14 @@ const STOP_DRAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// Tauri-managed wrapper tracking the in-process web server's start/stop state.
 pub struct RemoteServerState {
     route_source: usize,
-    inner: std::sync::Mutex<Option<RemoteServer>>,
+    inner: Arc<std::sync::Mutex<Option<RemoteServer>>>,
 }
 
 impl RemoteServerState {
     pub fn new() -> Self {
         Self {
             route_source: crate::web::auth::routes::source_key(),
-            inner: std::sync::Mutex::new(None),
+            inner: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -619,6 +619,22 @@ impl RemoteServerState {
             drop(serve_handle);
             return Err("Remote server is already running".to_string());
         }
+        let listener_task = serve_handle.id();
+        let weak = Arc::downgrade(&self.inner);
+        let source = self.route_source;
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let Some(inner) = weak.upgrade() else { break; };
+                let slot = inner.lock().unwrap();
+                let Some(server) = slot.as_ref() else { break; };
+                if server.serve_handle.as_ref().map(|h| h.id()) != Some(listener_task) { break; }
+                if !server.listener_live() {
+                    crate::web::auth::routes::clear_source(source);
+                    break;
+                }
+            }
+        });
         *slot = Some(RemoteServer {
             shutdown_tx: Some(shutdown_tx),
             serve_handle: Some(serve_handle),
