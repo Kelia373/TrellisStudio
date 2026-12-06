@@ -34,7 +34,7 @@ where
 /// Exact paths that never require the token: the liveness probe, both WS
 /// endpoints (they gate in-protocol, after the upgrade), and the OAuth
 /// redirect target (the authorization server cannot carry the token).
-pub(super) const PUBLIC_PATHS: &[&str] = &["/health", "/ws", "/terminal/ws", "/oauth/callback"];
+pub(super) const PUBLIC_PATHS: &[&str] = &["/health", "/ws", "/terminal/ws", "/oauth/callback", "/api/auth/session/challenge", "/api/auth/session"];
 
 /// API route prefixes that require the token when the gate is active
 /// (every endpoint). Everything else — the static bundle and
@@ -172,10 +172,11 @@ async fn web_auth_gate(
         if !auth.accepts(token) {
             match auth.sessions.resolve(token) {
                 Ok(device) => {
-                    if !matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS)
+                    if is_write_request(request.method(), request.uri().path())
                         && (device.access == crate::web::auth::registry::Access::ViewOnly || !capabilities::write_decision_with_policy(peer, flags, host_policy::current(), false).is_allowed()) {
                         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"success":false,"code":"READ_ONLY","error":"Read only"}))).into_response();
                     }
+                    request.extensions_mut().insert(BearerVerified);
                     request.extensions_mut().insert(crate::web::auth::principal::DevicePrincipal::Device {
                         device_id: device.id, access: device.access, approval: device.approval,
                     });
@@ -210,6 +211,26 @@ async fn web_auth_gate(
                 .into_response()
         }
     }
+}
+
+
+
+// These read APIs use POST to carry structured queries. New POST routes fail
+// closed as writes until their read-only behavior is explicitly classified.
+fn is_write_request(method: &axum::http::Method, path: &str) -> bool {
+    if matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS) { return false; }
+    if *method != axum::http::Method::POST { return true; }
+    !matches!(path,
+        "/project/icon" | "/link/preview" | "/git/status" | "/git/diff" |
+        "/git/log" | "/git/commit-detail" | "/git/commit-file-diff" |
+        "/git/commit-context" | "/git/diff-stat" | "/github/context" |
+        "/github/items" | "/github/item" | "/github/checks" | "/github/check-log" |
+        "/github/repo-meta" | "/worktree/list" | "/worktree/resolve-base-branch" |
+        "/worktree/parse-gitignore" | "/search/content" | "/search/cancel" |
+        "/mcp-servers/oauth/status" | "/canvas/read-document" |
+        "/api/automations/preview-schedule" | "/api/automation-suggestions/match" |
+        "/server/tunnel/status" | "/log/diagnostics"
+    ) && !(path.starts_with("/api/automations/") && path.ends_with("/ops/preview"))
 }
 
 #[cfg(test)]

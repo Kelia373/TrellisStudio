@@ -61,6 +61,26 @@ impl Sessions {
     }
 }
 
+
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChallengeReply { pub host_id: String, pub nonce: String, pub expires_at: u64 }
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRequest {
+    pub device_id: String,
+    pub credential: String,
+    pub public_spki: String,
+    pub signature: String,
+    pub nonce: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReply { pub session: String, pub expires_at: u64 }
+
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
