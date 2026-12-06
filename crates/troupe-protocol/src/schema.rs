@@ -107,6 +107,12 @@ pub fn protocol_schema() -> Value {
     add::<ws::SshWatchState>(g);
     add::<ws::SshWatchDelta>(g);
     add::<ws::SshHostKeyAnswer>(g);
+    add::<ws::AuthHost>(g);
+    add::<ws::AuthDevice>(g);
+    add::<ws::DeviceAuthStatus>(g);
+    add::<ws::DeviceAuthenticateReply>(g);
+    add::<ws::AuthChallenge>(g);
+    add::<ws::DeviceAuthenticatePayload>(g);
     add::<ws::AcpAuthenticatePayload>(g);
     add::<ws::AcpAuthenticateReply>(g);
     add::<ws::DeleteSessionPayload>(g);

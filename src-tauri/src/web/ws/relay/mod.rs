@@ -215,12 +215,29 @@ pub(super) async fn run_relay<S>(
     }
 
     let liveness = Arc::new(watchdog::Liveness::new());
-    let conn = ConnState::new(
+    let mut conn = ConnState::new(
         ConnectionAccess::new(
             CapabilityPolicy::for_connection(carrier, peer, &state).through_proxy(proxied),
         ),
         subscriptions,
     );
+    let challenge_dir = state
+        .connections
+        .remote_auth_dir()
+        .cloned()
+        .or_else(|| state.web_auth.as_ref().and_then(|auth| auth.challenge_dir.get().cloned()));
+    if carrier != Carrier::Ipc {
+        if let Some(dir) = challenge_dir {
+            match crate::web::auth::challenge::Challenge::new(dir.clone(), "ws") {
+                Ok(challenge) => {
+                    let event = SequencedEvent::new(None, 0, "authChallenge", challenge.payload());
+                    if out_tx.enqueue(Outbound::Event(event)).await != EnqueueOutcome::Enqueued { return; }
+                    conn.challenge = Some(challenge);
+                },
+                Err(_) => { tracing::warn!("Signed challenge unavailable"); }
+            }
+        }
+    }
     let env = HandlerEnv::new(&state, out_tx.clone(), &conn);
     let cleanup = cleanup
         .with_canvas_holder(state.acp.canvas_router(), env.connection_id.to_string())

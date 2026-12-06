@@ -72,7 +72,7 @@ fn desktop_about_names_the_build_version_not_the_crate_placeholder() {
     let label = label_of(&rt, "check-updates").expect("the version card");
     assert_eq!(label, "Troupe v9.8.7");
     assert!(!shows(&rt, "0.0.1"), "the troupe-app crate placeholder is never shown");
-    assert_eq!(rt.state.about.sent.iter().map(|(tag, _)| tag.clone()).collect::<Vec<_>>(), vec![AboutFetch::TunnelHealth, AboutFetch::TunnelStatus], "desktop probes tunnel health and status, not server reconfiguration");
+    assert!(rt.state.about.sent.is_empty(), "the desktop reads no server settings");
     assert!(!present(&rt, "server-card"));
 }
 
@@ -129,9 +129,9 @@ fn web_about_loads_the_server_settings_and_draws_the_connect_qr() {
     assert!(rt.state.about.qr.is_some());
 }
 
-fn token_web_about(writes: Writes) -> Runtime<State> {
+fn token_web_about_with_policy(writes: Writes, policy: Option<&str>) -> Runtime<State> {
     let mut s = loaded();
-    s.first_run.remote_policy = Some("unrestricted".into());
+    s.first_run.remote_policy = policy.map(str::to_owned);
     s.first_run.gate = Gate::Ok;
     s.first_run.writes = writes;
     s.first_run.config = Some(Config {
@@ -151,32 +151,73 @@ fn token_web_about(writes: Writes) -> Runtime<State> {
     rt
 }
 
-fn assert_no_connect(rt: &Runtime<State>) {
+fn token_web_about(writes: Writes) -> Runtime<State> {
+    token_web_about_with_policy(writes, Some("unrestricted"))
+}
+
+fn assert_connect(rt: &Runtime<State>) {
     assert_eq!(rt.state.about.load, Load::Ready);
     assert!(rt.state.about.config.is_some(), "the server form still loads");
-    assert!(rt.state.about.share.is_none(), "no token-bearing share URL is built");
-    assert!(rt.state.about.qr.is_none(), "no pairing QR bitmap is built");
+    assert!(rt.state.about.share.is_some(), "the share URL is built");
+    assert!(rt.state.about.qr.is_some(), "the pairing QR bitmap is built");
     for key in ["server-qr", "server-qr-card", "server-copy-link"] {
-        assert!(!present(rt, key), "{key}");
+        assert!(present(rt, key), "{key}");
     }
-    assert!(!shows(rt, "Connect another device"));
-    assert!(!shows(rt, "Copy link"));
+    assert!(shows(rt, "Connect another device"));
+    assert!(shows(rt, "Copy link"));
     assert!(!shows(rt, "stored-test-token"), "the token is never visible text");
     assert!(present(rt, "server-card"), "the client keeps the server form");
 }
 
-#[test]
-fn a_read_only_web_client_gets_no_connect_qr_or_copy_link() {
-    let mut rt = token_web_about(Writes::Refused);
-    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
-    assert_no_connect(&rt);
+fn assert_disabled_connect(rt: &Runtime<State>) {
+    assert_eq!(rt.state.about.load, Load::Ready);
+    assert!(rt.state.about.config.is_some(), "the server form still loads");
+    assert!(rt.state.about.share.is_none(), "a disabled panel builds no share URL");
+    assert!(rt.state.about.qr.is_none(), "a disabled panel builds no QR bitmap");
+    for key in ["server-qr-card", "server-qr-policy", "server-copy-link"] {
+        assert!(present(rt, key), "{key}");
+    }
+    assert!(shows(rt, "Connect another device"));
+    assert!(shows(rt, "Turned off by your administrator"));
+    assert!(shows(rt, "Copy link"));
+    assert!(present(rt, "server-card"), "the client keeps the server form");
 }
 
 #[test]
-fn a_client_whose_write_probe_timed_out_gets_no_connect_qr_or_copy_link() {
+fn a_read_only_web_client_still_gets_the_connect_qr_and_copy_link() {
+    let mut rt = token_web_about(Writes::Refused);
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert_connect(&rt);
+}
+
+#[test]
+fn a_client_whose_write_probe_timed_out_still_gets_the_connect_qr_and_copy_link() {
     let mut rt = token_web_about(Writes::TimedOut);
     reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
-    assert_no_connect(&rt);
+    assert_connect(&rt);
+}
+
+#[test]
+fn view_only_policy_shows_the_connect_qr_with_the_administrator_notice() {
+    let mut rt = token_web_about_with_policy(Writes::Refused, Some("view-only"));
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert_connect(&rt);
+    assert!(shows(&rt, "Limited to view-only by your administrator"));
+    assert!(!rt.state.about.allow_writes);
+}
+
+#[test]
+fn off_policy_shows_the_disabled_connect_panel() {
+    let mut rt = token_web_about_with_policy(Writes::Refused, Some("off"));
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert_disabled_connect(&rt);
+}
+
+#[test]
+fn unresolved_policy_shows_the_same_disabled_connect_panel() {
+    let mut rt = token_web_about_with_policy(Writes::TimedOut, None);
+    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
+    assert_disabled_connect(&rt);
 }
 
 fn admitted_about_with_connect_link() -> Runtime<State> {
@@ -187,24 +228,24 @@ fn admitted_about_with_connect_link() -> Runtime<State> {
     rt
 }
 
-fn assert_connect_link_cleared(rt: &Runtime<State>, writes: Writes) {
+fn assert_connect_link_kept(rt: &Runtime<State>, writes: Writes) {
     assert_eq!(rt.state.first_run.writes, writes);
-    assert!(rt.state.about.share.is_none(), "admission loss clears the token-bearing share URL");
-    assert!(rt.state.about.qr.is_none(), "admission loss clears the pairing QR bitmap");
+    assert!(rt.state.about.share.is_some(), "write admission does not remove the share URL");
+    assert!(rt.state.about.qr.is_some(), "write admission does not remove the pairing QR bitmap");
 }
 
 #[test]
-fn refused_write_admission_clears_the_connect_link_and_qr() {
+fn refused_write_admission_keeps_the_connect_link_and_qr() {
     let mut rt = admitted_about_with_connect_link();
     rt.update_if(|s, _| {
         s.first_run_replied(Ask::Health, Ok(json!({ "status": "ok", "allowRemoteWrites": false })));
         true
     });
-    assert_connect_link_cleared(&rt, Writes::Refused);
+    assert_connect_link_kept(&rt, Writes::Refused);
 }
 
 #[test]
-fn timed_out_write_admission_clears_the_connect_link_and_qr() {
+fn timed_out_write_admission_keeps_the_connect_link_and_qr() {
     let mut rt = admitted_about_with_connect_link();
     for _ in 0..5 {
         rt.update_if(|s, _| {
@@ -212,7 +253,7 @@ fn timed_out_write_admission_clears_the_connect_link_and_qr() {
             true
         });
     }
-    assert_connect_link_cleared(&rt, Writes::TimedOut);
+    assert_connect_link_kept(&rt, Writes::TimedOut);
 }
 
 #[test]
@@ -231,13 +272,13 @@ fn a_failed_config_reload_clears_the_connect_link_and_qr() {
 #[test]
 fn a_second_about_open_while_server_settings_load_sends_no_second_load() {
     let mut rt = about((1280.0, 800.0), true);
-    assert_eq!(rt.state.about.sent.len(), 3);
+    assert_eq!(rt.state.about.sent.len(), 1);
     assert_eq!(rt.state.about.load, Load::Loading);
     rt.update_if(|s, _| {
         s.about_opened();
         true
     });
-    assert_eq!(rt.state.about.sent.len(), 3, "the load already in flight is not replaced");
+    assert_eq!(rt.state.about.sent.len(), 1, "the load already in flight is not replaced");
     assert_eq!(rt.state.about.load, Load::Loading);
 }
 
@@ -297,18 +338,4 @@ fn save_and_restart_posts_the_answers_and_hands_off_to_the_restart_screen() {
     });
     reply(&mut rt, AboutFetch::Apply, Ok(json!({ "host": "127.0.0.1", "port": 8196 })));
     assert!(present(&rt, "setup-restarting"), "the restart screen takes over");
-}
-
-#[test]
-fn health_after_config_rebuilds_the_lan_pairing_link() {
-    let mut rt = about((1280.0, 800.0), true);
-    rt.update_if(|s, _| { s.first_run.remote_policy = None; true });
-    reply(&mut rt, AboutFetch::ServerConfig, Ok(config("0.0.0.0")));
-    assert!(rt.state.about.share.is_none());
-    reply(&mut rt, AboutFetch::TunnelHealth, Ok(json!({"remotePolicy":"unrestricted"})));
-    match rt.state.about.share.as_ref().expect("health builds the deferred LAN share") {
-        model::setup::share::Share::Ready { display_origin, .. } => assert_eq!(display_origin, "http://192.168.1.4:8195"),
-        other => panic!("expected a LAN link: {other:?}"),
-    }
-    assert!(rt.state.about.qr.is_some());
 }

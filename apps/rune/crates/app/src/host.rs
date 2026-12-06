@@ -21,6 +21,8 @@ pub enum Fetch {
     LinkPreview(String),
     /// `/fs/ls` of a folder the mention menu's Explorer shows, under a project root.
     Listing { dir: String, root: String },
+    /// A mention menu's debounced `/search/file-names`, by composer and generation.
+    MentionSearch { host: crate::composer::Host, id: u64, root: String },
     /// `/host/release-notes/{version}` for the desktop What's New modal.
     ReleaseNotes,
     /// `/fs/read` of a file an editor tab opened.
@@ -51,6 +53,8 @@ pub enum Fetch {
     Policy(crate::settings_policy::PolicyFetch),
     /// The Computer Use OS permissions check or request.
     ComuPermissions(crate::settings_comu::PermissionsFetch),
+    /// A Settings → Troupe MCP read or change.
+    TroupeMcp(crate::settings_troupe_mcp::McpFetch),
     /// `/shells`: the shells the host found.
     Shells,
     /// `/fs/read` of a project's `.env` for the project settings import, with what makes it stale.

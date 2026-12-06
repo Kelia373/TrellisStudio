@@ -37,6 +37,8 @@ wire_enum! {
         // WS connection token-gate handshake (pre-auth). Distinct from
         // `authenticate_agent` (the ACP agent method).
         Authenticate = "authenticate",
+        // A signed device polls its own approval state while it is pending.
+        GetAuthStatus = "get_auth_status",
         // ACP agent-advertised `authenticate` method (e.g. `pi_terminal_login`).
         // Post-auth request routed to `AcpManager::authenticate` on the host.
         AuthenticateAgent = "authenticate_agent",
@@ -354,6 +356,7 @@ wire_enum! {
         ClaudeLimitAction = "claude_limit_action",
         CodexLimitAction = "codex_limit_action",
         AntigravityLimitAction = "antigravity_limit_action",
+        AuthChallenge = "authChallenge",
     }
 }
 

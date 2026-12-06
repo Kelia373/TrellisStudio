@@ -9,6 +9,8 @@ use crate::{State, settings_server::AboutFetch};
 
 #[derive(Default)]
 pub struct TunnelUi {
+    pub next_poll: f64,
+    pub status: Option<Value>,
     pub mode: usize,
     pub id: TextEdit,
     pub credentials: TextEdit,
@@ -50,6 +52,7 @@ impl State {
     }
     pub(crate) fn load_tunnel(&mut self) {
         if self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.share_pending { return; }
+        self.about.tunnel.next_poll = self.now + 3.0;
         self.about.tunnel.loading = true;
         self.about.tunnel.share_requested = false;
         self.about.tunnel.load_failed = false;
@@ -74,7 +77,7 @@ impl State {
     pub(crate) fn tunnel_fetched(&mut self, tag: AboutFetch, result: Result<Value, HttpError>) {
         if tag == AboutFetch::TunnelHealth {
             self.first_run.remote_policy = result.ok().and_then(|data| data["remotePolicy"].as_str().map(str::to_owned));
-            self.rebuild_connect_link();
+            self.refresh_connect_link();
             self.request_tunnel_share();
             return;
         }
@@ -100,6 +103,12 @@ impl State {
             return;
         }
         if let Some(writes) = data["remoteWrites"].as_bool() { self.about.allow_writes = writes; }
+        if tag == AboutFetch::TunnelStatus && self.about.tunnel.status.as_ref() != Some(&data) {
+            self.about.tunnel.status = Some(data.clone());
+            self.about.tunnel.share_requested = false;
+            self.about.tunnel.stable_share = None;
+            self.about.clear_connect_link();
+        }
         let t = &mut self.about.tunnel;
         if tag != AboutFetch::TunnelShare { t.error = None; t.load_failed = false; }
         t.running = data["tunnelRunning"].as_bool().unwrap_or(false);
@@ -115,7 +124,7 @@ impl State {
         if tag == AboutFetch::TunnelStatus { self.request_tunnel_share(); }
         if data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()).is_none() && self.about.tunnel.stable_share.take().is_some() {
             self.about.clear_connect_link();
-            self.rebuild_connect_link();
+            self.refresh_connect_link();
         }
         if let Some(url) = data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()) {
             let external = data["tunnelMode"]["mode"].as_str() == Some("external");
@@ -132,7 +141,7 @@ impl State {
             } else if self.about.tunnel.stable_share.as_deref().is_some_and(|previous| previous.split('#').next() != Some(url.as_str())) {
                 self.about.tunnel.stable_share = None;
                 self.about.clear_connect_link();
-                self.rebuild_connect_link();
+                self.refresh_connect_link();
             }
         }
     }

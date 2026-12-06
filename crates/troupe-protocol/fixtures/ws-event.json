@@ -1,4 +1,17 @@
 {
+  "authChallenge": {
+    "sid": null,
+    "seq": 0,
+    "type": "authChallenge",
+    "payload": {
+      "version": 2,
+      "hostId": "host",
+      "publicSpki": "key",
+      "nonce": "nonce",
+      "expiresAt": 30000,
+      "carrier": "ws"
+    }
+  },
   "agent_switch": {
     "sid": "sess-b9ac9edb",
     "seq": 64,

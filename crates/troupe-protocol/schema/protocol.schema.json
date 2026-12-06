@@ -202,6 +202,69 @@
       },
       "type": "object"
     },
+    "AuthChallenge": {
+      "properties": {
+        "carrier": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hostId": {
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "publicSpki": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["version", "hostId", "publicSpki", "nonce", "expiresAt", "carrier"],
+      "type": "object"
+    },
+    "AuthDevice": {
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/DeviceAccess"
+        },
+        "approval": {
+          "$ref": "#/$defs/DeviceApproval"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "approval", "access"],
+      "type": "object"
+    },
+    "AuthHost": {
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "publicSpki": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "displayName", "publicSpki", "generation"],
+      "type": "object"
+    },
     "BackgroundCommand": {
       "description": "A command the agent left running after its tool call or turn ended.",
       "oneOf": [
@@ -436,6 +499,124 @@
         }
       },
       "required": ["sessionId"],
+      "type": "object"
+    },
+    "DeviceAccess": {
+      "description": "Access a trusted device holds on the host.",
+      "enum": ["view-only", "full-control"],
+      "type": "string"
+    },
+    "DeviceApproval": {
+      "description": "Approval state of a device in the host registry.",
+      "enum": ["pending", "approved", "rejected"],
+      "type": "string"
+    },
+    "DeviceAuthCapabilities": {
+      "description": "The write and host-local capabilities resolved for one authenticated socket.",
+      "properties": {
+        "hostLocal": {
+          "type": "boolean"
+        },
+        "write": {
+          "type": "boolean"
+        }
+      },
+      "required": ["write", "hostLocal"],
+      "type": "object"
+    },
+    "DeviceAuthStatus": {
+      "description": "A device's own registry state, the only data a pending device may read.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/DeviceAccess"
+        },
+        "approval": {
+          "$ref": "#/$defs/DeviceApproval"
+        },
+        "deviceId": {
+          "type": "string"
+        }
+      },
+      "required": ["deviceId", "approval", "access"],
+      "type": "object"
+    },
+    "DeviceAuthenticatePayload": {
+      "properties": {
+        "clientInstanceId": {
+          "type": "string"
+        },
+        "credential": {
+          "type": "string"
+        },
+        "cursor": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pairingCode": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "publicSpki": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocolVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": ["protocolVersion", "version", "clientInstanceId"],
+      "type": "object"
+    },
+    "DeviceAuthenticateReply": {
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/DeviceAuthCapabilities"
+        },
+        "device": {
+          "$ref": "#/$defs/AuthDevice"
+        },
+        "historyMode": {
+          "$ref": "#/$defs/HistoryMode"
+        },
+        "host": {
+          "$ref": "#/$defs/AuthHost"
+        },
+        "protocolVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runtimePolicy": {
+          "$ref": "#/$defs/AcpRuntimePolicy"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["version", "host", "device", "capabilities"],
       "type": "object"
     },
     "FsWatchChangeDelta": {
@@ -1701,6 +1882,9 @@
     "WebTerminalFrame": {
       "anyOf": [
         {
+          "$ref": "#/$defs/WebTerminalAuthChallenge"
+        },
+        {
           "$ref": "#/$defs/WebTerminalReply"
         },
         {
@@ -1856,6 +2040,7 @@
       "description": "A `/terminal/ws` request `type`.",
       "enum": [
         "authenticate",
+        "get_auth_status",
         "spawn",
         "write",
         "command_editor_submit",
@@ -2232,7 +2417,8 @@
         "browser_ticket_closed",
         "claude_limit_action",
         "codex_limit_action",
-        "antigravity_limit_action"
+        "antigravity_limit_action",
+        "authChallenge"
       ],
       "type": "string"
     },
@@ -2337,6 +2523,7 @@
         "kill_agent",
         "list_agents",
         "authenticate",
+        "get_auth_status",
         "authenticate_agent",
         "logout_agent",
         "delete_agent_session",
@@ -2600,6 +2787,19 @@
       },
       "required": ["type", "watch", "scope", "revision", "reset", "state"],
       "type": "object"
+    },
+    "WebTerminalAuthChallenge": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "authChallenge"
+        },
+        "payload": {
+          "$ref": "#/$defs/AuthChallenge"
+        }
+      },
+      "required": ["type", "payload"]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

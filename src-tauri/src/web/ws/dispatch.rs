@@ -49,6 +49,14 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
             // Idempotent re-auth — accept and succeed.
             WsReply::ok(id, Some(json!({})))
         }
+        // A signed device is answered by the connection's device gate before
+        // dispatch; a legacy or host-local socket has no registry approval to
+        // poll.
+        "get_auth_status" => WsReply::err_with_code(
+            id,
+            "AUTH_NOT_A_DEVICE",
+            "this connection does not carry a signed device",
+        ),
         // Application-level heartbeat: a client-emitted `ping` request keeps
         // the keepalive watchdog (`last_activity`) fresh through proxies that
         // strip WS-level Ping/Pong control frames (Cloudflare tunnels, etc.).

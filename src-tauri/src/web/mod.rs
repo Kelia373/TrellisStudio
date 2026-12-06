@@ -101,6 +101,7 @@ pub mod stream_cutoff;
 #[cfg(test)]
 mod stream_cutoff_tests;
 pub mod terminal_ws;
+pub mod troupe_mcp;
 pub mod watch;
 pub mod worktree_api;
 pub mod worktree_rename_api;

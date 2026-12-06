@@ -422,3 +422,106 @@ pub struct WsCanvasError {
     pub code: String,
     pub message: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthChallenge {
+    pub version: u32,
+    pub host_id: String,
+    pub public_spki: String,
+    pub nonce: String,
+    pub expires_at: u64,
+    pub carrier: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthenticatePayload {
+    pub protocol_version: u32,
+    pub version: u32,
+    pub client_instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_spki: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthHost {
+    pub id: String,
+    pub display_name: String,
+    pub public_spki: String,
+    pub generation: u64,
+}
+
+wire_enum! {
+    /// Access a trusted device holds on the host.
+    pub enum DeviceAccess {
+        ViewOnly = "view-only",
+        FullControl = "full-control",
+    }
+}
+
+wire_enum! {
+    /// Approval state of a device in the host registry.
+    pub enum DeviceApproval {
+        Pending = "pending",
+        Approved = "approved",
+        Rejected = "rejected",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthDevice {
+    pub id: String,
+    pub approval: DeviceApproval,
+    pub access: DeviceAccess,
+}
+
+/// The write and host-local capabilities resolved for one authenticated socket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthCapabilities {
+    pub write: bool,
+    pub host_local: bool,
+}
+
+/// A device's own registry state, the only data a pending device may read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthStatus {
+    pub device_id: String,
+    pub approval: DeviceApproval,
+    pub access: DeviceAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthenticateReply {
+    pub version: u32,
+    pub host: AuthHost,
+    pub device: AuthDevice,
+    pub capabilities: DeviceAuthCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_mode: Option<HistoryMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_policy: Option<AcpRuntimePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+}
