@@ -542,3 +542,8 @@ pub struct Route {
     pub kind: RouteKind,
     pub source: RouteSource,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RoutesChanged {
+    pub routes: Vec<Route>,
+}

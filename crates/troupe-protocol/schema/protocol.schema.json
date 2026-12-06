@@ -965,6 +965,18 @@
       "enum": ["advertised"],
       "type": "string"
     },
+    "RoutesChanged": {
+      "properties": {
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/Route"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["routes"],
+      "type": "object"
+    },
     "SessionCapabilities": {
       "additionalProperties": true,
       "description": "Which optional session methods the agent serves.",
@@ -1929,6 +1941,9 @@
           "$ref": "#/$defs/WebTerminalAuthChallenge"
         },
         {
+          "$ref": "#/$defs/WebTerminalRoutesChanged"
+        },
+        {
           "$ref": "#/$defs/WebTerminalReply"
         },
         {
@@ -2104,6 +2119,19 @@
         "list_preserved"
       ],
       "type": "string"
+    },
+    "WebTerminalRoutesChanged": {
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/RoutesChanged"
+        },
+        "type": {
+          "const": "routes.changed",
+          "type": "string"
+        }
+      },
+      "required": ["type", "payload"],
+      "type": "object"
     },
     "WsAgentSummary": {
       "description": "One element of the `list_agents` reply. Older hosts omit the session lists.",

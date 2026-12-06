@@ -609,3 +609,30 @@ async fn ungated_loopback_ws_host_sends_auth_challenge() {
     assert_eq!(challenge["payload"]["carrier"], json!("ws"));
     assert_eq!(challenge["payload"]["hostId"].as_str().unwrap().len(), 36);
 }
+
+#[tokio::test(start_paused = true)]
+async fn route_updates_reach_approved_signed_devices_only() {
+    use crate::web::auth::{challenge::signed_test_payload_for, registry::Approval, routes};
+    let dir = tempfile::tempdir().unwrap();
+    let host = signed_host(dir.path());
+    let mut pending = Peer::open(&host);
+    let challenge = pending.wait_event("authChallenge").await;
+    let (payload, _) = signed_test_payload_for(dir.path(), &challenge["payload"], "route-pending", "pending-secret", Approval::Pending);
+    let receipt = request(&mut pending, "pending", "authenticate", payload).await;
+    assert!(receipt["payload"].get("routes").is_none());
+    let baseline = arrivals(&pending);
+    let mut approved = Peer::open(&host);
+    let challenge = approved.wait_event("authChallenge").await;
+    let (payload, _) = signed_test_payload_for(dir.path(), &challenge["payload"], "route-approved", "approved-secret", Approval::Approved);
+    assert_eq!(request(&mut approved, "approved", "authenticate", payload).await["ok"], true);
+    let route = routes::normalized("https://troupe.example.com/path?token=secret#secret", troupe_protocol::ws::RouteKind::Tunnel).unwrap();
+    routes::publish_source(2382001, vec![route]);
+    let frame = approved.wait_event("routes.changed").await;
+    assert_eq!(frame["payload"]["routes"].as_array().unwrap().iter().find(|r| r["url"] == "https://troupe.example.com").unwrap(),
+        &json!({"url":"https://troupe.example.com","kind":"tunnel","source":"advertised"}));
+    request(&mut pending, "status-route", "get_auth_status", json!({})).await;
+    let mut expected = baseline;
+    expected.push("reply:status-route".to_string());
+    assert_eq!(arrivals(&pending), expected);
+    routes::publish_source(2382001, Vec::new());
+}

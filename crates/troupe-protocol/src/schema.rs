@@ -111,6 +111,7 @@ pub fn protocol_schema() -> Value {
     add::<ws::AuthDevice>(g);
     add::<ws::DeviceAuthStatus>(g);
     add::<ws::DeviceAuthenticateReply>(g);
+    add::<ws::RoutesChanged>(g);
     add::<ws::AuthChallenge>(g);
     add::<ws::DeviceAuthenticatePayload>(g);
     add::<ws::AcpAuthenticatePayload>(g);

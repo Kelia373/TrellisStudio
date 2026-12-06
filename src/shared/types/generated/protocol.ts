@@ -442,6 +442,10 @@ export type RouteSource = 'advertised'
 
 export const RouteSourceValues = ['advertised'] as const
 
+export type RoutesChanged = {
+  routes: Array<Route>
+}
+
 /** Which optional session methods the agent serves. */
 export type SessionCapabilities = {
   additionalDirectories?: unknown
@@ -850,6 +854,7 @@ export type WebTerminalEventPayload =
 /** Any frame the host writes on `/terminal/ws`. */
 export type WebTerminalFrame =
   | WebTerminalAuthChallenge
+  | WebTerminalRoutesChanged
   | WebTerminalReply
   | WebTerminalDataFrame
   | WebTerminalReplayFrame
@@ -954,6 +959,11 @@ export const WebTerminalRequestTypeValues = [
   'get_exit_code',
   'list_preserved'
 ] as const
+
+export type WebTerminalRoutesChanged = {
+  payload: RoutesChanged
+  type: 'routes.changed'
+}
 
 /** One element of the `list_agents` reply. Older hosts omit the session lists. */
 export type WsAgentSummary = {

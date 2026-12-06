@@ -210,6 +210,7 @@ pub enum WebTerminalEventPayload {
 #[serde(untagged)]
 pub enum WebTerminalFrame {
     AuthChallenge(WebTerminalAuthChallenge),
+    RoutesChanged(WebTerminalRoutesChanged),
     Reply(WebTerminalReply),
     Data(WebTerminalDataFrame),
     Replay(WebTerminalReplayFrame),
@@ -322,3 +323,11 @@ pub struct WebTerminalAuthChallenge {
 }
 
 literal!(TerminalAuthChallengeTag = str "authChallenge");
+
+literal!(RoutesChangedTag = str "routes.changed");
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WebTerminalRoutesChanged {
+    #[serde(rename = "type")]
+    pub kind: RoutesChangedTag,
+    pub payload: crate::ws::RoutesChanged,
+}

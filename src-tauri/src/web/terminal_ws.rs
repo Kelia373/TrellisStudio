@@ -218,12 +218,22 @@ where
         event_task,
     };
 
+    let mut routes = crate::web::auth::routes::subscribe();
     loop {
         // A host stop ends the loop even while a request is being served; the
         // write half sends the `Close(1001)`.
         let frame = tokio::select! {
             biased;
             () = stop.cancelled() => break,
+            changed = routes.changed() => {
+                if changed.is_err() { break; }
+                let payload = serde_json::json!({"routes": routes.borrow_and_update().clone()});
+                if crate::web::auth::routes::permitted(session.ctx.principal.as_ref(), session.ctx.remote_auth.as_deref()) {
+                    let event = serde_json::json!({"type":"routes.changed", "payload":payload});
+                    if tx.send(Message::Text(event.to_string().into())).await.is_err() { break; }
+                }
+                continue;
+            }
             frame = stream.next() => match frame {
                 Some(frame) => frame,
                 None => break,
