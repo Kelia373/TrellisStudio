@@ -98,7 +98,7 @@ impl SignedTestDevice {
             },
         });
         if device.approval == Approval::Approved {
-            reply["routes"] = serde_json::to_value(super::super::routes::current()).unwrap();
+            reply["routes"] = serde_json::to_value(super::super::routes::current(dir)).unwrap();
         }
         reply
     }

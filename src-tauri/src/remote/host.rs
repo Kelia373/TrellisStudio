@@ -336,12 +336,14 @@ const STOP_DRAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Tauri-managed wrapper tracking the in-process web server's start/stop state.
 pub struct RemoteServerState {
+    route_source: usize,
     inner: std::sync::Mutex<Option<RemoteServer>>,
 }
 
 impl RemoteServerState {
     pub fn new() -> Self {
         Self {
+            route_source: crate::web::auth::routes::source_key(),
             inner: std::sync::Mutex::new(None),
         }
     }
@@ -751,12 +753,12 @@ impl RemoteServerState {
                     // reaped via its `kill_on_drop`. Owning the child in a task
                     // (not in `RemoteServer`) keeps `status()` sync — no
                     // `try_wait`-across-`.await` + no `!Send` MutexGuard hazard.
-                    let route_key = self as *const Self as usize;
+                    let route_key = self.route_source;
                     let watchdog = tokio::spawn(async move {
                         let mut child = child;
                         let _ = child.wait().await;
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                        crate::web::auth::routes::publish_source(route_key, Vec::new());
+                        crate::web::auth::routes::clear_source(route_key);
                     });
                     server.tunnel_dead = Some(dead_flag);
                     server.tunnel_watchdog = Some(watchdog);
@@ -792,7 +794,12 @@ impl RemoteServerState {
                 }
             }
         }
-        crate::web::auth::routes::publish_source(self as *const Self as usize, routes);
+        let dir = slot.as_ref().and_then(|s| s.web_auth.as_ref()).and_then(|a| a.challenge_dir.get());
+        if let Some(dir) = dir {
+            crate::web::auth::routes::publish_source(dir, self.route_source, routes);
+        } else {
+            crate::web::auth::routes::clear_source(self.route_source);
+        }
     }
 
     /// The bare public URL currently attached to the running server, without
@@ -824,6 +831,6 @@ mod tests;
 
 impl Drop for RemoteServerState {
     fn drop(&mut self) {
-        crate::web::auth::routes::publish_source(self as *const Self as usize, Vec::new());
+        crate::web::auth::routes::clear_source(self.route_source);
     }
 }

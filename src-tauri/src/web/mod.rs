@@ -475,7 +475,6 @@ pub async fn serve_router(
 
     let listener = TcpListener::bind(bind_addr).await?;
     let addr = listener.local_addr()?;
-    let advertised_routes = auth::routes::ListenerRoutes::new(addr);
     let owned_port = crate::host_perimeter::OwnedPort::claim(addr.port());
     // The router serves `/preview/<token>/`; the browser host may load those
     // pages (and nothing else) from this own port (`perimeter::Policy`).
@@ -521,6 +520,8 @@ pub async fn serve_router(
     // AD-19: one shutdown handle + overflow tolerance for every socket this
     // host upgrades.
     let connections = ConnectionRuntime::from_config(&cfg);
+    let route_dir = connections.remote_auth_dir().cloned().or_else(|| web_auth.as_ref().and_then(|a| a.challenge_dir.get().cloned())).unwrap_or_default();
+    let advertised_routes = auth::routes::ListenerRoutes::new(&route_dir, addr);
     // A serve start is a new host epoch for the watch hub: a client that sees
     // the epoch change rebuilds its watched state from a fresh full-state frame.
     ws_relay.watches().renew_epoch();

@@ -85,6 +85,7 @@ struct Lan {
 
 /// The remote listeners of one host.
 pub struct Listeners {
+    route_source: usize,
     parts: ListenerParts,
     /// The LAN listener; its lock also serializes every operation.
     lan: Mutex<Option<Lan>>,
@@ -174,6 +175,7 @@ impl Listeners {
     #[must_use]
     pub fn new(parts: ListenerParts) -> Self {
         Self {
+            route_source: auth::routes::source_key(),
             parts,
             lan: Mutex::new(None),
             tunnel: RemoteServerState::new(),
@@ -228,7 +230,7 @@ impl Listeners {
     fn set_external_url(&self, url: Option<String>) {
         let routes = url.as_deref().and_then(|url| auth::routes::normalized(url, troupe_protocol::ws::RouteKind::Custom)).into_iter().collect();
         *self.external_tunnel.lock().unwrap() = url;
-        auth::routes::publish_source(self as *const Self as usize, routes);
+        auth::routes::publish_source(&self.parts.state_dir, self.route_source, routes);
     }
 
     #[cfg(test)]
@@ -507,7 +509,7 @@ impl Listeners {
         self.set_external_url(None);
         let _ = self.tunnel.stop().await;
         close_previews();
-        auth::routes::publish_source(self as *const Self as usize, Vec::new());
+        auth::routes::clear_source(self.route_source);
     }
 }
 
@@ -602,6 +604,6 @@ fn lan_config(port: u16, parts: &ListenerParts) -> ServerConfig {
 
 impl Drop for Listeners {
     fn drop(&mut self) {
-        auth::routes::publish_source(self as *const Self as usize, Vec::new());
+        auth::routes::clear_source(self.route_source);
     }
 }

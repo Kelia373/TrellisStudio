@@ -634,7 +634,7 @@ async fn route_updates_reach_approved_signed_devices_only() {
     let (payload, _) = signed_test_payload_for(dir.path(), &challenge["payload"], "route-approved", "approved-secret", Approval::Approved);
     assert_eq!(request(&mut approved, "approved", "authenticate", payload).await["ok"], true);
     let route = routes::normalized("https://troupe.example.com/path?token=secret#secret", troupe_protocol::ws::RouteKind::Tunnel).unwrap();
-    routes::publish_source(2382001, vec![route]);
+    routes::publish_source(dir.path(), 2382001, vec![route]);
     let frame = approved.wait_event("routes.changed").await;
     assert_eq!(frame["payload"]["routes"].as_array().unwrap().iter().find(|r| r["url"] == "https://troupe.example.com").unwrap(),
         &json!({"url":"https://troupe.example.com","kind":"tunnel","source":"advertised"}));
@@ -645,5 +645,5 @@ async fn route_updates_reach_approved_signed_devices_only() {
     let mut expected = baseline;
     expected.push("reply:status-route".to_string());
     assert_eq!(arrivals(&pending), expected);
-    routes::publish_source(2382001, Vec::new());
+    routes::publish_source(dir.path(), 2382001, Vec::new());
 }

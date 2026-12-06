@@ -218,7 +218,8 @@ where
         event_task,
     };
 
-    let mut routes = crate::web::auth::routes::subscribe();
+    let route_dir = session.ctx.challenge.as_ref().map(|c| c.remote_auth().dir().to_path_buf()).unwrap_or_default();
+    let mut routes = crate::web::auth::routes::subscribe(&route_dir);
     loop {
         // A host stop ends the loop even while a request is being served; the
         // write half sends the `Close(1001)`.

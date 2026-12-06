@@ -99,6 +99,8 @@ impl RemoteAuth {
         Ok(service)
     }
 
+    pub fn dir(&self) -> &std::path::Path { &self.dir }
+
     pub fn host(&self) -> &HostIdentity {
         &self.host
     }

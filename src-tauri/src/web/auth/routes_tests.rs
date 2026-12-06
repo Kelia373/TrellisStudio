@@ -43,7 +43,7 @@ fn signed_receipts_advertise_routes_only_after_approval() {
     let device = register_signed_test_device(dir.path(), "approved-route", "secret", Approval::Approved);
     let mut expected = lan("0.0.0.0:7777".parse().unwrap(), ["192.168.1.20".parse().unwrap()]);
     expected.push(normalized("https://troupe.example.com/path?token=secret#secret", RouteKind::Tunnel).unwrap());
-    super::routes::publish_source(2382002, expected);
+    super::routes::publish_source(dir.path(), 2382002, expected);
     let mut registry = super::registry::DeviceRegistry::load(dir.path()).unwrap();
     registry.devices.iter_mut().find(|d| d.id == "approved-route").unwrap().access = super::registry::Access::ViewOnly;
     registry.save(dir.path()).unwrap();
@@ -58,5 +58,20 @@ fn signed_receipts_advertise_routes_only_after_approval() {
     let payload = device.payload(&pending.payload());
     let (_, reply) = pending.authenticate(&payload).unwrap();
     assert!(serde_json::to_value(reply).unwrap().get("routes").is_none());
-    super::routes::publish_source(2382002, Vec::new());
+    super::routes::publish_source(dir.path(), 2382002, Vec::new());
+}
+
+#[test]
+fn different_hosts_do_not_share_routes_or_notifications() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let key = super::routes::source_key();
+    let other = super::routes::subscribe(second.path());
+    super::routes::publish_source(first.path(), key, vec![normalized("https://isolated.example.com", RouteKind::Custom).unwrap()]);
+    assert_eq!(serde_json::to_value(super::routes::current(first.path())).unwrap(), serde_json::json!([
+        {"url":"https://isolated.example.com","kind":"custom","source":"advertised"}
+    ]));
+    assert_eq!(serde_json::to_value(super::routes::current(second.path())).unwrap(), serde_json::json!([]));
+    assert!(!other.has_changed().unwrap());
+    super::routes::clear_source(key);
 }

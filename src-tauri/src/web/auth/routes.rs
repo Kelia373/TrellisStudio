@@ -4,20 +4,33 @@ use std::sync::OnceLock;
 use tokio::sync::watch;
 use troupe_protocol::ws::{Route, RouteKind, RouteSource};
 
-fn channel() -> &'static watch::Sender<Vec<Route>> {
-    static CHANNEL: OnceLock<watch::Sender<Vec<Route>>> = OnceLock::new();
-    CHANNEL.get_or_init(|| watch::channel(Vec::new()).0)
+use std::path::{Path, PathBuf};
+#[derive(Default)]
+struct Routes {
+    channels: std::collections::BTreeMap<PathBuf, watch::Sender<Vec<Route>>>,
+    sources: std::collections::BTreeMap<usize, (PathBuf, Vec<Route>)>,
 }
-pub fn current() -> Vec<Route> { channel().borrow().clone() }
-pub fn subscribe() -> watch::Receiver<Vec<Route>> { channel().subscribe() }
-pub fn publish_source(key: usize, routes: Vec<Route>) {
-    static SOURCES: OnceLock<std::sync::Mutex<std::collections::BTreeMap<usize, Vec<Route>>>> = OnceLock::new();
-    let mut sources = SOURCES.get_or_init(Default::default).lock().unwrap();
-    if routes.is_empty() { sources.remove(&key); } else { sources.insert(key, routes); }
-    let mut routes: Vec<Route> = sources.values().flatten().cloned().collect();
+fn state() -> &'static std::sync::Mutex<Routes> {
+    static STATE: OnceLock<std::sync::Mutex<Routes>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+fn channel(dir: &Path) -> watch::Sender<Vec<Route>> {
+    state().lock().unwrap().channels.entry(dir.to_path_buf()).or_insert_with(|| watch::channel(Vec::new()).0).clone()
+}
+pub fn current(dir: &Path) -> Vec<Route> { channel(dir).borrow().clone() }
+pub fn subscribe(dir: &Path) -> watch::Receiver<Vec<Route>> { channel(dir).subscribe() }
+pub fn clear_source(key: usize) {
+    let dir = state().lock().unwrap().sources.get(&key).map(|(dir, _)| dir.clone());
+    if let Some(dir) = dir { publish_source(&dir, key, Vec::new()); }
+}
+pub fn publish_source(dir: &Path, key: usize, routes: Vec<Route>) {
+    let channel = channel(dir);
+    let mut state = state().lock().unwrap();
+    if routes.is_empty() { state.sources.remove(&key); } else { state.sources.insert(key, (dir.to_path_buf(), routes)); }
+    let mut routes: Vec<Route> = state.sources.values().filter(|(path, _)| path == dir).flat_map(|(_, routes)| routes.iter().cloned()).collect();
     routes.sort_by(|a, b| a.url.cmp(&b.url));
     routes.dedup();
-    channel().send_if_modified(|old| {
+    channel.send_if_modified(|old| {
         if *old == routes { false } else {
             log::info!("Remote advertised routes changed ({} addresses)", routes.len());
             *old = routes;
@@ -125,15 +138,18 @@ pub fn permitted(principal: Option<&super::principal::DevicePrincipal>, auth: Op
         if auth.live_state(id) == super::principal::LiveDeviceState::Approved)
 }
 
+pub fn source_key() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 pub struct ListenerRoutes(usize);
 impl ListenerRoutes {
-    pub fn new(addr: SocketAddr) -> Self {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-        let key = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        publish_source(key, lan(addr, interfaces()));
+    pub fn new(dir: &Path, addr: SocketAddr) -> Self {
+        let key = source_key();
+        publish_source(dir, key, lan(addr, interfaces()));
         Self(key)
     }
 }
 impl Drop for ListenerRoutes {
-    fn drop(&mut self) { publish_source(self.0, Vec::new()); }
+    fn drop(&mut self) { clear_source(self.0); }
 }
