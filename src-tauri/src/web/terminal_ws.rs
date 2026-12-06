@@ -473,6 +473,10 @@ async fn handle(
                     return Err((code, message.to_string()));
                 }
             }
+            return Err((
+                "AUTH_NOT_A_DEVICE",
+                "this connection does not carry a signed device".to_string(),
+            ));
         }
         if let Some(refusal) = device_gate(request.type_.as_str(), ctx) {
             return Err(refusal);

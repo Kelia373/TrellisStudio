@@ -338,6 +338,79 @@ async fn ungated_connection_is_authed_only_after_valid_handshake() {
 }
 
 #[tokio::test]
+async fn legacy_terminal_auth_status_is_not_a_device() {
+    let state = gate_test_state(Some("s3cret"));
+    let (tx, _rx) = mpsc::channel(8);
+    let mut ctx = gate_test_ctx(false);
+    handle(
+        gate_request("auth", "authenticate", auth_payload(Some("s3cret"))),
+        &state,
+        &tx,
+        &mut ctx,
+    )
+    .await
+    .expect("legacy authenticate");
+    assert!(matches!(
+        ctx.principal.as_ref(),
+        Some(DevicePrincipal::Legacy { .. })
+    ));
+
+    let refusal = handle(
+        gate_request("status", "get_auth_status", json!({})),
+        &state,
+        &tx,
+        &mut ctx,
+    )
+    .await;
+    assert_eq!(
+        refusal,
+        Err((
+            "AUTH_NOT_A_DEVICE",
+            "this connection does not carry a signed device".to_string()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn host_local_terminal_auth_status_is_not_a_device() {
+    let state = gate_test_state(Some("s3cret"));
+    state.web_auth.as_ref().unwrap().set_host_local_credential(
+        crate::web::auth::WebAuthToken::new("host-credential").unwrap(),
+    );
+    let (tx, _rx) = mpsc::channel(8);
+    let mut ctx = gate_test_ctx(false);
+    let mut payload = auth_payload(Some("s3cret"));
+    payload["hostLocalToken"] = json!("host-credential");
+    handle(
+        gate_request("auth", "authenticate", payload),
+        &state,
+        &tx,
+        &mut ctx,
+    )
+    .await
+    .expect("host-local authenticate");
+    assert!(matches!(
+        ctx.principal.as_ref(),
+        Some(DevicePrincipal::HostLocal { .. })
+    ));
+
+    let refusal = handle(
+        gate_request("status", "get_auth_status", json!({})),
+        &state,
+        &tx,
+        &mut ctx,
+    )
+    .await;
+    assert_eq!(
+        refusal,
+        Err((
+            "AUTH_NOT_A_DEVICE",
+            "this connection does not carry a signed device".to_string()
+        ))
+    );
+}
+
+#[tokio::test]
 async fn authenticate_refuses_bad_version_and_identity_with_screaming_codes() {
     let oversized = "x".repeat(crate::web::ws::MAX_CLIENT_ID_LEN + 1);
     for token in [None, Some("s3cret")] {
