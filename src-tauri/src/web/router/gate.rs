@@ -203,3 +203,7 @@ async fn web_auth_gate(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod session_tests;

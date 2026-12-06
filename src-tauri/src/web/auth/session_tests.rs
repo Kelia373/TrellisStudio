@@ -2,7 +2,7 @@ use super::*;
 use crate::web::auth::{challenge::register_signed_test_device, registry::{Access, Approval}};
 
 fn issue(sessions: &Sessions, dir: &std::path::Path, id: &str, approval: Approval) -> Result<serde_json::Value, &'static str> {
-    let device = register_signed_test_device(dir, id, "test-credential", approval);
+    let device = register_signed_test_device(dir, id, &format!("test-credential-{id}"), approval);
     let mut challenge = sessions.challenge(dir.to_path_buf()).unwrap();
     challenge["carrier"] = serde_json::json!("http");
     let mut payload = device.payload(&challenge);

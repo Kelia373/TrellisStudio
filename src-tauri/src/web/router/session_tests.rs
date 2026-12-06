@@ -1,0 +1,49 @@
+use super::*;
+use axum::{body::Body, http::Request as HttpRequest, routing::get};
+use tower::ServiceExt;
+use crate::web::auth::{WebAuthToken, challenge::register_signed_test_device, principal::RemoteAuth, registry::{Approval, Access}};
+
+fn token(auth: &WebAuth, dir: &std::path::Path, id: &str) -> String {
+    let device = register_signed_test_device(dir, id, &format!("test-credential-{id}"), Approval::Approved);
+    let mut challenge = auth.sessions.challenge(dir.into()).unwrap();
+    challenge["carrier"] = serde_json::json!("http");
+    let mut proof = device.payload(&challenge);
+    proof["nonce"] = challenge["nonce"].clone();
+    auth.sessions.issue(&proof).unwrap()["session"].as_str().unwrap().into()
+}
+fn request(method: &str, token: &str) -> HttpRequest<Body> {
+    HttpRequest::builder().method(method).uri("/fs/test")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn sessions_read_write_revoke_and_preserve_legacy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    std::fs::write(&path, "before").unwrap();
+    let auth = Arc::new(WebAuth::new(WebAuthToken::new("legacy-bearer").unwrap()));
+    let live = RemoteAuth::shared(dir.path().into()).unwrap();
+    let full = token(&auth, dir.path(), "full");
+    let viewer = token(&auth, dir.path(), "viewer");
+    live.approve("viewer", Access::ViewOnly).unwrap();
+    let read = path.clone();
+    let write = path.clone();
+    let router = maybe_gate_api(Some(auth.clone()), capabilities::WriteFlags { allow_remote_writes: true, shared_live_writes_denied: false }, Router::new().route("/fs/test", get(move || async move { std::fs::read_to_string(read).unwrap() }).post(move || async move { std::fs::write(write, "after").unwrap(); "written" })));
+    assert_eq!(router.clone().oneshot(request("GET", &viewer)).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(router.clone().oneshot(request("POST", &viewer)).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");
+    assert_eq!(router.clone().oneshot(request("POST", &full)).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
+    live.revoke("full").unwrap();
+    let response = router.clone().oneshot(request("GET", &full)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["code"], "DEVICE_REVOKED");
+    assert_eq!(router.clone().oneshot(request("GET", &viewer)).await.unwrap().status(), StatusCode::OK);
+    let mut legacy = request("POST", "legacy-bearer");
+    legacy.headers_mut().insert(troupe_protocol::HOST_LOCAL_HEADER, "host-proof".parse().unwrap());
+    auth.set_host_local_credential(WebAuthToken::new("host-proof").unwrap());
+    assert_eq!(router.oneshot(legacy).await.unwrap().status(), StatusCode::OK);
+    assert!(auth.accepts_host_local("host-proof"));
+}
