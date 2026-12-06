@@ -69,7 +69,7 @@ pub fn lan(addr: SocketAddr, interfaces: impl IntoIterator<Item = IpAddr>) -> Ve
 
 #[cfg(test)]
 thread_local! {
-    static TEST_INTERFACES: std::cell::RefCell<Option<Vec<IpAddr>>> = std::cell::RefCell::new(None);
+    static TEST_INTERFACES: std::cell::RefCell<Option<Vec<IpAddr>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
