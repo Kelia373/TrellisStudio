@@ -37,6 +37,14 @@ impl TunnelUi {
     pub fn preview(&self) -> Option<String> {
         (self.mode == 1 && !self.hostname.text.is_empty()).then(|| format!("https://{}", self.hostname.text))
     }
+    pub fn validation_error(&self) -> Option<&'static str> {
+        if self.mode == 2 {
+            let Ok(url) = url::Url::parse(&self.url.text) else { return Some("invalid public URL") };
+            if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || self.url.text.contains(['?', '#']) { return Some("public URL requires HTTPS without userinfo, query or fragment"); }
+        }
+        if self.mode == 1 && (self.id.text.trim().is_empty() || self.credentials.text.trim().is_empty() || self.hostname.text.is_empty() || !self.hostname.text.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')) { return Some("invalid named tunnel configuration"); }
+        None
+    }
     pub fn payload(&self) -> Value {
         match self.mode {
             1 => json!({"mode":"named", "tunnelId":self.id.text, "credentialsFile":self.credentials.text, "hostname":self.hostname.text}),
@@ -63,6 +71,7 @@ impl State {
     }
     pub(crate) fn save_tunnel(&mut self) {
         if !self.tunnel_allowed() || self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.running || self.about.tunnel.load_failed { return; }
+        if let Some(error) = self.about.tunnel.validation_error() { self.about.tunnel.error = Some(error.into()); return; }
         self.about.tunnel.generation += 1;
         self.about.tunnel.busy = true;
         self.about.tunnel.error = None;
