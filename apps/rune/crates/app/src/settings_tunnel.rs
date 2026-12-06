@@ -49,7 +49,7 @@ impl State {
         self.remote_writes_allowed() && self.first_run.config.as_ref().and_then(|c| c.host_local.as_ref()).and_then(|c| c.read()).is_some()
     }
     pub(crate) fn load_tunnel(&mut self) {
-        if self.about.tunnel.loading || self.about.tunnel.busy { return; }
+        if self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.share_pending { return; }
         self.about.tunnel.loading = true;
         self.about.tunnel.share_requested = false;
         self.about.tunnel.load_failed = false;
