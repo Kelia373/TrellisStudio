@@ -647,3 +647,14 @@ async fn route_updates_reach_approved_signed_devices_only() {
     assert_eq!(arrivals(&pending), expected);
     routes::publish_source(dir.path(), 2382001, Vec::new());
 }
+
+#[tokio::test(start_paused = true)]
+async fn legacy_authenticate_reply_has_no_route_fields() {
+    let host = completing_host();
+    let mut wire = Peer::open(&host);
+    let reply = request(&mut wire, "legacy-routes", "authenticate", super::wire::authenticate_payload()).await;
+    assert_eq!(reply, json!({"id":"legacy-routes","ok":true,"payload":{
+        "historyMode":"live_only","protocolVersion":7,
+        "runtimePolicy":{"turnTimeoutMs":0,"promptInactivityTimeoutMs":0,"pingIntervalMs":20000,"pongTimeoutMs":75000}
+    }}));
+}

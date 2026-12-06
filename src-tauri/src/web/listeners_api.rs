@@ -595,7 +595,7 @@ fn lan_config(port: u16, parts: &ListenerParts) -> ServerConfig {
         allow_remote_writes: parts.allow_remote_writes && !parts.remote_policy.forces_view_only(),
         web_auth_token: None,
         allowed_origins: crate::web::origin::OriginPolicy::default(),
-        state_dir: None,
+        state_dir: Some(parts.state_dir.clone()),
         explicit_config: true,
         host_explicit: true,
         rune_client: parts.rune_client.clone(),

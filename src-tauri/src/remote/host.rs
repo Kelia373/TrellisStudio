@@ -542,7 +542,7 @@ impl RemoteServerState {
             allowed_origins: crate::web::origin::OriginPolicy::default(),
             // `--state-dir` is standalone-only (onboard-generated launches);
             // the desktop host keeps env-based state dir resolution.
-            state_dir: None,
+            state_dir: Some(data.data_dir.clone()),
             // Desktop shared-live is always fully configured — these
             // provenance flags only drive the standalone setup-mode gate.
             explicit_config: true,
