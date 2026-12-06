@@ -11,7 +11,7 @@
 use client::http::{HttpError, HttpRequest, Method};
 use model::bug_report::Context;
 use model::setup::share::{self, Share};
-use model::setup::{self, Answers, Writes};
+use model::setup::{self, Answers};
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 use theme::Tokens;
@@ -51,6 +51,8 @@ pub struct AboutUi {
     /// The server's answers as loaded (the QR reads these, not the form's edits).
     pub config: Option<Answers>,
     pub share: Option<Share>,
+    /// The LAN address `/server/config` detected, kept so a policy retry can build the link.
+    lan_host: Option<String>,
     pub allow_writes: bool,
     pub qr: Option<rune::Pixels>,
     pub copying_log: bool,
@@ -73,7 +75,7 @@ fn number_text(value: Option<f64>) -> String {
 }
 
 fn connect_link_allowed(s: &State) -> bool {
-    s.remote_controls_allowed() && s.first_run.writes == Writes::Admitted
+    s.remote_controls_allowed()
 }
 
 /// The page's origin and host name (`window.location`); empty off the web.
@@ -151,29 +153,38 @@ impl State {
         w.form_error = None;
         w.submitting = false;
         w.answers = Some(answers);
-        let (origin, hostname) = page_location();
-        let admits = self.first_run.writes == Writes::Admitted;
-        self.about.allow_writes = self.remote_writes_allowed() && share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
-        self.about.clear_connect_link();
-        if connect_link_allowed(self) {
-            let token = self.first_run.config.as_ref().and_then(|c| c.token.clone());
-            let found = share::share_url(&origin, &hostname, Some(&config), lan_host.as_deref(), token.as_deref());
-            self.about.qr = match &found {
-                Share::Ready { share_url, .. } => share::qr_modules(share_url).map(|(side, dark)| {
-                    let pixels = rune::Pixels::new();
-                    let px = (side * QR_SCALE) as u32;
-                    pixels.set(px, px, share::qr_rgba(side, &dark, QR_SCALE));
-                    pixels
-                }),
-                Share::Unavailable(_) => None,
-            };
-            if let Share::Ready { has_token, .. } = &found {
-                log::info!("[ServerQrPanel] connect link ready (hasToken={has_token})");
-            }
-            self.about.share = Some(found);
-        }
+        self.about.lan_host = lan_host;
         self.about.config = Some(config);
+        self.refresh_connect_link();
         self.about.load = Load::Ready;
+    }
+
+    /// Builds the share link when the confirmed policy allows remote access. This client's own
+    /// write admission only decides what the link's warning says, never whether the link exists.
+    pub(crate) fn refresh_connect_link(&mut self) {
+        self.about.clear_connect_link();
+        let Some(config) = self.about.config.clone() else { return };
+        let (origin, hostname) = page_location();
+        let admits = self.first_run.writes == model::setup::Writes::Admitted;
+        self.about.allow_writes = self.remote_writes_allowed() && share::link_allows_writes(&origin, &hostname, admits, config.allow_remote_writes);
+        if !connect_link_allowed(self) {
+            return;
+        }
+        let token = self.first_run.config.as_ref().and_then(|c| c.token.clone());
+        let found = share::share_url(&origin, &hostname, Some(&config), self.about.lan_host.as_deref(), token.as_deref());
+        self.about.qr = match &found {
+            Share::Ready { share_url, .. } => share::qr_modules(share_url).map(|(side, dark)| {
+                let pixels = rune::Pixels::new();
+                let px = (side * QR_SCALE) as u32;
+                pixels.set(px, px, share::qr_rgba(side, &dark, QR_SCALE));
+                pixels
+            }),
+            Share::Unavailable(_) => None,
+        };
+        if let Share::Ready { has_token, .. } = &found {
+            log::info!("[ServerQrPanel] connect link ready (hasToken={has_token})");
+        }
+        self.about.share = Some(found);
     }
 
     /// Save and restart: the port check here; the server checks the rest.
@@ -240,8 +251,22 @@ fn glyph(name: &str) -> &'static rune::Icon {
 fn qr_panel(s: &State, t: &'static Tokens, phone: bool) -> El {
     let c = &t.colors;
     if !s.remote_controls_allowed() {
+        let message = if s.first_run.remote_policy.is_some() { s.remote_policy_message() } else { "Turned off by your administrator" };
         return col().w_full().gap(10.0)
-            .child(text(s.remote_policy_message()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground))
+            .child(
+                row()
+                    .key("server-qr-policy")
+                    .w_full()
+                    .gap(8.0)
+                    .px(12.0)
+                    .py(10.0)
+                    .radius(6.0)
+                    .fill(c.muted.alpha(0.5))
+                    .border(1.0, c.border)
+                    .items_start()
+                    .child(icon(glyph("AlertCircle"), 16.0).color(c.muted_foreground).mt(2.0).a11y_hidden())
+                    .child(text(message).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap().grow(1.0).min_w(0.0)),
+            )
             .child(Button::new("Copy link").variant(ButtonVariant::Secondary)
                 .size(ButtonSize::Xs).icon(glyph("Copy")).disabled(true)
                 .build(t).key("server-copy-link").label("Copy server link")
@@ -466,7 +491,7 @@ fn form(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Opti
 pub(crate) fn groups(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Vec<El> {
     let c = &t.colors;
     let mut out = Vec::new();
-    if s.about.config.is_some() && (s.first_run.writes == Writes::Admitted || s.first_run.remote_policy.as_deref() == Some("off")) {
+    if s.about.config.is_some() {
         let panel = col().key("server-qr").w_full().px(16.0).py(12.0).child(qr_panel(s, t, phone));
         out.push(described(
             t,

@@ -266,9 +266,7 @@ impl State {
 
     fn set_write_admission(&mut self, writes: Writes) {
         self.first_run.writes = writes;
-        if writes != Writes::Admitted {
-            self.about.clear_connect_link();
-        }
+        self.refresh_connect_link();
     }
 
     fn health_replied(&mut self, result: Result<Value, HttpError>) {
