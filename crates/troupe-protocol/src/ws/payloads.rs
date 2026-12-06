@@ -492,19 +492,34 @@ wire_enum! {
     }
 }
 
-wire_enum! {
-    /// How a device entered the host trust registry. `paired` is the default
-    /// and is omitted on the wire so older clients can read new projections.
-    pub enum DeviceOrigin {
-        Paired = "paired",
-        LegacyEnrolled = "legacy-enrolled",
-        Compat = "compat",
-    }
+/// How a device entered the host trust registry. `paired` is the default
+/// and is omitted on the wire so older clients can read new projections.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord,
+    Serialize, Deserialize, JsonSchema,
+)]
+pub enum DeviceOrigin {
+    #[default]
+    #[serde(rename = "paired")]
+    Paired,
+    #[serde(rename = "legacy-enrolled")]
+    LegacyEnrolled,
+    #[serde(rename = "compat")]
+    Compat,
 }
 
-impl Default for DeviceOrigin {
-    fn default() -> Self {
-        Self::Paired
+impl DeviceOrigin {
+    /// Every value, in declaration order.
+    pub const ALL: &'static [Self] = &[Self::Paired, Self::LegacyEnrolled, Self::Compat];
+
+    /// The wire string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Paired => "paired",
+            Self::LegacyEnrolled => "legacy-enrolled",
+            Self::Compat => "compat",
+        }
     }
 }
 
