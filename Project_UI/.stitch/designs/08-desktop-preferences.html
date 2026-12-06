@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Troupe — Preferences</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "surface": "#08090a",
+            "background": "#08090a",
+            "on-surface": "#e5e5e6",
+            "on-surface-variant": "#8a8f98",
+            "outline-variant": "#414752",
+            "primary": "#a4c9ff",
+            "cobalt": "#0d74ce",
+          },
+          fontFamily: {
+            sans: ["Inter", "sans-serif"],
+            mono: ["JetBrains Mono", "monospace"],
+          },
+        },
+      },
+    };
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+      user-select: none;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #23252a;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #32353b;
+    }
+  </style>
+</head>
+<body class="bg-[#08090a] text-[#e5e5e6] font-sans antialiased h-screen w-screen overflow-hidden flex select-none">
+<!-- 1. Left Settings Sidebar Rail (240px fixed width) -->
+<aside class="w-[240px] shrink-0 bg-[#0f1011] border-r-[0.5px] border-[#23252a] flex flex-col h-full px-3">
+<!-- Top 44px window clearance spacer -->
+<div class="h-[44px] shrink-0"></div>
+<!-- Top action button row (28px height) -->
+<button class="h-[28px] px-2 rounded-md flex items-center gap-2 text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] transition-colors text-[12px] font-medium shrink-0 mb-2.5" type="button">
+<span class="material-symbols-outlined text-[14px]">arrow_back</span>
+<span>Back to app</span>
+</button>
+<!-- Compact search field -->
+<div class="relative flex items-center mb-3 shrink-0">
+<span class="material-symbols-outlined text-[14px] text-[#8a8f98] absolute left-2.5 pointer-events-none">search</span>
+<input class="w-full h-[28px] bg-white/[0.04] border-0 rounded-md pl-8 pr-2.5 text-[12px] text-[#e5e5e6] placeholder:text-[#8a8f98] focus:outline-none focus:ring-1 focus:ring-white/15 transition-colors" id="settings-search" placeholder="Search settings…" type="text"/>
+</div>
+<!-- Vertically grouped compact 28px navigation rows -->
+<nav class="flex-1 overflow-y-auto space-y-4 pb-4" id="settings-nav">
+<!-- Ungrouped top item -->
+<div class="space-y-0.5">
+<button class="w-full h-[28px] px-2 rounded-md bg-white/10 text-[#e5e5e6] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">tune</span>
+<span>Preferences</span>
+</button>
+</div>
+<!-- Group: Terminal -->
+<div class="space-y-0.5">
+<div class="px-2 pb-1 text-[11px] font-medium text-[#8a8f98]/80">Terminal</div>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">terminal</span>
+<span>Terminal</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">layers</span>
+<span>Profiles</span>
+</button>
+</div>
+<!-- Group: Agents -->
+<div class="space-y-0.5">
+<div class="px-2 pb-1 text-[11px] font-medium text-[#8a8f98]/80">Agents</div>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">person</span>
+<span>Accounts</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">smart_toy</span>
+<span>Agents</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">account_tree</span>
+<span>Sub-agents</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">bolt</span>
+<span>Skills</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">dns</span>
+<span>MCP servers</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">language</span>
+<span>Browser</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">desktop_windows</span>
+<span>Computer Use</span>
+</button>
+</div>
+<!-- Group: App -->
+<div class="space-y-0.5">
+<div class="px-2 pb-1 text-[11px] font-medium text-[#8a8f98]/80">App</div>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">hub</span>
+<span>Troupe MCP</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">keyboard</span>
+<span>Keyboard shortcuts</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">science</span>
+<span>Experimental</span>
+</button>
+<button class="w-full h-[28px] px-2 rounded-md text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] flex items-center gap-2 text-[12px] font-medium transition-colors" data-nav-item="" type="button">
+<span class="material-symbols-outlined text-[14px]">info</span>
+<span>About</span>
+</button>
+</div>
+</nav>
+</aside>
+<!-- 2. Right Main Content Column -->
+<main class="flex-1 bg-[#08090a] overflow-y-auto">
+<div class="max-w-[1080px] mx-auto px-10 py-11 space-y-8">
+<!-- Page Header -->
+<header>
+<h1 class="text-[20px] font-semibold tracking-[-0.015em] text-[#e5e5e6]">Preferences</h1>
+<p class="text-[13px] text-[#8a8f98] mt-1">How Troupe looks, when it notifies you, where links open and how files save.</p>
+</header>
+<!-- Section 1: Appearance -->
+<section class="space-y-2.5">
+<div>
+<h2 class="text-[14px] font-semibold text-[#e5e5e6]">Appearance</h2>
+<p class="text-[12px] text-[#8a8f98] mt-0.5">Theme, interface zoom, and window chrome.</p>
+</div>
+<div class="rounded-lg bg-[#0f1011] border-[0.5px] border-[#23252a] divide-y-[0.5px] divide-[#23252a]">
+<!-- Row 1: Theme -->
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Theme</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">Troupe</div>
+</div>
+<button class="px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] border-[0.5px] border-[#23252a] text-[12px] font-medium text-[#e5e5e6] transition-colors shrink-0" type="button">
+              Change theme
+            </button>
+</div>
+<!-- Row 2: Interface zoom -->
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Interface zoom</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">Make everything larger or smaller, from 50% to 300%. Ctrl+=, Ctrl+- and Ctrl+0 also work.</div>
+</div>
+<div class="inline-flex items-center rounded-md bg-[#08090a] border-[0.5px] border-[#23252a] overflow-hidden shrink-0">
+<button aria-label="Zoom out" class="w-7 h-7 flex items-center justify-center text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] transition-colors text-[14px]" id="zoom-out" type="button">−</button>
+<span class="px-2.5 text-[12px] font-mono text-[#e5e5e6] border-x-[0.5px] border-[#23252a] h-7 flex items-center justify-center min-w-[52px]" id="zoom-value">100%</span>
+<button aria-label="Zoom in" class="w-7 h-7 flex items-center justify-center text-[#8a8f98] hover:text-[#e5e5e6] hover:bg-white/[0.05] transition-colors text-[14px]" id="zoom-in" type="button">+</button>
+</div>
+</div>
+<!-- Row 3: Translucent sidebar -->
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Translucent sidebar</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">Show the desktop through the project sidebar, like Finder. Chats, terminals and editors stay solid.</div>
+</div>
+<button aria-checked="false" class="toggle-btn w-9 h-5 rounded-full bg-[#23252a] relative transition-colors shrink-0" role="switch" type="button">
+<span class="toggle-knob block w-3.5 h-3.5 rounded-full bg-[#8a8f98] translate-x-[3px] transition-transform"></span>
+</button>
+</div>
+</div>
+</section>
+<!-- Section 2: Notifications -->
+<section class="space-y-2.5">
+<div>
+<h2 class="text-[14px] font-semibold text-[#e5e5e6]">Notifications</h2>
+<p class="text-[12px] text-[#8a8f98] mt-0.5">Choose when Troupe alerts you in the background.</p>
+</div>
+<div class="rounded-lg bg-[#0f1011] border-[0.5px] border-[#23252a] divide-y-[0.5px] divide-[#23252a]">
+<!-- Row 1 -->
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Notify when an agent chat needs you</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">An agent waits for your approval or an answer.</div>
+</div>
+<button aria-checked="true" class="toggle-btn w-9 h-5 rounded-full bg-[#0d74ce] relative transition-colors shrink-0" role="switch" type="button">
+<span class="toggle-knob block w-3.5 h-3.5 rounded-full bg-white translate-x-[19px] transition-transform"></span>
+</button>
+</div>
+<!-- Row 2 -->
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Notify when an agent chat turn finishes</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">A chat turn ends and nothing is queued.</div>
+</div>
+<button aria-checked="true" class="toggle-btn w-9 h-5 rounded-full bg-[#0d74ce] relative transition-colors shrink-0" role="switch" type="button">
+<span class="toggle-knob block w-3.5 h-3.5 rounded-full bg-white translate-x-[19px] transition-transform"></span>
+</button>
+</div>
+<!-- Row 3 -->
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Notify when a terminal agent finishes</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">A long-running terminal tab goes quiet.</div>
+</div>
+<button aria-checked="false" class="toggle-btn w-9 h-5 rounded-full bg-[#23252a] relative transition-colors shrink-0" role="switch" type="button">
+<span class="toggle-knob block w-3.5 h-3.5 rounded-full bg-[#8a8f98] translate-x-[3px] transition-transform"></span>
+</button>
+</div>
+</div>
+</section>
+<!-- Section 3: Links -->
+<section class="space-y-2.5">
+<div>
+<h2 class="text-[14px] font-semibold text-[#e5e5e6]">Links</h2>
+<p class="text-[12px] text-[#8a8f98] mt-0.5">Control where links from chats and terminals open.</p>
+</div>
+<div class="rounded-lg bg-[#0f1011] border-[0.5px] border-[#23252a] divide-y-[0.5px] divide-[#23252a]">
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Open links in</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">For links in chats, terminals, Markdown and files. In a terminal, Ctrl-click a link.</div>
+</div>
+<select class="bg-[#08090a] border-[0.5px] border-[#23252a] rounded-md px-2.5 py-1.5 text-[12px] text-[#e5e5e6] focus:outline-none focus:border-[#414752] shrink-0">
+<option selected="">Troupe browser</option>
+<option>System default browser</option>
+</select>
+</div>
+</div>
+</section>
+<!-- Section 4: Editor -->
+<section class="space-y-2.5">
+<div>
+<h2 class="text-[14px] font-semibold text-[#e5e5e6]">Editor</h2>
+<p class="text-[12px] text-[#8a8f98] mt-0.5">How edited files are written to disk.</p>
+</div>
+<div class="rounded-lg bg-[#0f1011] border-[0.5px] border-[#23252a] divide-y-[0.5px] divide-[#23252a]">
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Auto save</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">Save files after you stop typing. Files with changes save as soon as you turn it on.</div>
+</div>
+<select class="bg-[#08090a] border-[0.5px] border-[#23252a] rounded-md px-2.5 py-1.5 text-[12px] text-[#e5e5e6] focus:outline-none focus:border-[#414752] shrink-0">
+<option selected="">After 1 second</option>
+<option>Off</option>
+<option>On focus change</option>
+</select>
+</div>
+</div>
+</section>
+<!-- Section 5: New projects -->
+<section class="space-y-2.5 pb-6">
+<div>
+<h2 class="text-[14px] font-semibold text-[#e5e5e6]">New projects</h2>
+<p class="text-[12px] text-[#8a8f98] mt-0.5">Defaults applied when you add a project.</p>
+</div>
+<div class="rounded-lg bg-[#0f1011] border-[0.5px] border-[#23252a] divide-y-[0.5px] divide-[#23252a]">
+<div class="flex items-center justify-between gap-6 px-4 py-3.5">
+<div>
+<div class="text-[13px] font-medium text-[#e5e5e6]">Default color</div>
+<div class="text-[12px] text-[#8a8f98] mt-0.5">New projects start with this color. You can change it per project.</div>
+</div>
+<div class="flex items-center gap-2 shrink-0" id="project-swatches">
+<button aria-label="Blue" class="w-4 h-4 rounded-full bg-[#3b82f6] ring-2 ring-[#e5e5e6] ring-offset-2 ring-offset-[#0f1011] transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Purple" class="w-4 h-4 rounded-full bg-[#a855f7] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Green" class="w-4 h-4 rounded-full bg-[#22c55e] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Yellow" class="w-4 h-4 rounded-full bg-[#eab308] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Red" class="w-4 h-4 rounded-full bg-[#ef4444] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Cyan" class="w-4 h-4 rounded-full bg-[#06b6d4] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Pink" class="w-4 h-4 rounded-full bg-[#ec4899] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Orange" class="w-4 h-4 rounded-full bg-[#f97316] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+<button aria-label="Gray" class="w-4 h-4 rounded-full bg-[#6b7280] hover:scale-110 transition-transform" data-swatch="" type="button"></button>
+</div>
+</div>
+</div>
+</section>
+</div>
+</main>
+<script>
+    // Toggle switches
+    document.querySelectorAll('.toggle-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const isChecked = btn.getAttribute('aria-checked') === 'true';
+        const next = !isChecked;
+        btn.setAttribute('aria-checked', String(next));
+        const knob = btn.querySelector('.toggle-knob');
+        if (next) {
+          btn.classList.remove('bg-[#23252a]');
+          btn.classList.add('bg-[#0d74ce]');
+          knob.classList.remove('bg-[#8a8f98]', 'translate-x-[3px]');
+          knob.classList.add('bg-white', 'translate-x-[19px]');
+        } else {
+          btn.classList.add('bg-[#23252a]');
+          btn.classList.remove('bg-[#0d74ce]');
+          knob.classList.add('bg-[#8a8f98]', 'translate-x-[3px]');
+          knob.classList.remove('bg-white', 'translate-x-[19px]');
+        }
+      });
+    });
+
+    // Interface zoom stepper
+    let zoom = 100;
+    const zoomValue = document.getElementById('zoom-value');
+    document.getElementById('zoom-out').addEventListener('click', () => {
+      zoom = Math.max(50, zoom - 10);
+      zoomValue.textContent = zoom + '%';
+    });
+    document.getElementById('zoom-in').addEventListener('click', () => {
+      zoom = Math.min(300, zoom + 10);
+      zoomValue.textContent = zoom + '%';
+    });
+
+    // Project color swatches
+    const swatches = document.querySelectorAll('[data-swatch]');
+    swatches.forEach(swatch => {
+      swatch.addEventListener('click', () => {
+        swatches.forEach(s => {
+          s.classList.remove('ring-2', 'ring-[#e5e5e6]', 'ring-offset-2', 'ring-offset-[#0f1011]');
+          s.classList.add('hover:scale-110');
+        });
+        swatch.classList.add('ring-2', 'ring-[#e5e5e6]', 'ring-offset-2', 'ring-offset-[#0f1011]');
+        swatch.classList.remove('hover:scale-110');
+      });
+    });
+
+    // Sidebar search filter
+    const searchInput = document.getElementById('settings-search');
+    const navItems = document.querySelectorAll('[data-nav-item]');
+    searchInput.addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase().trim();
+      navItems.forEach(item => {
+        const text = item.textContent.toLowerCase();
+        item.style.display = text.includes(q) ? '' : 'none';
+      });
+    });
+  </script>
+</body></html>

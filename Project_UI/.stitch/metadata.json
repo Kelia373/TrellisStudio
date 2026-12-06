@@ -1,0 +1,247 @@
+{
+  "projectId": "4612306044373692624",
+  "projectResource": "projects/4612306044373692624",
+  "title": "Troupe Workspace UI",
+  "stitchUrl": "https://stitch.withgoogle.com/projects/4612306044373692624",
+  "designSystem": {
+    "assetId": "f0c055e7a0044fed9a1173059cce80be",
+    "resourceName": "assets/f0c055e7a0044fed9a1173059cce80be",
+    "displayName": "Troupe Workspace",
+    "designMdPath": ".stitch/DESIGN.md",
+    "sourceScreenInstanceId": "1774492407452003337"
+  },
+  "updatedAt": "2026-12-06T16:03:12.602Z",
+  "screens": [
+    {
+      "slug": "01-desktop-agent-chat-explorer",
+      "id": "283cf734d4d84d23a775271ab9120392",
+      "name": "projects/4612306044373692624/screens/283cf734d4d84d23a775271ab9120392",
+      "title": "Troupe Desktop Main Workspace",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/components/shell/, chat/, file-explorer/",
+      "promptFile": ".stitch/prompts/01-desktop-agent-chat-explorer.md",
+      "htmlFile": ".stitch/designs/01-desktop-agent-chat-explorer.html",
+      "screenshotFile": ".stitch/designs/01-desktop-agent-chat-explorer.png",
+      "htmlResourceName": "projects/4612306044373692624/files/c5a2bf6549ee491ebc29798de538a1b4",
+      "screenshotResourceName": "projects/4612306044373692624/files/42db195e0fc34d19b75f31ff1c3df469",
+      "aiSummary": "I've generated the **Troupe Desktop Main Workspace** screen (`Troupe Desktop Main Workspace`) using your Troupe Workspace design system.\n\n### Key Design Details\n- **Edge-to-Edge 4-Column Shell:** Built on the `#08090a` Linear Void canvas with `0.5px` `#23252a` column hairlines and a unified `44px` top row across the Project Rail, Workspace Tab Bar, and Explorer header.\n- **Left Project Rail (248px):** Includes the minimal brand mark and collapse toggle, compact `12px` navigation rows (`New chat`, `Search` with `Cmd+K` keycap, `Canvas`, `Automations`), expandable Projects (`troupe` with `feat/shell-v2` worktree chip and nested chat sessions), collapsible `SSH Hosts` (`prod-eu-1` connected), and the 4-icon footer.\n- **Center Main Pane:** Features the `44px` tab bar (`Refactor ShellFrame top row` active keycap with live pulse dot, `zsh`, `ShellFrame.tsx`, `+`), the scrollable Agent Chat thread (user prompt, collapsible `Thinking` accordion, `Edited src/renderer/components/shell/ShellFrame.tsx` tool call card with `+24 -8` diff stat, and TypeScript code block with copy button), and the floating `#0f1011` Composer with staged `ShellFrame.tsx` chip, `Code` mode, `Claude Sonnet · Medium` selector, and `#0d74ce` Send button.\n- **Right Side Panel (296px) & Tool Strip (44px):** Displays the `Explorer` header with action icons, filter input, and indented file tree (`ShellFrame.tsx`, `ShellRail.tsx`, `RailFooter.tsx`, `WorkspaceLayout.tsx`, `DESIGN.md`, `package.json`), paired with the `44px` vertical tool strip (`Explorer` active, `Changes` badge `4`, `GitHub`, `Notes` badge `2`, plus bottom terminal/browser/remote actions).",
+      "suggestions": [
+        "Show the Changes diff view in the right panel",
+        "Generate the zsh Terminal tab view",
+        "Create the mobile web shell version"
+      ]
+    },
+    {
+      "slug": "02-desktop-new-chat-split-terminal",
+      "id": "5cce6775e15a480badff1da8a503aba5",
+      "name": "projects/4612306044373692624/screens/5cce6775e15a480badff1da8a503aba5",
+      "title": "Troupe Desktop Split-Pane Workspace",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/components/chat/ChatStartContextRow.tsx, terminal/",
+      "promptFile": ".stitch/prompts/02-desktop-new-chat-split-terminal.md",
+      "htmlFile": ".stitch/designs/02-desktop-new-chat-split-terminal.html",
+      "screenshotFile": ".stitch/designs/02-desktop-new-chat-split-terminal.png",
+      "htmlResourceName": "projects/4612306044373692624/files/921ea4ca17e04625973f81f7321be979",
+      "screenshotResourceName": "projects/4612306044373692624/files/2725177619fa433d801a29eea3bcdd03",
+      "aiSummary": "I've created the **Troupe Desktop Split-Pane Workspace** (`Troupe Desktop Split-Pane Workspace`) using the **Troupe Workspace** design system:\n\n- **Left Project Rail (248px):** Features the 44px header, primary navigation (`New chat`, `Search` with `⌘K`, `Canvas`, `Automations`), the expanded `troupe` project with its `main` worktree chip, `SSH Hosts` (`prod-eu-1` Connected), and the 4-icon footer.\n- **Left Split Pane (New Agent Chat Launcher):** Includes the 44px tab bar with the raised `\"New chat\"` keycap, centered `\"What should we do in troupe?\"` hero headline, `ChatStartContextRow` (`troupe` workspace + `main` worktree selector), and the centered Chat Composer with mode/model pickers and the single cobalt-blue Launch button.\n- **Right Split Pane (Connected Terminal):** Includes the 44px terminal tab bar (`zsh — troupe` and `troupe-server`), the floating top-right terminal search bar (`FAIL`, `1 of 3`, `Aa`, navigation arrows, close), and a full-bleed monospace terminal running `bun run test` with passing suite results and an active prompt.\n- **Right Vertical Tool Strip (44px):** Maximizes split-pane width by keeping the right side panel collapsed while retaining quick access to Explorer, Changes (`4`), GitHub, Notes, New Terminal, New Browser, and Remote Access.",
+      "suggestions": [
+        "Add a mobile responsive view of this workspace",
+        "Show the Right Side Panel expanded with Git Changes",
+        "Customize the terminal output or search state"
+      ]
+    },
+    {
+      "slug": "03-desktop-editor-git-changes",
+      "id": "d9932d575b654545b5e6abf467ce89da",
+      "name": "projects/4612306044373692624/screens/d9932d575b654545b5e6abf467ce89da",
+      "title": "Troupe Desktop Code Editor & Git Changes",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/components/editor/, find/FindWidget.tsx, git/GitPanel.tsx",
+      "promptFile": ".stitch/prompts/03-desktop-editor-git-changes.md",
+      "htmlFile": ".stitch/designs/03-desktop-editor-git-changes.html",
+      "screenshotFile": ".stitch/designs/03-desktop-editor-git-changes.png",
+      "htmlResourceName": "projects/4612306044373692624/files/22ed94ed33064a7da73f9408c3346d2a",
+      "screenshotResourceName": "projects/4612306044373692624/files/c03d989ace314e9a85dbc024b8c746e7",
+      "aiSummary": "I have designed the **Troupe Desktop Code Editor & Git Changes** workspace (`Troupe Desktop Code Editor & Git Changes`) using the **Troupe Workspace** design system:\n\n- **Collapsed Left Rail (56px):** Icon-only navigation with the centered Troupe brand mark in the 44px header, core workspace icons (New chat, Search, Canvas, Automations), project monogram tiles (`T`, `A`, `D`), SSH host icon, and the four-icon utility footer.\n- **Main Editor Surface:** Unified 44px tab bar with the expand-rail toggle, active `ShellFrame.tsx` raised keycap tab with unsaved indicator, `DESIGN.md`, and `WorkspaceLayout.tsx`. Below it sits the compact sub-toolbar (`src / renderer / components / shell / ShellFrame.tsx`, Code/Preview segmented toggle, TOC button, and `TypeScript · Ln 84, Col 22`) above the syntax-highlighted monospace editor with the floating `FindWidget` (`TopRowProvider`, `2 of 6`, match toggles, and navigation).\n- **Right Git Changes Panel (320px) & Tool Strip (44px):** 44px `Changes` header with `feat/shell-v2` branch pill, commit composer with `Amend` checkbox and single primary `Commit` CTA, `Staged Changes (2)` and `Unstaged Changes (4)` groups with `M`/`A`/`D` status badges and diff stats, `Stashes (1)` footer, and the 44px vertical tool strip with `Changes` active (`6` badge).",
+      "suggestions": [
+        "Show the Markdown Preview mode for DESIGN.md",
+        "Add an inline git diff view in the editor",
+        "Expand the Left Rail back to 248px"
+      ]
+    },
+    {
+      "slug": "04-desktop-git-history-diff",
+      "id": "1c8b5198f3f34163adc64a5b90a84958",
+      "name": "projects/4612306044373692624/screens/1c8b5198f3f34163adc64a5b90a84958",
+      "title": "Troupe Desktop Git History & Diff Inspector",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/components/git/GitHistoryPanel.tsx",
+      "promptFile": ".stitch/prompts/04-desktop-git-history-diff.md",
+      "htmlFile": ".stitch/designs/04-desktop-git-history-diff.html",
+      "screenshotFile": ".stitch/designs/04-desktop-git-history-diff.png",
+      "htmlResourceName": "projects/4612306044373692624/files/914e72214194486c868f00a2bb5c6eb6",
+      "screenshotResourceName": "projects/4612306044373692624/files/dbab49f9aed544bd80ed4b018eeebf20",
+      "aiSummary": "I have generated the **Troupe Desktop Git History & Diff Inspector** screen (`Troupe Desktop Git History & Diff Inspector`) using the **Troupe Workspace** design system.\n\n### Key Design Highlights\n- **Edge-to-Edge Desktop Shell**: Built on Linear Void (`#08090a`) with 0.5px Graphite Hairlines (`#23252a`), featuring the expanded 248px Left Project Rail, collapsed Right Side Panel, and 44px Right Vertical Tool Strip with the `4` Changes badge.\n- **44px Tab Bar & Git History Toolbar**: \"Git History\" is highlighted as a raised keycap tab (`#1d1e20`), paired with a compact toolbar containing the commit filter input, \"All branches\" selector, and refresh action.\n- **Two-Column Git History Split**:\n  - **Left Column (48%)**: Dense commit rows with a multi-column SVG commit lane graph, inline Git ref chips (`HEAD -> feat/shell-v2`, `origin/dev`, `v0.6.0`), author, relative timestamp, and 7-char monospace SHA.\n  - **Right Column (52%)**: Full commit header with copyable SHA, summary stats (`4 files changed, +118 -42`), collapsible changed files list, and a monospace unified diff view with dual line numbers and hunk headers.",
+      "suggestions": [
+        "Expand the Right Side Panel to show Git Changes alongside Git History",
+        "Add a commit context menu popover on the selected commit row",
+        "Create a mobile-responsive version of the Git History view"
+      ]
+    },
+    {
+      "slug": "05-desktop-browser-annotations",
+      "id": "9942d16b37c34d55aa641a4eb738aea1",
+      "name": "projects/4612306044373692624/screens/9942d16b37c34d55aa641a4eb738aea1",
+      "title": "Troupe Desktop Embedded Browser & UI Annotation",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/components/browser/",
+      "promptFile": ".stitch/prompts/05-desktop-browser-annotations.md",
+      "htmlFile": ".stitch/designs/05-desktop-browser-annotations.html",
+      "screenshotFile": ".stitch/designs/05-desktop-browser-annotations.png",
+      "htmlResourceName": "projects/4612306044373692624/files/e6382b4fb02d463fb5666f17ca867646",
+      "screenshotResourceName": "projects/4612306044373692624/files/8a36c256f20a447c975b122da362de48",
+      "aiSummary": "I've generated the **Troupe Desktop Embedded Browser & UI Annotation** workspace (`Troupe Desktop Embedded Browser & UI Annotation`) using the **Troupe Workspace** design system:\n\n- **Collapsed Left Rail (56px):** Icon-only navigation rail with brand mark, project/utility icons, and bottom-aligned settings/tools.\n- **44px Tab Bar & Browser Controls:** Unified 44px top row with the active `localhost:5173 — Preview` keycap tab, navigation controls, `http://localhost:5173/settings` URL bar, active **Annotate Mode** toggle pill, Clear, and Export Annotations actions.\n- **Split Browser & Annotation Content (68% / 32%):**\n  - **Embedded Webview Preview:** Renders the target settings page with numbered annotation pins (`1`, `2`, `3`) and a cobalt bounding-box highlight around the selected element (`#2`).\n  - **Annotation Review Panel:** Displays `Annotations (3)` with `All / Open / Resolved` filter tabs, a single primary **Export to Chat** CTA, and structured annotation cards with severity badges (`Bug`, `Polish`, `UX`), intent labels, monospace CSS selector chips, reviewer notes, and edit/delete actions.\n- **Right Vertical Tool Strip (44px):** Includes Explorer, Changes (`4`), GitHub, Notes, and bottom-aligned Terminal, highlighted Browser, and Remote Access icons.",
+      "suggestions": [
+        "Show the expanded Left Rail state",
+        "Add a new annotation pin for mobile viewport testing",
+        "Create a resolved-state view for the Annotation Review Panel"
+      ]
+    },
+    {
+      "slug": "06-desktop-workspace-snapshots",
+      "id": "d93bb43540724052a80ad8dda9d8ae8a",
+      "name": "projects/4612306044373692624/screens/d93bb43540724052a80ad8dda9d8ae8a",
+      "title": "Troupe Desktop Workspace Snapshots",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/pages/WorkspaceSnapshots.tsx",
+      "promptFile": ".stitch/prompts/06-desktop-workspace-snapshots.md",
+      "htmlFile": ".stitch/designs/06-desktop-workspace-snapshots.html",
+      "screenshotFile": ".stitch/designs/06-desktop-workspace-snapshots.png",
+      "htmlResourceName": "projects/4612306044373692624/files/c668a947ee9d4b1894a6dddd55ab7523",
+      "screenshotResourceName": "projects/4612306044373692624/files/8abd9316bafd4d93889e16866d56c9e6",
+      "aiSummary": "I've generated the **Troupe Desktop Workspace Snapshots** screen (`Troupe Desktop Workspace Snapshots`) using the **Troupe Workspace** design system:\n\n- **Edge-to-Edge Desktop Shell**: 248px left project rail (`troupe` active with `feat/shell-v2` worktree chip, `prod-eu-1` SSH host, and 4-icon footer), collapsed right side panel, and 44px right vertical tool strip with the `4` badge on Changes.\n- **44px Top Header**: Includes the `← Back to workspace` action and `troupe / Snapshots` breadcrumb aligned with the rail header.\n- **Workspace Snapshots Content**: Features the section heading, subtitle, single solid primary **Create snapshot** button, and a 2-column grid of the four snapshot cards (**Before Rune Shell Migration**, **Parity Matrix Test Setup**, **Release v0.6.0 Verification**, and **SSH Staging Debug Layout**) with timestamps, pane/terminal/editor/browser metadata chips, and Rename, Restore, and Delete actions.",
+      "suggestions": [
+        "Add a \"Create snapshot\" modal dialog state",
+        "Show a confirmation state for restoring a snapshot",
+        "Add search and filter controls above the snapshot grid"
+      ]
+    },
+    {
+      "slug": "07-desktop-automations-github",
+      "id": "3adfa75dcd3147939b47c4754a53db68",
+      "name": "projects/4612306044373692624/screens/3adfa75dcd3147939b47c4754a53db68",
+      "title": "Troupe Desktop Automations & GitHub Panel",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/components/automations/, github/",
+      "promptFile": ".stitch/prompts/07-desktop-automations-github.md",
+      "htmlFile": ".stitch/designs/07-desktop-automations-github.html",
+      "screenshotFile": ".stitch/designs/07-desktop-automations-github.png",
+      "htmlResourceName": "projects/4612306044373692624/files/8c9945a199ae44579a6d74b25c53e62b",
+      "screenshotResourceName": "projects/4612306044373692624/files/fc908ec895924cc181464094ad613c4b",
+      "aiSummary": "I've generated the **Troupe Desktop Automations & GitHub Panel** screen (`Troupe Desktop Automations & GitHub Panel`) using the **Troupe Workspace** design system.\n\n### Key Highlights\n- **4-Column Edge-to-Edge Shell:** Unified 44px top row across the 248px Left Project Rail, Main Tab Bar, and 320px Right Side Panel, separated by 0.5px `#23252a` hairlines on the `#08090a` void canvas.\n- **Automations Tab (Main Area):** Features the active **Automations** raised keycap tab, header with **Active / Proposals / History** filter tabs, a single solid cobalt **New automation** primary CTA, and the three automation rows (*Nightly parity matrix check*, *PR review summary*, and *Dependency audit*) with monospace schedules, toggle switches, and run actions.\n- **GitHub Side Panel (Right):** Includes the **Pull Requests / Issues** segmented switch, compact PR search filter, and dense PR rows (`#1542`, `#1539`, `#1531`) with Open, Merged, and Draft status indicators, CI checks, and review counts.\n- **Right Vertical Tool Strip (44px):** Highlights the active **GitHub** keycap alongside Explorer, Changes (`4`), Notes (`2`), and bottom utility actions.",
+      "suggestions": [
+        "Show the Issues view in the GitHub panel",
+        "Add a \"New automation\" creation modal",
+        "Switch to the Automations History tab"
+      ]
+    },
+    {
+      "slug": "08-desktop-preferences",
+      "id": "59461e4c49b448628e9a9a330c6e7a34",
+      "name": "projects/4612306044373692624/screens/59461e4c49b448628e9a9a330c6e7a34",
+      "title": "Troupe Desktop Preferences Settings",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/pages/AppPreferences.tsx, ProjectSettings.tsx",
+      "promptFile": ".stitch/prompts/08-desktop-preferences-modal.md",
+      "htmlFile": ".stitch/designs/08-desktop-preferences.html",
+      "screenshotFile": ".stitch/designs/08-desktop-preferences.png",
+      "htmlResourceName": "projects/4612306044373692624/files/ed29909a3dab41a4b786b78e12be8f35",
+      "screenshotResourceName": "projects/4612306044373692624/files/d62ddcc277af4769b96f9612497cf68a",
+      "aiSummary": "I've rebuilt the Preferences screen into a full-viewport, edge-to-edge two-column Settings window (`Troupe Desktop Preferences Settings`), removing the dimmed backdrop, floating modal card, inline theme preview cards, and reset footer bar.\n\n### What's Included\n- **Left Settings Sidebar Rail (240px):** Features the 44px top clearance spacer, \"Back to app\" action row, borderless \"Search settings…\" input, and compact 28px grouped navigation items (*Preferences* active, plus *Terminal*, *Agents*, and *App* groups) with no footer links.\n- **Right Main Content Column:** Centered `max-width: 1080px` layout on the void `#08090a` background with the **Preferences** header and all five **SettingsGroup** sections (**Appearance**, **Notifications**, **Links**, **Editor**, and **New projects**) with hairline dividers, stepper control, toggles, select dropdowns, and the 9-swatch project color picker.",
+      "suggestions": [
+        "Build the Terminal settings sub-page",
+        "Build the Keyboard shortcuts sub-page",
+        "Adjust spacing or typography density"
+      ]
+    },
+    {
+      "slug": "09-desktop-command-palette",
+      "id": "c0ed95df786a4c398bf4f14c50e0e887",
+      "name": "projects/4612306044373692624/screens/c0ed95df786a4c398bf4f14c50e0e887",
+      "title": "Troupe Desktop Global Command Palette (Cmd+K)",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2048,
+      "originalSource": "src/renderer/components/CommandPalette.tsx",
+      "promptFile": ".stitch/prompts/09-desktop-command-palette.md",
+      "htmlFile": ".stitch/designs/09-desktop-command-palette.html",
+      "screenshotFile": ".stitch/designs/09-desktop-command-palette.png",
+      "htmlResourceName": "projects/4612306044373692624/files/b3b053de8a1540a99b703d7b14c5ccea",
+      "screenshotResourceName": "projects/4612306044373692624/files/34059a4065ef40df85af32b21aaa3b1c",
+      "aiSummary": "I've created the **Troupe Desktop Global Command Palette (Cmd+K)** modal (`Troupe Desktop Global Command Palette (Cmd+K)`) using the Troupe Workspace design system.\n\n### Key Design Details\n- **Dimmed 4-Column Backdrop**: Renders the Troupe desktop workspace behind a subtle dark scrim so the floating palette commands focus without losing spatial context.\n- **Upper-Center Floating Modal (580px)**: Built on the Obsidian (`#161718`) surface with a crisp hairline border, featuring the focused `\"shell\"` search input, blinking caret, and `Esc` keycap badge.\n- **Grouped Results**:\n  - **Chats**: Highlights `\"Refactor ShellFrame top row\"` with a 10% neutral fill (no checkmark) and `2m ago` timestamp, alongside `\"Audit shell tool-strip focus\"` (`Yesterday`).\n  - **Projects**: Displays the `troupe` project row with its status dot and `~/projects/troupe` path.\n  - **Actions**: Lists the five requested commands with icons and right-aligned monospace shortcut keycaps (`Cmd+T`, `Cmd+B`, `Cmd+Shift+G`, `Cmd+K T`, `Cmd+,`).\n- **Footer Hints**: Includes a compact bottom bar for `↑↓ Navigate`, `↵ Open`, and `Esc Close`.",
+      "suggestions": [
+        "Show an empty/initial state before typing \"shell\"",
+        "Add a \"Files\" result group above Actions",
+        "Make the selected row use a cobalt accent border"
+      ]
+    },
+    {
+      "slug": "10-mobile-shell-agent-chat",
+      "id": "2153cb4cccb94a008e8a2a3cb824e9b3",
+      "name": "projects/4612306044373692624/screens/2153cb4cccb94a008e8a2a3cb824e9b3",
+      "title": "Troupe Mobile Web Shell — Agent Chat",
+      "deviceType": "MOBILE",
+      "width": 780,
+      "height": 1768,
+      "originalSource": "src/renderer/components/mobile/MobileChatShell.tsx, MobileShellHeader.tsx",
+      "promptFile": ".stitch/prompts/10-mobile-shell-agent-chat.md",
+      "htmlFile": ".stitch/designs/10-mobile-shell-agent-chat.html",
+      "screenshotFile": ".stitch/designs/10-mobile-shell-agent-chat.png",
+      "htmlResourceName": "projects/4612306044373692624/files/840450c026464ee882fb27078d548089",
+      "screenshotResourceName": "projects/4612306044373692624/files/49894b3dc0854be49c0c7c778363e0b1",
+      "aiSummary": "I've designed the **Troupe Mobile Web Shell — Agent Chat** (`Troupe Mobile Web Shell — Agent Chat`) using the **Troupe Workspace** design system:\n\n- **Slim 52px Mobile Shell Header:** Includes a 44px hamburger menu button, a two-line title block (`Refactor ShellFrame top row` over `troupe · feat/shell-v2 ▾`), a compact attention pill badge (`1`), a New Chat compose button, and an overflow menu—all with 44px minimum touch targets and no bottom navigation bar.\n- **Scrollable Agent Chat Thread:** Features a right-aligned user message bubble, a collapsible `Thinking (4s)` disclosure row, a compact `Edited ShellFrame.tsx · +24 -8` tool call status card, 15px readable markdown prose with a horizontal-scrolling `JetBrains Mono` code block and copy button, and an inline permission prompt card (`Run bun run test to verify shell layout?`) with 44px-tall `Skip` and solid primary `Allow` buttons.\n- **Pinned Bottom Chat Composer:** Full-width rounded composer clearing the bottom safe area with a 16px `Reply to agent…` input, attachment icon, `Sonnet` model selector chip, and a single solid primary Send button.",
+      "suggestions": [
+        "Design the mobile slide-out navigation drawer (Chats / Terminals / Editors)",
+        "Create a mobile Terminal view matching this shell",
+        "Add a Diff Review sheet for ShellFrame.tsx"
+      ]
+    },
+    {
+      "slug": "11-mobile-shell-drawer",
+      "id": "e647d2b61d644a9ea99f61e62aeb5d86",
+      "name": "projects/4612306044373692624/screens/e647d2b61d644a9ea99f61e62aeb5d86",
+      "title": "Troupe Mobile Web Shell — Navigation Drawer",
+      "deviceType": "MOBILE",
+      "width": 780,
+      "height": 1768,
+      "originalSource": "src/renderer/components/mobile/MobileShellDrawer.tsx, MobileRecentsList.tsx",
+      "promptFile": ".stitch/prompts/11-mobile-shell-drawer.md",
+      "htmlFile": ".stitch/designs/11-mobile-shell-drawer.html",
+      "screenshotFile": ".stitch/designs/11-mobile-shell-drawer.png",
+      "htmlResourceName": "projects/4612306044373692624/files/1b4ff628e20e4d1a9d289bba54e4009a",
+      "screenshotResourceName": "projects/4612306044373692624/files/9da021bbc44242c18554a8f2f5d7ae7a",
+      "aiSummary": "I've generated the **Troupe Mobile Web Shell — Navigation Drawer** (`Troupe Mobile Web Shell — Navigation Drawer`) using the **Troupe Workspace** design system.\n\n### Key Design Details\n- **Drawer Top Row:** Full-width project switcher displaying the active `troupe` project, `feat/shell-v2` worktree subtitle, and a 44px close (`×`) touch target.\n- **Segmented Section Tabs:** Equal-width **Chats** (active raised keycap with cobalt attention badge `2`), **Terminals**, and **Editors** tabs.\n- **Search & Recents List:** Full-width 44px search input (`Search chats…`) above grouped 44px+ touch rows for **Active** (`Refactor ShellFrame top row` selected with live status, `Debug mobile drawer focus` with needs-input indicator), **Today**, and **Yesterday**.\n- **Pinned Safe-Area Footer:** Compact navigation row for **Settings**, **Snapshots**, and **Git history**, paired with a **Connected** status indicator and a primary **New chat** pill button.",
+      "suggestions": [
+        "Show the Terminals tab view",
+        "Show the Editors tab view",
+        "Create a mobile Project Switcher bottom sheet"
+      ]
+    }
+  ]
+}
