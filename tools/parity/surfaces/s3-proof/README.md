@@ -1,0 +1,17 @@
+# Stable tunnel address proof
+
+Measured: `bun run parity:matrix --only settings.app-about --client rune-web --against react` passed all configured checks in both clients in each run. Pair frames generated with `bun run parity settings.app-about --out <output>`.
+
+| Policy | React | Rune | Max exact pixels | Max perceptual pixels | Status |
+| --- | --- | --- | --- | --- | --- |
+| default | pass | pass | 393909 | 31563 | needs-review |
+| off | pass | pass | 374466 | 31563 | needs-review |
+| view-only | pass | pass | 367764 | 52210 | needs-review |
+
+Build: source `/root/kache/env.sh`, set `CARGO_TARGET_DIR=/tmp/s3-target`, discover Rune checkout with cargo metadata as `.github/workflows/rune.yml` does, then run `bash <checkout>/scripts/web-build.sh troupe-web --out /tmp/s3-web --no-html` from apps/rune and copy crates/web/index.html. Release compilation succeeded. React: `bun run build:web` succeeded.
+
+Default environment: `TROUPE_SERVER_BIN=/root/termul/src-tauri/target/release/troupe-server TROUPE_RUNE_TROUPE_WEB=/tmp/s3-web`. Policy runs additionally set `TROUPE_REMOTE_POLICY=off` or `view-only`, `TROUPE_POLICY_SERVER_BIN` to that server binary, and `TROUPE_SERVER_BIN` to tools/parity/surfaces/policy-server.ts. This existing fixture changes health policy while allowing harness seeding.
+
+Limits: the available November 29 server predates tunnel routes. Rune explicitly renders its load error; React silently retains Quick default. Thus these captures prove rendered defaults and policy copy, not real host tunnel provisioning. Host request/reply behavior is covered in settings_tunnel_tests.rs. Rust tests were not run locally per standing orders; cargo check --tests is recorded in the PR. The selected Quick text is visible in pixels but absent from Rune's accessibility mirror; the matrix asserts the title, warning and save copy instead.
+
+Remaining visual differences: Rune's pre-existing experimental section shifts About content; card spacing, fonts, icons, form width and wrapping differ. Rune uses its existing settings select and full-width button layout. QR payloads depend on disposable origins and credentials. No human parity verdict is asserted.

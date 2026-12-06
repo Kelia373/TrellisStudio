@@ -105,7 +105,6 @@ export const SETTINGS: Surface[] = [
         ? see('Limited to view-only by your administrator')
         : see(
             'Tunnel address',
-            'Quick tunnel',
             'This address changes every time the tunnel restarts',
             'Save and start tunnel'
           )
