@@ -86,3 +86,21 @@ async fn ungated_host_bootstraps_sessions_without_requiring_legacy_token() {
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["nonce"].as_str().unwrap().len(), 43);
 }
+
+#[tokio::test]
+async fn socket_authority_directory_wins_over_legacy_token_directory() {
+    let legacy = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let auth = Arc::new(WebAuth::new(WebAuthToken::new("legacy-token").unwrap()));
+    auth.challenge_dir.set(legacy.path().into()).unwrap();
+    let expected = RemoteAuth::shared(remote.path().into()).unwrap();
+    let router = maybe_gate_api(Some(auth), Some(remote.path().into()), capabilities::WriteFlags {
+        allow_remote_writes: false, shared_live_writes_denied: true,
+    }, Router::new());
+    let response = router.oneshot(HttpRequest::builder().method("POST").uri("/api/auth/session/challenge").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["hostId"], expected.host().id);
+    assert!(!legacy.path().join("remote/identity.json").exists());
+}
