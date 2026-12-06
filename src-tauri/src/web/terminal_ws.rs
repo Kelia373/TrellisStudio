@@ -228,10 +228,10 @@ where
             () = stop.cancelled() => break,
             changed = routes.changed() => {
                 if changed.is_err() { break; }
-                let payload = serde_json::json!({"routes": routes.borrow_and_update().clone()});
+                let payload = troupe_protocol::ws::RoutesChanged { routes: routes.borrow_and_update().clone() };
                 if crate::web::auth::routes::permitted(session.ctx.principal.as_ref(), session.ctx.remote_auth.as_deref()) {
-                    let event = serde_json::json!({"type":"routes.changed", "payload":payload});
-                    if tx.send(Message::Text(event.to_string().into())).await.is_err() { break; }
+                    let event = troupe_protocol::terminal::WebTerminalRoutesChanged { kind: Default::default(), payload };
+                    if tx.send(Message::Text(serde_json::to_string(&event).expect("route event serializes").into())).await.is_err() { break; }
                 }
                 continue;
             }

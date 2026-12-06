@@ -712,6 +712,7 @@ impl RemoteServerState {
         // reporting `running` with a dead listener — surface stopped so the
         // UI doesn't lie about a server the phone can't reach.
         if !server.listener_live() {
+            crate::web::auth::routes::clear_source(self.route_source);
             return RemoteStatus::stopped();
         }
         // Clear the tunnel URL once the cloudflared watchdog reports the child
@@ -779,8 +780,8 @@ impl RemoteServerState {
     }
 
     fn publish_routes(&self) {
-        let public_url = self.current_public_url();
         let slot = self.inner.lock().unwrap();
+        let public_url = Self::current_public_url(slot.as_ref());
         let mut routes = Vec::new();
         if let Some(server) = slot.as_ref().filter(|s| s.listener_live()) {
             if !server.tunnel_child_dead() {
@@ -805,18 +806,8 @@ impl RemoteServerState {
     /// The bare public URL currently attached to the running server, without
     /// the share-token fragment. Used by host-local callers that need the
     /// stable remote destination rather than the copyable share link.
-    pub fn current_public_url(&self) -> Option<String> {
-        self.inner
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|server| {
-                if !server.listener_live() || server.tunnel_child_dead() {
-                    None
-                } else {
-                    server.tunnel_url.clone()
-                }
-            })
+    fn current_public_url(server: Option<&RemoteServer>) -> Option<String> {
+        server.filter(|s| s.listener_live() && !s.tunnel_child_dead()).and_then(|s| s.tunnel_url.clone())
     }
 }
 

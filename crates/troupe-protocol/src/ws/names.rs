@@ -316,7 +316,7 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// The `type` of a `/ws` session log event. `gap` and `heartbeat` name the
+    /// The `type` of a `/ws` session log or host control event. `gap` and `heartbeat` name the
     /// top-level delivery frames. The host publishes every session-scoped ACP
     /// event, so this list also holds the nine types after `heartbeat` that the
     /// hand-written `WS_EVENT_TYPES` lacks.

@@ -83,17 +83,5 @@
       "exitCode": null,
       "exited": false
     }
-  },
-  "routes.changed": {
-    "type": "routes.changed",
-    "payload": {
-      "routes": [
-        {
-          "url": "https://troupe.example.com",
-          "kind": "tunnel",
-          "source": "advertised"
-        }
-      ]
-    }
   }
 }

@@ -35,7 +35,7 @@ pub(super) async fn run_reader<St>(
             frame = stream.next() => match frame { Some(frame) => frame, None => break },
             changed = routes.changed() => {
                 if changed.is_err() { break; }
-                let payload = serde_json::json!({"routes": routes.borrow_and_update().clone()});
+                let payload = serde_json::to_value(troupe_protocol::ws::RoutesChanged { routes: routes.borrow_and_update().clone() }).expect("route event serializes");
                 if crate::web::auth::routes::permitted(conn.principal.as_ref(), conn.remote_auth.as_deref()) {
                     out_tx.enqueue(Outbound::Event(SequencedEvent::new(None, 0, "routes.changed", payload))).await;
                 }

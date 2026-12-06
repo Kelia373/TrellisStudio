@@ -74,7 +74,7 @@ pub fn interfaces() -> Vec<IpAddr> {
             let mut item = head;
             while !item.is_null() {
                 let addr = (*item).ifa_addr;
-                if !addr.is_null() {
+                if !addr.is_null() && ((*item).ifa_flags & libc::IFF_UP as u32) != 0 {
                     match (*addr).sa_family as i32 {
                         libc::AF_INET => {
                             let v = &*(addr as *const libc::sockaddr_in);
@@ -106,6 +106,10 @@ pub fn interfaces() -> Vec<IpAddr> {
             if result != 0 { break; }
             let mut adapter = head;
             while !adapter.is_null() {
+                if (*adapter).OperStatus != windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp {
+                    adapter = (*adapter).Next;
+                    continue;
+                }
                 let mut unicast = (*adapter).FirstUnicastAddress;
                 while !unicast.is_null() {
                     let addr = (*unicast).Address.lpSockaddr;
@@ -142,14 +146,32 @@ pub fn source_key() -> usize {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
-pub struct ListenerRoutes(usize);
+pub struct ListenerRoutes(usize, tokio::task::JoinHandle<()>, std::sync::Arc<std::sync::Mutex<bool>>);
 impl ListenerRoutes {
     pub fn new(dir: &Path, addr: SocketAddr) -> Self {
         let key = source_key();
         publish_source(dir, key, lan(addr, interfaces()));
-        Self(key)
+        let dir = dir.to_path_buf();
+        let live = std::sync::Arc::new(std::sync::Mutex::new(true));
+        let active = live.clone();
+        let refresh = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let live = active.lock().unwrap();
+                if !*live { break; }
+                publish_source(&dir, key, lan(addr, interfaces()));
+            }
+        });
+        Self(key, refresh, live)
     }
 }
 impl Drop for ListenerRoutes {
-    fn drop(&mut self) { clear_source(self.0); }
+    fn drop(&mut self) {
+        let mut live = self.2.lock().unwrap();
+        *live = false;
+        self.1.abort();
+        clear_source(self.0);
+    }
 }

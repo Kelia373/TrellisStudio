@@ -30,8 +30,15 @@ fn pending_and_legacy_principals_never_receive_route_events() {
     use super::{principal::DevicePrincipal, registry::{Access, Approval}};
     let pending = DevicePrincipal::Device { device_id: "pending".into(), access: Access::FullControl, approval: Approval::Pending };
     let legacy = DevicePrincipal::Legacy { device_id: "legacy".into() };
-    assert!(!super::routes::permitted(Some(&pending), None));
-    assert!(!super::routes::permitted(Some(&legacy), None));
+    let dir = tempfile::tempdir().unwrap();
+    super::challenge::Challenge::new(dir.path().to_path_buf(), "ws").unwrap();
+    super::challenge::register_signed_test_device(dir.path(), "approved", "secret", Approval::Approved);
+    let auth = super::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    auth.refresh().unwrap();
+    let approved = DevicePrincipal::Device { device_id: "approved".into(), access: Access::ViewOnly, approval: Approval::Approved };
+    assert!(super::routes::permitted(Some(&approved), Some(&auth)));
+    assert!(!super::routes::permitted(Some(&pending), Some(&auth)));
+    assert!(!super::routes::permitted(Some(&legacy), Some(&auth)));
     assert!(!super::routes::permitted(None, None));
 }
 

@@ -619,6 +619,7 @@ async fn route_updates_reach_approved_signed_devices_only() {
     let challenge = pending.wait_event("authChallenge").await;
     let (payload, _) = signed_test_payload_for(dir.path(), &challenge["payload"], "route-pending", "pending-secret", Approval::Pending);
     let receipt = request(&mut pending, "pending", "authenticate", payload).await;
+    assert_eq!(receipt["ok"], true);
     assert!(receipt["payload"].get("routes").is_none());
     let baseline = arrivals(&pending);
     let listeners = crate::web::listeners_api::Listeners::new(crate::web::listeners_api::ListenerParts {
@@ -632,6 +633,9 @@ async fn route_updates_reach_approved_signed_devices_only() {
     let mut approved = Peer::open(&host);
     let challenge = approved.wait_event("authChallenge").await;
     let (payload, _) = signed_test_payload_for(dir.path(), &challenge["payload"], "route-approved", "approved-secret", Approval::Approved);
+    let mut registry = crate::web::auth::registry::DeviceRegistry::load(dir.path()).unwrap();
+    registry.devices.iter_mut().find(|d| d.id == "route-approved").unwrap().access = crate::web::auth::registry::Access::ViewOnly;
+    registry.save(dir.path()).unwrap();
     assert_eq!(request(&mut approved, "approved", "authenticate", payload).await["ok"], true);
     let route = routes::normalized("https://troupe.example.com/path?token=secret#secret", troupe_protocol::ws::RouteKind::Tunnel).unwrap();
     routes::publish_source(dir.path(), 2382001, vec![route]);
@@ -639,7 +643,8 @@ async fn route_updates_reach_approved_signed_devices_only() {
     assert_eq!(frame["payload"]["routes"].as_array().unwrap().iter().find(|r| r["url"] == "https://troupe.example.com").unwrap(),
         &json!({"url":"https://troupe.example.com","kind":"tunnel","source":"advertised"}));
     listeners.start_tunnel(Some(crate::remote::TunnelMode::External { url: "https://external.example.com".into() })).await.unwrap();
-    let external = approved.wait_event("routes.changed").await;
+    while approved.events_of("routes.changed").len() < 2 { approved.next_frame().await.unwrap(); }
+    let external = approved.events_of("routes.changed").last().unwrap().clone();
     assert!(external["payload"]["routes"].as_array().unwrap().contains(&json!({"url":"https://external.example.com","kind":"custom","source":"advertised"})));
     request(&mut pending, "status-route", "get_auth_status", json!({})).await;
     let mut expected = baseline;

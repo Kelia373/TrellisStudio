@@ -2453,7 +2453,7 @@
       "type": "object"
     },
     "WsEventType": {
-      "description": "The `type` of a `/ws` session log event. `gap` and `heartbeat` name the\ntop-level delivery frames. The host publishes every session-scoped ACP\nevent, so this list also holds the nine types after `heartbeat` that the\nhand-written `WS_EVENT_TYPES` lacks.",
+      "description": "The `type` of a `/ws` session log or host control event. `gap` and `heartbeat` name the\ntop-level delivery frames. The host publishes every session-scoped ACP\nevent, so this list also holds the nine types after `heartbeat` that the\nhand-written `WS_EVENT_TYPES` lacks.",
       "enum": [
         "agent_spawned",
         "session_created",
