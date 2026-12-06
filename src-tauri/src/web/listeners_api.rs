@@ -87,6 +87,7 @@ struct Lan {
 pub struct Listeners {
     route_source: usize,
     route_dir: PathBuf,
+    lan_auth_dir: PathBuf,
     parts: ListenerParts,
     /// The LAN listener; its lock also serializes every operation.
     lan: Mutex<Option<Lan>>,
@@ -175,14 +176,16 @@ impl From<String> for RemoteStartError {
 impl Listeners {
     #[must_use]
     pub fn new(parts: ListenerParts) -> Self {
-        let route_dir = lan_config(0, &parts).service_account_state_dir();
-        Self::with_auth_dir(parts, route_dir)
+        let lan_auth_dir = lan_config(0, &parts).service_account_state_dir();
+        Self::with_auth_dir(parts, lan_auth_dir)
     }
 
-    pub(crate) fn with_auth_dir(parts: ListenerParts, route_dir: PathBuf) -> Self {
+    pub(crate) fn with_auth_dir(parts: ListenerParts, lan_auth_dir: PathBuf) -> Self {
+        let route_dir = parts.state_dir.clone();
         Self {
             route_source: auth::routes::source_key(),
             route_dir,
+            lan_auth_dir,
             parts,
             lan: Mutex::new(None),
             tunnel: RemoteServerState::new(),
@@ -283,7 +286,7 @@ impl Listeners {
             parts.pty.exit_code_tracker(),
             Arc::clone(&parts.relay),
             Arc::clone(&parts.registry),
-            ServerConfig { state_dir: Some(self.route_dir.clone()), ..lan_config(port, parts) },
+            ServerConfig { state_dir: Some(self.lan_auth_dir.clone()), ..lan_config(port, parts) },
             HostAllowList::any(),
             async move {
                 let _ = stopped.await;

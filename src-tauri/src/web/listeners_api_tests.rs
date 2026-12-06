@@ -34,13 +34,13 @@ fn listeners_with_policy(
     listeners_with_posture(dir, acp, false, remote_policy)
 }
 
-fn listeners_with_posture(
+fn listener_parts(
     dir: &Path,
     acp: &Arc<AcpManager>,
     allow_remote_writes: bool,
     remote_policy: crate::web::host_policy::RemotePolicy,
-) -> Listeners {
-    Listeners::with_auth_dir(ListenerParts {
+) -> ListenerParts {
+    ListenerParts {
         acp: Arc::clone(acp),
         pty: crate::web::test_pty_manager(),
         relay: Arc::new(WsRelaySink::new()),
@@ -52,7 +52,19 @@ fn listeners_with_posture(
         allow_remote_writes,
         remote_policy,
         rune_client: crate::web::assets::rune::RuneClient::Off,
-    }, dir.to_path_buf())
+    }
+}
+
+fn listeners_with_posture(
+    dir: &Path,
+    acp: &Arc<AcpManager>,
+    allow_remote_writes: bool,
+    remote_policy: crate::web::host_policy::RemotePolicy,
+) -> Listeners {
+    Listeners::with_auth_dir(
+        listener_parts(dir, acp, allow_remote_writes, remote_policy),
+        dir.to_path_buf(),
+    )
 }
 
 fn running_agent() -> Arc<AcpManager> {
@@ -315,6 +327,63 @@ async fn an_external_tunnel_reports_the_same_url_across_three_start_cycles() {
         assert_eq!(again, first);
         listeners.stop_tunnel().await;
     }
+}
+
+#[tokio::test]
+async fn production_listeners_scope_external_routes_to_their_own_state_dirs() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let acp = running_agent();
+    let first = Listeners::new(listener_parts(
+        first_dir.path(),
+        &acp,
+        false,
+        crate::web::host_policy::RemotePolicy::Unrestricted,
+    ));
+    let second = Listeners::new(listener_parts(
+        second_dir.path(),
+        &acp,
+        false,
+        crate::web::host_policy::RemotePolicy::Unrestricted,
+    ));
+
+    first
+        .start_tunnel(Some(crate::remote::TunnelMode::External {
+            url: "https://first.example.com".to_string(),
+        }))
+        .await
+        .unwrap();
+    second
+        .start_tunnel(Some(crate::remote::TunnelMode::External {
+            url: "https://second.example.com".to_string(),
+        }))
+        .await
+        .unwrap();
+
+    for (dir, device_id, url) in [
+        (first_dir.path(), "first-device", "https://first.example.com"),
+        (second_dir.path(), "second-device", "https://second.example.com"),
+    ] {
+        let device = crate::web::auth::challenge::register_signed_test_device(
+            dir,
+            device_id,
+            &format!("{device_id}-credential"),
+            crate::web::auth::registry::Approval::Approved,
+        );
+        let mut challenge =
+            crate::web::auth::challenge::Challenge::new(dir.to_path_buf(), "ws").unwrap();
+        let payload = device.payload(&challenge.payload());
+        let (_, reply) = challenge.authenticate(&payload).unwrap();
+        assert_eq!(
+            serde_json::to_value(reply.routes).unwrap(),
+            serde_json::json!([
+                {"url": url, "kind": "custom", "source": "advertised"}
+            ])
+        );
+    }
+
+    first.stop_all().await;
+    second.stop_all().await;
 }
 
 #[tokio::test]
