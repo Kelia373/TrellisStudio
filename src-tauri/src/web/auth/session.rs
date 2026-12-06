@@ -23,6 +23,7 @@ impl Sessions {
     pub fn issue(&self, payload: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
         let nonce = payload["nonce"].as_str().ok_or("AUTH_REPLAY")?;
         let mut challenge = self.challenges.lock().remove(nonce).ok_or("AUTH_REPLAY")?;
+        payload["deviceId"].as_str().filter(|id| !id.is_empty()).ok_or("AUTH_INVALID_REQUEST")?;
         let (device, _) = challenge.authenticate(payload).map_err(|e| match e {
             super::challenge::Error::Revoked => "DEVICE_REVOKED",
             super::challenge::Error::NotApproved => "DEVICE_REJECTED",

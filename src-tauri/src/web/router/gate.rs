@@ -136,7 +136,10 @@ async fn web_auth_gate(
         };
         return match result {
             Ok(value) => Json(value).into_response(),
-            Err(code) => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response(),
+            Err(code) => {
+                log::warn!("Signed HTTP session exchange refused: {code}");
+                (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response()
+            },
         };
     }
     if !requires_token(request.uri().path()) {
@@ -178,7 +181,10 @@ async fn web_auth_gate(
                     });
                     return next.run(request).await;
                 }
-                Err(code) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response(),
+                Err(code) => {
+                    log::warn!("Signed HTTP session request refused: {code}");
+                    return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response();
+                },
             }
         }
     }

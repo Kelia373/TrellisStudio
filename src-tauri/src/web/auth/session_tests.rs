@@ -45,7 +45,7 @@ fn view_only_access_is_live_and_nonce_is_single_use() {
     auth.approve("viewer", Access::ViewOnly).unwrap();
     assert_eq!(sessions.resolve(session["session"].as_str().unwrap()).unwrap().access, Access::ViewOnly);
     let challenge = sessions.challenge(dir.path().into()).unwrap();
-    let payload = serde_json::json!({"nonce":challenge["nonce"]});
+    let payload = serde_json::json!({"nonce":challenge["nonce"],"deviceId":"viewer"});
     assert_eq!(sessions.issue(&payload).unwrap_err(), "AUTH_INVALID_SECRET");
     assert_eq!(sessions.issue(&payload).unwrap_err(), "AUTH_REPLAY");
 }
