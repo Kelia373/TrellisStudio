@@ -95,7 +95,7 @@ fn page_location() -> (String, String) {
 }
 
 impl State {
-    fn about_send(&mut self, tag: AboutFetch, request: HttpRequest) {
+    pub(crate) fn about_send(&mut self, tag: AboutFetch, request: HttpRequest) {
         #[cfg(test)]
         self.about.sent.push((tag.clone(), request.clone()));
         if let Some(host) = &mut self.host {
@@ -258,7 +258,7 @@ fn glyph(name: &str) -> &'static rune::Icon {
 }
 
 /// `ServerQrPanel`: the QR, the address, the token warning and Copy link; or why there is none.
-fn qr_panel(s: &State, t: &'static Tokens, phone: bool) -> El {
+pub(crate) fn qr_panel(s: &State, t: &'static Tokens, phone: bool) -> El {
     let c = &t.colors;
     if !s.remote_controls_allowed() {
         let message = if s.first_run.remote_policy.is_some() { s.remote_policy_message() } else { "Turned off by your administrator" };
