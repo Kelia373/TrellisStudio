@@ -1009,3 +1009,21 @@ A host that stops on purpose closes every socket (`/ws`, `/terminal/ws` and the 
 ---
 
 _Generated using BMAD Method `document-project` workflow_
+
+### Signed device HTTP sessions
+
+`POST /api/auth/session/challenge` returns bare `{hostId, nonce, expiresAt}`.
+The random 32-byte base64url nonce expires after 30 seconds and is consumed
+on one exchange. `POST /api/auth/session` accepts
+`{deviceId, credential, publicSpki, signature, nonce}`. Sign the UTF-8 transcript
+`troupe-http-auth-v1\n<hostId>\nhttp\n<nonce>\n<b64url sha256(credential)>\n<b64url sha256(publicSpki)>`
+with ECDSA P-256 SHA-256 (64-byte P1363 signature). Success returns bare
+`{session, expiresAt}`; send `Authorization: Bearer <session>` on API requests.
+Sessions are memory-only and expire after five minutes. Every request checks
+live approval/revocation. Pending, rejected and revoked devices receive typed
+`DEVICE_PENDING`, `DEVICE_REJECTED`, and `DEVICE_REVOKED` failures. Policy Off
+refuses non-loopback/proxied authentication with `REMOTE_POLICY_OFF`.
+Device access intersects deployment write permissions and administrator policy.
+Legacy bearer and host-local authorization remain available. These sessions
+are not socket credentials. Existing explicit-origin policy is unchanged;
+no wildcard credentialed CORS access is introduced.

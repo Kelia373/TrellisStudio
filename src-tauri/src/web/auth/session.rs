@@ -42,10 +42,17 @@ impl Sessions {
         Ok(serde_json::json!({"session":token,"expiresAt":expires}))
     }
     pub fn resolve(&self, token: &str) -> Result<Device, &'static str> {
+        self.resolve_at(token, now())
+    }
+    fn resolve_at(&self, token: &str, time: u64) -> Result<Device, &'static str> {
         let sessions = self.sessions.lock();
         let entry = sessions.iter().find(|s| bool::from(s.0.as_bytes().ct_eq(token.as_bytes()))).ok_or("UNAUTHORIZED")?;
-        if now() >= entry.2 { return Err("AUTH_EXPIRED"); }
+        if time >= entry.2 { return Err("AUTH_EXPIRED"); }
         if let Some((code, _)) = state_refusal(entry.3.live_state(&entry.1)) { return Err(code); }
         entry.3.device(&entry.1).ok_or("DEVICE_REVOKED")
     }
 }
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

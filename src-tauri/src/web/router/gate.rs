@@ -21,12 +21,12 @@ use crate::web::host_policy;
 /// non-API static/SPA paths) always pass — see [`web_auth_gate`]. Generic over
 /// the router's (still-missing) state type so both `router` and
 /// `router_with_static` can call it before `with_state`.
-pub(super) fn maybe_gate_api<S>(web_auth: Option<Arc<WebAuth>>, r: Router<S>) -> Router<S>
+pub(super) fn maybe_gate_api<S>(web_auth: Option<Arc<WebAuth>>, flags: capabilities::WriteFlags, r: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
     match web_auth {
-        Some(auth) => r.layer(middleware::from_fn_with_state(auth, web_auth_gate)),
+        Some(auth) => r.layer(middleware::from_fn_with_state((auth, flags), web_auth_gate)),
         None => r,
     }
 }
@@ -109,7 +109,7 @@ fn presented_token(request: &Request) -> Option<String> {
 /// body mirrors the `IpcBody` failure shape (`{success, error, code}`) the
 /// renderer's REST helpers parse; the token is never logged or echoed.
 async fn web_auth_gate(
-    State(auth): State<Arc<WebAuth>>,
+    State((auth, flags)): State<(Arc<WebAuth>, capabilities::WriteFlags)>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -170,7 +170,7 @@ async fn web_auth_gate(
             match auth.sessions.resolve(token) {
                 Ok(device) => {
                     if !matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS)
-                        && (device.access == crate::web::auth::registry::Access::ViewOnly || host_policy::current().forces_view_only()) {
+                        && (device.access == crate::web::auth::registry::Access::ViewOnly || !capabilities::write_decision_with_policy(peer, flags, host_policy::current(), false).is_allowed()) {
                         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"success":false,"code":"READ_ONLY","error":"Read only"}))).into_response();
                     }
                     request.extensions_mut().insert(device);

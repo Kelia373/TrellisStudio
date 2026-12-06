@@ -80,3 +80,8 @@ fn deleted_identity_rejects_surviving_credentials() {
     assert!(loaded.require_approval);
     assert_eq!(challenge.verify(&payload, &loaded, 1).unwrap_err(), Error::UnknownCredential);
 }
+
+#[test]
+fn literal_http_transcript() {
+    assert_eq!(transcript("host", "http", "nonce", "credential", KEY), "troupe-http-auth-v1\nhost\nhttp\nnonce\n4mW29WRgGh_o3EJ4XNGKhovYAT61iZVg55JIdnpoPms\njtGgpsXmNltbDDu3r4f2zAk81T_u2KUHNAlgL27EoSo");
+}
