@@ -1960,6 +1960,58 @@ async fn pending_terminal_device_gets_only_receipt_and_attach_is_refused() {
 }
 
 #[tokio::test]
+async fn pending_terminal_device_re_authenticate_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = signed_terminal_state(dir.path());
+    let (mut peer, task) = serve_carrier(&state);
+    let challenge = terminal_auth_challenge(&mut peer).await;
+    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+        dir.path(),
+        &challenge["payload"],
+        "pending-reauth-terminal-device",
+        "pending-reauth-terminal-credential",
+        crate::web::auth::registry::Approval::Pending,
+    );
+    peer.send_json(&json!({"id":"auth","type":"authenticate","payload":payload.clone()}));
+    assert_eq!(terminal_reply(&mut peer, "auth").await["success"], true);
+
+    peer.send_json(&json!({"id":"reauth","type":"authenticate","payload":payload}));
+    let denied = terminal_reply(&mut peer, "reauth").await;
+    assert_eq!(
+        denied,
+        json!({"id":"reauth","success":false,"error":"device is waiting for approval","code":"DEVICE_PENDING"})
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn revoked_terminal_device_re_authenticate_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = signed_terminal_state(dir.path());
+    let (mut peer, task) = serve_carrier(&state);
+    let challenge = terminal_auth_challenge(&mut peer).await;
+    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+        dir.path(),
+        &challenge["payload"],
+        "revoked-reauth-terminal-device",
+        "revoked-reauth-terminal-credential",
+        crate::web::auth::registry::Approval::Approved,
+    );
+    peer.send_json(&json!({"id":"auth","type":"authenticate","payload":payload.clone()}));
+    assert_eq!(terminal_reply(&mut peer, "auth").await["success"], true);
+
+    let registry = crate::web::auth::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    registry.revoke("revoked-reauth-terminal-device").unwrap();
+    peer.send_json(&json!({"id":"reauth","type":"authenticate","payload":payload}));
+    let denied = terminal_reply(&mut peer, "reauth").await;
+    assert_eq!(
+        denied,
+        json!({"id":"reauth","success":false,"error":"device authorization was revoked","code":"DEVICE_REVOKED"})
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn approved_terminal_device_must_authenticate_again_then_can_spawn() {
     let dir = tempfile::tempdir().unwrap();
     let state = signed_terminal_state(dir.path());

@@ -454,7 +454,7 @@ async fn handle(
     ctx: &mut ConnectionContext,
 ) -> Result<Value, (&'static str, String)> {
     let gate = connection_gate(ctx.authed, request.type_.as_str());
-    if gate == ConnectionGate::Allow {
+    if ctx.authed {
         if request.type_ == AUTH_STATUS_REQUEST {
             if let Some((device_id, _, _)) = ctx.principal.as_ref().and_then(|principal| principal.signed_device()) {
                 if let Some(auth) = ctx.remote_auth.as_ref() {
