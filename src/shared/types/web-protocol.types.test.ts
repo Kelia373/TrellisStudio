@@ -96,7 +96,7 @@ describe('web-protocol.types — event/request type registries (AC2)', () => {
   })
 
   it('exports exactly 103 request types including chat MCP install approval, per-chat Codex and Antigravity account and resume, the Antigravity usage check, and the agent overlay', () => {
-    expect(WS_REQUEST_TYPES).toHaveLength(129)
+    expect(WS_REQUEST_TYPES).toHaveLength(130)
     const expected = [
       'send_prompt',
       'cancel_prompt',
@@ -136,6 +136,8 @@ describe('web-protocol.types — event/request type registries (AC2)', () => {
       'kill_agent',
       'list_agents',
       'authenticate',
+      // A signed device polls its own approval state while it is pending.
+      'get_auth_status',
       'authenticate_agent',
       'logout_agent',
       'delete_agent_session',
