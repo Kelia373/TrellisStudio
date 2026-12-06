@@ -286,6 +286,9 @@ struct RemoteServer {
     /// clears the QR (it would otherwise offer a link that yields "This site
     /// can't be reached"). `None` when no tunnel is attached.
     tunnel_dead: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// The attachment epoch the watchdog must match before it may withdraw the
+    /// tunnel route. A new attachment invalidates every older watchdog.
+    tunnel_generation: u64,
     /// The watchdog task owning the cloudflared child: it `wait()`s for exit
     /// then flips `tunnel_dead`. Aborted on `stop()`/`Drop` so the owned child
     /// is reaped via `kill_on_drop` — the child is NOT held here directly,
@@ -335,10 +338,18 @@ impl Drop for RemoteServer {
 /// Longest [`RemoteServerState::stop`] waits for the serve task to drain.
 const STOP_DRAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[cfg(test)]
+type TestHook = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 /// Tauri-managed wrapper tracking the in-process web server's start/stop state.
 pub struct RemoteServerState {
     route_source: usize,
     inner: Arc<std::sync::Mutex<Option<RemoteServer>>>,
+    next_tunnel_generation: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    publish_routes_hook: TestHook,
+    #[cfg(test)]
+    tunnel_exit_hook: TestHook,
 }
 
 impl RemoteServerState {
@@ -346,6 +357,11 @@ impl RemoteServerState {
         Self {
             route_source: crate::web::auth::routes::source_key(),
             inner: Arc::new(std::sync::Mutex::new(None)),
+            next_tunnel_generation: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            publish_routes_hook: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
+            tunnel_exit_hook: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -651,6 +667,7 @@ impl RemoteServerState {
             tunnel_url: None,
             web_auth,
             tunnel_dead: None,
+            tunnel_generation: 0,
             tunnel_watchdog: None,
         });
         drop(slot);
@@ -764,19 +781,42 @@ impl RemoteServerState {
         let mut slot = self.inner.lock().unwrap();
         match slot.as_mut() {
             Some(server) if server.listener_live() => {
+                let generation = self
+                    .next_tunnel_generation
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
+                server.tunnel_generation = generation;
                 if let Some(child) = child.take() {
                     let dead_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let flag = dead_flag.clone();
                     // The watchdog owns the child: `wait()` for natural exit, then
-                    // flag death so the next `status()` poll clears the stale URL.
-                    // Aborted on `stop()`/`Drop`; at that point the owned child is
-                    // reaped via its `kill_on_drop`. Owning the child in a task
-                    // (not in `RemoteServer`) keeps `status()` sync — no
-                    // `try_wait`-across-`.await` + no `!Send` MutexGuard hazard.
+                    // flag death and withdraw the route under the same server-state
+                    // lock route publication uses. Aborted on `stop()`/`Drop`; at
+                    // that point the owned child is reaped via its `kill_on_drop`.
+                    // Owning the child in a task (not in `RemoteServer`) keeps
+                    // `status()` sync — no `try_wait`-across-`.await` + no `!Send`
+                    // MutexGuard hazard.
                     let route_key = self.route_source;
+                    let inner = Arc::downgrade(&self.inner);
+                    #[cfg(test)]
+                    let exit_hook = Arc::clone(&self.tunnel_exit_hook);
                     let watchdog = tokio::spawn(async move {
                         let mut child = child;
                         let _ = child.wait().await;
+                        #[cfg(test)]
+                        if let Some(hook) = exit_hook.lock().unwrap().take() {
+                            hook();
+                        }
+                        let Some(inner) = inner.upgrade() else {
+                            return;
+                        };
+                        let mut slot = inner.lock().unwrap();
+                        let Some(server) = slot.as_mut() else {
+                            return;
+                        };
+                        if server.tunnel_generation != generation {
+                            return;
+                        }
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
                         crate::web::auth::routes::clear_source(route_key);
                     });
@@ -785,7 +825,7 @@ impl RemoteServerState {
                 }
                 server.tunnel_url = Some(url);
                 drop(slot);
-                self.publish_routes();
+                self.publish_tunnel_routes(generation);
                 Ok(())
             }
             _ => {
@@ -799,7 +839,23 @@ impl RemoteServerState {
     }
 
     fn publish_routes(&self) {
+        self.publish_routes_for_generation(None);
+    }
+
+    fn publish_tunnel_routes(&self, generation: u64) {
+        self.publish_routes_for_generation(Some(generation));
+    }
+
+    fn publish_routes_for_generation(&self, expected_generation: Option<u64>) {
         let slot = self.inner.lock().unwrap();
+        if let Some(generation) = expected_generation {
+            let current = slot.as_ref().is_some_and(|server| {
+                server.tunnel_generation == generation && !server.tunnel_child_dead()
+            });
+            if !current {
+                return;
+            }
+        }
         let public_url = slot.as_ref().filter(|s| s.listener_live() && !s.tunnel_child_dead()).and_then(|s| s.tunnel_url.clone());
         let mut routes = Vec::new();
         if let Some(server) = slot.as_ref().filter(|s| s.listener_live()) {
@@ -815,6 +871,12 @@ impl RemoteServerState {
             }
         }
         let dir = slot.as_ref().map(|s| &s.route_dir);
+        #[cfg(test)]
+        let hook = self.publish_routes_hook.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some(hook) = hook {
+            hook();
+        }
         if let Some(dir) = dir {
             crate::web::auth::routes::publish_source(dir, self.route_source, routes);
         } else {
