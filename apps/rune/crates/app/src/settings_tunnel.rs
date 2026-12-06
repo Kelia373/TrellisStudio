@@ -9,6 +9,7 @@ use crate::{State, settings_server::AboutFetch};
 
 #[derive(Default)]
 pub struct TunnelUi {
+    pub credential_available: bool,
     pub generation: u64,
     pub share_generation: u64,
     pub next_poll: f64,
@@ -58,9 +59,10 @@ fn post(path: &str, body: Value) -> HttpRequest {
 }
 impl State {
     pub(crate) fn tunnel_allowed(&self) -> bool {
-        self.remote_writes_allowed() && self.first_run.config.as_ref().and_then(|c| c.host_local.as_ref()).and_then(|c| c.read()).is_some()
+        self.remote_writes_allowed() && self.about.tunnel.credential_available
     }
     pub(crate) fn load_tunnel(&mut self) {
+        self.about.tunnel.credential_available = self.first_run.config.as_ref().and_then(|c| c.host_local.as_ref()).and_then(|c| c.read()).is_some();
         if self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.share_pending { return; }
         self.about.tunnel.next_poll = self.now + 3.0;
         self.about.tunnel.loading = true;

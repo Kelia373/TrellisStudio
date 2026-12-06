@@ -110,7 +110,8 @@ pub fn read_host_local_token(paths: &Paths) -> Option<String> {
     match fs::read_to_string(paths.host_local_token_file()) {
         Ok(text) => Some(text.trim().to_owned()).filter(|t| !t.is_empty()),
         Err(e) => {
-            log::warn!("[launcher] cannot read the host-local credential: {e}");
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| log::warn!("[launcher] cannot read the host-local credential: {e}"));
             None
         }
     }
