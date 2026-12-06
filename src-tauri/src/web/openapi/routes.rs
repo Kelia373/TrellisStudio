@@ -133,7 +133,7 @@ const ANY_CONTENT: &[&str] = &["*/*"];
 
 pub static ROUTES: &[ApiRoute] = &[
     // Host
-    ApiRoute::post("/api/auth/session/challenge", Tag::Host, "Create a single-use signed HTTP authentication challenge (30 second lifetime)").bare::<crate::web::auth::session::ChallengeReply>().errors(&[("401", "Authentication unavailable"), ("429", "Too many outstanding challenges from this peer"), ("403", "Remote policy Off"), ("405", "POST required")]),
+    ApiRoute::post("/api/auth/session/challenge", Tag::Host, "Create a stateless HMAC-authenticated HTTP challenge (30 second lifetime; consumed after valid device signature)").bare::<crate::web::auth::session::ChallengeReply>().errors(&[("401", "Authentication unavailable"), ("403", "Remote policy Off"), ("405", "POST required")]),
     ApiRoute::post("/api/auth/session", Tag::Host, "Exchange signed device proof for a memory-only five-minute session; live approval is required").json::<crate::web::auth::session::SessionRequest>().bare::<crate::web::auth::session::SessionReply>().errors(&[("401", "Invalid, replayed or expired proof; device pending, rejected or revoked"), ("403", "Remote policy Off"), ("405", "POST required")]),
     ApiRoute::get("/health", Tag::Host, "Liveness and host capabilities").bare::<HealthBody>(),
     ApiRoute::get("/openapi.json", Tag::Host, "This OpenAPI description")

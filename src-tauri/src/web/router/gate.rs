@@ -122,13 +122,22 @@ fn presented_token(request: &Request) -> Option<String> {
 /// renderer's REST helpers parse; the token is never logged or echoed.
 async fn web_auth_gate(
     State((auth, flags, legacy_gate, challenge_dir)): State<(Arc<WebAuth>, capabilities::WriteFlags, bool, Option<std::path::PathBuf>)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    web_auth_gate_with_policy(State((auth, flags, legacy_gate, challenge_dir)), request, next, host_policy::current()).await
+}
+
+async fn web_auth_gate_with_policy(
+    State((auth, flags, legacy_gate, challenge_dir)): State<(Arc<WebAuth>, capabilities::WriteFlags, bool, Option<std::path::PathBuf>)>,
     mut request: Request,
     next: Next,
+    policy: host_policy::RemotePolicy,
 ) -> Response {
     if matches!(request.uri().path(), "/api/auth/session/challenge" | "/api/auth/session") {
         let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|p| p.0)
             .unwrap_or_else(|| SocketAddr::from(([127,0,0,1],0)));
-        let result = if let Err(code) = session_admission(peer, capabilities::names_a_proxy(request.headers()), host_policy::current()) {
+        let result = if let Err(code) = session_admission(peer, capabilities::names_a_proxy(request.headers()), policy) {
             Err(code)
         } else if request.method() != axum::http::Method::POST {
             Err("METHOD_NOT_ALLOWED")

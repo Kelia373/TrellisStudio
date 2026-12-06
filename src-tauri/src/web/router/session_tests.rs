@@ -106,3 +106,35 @@ async fn socket_authority_directory_wins_over_legacy_token_directory() {
     assert_eq!(value["hostId"], expected.host().id);
     assert!(!legacy.path().join("remote/identity.json").exists());
 }
+
+#[tokio::test]
+async fn session_post_policy_off_returns_typed_refusal() {
+    let auth = Arc::new(WebAuth::new(WebAuthToken::new("legacy").unwrap()));
+    let state = (auth, capabilities::WriteFlags { allow_remote_writes: true, shared_live_writes_denied: false }, true, None);
+    let app = Router::new().route("/api/auth/session", axum::routing::post(|| async { "unreachable" }))
+        .layer(middleware::from_fn_with_state(state, |state, request, next| async move {
+            web_auth_gate_with_policy(state, request, next, host_policy::RemotePolicy::Off).await
+        }));
+    let mut req = HttpRequest::builder().method("POST").uri("/api/auth/session").body(Body::from("{}")).unwrap();
+    req.extensions_mut().insert(ConnectInfo("192.0.2.1:8080".parse::<SocketAddr>().unwrap()));
+    let response = app.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["code"], "REMOTE_POLICY_OFF");
+}
+
+#[tokio::test]
+async fn canvas_document_read_requires_full_control() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Arc::new(WebAuth::new(WebAuthToken::new("legacy").unwrap()));
+    let live = RemoteAuth::shared(dir.path().into()).unwrap();
+    let full = token(&auth, dir.path(), "full");
+    let viewer = token(&auth, dir.path(), "viewer");
+    live.approve("viewer", Access::ViewOnly).unwrap();
+    let app = maybe_gate_api(Some(auth), None, capabilities::WriteFlags { allow_remote_writes: true, shared_live_writes_denied: false }, Router::new().route("/canvas/read-document", axum::routing::post(|| async { "allowed" })));
+    for (bearer, expected) in [(viewer, StatusCode::FORBIDDEN), (full, StatusCode::OK)] {
+        let mut req = request("POST", &bearer);
+        *req.uri_mut() = "/canvas/read-document".parse().unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
+    }
+}

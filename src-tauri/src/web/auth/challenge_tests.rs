@@ -92,3 +92,12 @@ fn expired_http_nonce_is_refused() {
     challenge.carrier = "http".into();
     assert_eq!(challenge.verify(&payload, &registry, 30_001).unwrap_err(), Error::Expired);
 }
+
+#[test]
+fn literal_http_signature_vector() {
+    let (mut c, r, mut p) = fixture();
+    c.carrier = "http".into();
+    assert_eq!(transcript("host", "http", "nonce", "credential", KEY), "troupe-http-auth-v1\nhost\nhttp\nnonce\n4mW29WRgGh_o3EJ4XNGKhovYAT61iZVg55JIdnpoPms\njtGgpsXmNltbDDu3r4f2zAk81T_u2KUHNAlgL27EoSo");
+    p["signature"] = json!("IxyR7kYxos3So-C8FIgOr3pjIbMg5Biwgas-lCdvygPDWpSCU1yOQdyYQxifnQZi1S5RiaGYkFef5K8e-CIekA");
+    assert_eq!(c.verify(&p, &r, 1).unwrap().id, "device");
+}

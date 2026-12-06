@@ -1009,7 +1009,9 @@ A host that stops on purpose closes every socket (`/ws`, `/terminal/ws` and the 
 ### Signed device HTTP sessions
 
 `POST /api/auth/session/challenge` returns bare `{hostId, nonce, expiresAt}`.
-The random 32-byte base64url nonce expires after 30 seconds and is consumed
+The base64url nonce contains 16 random bytes, an 8-byte big-endian expiry and
+a 32-byte HMAC-SHA256 tag under a memory-only startup secret. It expires after
+30 seconds and is consumed only after a valid device signature
 on one exchange. `POST /api/auth/session` accepts
 `{deviceId, credential, publicSpki, signature, nonce}`. Sign the UTF-8 transcript
 `troupe-http-auth-v1\n<hostId>\nhttp\n<nonce>\n<b64url sha256(credential)>\n<b64url sha256(publicSpki)>`

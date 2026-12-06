@@ -81,3 +81,17 @@ fn persisted_legacy_bearer_is_protected_from_file_reads() {
     super::super::resolve(Some(crate::web::config::BindMode::All), None, dir.path()).unwrap();
     assert!(crate::web::host_secrets::exposed(&dir.path().join("web-auth-token")));
 }
+
+#[test]
+fn forged_and_expired_stateless_challenges_are_refused() {
+    let sessions = Sessions::default();
+    let dir = tempfile::tempdir().unwrap();
+    let challenge = sessions.challenge(dir.path().into()).unwrap();
+    let mut bytes = B64.decode(challenge["nonce"].as_str().unwrap()).unwrap();
+    bytes[0] ^= 1;
+    assert_eq!(sessions.issue(&serde_json::json!({"nonce":B64.encode(&bytes)})).unwrap_err(), "AUTH_INVALID_SIGNATURE");
+    bytes[16..24].copy_from_slice(&0u64.to_be_bytes());
+    let tag = ring::hmac::sign(&sessions.secret, &bytes[..24]);
+    bytes[24..].copy_from_slice(tag.as_ref());
+    assert_eq!(sessions.issue(&serde_json::json!({"nonce":B64.encode(&bytes)})).unwrap_err(), "AUTH_EXPIRED");
+}
