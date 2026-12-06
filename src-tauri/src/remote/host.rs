@@ -795,9 +795,12 @@ impl RemoteServerState {
         }
     }
 
-    fn publish_routes(&self) {
+    fn publish_routes(&self) { let _ = self.current_public_url(); }
+
+    /// Snapshot and advertise the bare public URL under the server lock.
+    pub fn current_public_url(&self) -> Option<String> {
         let slot = self.inner.lock().unwrap();
-        let public_url = Self::current_public_url(slot.as_ref());
+        let public_url = slot.as_ref().filter(|s| s.listener_live() && !s.tunnel_child_dead()).and_then(|s| s.tunnel_url.clone());
         let mut routes = Vec::new();
         if let Some(server) = slot.as_ref().filter(|s| s.listener_live()) {
             if !server.tunnel_child_dead() {
@@ -817,14 +820,9 @@ impl RemoteServerState {
         } else {
             crate::web::auth::routes::clear_source(self.route_source);
         }
+        public_url
     }
 
-    /// The bare public URL currently attached to the running server, without
-    /// the share-token fragment. Used by host-local callers that need the
-    /// stable remote destination rather than the copyable share link.
-    fn current_public_url(server: Option<&RemoteServer>) -> Option<String> {
-        server.filter(|s| s.listener_live() && !s.tunnel_child_dead()).and_then(|s| s.tunnel_url.clone())
-    }
 }
 
 impl Default for RemoteServerState {
