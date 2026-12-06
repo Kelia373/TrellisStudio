@@ -51,7 +51,7 @@ impl State {
         self.about_send(AboutFetch::TunnelStatus, post("/server/tunnel/status", json!({})));
     }
     pub(crate) fn save_tunnel(&mut self) {
-        if !self.tunnel_allowed() || self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.running { return; }
+        if !self.tunnel_allowed() || self.about.tunnel.loading || self.about.tunnel.busy || self.about.tunnel.running || self.about.tunnel.load_failed { return; }
         self.about.tunnel.busy = true;
         self.about.tunnel.error = None;
         self.about.tunnel.success = false;
@@ -118,12 +118,14 @@ pub(crate) fn view(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<E
     if state.loading { body = body.child(words("Loading tunnel address".into())); }
     if state.running { body = body.child(words("Turn remote access off to change the address.".into())); }
     let select = crate::settings_pages::select(s, t, layer, ("tunnel-mode", "Tunnel address"), &["Quick tunnel", "Named Cloudflare tunnel", "Use my own URL"], Some(state.mode), |s, i| {
-        if s.tunnel_allowed() && !s.about.tunnel.running && !s.about.tunnel.busy { s.about.tunnel.dirty = true; s.about.tunnel.mode = i; s.about.tunnel.error = None; s.about.tunnel.success = false; }
+        if s.tunnel_allowed() && !s.about.tunnel.running && !s.about.tunnel.busy && !s.about.tunnel.loading && !s.about.tunnel.load_failed { s.about.tunnel.dirty = true; s.about.tunnel.mode = i; s.about.tunnel.error = None; s.about.tunnel.success = false; }
     }).disabled(disabled);
     body = body.child(select);
     macro_rules! field {
         ($label:expr, $member:ident) => {
-            body = body.child(words($label.into())).child(ui::panel_field(t, &state.$member, $label, phone).disabled(disabled).on_edit(|s: &mut State| { s.about.tunnel.dirty = true; &mut s.about.tunnel.$member }));
+            let control = ui::panel_field(t, &state.$member, $label, phone).disabled(disabled);
+            let control = if disabled { control } else { control.on_edit(|s: &mut State| { s.about.tunnel.dirty = true; &mut s.about.tunnel.$member }) };
+            body = body.child(words($label.into())).child(control);
         };
     }
     if state.mode == 1 {
