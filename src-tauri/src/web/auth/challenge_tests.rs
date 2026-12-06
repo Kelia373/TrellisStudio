@@ -4,8 +4,8 @@ use super::super::registry::Access;
 fn fixture() -> (Challenge, DeviceRegistry, Value) {
     let key = KEY.to_string();
     let scratch = tempfile::tempdir().unwrap();
-    let auth = crate::web::auth::session::RemoteAuth::shared(scratch.path().to_path_buf()).unwrap();
-    let challenge = Challenge { host: HostIdentity { version: 1, id: "host".into(), private_pkcs8: String::new(), public_spki: key.clone(), display_name: "Host".into(), generation: 1 }, auth, dir: PathBuf::new(), carrier: "ws".into(), nonce: "nonce".into(), expires: 30_000, consumed: false };
+    let auth = crate::web::auth::principal::RemoteAuth::shared(scratch.path().to_path_buf()).unwrap();
+    let challenge = Challenge { host: HostIdentity { version: 1, id: "host".into(), private_pkcs8: String::new(), public_spki: key.clone(), display_name: "Host".into(), generation: 1 }, auth, carrier: "ws".into(), nonce: "nonce".into(), expires: 30_000, consumed: false };
     let registry = DeviceRegistry { devices: vec![Device { id: "device".into(), name: "Device".into(), platform: "test".into(), first_seen: 0, last_seen: 0, access: Access::FullControl, approval: Approval::Approved, public_spki: key.clone(), credential_hash: B64.encode(Sha256::digest(b"credential")), revoked: false }], ..Default::default() };
     (challenge, registry, json!({"version":2,"credential":"credential","publicSpki":key,"signature":SIGNATURE,"clientInstanceId":"tab"}))
 }
@@ -26,6 +26,10 @@ fn typed_refusals() {
     assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::InvalidSignature);
     let (mut c, mut r, p) = fixture(); r.devices[0].revoked = true;
     assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::Revoked);
+    let (mut c, mut r, p) = fixture(); r.devices[0].approval = Approval::Rejected;
+    assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::NotApproved);
+    let (mut c, mut r, p) = fixture(); r.devices[0].approval = Approval::Pending;
+    assert_eq!(c.verify(&p, &r, 1).unwrap().id, "device");
     let (mut c, r, mut p) = fixture(); p["credential"] = json!("unknown");
     assert_eq!(c.verify(&p, &r, 1).unwrap_err(), Error::UnknownCredential);
     let (mut c, r, mut p) = fixture(); p["publicSpki"] = json!("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfPJ7GI0DT36KUjgDBLUaw8CJaeJ38hs1pgtI_EdmmXgHd1UQ247QQCk9msafdDDbun2t5jzpgimeBLedInhz0Q");

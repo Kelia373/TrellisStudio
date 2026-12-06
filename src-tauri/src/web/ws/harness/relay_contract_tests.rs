@@ -331,13 +331,40 @@ async fn pending_ws_device_gets_only_receipt_and_approval_state() {
     let status = request(
         &mut wire,
         "approval",
-        crate::web::auth::session::AUTH_STATUS_REQUEST,
+        crate::web::auth::principal::AUTH_STATUS_REQUEST,
         json!({}),
     )
     .await;
     assert_eq!(
         status,
         json!({"id":"approval","ok":true,"payload":{"deviceId":"pending-device","approval":"pending","access":"full-control"}})
+    );
+    let denied_snapshot = request(
+        &mut wire,
+        "snapshot",
+        "recover_session_snapshot",
+        json!({"sessionId":SESSION}),
+    )
+    .await;
+    assert_eq!(
+        denied_snapshot,
+        json!({"id":"snapshot","ok":false,"err":{"code":"DEVICE_PENDING","message":"device is waiting for approval"}})
+    );
+    let denied_list = request(&mut wire, "list", "list_sessions", json!({})).await;
+    assert_eq!(
+        denied_list,
+        json!({"id":"list","ok":false,"err":{"code":"DEVICE_PENDING","message":"device is waiting for approval"}})
+    );
+    let denied_store = request(
+        &mut wire,
+        "store",
+        "store_write",
+        json!({"key":"device/pending-device/private","value":{"secret":true}}),
+    )
+    .await;
+    assert_eq!(
+        denied_store,
+        json!({"id":"store","ok":false,"err":{"code":"DEVICE_PENDING","message":"device is waiting for approval"}})
     );
     let denied = request(&mut wire, "sub", "subscribe", json!({"sessionId":SESSION})).await;
     assert_eq!(
@@ -352,6 +379,9 @@ async fn pending_ws_device_gets_only_receipt_and_approval_state() {
             "event:authChallenge",
             "reply:pending-auth",
             "reply:approval",
+            "reply:snapshot",
+            "reply:list",
+            "reply:store",
             "reply:sub",
         ]
     );
@@ -363,16 +393,16 @@ async fn approved_ws_device_must_authenticate_again_then_receives_data() {
     let host = signed_host(dir.path());
     let mut pending_wire = Peer::open(&host);
     let challenge = pending_wire.wait_event("authChallenge").await;
-    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+    let device = crate::web::auth::challenge::register_signed_test_device(
         dir.path(),
-        &challenge["payload"],
         "approval-device",
         "approval-credential",
         crate::web::auth::registry::Approval::Pending,
     );
+    let payload = device.payload(&challenge["payload"]);
     assert_eq!(request(&mut pending_wire, "pending-auth", "authenticate", payload).await["ok"], true);
 
-    let registry = crate::web::auth::session::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let registry = crate::web::auth::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     registry
         .approve("approval-device", crate::web::auth::registry::Access::FullControl)
         .unwrap();
@@ -381,13 +411,7 @@ async fn approved_ws_device_must_authenticate_again_then_receives_data() {
 
     let mut approved_wire = Peer::open(&host);
     let challenge = approved_wire.wait_event("authChallenge").await;
-    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
-        dir.path(),
-        &challenge["payload"],
-        "approval-device",
-        "approval-credential",
-        crate::web::auth::registry::Approval::Approved,
-    );
+    let payload = device.payload(&challenge["payload"]);
     assert_eq!(request(&mut approved_wire, "approved-auth", "authenticate", payload).await["ok"], true);
     let subscribed = request(&mut approved_wire, "sub", "subscribe", json!({"sessionId":SESSION})).await;
     assert_eq!(subscribed["ok"], true, "{subscribed}");
@@ -419,7 +443,7 @@ async fn revoked_ws_device_fails_next_request_while_second_device_continues() {
     );
     assert_eq!(request(&mut second, "auth-two", "authenticate", payload).await["ok"], true);
 
-    let registry = crate::web::auth::session::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let registry = crate::web::auth::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     registry.revoke("revoked-device").unwrap();
     let denied = request(
         &mut first,

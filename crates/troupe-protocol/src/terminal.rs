@@ -15,6 +15,8 @@ wire_enum! {
     /// A `/terminal/ws` request `type`.
     pub enum WebTerminalRequestType {
         Authenticate = "authenticate",
+        // A signed device polls its own approval state while it is pending.
+        GetAuthStatus = "get_auth_status",
         Spawn = "spawn",
         Write = "write",
         CommandEditorSubmit = "command_editor_submit",

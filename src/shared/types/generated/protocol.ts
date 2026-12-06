@@ -121,8 +121,8 @@ export type AuthChallenge = {
 }
 
 export type AuthDevice = {
-  access: string
-  approval: string
+  access: DeviceAccess
+  approval: DeviceApproval
   id: string
 }
 
@@ -247,6 +247,29 @@ export type DeleteSessionPayload = {
   sessionId: string
 }
 
+/** Access a trusted device holds on the host. */
+export type DeviceAccess = 'view-only' | 'full-control'
+
+export const DeviceAccessValues = ['view-only', 'full-control'] as const
+
+/** Approval state of a device in the host registry. */
+export type DeviceApproval = 'pending' | 'approved' | 'rejected'
+
+export const DeviceApprovalValues = ['pending', 'approved', 'rejected'] as const
+
+/** The write and host-local capabilities resolved for one authenticated socket. */
+export type DeviceAuthCapabilities = {
+  hostLocal: boolean
+  write: boolean
+}
+
+/** A device's own registry state, the only data a pending device may read. */
+export type DeviceAuthStatus = {
+  access: DeviceAccess
+  approval: DeviceApproval
+  deviceId: string
+}
+
 export type DeviceAuthenticatePayload = {
   clientInstanceId: string
   credential?: string
@@ -263,8 +286,12 @@ export type DeviceAuthenticatePayload = {
 }
 
 export type DeviceAuthenticateReply = {
+  capabilities: DeviceAuthCapabilities
   device: AuthDevice
+  historyMode?: HistoryMode
   host: AuthHost
+  protocolVersion?: number
+  runtimePolicy?: AcpRuntimePolicy
   version: number
 }
 
@@ -870,6 +897,7 @@ export type WebTerminalRequest = {
 /** A `/terminal/ws` request `type`. */
 export type WebTerminalRequestType =
   | 'authenticate'
+  | 'get_auth_status'
   | 'spawn'
   | 'write'
   | 'command_editor_submit'
@@ -890,6 +918,7 @@ export type WebTerminalRequestType =
 
 export const WebTerminalRequestTypeValues = [
   'authenticate',
+  'get_auth_status',
   'spawn',
   'write',
   'command_editor_submit',
@@ -1252,6 +1281,7 @@ export type WsRequestType =
   | 'kill_agent'
   | 'list_agents'
   | 'authenticate'
+  | 'get_auth_status'
   | 'authenticate_agent'
   | 'logout_agent'
   | 'delete_agent_session'
@@ -1383,6 +1413,7 @@ export const WsRequestTypeValues = [
   'kill_agent',
   'list_agents',
   'authenticate',
+  'get_auth_status',
   'authenticate_agent',
   'logout_agent',
   'delete_agent_session',

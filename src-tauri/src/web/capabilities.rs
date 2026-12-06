@@ -377,6 +377,7 @@ pub enum Requirement {
 pub fn ws_requirement(request_type: &str) -> Requirement {
     match request_type {
         "authenticate"
+        | "get_auth_status"
         | "ping"
         | "subscribe"
         // The watches (projects, chat history, agents, file changes, store
@@ -466,6 +467,7 @@ pub fn terminal_request_is_view(request_type: &str) -> bool {
     matches!(
         request_type,
         "authenticate"
+            | "get_auth_status"
             | "attach"
             | "detach"
             | "get_cwd"

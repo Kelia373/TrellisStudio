@@ -3,19 +3,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::RwLock;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::identity::HostIdentity;
 use super::persistence::{Error, Result};
 use super::registry::{Access, Approval, Device, DeviceRegistry};
+use troupe_protocol::ws::{DeviceAccess, DeviceApproval, DeviceAuthStatus};
 
 pub const DEVICE_PENDING_CODE: &str = "DEVICE_PENDING";
 pub const DEVICE_REVOKED_CODE: &str = "DEVICE_REVOKED";
 pub const DEVICE_REJECTED_CODE: &str = "DEVICE_REJECTED";
 pub const AUTH_STATUS_REQUEST: &str = "get_auth_status";
 pub const DEVICE_PENDING_MESSAGE: &str = "device is waiting for approval";
-pub const DEVICE_REVOKED_MESSAGE: &str = "device access has been revoked";
-pub const DEVICE_REJECTED_MESSAGE: &str = "device access has been rejected";
+pub const DEVICE_REVOKED_MESSAGE: &str = "device authorization was revoked";
+pub const DEVICE_REJECTED_MESSAGE: &str = "device authorization was rejected";
 
 /// The authenticated device identity of one socket. `device_id` is the
 /// registry-backed device id on a signed v2 socket and stays distinct from
@@ -88,11 +89,12 @@ impl RemoteAuth {
     pub fn shared(dir: PathBuf) -> Result<Arc<Self>> {
         let key = std::path::absolute(&dir).unwrap_or(dir.clone());
         let cache = REGISTRIES.get_or_init(|| RwLock::new(HashMap::new()));
-        if let Some(service) = cache.read().get(&key).and_then(Weak::upgrade) {
+        let mut cache = cache.write();
+        if let Some(service) = cache.get(&key).and_then(Weak::upgrade) {
             return Ok(service);
         }
         let service = Self::open(dir)?;
-        cache.write().insert(key, Arc::downgrade(&service));
+        cache.insert(key, Arc::downgrade(&service));
         Ok(service)
     }
 
@@ -101,8 +103,9 @@ impl RemoteAuth {
     }
 
     pub fn refresh(&self) -> Result<()> {
+        let mut current = self.registry.write();
         let fresh = DeviceRegistry::load(&self.dir)?;
-        *self.registry.write() = fresh;
+        *current = fresh;
         Ok(())
     }
 
@@ -142,11 +145,28 @@ impl RemoteAuth {
         if device.revoked {
             return Err(Error::MissingDevice);
         }
-        Ok(json!({
-            "deviceId": device.id,
-            "approval": device.approval,
-            "access": device.access,
-        }))
+        Ok(serde_json::to_value(DeviceAuthStatus {
+            device_id: device.id,
+            approval: wire_approval(&device.approval),
+            access: wire_access(&device.access),
+        })
+        .expect("device auth status serializes"))
+    }
+}
+
+
+fn wire_access(access: &Access) -> DeviceAccess {
+    match access {
+        Access::ViewOnly => DeviceAccess::ViewOnly,
+        Access::FullControl => DeviceAccess::FullControl,
+    }
+}
+
+fn wire_approval(approval: &Approval) -> DeviceApproval {
+    match approval {
+        Approval::Pending => DeviceApproval::Pending,
+        Approval::Approved => DeviceApproval::Approved,
+        Approval::Rejected => DeviceApproval::Rejected,
     }
 }
 

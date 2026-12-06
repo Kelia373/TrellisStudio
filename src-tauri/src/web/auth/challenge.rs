@@ -3,7 +3,7 @@ use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use super::{identity::HostIdentity, registry::{Access, Approval, Credential, Device, DeviceRegistry}, session::RemoteAuth};
+use super::{identity::HostIdentity, registry::{Access, Approval, Credential, Device, DeviceRegistry}, principal::RemoteAuth};
 use troupe_protocol::ws::{AuthDevice, AuthHost, DeviceAccess, DeviceApproval, DeviceAuthCapabilities, DeviceAuthenticateReply};
 
 const SPKI_PREFIX: &[u8] = &[48,89,48,19,6,7,42,134,72,206,61,2,1,6,8,42,134,72,206,61,3,1,7,3,66,0];
@@ -22,14 +22,14 @@ pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNI
 pub fn transcript(host: &str, carrier: &str, nonce: &str, secret: &str, key: &str) -> String {
     format!("troupe-auth-v2\n{host}\n{carrier}\n{nonce}\n{}\n{}", B64.encode(Sha256::digest(secret.as_bytes())), B64.encode(Sha256::digest(key.as_bytes())))
 }
-pub struct Challenge { host: HostIdentity, auth: std::sync::Arc<RemoteAuth>, dir: PathBuf, carrier: String, nonce: String, expires: u64, consumed: bool }
+pub struct Challenge { host: HostIdentity, auth: std::sync::Arc<RemoteAuth>, carrier: String, nonce: String, expires: u64, consumed: bool }
 impl Challenge {
     pub fn new(dir: PathBuf, carrier: &str) -> Result<Self, Error> {
         let auth = RemoteAuth::shared(dir.clone()).map_err(|_| Error::Unavailable)?;
         let host = auth.host().clone();
         let mut bytes = [0; 32];
         getrandom::getrandom(&mut bytes).map_err(|_| Error::Unavailable)?;
-        Ok(Self { host, auth, dir, carrier: carrier.into(), nonce: B64.encode(bytes), expires: now() + 30_000, consumed: false })
+        Ok(Self { host, auth, carrier: carrier.into(), nonce: B64.encode(bytes), expires: now() + 30_000, consumed: false })
     }
     pub fn payload(&self) -> Value { json!({"version":2,"hostId":self.host.id,"publicSpki":self.host.public_spki,"nonce":self.nonce,"expiresAt":self.expires,"carrier":self.carrier}) }
     pub fn remote_auth(&self) -> std::sync::Arc<RemoteAuth> {
@@ -107,4 +107,4 @@ mod tests;
 #[path = "challenge_test_support.rs"]
 mod test_support;
 #[cfg(test)]
-pub(crate) use test_support::signed_test_payload;
+pub(crate) use test_support::{register_signed_test_device, signed_test_payload, signed_test_payload_for};

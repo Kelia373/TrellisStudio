@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use troupe_protocol::ws::{AcpAuthenticateReply, DeviceAuthCapabilities};
 
-use crate::web::auth::session::{state_refusal, DevicePrincipal, RemoteAuth, AUTH_STATUS_REQUEST, DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE, DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE};
+use crate::web::auth::principal::{state_refusal, DevicePrincipal, RemoteAuth, AUTH_STATUS_REQUEST, DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE, DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE};
 use crate::web::presence::PresenceGuard;
 
 use super::super::*;
@@ -209,10 +209,18 @@ fn device_gate_reply(request: &WsRequest, conn: &ConnState) -> Option<WsReply> {
     let auth = conn.remote_auth.as_ref()?;
     let state = auth.live_state(device_id);
     if request.type_ == AUTH_STATUS_REQUEST {
-        return Some(match auth.status_payload(device_id) {
-            Ok(payload) if matches!(state, crate::web::auth::session::LiveDeviceState::Approved | crate::web::auth::session::LiveDeviceState::Pending) => WsReply::ok(request.id.clone(), Some(payload)),
-            _ => WsReply::err_with_code(request.id.clone(), DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE),
-        });
+        if matches!(
+            state,
+            crate::web::auth::principal::LiveDeviceState::Approved
+                | crate::web::auth::principal::LiveDeviceState::Pending
+        ) {
+            return Some(match auth.status_payload(device_id) {
+                Ok(payload) => WsReply::ok(request.id.clone(), Some(payload)),
+                Err(_) => WsReply::err_with_code(request.id.clone(), DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE),
+            });
+        }
+        let (code, message) = state_refusal(state).unwrap_or((DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE));
+        return Some(WsReply::err_with_code(request.id.clone(), code, message));
     }
     if let Some((code, message)) = state_refusal(state) {
         return Some(WsReply::err_with_code(request.id.clone(), code, message));

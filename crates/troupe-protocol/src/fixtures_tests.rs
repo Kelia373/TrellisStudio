@@ -113,7 +113,11 @@ fn every_ws_request_round_trips() {
 /// fixture named `<request>.<case>` is a second reply to the same request.
 fn check_reply_payload(name: &str, label: &str, body: &Value) {
     match name {
+        "authenticate" if body.get("device").is_some() => {
+            drop(round_trip::<DeviceAuthenticateReply>(label, body));
+        }
         "authenticate" => drop(round_trip::<AcpAuthenticateReply>(label, body)),
+        "get_auth_status" => drop(round_trip::<DeviceAuthStatus>(label, body)),
         "subscribe" | "open_persisted_session" => {
             drop(round_trip::<SessionSubscribeReply>(label, body));
         }
@@ -324,6 +328,7 @@ fn every_terminal_reply_round_trips() {
             "attach" => drop(round_trip::<TerminalAttachResult>(&label, &reply.data)),
             "rotate_claim" => drop(round_trip::<RotatedClaim>(&label, &reply.data)),
             "get_git_status" => drop(round_trip::<Option<GitStatus>>(&label, &reply.data)),
+            "get_auth_status" => drop(round_trip::<DeviceAuthStatus>(&label, &reply.data)),
             _ => {}
         }
     }

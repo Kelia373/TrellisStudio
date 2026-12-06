@@ -502,6 +502,15 @@ pub struct DeviceAuthCapabilities {
     pub host_local: bool,
 }
 
+/// A device's own registry state, the only data a pending device may read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthStatus {
+    pub device_id: String,
+    pub approval: DeviceApproval,
+    pub access: DeviceAccess,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAuthenticateReply {

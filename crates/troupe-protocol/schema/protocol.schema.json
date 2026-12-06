@@ -233,10 +233,10 @@
     "AuthDevice": {
       "properties": {
         "access": {
-          "type": "string"
+          "$ref": "#/$defs/DeviceAccess"
         },
         "approval": {
-          "type": "string"
+          "$ref": "#/$defs/DeviceApproval"
         },
         "id": {
           "type": "string"
@@ -501,6 +501,45 @@
       "required": ["sessionId"],
       "type": "object"
     },
+    "DeviceAccess": {
+      "description": "Access a trusted device holds on the host.",
+      "enum": ["view-only", "full-control"],
+      "type": "string"
+    },
+    "DeviceApproval": {
+      "description": "Approval state of a device in the host registry.",
+      "enum": ["pending", "approved", "rejected"],
+      "type": "string"
+    },
+    "DeviceAuthCapabilities": {
+      "description": "The write and host-local capabilities resolved for one authenticated socket.",
+      "properties": {
+        "hostLocal": {
+          "type": "boolean"
+        },
+        "write": {
+          "type": "boolean"
+        }
+      },
+      "required": ["write", "hostLocal"],
+      "type": "object"
+    },
+    "DeviceAuthStatus": {
+      "description": "A device's own registry state, the only data a pending device may read.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/DeviceAccess"
+        },
+        "approval": {
+          "$ref": "#/$defs/DeviceApproval"
+        },
+        "deviceId": {
+          "type": "string"
+        }
+      },
+      "required": ["deviceId", "approval", "access"],
+      "type": "object"
+    },
     "DeviceAuthenticatePayload": {
       "properties": {
         "clientInstanceId": {
@@ -551,11 +590,25 @@
     },
     "DeviceAuthenticateReply": {
       "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/DeviceAuthCapabilities"
+        },
         "device": {
           "$ref": "#/$defs/AuthDevice"
         },
+        "historyMode": {
+          "$ref": "#/$defs/HistoryMode"
+        },
         "host": {
           "$ref": "#/$defs/AuthHost"
+        },
+        "protocolVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runtimePolicy": {
+          "$ref": "#/$defs/AcpRuntimePolicy"
         },
         "version": {
           "format": "uint32",
@@ -563,7 +616,7 @@
           "type": "integer"
         }
       },
-      "required": ["version", "host", "device"],
+      "required": ["version", "host", "device", "capabilities"],
       "type": "object"
     },
     "FsWatchChangeDelta": {
@@ -1987,6 +2040,7 @@
       "description": "A `/terminal/ws` request `type`.",
       "enum": [
         "authenticate",
+        "get_auth_status",
         "spawn",
         "write",
         "command_editor_submit",
@@ -2469,6 +2523,7 @@
         "kill_agent",
         "list_agents",
         "authenticate",
+        "get_auth_status",
         "authenticate_agent",
         "logout_agent",
         "delete_agent_session",

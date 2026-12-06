@@ -1965,37 +1965,31 @@ async fn approved_terminal_device_must_authenticate_again_then_can_spawn() {
     let state = signed_terminal_state(dir.path());
     let (mut pending, pending_task) = serve_carrier(&state);
     let challenge = terminal_auth_challenge(&mut pending).await;
-    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+    let device = crate::web::auth::challenge::register_signed_test_device(
         dir.path(),
-        &challenge["payload"],
         "terminal-approval-device",
         "terminal-approval-credential",
         crate::web::auth::registry::Approval::Pending,
     );
+    let payload = device.payload(&challenge["payload"]);
     pending.send_json(&json!({"id":"auth","type":"authenticate","payload":payload}));
     assert_eq!(terminal_reply(&mut pending, "auth").await["success"], true);
 
-    let registry = crate::web::auth::session::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let registry = crate::web::auth::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     registry
         .approve("terminal-approval-device", crate::web::auth::registry::Access::FullControl)
         .unwrap();
-    pending.send_json(&json!({"id":"spawn","type":"spawn","payload":{"projectId":"pending-project"}}));
+    pending.send_json(&json!({"id":"spawn","type":"spawn","commandId":"pending-spawn-command","payload":{"projectId":"pending-project"}}));
     let denied = terminal_reply(&mut pending, "spawn").await;
     assert_eq!(denied["code"], json!("DEVICE_PENDING"));
     pending_task.abort();
 
     let (mut approved, approved_task) = serve_carrier(&state);
     let challenge = terminal_auth_challenge(&mut approved).await;
-    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
-        dir.path(),
-        &challenge["payload"],
-        "terminal-approval-device",
-        "terminal-approval-credential",
-        crate::web::auth::registry::Approval::Approved,
-    );
+    let payload = device.payload(&challenge["payload"]);
     approved.send_json(&json!({"id":"auth","type":"authenticate","payload":payload}));
     assert_eq!(terminal_reply(&mut approved, "auth").await["success"], true);
-    approved.send_json(&json!({"id":"spawn","type":"spawn","payload":{"projectId":"approved-project"}}));
+    approved.send_json(&json!({"id":"spawn","type":"spawn","commandId":"approved-spawn-command","payload":{"projectId":"approved-project"}}));
     let spawned = terminal_reply(&mut approved, "spawn").await;
     assert_eq!(spawned["success"], true, "{spawned}");
     approved_task.abort();
@@ -2029,15 +2023,15 @@ async fn revoked_terminal_device_fails_next_request_while_second_device_continue
     second.send_json(&json!({"id":"auth-two","type":"authenticate","payload":payload}));
     assert_eq!(terminal_reply(&mut second, "auth-two").await["success"], true);
 
-    let registry = crate::web::auth::session::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    let registry = crate::web::auth::principal::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
     registry.revoke("revoked-terminal-device").unwrap();
-    first.send_json(&json!({"id":"spawn-one","type":"spawn","payload":{"projectId":"revoked-project"}}));
+    first.send_json(&json!({"id":"spawn-one","type":"spawn","commandId":"revoked-spawn-command","payload":{"projectId":"revoked-project"}}));
     let denied = terminal_reply(&mut first, "spawn-one").await;
     assert_eq!(
         denied,
         json!({"id":"spawn-one","success":false,"error":"device authorization was revoked","code":"DEVICE_REVOKED"})
     );
-    second.send_json(&json!({"id":"spawn-two","type":"spawn","payload":{"projectId":"surviving-project"}}));
+    second.send_json(&json!({"id":"spawn-two","type":"spawn","commandId":"surviving-spawn-command","payload":{"projectId":"surviving-project"}}));
     let surviving = terminal_reply(&mut second, "spawn-two").await;
     assert_eq!(surviving["success"], true, "{surviving}");
     first_task.abort();

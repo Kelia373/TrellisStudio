@@ -35,7 +35,7 @@ use troupe_protocol::terminal::{
 use troupe_protocol::{False, True};
 
 use crate::pty::manager::{PtyManager, SpawnOptions};
-use crate::web::auth::session::{state_refusal, DevicePrincipal, RemoteAuth, AUTH_STATUS_REQUEST, DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE, DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE};
+use crate::web::auth::principal::{state_refusal, DevicePrincipal, RemoteAuth, AUTH_STATUS_REQUEST, DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE, DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE};
 use crate::web::capabilities::{terminal_request_is_view, Capabilities, CapabilityPolicy, Carrier};
 use crate::web::connection_runtime::{send_going_away, SocketLease};
 use crate::web::presence::PresenceGuard;
@@ -458,9 +458,19 @@ async fn handle(
         if request.type_ == AUTH_STATUS_REQUEST {
             if let Some((device_id, _, _)) = ctx.principal.as_ref().and_then(|principal| principal.signed_device()) {
                 if let Some(auth) = ctx.remote_auth.as_ref() {
-                    return auth
-                        .status_payload(device_id)
-                        .map_err(|_| (DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE.to_string()));
+                    let state = auth.live_state(device_id);
+                    if matches!(
+                        state,
+                        crate::web::auth::principal::LiveDeviceState::Approved
+                            | crate::web::auth::principal::LiveDeviceState::Pending
+                    ) {
+                        return auth
+                            .status_payload(device_id)
+                            .map_err(|_| (DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE.to_string()));
+                    }
+                    let (code, message) = state_refusal(state)
+                        .unwrap_or((DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE));
+                    return Err((code, message.to_string()));
                 }
             }
         }
