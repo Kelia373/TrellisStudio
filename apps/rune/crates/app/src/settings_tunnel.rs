@@ -61,6 +61,11 @@ impl State {
     pub(crate) fn tunnel_allowed(&self) -> bool {
         self.remote_writes_allowed() && self.about.tunnel.credential_available
     }
+    pub(crate) fn tunnel_tick(&mut self, mut wake_at: impl FnMut(f64)) {
+        let open = self.settings_window().is_some() && self.settings_ui.page == Some("about");
+        self.poll_tunnel(open);
+        if open { wake_at(self.about.tunnel.next_poll.max(self.now + 0.1)); }
+    }
     pub(crate) fn poll_tunnel(&mut self, open: bool) {
         if open && self.now >= self.about.tunnel.next_poll { self.load_tunnel(); }
     }

@@ -229,3 +229,14 @@ fn polling_is_serialized_and_stops_when_closed() {
     s.poll_tunnel(true);
     assert_eq!(s.about.sent.len(), 4);
 }
+
+#[test]
+fn tunnel_tick_requests_runtime_deadline() {
+    let mut s = loaded();
+    s.settings_ui.page = Some("about");
+    s.overlays.open(crate::settings_view::APP);
+    let mut wakes = Vec::new();
+    s.tunnel_tick(|due| wakes.push(due));
+    assert_eq!(wakes, vec![3.0]);
+    assert_eq!(s.about.sent.len(), 2);
+}

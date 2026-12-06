@@ -241,7 +241,7 @@ impl State {
 
     /// Puts a read log on the clipboard.
     pub(crate) fn about_tick(&mut self, tx: &mut Tx) {
-        self.poll_tunnel(self.settings_window().is_some() && self.settings_ui.page == Some("about"));
+        self.tunnel_tick(|due| tx.wake_at(due));
         if let Some(log) = self.about.copy_text.take() {
             tx.copy(log);
             self.toasts.push(self.now, ToastKind::Success, "Log contents copied", None);
