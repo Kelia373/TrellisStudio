@@ -34,6 +34,7 @@ pub fn lan(addr: SocketAddr, interfaces: impl IntoIterator<Item = IpAddr>) -> Ve
     let ips = if addr.ip().is_unspecified() { interfaces.into_iter().collect() } else { vec![addr.ip()] };
     let mut routes = Vec::new();
     for ip in ips {
+        if ip.is_ipv4() != addr.is_ipv4() { continue; }
         if ip.is_loopback() || ip.is_unspecified() || match ip {
             IpAddr::V4(v) => v.is_link_local(),
             IpAddr::V6(v) => (v.segments()[0] & 0xffc0) == 0xfe80,

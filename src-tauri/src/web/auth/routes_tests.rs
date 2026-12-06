@@ -8,6 +8,8 @@ fn listener_addresses_are_normalized_and_classified() {
         "fd7a:115c:a1e0::1".parse().unwrap(), "169.254.1.2".parse().unwrap(),
         "fe80::1".parse().unwrap(), "127.0.0.1".parse().unwrap(),
     ]);
+    let mut routes = routes;
+    routes.extend(lan("[::]:7777".parse().unwrap(), ["fd7a:115c:a1e0::1".parse().unwrap(), "fe80::1".parse().unwrap()]));
     assert_eq!(serde_json::to_value(routes).unwrap(), serde_json::json!([
         {"url":"http://100.64.1.2:7777","kind":"tailnet","source":"advertised"},
         {"url":"http://192.168.1.20:7777","kind":"lan","source":"advertised"},
@@ -42,8 +44,12 @@ fn signed_receipts_advertise_routes_only_after_approval() {
     let mut expected = lan("0.0.0.0:7777".parse().unwrap(), ["192.168.1.20".parse().unwrap()]);
     expected.push(normalized("https://troupe.example.com/path?token=secret#secret", RouteKind::Tunnel).unwrap());
     super::routes::publish_source(2382002, expected);
+    let mut registry = super::registry::DeviceRegistry::load(dir.path()).unwrap();
+    registry.devices.iter_mut().find(|d| d.id == "approved-route").unwrap().access = super::registry::Access::ViewOnly;
+    registry.save(dir.path()).unwrap();
     let payload = device.payload(&challenge.payload());
     let (_, reply) = challenge.authenticate(&payload).unwrap();
+    assert_eq!(serde_json::to_value(&reply).unwrap()["device"]["access"], "view-only");
     let routes = serde_json::to_value(reply).unwrap()["routes"].as_array().unwrap().clone();
     assert!(routes.contains(&serde_json::json!({"url":"http://192.168.1.20:7777","kind":"lan","source":"advertised"})));
     assert!(routes.contains(&serde_json::json!({"url":"https://troupe.example.com","kind":"tunnel","source":"advertised"})));
