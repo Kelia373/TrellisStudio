@@ -182,6 +182,7 @@ async fn web_auth_gate(
                     });
                     return next.run(request).await;
                 }
+                Err("UNAUTHORIZED") => {}
                 Err(code) => {
                     log::warn!("Signed HTTP session request refused: {code}");
                     return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response();
