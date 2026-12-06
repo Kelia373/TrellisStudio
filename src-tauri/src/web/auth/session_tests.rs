@@ -63,3 +63,20 @@ fn successful_signed_exchange_consumes_nonce() {
     assert!(sessions.issue(&payload).is_ok());
     assert_eq!(sessions.issue(&payload).unwrap_err(), "AUTH_REPLAY");
 }
+
+#[test]
+fn one_peer_cannot_exhaust_global_challenge_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = Sessions::default();
+    for _ in 0..32 { sessions.challenge_for(dir.path().into(), "192.0.2.1".parse().unwrap()).unwrap(); }
+    assert_eq!(sessions.challenge_for(dir.path().into(), "192.0.2.1".parse().unwrap()).unwrap_err(), "AUTH_RATE_LIMITED");
+    assert!(sessions.challenge_for(dir.path().into(), "192.0.2.2".parse().unwrap()).is_ok());
+    assert!(crate::web::host_secrets::exposed(&dir.path().join("remote/identity.json")));
+}
+
+#[test]
+fn persisted_legacy_bearer_is_protected_from_file_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::resolve(Some(crate::web::config::BindMode::All), None, dir.path()).unwrap();
+    assert!(crate::web::host_secrets::exposed(&dir.path().join("web-auth-token")));
+}

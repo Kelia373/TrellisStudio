@@ -133,23 +133,23 @@ async fn web_auth_gate(
             Err("METHOD_NOT_ALLOWED")
         } else if request.uri().path().ends_with("/challenge") {
             match challenge_dir.as_ref() {
-                Some(dir) => auth.sessions.challenge(dir.clone()),
+                Some(dir) => auth.sessions.challenge_for(dir.clone(), peer.ip()),
                 None => Err("AUTH_UNAVAILABLE"),
             }
         } else {
-            match axum::body::to_bytes(request.into_body(), 16_384).await {
-                Ok(bytes) => match serde_json::from_slice(&bytes) {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), axum::body::to_bytes(request.into_body(), 16_384)).await {
+                Ok(Ok(bytes)) => match serde_json::from_slice(&bytes) {
                     Ok(payload) => auth.sessions.issue(&payload),
-                    Err(_) => Err("AUTH_INVALID_REQUEST"),
+                    _ => Err("AUTH_INVALID_REQUEST"),
                 },
-                Err(_) => Err("AUTH_INVALID_REQUEST"),
+                _ => Err("AUTH_INVALID_REQUEST"),
             }
         };
         return match result {
             Ok(value) => Json(value).into_response(),
             Err(code) => {
                 log::warn!("Signed HTTP session exchange refused: {code}");
-                (match code { "METHOD_NOT_ALLOWED" => StatusCode::METHOD_NOT_ALLOWED, "REMOTE_POLICY_OFF" => StatusCode::FORBIDDEN, _ => StatusCode::UNAUTHORIZED }, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response()
+                (match code { "AUTH_RATE_LIMITED" => StatusCode::TOO_MANY_REQUESTS, "METHOD_NOT_ALLOWED" => StatusCode::METHOD_NOT_ALLOWED, "REMOTE_POLICY_OFF" => StatusCode::FORBIDDEN, _ => StatusCode::UNAUTHORIZED }, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response()
             },
         };
     }
@@ -186,6 +186,7 @@ async fn web_auth_gate(
                 Ok(device) => {
                     if is_write_request(request.method(), request.uri().path())
                         && (device.access == crate::web::auth::registry::Access::ViewOnly || !capabilities::write_decision_with_policy(peer, flags, host_policy::current(), false).is_allowed()) {
+                        log::warn!("Signed HTTP session write refused: peer={peer} route={}", redact_canvas_path(request.uri().path()));
                         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"success":false,"code":"READ_ONLY","error":"Read only"}))).into_response();
                     }
                     request.extensions_mut().insert(BearerVerified);
@@ -243,7 +244,7 @@ fn is_write_request(method: &axum::http::Method, path: &str) -> bool {
         "/worktree/parse-gitignore" | "/search/content" |
         "/mcp-servers/oauth/status" | "/canvas/read-document" |
         "/api/automations/preview-schedule" | "/api/automation-suggestions/match" |
-        "/server/tunnel/status" | "/log/diagnostics"
+        "/server/tunnel/status" | "/mcp-catalog/install/form"
     ) && !(path.starts_with("/api/automations/") && path.ends_with("/ops/preview"))
 }
 

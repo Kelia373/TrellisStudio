@@ -203,6 +203,7 @@ pub fn resolve(
     configured: Option<WebAuthToken>,
     state_dir: &Path,
 ) -> Result<WebAuthResolution, String> {
+    crate::web::host_secrets::protect(&state_dir.join(WEB_AUTH_TOKEN_FILE));
     if let Some(token) = configured {
         return Ok(WebAuthResolution::Gated {
             auth: { let auth = WebAuth::new(token); let _ = auth.challenge_dir.set(state_dir.to_path_buf()); Arc::new(auth) },

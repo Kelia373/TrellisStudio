@@ -14,22 +14,27 @@ struct Session {
 
 #[derive(Default)]
 pub struct Sessions {
-    challenges: Mutex<HashMap<String, Challenge>>,
+    challenges: Mutex<HashMap<String, (std::net::IpAddr, Challenge)>>,
     sessions: Mutex<Vec<Session>>,
 }
 impl Sessions {
     pub fn challenge(&self, dir: std::path::PathBuf) -> Result<serde_json::Value, &'static str> {
+        self.challenge_for(dir, std::net::Ipv4Addr::LOCALHOST.into())
+    }
+    pub fn challenge_for(&self, dir: std::path::PathBuf, peer: std::net::IpAddr) -> Result<serde_json::Value, &'static str> {
+        let mut challenges = self.challenges.lock();
+        challenges.retain(|_, (_, c)| c.payload()["expiresAt"].as_u64().unwrap_or(0) > now());
+        if challenges.values().filter(|(ip, _)| *ip == peer).count() >= 32 { return Err("AUTH_RATE_LIMITED"); }
+        if challenges.len() >= 1024 { return Err("AUTH_UNAVAILABLE"); }
+        crate::web::host_secrets::protect(&dir.join("remote"));
         let challenge = Challenge::new(dir, "http").map_err(|e| e.code())?;
         let payload = challenge.payload();
-        let mut challenges = self.challenges.lock();
-        challenges.retain(|_, c| c.payload()["expiresAt"].as_u64().unwrap_or(0) > now());
-        if challenges.len() >= 1024 { return Err("AUTH_UNAVAILABLE"); }
-        challenges.insert(payload["nonce"].as_str().unwrap().into(), challenge);
+        challenges.insert(payload["nonce"].as_str().unwrap().into(), (peer, challenge));
         Ok(serde_json::json!({"hostId":payload["hostId"],"nonce":payload["nonce"],"expiresAt":payload["expiresAt"]}))
     }
     pub fn issue(&self, payload: &serde_json::Value) -> Result<serde_json::Value, &'static str> {
         let nonce = payload["nonce"].as_str().ok_or("AUTH_REPLAY")?;
-        let mut challenge = self.challenges.lock().remove(nonce).ok_or("AUTH_REPLAY")?;
+        let (_, mut challenge) = self.challenges.lock().remove(nonce).ok_or("AUTH_REPLAY")?;
         payload["deviceId"].as_str().filter(|id| !id.is_empty()).ok_or("AUTH_INVALID_REQUEST")?;
         let (device, _) = challenge.authenticate(payload).map_err(|e| match e {
             super::challenge::Error::Revoked => "DEVICE_REVOKED",
