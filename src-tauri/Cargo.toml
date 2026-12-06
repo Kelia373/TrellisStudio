@@ -330,6 +330,7 @@ cairo-rs = { version = "0.18", features = ["png"] }
 # (web::auth::open_token_file). Already in the tree transitively.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+nix = { version = "0.31.3", features = ["net"] }
 # Directory-relative (openat/renameat) canvas export writes
 # (acp::host_mcp::canvas_policy). Already in the tree transitively.
 rustix = { version = "1", features = ["fs"] }

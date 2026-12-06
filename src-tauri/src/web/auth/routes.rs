@@ -97,28 +97,18 @@ pub fn interfaces() -> Vec<IpAddr> {
     }
     let mut ips = Vec::new();
     #[cfg(unix)]
-    unsafe {
-        let mut head = std::ptr::null_mut();
-        if libc::getifaddrs(&mut head) == 0 {
-            let mut item = head;
-            while !item.is_null() {
-                let addr = (*item).ifa_addr;
-                if !addr.is_null() && ((*item).ifa_flags & libc::IFF_UP as u32) != 0 {
-                    match (*addr).sa_family as i32 {
-                        libc::AF_INET => {
-                            let v = &*(addr as *const libc::sockaddr_in);
-                            ips.push(IpAddr::V4(std::net::Ipv4Addr::from(v.sin_addr.s_addr.to_ne_bytes())));
-                        }
-                        libc::AF_INET6 => {
-                            let v = &*(addr as *const libc::sockaddr_in6);
-                            ips.push(IpAddr::V6(std::net::Ipv6Addr::from(v.sin6_addr.s6_addr)));
-                        }
-                        _ => {}
-                    }
-                }
-                item = (*item).ifa_next;
+    if let Ok(interfaces) = nix::ifaddrs::getifaddrs() {
+        for interface in interfaces {
+            if !interface.flags.contains(nix::net::if_::InterfaceFlags::IFF_UP) {
+                continue;
             }
-            libc::freeifaddrs(head);
+            if let Some(address) = interface.address {
+                if let Some(v4) = address.as_sockaddr_in() {
+                    ips.push(IpAddr::V4(v4.ip()));
+                } else if let Some(v6) = address.as_sockaddr_in6() {
+                    ips.push(IpAddr::V6(v6.ip()));
+                }
+            }
         }
     }
     #[cfg(windows)]
