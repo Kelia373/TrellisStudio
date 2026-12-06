@@ -561,14 +561,14 @@ async fn pending_ws_device_receives_no_fanout_frames() {
         true
     );
 
-    let renamed = request(
+    let deleted = request(
         &mut approved,
-        "rename-chat",
-        "rename_session",
-        json!({"sessionId":SESSION,"title":"fanout title"}),
+        "delete-chat",
+        "delete_session",
+        json!({"sessionId":SESSION}),
     )
     .await;
-    assert_eq!(renamed["ok"], true, "{renamed}");
+    assert_eq!(deleted["ok"], true, "{deleted}");
     let written = request(
         &mut approved,
         "store-write",
