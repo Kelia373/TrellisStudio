@@ -35,8 +35,8 @@ where
     }));
     match auth {
         Some(auth) => {
-            if let Some(dir) = remote_dir { let _ = auth.challenge_dir.set(dir); }
-            r.layer(middleware::from_fn_with_state((auth, flags, legacy_gate), web_auth_gate))
+            let dir = remote_dir.or_else(|| auth.challenge_dir.get().cloned());
+            r.layer(middleware::from_fn_with_state((auth, flags, legacy_gate, dir), web_auth_gate))
         }
         None => r,
     }
@@ -120,7 +120,7 @@ fn presented_token(request: &Request) -> Option<String> {
 /// body mirrors the `IpcBody` failure shape (`{success, error, code}`) the
 /// renderer's REST helpers parse; the token is never logged or echoed.
 async fn web_auth_gate(
-    State((auth, flags, legacy_gate)): State<(Arc<WebAuth>, capabilities::WriteFlags, bool)>,
+    State((auth, flags, legacy_gate, challenge_dir)): State<(Arc<WebAuth>, capabilities::WriteFlags, bool, Option<std::path::PathBuf>)>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -132,7 +132,7 @@ async fn web_auth_gate(
         } else if request.method() != axum::http::Method::POST {
             Err("METHOD_NOT_ALLOWED")
         } else if request.uri().path().ends_with("/challenge") {
-            match auth.challenge_dir.get() {
+            match challenge_dir.as_ref() {
                 Some(dir) => auth.sessions.challenge(dir.clone()),
                 None => Err("AUTH_UNAVAILABLE"),
             }
