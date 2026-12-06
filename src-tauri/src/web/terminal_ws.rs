@@ -35,6 +35,7 @@ use troupe_protocol::terminal::{
 use troupe_protocol::{False, True};
 
 use crate::pty::manager::{PtyManager, SpawnOptions};
+use crate::web::auth::session::{state_refusal, DevicePrincipal, RemoteAuth, AUTH_STATUS_REQUEST, DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE, DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE};
 use crate::web::capabilities::{terminal_request_is_view, Capabilities, CapabilityPolicy, Carrier};
 use crate::web::connection_runtime::{send_going_away, SocketLease};
 use crate::web::presence::PresenceGuard;
@@ -172,7 +173,12 @@ where
         Some(state.pty.clone()),
     );
 
-    let challenge = match state.web_auth.as_ref().and_then(|a| a.challenge_dir.get()) {
+    let challenge_dir = state
+        .connections
+        .remote_auth_dir()
+        .cloned()
+        .or_else(|| state.web_auth.as_ref().and_then(|auth| auth.challenge_dir.get().cloned()));
+    let challenge = match challenge_dir {
         Some(dir) => match crate::web::auth::challenge::Challenge::new(dir.clone(), "terminal/ws") {
             Ok(c) => {
                 let frame = troupe_protocol::terminal::WebTerminalFrame::AuthChallenge(troupe_protocol::terminal::WebTerminalAuthChallenge { kind: troupe_protocol::terminal::TerminalAuthChallengeTag, payload: serde_json::from_value(c.payload()).expect("valid challenge") });
@@ -188,6 +194,8 @@ where
         authorized: authorized.clone(),
         attaching,
         attachments,
+        principal: None,
+        remote_auth: None,
         // Every connection starts un-authed, gated or not; only a valid
         // `authenticate` handshake flips it.
         authed: false,
@@ -330,6 +338,11 @@ struct ConnectionContext {
     attaching: command_editor::AttachRegistry,
     /// Per-terminal output forwarding attachments (terminal_id -> attachment).
     attachments: HashMap<String, Attachment>,
+    /// The device principal recorded by `authenticate`, distinct from the
+    /// tab-scoped client instance id.
+    principal: Option<DevicePrincipal>,
+    /// Shared in-memory registry of a signed-device socket.
+    remote_auth: Option<Arc<RemoteAuth>>,
     /// Whether this connection has completed a valid `authenticate`
     /// handshake. Every connection starts un-authed, gated or not; only a
     /// valid `authenticate` flips it.
@@ -371,6 +384,21 @@ fn connection_gate(authed: bool, request_type: &str) -> ConnectionGate {
     } else {
         ConnectionGate::Refuse
     }
+}
+
+fn device_gate(request_type: &str, ctx: &ConnectionContext) -> Option<(&'static str, String)> {
+    let (device_id, _, authenticated_approval) = ctx.principal.as_ref()?.signed_device()?;
+    let auth = ctx.remote_auth.as_ref()?;
+    let state = auth.live_state(device_id);
+    if request_type != AUTH_STATUS_REQUEST {
+        if let Some((code, message)) = state_refusal(state) {
+            return Some((code, message.to_string()));
+        }
+        if matches!(authenticated_approval, crate::web::auth::registry::Approval::Pending) {
+            return Some((DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE.to_string()));
+        }
+    }
+    None
 }
 
 impl ConnectionContext {
@@ -426,6 +454,20 @@ async fn handle(
     ctx: &mut ConnectionContext,
 ) -> Result<Value, (&'static str, String)> {
     let gate = connection_gate(ctx.authed, request.type_.as_str());
+    if gate == ConnectionGate::Allow {
+        if request.type_ == AUTH_STATUS_REQUEST {
+            if let Some((device_id, _, _)) = ctx.principal.as_ref().and_then(|principal| principal.signed_device()) {
+                if let Some(auth) = ctx.remote_auth.as_ref() {
+                    return auth
+                        .status_payload(device_id)
+                        .map_err(|_| (DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE.to_string()));
+                }
+            }
+        }
+        if let Some(refusal) = device_gate(request.type_.as_str(), ctx) {
+            return Err(refusal);
+        }
+    }
     // Required-capability check before any handler arm: a view-only
     // connection may attach/read but never mutate (spawn, write, resize,
     // kill, claims).
@@ -504,13 +546,35 @@ async fn handle(
             });
             ctx.authed = true;
             ctx.capabilities = ctx.capability_policy.resolve(!v2 && host_credential);
-            if signed.as_ref().is_some_and(|(device, _)| matches!(device.access, crate::web::auth::registry::Access::ViewOnly)) { ctx.capabilities.write = false; }
-            ctx.presence = Some(
-                state
-                    .relay
-                    .presence()
-                    .register(&identity, Carrier::TerminalWs),
-            );
+            let pending_signed = signed.as_ref().is_some_and(|(device, _)| {
+                matches!(device.approval, crate::web::auth::registry::Approval::Pending)
+            });
+            if signed.as_ref().is_some_and(|(device, _)| matches!(device.access, crate::web::auth::registry::Access::ViewOnly)) || pending_signed {
+                ctx.capabilities.write = false;
+                ctx.capabilities.host_local = false;
+            }
+            ctx.principal = Some(if let Some((device, _)) = &signed {
+                DevicePrincipal::Device {
+                    device_id: device.id.clone(),
+                    access: device.access.clone(),
+                    approval: device.approval.clone(),
+                }
+            } else if host_credential {
+                DevicePrincipal::HostLocal { device_id: identity.device_id.clone() }
+            } else {
+                DevicePrincipal::Legacy { device_id: identity.device_id.clone() }
+            });
+            if signed.is_some() {
+                ctx.remote_auth = ctx.challenge.as_ref().map(|challenge| challenge.remote_auth());
+            }
+            if !pending_signed {
+                ctx.presence = Some(
+                    state
+                        .relay
+                        .presence()
+                        .register(&identity, Carrier::TerminalWs),
+                );
+            }
             let identity = ctx.identity.insert(identity);
             info!(
                 "[terminal-ws] connection authenticated device_id={} client_instance_id={}",
@@ -518,8 +582,11 @@ async fn handle(
                 ClientIdentity::log_label(&identity.client_instance_id)
             );
             Ok(signed.map(|(_, mut reply)| {
-                reply["capabilities"] = json!({"write":ctx.capabilities.write,"hostLocal":ctx.capabilities.host_local});
-                reply
+                reply.capabilities = troupe_protocol::ws::DeviceAuthCapabilities {
+                    write: ctx.capabilities.write,
+                    host_local: ctx.capabilities.host_local,
+                };
+                serde_json::to_value(reply).expect("signed authenticate reply serializes")
             }).unwrap_or_else(|| json!({})))
         }
         ConnectionGate::Allow => match request.type_.as_str() {

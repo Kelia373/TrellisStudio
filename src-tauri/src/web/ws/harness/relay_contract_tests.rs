@@ -299,3 +299,158 @@ async fn registry_signed_authentication_succeeds() {
     expected["protocolVersion"] = json!(7);
     assert_eq!(request(&mut wire, "signed", "authenticate", payload).await, json!({"id":"signed","ok":true,"payload":expected}));
 }
+
+fn signed_host(dir: &std::path::Path) -> Host {
+    let mut host = completing_host();
+    let gate = crate::web::auth::WebAuth::new(crate::web::auth::WebAuthToken::new("legacy-token").unwrap());
+    gate.challenge_dir.set(dir.to_path_buf()).unwrap();
+    host.state.web_auth = Some(Arc::new(gate));
+    host
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_ws_device_gets_only_receipt_and_approval_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = signed_host(dir.path());
+    let mut wire = Peer::open(&host);
+    let challenge = wire.wait_event("authChallenge").await;
+    let (payload, mut expected) = crate::web::auth::challenge::signed_test_payload_for(
+        dir.path(),
+        &challenge["payload"],
+        "pending-device",
+        "pending-credential",
+        crate::web::auth::registry::Approval::Pending,
+    );
+    expected["capabilities"] = json!({"write":false,"hostLocal":false});
+    expected["historyMode"] = json!("live_only");
+    expected["runtimePolicy"] = serde_json::to_value(crate::web::ws::resolved_runtime_policy()).unwrap();
+    expected["protocolVersion"] = json!(7);
+    let receipt = request(&mut wire, "pending-auth", "authenticate", payload).await;
+    assert_eq!(receipt, json!({"id":"pending-auth","ok":true,"payload":expected}));
+
+    let status = request(
+        &mut wire,
+        "approval",
+        crate::web::auth::session::AUTH_STATUS_REQUEST,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        json!({"id":"approval","ok":true,"payload":{"deviceId":"pending-device","approval":"pending","access":"full-control"}})
+    );
+    let denied = request(&mut wire, "sub", "subscribe", json!({"sessionId":SESSION})).await;
+    assert_eq!(
+        denied,
+        json!({"id":"sub","ok":false,"err":{"code":"DEVICE_PENDING","message":"device is waiting for approval"}})
+    );
+    wire.read_for(Duration::from_millis(100)).await;
+    assert_eq!(
+        arrivals(&wire),
+        [
+            "event:auth_required",
+            "event:authChallenge",
+            "reply:pending-auth",
+            "reply:approval",
+            "reply:sub",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn approved_ws_device_must_authenticate_again_then_receives_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = signed_host(dir.path());
+    let mut pending_wire = Peer::open(&host);
+    let challenge = pending_wire.wait_event("authChallenge").await;
+    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+        dir.path(),
+        &challenge["payload"],
+        "approval-device",
+        "approval-credential",
+        crate::web::auth::registry::Approval::Pending,
+    );
+    assert_eq!(request(&mut pending_wire, "pending-auth", "authenticate", payload).await["ok"], true);
+
+    let registry = crate::web::auth::session::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    registry
+        .approve("approval-device", crate::web::auth::registry::Access::FullControl)
+        .unwrap();
+    let still_pending = request(&mut pending_wire, "sub", "subscribe", json!({"sessionId":SESSION})).await;
+    assert_eq!(still_pending["err"]["code"], json!("DEVICE_PENDING"));
+
+    let mut approved_wire = Peer::open(&host);
+    let challenge = approved_wire.wait_event("authChallenge").await;
+    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+        dir.path(),
+        &challenge["payload"],
+        "approval-device",
+        "approval-credential",
+        crate::web::auth::registry::Approval::Approved,
+    );
+    assert_eq!(request(&mut approved_wire, "approved-auth", "authenticate", payload).await["ok"], true);
+    let subscribed = request(&mut approved_wire, "sub", "subscribe", json!({"sessionId":SESSION})).await;
+    assert_eq!(subscribed["ok"], true, "{subscribed}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoked_ws_device_fails_next_request_while_second_device_continues() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = signed_host(dir.path());
+    let mut first = Peer::open(&host);
+    let challenge = first.wait_event("authChallenge").await;
+    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+        dir.path(),
+        &challenge["payload"],
+        "revoked-device",
+        "first-credential",
+        crate::web::auth::registry::Approval::Approved,
+    );
+    assert_eq!(request(&mut first, "auth-one", "authenticate", payload).await["ok"], true);
+
+    let mut second = Peer::open(&host);
+    let challenge = second.wait_event("authChallenge").await;
+    let (payload, _) = crate::web::auth::challenge::signed_test_payload_for(
+        dir.path(),
+        &challenge["payload"],
+        "surviving-device",
+        "second-credential",
+        crate::web::auth::registry::Approval::Approved,
+    );
+    assert_eq!(request(&mut second, "auth-two", "authenticate", payload).await["ok"], true);
+
+    let registry = crate::web::auth::session::RemoteAuth::shared(dir.path().to_path_buf()).unwrap();
+    registry.revoke("revoked-device").unwrap();
+    let denied = request(
+        &mut first,
+        "cursor-one",
+        "get_session_cursor",
+        json!({"sessionId":SESSION}),
+    )
+    .await;
+    assert_eq!(
+        denied,
+        json!({"id":"cursor-one","ok":false,"err":{"code":"DEVICE_REVOKED","message":"device authorization was revoked"}})
+    );
+    let surviving = request(
+        &mut second,
+        "cursor-two",
+        "get_session_cursor",
+        json!({"sessionId":SESSION}),
+    )
+    .await;
+    assert_eq!(surviving["ok"], true, "{surviving}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ungated_loopback_ws_host_sends_auth_challenge() {
+    let mut host = completing_host();
+    let dir = tempfile::tempdir().unwrap();
+    host.state.connections = crate::web::connection_runtime::ConnectionRuntime::default()
+        .with_remote_auth_dir(dir.path().to_path_buf());
+    let mut wire = Peer::open(&host);
+    let challenge = wire.wait_event("authChallenge").await;
+    assert_eq!(challenge["type"], json!("authChallenge"));
+    assert_eq!(challenge["payload"]["carrier"], json!("ws"));
+    assert_eq!(challenge["payload"]["hostId"].as_str().unwrap().len(), 36);
+}

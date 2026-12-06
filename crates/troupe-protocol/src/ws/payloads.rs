@@ -469,12 +469,37 @@ pub struct AuthHost {
     pub generation: u64,
 }
 
+wire_enum! {
+    /// Access a trusted device holds on the host.
+    pub enum DeviceAccess {
+        ViewOnly = "view-only",
+        FullControl = "full-control",
+    }
+}
+
+wire_enum! {
+    /// Approval state of a device in the host registry.
+    pub enum DeviceApproval {
+        Pending = "pending",
+        Approved = "approved",
+        Rejected = "rejected",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthDevice {
     pub id: String,
-    pub approval: String,
-    pub access: String,
+    pub approval: DeviceApproval,
+    pub access: DeviceAccess,
+}
+
+/// The write and host-local capabilities resolved for one authenticated socket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAuthCapabilities {
+    pub write: bool,
+    pub host_local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -483,4 +508,11 @@ pub struct DeviceAuthenticateReply {
     pub version: u32,
     pub host: AuthHost,
     pub device: AuthDevice,
+    pub capabilities: DeviceAuthCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_mode: Option<HistoryMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_policy: Option<AcpRuntimePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
 }

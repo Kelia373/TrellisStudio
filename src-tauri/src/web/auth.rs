@@ -765,3 +765,4 @@ pub mod challenge;
 pub mod identity;
 pub mod registry;
 pub mod persistence;
+pub mod session;

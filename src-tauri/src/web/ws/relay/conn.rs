@@ -8,8 +8,9 @@
 
 use std::sync::OnceLock;
 
-use troupe_protocol::ws::AcpAuthenticateReply;
+use troupe_protocol::ws::{AcpAuthenticateReply, DeviceAuthCapabilities};
 
+use crate::web::auth::session::{state_refusal, DevicePrincipal, RemoteAuth, AUTH_STATUS_REQUEST, DEVICE_PENDING_CODE, DEVICE_PENDING_MESSAGE, DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE};
 use crate::web::presence::PresenceGuard;
 
 use super::super::*;
@@ -98,6 +99,11 @@ pub(in crate::web::ws) struct ConnState {
     pub(in crate::web::ws) browser_principal: Arc<OnceLock<String>>,
     /// Capabilities resolved at `authenticate`, plus the connection's id.
     pub(in crate::web::ws) access: ConnectionAccess,
+    /// The device principal recorded by `authenticate`, distinct from the
+    /// tab-scoped client instance id.
+    pub(in crate::web::ws) principal: Option<DevicePrincipal>,
+    /// Shared in-memory registry of a signed-device socket.
+    pub(in crate::web::ws) remote_auth: Option<Arc<RemoteAuth>>,
     /// Registered subscriptions, shared with request tasks and the cleanup.
     pub(in crate::web::ws) subscriptions: Arc<Subscriptions>,
     /// Device presence, held for the connection's life: dropped with the read
@@ -116,6 +122,8 @@ impl ConnState {
             identity: Arc::new(OnceLock::new()),
             browser_principal: Arc::new(OnceLock::new()),
             access,
+            principal: None,
+            remote_auth: None,
             subscriptions,
             presence: None,
             challenge: None,
@@ -192,6 +200,33 @@ impl HandlerEnv {
     }
 }
 
+/// The registry-backed device gate. It runs before capabilities on every
+/// post-auth request: a device that authenticated while pending keeps the
+/// approval-only channel until it authenticates again, and an approved device
+/// is refused on the first request after its registry entry loses approval.
+fn device_gate_reply(request: &WsRequest, conn: &ConnState) -> Option<WsReply> {
+    let (device_id, _, authenticated_approval) = conn.principal.as_ref()?.signed_device()?;
+    let auth = conn.remote_auth.as_ref()?;
+    let state = auth.live_state(device_id);
+    if request.type_ == AUTH_STATUS_REQUEST {
+        return Some(match auth.status_payload(device_id) {
+            Ok(payload) if matches!(state, crate::web::auth::session::LiveDeviceState::Approved | crate::web::auth::session::LiveDeviceState::Pending) => WsReply::ok(request.id.clone(), Some(payload)),
+            _ => WsReply::err_with_code(request.id.clone(), DEVICE_REVOKED_CODE, DEVICE_REVOKED_MESSAGE),
+        });
+    }
+    if let Some((code, message)) = state_refusal(state) {
+        return Some(WsReply::err_with_code(request.id.clone(), code, message));
+    }
+    if matches!(authenticated_approval, crate::web::auth::registry::Approval::Pending) {
+        return Some(WsReply::err_with_code(
+            request.id.clone(),
+            DEVICE_PENDING_CODE,
+            DEVICE_PENDING_MESSAGE,
+        ));
+    }
+    None
+}
+
 /// Route one text frame. Pre-auth, only `authenticate` is served (inline: it
 /// awaits nothing slow). Post-auth the frame is validated here — the
 /// required-capability check runs before any handler — and handed to the
@@ -218,6 +253,9 @@ pub(in crate::web::ws) async fn dispatch_connection_text(
     };
     if !conn.authed {
         let reply = pre_auth_reply(&request, conn, env);
+        return env.out_tx.reply(reply).await;
+    }
+    if let Some(reply) = device_gate_reply(&request, conn) {
         return env.out_tx.reply(reply).await;
     }
     // A view-only connection is refused every mutation before any handler
@@ -418,11 +456,31 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     );
     // Capabilities are resolved ONCE, here (carrier + deployment flags + peer
     // + the host-local credential), and the device joins presence.
-    conn.access.grant(!v2 && host_credential_accepted(request, env));
+    let host_credential = !v2 && host_credential_accepted(request, env);
+    conn.access.grant(host_credential);
+    let pending_signed = signed.as_ref().is_some_and(|(device, _)| {
+        matches!(device.approval, crate::web::auth::registry::Approval::Pending)
+    });
     if let Some((device, _)) = &signed {
-        conn.access.restrict_device(matches!(device.access, crate::web::auth::registry::Access::ViewOnly));
+        conn.access.restrict_device(
+            matches!(device.access, crate::web::auth::registry::Access::ViewOnly) || pending_signed,
+        );
     }
     let caps = conn.access.capabilities();
+    conn.principal = Some(if let Some((device, _)) = &signed {
+        DevicePrincipal::Device {
+            device_id: device.id.clone(),
+            access: device.access.clone(),
+            approval: device.approval.clone(),
+        }
+    } else if caps.host_local || conn.access.carrier() == Carrier::Ipc {
+        DevicePrincipal::HostLocal { device_id: validated.device_id.clone() }
+    } else {
+        DevicePrincipal::Legacy { device_id: validated.device_id.clone() }
+    });
+    if signed.is_some() {
+        conn.remote_auth = conn.challenge.as_ref().map(|challenge| challenge.remote_auth());
+    }
     let principal = if !caps.write {
         "remote-read-only"
     } else if caps.host_local {
@@ -436,20 +494,22 @@ fn pre_auth_reply(request: &WsRequest, conn: &mut ConnState, env: &HandlerEnv) -
     if conn.access.capabilities().host_local {
         claim_desktop_import(env.store.as_ref(), &validated);
     }
-    conn.presence = Some(
-        env.relay
-            .presence()
-            .register(&validated, conn.access.carrier()),
-    );
+    if !pending_signed {
+        conn.presence = Some(
+            env.relay
+                .presence()
+                .register(&validated, conn.access.carrier()),
+        );
+    }
     // First authenticate wins; the connection is authed from here on.
     let _ = conn.identity.set(validated);
     conn.authed = true;
     if let Some((_, mut reply)) = signed {
-        reply["capabilities"] = json!({"write":caps.write,"hostLocal":caps.host_local});
-        reply["historyMode"] = json!(env.history_mode);
-        reply["runtimePolicy"] = json!(resolved_runtime_policy());
-        reply["protocolVersion"] = json!(WS_PROTOCOL_VERSION);
-        return WsReply::ok(id, Some(reply));
+        reply.capabilities = DeviceAuthCapabilities { write: caps.write, host_local: caps.host_local };
+        reply.history_mode = Some(env.history_mode);
+        reply.runtime_policy = Some(resolved_runtime_policy());
+        reply.protocol_version = Some(WS_PROTOCOL_VERSION);
+        return ok_with_payload(id, &reply);
     }
     ok_with_payload(
         id,

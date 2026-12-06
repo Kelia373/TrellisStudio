@@ -3,7 +3,8 @@ use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use super::{identity::HostIdentity, registry::{Approval, Credential, Device, DeviceRegistry}};
+use super::{identity::HostIdentity, registry::{Access, Approval, Credential, Device, DeviceRegistry}, session::RemoteAuth};
+use troupe_protocol::ws::{AuthDevice, AuthHost, DeviceAccess, DeviceApproval, DeviceAuthCapabilities, DeviceAuthenticateReply};
 
 const SPKI_PREFIX: &[u8] = &[48,89,48,19,6,7,42,134,72,206,61,2,1,6,8,42,134,72,206,61,3,1,7,3,66,0];
 #[derive(Debug, PartialEq, Eq)]
@@ -21,20 +22,45 @@ pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNI
 pub fn transcript(host: &str, carrier: &str, nonce: &str, secret: &str, key: &str) -> String {
     format!("troupe-auth-v2\n{host}\n{carrier}\n{nonce}\n{}\n{}", B64.encode(Sha256::digest(secret.as_bytes())), B64.encode(Sha256::digest(key.as_bytes())))
 }
-pub struct Challenge { host: HostIdentity, dir: PathBuf, carrier: String, nonce: String, expires: u64, consumed: bool }
+pub struct Challenge { host: HostIdentity, auth: std::sync::Arc<RemoteAuth>, dir: PathBuf, carrier: String, nonce: String, expires: u64, consumed: bool }
 impl Challenge {
     pub fn new(dir: PathBuf, carrier: &str) -> Result<Self, Error> {
-        let host = HostIdentity::load_or_create(&dir, "Troupe").map_err(|_| Error::Unavailable)?;
+        let auth = RemoteAuth::shared(dir.clone()).map_err(|_| Error::Unavailable)?;
+        let host = auth.host().clone();
         let mut bytes = [0; 32];
         getrandom::getrandom(&mut bytes).map_err(|_| Error::Unavailable)?;
-        Ok(Self { host, dir, carrier: carrier.into(), nonce: B64.encode(bytes), expires: now() + 30_000, consumed: false })
+        Ok(Self { host, auth, dir, carrier: carrier.into(), nonce: B64.encode(bytes), expires: now() + 30_000, consumed: false })
     }
     pub fn payload(&self) -> Value { json!({"version":2,"hostId":self.host.id,"publicSpki":self.host.public_spki,"nonce":self.nonce,"expiresAt":self.expires,"carrier":self.carrier}) }
-    pub fn authenticate(&mut self, payload: &Value) -> Result<(Device, Value), Error> {
-        let registry = DeviceRegistry::load(&self.dir).map_err(|_| Error::Unavailable)?;
-        if registry.identity_generation != self.host.generation || registry.host_id != self.host.id { return Err(Error::Unavailable); }
-        let device = self.verify(payload, &registry, now())?;
-        let reply = json!({"version":2,"host":{"id":self.host.id,"displayName":self.host.display_name,"publicSpki":self.host.public_spki,"generation":self.host.generation},"device":{"id":device.id,"approval":device.approval,"access":device.access}});
+    pub fn remote_auth(&self) -> std::sync::Arc<RemoteAuth> {
+        std::sync::Arc::clone(&self.auth)
+    }
+
+    pub fn authenticate(&mut self, payload: &Value) -> Result<(Device, DeviceAuthenticateReply), Error> {
+        self.auth.refresh().map_err(|_| Error::Unavailable)?;
+        let auth = std::sync::Arc::clone(&self.auth);
+        let device = auth.with_registry(|registry| {
+            if registry.identity_generation != self.host.generation || registry.host_id != self.host.id { return Err(Error::Unavailable); }
+            self.verify(payload, registry, now())
+        })?;
+        let reply = DeviceAuthenticateReply {
+            version: 2,
+            host: AuthHost {
+                id: self.host.id.clone(),
+                display_name: self.host.display_name.clone(),
+                public_spki: self.host.public_spki.clone(),
+                generation: self.host.generation,
+            },
+            device: AuthDevice {
+                id: device.id.clone(),
+                approval: wire_approval(&device.approval),
+                access: wire_access(&device.access),
+            },
+            capabilities: DeviceAuthCapabilities { write: false, host_local: false },
+            history_mode: None,
+            runtime_policy: None,
+            protocol_version: None,
+        };
         Ok((device, reply))
     }
     fn verify(&mut self, p: &Value, registry: &DeviceRegistry, time: u64) -> Result<Device, Error> {
@@ -45,7 +71,7 @@ impl Challenge {
         let secret = p["credential"].as_str().filter(|s| !s.is_empty()).ok_or(Error::UnknownCredential)?;
         let device = registry.devices.iter().find(|d| Credential::verify(secret, &d.credential_hash)).ok_or(Error::UnknownCredential)?;
         if device.revoked { return Err(Error::Revoked); }
-        if !matches!(device.approval, Approval::Approved) { return Err(Error::NotApproved); }
+        if matches!(device.approval, Approval::Rejected) { return Err(Error::NotApproved); }
         let key = p["publicSpki"].as_str().ok_or(Error::InvalidKey)?;
         let der = B64.decode(key).map_err(|_| Error::InvalidKey)?;
         if der.len() != 91 || !der.starts_with(SPKI_PREFIX) || der[26] != 4 { return Err(Error::InvalidKey); }
@@ -58,6 +84,21 @@ impl Challenge {
         Ok(device.clone())
     }
 }
+fn wire_access(access: &Access) -> DeviceAccess {
+    match access {
+        Access::ViewOnly => DeviceAccess::ViewOnly,
+        Access::FullControl => DeviceAccess::FullControl,
+    }
+}
+
+fn wire_approval(approval: &Approval) -> DeviceApproval {
+    match approval {
+        Approval::Pending => DeviceApproval::Pending,
+        Approval::Approved => DeviceApproval::Approved,
+        Approval::Rejected => DeviceApproval::Rejected,
+    }
+}
+
 #[cfg(test)]
 #[path = "challenge_tests.rs"]
 mod tests;

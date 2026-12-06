@@ -13,6 +13,7 @@
 //! awaits every lease and aborts what ignores the close.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message};
@@ -147,6 +148,10 @@ pub struct ConnectionRuntime {
     /// Consecutive failed outbound enqueues before a slow peer is closed
     /// (`ServerConfig::overflow_tolerance`).
     pub overflow_tolerance: usize,
+    /// State directory of the signed remote-device authenticator. Kept as a
+    /// path so creating a runtime never writes identity state; each socket
+    /// opens the shared in-memory service when it issues its challenge.
+    remote_auth_dir: Option<PathBuf>,
 }
 
 impl ConnectionRuntime {
@@ -155,6 +160,7 @@ impl ConnectionRuntime {
     #[must_use]
     pub fn from_config(cfg: &crate::web::ServerConfig) -> Self {
         Self::new(cfg.overflow_tolerance)
+            .with_remote_auth_dir(cfg.service_account_state_dir())
     }
 
     #[must_use]
@@ -162,7 +168,19 @@ impl ConnectionRuntime {
         Self {
             shutdown: HostShutdown::default(),
             overflow_tolerance,
+            remote_auth_dir: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_remote_auth_dir(mut self, dir: PathBuf) -> Self {
+        self.remote_auth_dir = Some(dir);
+        self
+    }
+
+    #[must_use]
+    pub fn remote_auth_dir(&self) -> Option<&PathBuf> {
+        self.remote_auth_dir.as_ref()
     }
 }
 
