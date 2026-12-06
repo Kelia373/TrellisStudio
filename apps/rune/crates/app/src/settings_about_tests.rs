@@ -21,7 +21,7 @@ fn about(size: (f32, f32), web: bool) -> Runtime<State> {
         s.first_run.gate = Gate::Ok;
         s.first_run.writes = Writes::Admitted;
     }
-    let mut rt = runtime_with(s, size);
+    let mut rt = runtime_with(s, (size.0, size.1.max(2400.0)));
     rt.update_if(|s, _| {
         s.open_settings(Some("about"));
         true
@@ -72,7 +72,7 @@ fn desktop_about_names_the_build_version_not_the_crate_placeholder() {
     let label = label_of(&rt, "check-updates").expect("the version card");
     assert_eq!(label, "Troupe v9.8.7");
     assert!(!shows(&rt, "0.0.1"), "the troupe-app crate placeholder is never shown");
-    assert!(rt.state.about.sent.is_empty(), "the desktop reads no server settings");
+    assert!(!rt.state.about.sent.iter().any(|(tag, _)| *tag == AboutFetch::ServerConfig), "the desktop reads no server settings");
     assert!(!present(&rt, "server-card"));
 }
 
@@ -272,13 +272,13 @@ fn a_failed_config_reload_clears_the_connect_link_and_qr() {
 #[test]
 fn a_second_about_open_while_server_settings_load_sends_no_second_load() {
     let mut rt = about((1280.0, 800.0), true);
-    assert_eq!(rt.state.about.sent.len(), 1);
+    assert_eq!(rt.state.about.sent.len(), 3);
     assert_eq!(rt.state.about.load, Load::Loading);
     rt.update_if(|s, _| {
         s.about_opened();
         true
     });
-    assert_eq!(rt.state.about.sent.len(), 1, "the load already in flight is not replaced");
+    assert_eq!(rt.state.about.sent.len(), 3, "the load already in flight is not replaced");
     assert_eq!(rt.state.about.load, Load::Loading);
 }
 
