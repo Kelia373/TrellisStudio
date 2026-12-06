@@ -201,6 +201,13 @@ impl Listeners {
     }
 
     fn status_with(&self, lan: Option<&Lan>) -> ListenersStatus {
+        let mut routes = lan.map(|lan| auth::routes::lan(lan.addr, auth::routes::interfaces())).unwrap_or_default();
+        let external_url = self.external_url();
+        if let Some(url) = external_url.clone() {
+            let kind = if external_url.is_some() { troupe_protocol::ws::RouteKind::Custom } else { troupe_protocol::ws::RouteKind::Tunnel };
+            routes.extend(auth::routes::normalized(&url, kind));
+        }
+        auth::routes::publish_source(self as *const Self as usize, routes);
         let tunnel = self.tunnel.status();
         let external = self.external_url();
         let external_enabled = external.is_some();
@@ -505,6 +512,7 @@ impl Listeners {
         self.set_external_url(None);
         let _ = self.tunnel.stop().await;
         close_previews();
+        auth::routes::publish_source(self as *const Self as usize, Vec::new());
     }
 }
 

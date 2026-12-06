@@ -632,6 +632,8 @@ impl RemoteServerState {
             tunnel_dead: None,
             tunnel_watchdog: None,
         });
+        drop(slot);
+        self.publish_routes();
         Ok(status)
     }
 
@@ -643,6 +645,7 @@ impl RemoteServerState {
     /// live agents survive a shared-live toggle-off.
     pub async fn stop(&self) -> Result<RemoteStatus, String> {
         let server = { self.inner.lock().unwrap().take() };
+        self.publish_routes();
         match server {
             Some(mut server) => {
                 // Abort the cloudflared watchdog so the owned child is reaped
@@ -748,15 +751,20 @@ impl RemoteServerState {
                     // reaped via its `kill_on_drop`. Owning the child in a task
                     // (not in `RemoteServer`) keeps `status()` sync — no
                     // `try_wait`-across-`.await` + no `!Send` MutexGuard hazard.
+                    let route_key = self as *const Self as usize;
+                    let lan_routes = crate::web::auth::routes::lan(server.addr, crate::web::auth::routes::interfaces());
                     let watchdog = tokio::spawn(async move {
                         let mut child = child;
                         let _ = child.wait().await;
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        crate::web::auth::routes::publish_source(route_key, lan_routes);
                     });
                     server.tunnel_dead = Some(dead_flag);
                     server.tunnel_watchdog = Some(watchdog);
                 }
                 server.tunnel_url = Some(url);
+                drop(slot);
+                self.publish_routes();
                 Ok(())
             }
             _ => {
@@ -769,10 +777,24 @@ impl RemoteServerState {
         }
     }
 
+    fn publish_routes(&self) {
+        let public_url = self.current_public_url();
+        let slot = self.inner.lock().unwrap();
+        let mut routes = Vec::new();
+        if let Some(server) = slot.as_ref().filter(|s| s.listener_live()) {
+            routes.extend(crate::web::auth::routes::lan(server.addr, crate::web::auth::routes::interfaces()));
+            if !server.tunnel_child_dead() {
+                if let Some(url) = &public_url {
+                    routes.extend(crate::web::auth::routes::normalized(url, troupe_protocol::ws::RouteKind::Tunnel));
+                }
+            }
+        }
+        crate::web::auth::routes::publish_source(self as *const Self as usize, routes);
+    }
+
     /// The bare public URL currently attached to the running server, without
     /// the share-token fragment. Used by host-local callers that need the
     /// stable remote destination rather than the copyable share link.
-    #[allow(dead_code)]
     pub fn current_public_url(&self) -> Option<String> {
         self.inner
             .lock()

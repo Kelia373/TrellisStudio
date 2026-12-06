@@ -51,6 +51,7 @@ impl Challenge {
             self.verify(payload, registry, now())
         })?;
         let reply = DeviceAuthenticateReply {
+            routes: if device.approval == Approval::Approved { Some(super::routes::current()) } else { None },
             version: 2,
             host: AuthHost {
                 id: self.host.id.clone(),
