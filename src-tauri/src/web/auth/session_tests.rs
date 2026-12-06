@@ -29,8 +29,11 @@ fn pending_cannot_issue_and_expired_session_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = Sessions::default();
     assert_eq!(issue(&sessions, dir.path(), "pending", Approval::Pending).unwrap_err(), "DEVICE_PENDING");
+    let before = now();
     let session = issue(&sessions, dir.path(), "approved", Approval::Approved).unwrap();
+    let after = now();
     let expiry = session["expiresAt"].as_u64().unwrap();
+    assert!(expiry >= before + 300_000 && expiry <= after + 300_000);
     let token = session["session"].as_str().unwrap();
     assert_eq!(sessions.resolve_at(token, expiry - 1).unwrap().id, "approved");
     assert_eq!(sessions.resolve_at(token, expiry).unwrap_err(), "AUTH_EXPIRED");

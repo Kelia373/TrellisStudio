@@ -127,8 +127,8 @@ async fn web_auth_gate(
     if matches!(request.uri().path(), "/api/auth/session/challenge" | "/api/auth/session") {
         let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|p| p.0)
             .unwrap_or_else(|| SocketAddr::from(([127,0,0,1],0)));
-        let result = if !host_policy::token_auth_allowed(peer, capabilities::names_a_proxy(request.headers())) {
-            Err("REMOTE_POLICY_OFF")
+        let result = if let Err(code) = session_admission(peer, capabilities::names_a_proxy(request.headers()), host_policy::current()) {
+            Err(code)
         } else if request.method() != axum::http::Method::POST {
             Err("METHOD_NOT_ALLOWED")
         } else if request.uri().path().ends_with("/challenge") {
@@ -229,6 +229,11 @@ async fn web_auth_gate(
 }
 
 
+
+fn session_admission(peer: SocketAddr, proxied: bool, policy: host_policy::RemotePolicy) -> Result<(), &'static str> {
+    if host_policy::token_auth_allowed_for_origin(peer, proxied, policy) { Ok(()) }
+    else { Err(host_policy::REMOTE_POLICY_OFF_CODE) }
+}
 
 // These read APIs use POST to carry structured queries. New POST routes fail
 // closed as writes until their read-only behavior is explicitly classified.

@@ -52,6 +52,7 @@ async fn sessions_read_write_revoke_and_preserve_legacy() {
 
 #[test]
 fn policy_off_refuses_remote_session_admission() {
+    assert_eq!(session_admission("192.0.2.1:8080".parse().unwrap(), false, host_policy::RemotePolicy::Off), Err("REMOTE_POLICY_OFF"));
     assert!(!host_policy::token_auth_allowed_for_origin(
         "192.0.2.1:8080".parse().unwrap(), false, host_policy::RemotePolicy::Off,
     ));
