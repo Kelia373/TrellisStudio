@@ -99,7 +99,7 @@ pub fn interfaces() -> Vec<IpAddr> {
         let mut bytes = 15000u32;
         for _ in 0..3 {
             // u64 storage supplies the alignment required by the adapter list.
-            let mut buffer = vec![0u64; (bytes as usize + 7) / 8];
+            let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
             let head = buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
             let result = GetAdaptersAddresses(AF_UNSPEC as u32, 0, std::ptr::null(), head, &mut bytes);
             if result == 111 { continue; } // ERROR_BUFFER_OVERFLOW: interfaces changed.

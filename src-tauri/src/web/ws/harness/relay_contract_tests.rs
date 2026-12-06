@@ -644,7 +644,7 @@ async fn route_updates_reach_approved_signed_devices_only() {
         &json!({"url":"https://troupe.example.com","kind":"tunnel","source":"advertised"}));
     listeners.start_tunnel(Some(crate::remote::TunnelMode::External { url: "https://external.example.com".into() })).await.unwrap();
     while approved.events_of("routes.changed").len() < 2 { approved.next_frame().await.unwrap(); }
-    let external = approved.events_of("routes.changed").last().unwrap().clone();
+    let external = approved.events_of("routes.changed").last().copied().unwrap().clone();
     assert!(external["payload"]["routes"].as_array().unwrap().contains(&json!({"url":"https://external.example.com","kind":"custom","source":"advertised"})));
     request(&mut pending, "status-route", "get_auth_status", json!({})).await;
     let mut expected = baseline;
