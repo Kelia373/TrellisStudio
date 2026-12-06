@@ -374,5 +374,19 @@
         }
       ]
     }
+  },
+  "routes.changed": {
+    "sid": null,
+    "seq": 0,
+    "type": "routes.changed",
+    "payload": {
+      "routes": [
+        {
+          "url": "https://troupe.example.com",
+          "kind": "tunnel",
+          "source": "advertised"
+        }
+      ]
+    }
   }
 }

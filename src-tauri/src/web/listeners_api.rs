@@ -201,13 +201,6 @@ impl Listeners {
     }
 
     fn status_with(&self, lan: Option<&Lan>) -> ListenersStatus {
-        let mut routes = Vec::new();
-        let external_url = self.external_url();
-        if let Some(url) = external_url.clone() {
-            let kind = if external_url.is_some() { troupe_protocol::ws::RouteKind::Custom } else { troupe_protocol::ws::RouteKind::Tunnel };
-            routes.extend(auth::routes::normalized(&url, kind));
-        }
-        auth::routes::publish_source(self as *const Self as usize, routes);
         let tunnel = self.tunnel.status();
         let external = self.external_url();
         let external_enabled = external.is_some();
@@ -233,7 +226,9 @@ impl Listeners {
     }
 
     fn set_external_url(&self, url: Option<String>) {
+        let routes = url.as_deref().and_then(|url| auth::routes::normalized(url, troupe_protocol::ws::RouteKind::Custom)).into_iter().collect();
         *self.external_tunnel.lock().unwrap() = url;
+        auth::routes::publish_source(self as *const Self as usize, routes);
     }
 
     #[cfg(test)]
@@ -602,5 +597,11 @@ fn lan_config(port: u16, parts: &ListenerParts) -> ServerConfig {
         explicit_config: true,
         host_explicit: true,
         rune_client: parts.rune_client.clone(),
+    }
+}
+
+impl Drop for Listeners {
+    fn drop(&mut self) {
+        auth::routes::publish_source(self as *const Self as usize, Vec::new());
     }
 }

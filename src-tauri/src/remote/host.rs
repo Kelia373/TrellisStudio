@@ -821,3 +821,9 @@ impl Default for RemoteServerState {
 
 #[cfg(test)]
 mod tests;
+
+impl Drop for RemoteServerState {
+    fn drop(&mut self) {
+        crate::web::auth::routes::publish_source(self as *const Self as usize, Vec::new());
+    }
+}

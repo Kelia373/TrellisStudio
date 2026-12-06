@@ -621,6 +621,14 @@ async fn route_updates_reach_approved_signed_devices_only() {
     let receipt = request(&mut pending, "pending", "authenticate", payload).await;
     assert!(receipt["payload"].get("routes").is_none());
     let baseline = arrivals(&pending);
+    let listeners = crate::web::listeners_api::Listeners::new(crate::web::listeners_api::ListenerParts {
+        acp: host.state.acp.clone(), pty: host.state.pty.clone(), relay: host.state.relay.clone(),
+        registry: host.state.registry.clone(), acp_catalog: None, acp_install: None,
+        store: Arc::new(WebStore::open(dir.path().join("route-store.json"), StorePolicy::default()).unwrap()),
+        state_dir: dir.path().to_path_buf(), allow_remote_writes: false,
+        remote_policy: crate::web::host_policy::RemotePolicy::ViewOnly,
+        rune_client: crate::web::assets::rune::RuneClient::Off,
+    });
     let mut approved = Peer::open(&host);
     let challenge = approved.wait_event("authChallenge").await;
     let (payload, _) = signed_test_payload_for(dir.path(), &challenge["payload"], "route-approved", "approved-secret", Approval::Approved);
@@ -630,6 +638,9 @@ async fn route_updates_reach_approved_signed_devices_only() {
     let frame = approved.wait_event("routes.changed").await;
     assert_eq!(frame["payload"]["routes"].as_array().unwrap().iter().find(|r| r["url"] == "https://troupe.example.com").unwrap(),
         &json!({"url":"https://troupe.example.com","kind":"tunnel","source":"advertised"}));
+    listeners.start_tunnel(Some(crate::remote::TunnelMode::External { url: "https://external.example.com".into() })).await.unwrap();
+    let external = approved.wait_event("routes.changed").await;
+    assert!(external["payload"]["routes"].as_array().unwrap().contains(&json!({"url":"https://external.example.com","kind":"custom","source":"advertised"})));
     request(&mut pending, "status-route", "get_auth_status", json!({})).await;
     let mut expected = baseline;
     expected.push("reply:status-route".to_string());
