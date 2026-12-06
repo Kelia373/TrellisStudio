@@ -214,6 +214,7 @@ mod settings_about;
 #[cfg(test)]
 mod settings_about_tests;
 mod settings_server;
+mod settings_tunnel;
 mod settings_shortcuts;
 mod updater;
 mod updater_view;
