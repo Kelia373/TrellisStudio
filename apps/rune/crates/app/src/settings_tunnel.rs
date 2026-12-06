@@ -115,6 +115,7 @@ impl State {
         if tag == AboutFetch::TunnelStatus { self.request_tunnel_share(); }
         if data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()).is_none() && self.about.tunnel.stable_share.take().is_some() {
             self.about.clear_connect_link();
+            self.rebuild_connect_link();
         }
         if let Some(url) = data["tunnel"].as_str().or_else(|| data["tunnelUrl"].as_str()) {
             let external = data["tunnelMode"]["mode"].as_str() == Some("external");
