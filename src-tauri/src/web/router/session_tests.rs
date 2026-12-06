@@ -47,3 +47,16 @@ async fn sessions_read_write_revoke_and_preserve_legacy() {
     assert_eq!(router.oneshot(legacy).await.unwrap().status(), StatusCode::OK);
     assert!(auth.accepts_host_local("host-proof"));
 }
+
+#[test]
+fn policy_off_refuses_remote_session_admission() {
+    assert!(!host_policy::token_auth_allowed_for_origin(
+        "192.0.2.1:8080".parse().unwrap(), false, host_policy::RemotePolicy::Off,
+    ));
+    assert!(!host_policy::token_auth_allowed_for_origin(
+        "127.0.0.1:8080".parse().unwrap(), true, host_policy::RemotePolicy::Off,
+    ));
+    assert!(host_policy::token_auth_allowed_for_origin(
+        "127.0.0.1:8080".parse().unwrap(), false, host_policy::RemotePolicy::Off,
+    ));
+}

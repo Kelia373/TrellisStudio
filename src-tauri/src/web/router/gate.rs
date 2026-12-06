@@ -173,7 +173,9 @@ async fn web_auth_gate(
                         && (device.access == crate::web::auth::registry::Access::ViewOnly || !capabilities::write_decision_with_policy(peer, flags, host_policy::current(), false).is_allowed()) {
                         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"success":false,"code":"READ_ONLY","error":"Read only"}))).into_response();
                     }
-                    request.extensions_mut().insert(device);
+                    request.extensions_mut().insert(crate::web::auth::principal::DevicePrincipal::Device {
+                        device_id: device.id, access: device.access, approval: device.approval,
+                    });
                     return next.run(request).await;
                 }
                 Err(code) => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"success":false,"code":code,"error":code}))).into_response(),

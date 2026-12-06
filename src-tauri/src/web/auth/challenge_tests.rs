@@ -85,3 +85,10 @@ fn deleted_identity_rejects_surviving_credentials() {
 fn literal_http_transcript() {
     assert_eq!(transcript("host", "http", "nonce", "credential", KEY), "troupe-http-auth-v1\nhost\nhttp\nnonce\n4mW29WRgGh_o3EJ4XNGKhovYAT61iZVg55JIdnpoPms\njtGgpsXmNltbDDu3r4f2zAk81T_u2KUHNAlgL27EoSo");
 }
+
+#[test]
+fn expired_http_nonce_is_refused() {
+    let (mut challenge, registry, payload) = fixture();
+    challenge.carrier = "http".into();
+    assert_eq!(challenge.verify(&payload, &registry, 30_001).unwrap_err(), Error::Expired);
+}
