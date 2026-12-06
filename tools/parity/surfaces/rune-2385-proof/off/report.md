@@ -1,7 +1,7 @@
 # Parity matrix: rune-web against react (/root/termul/.termul/worktrees/sub-14622a22a93d/dist-web), desktop profile
 
-Surfaces: 181 (ported 0, needs-review 1, partial 0, broken 0, blocked 73, unverified 107, pending-unit 0).
-Zero difference on every step: exact 0 of 181, perceptual 0 of 181.
+Surfaces: 182 (ported 0, needs-review 1, partial 0, broken 0, blocked 73, unverified 108, pending-unit 0).
+Zero difference on every step: exact 0 of 182, perceptual 0 of 182.
 
 | Score | All surfaces | Measured surfaces only |
 | --- | ---: | ---: |
@@ -19,7 +19,7 @@ Zero difference on every step: exact 0 of 181, perceptual 0 of 181.
 | git | 9 | 14 | 0 | 0 | 0 | 0 | 14 | 0.0% |
 | explorer | 7 | 5 | 0 | 0 | 0 | 0 | 5 | 0.0% |
 | editor | 7 | 6 | 0 | 0 | 0 | 0 | 6 | 0.0% |
-| settings | 4 | 41 | 0 | 1 | 0 | 0 | 40 | 0.0% |
+| settings | 4 | 42 | 0 | 1 | 0 | 0 | 41 | 0.0% |
 | palette | 3 | 1 | 0 | 0 | 0 | 0 | 1 | 0.0% |
 | theme | 2 | 1 | 0 | 0 | 0 | 0 | 1 | 0.0% |
 | shortcuts | 1 | 1 | 0 | 0 | 0 | 0 | 1 | 0.0% |
@@ -146,8 +146,9 @@ Status is `ported` only when no step differs perceptually, or when a review in `
 | `settings.app-provider` App preferences: Accounts | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.app-mcp-servers` App preferences: MCP servers | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.app-browser` App preferences: Browser | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
+| `settings.app-troupe-mcp` App preferences: Troupe MCP | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.app-shortcuts` App preferences: Keyboard shortcuts | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
-| `settings.app-about` App preferences: About | settings | needs-review | 8/8 | 8/8 | 31.0% / 3.25% |  | 12.39% | 9.42% | 1.70% | 317892 | 33304 |
+| `settings.app-about` App preferences: About | settings | needs-review | 8/8 | 8/8 | 33.1% / 3.32% |  | 11.60% | 8.39% | 1.92% | 338571 | 33989 |
 | `settings.app-updates` App preferences: About, Updates | settings | blocked | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.project-shell` Project settings: Shell | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
 | `settings.project-env-vars` Project settings: Environment variables | settings | unverified | n/a | n/a |  |  |  |  |  |  |  |
@@ -223,8 +224,8 @@ Status is `ported` only when no step differs perceptually, or when a review in `
 ## Differences
 
 - `settings.app-about` `a-dashboard`: 7338 px in the 1250x783 region at 22,17 (text 8.86%, icons 6.38%, boxes 0.23%)
-- `settings.app-about` `b-preferences`: 31563 px in the 1219x688 region at 21,27 (text 10.21%, icons 9.43%, boxes 1.81%)
-- `settings.app-about` `c-page`: 33304 px in the 1219x772 region at 21,28 (text 12.39%, icons 9.42%, boxes 1.70%)
+- `settings.app-about` `b-preferences`: 31893 px in the 1219x688 region at 21,27 (text 10.21%, icons 9.37%, boxes 1.85%)
+- `settings.app-about` `c-page`: 33989 px in the 1219x772 region at 21,28 (text 11.60%, icons 8.39%, boxes 1.92%)
 
 ## Flakes
 
@@ -340,11 +341,12 @@ No surface needed a rerun.
 - `settings.app-provider`: not run
 - `settings.app-mcp-servers`: not run
 - `settings.app-browser`: not run
+- `settings.app-troupe-mcp`: not run
 - `settings.app-shortcuts`: not run
 - `settings.app-about`:
-  - `a-dashboard`: present "What should we do in alpha?": reference pass 1103 ms, candidate pass 28 ms; present "Chat Scenario Agent": reference pass 924 ms, candidate pass 25 ms
-  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 330 ms, candidate pass 376 ms; present "Interface zoom": reference pass 588 ms, candidate pass 46 ms
-  - `c-page`: click nav[aria-label="Settings pages"] >> role=button[name="About"s] (reference ok; candidate ok via recorded-point); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 42 ms, candidate pass 38 ms; present "Turned off by your administrator": reference pass 4 ms, candidate pass 881 ms
+  - `a-dashboard`: present "What should we do in alpha?": reference pass 531 ms, candidate pass 13 ms; present "Chat Scenario Agent": reference pass 1772 ms, candidate pass 61 ms
+  - `b-preferences`: click [Settings] (reference ok; candidate ok via text); present "Preferences": reference pass 155 ms, candidate pass 17 ms; present "Interface zoom": reference pass 21 ms, candidate pass 16 ms
+  - `c-page`: click [About] (reference ok; candidate ok via text); present "This Troupe server, logs for bug reports, and a full reset.": reference pass 7 ms, candidate pass 5 ms; present "Turned off by your administrator": reference pass 5 ms, candidate pass 7 ms
 - `settings.app-updates`: the version card and Updates are desktop-only (the web client updates with its server)
 - `settings.project-shell`: not run
 - `settings.project-env-vars`: not run

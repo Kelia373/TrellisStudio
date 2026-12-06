@@ -5,8 +5,8 @@ checks for `off` and `view-only` in `settings.app-about`. All three steps captur
 
 | Policy | React checks | Rune checks | Maximum exact pixels | Maximum perceptual pixels | Matrix status |
 | --- | --- | --- | --- | --- | --- |
-| off | pass | pass | 317892 | 33304 | needs-review |
-| view-only | pass | pass | 355310 | 56007 | needs-review |
+| off | pass | pass | 338571 | 33989 | needs-review |
+| view-only | pass | pass | 342602 | 63785 | needs-review |
 
 Reproduce after building React and the Rune shell:
 
