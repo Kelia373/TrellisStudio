@@ -72,7 +72,11 @@ function renderContentBlock(
   }
   if (block.type === 'text') {
     return (
-      <div key={key} className="whitespace-pre-wrap break-words text-xs text-foreground/90">
+      <div
+        key={key}
+        data-i18n-ignore="true"
+        className="whitespace-pre-wrap break-words text-xs text-foreground/90"
+      >
         {block.text ?? ''}
       </div>
     )
@@ -145,7 +149,11 @@ export function renderContentItem(
   const text = extractItemText(item)
   if (text) {
     return (
-      <div key={key} className="whitespace-pre-wrap break-words text-xs text-foreground/90">
+      <div
+        key={key}
+        data-i18n-ignore="true"
+        className="whitespace-pre-wrap break-words text-xs text-foreground/90"
+      >
         {text}
       </div>
     )
@@ -330,7 +338,9 @@ function ToolCallCardComponent({
       <Spinner size={13} decorative className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate" title={inBackground.command ?? label}>
         <span className="text-muted-foreground">Running in background </span>
-        <span className="font-medium text-foreground">{inBackground.command ?? primary}</span>
+        <span data-i18n-ignore="true" className="font-medium text-foreground">
+          {inBackground.command ?? primary}
+        </span>
       </span>
     </>
   ) : (
@@ -345,7 +355,10 @@ function ToolCallCardComponent({
         ) : (
           <>
             {verb && <span className="text-muted-foreground">{verb} </span>}
-            <span className={cn('font-medium', failed ? 'text-destructive' : 'text-foreground')}>
+            <span
+              data-i18n-ignore="true"
+              className={cn('font-medium', failed ? 'text-destructive' : 'text-foreground')}
+            >
               {primary}
             </span>
           </>

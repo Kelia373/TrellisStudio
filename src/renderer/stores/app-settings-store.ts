@@ -1,5 +1,5 @@
-﻿import { create } from 'zustand'
-import type { AppSettings, AppSettingsUpdate } from '@/types/settings'
+import { create } from 'zustand'
+import type { AppLanguage, AppSettings, AppSettingsUpdate } from '@/types/settings'
 import { DEFAULT_APP_SETTINGS } from '@/types/settings'
 
 /**
@@ -80,6 +80,8 @@ export const useSuggestAutomations = () =>
 export const useConfirmTerminalClose = () =>
   useAppSettingsStore((state) => state.settings.confirmTerminalClose)
 export const useLinkOpenMode = () => useAppSettingsStore((state) => state.settings.linkOpenMode)
+export const useAppLanguage = (): AppLanguage =>
+  useAppSettingsStore((state) => (state.settings.language === 'zh-CN' ? 'zh-CN' : 'en'))
 export const useColorTheme = () => useAppSettingsStore((state) => state.settings.colorTheme)
 export const useAppearanceMode = () => useAppSettingsStore((state) => state.settings.appearanceMode)
 export const useUiZoomLevel = () => useAppSettingsStore((state) => state.settings.uiZoomLevel)

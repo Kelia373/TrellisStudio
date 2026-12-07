@@ -202,7 +202,12 @@ export function FileTreeNode({
               {isRenaming ? (
                 <InlineNameInput />
               ) : (
-                <span className={cn('min-w-0 flex-1 truncate', nameToneClass)}>{entry.name}</span>
+                <span
+                  data-i18n-ignore="true"
+                  className={cn('min-w-0 flex-1 truncate', nameToneClass)}
+                >
+                  {entry.name}
+                </span>
               )}
             </div>
 
@@ -230,7 +235,10 @@ export function FileTreeNode({
             )}
 
             {showTooltip && !isRenaming && (
-              <div className="pointer-events-none absolute left-2 top-[calc(100%+2px)] z-50 max-w-[420px] rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md">
+              <div
+                data-i18n-ignore="true"
+                className="pointer-events-none absolute left-2 top-[calc(100%+2px)] z-50 max-w-[420px] rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md"
+              >
                 {entry.name}
               </div>
             )}

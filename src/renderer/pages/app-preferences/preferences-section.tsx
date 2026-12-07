@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { ColorSwatchGroup } from '@/components/settings/ColorSwatchGroup'
 import { rowId } from '@/components/settings/row-id'
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
@@ -11,12 +12,14 @@ import { useUpdateAppSetting } from '@/hooks/use-app-settings'
 import { isTranslucentRailSupported } from '@/hooks/use-translucent-rail'
 import { canOpenInTroupeBrowser } from '@/lib/browser/open-in-troupe-browser'
 import { scheduleAllDirtyAutoSaves } from '@/lib/editor-auto-save'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { isMac } from '@/lib/platform'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { getColorThemeDefinition, getEffectiveThemeId } from '@/lib/themes'
 import {
   useAppearanceMode,
+  useAppLanguage,
   useAppSettingsStore,
   useColorTheme,
   useDefaultProjectColor,
@@ -33,8 +36,10 @@ import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useThemePickerStore } from '@/stores/theme-picker-store'
 import type { ProjectColor } from '@/types/project'
 import {
+  type AppLanguage,
   DEFAULT_APP_SETTINGS,
   EDITOR_AUTO_SAVE_DELAY_OPTIONS,
+  LANGUAGE_OPTIONS,
   LINK_OPEN_MODE_OPTIONS,
   type LinkOpenMode,
   UI_ZOOM_DEFAULT,
@@ -45,13 +50,9 @@ import {
 
 /** Auto save is one choice: off, or on after one of the delays. */
 const AUTO_SAVE_OFF = 'off'
-const AUTO_SAVE_OPTIONS = [
-  { value: AUTO_SAVE_OFF, label: 'Off' },
-  ...EDITOR_AUTO_SAVE_DELAY_OPTIONS.map((option) => ({
-    value: String(option.value),
-    label: `After ${option.label}`
-  }))
-]
+
+const isAppLanguage = (value: string): value is AppLanguage =>
+  LANGUAGE_OPTIONS.some((option) => option.value === value)
 
 const isLinkOpenMode = (value: string): value is LinkOpenMode =>
   LINK_OPEN_MODE_OPTIONS.some((option) => option.value === value)
@@ -73,7 +74,9 @@ export function PreferencesSection(): React.JSX.Element {
 }
 
 function AppearanceGroup(): React.JSX.Element {
+  const t = useT()
   const updateSetting = useUpdateAppSetting()
+  const language = useAppLanguage()
   const uiZoomLevel = useUiZoomLevel()
   const translucentRail = useTranslucentRail()
   const colorTheme = useColorTheme()
@@ -89,6 +92,16 @@ function AppearanceGroup(): React.JSX.Element {
     useThemePickerStore.getState().open(getEffectiveThemeId(family, mode))
   }
 
+  const handleLanguageChange = async (value: string): Promise<void> => {
+    if (!isAppLanguage(value)) return
+    await updateSetting('language', value)
+    void logFrontendError({
+      level: 'info',
+      source: 'AppPreferences.language',
+      message: `Display language changed to ${value}`
+    })
+  }
+
   const handleTranslucentRailToggle = async (enabled: boolean): Promise<void> => {
     await updateSetting('translucentRail', enabled)
     void logFrontendError({
@@ -99,23 +112,42 @@ function AppearanceGroup(): React.JSX.Element {
   }
 
   return (
-    <SettingsGroup title="Appearance" description="Theme, interface zoom, and window chrome.">
+    <SettingsGroup
+      title={t('Appearance')}
+      description={t('Theme, interface zoom, and window chrome.')}
+    >
       <SettingsCard>
         <SettingsRow
+          id={rowId('app-language')}
+          htmlFor="app-language"
+          label={t('Language')}
+          description={t('Choose the display language for the Troupe interface.')}
+        >
+          <SettingsSelect
+            id="app-language"
+            aria-describedby={settingsDescriptionId('app-language')}
+            options={LANGUAGE_OPTIONS}
+            value={language}
+            onValueChange={(value) => void handleLanguageChange(value)}
+          />
+        </SettingsRow>
+        <SettingsRow
           id={rowId('color-theme')}
-          label="Theme"
-          description={themeName}
+          label={t('Theme')}
+          description={<span data-i18n-ignore="true">{themeName}</span>}
           layout="inline"
         >
           <Button type="button" variant="secondary" size="xs" onClick={openThemePicker}>
-            Change theme
+            {t('Change theme')}
           </Button>
         </SettingsRow>
         <SettingsRow
           id={rowId('ui-zoom')}
-          label="Interface zoom"
+          label={t('Interface zoom')}
           describes="ui-zoom"
-          description={`Make everything larger or smaller, from 50% to 300%. ${zoomKeys} also work.`}
+          description={t(
+            `Make everything larger or smaller, from 50% to 300%. ${zoomKeys} also work.`
+          )}
         >
           <SettingsStepper
             role="group"
@@ -130,14 +162,16 @@ function AppearanceGroup(): React.JSX.Element {
             decrementLabel="Decrease interface zoom"
             incrementLabel="Increase interface zoom"
             resetValue={UI_ZOOM_DEFAULT}
-            resetLabel="Reset to 100%"
+            resetLabel={t('Reset to 100%')}
           />
         </SettingsRow>
         {isTranslucentRailSupported() && (
           <SettingsSwitchRow
             id="translucent-rail"
-            label="Translucent sidebar"
-            description="Show the desktop through the project sidebar, like Finder. Chats, terminals and editors stay solid."
+            label={t('Translucent sidebar')}
+            description={t(
+              'Show the desktop through the project sidebar, like Finder. Chats, terminals and editors stay solid.'
+            )}
             checked={translucentRail}
             onToggle={handleTranslucentRailToggle}
           />
@@ -148,34 +182,35 @@ function AppearanceGroup(): React.JSX.Element {
 }
 
 function NotificationsGroup(): React.JSX.Element {
+  const t = useT()
   const updateSetting = useUpdateAppSetting()
   const notifyOnTerminalIdle = useNotifyOnTerminalIdle()
   const notifyOnAgentChatTurnFinished = useNotifyOnAgentChatTurnFinished()
   const notifyOnAgentChatNeedsYou = useNotifyOnAgentChatNeedsYou()
   return (
     <SettingsGroup
-      title="Notifications"
-      description="Choose when Troupe alerts you in the background."
+      title={t('Notifications')}
+      description={t('Choose when Troupe alerts you in the background.')}
     >
       <SettingsCard>
         <SettingsSwitchRow
           id="notify-needs-you"
-          label="Notify when an agent chat needs you"
-          description="An agent waits for your approval or an answer."
+          label={t('Notify when an agent chat needs you')}
+          description={t('An agent waits for your approval or an answer.')}
           checked={notifyOnAgentChatNeedsYou}
           onToggle={(enabled) => updateSetting('notifyOnAgentChatNeedsYou', enabled)}
         />
         <SettingsSwitchRow
           id="notify-turn-finished"
-          label="Notify when an agent chat turn finishes"
-          description="A chat turn ends and nothing is queued."
+          label={t('Notify when an agent chat turn finishes')}
+          description={t('A chat turn ends and nothing is queued.')}
           checked={notifyOnAgentChatTurnFinished}
           onToggle={(enabled) => updateSetting('notifyOnAgentChatTurnFinished', enabled)}
         />
         <SettingsSwitchRow
           id="notify-terminal-idle"
-          label="Notify when a terminal agent finishes"
-          description="A long-running terminal tab goes quiet."
+          label={t('Notify when a terminal agent finishes')}
+          description={t('A long-running terminal tab goes quiet.')}
           checked={notifyOnTerminalIdle}
           onToggle={(enabled) => updateSetting('notifyOnTerminalIdle', enabled)}
         />
@@ -185,22 +220,36 @@ function NotificationsGroup(): React.JSX.Element {
 }
 
 function LinksGroup(): React.JSX.Element {
+  const t = useT()
   const updateSetting = useUpdateAppSetting()
   const linkOpenMode = useLinkOpenMode()
   const clickKey = isMac ? '⌘' : 'Ctrl'
+  const linkOpenOptions = useMemo(
+    () =>
+      LINK_OPEN_MODE_OPTIONS.map((option) => ({
+        ...option,
+        label: t(option.label)
+      })),
+    [t]
+  )
   return (
-    <SettingsGroup title="Links" description="Control where links from chats and terminals open.">
+    <SettingsGroup
+      title={t('Links')}
+      description={t('Control where links from chats and terminals open.')}
+    >
       <SettingsCard>
         <SettingsRow
           id={rowId('link-open-mode')}
           htmlFor="link-open-mode"
-          label="Open links in"
-          description={`For links in chats, terminals, Markdown and files. In a terminal, ${clickKey}‑click a link.`}
+          label={t('Open links in')}
+          description={t(
+            `For links in chats, terminals, Markdown and files. In a terminal, ${clickKey}‑click a link.`
+          )}
         >
           <SettingsSelect
             id="link-open-mode"
             aria-describedby={settingsDescriptionId('link-open-mode')}
-            options={LINK_OPEN_MODE_OPTIONS}
+            options={linkOpenOptions}
             value={linkOpenMode}
             onValueChange={(value) => {
               if (isLinkOpenMode(value)) void updateSetting('linkOpenMode', value)
@@ -213,6 +262,7 @@ function LinksGroup(): React.JSX.Element {
 }
 
 function EditorGroup(): React.JSX.Element {
+  const t = useT()
   const updateSetting = useUpdateAppSetting()
   const editorAutoSave = useEditorAutoSave()
   const editorAutoSaveDelayMs = useEditorAutoSaveDelayMs()
@@ -221,6 +271,17 @@ function EditorGroup(): React.JSX.Element {
   )
     ? editorAutoSaveDelayMs
     : DEFAULT_APP_SETTINGS.editorAutoSaveDelayMs
+
+  const autoSaveOptions = useMemo(
+    () => [
+      { value: AUTO_SAVE_OFF, label: t('Off') },
+      ...EDITOR_AUTO_SAVE_DELAY_OPTIONS.map((option) => ({
+        value: String(option.value),
+        label: t(`After ${option.label}`)
+      }))
+    ],
+    [t]
+  )
 
   const handleChange = async (value: string): Promise<void> => {
     if (value === AUTO_SAVE_OFF) {
@@ -236,18 +297,20 @@ function EditorGroup(): React.JSX.Element {
   }
 
   return (
-    <SettingsGroup title="Editor" description="How edited files are written to disk.">
+    <SettingsGroup title={t('Editor')} description={t('How edited files are written to disk.')}>
       <SettingsCard>
         <SettingsRow
           id={rowId('editor-auto-save')}
           htmlFor="editor-auto-save"
-          label="Auto save"
-          description="Save files after you stop typing. Files with changes save as soon as you turn it on."
+          label={t('Auto save')}
+          description={t(
+            'Save files after you stop typing. Files with changes save as soon as you turn it on.'
+          )}
         >
           <SettingsSelect
             id="editor-auto-save"
             aria-describedby={settingsDescriptionId('editor-auto-save')}
-            options={AUTO_SAVE_OPTIONS}
+            options={autoSaveOptions}
             value={editorAutoSave ? String(delay) : AUTO_SAVE_OFF}
             onValueChange={(value) => void handleChange(value)}
           />
@@ -258,15 +321,19 @@ function EditorGroup(): React.JSX.Element {
 }
 
 function NewProjectsGroup(): React.JSX.Element {
+  const t = useT()
   const updateSetting = useUpdateAppSetting()
   const defaultProjectColor = useDefaultProjectColor() as ProjectColor
   return (
-    <SettingsGroup title="New projects" description="Defaults applied when you add a project.">
+    <SettingsGroup
+      title={t('New projects')}
+      description={t('Defaults applied when you add a project.')}
+    >
       <SettingsCard>
         <SettingsRow
           id={rowId('default-project-color')}
-          label="Default color"
-          description="New projects start with this color. You can change it per project."
+          label={t('Default color')}
+          description={t('New projects start with this color. You can change it per project.')}
         >
           <ColorSwatchGroup
             aria-label="Default project color"

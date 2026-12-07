@@ -4,6 +4,7 @@ import { MONO_STACK } from '@/lib/font-stacks'
 import { DEFAULT_APP_SETTINGS } from '@/types/settings'
 import {
   useAppearanceMode,
+  useAppLanguage,
   useAppSettingsStore,
   useColorTheme,
   useLinkOpenMode,
@@ -57,6 +58,11 @@ describe('app-settings-store', () => {
       const { settings } = useAppSettingsStore.getState()
       expect(settings.linkOpenMode).toBe('system')
     })
+
+    it('should default language to en', () => {
+      const { settings } = useAppSettingsStore.getState()
+      expect(settings.language).toBe('en')
+    })
   })
 
   describe('updateSetting', () => {
@@ -106,6 +112,15 @@ describe('app-settings-store', () => {
       const { settings } = useAppSettingsStore.getState()
       expect(settings.linkOpenMode).toBe('troupe')
     })
+
+    it('should update language', () => {
+      const { updateSetting } = useAppSettingsStore.getState()
+
+      updateSetting('language', 'zh-CN')
+
+      const { settings } = useAppSettingsStore.getState()
+      expect(settings.language).toBe('zh-CN')
+    })
   })
 
   describe('updateSettings', () => {
@@ -135,6 +150,7 @@ describe('app-settings-store', () => {
         remoteBindMode: 'localhost' as const,
         colorTheme: 'dracula',
         appearanceMode: 'dark' as const,
+        language: 'zh-CN' as const,
         uiZoomLevel: 1
       }
 
@@ -171,6 +187,7 @@ describe('app-settings-store', () => {
           remoteBindMode: 'all' as const,
           colorTheme: 'nord',
           appearanceMode: 'light' as const,
+          language: 'zh-CN' as const,
           uiZoomLevel: 1.2,
           terminalProfiles: [profile],
           onboardingCompletedAt: '2026-11-20T08:00:00.000Z'
@@ -270,6 +287,16 @@ describe('app-settings-store', () => {
 
       const { result } = renderHook(() => useAppearanceMode())
       expect(result.current).toBe('light')
+    })
+
+    it('useAppLanguage should select the active language and default to en', () => {
+      const { result } = renderHook(() => useAppLanguage())
+      expect(result.current).toBe('en')
+
+      act(() => {
+        useAppSettingsStore.getState().updateSetting('language', 'zh-CN')
+      })
+      expect(result.current).toBe('zh-CN')
     })
   })
 })

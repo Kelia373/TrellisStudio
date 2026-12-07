@@ -279,6 +279,66 @@ describe('AppPreferences editor auto-save controls (GH-539)', () => {
   })
 })
 
+describe.each([
+  ['desktop', true],
+  ['web', false]
+])('AppPreferences language selector on %s', (_name, isTauri) => {
+  beforeEach(() => {
+    tauriRef.current = isTauri
+    vi.clearAllMocks()
+    useAppSettingsStore.setState({ settings: { ...DEFAULT_APP_SETTINGS }, isLoaded: true })
+  })
+
+  it('switches between English and Simplified Chinese, persists, logs, and updates UI labels', async () => {
+    renderPage()
+    goTo('Preferences')
+
+    const select = await screen.findByLabelText('Language')
+    expect(select).toHaveValue('en')
+    expect(within(select).getByRole('option', { name: 'English' })).toBeInTheDocument()
+    expect(within(select).getByRole('option', { name: '简体中文' })).toBeInTheDocument()
+
+    fireEvent.change(select, { target: { value: 'zh-CN' } })
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.language).toBe('zh-CN')
+    })
+    expect(mockWriteDebounced).toHaveBeenCalledWith(
+      PersistenceKeys.appSettings,
+      expect.objectContaining({ language: 'zh-CN' })
+    )
+    expect(mockLogFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'info',
+        source: 'AppPreferences.language',
+        message: 'Display language changed to zh-CN'
+      })
+    )
+    expect(
+      screen.getAllByRole('heading', { level: 2, name: '偏好设置' }).length
+    ).toBeGreaterThanOrEqual(1)
+    expect(screen.getByLabelText('语言')).toHaveValue('zh-CN')
+
+    fireEvent.change(screen.getByLabelText('语言'), { target: { value: 'en' } })
+
+    await waitFor(() => {
+      expect(useAppSettingsStore.getState().settings.language).toBe('en')
+    })
+    expect(
+      screen.getAllByRole('heading', { level: 2, name: 'Preferences' }).length
+    ).toBeGreaterThanOrEqual(1)
+    expect(screen.getByLabelText('Language')).toHaveValue('en')
+  })
+
+  it('finds the Language setting via bilingual search keywords', () => {
+    renderPage()
+    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: '中文' } })
+
+    const nav = screen.getByRole('navigation', { name: 'Settings pages' })
+    expect(within(nav).getByRole('button', { name: /Language/ })).toBeInTheDocument()
+  })
+})
+
 describe('AppPreferences idle chat window', () => {
   beforeEach(() => {
     tauriRef.current = true

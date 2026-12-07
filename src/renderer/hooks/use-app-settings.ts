@@ -130,6 +130,13 @@ function normalizeStoredSettings(data: AppSettings): { settings: AppSettings; ch
     changed = true
   }
 
+  if (settings.language !== 'en' && settings.language !== 'zh-CN') {
+    settings = { ...settings, language: 'en' }
+    if ((data as Partial<AppSettings>).language !== undefined) {
+      changed = true
+    }
+  }
+
   // Migrate persisted "canvas" renderer preference to "dom"
   // xterm 6.0 removed @xterm/addon-canvas; DOM is now the built-in fallback
   if ((settings as unknown as Record<string, unknown>).terminalRenderer === 'canvas') {

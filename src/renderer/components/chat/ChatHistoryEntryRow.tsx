@@ -196,6 +196,7 @@ export function ChatHistoryEntryRow({
           agents={entry.agents}
         />
         <MarqueeText
+          data-i18n-ignore="true"
           text={entry.title}
           className={dimmed ? 'text-disabled-foreground' : 'text-sidebar-foreground'}
         />
@@ -208,7 +209,9 @@ export function ChatHistoryEntryRow({
         )}
         {entry.discovered ? (
           entry.agentName ? (
-            <span className="text-2xs text-muted-foreground shrink-0">{entry.agentName}</span>
+            <span data-i18n-ignore="true" className="text-2xs text-muted-foreground shrink-0">
+              {entry.agentName}
+            </span>
           ) : null
         ) : (
           <span

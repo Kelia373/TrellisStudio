@@ -211,6 +211,7 @@ export const ProjectItem = memo(function ProjectItem({
                     overflows) and the branch takes the room that is left. */}
                 <span
                   ref={nameRef}
+                  data-i18n-ignore="true"
                   className={cn(
                     'min-w-0 font-medium text-secondary-foreground transition-colors duration-150 ease-out group-hover:text-foreground',
                     worktree

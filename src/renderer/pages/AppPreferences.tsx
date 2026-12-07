@@ -15,12 +15,14 @@ import {
   useUpdateShortcut
 } from '@/hooks/use-keyboard-shortcuts'
 import { acpApi, shellApi } from '@/lib/api'
+import { useT } from '@/lib/i18n'
 import {
   useAcpSessionNewTimeout,
   useAcpSessionReopenTimeout,
   useAcpTurnIdleTimeout,
   useAcpTurnTimeout,
-  useAgentIdleWindow
+  useAgentIdleWindow,
+  useAppLanguage
 } from '@/stores/app-settings-store'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
@@ -43,9 +45,11 @@ export function AppPreferencesModal(): React.JSX.Element {
   const isOpen = useSettingsModalStore((state) => state.view === 'app')
   const close = useSettingsModalStore((state) => state.close)
   const appPage = useSettingsModalStore((state) => state.appPage)
-  // Read on mount, not at import, so the web/desktop split follows the live runtime.
-  const categories = useMemo(() => appPrefCategories(), [])
-  const searchIndex = useMemo(() => appPrefSearchIndex(), [])
+  const language = useAppLanguage()
+  const t = useT()
+  // Read on mount and on language change so the web/desktop split and labels stay live.
+  const categories = useMemo(() => appPrefCategories(language), [language])
+  const searchIndex = useMemo(() => appPrefSearchIndex(language), [language])
   const setAppPage = useSettingsModalStore((state) => state.setAppPage)
   const acpTurnTimeoutSecs = useAcpTurnTimeout()
   const acpTurnIdleTimeoutSecs = useAcpTurnIdleTimeout()
@@ -139,9 +143,9 @@ export function AppPreferencesModal(): React.JSX.Element {
 
   return (
     <>
-      <SettingsWindow isOpen={isOpen} onClose={close} title="Preferences">
+      <SettingsWindow isOpen={isOpen} onClose={close} title={t('Preferences')}>
         <SettingsLayout
-          title="Preferences"
+          title={t('Preferences')}
           categories={categories}
           searchIndex={searchIndex}
           onClose={close}
@@ -184,10 +188,12 @@ export function AppPreferencesModal(): React.JSX.Element {
       {/* Reset Confirmation Dialog */}
       <ConfirmDialog
         isOpen={isResetDialogOpen}
-        title="Reset all settings?"
-        message="Every setting goes back to its default, including keyboard shortcuts. Terminal profiles stay. You cannot undo this."
-        confirmLabel="Reset settings"
-        cancelLabel="Cancel"
+        title={t('Reset all settings?')}
+        message={t(
+          'Every setting goes back to its default, including keyboard shortcuts. Terminal profiles stay. You cannot undo this.'
+        )}
+        confirmLabel={t('Reset settings')}
+        cancelLabel={t('Cancel')}
         variant="danger"
         onConfirm={handleResetConfirm}
         onCancel={() => setIsResetDialogOpen(false)}
@@ -196,10 +202,10 @@ export function AppPreferencesModal(): React.JSX.Element {
       {/* Reset Shortcuts Confirmation Dialog */}
       <ConfirmDialog
         isOpen={isResetShortcutsDialogOpen}
-        title="Reset all shortcuts?"
-        message="Every keyboard shortcut goes back to its default keys. You cannot undo this."
-        confirmLabel="Reset shortcuts"
-        cancelLabel="Cancel"
+        title={t('Reset all shortcuts?')}
+        message={t('Every keyboard shortcut goes back to its default keys. You cannot undo this.')}
+        confirmLabel={t('Reset shortcuts')}
+        cancelLabel={t('Cancel')}
         variant="danger"
         onConfirm={handleResetShortcutsConfirm}
         onCancel={() => setIsResetShortcutsDialogOpen(false)}

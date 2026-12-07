@@ -32,6 +32,7 @@ pub fn defaults() -> Map<String, Value> {
         "confirmTerminalClose": true,
         "linkOpenMode": "system",
         "remoteBindMode": "localhost",
+        "language": "en",
         "colorTheme": "termul",
         "appearanceMode": "dark",
         "uiZoomLevel": 1,
@@ -132,6 +133,14 @@ pub fn normalize(data: &Value, system_dark: bool, effects: &mut Vec<Effect>) -> 
     } else if appearance != Some("light") && appearance != Some("dark") {
         settings.insert("appearanceMode".into(), json!("dark"));
         changed = true;
+    }
+
+    let language = settings.get("language").and_then(Value::as_str);
+    if language != Some("en") && language != Some("zh-CN") {
+        settings.insert("language".into(), json!("en"));
+        if data.contains_key("language") {
+            changed = true;
+        }
     }
 
     // xterm 6 removed the canvas renderer; DOM is the built-in fallback.

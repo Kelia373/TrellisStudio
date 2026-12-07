@@ -50,6 +50,7 @@ export function GithubItemHeader({
         <ConfirmedExternalLink
           href={`https://${repo.host}/${repo.owner}/${repo.name}`}
           title={`Open ${repo.owner}/${repo.name} on ${repo.host === 'github.com' ? 'GitHub' : repo.host}`}
+          data-i18n-ignore="true"
           className={cn(
             'min-w-0 truncate rounded-sm text-xs text-muted-foreground underline-offset-2 transition-colors duration-150 ease-out hover:text-primary hover:underline',
             FOCUS_RING_CLASS
@@ -90,7 +91,7 @@ export function GithubItemHeader({
         </span>
       </div>
       <h1 className="break-words text-xl font-semibold leading-snug text-foreground sm:text-2xl">
-        {item.title}{' '}
+        <span data-i18n-ignore="true">{item.title}</span>{' '}
         <span className="font-normal tabular-nums text-muted-foreground">#{item.number}</span>
       </h1>
       {/* github.com's byline: "ana wants to merge into base from head", or who merged it. */}

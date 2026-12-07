@@ -59,13 +59,18 @@ export function GithubListRow({ item, isActive, onOpen }: GithubListRowProps): R
           <ItemStateIcon kind={item.kind} state={item.state} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="line-clamp-2 break-words text-xs font-medium text-foreground pointer-coarse:text-sm">
+          <span
+            data-i18n-ignore="true"
+            className="line-clamp-2 break-words text-xs font-medium text-foreground pointer-coarse:text-sm"
+          >
             {item.title}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
             <span className="shrink-0 tabular-nums">#{item.number}</span>
             <span aria-hidden="true">·</span>
-            <span className="min-w-0 truncate">{item.author}</span>
+            <span data-i18n-ignore="true" className="min-w-0 truncate">
+              {item.author}
+            </span>
             {updated && (
               <>
                 <span aria-hidden="true">·</span>
@@ -87,7 +92,7 @@ export function GithubListRow({ item, isActive, onOpen }: GithubListRowProps): R
             </span>
           </span>
           {shownLabels.length > 0 && (
-            <span className="flex min-w-0 flex-wrap items-center gap-1">
+            <span data-i18n-ignore="true" className="flex min-w-0 flex-wrap items-center gap-1">
               {shownLabels.map((label) => (
                 <LabelChip key={label.name} label={label} />
               ))}

@@ -176,7 +176,7 @@ function UserMessageText({ text }: { text: string }): React.JSX.Element {
     }
   }
   return (
-    <BubbleContent className="whitespace-pre-wrap">
+    <BubbleContent className="whitespace-pre-wrap" data-i18n-ignore="true">
       {!hasPills && flat.length === 0
         ? text
         : flat.map((seg, i) =>

@@ -15,7 +15,9 @@ import {
   Zap
 } from '@/components/icons'
 import type { SettingsCategory } from '@/components/settings/SettingsLayout'
+import { translateText } from '@/lib/i18n'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import type { AppLanguage } from '@/types/settings'
 
 export { appPrefSearchIndex } from './search-index'
 
@@ -135,10 +137,20 @@ const APP_PREF_CATEGORIES: SettingsCategory[] = [
 // that server (gh-1105), so About describes a different set of parts there.
 const WEB_ABOUT_DESCRIPTION = 'This Troupe server, logs for bug reports, and a full reset.'
 
-/** Pages for the current runtime. */
-export function appPrefCategories(): SettingsCategory[] {
-  if (isTauriContext()) return APP_PREF_CATEGORIES
-  return APP_PREF_CATEGORIES.map((category) =>
-    category.id === 'about' ? { ...category, description: WEB_ABOUT_DESCRIPTION } : category
-  )
+/** Pages for the current runtime and display language. */
+export function appPrefCategories(language: AppLanguage = 'en'): SettingsCategory[] {
+  const runtimeCategories = isTauriContext()
+    ? APP_PREF_CATEGORIES
+    : APP_PREF_CATEGORIES.map((category) =>
+        category.id === 'about' ? { ...category, description: WEB_ABOUT_DESCRIPTION } : category
+      )
+
+  if (language === 'en') return runtimeCategories
+
+  return runtimeCategories.map((category) => ({
+    ...category,
+    label: translateText(category.label, language),
+    description: category.description ? translateText(category.description, language) : undefined,
+    group: category.group ? translateText(category.group, language) : undefined
+  }))
 }

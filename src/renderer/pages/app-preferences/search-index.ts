@@ -3,8 +3,10 @@ import { COMU_ANCHORS } from '@/components/settings/ComuPolicySettings'
 import { rowId } from '@/components/settings/row-id'
 import { TROUPE_MCP_ANCHORS } from '@/components/settings/troupe-mcp/troupe-mcp-copy'
 import { isTranslucentRailSupported } from '@/hooks/use-translucent-rail'
+import { translateText } from '@/lib/i18n'
 import type { SettingsSearchEntry } from '@/lib/settings-search'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import type { AppLanguage } from '@/types/settings'
 
 // Rows that exist on one runtime only: the updater is desktop-only (issue
 // #843), the Troupe browser (Open links in) is desktop-only, and the server
@@ -63,6 +65,24 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     anchorId: TROUPE_MCP_ANCHORS.connect
   },
   // Preferences
+  {
+    categoryId: 'preferences',
+    label: 'Language',
+    description: 'Choose the display language for the Troupe interface.',
+    keywords: [
+      'language',
+      'locale',
+      'english',
+      'chinese',
+      'i18n',
+      '语言',
+      '中文',
+      '简体中文',
+      '英文',
+      '英语'
+    ],
+    anchorId: rowId('app-language')
+  },
   {
     categoryId: 'preferences',
     label: 'Theme',
@@ -484,14 +504,28 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   }
 ]
 
-/** Search entries for the current runtime. */
-export function appPrefSearchIndex(): SettingsSearchEntry[] {
+/** Search entries for the current runtime and display language. */
+export function appPrefSearchIndex(language: AppLanguage = 'en'): SettingsSearchEntry[] {
   const hidden = isTauriContext() ? WEB_ONLY_ANCHORS : DESKTOP_ONLY_ANCHORS
   // The translucent sidebar row renders on macOS desktop only.
   const translucentHidden = !isTranslucentRailSupported()
-  return APP_PREF_SEARCH_INDEX.filter((entry) => {
+  const visible = APP_PREF_SEARCH_INDEX.filter((entry) => {
     if (entry.anchorId && hidden.has(entry.anchorId)) return false
     if (translucentHidden && entry.anchorId === rowId('translucent-rail')) return false
     return true
   })
+
+  if (language === 'en') return visible
+
+  return visible.map((entry) => ({
+    ...entry,
+    label: translateText(entry.label, language),
+    description: entry.description ? translateText(entry.description, language) : undefined,
+    // Keep original English terms in keywords so bilingual search works seamlessly.
+    keywords: [
+      ...(entry.keywords ?? []),
+      entry.label,
+      ...(entry.description ? [entry.description] : [])
+    ]
+  }))
 }

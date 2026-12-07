@@ -375,6 +375,7 @@ export function AgentProse({
   return (
     <div
       ref={rootRef}
+      data-i18n-ignore="true"
       className={cn('chat-streamdown min-w-0 text-sm leading-normal text-foreground', className)}
       data-external-link-scope={linkScope}
     >
