@@ -74,6 +74,20 @@ vi.mock('@/components/sidebar/ssh-section', () => ({
   SSHResizableSection: () => <div data-testid="ssh-section" />
 }))
 
+vi.mock('@/components/shell/quota/use-quota-overview', () => ({
+  useQuotaOverview: () => ({
+    providers: [],
+    trigger: { percent: null, usedPercent: null, providerName: null, tone: 'muted' as const },
+    refreshing: false,
+    displayMode: 'remaining' as const,
+    density: 'detailed' as const,
+    toggleDisplayMode: vi.fn(),
+    setDensity: vi.fn(),
+    refreshAll: vi.fn().mockResolvedValue(undefined),
+    refreshProvider: vi.fn().mockResolvedValue(undefined)
+  })
+}))
+
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom')
   return { ...actual, useNavigate: () => mockNavigate }
@@ -398,7 +412,11 @@ describe('ShellRail', () => {
       // No spacer pushes Theme and Shortcuts to the right.
       expect(footer.querySelector('.flex-1')).toBeNull()
       for (const button of within(footer).getAllByRole('button')) {
-        expect(button).toHaveClass('size-8')
+        if (button.getAttribute('aria-label') === 'Usage and quota') {
+          expect(button).toHaveClass('h-8')
+        } else {
+          expect(button).toHaveClass('size-8')
+        }
       }
       const names = within(footer)
         .getAllByRole('button')
@@ -407,7 +425,8 @@ describe('ShellRail', () => {
         'Settings',
         'Report a bug',
         'Color themes',
-        'Open keyboard shortcuts menu'
+        'Open keyboard shortcuts menu',
+        'Usage and quota'
       ])
       expect(
         within(footer).queryByRole('button', { name: 'Expand or collapse projects' })
@@ -553,7 +572,8 @@ describe('ShellRail', () => {
         'Settings',
         'Report a bug',
         'Color themes',
-        'Open keyboard shortcuts menu'
+        'Open keyboard shortcuts menu',
+        'Usage and quota'
       ])
       // No label, name or section title is drawn.
       for (const text of ['New chat', 'Search', 'Projects', 'Alpha', 'Beta', 'Chat a']) {

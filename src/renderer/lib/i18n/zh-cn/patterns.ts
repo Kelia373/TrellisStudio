@@ -163,6 +163,51 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
     regex: /^Show to (H[1-6])$/,
     replace: (_, h) => `显示至 ${h}`
   },
+  // Quota popover dynamic strings
+  {
+    regex: /^Saved (.+) accounts$/,
+    replace: (_, provider) => `已保存的 ${provider} 账户`
+  },
+  {
+    regex: /^Refresh (.+) usage$/,
+    replace: (_, provider) => `刷新 ${provider} 使用量`
+  },
+  {
+    regex: /^Updated (\d+)m ago$/,
+    replace: (_, n) => `更新于 ${n} 分钟前`
+  },
+  {
+    regex: /^Updated (\d+)h ago$/,
+    replace: (_, n) => `更新于 ${n} 小时前`
+  },
+  {
+    regex: /^Updated (\d+)d ago$/,
+    replace: (_, n) => `更新于 ${n} 天前`
+  },
+  {
+    regex: /^Resets in (\d+)d (\d+)h$/,
+    replace: (_, d, h) => `${d} 天 ${h} 小时后重置`
+  },
+  {
+    regex: /^Resets in (\d+)d$/,
+    replace: (_, d) => `${d} 天后重置`
+  },
+  {
+    regex: /^Resets in (\d+)h (\d+)m$/,
+    replace: (_, h, m) => `${h} 小时 ${m} 分钟后重置`
+  },
+  {
+    regex: /^Resets in (\d+)h$/,
+    replace: (_, h) => `${h} 小时后重置`
+  },
+  {
+    regex: /^Resets in (\d+)m$/,
+    replace: (_, m) => `${m} 分钟后重置`
+  },
+  {
+    regex: /^Resets in <1m$/,
+    replace: () => '即将重置'
+  },
   // Relative timestamps shown in UI badges / history rows
   {
     regex: /^Just now$/i,

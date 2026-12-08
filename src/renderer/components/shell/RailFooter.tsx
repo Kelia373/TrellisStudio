@@ -6,6 +6,7 @@ import { TitleBarShortcutsPopover } from '@/components/TitleBarShortcutsPopover'
 import { cn } from '@/lib/utils'
 import { useReportBugStore } from '@/stores/report-bug-store'
 import { useSettingsModalStore, useSettingsModalView } from '@/stores/settings-modal-store'
+import { RailQuotaPopover } from './quota/RailQuotaPopover'
 import { useRailCollapsed } from './rail/rail-density'
 import { RAIL_BLOCK_FADE_CLASS } from './rail/rail-motion'
 
@@ -26,9 +27,9 @@ interface RailUtilityButtonsProps {
 }
 
 /**
- * The Theme picker and Shortcuts buttons, shared by the expanded footer and
- * the collapsed Rail. Closing the picker or the shortcuts popover returns
- * focus to its button when focus fell to the page body.
+ * The Theme picker, Shortcuts and Usage/Quota controls, shared by the expanded
+ * footer and the collapsed Rail. Closing the picker or the shortcuts popover
+ * returns focus to its button when focus fell to the page body.
  */
 export function RailUtilityButtons({
   isShortcutsOpen,
@@ -76,14 +77,16 @@ export function RailUtilityButtons({
         onOpenChange={onShortcutsOpenChange}
         restoreFocusOnClose
       />
+
+      <RailQuotaPopover size={size} />
     </div>
   )
 }
 
 /**
- * Rail footer (Paper 2.2 "Rail footer"). Expanded: one row of 32px icon
- * buttons at the left, 2px apart: Settings, Report a bug, Theme picker,
- * Shortcuts. Collapsed: the same buttons stack upward from the bottom
+ * Rail footer (Paper 2.2 "Rail footer"). Expanded: one row of 32px controls
+ * at the left, 2px apart: Settings, Report a bug, Theme picker, Shortcuts,
+ * Usage & quota. Collapsed: the same buttons stack upward from the bottom
  * (column-reverse, 4px apart, 6px top and bottom). Both start 12px from the
  * Rail edge, so each 32px button is centred on the icon column (x = 28) and
  * Settings keeps its place at the bottom left. The footer fades out while

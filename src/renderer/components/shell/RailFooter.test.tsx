@@ -5,6 +5,19 @@ import { RailFooter } from './RailFooter'
 import { type RailDensity, RailDensityProvider } from './rail/rail-density'
 
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
+vi.mock('@/components/shell/quota/use-quota-overview', () => ({
+  useQuotaOverview: () => ({
+    providers: [],
+    trigger: { percent: null, usedPercent: null, providerName: null, tone: 'muted' as const },
+    refreshing: false,
+    displayMode: 'remaining' as const,
+    density: 'detailed' as const,
+    toggleDisplayMode: vi.fn(),
+    setDensity: vi.fn(),
+    refreshAll: vi.fn().mockResolvedValue(undefined),
+    refreshProvider: vi.fn().mockResolvedValue(undefined)
+  })
+}))
 
 function footer(density: RailDensity): React.JSX.Element {
   return (
@@ -31,6 +44,17 @@ describe('RailFooter', () => {
 
     rerender(footer('expanded'))
     expect(document.activeElement).toHaveAttribute('aria-label', 'Settings')
+  })
+
+  it('keeps focus on the quota button when the density changes', () => {
+    const { rerender } = render(footer('expanded'))
+    act(() => screen.getByRole('button', { name: 'Usage and quota' }).focus())
+
+    rerender(footer('collapsed'))
+    expect(document.activeElement).toHaveAttribute('aria-label', 'Usage and quota')
+
+    rerender(footer('expanded'))
+    expect(document.activeElement).toHaveAttribute('aria-label', 'Usage and quota')
   })
 
   it('does not take focus back after focus left the footer', async () => {

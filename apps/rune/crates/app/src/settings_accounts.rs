@@ -248,7 +248,8 @@ impl State {
 
     /// The five-minute usage poll while the page shows.
     pub(crate) fn accounts_tick(&mut self, now: f64) -> Option<f64> {
-        let showing = self.overlays.is_open(crate::settings_view::APP) && self.settings_page().id == PAGE;
+        let showing = (self.overlays.is_open(crate::settings_view::APP) && self.settings_page().id == PAGE)
+            || self.overlays.is_open(crate::quota_popover::KEY);
         if !showing {
             self.accounts_ui.next_usage = None;
             return None;

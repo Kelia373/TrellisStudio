@@ -196,6 +196,7 @@ mod project_icons;
 mod project_settings;
 mod project_settings_view;
 mod project_accounts;
+mod quota_popover;
 #[cfg(test)]
 mod project_accounts_tests;
 mod rail_view;
@@ -341,6 +342,7 @@ pub struct State {
     pub rail: rail::RailUi,
     pub new_project: new_project::NewProjectUi,
     pub picker: theme_picker::Picker,
+    pub quota_popover: quota_popover::QuotaPopoverUi,
     pub palette: palette::PaletteUi,
     pub keys: keys::KeysUi,
     pub phone: phone::PhoneUi,
@@ -465,6 +467,7 @@ impl Default for State {
             rail: rail::RailUi::default(),
             new_project: new_project::NewProjectUi::default(),
             picker: theme_picker::Picker::default(),
+            quota_popover: quota_popover::QuotaPopoverUi::default(),
             palette: palette::PaletteUi::default(),
             keys: keys::KeysUi::default(),
             phone: phone::PhoneUi::default(),
