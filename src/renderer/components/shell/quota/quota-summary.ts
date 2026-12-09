@@ -72,6 +72,12 @@ export interface QuotaAccountSummary {
   /** Readiness / usage summary when there are no windows to show. */
   statusLabel: string
   usageStatus: 'ok' | 'signed_out' | 'not_checked' | 'unavailable' | 'error' | 'loading'
+  /**
+   * Confirmed signed in. The popover only lists a provider while at least one
+   * of its accounts is activated: an account the host could not confirm (or
+   * one with no accounts at all) has nothing to query.
+   */
+  activated: boolean
   checkedAt: number | null
   windows: QuotaWindowItem[]
   primaryWindow: QuotaWindowItem | null
@@ -319,6 +325,7 @@ export function buildAntigravitySummary(
       tone,
       statusLabel: accountStatusText(usageStatus, windows.length > 0),
       usageStatus,
+      activated: readiness === 'ready',
       checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
       windows,
       primaryWindow
@@ -382,6 +389,7 @@ export function buildClaudeSummary(
       tone,
       statusLabel: accountStatusText(usageStatus, windows.length > 0),
       usageStatus,
+      activated: readiness === 'ready',
       checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
       windows,
       primaryWindow
@@ -452,6 +460,7 @@ export function buildCodexSummary(
       tone,
       statusLabel: accountStatusText(usageStatus, windows.length > 0),
       usageStatus,
+      activated: readiness === 'ready',
       checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
       windows,
       primaryWindow
@@ -518,6 +527,7 @@ export function buildCommandCodeSummary(
       tone: isSignedOut ? 'signed-out' : signedIn ? 'ok' : 'unknown',
       statusLabel: accountStatusText(usageStatus, windows.length > 0),
       usageStatus,
+      activated: signedIn,
       checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
       windows,
       primaryWindow: windows[0] ?? null

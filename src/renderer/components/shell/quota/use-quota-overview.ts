@@ -176,15 +176,17 @@ export function useQuotaOverview(): QuotaOverviewState {
     ]
   )
 
-  // Only providers an account is signed in on appear: a provider with no
-  // signed-in account has nothing to query.
+  // A provider is listed only while one of its accounts is confirmed signed in.
+  // "Not signed out" is not enough: an account the host could not confirm (or
+  // a provider with no accounts at all) has nothing to query, and the user does
+  // not want a signed-out provider occupying a row.
   const active = useMemo(
     () =>
       providers.filter((provider) => {
         const accounts = provider.activeAccount
           ? [provider.activeAccount, ...provider.savedAccounts]
           : provider.savedAccounts
-        return accounts.some((account) => account.usageStatus !== 'signed_out')
+        return accounts.some((account) => account.activated)
       }),
     [providers]
   )
