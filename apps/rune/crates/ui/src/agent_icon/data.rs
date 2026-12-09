@@ -11,6 +11,7 @@ pub const BUNDLED: &[(&str, &str, &str)] = &[
     ("cline", "Cline", include_str!("../../../../../../src/renderer/assets/agent-icons/acp/cline.svg")),
     ("codebuddy-code", "Codebuddy Code", include_str!("../../../../../../src/renderer/assets/agent-icons/acp/codebuddy-code.svg")),
     ("codex-acp", "Codex", include_str!("../../../../../../src/renderer/assets/agent-icons/acp/codex-acp.svg")),
+    ("command-code-acp", "Command Code", include_str!("../../../../../../src/renderer/assets/agent-icons/acp/command-code-acp.svg")),
     ("cortex-code", "Cortex Code", include_str!("../../../../../../src/renderer/assets/agent-icons/acp/cortex-code.svg")),
     ("corust-agent", "Corust Agent", include_str!("../../../../../../src/renderer/assets/agent-icons/acp/corust-agent.svg")),
     ("crow-cli", "crow-cli", include_str!("../../../../../../src/renderer/assets/agent-icons/acp/crow-cli.svg")),

@@ -668,6 +668,58 @@ fn rename_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .build(t, layer);
 }
 
+fn commandcode_rename_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+    let ui = &s.accounts_ui;
+    let mut body = col()
+        .key("commandcode-rename-body")
+        .w_full()
+        .gap(6.0)
+        .items_stretch()
+        .child(text("Name").font(sans(12.0, 500.0, 16.0)).color(t.colors.foreground))
+        .child(Input::new(&ui.commandcode_rename).placeholder("e.g. Work, Personal").label("Name").build(t).key("commandcode-rename-input").on_edit(|s: &mut State| &mut s.accounts_ui.commandcode_rename));
+    if let Some(e) = &ui.commandcode_rename_error {
+        body = body.child(error_line(t, "commandcode-rename-error", e));
+    }
+    let busy = ui.commandcode_rename_busy;
+    Dialog::new("commandcode-rename", "Rename account")
+        .description("Troupe shows this name instead of the email address.")
+        .width(420.0)
+        .child(body)
+        .footer(Button::new("Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(busy).build(t).key("commandcode-rename-cancel").on_press(|s: &mut State| s.accounts_ui.commandcode_renaming = false))
+        .footer(Button::new(if busy { "Saving…" } else { "Save" }).size(ButtonSize::Sm).disabled(busy).build(t).key("commandcode-rename-save").on_press(|s: &mut State| s.accounts_commandcode_submit_rename()))
+        .open(true)
+        .on_close(|s: &mut State| {
+            if !s.accounts_ui.commandcode_rename_busy {
+                s.accounts_ui.commandcode_renaming = false;
+            }
+        })
+        .build(t, layer);
+}
+
+fn commandcode_signout_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+    let name = s
+        .accounts_ui
+        .commandcode
+        .snapshot
+        .as_ref()
+        .and_then(|snap| snap["accounts"][0]["name"].as_str())
+        .unwrap_or("Command Code")
+        .to_owned();
+    let busy = s.accounts_ui.commandcode_signout_busy;
+    Dialog::new("commandcode-signout", format!("Sign out of {name}?"))
+        .description("Command Code signs out of this account on this computer. Its chat history stays.")
+        .width(420.0)
+        .footer(Button::new("Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(busy).build(t).key("commandcode-signout-cancel").on_press(|s: &mut State| s.accounts_ui.commandcode_signing_out = false))
+        .footer(Button::new(if busy { "Signing out…" } else { "Sign out" }).variant(ButtonVariant::Destructive).size(ButtonSize::Sm).disabled(busy).build(t).key("commandcode-signout-confirm").on_press(|s: &mut State| s.accounts_commandcode_confirm_signout()))
+        .open(true)
+        .on_close(|s: &mut State| {
+            if !s.accounts_ui.commandcode_signout_busy {
+                s.accounts_ui.commandcode_signing_out = false;
+            }
+        })
+        .build(t, layer);
+}
+
 fn remove_dialog(s: &State, t: &'static Tokens, target: &Target, layer: &mut Vec<El>) {
     let c = &t.colors;
     let who = if target.provider == Provider::Claude { "Claude Code" } else { target.provider.name() };
@@ -731,6 +783,12 @@ pub fn dialogs(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     }
     if ui.renaming.is_some() {
         rename_dialog(s, t, layer);
+    }
+    if ui.commandcode_renaming {
+        commandcode_rename_dialog(s, t, layer);
+    }
+    if ui.commandcode_signing_out {
+        commandcode_signout_dialog(s, t, layer);
     }
     if let Some(target) = &ui.removing {
         remove_dialog(s, t, target, layer);

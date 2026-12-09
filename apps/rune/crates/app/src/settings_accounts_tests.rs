@@ -70,18 +70,49 @@ fn opened() -> Runtime<State> {
         let (call, _) = last(&rt, kind);
         reply(&mut rt, call, Ok(json!({ "accounts": [{ "id": "default", "name": "Default", "builtin": true, "signedIn": null }], "defaultAccountId": "default", "projectAccounts": {}, "chatAccounts": {}, "autoSwitch": false })));
     }
+    let (call, _) = last(&rt, WsRequestType::ListCommandCodeAccounts);
+    reply(&mut rt, call, Ok(json!({ "accounts": [{ "id": "default", "name": "Command Code", "builtin": true, "signedIn": true }], "defaultAccountId": "default", "projectAccounts": {}, "chatAccounts": {}, "autoSwitch": false })));
     rt
 }
 
 #[test]
 fn every_provider_shows_its_accounts_usage_and_switching() {
     let rt = opened();
-    for key in ["claude-accounts", "codex-accounts", "antigravity-accounts", "claude-account-default", "claude-account-work", "main-meter", "claude-auto-switch", "codex-second-account-hint", "per-project-note"] {
+    for key in ["claude-accounts", "codex-accounts", "antigravity-accounts", "commandcode-accounts", "commandcode-account-default", "claude-account-default", "claude-account-work", "main-meter", "claude-auto-switch", "codex-second-account-hint", "per-project-note"] {
         assert!(present(&rt, key), "the page shows {key}");
     }
     assert!(!present(&rt, "default-pill"), "the built-in Default does not say Default twice");
     let (tone, meta) = model::settings::accounts::claude_status(&claude()["accounts"][1], Some(&usage()["usage"][1]), false, 1);
     assert_eq!((tone, meta.as_str()), (model::settings::accounts::AccountTone::SignedOut, "signed out"));
+}
+
+#[test]
+fn command_code_sign_in_opens_the_cli_login_and_waits() {
+    let mut rt = opened();
+    tap(&mut rt, "commandcode-sign-in");
+    let (call, _) = last(&rt, WsRequestType::StartCommandCodeLogin);
+    reply(&mut rt, call, Ok(json!({})));
+    assert!(rt.state.accounts_ui.commandcode_signing_in, "the group waits for the browser");
+}
+
+#[test]
+fn command_code_row_renames_and_signs_out() {
+    let mut rt = opened();
+    edit(&mut rt, |s| s.accounts_commandcode_open_rename());
+    assert!(present(&rt, "commandcode-rename-input"));
+    edit(&mut rt, |s| s.accounts_ui.commandcode_rename = TextEdit::new("Work"));
+    tap(&mut rt, "commandcode-rename-save");
+    let (call, payload) = last(&rt, WsRequestType::RenameCommandCodeAccount);
+    assert_eq!(payload, json!({ "name": "Work" }));
+    reply(&mut rt, call, Ok(json!({})));
+    assert!(!rt.state.accounts_ui.commandcode_renaming);
+
+    edit(&mut rt, |s| s.accounts_commandcode_open_signout());
+    assert!(present(&rt, "commandcode-signout-confirm"));
+    tap(&mut rt, "commandcode-signout-confirm");
+    let (call, _) = last(&rt, WsRequestType::LogoutCommandCodeAccount);
+    reply(&mut rt, call, Ok(json!({})));
+    assert!(rt.state.toasts.visible().iter().any(|t| t.title == "Signed out of Command Code"));
 }
 
 #[test]

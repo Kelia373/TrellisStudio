@@ -394,6 +394,17 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
     'Antigravity 将在此电脑退出该 Google 账号，历史对话记录会保留。',
   'Loading Antigravity accounts…': '正在加载 Antigravity 账号…',
   'Loading Codex accounts…': '正在加载 Codex 账号…',
+  'Loading Command Code account…': '正在加载 Command Code 账号…',
+  'The Command Code account is not available right now': 'Command Code 账号当前不可用',
+  'Command Code signs in through its own CLI. Run cmdc login on the host to change this account.':
+    'Command Code 通过其自身 CLI 登录。请在主机上运行 cmdc login 以更改此账号。',
+  "Sign in opens the Command Code CLI's login window and your browser. Troupe updates the status when it finishes.":
+    '登录会打开 Command Code CLI 的登录窗口和浏览器。完成后 Troupe 会自动更新状态。',
+  'Waiting for the browser…': '正在等待浏览器确认…',
+  'Sign out': '退出登录',
+  Rename: '重命名',
+  'Command Code signs out of this account on this computer. Its chat history stays.':
+    'Command Code 将在此电脑退出该账号，历史对话记录会保留。',
   'Claude accounts are not available right now': 'Claude 账号当前不可用',
   'Codex accounts are not available right now': 'Codex 账号当前不可用',
   'Codex accounts are not available right now.': 'Codex 账号当前不可用。',

@@ -162,6 +162,12 @@ pub const WS_COMMAND_CLASSES: &[(&str, CommandClass)] = &[
     ),
     ("cancel_claude_login", CommandClass::idempotent()),
     ("list_codex_accounts", CommandClass::read()),
+    // The Command Code CLI's one local login, read-only.
+    ("list_commandcode_accounts", CommandClass::read()),
+    // A new start replaces the login console; the login itself lands in the CLI.
+    ("start_commandcode_login", CommandClass::idempotent()),
+    ("rename_commandcode_account", CommandClass::idempotent()),
+    ("logout_commandcode_account", CommandClass::idempotent()),
     ("list_codex_usage", CommandClass::read()),
     ("set_default_codex_account", CommandClass::idempotent()),
     ("set_project_codex_account", CommandClass::idempotent()),

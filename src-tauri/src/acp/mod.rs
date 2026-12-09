@@ -30,6 +30,7 @@ pub mod codex_accounts;
 pub mod codex_admin;
 pub mod codex_agent;
 pub mod codex_limit;
+pub mod commandcode_accounts;
 pub mod commands;
 pub mod config;
 pub mod credentials;

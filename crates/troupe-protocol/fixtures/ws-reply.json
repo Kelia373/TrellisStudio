@@ -790,6 +790,39 @@
       "autoSwitch": true
     }
   },
+  "list_commandcode_accounts": {
+    "id": "req-91b",
+    "ok": true,
+    "payload": {
+      "accounts": [
+        {
+          "id": "default",
+          "name": "Command Code",
+          "builtin": true,
+          "signedIn": true
+        }
+      ],
+      "defaultAccountId": "default",
+      "projectAccounts": {},
+      "chatAccounts": {},
+      "autoSwitch": false
+    }
+  },
+  "start_commandcode_login": {
+    "id": "req-91c",
+    "ok": true,
+    "payload": {}
+  },
+  "rename_commandcode_account": {
+    "id": "req-91d",
+    "ok": true,
+    "payload": {}
+  },
+  "logout_commandcode_account": {
+    "id": "req-91e",
+    "ok": true,
+    "payload": {}
+  },
   "list_codex_usage": {
     "id": "req-92",
     "ok": true,

@@ -24,6 +24,7 @@ import type {
   CodexAccountUsage,
   RemovedCodexAccount
 } from '@shared/types/codex-accounts.types'
+import type { CommandCodeAccountsSnapshot } from '@shared/types/commandcode-accounts.types'
 import type {
   McpCatalogIconPayload,
   McpCatalogPage,
@@ -465,6 +466,17 @@ export interface AcpTransport {
     config: AgentConfig,
     options?: CommandCallOptions
   ): Promise<SpawnAgentResult>
+  /** The Command Code CLI's one local login on this host; secret-free. */
+  listCommandCodeAccounts(): Promise<CommandCodeAccountsSnapshot>
+  /**
+   * Open the Command Code CLI's own login console (`cmdc login`), which opens
+   * the browser. The caller lists accounts again until one is signed in.
+   */
+  startCommandCodeLogin(): Promise<void>
+  /** Troupe's display name for the one Command Code login. */
+  renameCommandCodeAccount(name: string): Promise<void>
+  /** Runs `cmdc logout`; Troupe's display name stays. */
+  logoutCommandCodeAccount(): Promise<void>
   /** Antigravity Accounts of the host; secret-free. Google logins only. */
   listAntigravityAccounts(): Promise<AntigravityAccountsSnapshot>
   /** The last usage check of each Antigravity Account, in list order. Never starts a check. */

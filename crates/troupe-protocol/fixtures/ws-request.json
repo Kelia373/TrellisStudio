@@ -328,6 +328,28 @@
     "type": "list_codex_usage",
     "payload": {}
   },
+  "list_commandcode_accounts": {
+    "id": "req-91b",
+    "type": "list_commandcode_accounts",
+    "payload": {}
+  },
+  "start_commandcode_login": {
+    "id": "req-91c",
+    "type": "start_commandcode_login",
+    "payload": {}
+  },
+  "rename_commandcode_account": {
+    "id": "req-91d",
+    "type": "rename_commandcode_account",
+    "payload": {
+      "name": "Work"
+    }
+  },
+  "logout_commandcode_account": {
+    "id": "req-91e",
+    "type": "logout_commandcode_account",
+    "payload": {}
+  },
   "list_persisted_sessions": {
     "id": "req-38",
     "type": "list_persisted_sessions",

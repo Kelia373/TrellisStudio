@@ -11,6 +11,10 @@ interface TranslationPattern {
 }
 
 export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
+  {
+    regex: /^Sign out of (.+)\?$/,
+    replace: (_, name) => `退出 ${name} 登录？`
+  },
   // Auto-save delay options
   {
     regex: /^After 0\.5 seconds$/,
