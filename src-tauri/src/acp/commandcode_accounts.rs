@@ -426,22 +426,39 @@ fn usage_entry(
     })
 }
 
-fn is_command_code(config: &crate::acp::config::AgentConfig) -> bool {
-    let stem = Path::new(&config.command)
+/// The CLI's own shim names.
+const CLI_STEMS: [&str; 4] = ["cmdc", "command-code", "commandcode", "command_code"];
+
+fn stem_of(value: &str) -> String {
+    Path::new(value)
         .file_stem()
-        .and_then(|value| value.to_str())
+        .and_then(|stem| stem.to_str())
         .unwrap_or_default()
-        .to_ascii_lowercase();
-    let known = matches!(
-        stem.as_str(),
-        "cmdc" | "cmd" | "command-code" | "commandcode" | "command_code"
-    );
-    let acp = config
-        .args
-        .iter()
-        .any(|arg| arg.eq_ignore_ascii_case("acp"));
-    let named = config.name.to_ascii_lowercase().contains("command code");
-    known && (acp || named)
+        .to_ascii_lowercase()
+}
+
+/// Whether a spawn config is Command Code's CLI, so its Account's key is
+/// injected. Accepts the catalog's resolved shim (`cmdc`, `cmdc.cmd`, an
+/// absolute path to it), an old hand-written `cmd /c cmdc acp`, and the
+/// catalog's `npx -y command-code acp` fallback.
+fn is_command_code(config: &crate::acp::config::AgentConfig) -> bool {
+    let stem = stem_of(&config.command);
+    let args: Vec<String> = config.args.iter().map(|arg| arg.to_ascii_lowercase()).collect();
+    let has_acp = args.iter().any(|arg| arg == "acp");
+    let direct = CLI_STEMS.contains(&stem.as_str());
+    // `cmd /c cmdc acp`: the wrapped name is what identifies the CLI.
+    let wrapped = stem == "cmd"
+        && args
+            .iter()
+            .any(|arg| CLI_STEMS.contains(&stem_of(arg).as_str()));
+    // `npx -y command-code@<version> acp`.
+    let via_npx = stem == "npx"
+        && args.iter().any(|arg| {
+            arg == "command-code"
+                || arg.starts_with("command-code@")
+                || arg.starts_with("@command-code/")
+        });
+    (direct || wrapped || via_npx) && has_acp
 }
 
 fn validate_name(name: &str) -> Result<String, String> {

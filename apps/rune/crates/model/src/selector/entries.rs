@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::aliases::{REGISTRY_PREFIX, is_legacy_agent_id, legacy_agent_ids, registry_config_id};
-use super::tabs::{AgentStatus, StoredConfig, SupportedEntry};
+use super::tabs::{AgentStatus, EntrySource, StoredConfig, SupportedEntry};
 
 /// Project the host's `/acp/catalog` response + stored `acp/agents` configs into
 /// [`SupportedEntry`] rows (`resolveSupportedAcpAgents` in `supported-acp-agents.ts`).
@@ -55,6 +55,7 @@ pub fn resolve_catalog_entries(
             let Some(id) = agent.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            let source = entry_source(agent);
             let agent_name = agent
                 .get("name")
                 .and_then(Value::as_str)
@@ -111,6 +112,7 @@ pub fn resolve_catalog_entries(
                     runtime_launcher: None,
                     unavailable_reason: None,
                     installed_version,
+                    source,
                 });
                 continue;
             }
@@ -167,13 +169,22 @@ pub fn resolve_catalog_entries(
                 runtime_launcher,
                 unavailable_reason,
                 installed_version,
+                source,
             });
         }
     }
 
+    // Command Code used to be a pasted custom agent; it is a built-in row now,
+    // so its saved custom configs are hidden while the catalog lists the row.
+    let builtin_command_code = entries
+        .iter()
+        .any(|entry| entry.id == COMMAND_CODE_AGENT_ID && entry.source == EntrySource::Native);
     // Append custom (non-registry) persisted configs not already projected.
     for cfg in persisted {
         if cfg.id.is_empty() || cfg.id.starts_with(REGISTRY_PREFIX) {
+            continue;
+        }
+        if builtin_command_code && is_legacy_command_code(cfg) {
             continue;
         }
         let cid = cfg
@@ -198,10 +209,48 @@ pub fn resolve_catalog_entries(
             runtime_launcher: None,
             unavailable_reason: None,
             installed_version: None,
+            source: EntrySource::Custom,
         });
     }
 
     entries
+}
+
+/// The catalog id of Troupe's built-in Command Code agent.
+pub const COMMAND_CODE_AGENT_ID: &str = "command-code-acp";
+
+const COMMAND_CODE_SHIMS: [&str; 5] = ["cmdc", "cmd", "command-code", "commandcode", "command_code"];
+
+/// True for a saved custom agent that launches Command Code's CLI (`cmdc acp`).
+#[must_use]
+pub fn is_legacy_command_code(config: &StoredConfig) -> bool {
+    if config.id.starts_with(REGISTRY_PREFIX) {
+        return false;
+    }
+    let stem = config
+        .command
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let stem = stem
+        .strip_suffix(".exe")
+        .or_else(|| stem.strip_suffix(".cmd"))
+        .or_else(|| stem.strip_suffix(".bat"))
+        .unwrap_or(&stem)
+        .to_owned();
+    COMMAND_CODE_SHIMS.contains(&stem.as_str())
+        && config.args.iter().any(|arg| arg.eq_ignore_ascii_case("acp"))
+}
+
+fn entry_source(agent: &Value) -> EntrySource {
+    match agent.get("source").and_then(Value::as_str) {
+        Some("native") => EntrySource::Native,
+        Some("registry") => EntrySource::Registry,
+        Some("troupe") => EntrySource::Troupe,
+        _ => EntrySource::Bundled,
+    }
 }
 
 fn derive_host_config(id: &str, name: &str, agent: &Value) -> Option<StoredConfig> {

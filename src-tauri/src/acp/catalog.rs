@@ -128,6 +128,9 @@ pub enum CatalogSource {
     Bundled,
     Registry,
     Troupe,
+    /// Troupe's own first-class agent: no CDN entry, no update check, and its
+    /// launch command is resolved on this host (`command_code_agent`).
+    Native,
 }
 
 /// Resolved installed-binary info for a host-installed agent. Populated by
@@ -862,6 +865,24 @@ impl AcpCatalogService {
             &host,
             &platform_arch,
         );
+
+        // Troupe's own agent, resolved on this host: appended last so it is
+        // never replaced by an overlay id, and never listed by the CDN. The
+        // probe spawns the CLI for its version, so it runs on the blocking
+        // pool like the runtime probes.
+        let runtimes_for_native = host.runtimes.clone();
+        let native = tokio::task::spawn_blocking(move || {
+            crate::acp::commandcode_agent::catalog_entry(&runtimes_for_native)
+        })
+        .await
+        .unwrap_or_else(|_| crate::acp::commandcode_agent::catalog_entry(&host.runtimes));
+        agents.push(native);
+        // Its launch command is resolved here, so an overlay name override or a
+        // CDN collision cannot silently swap what starts.
+        agents.retain(|agent| {
+            agent.id != crate::acp::commandcode_agent::AGENT_ID
+                || agent.source == CatalogSource::Native
+        });
 
         // Sort by name for stable display order (mirrors the renderer's
         // `buildSupportedAcpAgents` sort).

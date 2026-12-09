@@ -4,15 +4,19 @@ import type { RegistryAgent } from '@/lib/agents/acp-registry'
 import { registryConfigId } from '@/lib/agents/registry-config-id'
 import {
   buildSupportedAcpAgents,
+  COMMAND_CODE_AGENT_ID,
   findEntryForSavedId,
   installedBinaryConfig,
   isCustomAgentEntry,
+  isLegacyCommandCodeConfig,
   isSupportedAcpConfigId,
+  legacyCommandCodeConfigs,
   manualBinaryConfig,
   migrateRetiredCodexConfig,
   needsPersistedConfigUpdate,
   resolveSupportedAcpAgents,
-  type SupportedAcpAgentEntry
+  type SupportedAcpAgentEntry,
+  visibleAgentEntries
 } from '@/lib/agents/supported-acp-agents'
 
 // CAP-6 / Story 8: `resolveSupportedAcpAgents` calls `acpCatalogApi.listCatalog()`
@@ -260,6 +264,76 @@ describe('isSupportedAcpConfigId', () => {
     expect(isSupportedAcpConfigId('claude-acp')).toBe(true)
     expect(isSupportedAcpConfigId('acp-registry:opencode-v2')).toBe(true)
     expect(isSupportedAcpConfigId('acp-registry:not-in-registry')).toBe(false)
+  })
+})
+
+describe('Command Code as a built-in agent', () => {
+  function customCommandCode(command = 'cmdc', args = ['acp']): StoredAgentConfig {
+    return {
+      id: 'custom-9f8e7d6c',
+      configId: 'custom-9f8e7d6c',
+      name: 'command code',
+      command,
+      args,
+      env: {},
+      allowTerminal: false
+    }
+  }
+
+  it('recognizes a pasted Command Code CLI and its shims', () => {
+    expect(isLegacyCommandCodeConfig(customCommandCode('cmdc'))).toBe(true)
+    expect(isLegacyCommandCodeConfig(customCommandCode('cmd.exe'))).toBe(true)
+    expect(isLegacyCommandCodeConfig(customCommandCode('C:\\tools\\cmdc.cmd'))).toBe(true)
+    expect(isLegacyCommandCodeConfig(customCommandCode('command-code'))).toBe(true)
+    // Another CLI that happens to take `acp`, and Command Code without it.
+    expect(isLegacyCommandCodeConfig(customCommandCode('other-agent'))).toBe(false)
+    expect(isLegacyCommandCodeConfig(customCommandCode('cmdc', ['run']))).toBe(false)
+    // A registry config is never folded into the built-in row.
+    expect(isLegacyCommandCodeConfig({ ...customCommandCode(), id: 'acp-registry:x' })).toBe(false)
+  })
+
+  it('hides the saved custom config once the built-in row exists', () => {
+    const builtin: SupportedAcpAgentEntry = {
+      id: COMMAND_CODE_AGENT_ID,
+      configId: registryConfigId(COMMAND_CODE_AGENT_ID),
+      agent: agent(COMMAND_CODE_AGENT_ID, { npx: { package: 'command-code' } }, 'Command Code'),
+      config: null,
+      status: 'ready',
+      install: null,
+      manualInstall: null,
+      runtimeLauncher: 'npx',
+      unavailableReason: null,
+      source: 'native'
+    }
+    const legacy: SupportedAcpAgentEntry = {
+      ...builtin,
+      id: 'custom-9f8e7d6c',
+      configId: 'custom-9f8e7d6c',
+      config: customCommandCode(),
+      source: 'custom'
+    }
+    const other: SupportedAcpAgentEntry = {
+      ...legacy,
+      id: 'custom-mine',
+      configId: 'custom-mine',
+      config: { ...customCommandCode('my-agent'), id: 'custom-mine' }
+    }
+    expect(visibleAgentEntries([builtin, legacy]).map((e) => e.id)).toEqual([COMMAND_CODE_AGENT_ID])
+    // Without the built-in row (an old host) the custom config stays usable.
+    expect(visibleAgentEntries([legacy]).map((e) => e.id)).toEqual(['custom-9f8e7d6c'])
+    // A custom agent unrelated to Command Code is never dropped.
+    expect(visibleAgentEntries([builtin, other]).map((e) => e.id)).toEqual([
+      COMMAND_CODE_AGENT_ID,
+      'custom-mine'
+    ])
+  })
+
+  it('reports the saved configs to drop at load', () => {
+    const commandCode = customCommandCode()
+    const other: StoredAgentConfig = { ...commandCode, id: 'custom-other', command: 'other' }
+    expect(legacyCommandCodeConfigs([commandCode, other]).map((c) => c.id)).toEqual([
+      'custom-9f8e7d6c'
+    ])
   })
 })
 

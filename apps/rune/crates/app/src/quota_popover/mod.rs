@@ -8,7 +8,7 @@ mod flyout;
 
 use model::settings::accounts::{self as rules, Meter, Provider, UsageTone};
 use model::settings::quota::{
-    self, AccountSummary, Density, DisplayMode, PROVIDERS, TriggerSummary,
+    self, AccountSummary, Density, DisplayMode, TriggerSummary,
 };
 use rune::{El, Tx, col, el, icon, row, text};
 use theme::Tokens;
@@ -29,15 +29,113 @@ const FLYOUT_GAP: f32 = 8.0;
 const NARROW_MAX_WIDTH: f32 = 740.0;
 const MAX_L1_WINDOWS: usize = 4;
 
+/// A row the popover lists: the three account-group providers plus Command
+/// Code, which keeps its Account list outside `account_group`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuotaTarget {
+    Provider(Provider),
+    CommandCode,
+}
+
+impl QuotaTarget {
+    /// Every row, in menu order (matches the React `use-quota-overview.ts`).
+    pub const ALL: [Self; 4] = [
+        Self::Provider(Provider::Antigravity),
+        Self::Provider(Provider::Claude),
+        Self::Provider(Provider::Codex),
+        Self::CommandCode,
+    ];
+
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Provider(p) => p.id(),
+            Self::CommandCode => "commandcode",
+        }
+    }
+
+    #[must_use]
+    pub fn heading(self) -> &'static str {
+        match self {
+            Self::Provider(p) => p.heading(),
+            Self::CommandCode => "Command Code",
+        }
+    }
+
+    pub(crate) fn group(self, s: &State) -> &crate::settings_accounts::Group {
+        match self {
+            Self::Provider(p) => s.account_group(p),
+            Self::CommandCode => &s.accounts_ui.commandcode,
+        }
+    }
+
+    /// Read this row's usage again.
+    fn refresh_usage(self, s: &mut State, force: bool) {
+        match self {
+            Self::Provider(p) => s.accounts_usage(p, force),
+            Self::CommandCode => s.accounts_commandcode_usage(force),
+        }
+    }
+
+    fn summarize(
+        self,
+        g: &crate::settings_accounts::Group,
+    ) -> (Option<AccountSummary>, Vec<AccountSummary>) {
+        match self {
+            Self::Provider(p) => quota::summarize_accounts(p, g.snapshot.as_ref(), &g.usage, g.loading),
+            Self::CommandCode => quota::summarize_commandcode(g.snapshot.as_ref(), &g.usage, g.loading),
+        }
+    }
+
+    /// The row's compact window label.
+    fn short_label(self, label: &str) -> String {
+        match self {
+            Self::Provider(p) => quota::short_label(p, label),
+            Self::CommandCode => label.to_owned(),
+        }
+    }
+
+    /// The row's full window label for the detail flyout.
+    fn full_label(self, label: &str) -> String {
+        match self {
+            Self::Provider(p) => quota::full_label(p, label),
+            Self::CommandCode => label.to_owned(),
+        }
+    }
+
+    fn icon(self) -> ui::agent_icon::AgentIconData {
+        match self {
+            Self::Provider(p) => provider_data(p),
+            Self::CommandCode => commandcode_data(),
+        }
+    }
+
+    /// True when the row has an account worth listing.
+    fn activated(self, s: &State) -> bool {
+        let (active, saved) = self.summarize(self.group(s));
+        quota::is_activated(active.as_ref(), &saved)
+    }
+}
+
+fn commandcode_data() -> ui::agent_icon::AgentIconData {
+    ui::agent_icon::AgentIconData {
+        agent_id: None,
+        template_id: Some("command-code-acp".to_owned()),
+        name: Some("Command Code".to_owned()),
+        icon: None,
+        definition_icon: None,
+    }
+}
+
 /// UI state owned by the quota popover.
 #[derive(Default)]
 pub struct QuotaPopoverUi {
     pub mode: DisplayMode,
     pub density: Density,
     /// Desktop: provider row currently hovered / inspected in the Level-2 flyout.
-    pub hovered: Option<Provider>,
+    pub hovered: Option<QuotaTarget>,
     /// Phone / narrow: provider drilled into inline.
-    pub drilldown: Option<Provider>,
+    pub drilldown: Option<QuotaTarget>,
 }
 
 pub(super) fn glyph(name: &str) -> &'static rune::Icon {
@@ -54,7 +152,7 @@ fn overlay_surface(t: &'static Tokens, key: &str) -> El {
         .shadow(4.0, 16.0, rune::Color::BLACK.alpha(0.16))
 }
 
-pub(super) fn provider_tile(s: &State, t: &'static Tokens, p: Provider) -> El {
+pub(super) fn provider_tile(s: &State, t: &'static Tokens, p: QuotaTarget) -> El {
     row()
         .size(20.0, 20.0)
         .shrink()
@@ -62,7 +160,7 @@ pub(super) fn provider_tile(s: &State, t: &'static Tokens, p: Provider) -> El {
         .radius(6.0)
         .fill(t.colors.foreground.alpha(0.06))
         .a11y_hidden()
-        .child(crate::agent_icons::view(s, t, &provider_data(p), 14.0))
+        .child(crate::agent_icons::view(s, t, &p.icon(), 14.0))
 }
 
 pub(super) fn quota_bar(
@@ -108,19 +206,19 @@ fn ring_color(t: &Tokens, tone: Option<UsageTone>) -> rune::Color {
     }
 }
 
-/// Compute the current Rail footer trigger reading across all 3 providers.
+/// Compute the current Rail footer trigger reading across the activated rows.
 pub(crate) fn trigger_for(s: &State) -> TriggerSummary {
-    let summaries: Vec<(Provider, Option<Meter>)> = PROVIDERS
+    let summaries: Vec<(&'static str, Option<Meter>)> = QuotaTarget::ALL
         .iter()
-        .map(|&p| {
-            let g = s.account_group(p);
-            let (active, _) = quota::summarize_accounts(p, g.snapshot.as_ref(), &g.usage, g.loading);
-            (p, active.and_then(|a| a.primary))
+        .filter(|target| target.activated(s))
+        .map(|&target| {
+            let (active, _) = target.summarize(target.group(s));
+            (target.heading(), active.and_then(|a| a.primary))
         })
         .collect();
-    let refs: Vec<(Provider, Option<&Meter>)> = summaries
+    let refs: Vec<(&'static str, Option<&Meter>)> = summaries
         .iter()
-        .map(|(p, m)| (*p, m.as_ref()))
+        .map(|(name, m)| (*name, m.as_ref()))
         .collect();
     quota::trigger_summary(&refs, s.quota_popover.mode)
 }
@@ -196,13 +294,13 @@ fn earliest_reset(active: Option<&AccountSummary>, now: f64) -> Option<String> {
 fn provider_row(
     s: &State,
     t: &'static Tokens,
-    p: Provider,
+    p: QuotaTarget,
     use_drilldown: bool,
     now: f64,
 ) -> El {
     let c = &t.colors;
-    let g = s.account_group(p);
-    let (active, _saved) = quota::summarize_accounts(p, g.snapshot.as_ref(), &g.usage, g.loading);
+    let g = p.group(s);
+    let (active, _saved) = p.summarize(g);
     let mode = s.quota_popover.mode;
     let density = s.quota_popover.density;
     let is_active = !use_drilldown && s.quota_popover.hovered == Some(p);
@@ -323,7 +421,7 @@ fn provider_row(
                             .gap(6.0)
                             .items_center()
                             .child(
-                                text(quota::short_label(p, &m.label))
+                                text(p.short_label(&m.label))
                                     .font(sans(12.0, 400.0, 16.0))
                                     .color(c.muted_foreground)
                                     .single_line()
@@ -360,7 +458,7 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, window: (f32, f32), lay
     let c = &t.colors;
     let now = crate::editor_host::epoch_ms();
     let use_drilldown = phone || window.0 <= NARROW_MAX_WIDTH;
-    let refreshing = PROVIDERS.iter().any(|&p| s.account_group(p).refreshing);
+    let refreshing = QuotaTarget::ALL.iter().any(|&p| p.group(s).refreshing);
     let mode = s.quota_popover.mode;
     let density = s.quota_popover.density;
 
@@ -451,7 +549,10 @@ pub fn build(s: &State, t: &'static Tokens, phone: bool, window: (f32, f32), lay
         );
 
         let mut list = col().w_full().padding(4.0).gap(2.0);
-        for p in PROVIDERS {
+        for p in QuotaTarget::ALL {
+            if !p.activated(s) {
+                continue;
+            }
             list = list.child(provider_row(s, t, p, use_drilldown, now));
         }
 
@@ -581,14 +682,14 @@ impl State {
 
     pub fn quota_refresh_all(&mut self) {
         log::info!("[quota] refresh all providers (force=true)");
-        for p in PROVIDERS {
-            self.accounts_usage(p, true);
+        for p in QuotaTarget::ALL {
+            p.refresh_usage(self, true);
         }
     }
 
-    pub fn quota_refresh_provider(&mut self, p: Provider) {
+    pub fn quota_refresh_provider(&mut self, p: QuotaTarget) {
         log::info!("[quota] refresh provider={} (force=true)", p.id());
-        self.accounts_usage(p, true);
+        p.refresh_usage(self, true);
     }
 
     pub fn quota_manage_accounts(&mut self) {

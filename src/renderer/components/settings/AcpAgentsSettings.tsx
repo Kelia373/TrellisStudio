@@ -24,9 +24,13 @@ import {
 } from '@/lib/agents/agent-update-utils'
 import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
 import {
+  type EntrySourceGroup,
+  entrySourceGroup,
+  entrySourceLabel,
   filterSupportedAcpAgents,
   isCustomAgentEntry,
-  type SupportedAcpAgentEntry
+  type SupportedAcpAgentEntry,
+  visibleAgentEntries
 } from '@/lib/agents/supported-acp-agents'
 import { dialogApi } from '@/lib/api'
 import { logFrontendError } from '@/lib/log-api'
@@ -274,6 +278,12 @@ function AgentRow({ entry, update, latest, onUpdate }: AgentRowProps): React.JSX
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="truncate text-sm font-medium text-foreground">{entry.agent.name}</span>
+          <span
+            className="shrink-0 rounded bg-muted px-1.5 py-px text-3xs text-muted-foreground"
+            data-testid={`agent-source-${entry.id}`}
+          >
+            {entrySourceLabel(entry.source)}
+          </span>
           {entry.agent.version && (
             <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
               v{entry.agent.version}
@@ -440,9 +450,23 @@ export function AcpAgentsSettings(): React.JSX.Element {
   }
 
   const visible = useMemo(
-    () => filterSupportedAcpAgents(supportedAgents, filter),
+    () => filterSupportedAcpAgents(visibleAgentEntries(supportedAgents), filter),
     [filter, supportedAgents]
   )
+  const grouped = useMemo(() => {
+    const groups: { group: EntrySourceGroup; label: string; entries: SupportedAcpAgentEntry[] }[] =
+      [
+        { group: 'builtin', label: 'Built-in', entries: [] },
+        { group: 'registry', label: 'Registry', entries: [] },
+        { group: 'custom', label: 'Custom', entries: [] }
+      ]
+    for (const entry of visible) {
+      const group = entrySourceGroup(entry.source)
+      const bucket = groups.find((item) => item.group === group)
+      if (bucket) bucket.entries.push(entry)
+    }
+    return groups.filter((item) => item.entries.length > 0)
+  }, [visible])
 
   const handleCheckUpdates = (): void => {
     void (async () => {
@@ -526,17 +550,26 @@ export function AcpAgentsSettings(): React.JSX.Element {
           </Button>
         </div>
       ) : (
-        <SettingsCard>
-          {visible.map((entry) => (
-            <AgentRow
-              key={entry.id}
-              entry={entry}
-              update={updateByConfigId.get(entry.configId)}
-              latest={latestConfigIds.has(entry.configId)}
-              onUpdate={handleAgentUpdate}
-            />
+        <div className="flex flex-col gap-3">
+          {grouped.map(({ group, label, entries }) => (
+            <div key={group} className="flex flex-col gap-1.5">
+              <span className="px-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                {label}
+              </span>
+              <SettingsCard>
+                {entries.map((entry) => (
+                  <AgentRow
+                    key={entry.id}
+                    entry={entry}
+                    update={updateByConfigId.get(entry.configId)}
+                    latest={latestConfigIds.has(entry.configId)}
+                    onUpdate={handleAgentUpdate}
+                  />
+                ))}
+              </SettingsCard>
+            </div>
           ))}
-        </SettingsCard>
+        </div>
       )}
 
       <CustomAcpAgentDialog open={customDialogOpen} onOpenChange={setCustomDialogOpen} />

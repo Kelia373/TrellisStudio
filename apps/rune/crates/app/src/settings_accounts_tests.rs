@@ -28,6 +28,20 @@ fn calls(rt: &Runtime<State>, want: WsRequestType) -> Vec<(u64, Value)> {
         .collect()
 }
 
+/// Whether the last request of `want` carries a command id (a ledgered call).
+fn last_is_ledgered(rt: &Runtime<State>, want: WsRequestType) -> bool {
+    rt.state
+        .sync
+        .sent
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            Command::Call { kind, ledgered, .. } if *kind == want => Some(*ledgered),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {want:?} call"))
+}
+
 fn last(rt: &Runtime<State>, want: WsRequestType) -> (u64, Value) {
     calls(rt, want).pop().unwrap_or_else(|| panic!("no {want:?} call"))
 }
@@ -93,7 +107,28 @@ fn command_code_sign_in_opens_the_cli_login_and_waits() {
     let (call, payload) = last(&rt, WsRequestType::StartCommandCodeLogin);
     assert_eq!(payload, json!({ "accountId": "default" }));
     reply(&mut rt, call, Ok(json!({})));
-    assert!(rt.state.accounts_ui.commandcode_signing_in, "the group waits for the browser");
+    assert_eq!(rt.state.accounts_ui.commandcode_signing_in.as_deref(), Some("default"), "the group waits for the browser");
+}
+
+#[test]
+fn command_code_adds_an_account_and_starts_its_login() {
+    let mut rt = opened();
+    edit(&mut rt, |s| s.accounts_commandcode_open_add());
+    assert!(present(&rt, "commandcode-add-input"));
+    edit(&mut rt, |s| {
+        s.accounts_ui.commandcode_adding = Some(TextEdit::new("Work"))
+    });
+    tap(&mut rt, "commandcode-add-save");
+    let (call, payload) = last(&rt, WsRequestType::AddCommandCodeAccount);
+    assert_eq!(payload, json!({ "name": "Work" }));
+    assert!(
+        last_is_ledgered(&rt, WsRequestType::AddCommandCodeAccount),
+        "the host ledgers add_commandcode_account"
+    );
+    reply(&mut rt, call, Ok(json!({ "id": "acc-1", "name": "Work", "builtin": false, "signedIn": false })));
+    assert!(rt.state.accounts_ui.commandcode_adding.is_none());
+    let (_, login) = last(&rt, WsRequestType::StartCommandCodeLogin);
+    assert_eq!(login, json!({ "accountId": "acc-1" }), "the new account signs in next");
 }
 
 #[test]

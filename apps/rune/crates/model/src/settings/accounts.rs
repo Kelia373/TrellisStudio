@@ -293,6 +293,23 @@ pub fn meters(provider: Provider, usage: Option<&Value>) -> Vec<Meter> {
         .collect()
 }
 
+/// Every window of a usage entry the host sent (`status: ok`), whatever the
+/// provider. Exposed for the quota popover's Command Code row.
+#[must_use]
+pub fn usage_windows(usage: Option<&Value>) -> Vec<&Value> {
+    windows(usage)
+}
+
+/// A Command Code credits window as a meter; the label is always "Credits".
+#[must_use]
+pub fn commandcode_meter(w: &Value) -> Meter {
+    Meter {
+        label: "Credits".to_owned(),
+        percent: percent_of(w),
+        resets_at: reset_of(w),
+    }
+}
+
 /// `accountStatus` (Claude): the dot and the words under the name.
 #[must_use]
 pub fn claude_status(account: &Value, usage: Option<&Value>, signing_in: bool, projects: usize) -> (AccountTone, String) {

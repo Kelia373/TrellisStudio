@@ -32,6 +32,7 @@ fn entry(id: &str, name: &str, status: AgentStatus, cfg: Option<StoredConfig>) -
         runtime_launcher: None,
         unavailable_reason: None,
         installed_version: None,
+        source: crate::selector::EntrySource::Bundled,
     }
 }
 

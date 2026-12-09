@@ -248,6 +248,9 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   // Agents
   'Available agents': '可用智能体',
   'Installed coding agents and registry updates.': '已安装的编程智能体与注册表更新。',
+  'Built-in': '内置',
+  Registry: '注册表',
+  Custom: '自定义',
   'View ACP agent availability and warm/auth status.': '查看 ACP 智能体的可用性、预热及登录状态。',
   'All agents are up to date.': '所有智能体均为最新版本。',
   'All agents up to date': '所有智能体已是最新',

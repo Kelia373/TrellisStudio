@@ -696,6 +696,62 @@ fn commandcode_rename_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>)
         .build(t, layer);
 }
 
+/// The Add Command Code account dialog: a name, then the CLI login for it.
+fn commandcode_add_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
+    let Some(field) = &s.accounts_ui.commandcode_adding else { return };
+    let mut body = col()
+        .key("commandcode-add-body")
+        .w_full()
+        .gap(6.0)
+        .items_stretch()
+        .child(text("Name").font(sans(12.0, 500.0, 16.0)).color(t.colors.foreground))
+        .child(
+            Input::new(field)
+                .placeholder("e.g. Work, Personal")
+                .label("Name")
+                .build(t)
+                .key("commandcode-add-input")
+                .on_edit(|s: &mut State| {
+                    s.accounts_ui
+                        .commandcode_adding
+                        .as_mut()
+                        .expect("the add dialog is open")
+                }),
+        );
+    if let Some(e) = &s.accounts_ui.commandcode_add_error {
+        body = body.child(error_line(t, "commandcode-add-error", e));
+    }
+    let busy = s.accounts_ui.commandcode_add_busy;
+    Dialog::new("commandcode-add", "Add Command Code account")
+        .description("Give it a short name. Sign in opens the CLI login window.")
+        .width(420.0)
+        .child(body)
+        .footer(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Sm)
+                .disabled(busy)
+                .build(t)
+                .key("commandcode-add-cancel")
+                .on_press(|s: &mut State| s.accounts_commandcode_close_add()),
+        )
+        .footer(
+            Button::new(if busy { "Adding…" } else { "Add account" })
+                .size(ButtonSize::Sm)
+                .disabled(busy)
+                .build(t)
+                .key("commandcode-add-save")
+                .on_press(|s: &mut State| s.accounts_commandcode_submit_add()),
+        )
+        .open(true)
+        .on_close(|s: &mut State| {
+            if !s.accounts_ui.commandcode_add_busy {
+                s.accounts_commandcode_close_add();
+            }
+        })
+        .build(t, layer);
+}
+
 fn commandcode_name(s: &State, account_id: &str) -> String {
     s.accounts_ui
         .commandcode
@@ -811,6 +867,9 @@ pub fn dialogs(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     }
     if ui.renaming.is_some() {
         rename_dialog(s, t, layer);
+    }
+    if ui.commandcode_adding.is_some() {
+        commandcode_add_dialog(s, t, layer);
     }
     if ui.commandcode_renaming.is_some() {
         commandcode_rename_dialog(s, t, layer);

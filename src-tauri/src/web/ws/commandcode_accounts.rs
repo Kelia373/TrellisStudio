@@ -22,13 +22,6 @@ pub(super) struct AddCommandCodeAccountPayload {
     name: String,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ListCommandCodeUsagePayload {
-    #[serde(default)]
-    force: bool,
-}
-
 fn account_id(payload: &Value) -> Result<CommandCodeAccountIdPayload, String> {
     serde_json::from_value(payload.clone()).map_err(|error| {
         format!("malformed Command Code account payload (want accountId): {error}")
@@ -130,11 +123,9 @@ pub(super) async fn handle_start_commandcode_login(id: String, payload: &Value) 
     }
 }
 
-/// `list_commandcode_usage { force? }` → `{ usage: [...] }` for the selected
-/// Account. The CLI API is alpha; a failure answers with an error.
-pub(super) async fn handle_list_commandcode_usage(id: String, payload: &Value) -> WsReply {
-    let _parsed: ListCommandCodeUsagePayload =
-        serde_json::from_value(payload.clone()).unwrap_or_default();
+/// `list_commandcode_usage` ignores its payload: the read always asks the CLI
+/// API. The client sends `{ force? }` for symmetry with the other providers.
+pub(super) async fn handle_list_commandcode_usage(id: String) -> WsReply {
     match crate::acp::commandcode_accounts::usage().await {
         Ok(usage) => ok_with_payload(id, &json!({ "usage": [usage] })),
         Err(error) => {
