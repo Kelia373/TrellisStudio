@@ -18,7 +18,11 @@ default-run = "termul-manager"
 
 [lib]
 name = "termul_manager_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only (`tauri.conf.json` has no ios/android targets). The Tauri mobile
+# template also emits a staticlib and a cdylib; on Windows those cost a full
+# dependency-tree archive + a DLL link on every build for artefacts this repo
+# never ships. The desktop bin and `troupe-server` both link the rlib.
+crate-type = ["rlib"]
 
 # Standalone headless server (Story 1.2). Gated so default `cargo build` / `tauri
 # build` do NOT build or bundle it (Tauri bundler copies every [[bin]] it
@@ -378,6 +382,31 @@ winapi = { version = "0.3", features = [
 # The vendored copy of agent-client-protocol and the [patch.crates-io]
 # redirect were removed when we upgraded to 1.3.0 — the Windows
 # CREATE_NO_WINDOW console-hiding patch landed upstream in 0.15.1 (#215).
+
+# --- Build profiles -------------------------------------------------------
+# The default `debug = 2` compiles full DWARF for the whole dependency tree,
+# which is most of this crate's build time and disk on Windows. Keep file:line
+# and inlined frames for this crate (a panic backtrace stays readable), drop it
+# for dependencies, whose debug info is never opened. Build scripts and proc
+# macros are code generators: they are never debugged, so they opt out too.
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.build-override]
+debug = false
+
+# Test builds are the same shape: `cargo test` only needs this crate's frames.
+[profile.test]
+debug = 1
+
+[profile.test.package."*"]
+debug = false
+
+[profile.test.build-override]
+debug = false
 
 
 

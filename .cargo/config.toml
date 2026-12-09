@@ -14,3 +14,11 @@
 # see the cfg: the signal backend is not compiled there and spawning panics.
 [target.'cfg(not(target_os = "windows"))']
 rustflags = ["--cfg", "async_process_force_signal_backend"]
+
+# Link MSVC targets with the rust-lld that ships in the toolchain instead of
+# link.exe. link.exe links this workspace's ~400k-line single crate serially and
+# is the slowest step after debug info; rust-lld is markedly faster.
+# `lld-link.exe` is not installed here, and `-C link-arg=-fuse-ld=lld` is a
+# clang/gcc flag that MSVC's link.exe rejects, so the linker is swapped by name.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
