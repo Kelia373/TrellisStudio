@@ -10,19 +10,31 @@ import {
 
 interface CommandCodeAccountActionsProps {
   accountName: string
+  builtin: boolean
+  isDefault: boolean
+  signedIn: boolean | null
   canManage: boolean
   busy: boolean
+  onMakeDefault: () => void
+  onSignIn: () => void
   onRename: () => void
   onSignOut: () => void
+  onRemove: () => void
 }
 
-/** Settings → Accounts row menu for the one Command Code login. */
+/** Settings → Accounts row menu for one Command Code Account. */
 export function CommandCodeAccountActions({
   accountName,
+  builtin,
+  isDefault,
+  signedIn,
   canManage,
   busy,
+  onMakeDefault,
+  onSignIn,
   onRename,
-  onSignOut
+  onSignOut,
+  onRemove
 }: CommandCodeAccountActionsProps): React.JSX.Element {
   if (!canManage) return <span aria-hidden="true" className="size-7" />
   return (
@@ -40,14 +52,32 @@ export function CommandCodeAccountActions({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44">
-        <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={onSignOut}
-          className="text-destructive focus:bg-destructive/10 focus:text-destructive"
-        >
-          Sign out
+        {!isDefault && (
+          <DropdownMenuItem disabled={signedIn !== true} onSelect={onMakeDefault}>
+            <span className="flex flex-col">
+              <span>Make default</span>
+              {signedIn !== true && (
+                <span className="text-2xs text-muted-foreground">Sign in to it first</span>
+              )}
+            </span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={onSignIn}>
+          {signedIn === false ? 'Sign in' : 'Sign in again'}
         </DropdownMenuItem>
+        <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
+        {signedIn !== false && <DropdownMenuItem onSelect={onSignOut}>Sign out</DropdownMenuItem>}
+        {!builtin && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={onRemove}
+              className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+            >
+              Remove
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

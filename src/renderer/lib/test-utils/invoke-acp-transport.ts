@@ -33,7 +33,11 @@ import type {
   CodexAccountUsage,
   RemovedCodexAccount
 } from '@shared/types/codex-accounts.types'
-import type { CommandCodeAccountsSnapshot } from '@shared/types/commandcode-accounts.types'
+import type {
+  CommandCodeAccountsSnapshot,
+  CommandCodeAccountUsage,
+  CommandCodeAccountView
+} from '@shared/types/commandcode-accounts.types'
 import type { IpcResult } from '@shared/types/ipc.types'
 import type {
   McpCatalogIconPayload,
@@ -324,9 +328,19 @@ export function createInvokeAcpTransport(): AcpTransport {
       invokeCommand<SpawnAgentResult>('codex_accounts_start_login', { accountId, config }, options),
     listCommandCodeAccounts: () =>
       invoke<CommandCodeAccountsSnapshot>('list_commandcode_accounts', {}),
-    startCommandCodeLogin: () => invoke<void>('start_commandcode_login', {}),
-    renameCommandCodeAccount: (name) => invoke<void>('rename_commandcode_account', { name }),
-    logoutCommandCodeAccount: () => invoke<void>('logout_commandcode_account', {}),
+    startCommandCodeLogin: (accountId) => invoke<void>('start_commandcode_login', { accountId }),
+    addCommandCodeAccount: (name) =>
+      invoke<CommandCodeAccountView>('add_commandcode_account', { name }),
+    renameCommandCodeAccount: (accountId, name) =>
+      invoke<void>('rename_commandcode_account', { accountId, name }),
+    setDefaultCommandCodeAccount: (accountId) =>
+      invoke<void>('set_default_commandcode_account', { accountId }),
+    removeCommandCodeAccount: (accountId) =>
+      invoke<void>('remove_commandcode_account', { accountId }),
+    logoutCommandCodeAccount: (accountId) =>
+      invoke<void>('logout_commandcode_account', { accountId }),
+    listCommandCodeUsage: (force = false) =>
+      invoke<CommandCodeAccountUsage[]>('list_commandcode_usage', { force }),
     listAntigravityAccounts: () => invoke<AntigravityAccountsSnapshot>('antigravity_accounts_list'),
     listAntigravityUsage: (force = false) =>
       invoke<AntigravityAccountUsage[]>('antigravity_accounts_usage', { force }),

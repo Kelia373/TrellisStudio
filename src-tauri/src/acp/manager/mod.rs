@@ -1068,6 +1068,9 @@ impl AcpManager {
             .antigravity_agent
             .prepare_managed_launch(config, project_id, chat)
             .await?;
+        // Command Code has no home variable; the selected Account's key goes in
+        // `COMMAND_CODE_API_KEY`, which the CLI reads before its auth file.
+        crate::acp::commandcode_accounts::prepare_config(config)?;
         Ok((
             claude.host_auth_ready() || codex.applied() || antigravity.applied(),
             claude,

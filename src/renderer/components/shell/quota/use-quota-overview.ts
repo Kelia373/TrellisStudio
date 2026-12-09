@@ -2,11 +2,13 @@ import { useCallback, useMemo, useState } from 'react'
 import { useAntigravityAccounts } from '@/hooks/use-antigravity-accounts'
 import { useClaudeAccounts } from '@/hooks/use-claude-accounts'
 import { useCodexAccounts } from '@/hooks/use-codex-accounts'
+import { useCommandCodeAccounts } from '@/hooks/use-commandcode-accounts'
 import { logFrontendError } from '@/lib/log-api'
 import {
   buildAntigravitySummary,
   buildClaudeSummary,
   buildCodexSummary,
+  buildCommandCodeSummary,
   overallQuotaTrigger,
   type ProviderQuotaSummary,
   type QuotaDensity,
@@ -57,6 +59,7 @@ export function useQuotaOverview(): QuotaOverviewState {
   const claude = useClaudeAccounts({ usage: true })
   const codex = useCodexAccounts({ usage: true })
   const antigravity = useAntigravityAccounts({ usage: true })
+  const commandcode = useCommandCodeAccounts({ usage: true })
 
   const [displayMode, setDisplayMode] = useState<QuotaDisplayMode>(() =>
     readStored(STORAGE_MODE_KEY, ['remaining', 'used'] as const, 'remaining')
@@ -88,7 +91,8 @@ export function useQuotaOverview(): QuotaOverviewState {
       const results = await Promise.allSettled([
         antigravity.refreshUsage(force),
         claude.refreshUsage(force),
-        codex.refreshUsage(force)
+        codex.refreshUsage(force),
+        commandcode.refreshUsage(force)
       ])
       const failures = results.filter((r) => r.status === 'rejected').length
       if (failures > 0) {
@@ -99,7 +103,7 @@ export function useQuotaOverview(): QuotaOverviewState {
         })
       }
     },
-    [antigravity.refreshUsage, claude.refreshUsage, codex.refreshUsage]
+    [antigravity.refreshUsage, claude.refreshUsage, codex.refreshUsage, commandcode.refreshUsage]
   )
 
   const refreshProvider = useCallback(
@@ -112,7 +116,8 @@ export function useQuotaOverview(): QuotaOverviewState {
       try {
         if (id === 'antigravity') await antigravity.refreshUsage(force)
         else if (id === 'claude') await claude.refreshUsage(force)
-        else await codex.refreshUsage(force)
+        else if (id === 'codex') await codex.refreshUsage(force)
+        else await commandcode.refreshUsage(force)
       } catch (err) {
         void logFrontendError({
           level: 'warn',
@@ -121,7 +126,7 @@ export function useQuotaOverview(): QuotaOverviewState {
         })
       }
     },
-    [antigravity.refreshUsage, claude.refreshUsage, codex.refreshUsage]
+    [antigravity.refreshUsage, claude.refreshUsage, codex.refreshUsage, commandcode.refreshUsage]
   )
 
   const providers = useMemo<ProviderQuotaSummary[]>(
@@ -140,6 +145,11 @@ export function useQuotaOverview(): QuotaOverviewState {
         loading: codex.loading,
         refreshing: codex.refreshingUsage,
         error: codex.error
+      }),
+      buildCommandCodeSummary(commandcode.snapshot, commandcode.usage, {
+        loading: commandcode.loading,
+        refreshing: commandcode.refreshingUsage,
+        error: commandcode.error
       })
     ],
     [
@@ -157,18 +167,37 @@ export function useQuotaOverview(): QuotaOverviewState {
       codex.usage,
       codex.loading,
       codex.refreshingUsage,
-      codex.error
+      codex.error,
+      commandcode.snapshot,
+      commandcode.usage,
+      commandcode.loading,
+      commandcode.refreshingUsage,
+      commandcode.error
     ]
   )
 
-  const trigger = useMemo(
-    () => overallQuotaTrigger(providers, displayMode),
-    [providers, displayMode]
+  // Only providers an account is signed in on appear: a provider with no
+  // signed-in account has nothing to query.
+  const active = useMemo(
+    () =>
+      providers.filter((provider) => {
+        const accounts = provider.activeAccount
+          ? [provider.activeAccount, ...provider.savedAccounts]
+          : provider.savedAccounts
+        return accounts.some((account) => account.usageStatus !== 'signed_out')
+      }),
+    [providers]
   )
-  const refreshing = antigravity.refreshingUsage || claude.refreshingUsage || codex.refreshingUsage
+
+  const trigger = useMemo(() => overallQuotaTrigger(active, displayMode), [active, displayMode])
+  const refreshing =
+    antigravity.refreshingUsage ||
+    claude.refreshingUsage ||
+    codex.refreshingUsage ||
+    commandcode.refreshingUsage
 
   return {
-    providers,
+    providers: active,
     trigger,
     refreshing,
     displayMode,

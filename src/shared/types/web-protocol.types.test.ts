@@ -96,7 +96,7 @@ describe('web-protocol.types — event/request type registries (AC2)', () => {
   })
 
   it('exports exactly 103 request types including chat MCP install approval, per-chat Codex and Antigravity account and resume, the Antigravity usage check, and the agent overlay', () => {
-    expect(WS_REQUEST_TYPES).toHaveLength(135)
+    expect(WS_REQUEST_TYPES).toHaveLength(139)
     const expected = [
       'send_prompt',
       'cancel_prompt',
@@ -198,8 +198,12 @@ describe('web-protocol.types — event/request type registries (AC2)', () => {
       'cancel_claude_login',
       'list_codex_accounts',
       'list_commandcode_accounts',
+      'list_commandcode_usage',
+      'add_commandcode_account',
       'start_commandcode_login',
       'rename_commandcode_account',
+      'set_default_commandcode_account',
+      'remove_commandcode_account',
       'logout_commandcode_account',
       'list_codex_usage',
       'set_default_codex_account',

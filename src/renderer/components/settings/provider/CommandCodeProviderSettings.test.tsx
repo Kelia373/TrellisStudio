@@ -4,7 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CommandCodeProviderSettings } from './CommandCodeProviderSettings'
 
 const { api } = vi.hoisted(() => ({
-  api: { list: vi.fn(), startLogin: vi.fn(), rename: vi.fn(), logout: vi.fn() }
+  api: {
+    list: vi.fn(),
+    add: vi.fn(),
+    startLogin: vi.fn(),
+    rename: vi.fn(),
+    setDefault: vi.fn(),
+    remove: vi.fn(),
+    logout: vi.fn()
+  }
 }))
 
 vi.mock('@/lib/commandcode-accounts-api', () => ({ commandCodeAccountsApi: api }))
@@ -15,8 +23,11 @@ vi.mock('@/lib/agents/agent-icon-catalog', () => ({
   useAgentIconCatalog: () => ({ byKey: () => undefined })
 }))
 
-const snapshot = (signedIn: boolean | null): CommandCodeAccountsSnapshot => ({
-  accounts: [{ id: 'default', name: 'Command Code', builtin: true, signedIn }],
+const snapshot = (
+  signedIn: boolean | null,
+  extra: CommandCodeAccountsSnapshot['accounts'] = []
+): CommandCodeAccountsSnapshot => ({
+  accounts: [{ id: 'default', name: 'Command Code', builtin: true, signedIn }, ...extra],
   defaultAccountId: 'default',
   projectAccounts: {},
   chatAccounts: {},
@@ -25,26 +36,25 @@ const snapshot = (signedIn: boolean | null): CommandCodeAccountsSnapshot => ({
 
 beforeEach(() => {
   api.list.mockReset()
+  api.add.mockReset()
+  api.startLogin.mockReset()
 })
 
 describe('CommandCodeProviderSettings', () => {
-  it('lists the one login the CLI keeps and says it is signed in', async () => {
-    api.list.mockResolvedValue(snapshot(true))
+  it('lists the accounts and says which are signed in', async () => {
+    api.list.mockResolvedValue(
+      snapshot(true, [{ id: 'ab12', name: 'Work', builtin: false, signedIn: false }])
+    )
     render(<CommandCodeProviderSettings />)
 
-    expect(await screen.findByText('Signed in')).toBeTruthy()
-    expect(screen.getByTestId('commandcode-account')).toBeTruthy()
-    expect(screen.getByText('1 account')).toBeTruthy()
+    expect(await screen.findByText('2 accounts')).toBeTruthy()
+    expect(screen.getByTestId('commandcode-account-default')).toBeTruthy()
+    expect(screen.getByTestId('commandcode-account-ab12')).toBeTruthy()
+    expect(screen.getByText('Signed in')).toBeTruthy()
+    expect(screen.getByText('Signed out')).toBeTruthy()
   })
 
-  it('says so when the login is signed out', async () => {
-    api.list.mockResolvedValue(snapshot(false))
-    render(<CommandCodeProviderSettings />)
-
-    expect(await screen.findByText('Signed out')).toBeTruthy()
-  })
-
-  it('says so when the host could not read the auth file', async () => {
+  it('says so when the host could not read an auth file', async () => {
     api.list.mockResolvedValue(snapshot(null))
     render(<CommandCodeProviderSettings />)
 
@@ -56,27 +66,31 @@ describe('CommandCodeProviderSettings', () => {
     render(<CommandCodeProviderSettings />)
 
     expect(
-      await screen.findByText('The Command Code account is not available right now')
+      await screen.findByText('Command Code accounts are not available right now')
     ).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
   })
 
-  it('starts the CLI login and waits for the browser', async () => {
-    api.list.mockResolvedValue(snapshot(false))
+  it('adds an account by name, then opens its CLI login', async () => {
+    api.list.mockResolvedValue(snapshot(true))
+    api.add.mockResolvedValue({ id: 'ab12', name: 'Work', builtin: false, signedIn: false })
     api.startLogin.mockResolvedValue(undefined)
     render(<CommandCodeProviderSettings />)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
-    await waitFor(() => expect(api.startLogin).toHaveBeenCalled())
-    expect(await screen.findByText('Waiting for the browser…')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add account' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Work' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(api.add).toHaveBeenCalledWith('Work'))
+    await waitFor(() => expect(api.startLogin).toHaveBeenCalledWith('ab12'))
   })
 
-  it('offers rename and sign out on the row, but no add or remove', async () => {
+  it('offers a row menu for each account', async () => {
     api.list.mockResolvedValue(snapshot(true))
     render(<CommandCodeProviderSettings />)
 
-    await waitFor(() => expect(screen.getByTestId('commandcode-account')).toBeTruthy())
-    expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull()
-    expect(screen.getByRole('button', { name: /Actions for/ })).toBeTruthy()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Actions for Command Code' })).toBeTruthy()
+    )
   })
 })

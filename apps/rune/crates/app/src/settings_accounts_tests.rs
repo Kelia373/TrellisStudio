@@ -89,8 +89,9 @@ fn every_provider_shows_its_accounts_usage_and_switching() {
 #[test]
 fn command_code_sign_in_opens_the_cli_login_and_waits() {
     let mut rt = opened();
-    tap(&mut rt, "commandcode-sign-in");
-    let (call, _) = last(&rt, WsRequestType::StartCommandCodeLogin);
+    edit(&mut rt, |s| s.accounts_commandcode_login("default"));
+    let (call, payload) = last(&rt, WsRequestType::StartCommandCodeLogin);
+    assert_eq!(payload, json!({ "accountId": "default" }));
     reply(&mut rt, call, Ok(json!({})));
     assert!(rt.state.accounts_ui.commandcode_signing_in, "the group waits for the browser");
 }
@@ -98,16 +99,16 @@ fn command_code_sign_in_opens_the_cli_login_and_waits() {
 #[test]
 fn command_code_row_renames_and_signs_out() {
     let mut rt = opened();
-    edit(&mut rt, |s| s.accounts_commandcode_open_rename());
+    edit(&mut rt, |s| s.accounts_commandcode_open_rename("default"));
     assert!(present(&rt, "commandcode-rename-input"));
     edit(&mut rt, |s| s.accounts_ui.commandcode_rename = TextEdit::new("Work"));
     tap(&mut rt, "commandcode-rename-save");
     let (call, payload) = last(&rt, WsRequestType::RenameCommandCodeAccount);
-    assert_eq!(payload, json!({ "name": "Work" }));
+    assert_eq!(payload, json!({ "accountId": "default", "name": "Work" }));
     reply(&mut rt, call, Ok(json!({})));
-    assert!(!rt.state.accounts_ui.commandcode_renaming);
+    assert!(rt.state.accounts_ui.commandcode_renaming.is_none());
 
-    edit(&mut rt, |s| s.accounts_commandcode_open_signout());
+    edit(&mut rt, |s| s.accounts_commandcode_open_signout("default"));
     assert!(present(&rt, "commandcode-signout-confirm"));
     tap(&mut rt, "commandcode-signout-confirm");
     let (call, _) = last(&rt, WsRequestType::LogoutCommandCodeAccount);

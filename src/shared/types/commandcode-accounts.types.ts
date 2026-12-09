@@ -16,6 +16,30 @@ export interface CommandCodeAccountView {
   signedIn: boolean | null
 }
 
+export interface CommandCodeUsageWindow {
+  kind: 'credits'
+  /** Percent used, 0–100. */
+  percent: number
+  /** ISO-8601 reset time; `null` when the API did not send one. */
+  resetsAt: string | null
+  windowDurationMins: number | null
+}
+
+export type CommandCodeUsageStatus = 'ok' | 'unavailable' | 'signed_out' | 'error'
+
+/** The usage of one Command Code Account at `checkedAt`. */
+export interface CommandCodeAccountUsage {
+  accountId: string
+  status: CommandCodeUsageStatus
+  /** Plan name from the API (`goat`, …). Never a credential. */
+  planType: string | null
+  windows: CommandCodeUsageWindow[]
+  /** Unix epoch milliseconds of the read. */
+  checkedAt: number
+  /** Reason for `error` or `unavailable`. Never holds login details. */
+  message: string | null
+}
+
 export interface CommandCodeAccountsSnapshot {
   accounts: CommandCodeAccountView[]
   defaultAccountId: string

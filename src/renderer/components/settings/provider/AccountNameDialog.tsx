@@ -16,15 +16,19 @@ const MAX_NAME_CHARS = 40
 interface AccountNameDialogProps {
   open: boolean
   initialName?: string
+  title?: string
+  description?: string
   onOpenChange: (open: boolean) => void
   /** Resolves when the host accepted the name; a rejection keeps the dialog open. */
   onSubmit: (name: string) => Promise<void>
 }
 
-/** Rename an Account. Adding one uses `AddAccountDialog`. */
+/** Rename or add an Account's name. */
 export function AccountNameDialog({
   open,
   initialName = '',
+  title = 'Rename account',
+  description = 'Troupe shows this name instead of the email address.',
   onOpenChange,
   onSubmit
 }: AccountNameDialogProps): React.JSX.Element {
@@ -63,10 +67,8 @@ export function AccountNameDialog({
     <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto overscroll-contain sm:max-w-[420px]">
         <DialogHeader>
-          <DialogTitle>Rename account</DialogTitle>
-          <DialogDescription>
-            Troupe shows this name instead of the email address.
-          </DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-1.5 py-2"

@@ -249,6 +249,15 @@ wire_enum! {
         RenameCommandCodeAccount = "rename_commandcode_account",
         // `{}` → `{}`: runs `cmdc logout`; the display name stays.
         LogoutCommandCodeAccount = "logout_commandcode_account",
+        // `{ name }` → the new signed-out Account.
+        AddCommandCodeAccount = "add_commandcode_account",
+        // `{ accountId }` → `{}`: the Account the CLI runs on.
+        SetDefaultCommandCodeAccount = "set_default_commandcode_account",
+        // `{ accountId }` → `{}`.
+        RemoveCommandCodeAccount = "remove_commandcode_account",
+        // `{ force? }` → `{ usage: CommandCodeAccountUsage[] }` for the selected
+        // Account, from the CLI API (alpha).
+        ListCommandCodeUsage = "list_commandcode_usage",
         // Antigravity Accounts. Google logins only; the same shapes as the Codex
         // Accounts with `AntigravityAccountsSnapshot` and `AntigravityAccountUsage`
         // (one `model` window per quota bucket). `list` → the snapshot.

@@ -336,18 +336,49 @@
   "start_commandcode_login": {
     "id": "req-91c",
     "type": "start_commandcode_login",
-    "payload": {}
+    "payload": {
+      "accountId": "default"
+    }
   },
   "rename_commandcode_account": {
     "id": "req-91d",
     "type": "rename_commandcode_account",
     "payload": {
+      "accountId": "default",
       "name": "Work"
     }
   },
   "logout_commandcode_account": {
     "id": "req-91e",
     "type": "logout_commandcode_account",
+    "payload": {
+      "accountId": "default"
+    }
+  },
+  "add_commandcode_account": {
+    "id": "req-91f",
+    "type": "add_commandcode_account",
+    "payload": {
+      "name": "Work"
+    }
+  },
+  "set_default_commandcode_account": {
+    "id": "req-91g",
+    "type": "set_default_commandcode_account",
+    "payload": {
+      "accountId": "default"
+    }
+  },
+  "remove_commandcode_account": {
+    "id": "req-91h",
+    "type": "remove_commandcode_account",
+    "payload": {
+      "accountId": "default"
+    }
+  },
+  "list_commandcode_usage": {
+    "id": "req-91i",
+    "type": "list_commandcode_usage",
     "payload": {}
   },
   "list_persisted_sessions": {

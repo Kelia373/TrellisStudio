@@ -2,43 +2,49 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn a_file_key_means_signed_in_and_names_the_account() {
-    let auth = Ok(Some(json!({ "apiKey": "key", "userName": "alice" })));
-    let snapshot = snapshot_from(auth, None);
-    assert_eq!(snapshot.accounts.len(), 1);
-    assert_eq!(snapshot.accounts[0].name, "alice");
-    assert_eq!(snapshot.accounts[0].signed_in, Some(true));
-    assert!(snapshot.accounts[0].builtin);
-    assert_eq!(snapshot.default_account_id, BUILTIN_ACCOUNT_ID);
-    assert!(!snapshot.auto_switch);
-    assert!(snapshot.project_accounts.is_empty());
-    assert!(snapshot.chat_accounts.is_empty());
+fn names_are_trimmed_and_bounded() {
+    assert_eq!(validate_name(" Work ").unwrap(), "Work");
+    assert!(validate_name("   ").is_err());
+    assert!(validate_name(&"x".repeat(MAX_NAME_CHARS + 1)).is_err());
+    assert!(validate_name("bad\nname").is_err());
 }
 
 #[test]
-fn an_empty_key_means_signed_out() {
-    let auth = Ok(Some(json!({ "apiKey": "", "userName": "bob" })));
-    assert_eq!(snapshot_from(auth, None).accounts[0].signed_in, Some(false));
+fn credits_usage_is_a_percentage_of_plan_and_purchased_credits() {
+    let credits = json!({
+        "credits": {
+            "monthlyCredits": 80.0,
+            "purchasedCredits": 20.0,
+            "freeCredits": 0.0,
+            "planId": "goat"
+        }
+    });
+    let subscription = json!({
+        "data": {
+            "planId": "goat",
+            "currentPeriodStart": "2025-12-01T00:00:00Z",
+            "currentPeriodEnd": "2026-01-01T00:00:00Z"
+        }
+    });
+    let summary = json!({ "totalCost": 50.0 });
+    let entry = usage_entry(
+        "default",
+        Some(&credits),
+        Some(&subscription),
+        Some(&summary),
+    );
+    assert_eq!(entry["accountId"], "default");
+    assert_eq!(entry["status"], "ok");
+    assert_eq!(entry["planType"], "goat");
+    let percent = entry["windows"][0]["percent"].as_f64().unwrap();
+    assert!((percent - 50.0).abs() < f64::EPSILON);
+    assert_eq!(entry["windows"][0]["resetsAt"], "2026-01-01T00:00:00Z");
 }
 
 #[test]
-fn no_auth_file_is_signed_out_unless_the_environment_has_a_key() {
-    assert_eq!(snapshot_from(Ok(None), None).accounts[0].signed_in, Some(false));
-    let snapshot = snapshot_from(Ok(None), Some("env-key"));
-    assert_eq!(snapshot.accounts[0].signed_in, Some(true));
-    assert_eq!(snapshot.accounts[0].name, ACCOUNT_NAME_FALLBACK);
-}
-
-#[test]
-fn the_environment_key_signs_in_even_without_a_file_key() {
-    let auth = Ok(Some(json!({ "userName": "carol" })));
-    let snapshot = snapshot_from(auth, Some("env-key"));
-    assert_eq!(snapshot.accounts[0].signed_in, Some(true));
-    assert_eq!(snapshot.accounts[0].name, "carol");
-}
-
-#[test]
-fn an_unreadable_auth_file_reports_unknown() {
-    let snapshot = snapshot_from(Err(()), Some("env-key"));
-    assert_eq!(snapshot.accounts[0].signed_in, None);
+fn no_credits_means_zero_percent() {
+    let credits = json!({ "credits": { "monthlyCredits": 0.0 } });
+    let entry = usage_entry("default", Some(&credits), None, Some(&json!({ "totalCost": 5.0 })));
+    assert_eq!(entry["windows"][0]["percent"], 0.0);
+    assert_eq!(entry["planType"], Value::Null);
 }
