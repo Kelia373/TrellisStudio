@@ -1,5 +1,5 @@
 import type { DetectedShells } from '@shared/types/ipc.types'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { Info } from '@/components/icons'
@@ -18,11 +18,13 @@ import { useProjectCodexAccountDraft } from '@/hooks/use-project-codex-account-d
 import { CLAUDE_AGENT_CONFIG_ID } from '@/lib/agents/registry-config-id'
 import { dialogApi, filesystemApi, shellApi, worktreeApi } from '@/lib/api'
 import { mergeEnvVars, parseEnvFile, resolveProjectEnvPath } from '@/lib/env-parser'
+import { useT } from '@/lib/i18n'
 import { renewAgentCredentials } from '@/stores/acp-store'
 import {
   ANTIGRAVITY_AGENT_CONFIG_ID,
   applyProjectAntigravityAccount
 } from '@/stores/antigravity-account-switch'
+import { useAppLanguage } from '@/stores/app-settings-store'
 import { applyProjectClaudeAccount } from '@/stores/claude-account-switch'
 import { applyProjectCodexAccount, CODEX_AGENT_CONFIG_ID } from '@/stores/codex-account-switch'
 import { useActiveProjectId, useProjectActions, useProjectStore } from '@/stores/project-store'
@@ -30,8 +32,8 @@ import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import type { EnvVariable, Project, ProjectColor } from '@/types/project'
 import { ProjectBrowserSection } from './project-settings/browser-section'
 import {
-  PROJECT_SETTINGS_CATEGORIES,
-  PROJECT_SETTINGS_SEARCH_INDEX
+  projectSettingsCategories,
+  projectSettingsSearchIndex
 } from './project-settings/categories'
 import { EnvVarsSection } from './project-settings/env-vars-section'
 import { GeneralSection } from './project-settings/general-section'
@@ -49,6 +51,10 @@ export function ProjectSettingsModal() {
   const openAppSettings = useSettingsModalStore((state) => state.openApp)
   const projectPage = useSettingsModalStore((state) => state.projectPage)
   const setProjectPage = useSettingsModalStore((state) => state.setProjectPage)
+  const language = useAppLanguage()
+  const t = useT()
+  const categories = useMemo(() => projectSettingsCategories(language), [language])
+  const searchIndex = useMemo(() => projectSettingsSearchIndex(language), [language])
   const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false)
   // The modal edits the project it was opened for (a sidebar menu can open a
   // project that is not active), else the active project.
@@ -417,14 +423,18 @@ export function ProjectSettingsModal() {
 
   return (
     <>
-      <SettingsWindow isOpen={isOpen} onClose={handleClose} title="Project settings">
+      <SettingsWindow isOpen={isOpen} onClose={handleClose} title={t('Project settings')}>
         <SettingsLayout
-          title="Project settings"
-          subtitle={settingsProject?.name}
-          categories={PROJECT_SETTINGS_CATEGORIES}
-          searchIndex={PROJECT_SETTINGS_SEARCH_INDEX}
+          title={t('Project settings')}
+          subtitle={
+            settingsProject?.name ? (
+              <span data-i18n-ignore="true">{settingsProject.name}</span>
+            ) : undefined
+          }
+          categories={categories}
+          searchIndex={searchIndex}
           onClose={handleClose}
-          page={projectPage ?? PROJECT_SETTINGS_CATEGORIES[0]?.id}
+          page={projectPage ?? categories[0]?.id}
           onPageChange={setProjectPage}
           footer={
             hasChanges ? (
@@ -434,7 +444,7 @@ export function ProjectSettingsModal() {
                   className="mr-auto flex items-center gap-2 text-xs text-muted-foreground"
                 >
                   <Info size={14} aria-hidden="true" className="text-warning" />
-                  Unsaved changes
+                  {t('Unsaved changes')}
                 </p>
                 <Button
                   type="button"
@@ -443,10 +453,10 @@ export function ProjectSettingsModal() {
                   className="h-8"
                   onClick={handleDiscard}
                 >
-                  Discard
+                  {t('Discard')}
                 </Button>
                 <Button type="button" size="sm" className="h-8" onClick={handleSave}>
-                  Save changes
+                  {t('Save changes')}
                 </Button>
               </div>
             ) : undefined
@@ -549,10 +559,14 @@ export function ProjectSettingsModal() {
 
       <ConfirmDialog
         isOpen={isCloseConfirmOpen}
-        title="Unsaved changes"
-        message={`You have unsaved changes in ${settingsProject?.name ?? 'this project'}. Leaving will discard them.`}
-        confirmLabel="Leave"
-        cancelLabel="Cancel"
+        title={t('Unsaved changes')}
+        message={
+          language === 'zh-CN'
+            ? `你在“${settingsProject?.name ?? '此项目'}”中有未保存的更改。离开将放弃这些更改。`
+            : `You have unsaved changes in ${settingsProject?.name ?? 'this project'}. Leaving will discard them.`
+        }
+        confirmLabel={t('Leave')}
+        cancelLabel={t('Cancel')}
         variant="danger"
         onConfirm={() => {
           setIsCloseConfirmOpen(false)

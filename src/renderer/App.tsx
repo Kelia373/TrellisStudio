@@ -34,6 +34,7 @@ import { useExitCode } from './hooks/use-exit-code'
 import { useGitBranch } from './hooks/use-git-branch'
 import { useGitStatus } from './hooks/use-git-status'
 import { useGitStatusRefresh } from './hooks/use-git-status-refresh'
+import { useAppliedLanguageSync } from './hooks/use-language'
 import { useProjectGitBranch } from './hooks/use-project-git-branch'
 import { useProjectIcon } from './hooks/use-project-icon'
 import { useRemoteProjects } from './hooks/use-remote-projects'
@@ -176,6 +177,7 @@ function AppEffects(): null {
   useGitStatus()
   useExitCode()
   useAppSettingsLoader()
+  useAppliedLanguageSync()
   useAppliedColorThemeSync()
   useAppliedUiZoomSync()
   useTranslucentRailSync()

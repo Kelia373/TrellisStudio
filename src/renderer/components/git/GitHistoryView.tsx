@@ -379,13 +379,16 @@ function CommitTableRow({
       onDoubleClick={onOpen}
     >
       <span className="shrink-0" style={{ width: graphWidth }} />
-      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+      <span data-i18n-ignore="true" className="flex min-w-0 flex-1 items-center gap-1.5">
         {commit.refs.map((ref) => (
           <RefChip key={ref} raw={ref} />
         ))}
         <span className="min-w-0 truncate text-foreground">{commit.subject}</span>
       </span>
-      <span className="flex w-40 shrink-0 items-center gap-1.5 pl-3 text-muted-foreground">
+      <span
+        data-i18n-ignore="true"
+        className="flex w-40 shrink-0 items-center gap-1.5 pl-3 text-muted-foreground"
+      >
         <AuthorAvatar name={commit.author} size={16} />
         <span className="truncate">{commit.author}</span>
       </span>
@@ -395,7 +398,10 @@ function CommitTableRow({
       >
         {formatRelativeTime(commit.date)}
       </span>
-      <span className="w-20 shrink-0 pl-4 font-mono text-2xs text-muted-foreground">
+      <span
+        data-i18n-ignore="true"
+        className="w-20 shrink-0 pl-4 font-mono text-2xs text-muted-foreground"
+      >
         {commit.shortHash}
       </span>
     </div>

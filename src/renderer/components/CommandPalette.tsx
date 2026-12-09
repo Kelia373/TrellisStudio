@@ -33,12 +33,14 @@ import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { usePinnedCommandIds, useTogglePinnedCommand } from '@/hooks/use-pinned-commands'
 import { useRecentCommandIds, useSaveRecentCommand } from '@/hooks/use-recent-commands'
 import { getColorClasses } from '@/lib/colors'
+import { translateText, useT } from '@/lib/i18n'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { terminalProfileCommandLine } from '@/lib/terminal-profiles'
 import { cn } from '@/lib/utils'
+import { useAppLanguage } from '@/stores/app-settings-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import type { Project, ProjectColor } from '@/types/project'
-import type { TerminalProfile } from '@/types/settings'
+import type { AppLanguage, TerminalProfile } from '@/types/settings'
 
 type CommandShortcutId = 'newTerminal' | 'newBrowserTab' | 'commandHistory' | 'colorThemePicker'
 
@@ -98,14 +100,29 @@ interface CommandDef {
   shortcut?: string
   execute: () => void
   projectColor?: ProjectColor
+  /** True for user-owned labels (project/profile/host names) that must not be localized. */
+  isUserData?: boolean
 }
 
-function getSearchableValue(cmd: CommandDef): string {
+function getSearchableValue(cmd: CommandDef, language: AppLanguage): string {
+  const categoryLabel = COMMAND_CATEGORY_LABELS[cmd.category]
+  const localizedParts =
+    language !== 'en' && !cmd.isUserData
+      ? [
+          translateText(cmd.label, language),
+          cmd.description ? translateText(cmd.description, language) : undefined,
+          translateText(categoryLabel, language)
+        ]
+      : language !== 'en'
+        ? [translateText(categoryLabel, language)]
+        : []
+
   return [
     cmd.label,
     cmd.description,
     cmd.category,
-    COMMAND_CATEGORY_LABELS[cmd.category],
+    categoryLabel,
+    ...localizedParts,
     ...(cmd.keywords ?? [])
   ]
     .filter(Boolean)
@@ -140,6 +157,8 @@ export function CommandPalette({
   chatsProject
 }: CommandPaletteProps): React.JSX.Element {
   const [query, setQuery] = useState('')
+  const language = useAppLanguage()
+  const t = useT()
   const recentCommandIds = useRecentCommandIds()
   const saveRecentCommand = useSaveRecentCommand()
   const pinnedCommandIds = usePinnedCommandIds()
@@ -173,7 +192,8 @@ export function CommandPalette({
             label: `New Terminal: ${profile.name}`,
             description: terminalProfileCommandLine(profile),
             keywords: ['profile', 'shell', 'terminal', profile.name, profile.shell],
-            execute: () => onOpenTerminalProfile(profile)
+            execute: () => onOpenTerminalProfile(profile),
+            isUserData: true
           }))
         : []),
       ...(onNewProject
@@ -293,7 +313,7 @@ export function CommandPalette({
               icon: <SlidersHorizontal aria-hidden="true" size={16} />,
               label: 'App Preferences',
               description: 'Open global application preferences',
-              keywords: ['preferences', 'prefs', 'settings', 'app', 'global'],
+              keywords: ['preferences', 'prefs', 'settings', 'app', 'global', 'language', '语言'],
               execute: onOpenAppPreferences
             },
             {
@@ -318,7 +338,8 @@ export function CommandPalette({
         ),
         shortcut: index < 9 ? getProjectShortcutLabel?.(index) : undefined,
         execute: () => onSwitchProject(project.id),
-        projectColor: project.color
+        projectColor: project.color,
+        isUserData: true
       })),
       ...(onOpenCommandHistory
         ? [
@@ -385,7 +406,8 @@ export function CommandPalette({
             label: `SSH: ${profile.name}`,
             description: `${profile.username}@${profile.host}`,
             keywords: ['ssh', 'remote', 'connect', profile.name, profile.host, profile.username],
-            execute: () => onSSHConnect(profile.id)
+            execute: () => onSSHConnect(profile.id),
+            isUserData: true
           }))
         : [])
     ],
@@ -509,10 +531,18 @@ export function CommandPalette({
 
   const renderCommandItem = (cmd: CommandDef, keyPrefix?: string): React.JSX.Element => {
     const isPinned = pinnedIdSet.has(cmd.id)
+    const searchable = getSearchableValue(cmd, language)
+    const displayLabel = cmd.isUserData ? cmd.label : t(cmd.label)
+    const displayDescription = cmd.description
+      ? cmd.isUserData
+        ? cmd.description
+        : t(cmd.description)
+      : undefined
+
     return (
       <CommandItem
         key={keyPrefix ? `${keyPrefix}:${cmd.id}` : cmd.id}
-        value={keyPrefix ? `${keyPrefix}:${getSearchableValue(cmd)}` : getSearchableValue(cmd)}
+        value={keyPrefix ? `${keyPrefix}:${searchable}` : searchable}
         onSelect={() => executeCommand(cmd)}
         className="group flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 pointer-coarse:min-h-11 active:bg-foreground/10 data-[selected='true']:bg-foreground/[0.06] data-[selected=true]:text-foreground"
       >
@@ -527,11 +557,14 @@ export function CommandPalette({
           >
             {cmd.icon}
           </span>
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate text-xs font-medium leading-5">{cmd.label}</span>
-            {cmd.description && (
+          <span
+            className="flex min-w-0 flex-col"
+            data-i18n-ignore={cmd.isUserData ? 'true' : undefined}
+          >
+            <span className="truncate text-xs font-medium leading-5">{displayLabel}</span>
+            {displayDescription && (
               <span className="truncate text-2xs leading-4 text-muted-foreground">
-                {cmd.description}
+                {displayDescription}
               </span>
             )}
           </span>
@@ -542,7 +575,7 @@ export function CommandPalette({
             type="button"
             aria-label={isPinned ? `Unpin ${cmd.label}` : `Pin ${cmd.label}`}
             aria-pressed={isPinned}
-            title={isPinned ? 'Unpin' : 'Pin'}
+            title={isPinned ? t('Unpin') : t('Pin')}
             onMouseDown={(e) => {
               e.preventDefault()
               e.stopPropagation()
@@ -616,11 +649,11 @@ export function CommandPalette({
               <div className="relative shrink-0">
                 <CommandInput
                   ref={inputRef}
-                  placeholder={
+                  placeholder={t(
                     chatsProject
                       ? 'Search commands, projects, chats, settings…'
                       : 'Search commands, projects, settings…'
-                  }
+                  )}
                   value={query}
                   onValueChange={setQuery}
                   autoCapitalize="off"
@@ -637,7 +670,7 @@ export function CommandPalette({
                     type="button"
                     className="absolute right-1 top-1/2 z-10 flex size-11 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground active:bg-muted/80 active:text-foreground"
                     aria-label="Close command palette"
-                    title="Close command palette"
+                    title={t('Close command palette')}
                     onClick={(e) => {
                       e.stopPropagation()
                       onClose()
@@ -653,7 +686,7 @@ export function CommandPalette({
                   isMobile && 'min-h-0 flex-1'
                 )}
               >
-                <CommandEmpty>No commands found.</CommandEmpty>
+                <CommandEmpty>{t('No commands found.')}</CommandEmpty>
 
                 {/* Chat matches first. They show only for a real text match, and
                     cmdk 1.1 does not reorder groups by score (its group lookup
@@ -664,19 +697,19 @@ export function CommandPalette({
                 {query.trim() !== '' && <CommandPaletteQuickChats query={query} onDone={onClose} />}
 
                 {pinnedCommands.length > 0 && query === '' && (
-                  <CommandGroup heading="Pinned">
+                  <CommandGroup heading={t('Pinned')}>
                     {pinnedCommands.map((cmd) => renderCommandItem(cmd, 'pinned'))}
                   </CommandGroup>
                 )}
 
                 {recentCommands.length > 0 && query === '' && (
-                  <CommandGroup heading="Recent">
+                  <CommandGroup heading={t('Recent')}>
                     {recentCommands.map((cmd) => renderCommandItem(cmd, 'recent'))}
                   </CommandGroup>
                 )}
 
                 {commandsByCategory.map(({ category, commands: categoryCommands }) => (
-                  <CommandGroup key={category} heading={COMMAND_CATEGORY_LABELS[category]}>
+                  <CommandGroup key={category} heading={t(COMMAND_CATEGORY_LABELS[category])}>
                     {categoryCommands.map((cmd) => renderCommandItem(cmd))}
                   </CommandGroup>
                 ))}
@@ -687,9 +720,9 @@ export function CommandPalette({
                   shell. Desktop keeps them byte-identical. */}
               {!isMobile && (
                 <div className="flex h-9 items-center justify-end gap-3.5 border-t border-border px-3.5">
-                  <PaletteHint keys="↑↓" label="Move" />
-                  <PaletteHint keys="↵" label="Run" />
-                  <PaletteHint keys="Esc" label="Close" />
+                  <PaletteHint keys="↑↓" label={t('Move')} />
+                  <PaletteHint keys="↵" label={t('Run')} />
+                  <PaletteHint keys="Esc" label={t('Close')} />
                 </div>
               )}
             </Command>

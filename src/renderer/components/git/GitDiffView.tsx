@@ -373,6 +373,9 @@ function InlineDiff({
           return (
             <div
               key={i}
+              data-i18n-ignore={
+                !(line.kind === 'header' && line.raw.startsWith('@@')) ? 'true' : undefined
+              }
               className={cn(
                 lineClass(line.kind),
                 line.kind === 'deletion' && changedRanges.length > 0 && 'bg-destructive/15',
@@ -389,7 +392,9 @@ function InlineDiff({
                 />
               ) : line.kind === 'header' && line.raw.startsWith('@@') ? (
                 <span className="flex items-center">
-                  <span className="flex-1">{line.raw}</span>
+                  <span data-i18n-ignore="true" className="flex-1">
+                    {line.raw}
+                  </span>
                   {action ? (
                     <HunkActionBar
                       action={action}
@@ -444,6 +449,7 @@ function SplitCell({
         </div>
       )}
       <div
+        data-i18n-ignore="true"
         className={cn(
           'flex-1 px-2 py-0.5 min-h-[1.25rem] whitespace-pre-wrap break-words',
           cell ? lineClass(cell.kind) : 'bg-muted/5',
@@ -514,7 +520,9 @@ function SplitDiff({
                 'flex items-center'
             )}
           >
-            <span className="flex-1 whitespace-pre-wrap break-words">{row.fullWidth.raw}</span>
+            <span data-i18n-ignore="true" className="flex-1 whitespace-pre-wrap break-words">
+              {row.fullWidth.raw}
+            </span>
             {row.fullWidth.kind === 'header' &&
             row.fullWidth.raw.startsWith('@@') &&
             action &&

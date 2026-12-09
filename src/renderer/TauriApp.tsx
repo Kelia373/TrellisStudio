@@ -45,6 +45,7 @@ import { useGitBranch } from './hooks/use-git-branch'
 import { useGitStatus } from './hooks/use-git-status'
 import { useGitStatusRefresh } from './hooks/use-git-status-refresh'
 import { useKeyboardShortcutsLoader } from './hooks/use-keyboard-shortcuts'
+import { useAppliedLanguageSync } from './hooks/use-language'
 import { useMenuUpdaterListener } from './hooks/use-menu-updater-listener'
 import { usePersistenceErrorToasts } from './hooks/use-persistence-error-toasts'
 import { usePreventFileDropNavigation } from './hooks/use-prevent-file-drop-navigation'
@@ -100,6 +101,7 @@ function AppEffects(): null {
   useGitStatus()
   useExitCode()
   useAppSettingsLoader()
+  useAppliedLanguageSync()
   useAppliedColorThemeSync()
   useAppliedUiZoomSync()
   useTranslucentRailSync()
@@ -223,7 +225,7 @@ export default function TauriApp(): React.JSX.Element {
       {/* framer-motion follows the OS "reduce motion" setting app-wide:
           transform and layout animations are skipped, opacity stays. */}
       <MotionConfig reducedMotion="user">
-        <TooltipProvider>
+        <TooltipProvider delayDuration={80} skipDelayDuration={300}>
           <GlobalContextMenu>
             <ErrorBoundary context="App Root">
               <AppEffects />

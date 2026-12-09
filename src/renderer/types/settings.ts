@@ -1,4 +1,4 @@
-﻿import { MONO_STACK } from '@/lib/font-stacks'
+import { MONO_STACK } from '@/lib/font-stacks'
 
 // Table of contents panel settings
 export interface TocSettings {
@@ -20,6 +20,9 @@ export const DEFAULT_TOC_SETTINGS: TocSettings = {
 
 /** Where a link opens: the system's default browser or a Troupe browser tab. */
 export type LinkOpenMode = 'system' | 'troupe'
+
+/** Supported UI display languages. */
+export type AppLanguage = 'en' | 'zh-CN'
 
 /** Which interface the remote terminal HTTP server binds to when started. */
 export type RemoteBindMode = 'localhost' | 'all'
@@ -58,6 +61,8 @@ export interface AppSettings {
   linkOpenMode: LinkOpenMode
   /** Remote server bind: localhost (127.0.0.1) or all interfaces (0.0.0.0). */
   remoteBindMode: RemoteBindMode
+  /** App-wide UI display language. */
+  language: AppLanguage
   /** App-wide color theme family id (without `-light` suffix). */
   colorTheme: string
   /** Light, dark, or follow OS (maps to `{colorTheme}` / `{colorTheme}-light`). */
@@ -126,13 +131,22 @@ export interface AppSettings {
   onboardingCompletedAt: string | null
 }
 
-/** Whole-UI zoom bounds â€” match the native View menu semantics (0.5xâ€“3.0x, 10% steps). */
+/** Whole-UI zoom bounds — match the native View menu semantics (0.5x–3.0x, 10% steps). */
 export const UI_ZOOM_DEFAULT = 1.0
 export const UI_ZOOM_MIN = 0.5
 export const UI_ZOOM_MAX = 3.0
 export const UI_ZOOM_STEP = 0.1
 
 export type AppSettingsUpdate = Partial<AppSettings>
+
+// UI display language options (autonyms so users can always recognize their language)
+export const LANGUAGE_OPTIONS: Array<{
+  value: AppLanguage
+  label: string
+}> = [
+  { value: 'en', label: 'English' },
+  { value: 'zh-CN', label: '简体中文' }
+]
 
 // Terminal buffer size options
 export const BUFFER_SIZE_OPTIONS = [
@@ -281,6 +295,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   confirmTerminalClose: true,
   linkOpenMode: 'system',
   remoteBindMode: 'localhost',
+  language: 'en',
   colorTheme: 'termul',
   appearanceMode: 'dark',
   uiZoomLevel: UI_ZOOM_DEFAULT,

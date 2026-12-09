@@ -115,7 +115,10 @@ export function CommitDetailPane({
         <div className="flex flex-col gap-2.5 p-4">
           {(commit.refs.length > 0 || onClose) && (
             <div className="flex items-start gap-2">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              <div
+                data-i18n-ignore="true"
+                className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+              >
                 {commit.refs.map((ref) => (
                   <RefChip key={ref} raw={ref} />
                 ))}
@@ -132,18 +135,24 @@ export function CommitDetailPane({
               )}
             </div>
           )}
-          <h2 className="select-text break-words text-base font-medium leading-snug text-foreground">
+          <h2
+            data-i18n-ignore={commit.subject ? 'true' : undefined}
+            className="select-text break-words text-base font-medium leading-snug text-foreground"
+          >
             {commit.subject || '(no message)'}
           </h2>
           {body && (
-            <p className="select-text whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+            <p
+              data-i18n-ignore="true"
+              className="select-text whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground"
+            >
               {body}
             </p>
           )}
 
           <dl className="mt-1 flex flex-col gap-1.5 text-xs text-muted-foreground">
             <MetaRow label="Author" icon={<AuthorAvatar name={commit.author} />}>
-              <span className="select-text truncate text-foreground/80">
+              <span data-i18n-ignore="true" className="select-text truncate text-foreground/80">
                 {commit.author}
                 {detail?.authorEmail && (
                   <span className="text-muted-foreground"> &lt;{detail.authorEmail}&gt;</span>
@@ -156,7 +165,9 @@ export function CommitDetailPane({
               </span>
             </MetaRow>
             <MetaRow label="Hash" icon={<GitCommitIcon size={14} />}>
-              <span className="min-w-0 select-text truncate font-mono">{commit.hash}</span>
+              <span data-i18n-ignore="true" className="min-w-0 select-text truncate font-mono">
+                {commit.hash}
+              </span>
               <button
                 type="button"
                 aria-label="Copy full hash"
@@ -177,6 +188,7 @@ export function CommitDetailPane({
                   <button
                     key={parent}
                     type="button"
+                    data-i18n-ignore="true"
                     title={`Select ${parent}`}
                     className="shrink-0 rounded font-mono text-foreground/80 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-ring"
                     onClick={() => onSelectCommit(parent)}
@@ -301,7 +313,10 @@ function FileRow({ file, onOpen }: { file: GitCommitFile; onOpen: () => void }):
       >
         {file.status}
       </span>
-      <span className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
+      <span
+        data-i18n-ignore="true"
+        className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden"
+      >
         <span
           className={cn('shrink-0 text-xs', deleted ? 'text-muted-foreground' : 'text-foreground')}
         >

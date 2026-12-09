@@ -280,6 +280,7 @@ function ThoughtGroupComponent({ messages, isLiveTail }: ThoughtGroupProps): Rea
                 )}
               >
                 <div
+                  data-i18n-ignore="true"
                   className="thought-markdown min-w-0"
                   data-external-link-scope={messages[0] ? `thought:${messages[0].id}` : ''}
                 >

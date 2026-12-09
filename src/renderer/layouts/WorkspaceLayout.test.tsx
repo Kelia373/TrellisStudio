@@ -171,7 +171,8 @@ vi.mock('@/stores/app-settings-store', () => ({
   useUpdateAppSetting: vi.fn(() => vi.fn()),
   useDefaultProjectColor: vi.fn(() => 'blue'),
   useColorTheme: vi.fn(() => 'termul'),
-  useAppearanceMode: vi.fn(() => 'dark')
+  useAppearanceMode: vi.fn(() => 'dark'),
+  useAppLanguage: vi.fn(() => 'en')
 }))
 
 vi.mock('@/stores/remote-status-store', () => ({

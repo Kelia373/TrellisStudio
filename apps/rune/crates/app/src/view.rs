@@ -111,6 +111,7 @@ fn screen(s: &State, t: &'static Tokens, cx: &mut Cx<State>, caption: Caption, l
     crate::worktrees_view::build(s, t, phone, layer);
     crate::phone::sheets(s, t, window, layer);
     crate::theme_picker::build(s, t, phone, layer);
+    crate::quota_popover::build(s, t, phone, window, layer);
     crate::palette::build(s, t, phone, window, layer);
     crate::chat_view::layer(s, t, phone, layer);
     crate::chat_view::selection_layer(s, t, cx, phone, layer);

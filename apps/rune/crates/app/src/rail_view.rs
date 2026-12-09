@@ -230,6 +230,7 @@ pub fn body(
         )
         .key("rail-shortcuts")
         .on_press(|s: &mut State| s.overlays.open(keys::MENU)),
+        crate::quota_popover::trigger_button(s, t, collapsed),
     ];
     let footer = if collapsed {
         col()

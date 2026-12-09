@@ -3,7 +3,9 @@ import { BROWSER_ANCHORS } from '@/components/settings/browser-policy-copy'
 import { COMU_ANCHORS } from '@/components/settings/ComuPolicySettings'
 import { rowId } from '@/components/settings/row-id'
 import type { SettingsCategory } from '@/components/settings/SettingsLayout'
+import { translateText } from '@/lib/i18n'
 import type { SettingsSearchEntry } from '@/lib/settings-search'
+import type { AppLanguage } from '@/types/settings'
 
 // Emergency mode (skip confirmations, skip .gitignore selection, branch
 // prefix) is hidden until its settings persist. TODO: persist them to
@@ -138,3 +140,29 @@ export const PROJECT_SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ['node_modules', 'gitignore', 'shared dependencies']
   }
 ]
+
+/** Localized project settings categories for the active display language. */
+export function projectSettingsCategories(language: AppLanguage = 'en'): SettingsCategory[] {
+  if (language === 'en') return PROJECT_SETTINGS_CATEGORIES
+  return PROJECT_SETTINGS_CATEGORIES.map((category) => ({
+    ...category,
+    label: translateText(category.label, language),
+    description: category.description ? translateText(category.description, language) : undefined,
+    group: category.group ? translateText(category.group, language) : undefined
+  }))
+}
+
+/** Localized project settings search entries preserving English keywords for bilingual search. */
+export function projectSettingsSearchIndex(language: AppLanguage = 'en'): SettingsSearchEntry[] {
+  if (language === 'en') return PROJECT_SETTINGS_SEARCH_INDEX
+  return PROJECT_SETTINGS_SEARCH_INDEX.map((entry) => ({
+    ...entry,
+    label: translateText(entry.label, language),
+    description: entry.description ? translateText(entry.description, language) : undefined,
+    keywords: [
+      ...(entry.keywords ?? []),
+      entry.label,
+      ...(entry.description ? [entry.description] : [])
+    ]
+  }))
+}

@@ -187,6 +187,7 @@ impl State {
                 }
             }
             crate::theme_picker::KEY => self.picker_closed(),
+            crate::quota_popover::KEY => self.quota_popover_closed(),
             crate::keys::MENU | crate::settings_view::APP => self.keys.recording = None,
             crate::settings_view::SELECT => self.settings_ui.select = None,
             crate::project_settings::PROJECT => self.project_ui.import_request += 1,
