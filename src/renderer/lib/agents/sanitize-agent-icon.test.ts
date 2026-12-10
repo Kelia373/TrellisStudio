@@ -2,7 +2,11 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import DOMPurify from 'dompurify'
 import { describe, expect, it } from 'vitest'
-import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
+import {
+  MAX_RASTER_ICON_BYTES,
+  normalizeAgentIconValue,
+  sanitizeInlineAgentSvg
+} from '@/lib/agents/sanitize-agent-icon'
 
 const ICON_ROOT = join(__dirname, '../../assets/agent-icons')
 
@@ -104,5 +108,37 @@ describe('sanitizeInlineAgentSvg', () => {
       expect(sanitized, path).not.toBeNull()
       expect(shape(sanitized ?? ''), path).toEqual(shape(svg))
     }
+  })
+})
+
+describe('normalizeAgentIconValue', () => {
+  const PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+  it('keeps a raster data URI under the cap with no SVG parsing', () => {
+    expect(normalizeAgentIconValue(PNG)).toEqual({ kind: 'dataUri', url: PNG })
+  })
+
+  it('accepts webp and jpeg data URIs', () => {
+    for (const mime of ['webp', 'jpeg']) {
+      const uri = `data:image/${mime};base64,AAAA`
+      expect(normalizeAgentIconValue(uri)).toEqual({ kind: 'dataUri', url: uri })
+    }
+  })
+
+  it('rejects remote URLs, other image types and oversized raster avatars', () => {
+    expect(normalizeAgentIconValue('https://evil.example/icon.png')).toBeNull()
+    expect(normalizeAgentIconValue('data:image/gif;base64,AAAA')).toBeNull()
+    const oversized = `data:image/png;base64,${'A'.repeat(MAX_RASTER_ICON_BYTES)}`
+    expect(normalizeAgentIconValue(oversized)).toBeNull()
+  })
+
+  it('normalizes SVG through the sanitizer', () => {
+    const svg = '<svg viewBox="0 0 16 16" width="16"><circle cx="8" cy="8" r="4"/></svg>'
+    expect(normalizeAgentIconValue(svg)).toEqual({
+      kind: 'svg',
+      svg: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4"></circle></svg>'
+    })
+    expect(normalizeAgentIconValue('<div>nope</div>')).toBeNull()
   })
 })

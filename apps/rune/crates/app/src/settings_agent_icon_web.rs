@@ -1,6 +1,6 @@
-//! The web icon picker's transient hidden `<input type=file accept=".svg,image/svg+xml">`.
-//! It reads the one chosen SVG as text into the dialog inbox and wakes the app; the next poll
-//! validates and selects it.
+//! The web icon picker's transient hidden `<input type=file>` (SVG or a raster image).
+//! It reads the one chosen file into the dialog inbox (SVG text, or a base64 data URI for
+//! PNG/JPG/WebP) and wakes the app; the next poll validates and selects it.
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -21,7 +21,7 @@ pub fn pick_icon(inbox: IconInbox, wake: rune::Waker) -> bool {
     let Some(input) = document.create_element("input").ok().and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) else { return false };
     input.set_id(INPUT_ID);
     input.set_type("file");
-    input.set_accept(".svg,image/svg+xml");
+    input.set_accept(".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp");
     input.set_multiple(false);
     let _ = input.style().set_property("display", "none");
     if body.append_child(&input).is_err() {
@@ -48,9 +48,26 @@ pub fn pick_icon(inbox: IconInbox, wake: rune::Waker) -> bool {
         });
         if let Some(file) = file {
             wasm_bindgen_futures::spawn_local(async move {
-                let result = match wasm_bindgen_futures::JsFuture::from(file.text()).await {
-                    Ok(text) => text.as_string().ok_or_else(|| "Failed to read the file.".to_owned()),
-                    Err(_) => Err("Failed to read the file.".to_owned()),
+                let mime = file.type_();
+                let result = if matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp") {
+                    let kind = match mime.as_str() {
+                        "image/jpeg" => "jpeg",
+                        "image/webp" => "webp",
+                        _ => "png",
+                    };
+                    match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                        Ok(buffer) => {
+                            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+                            ui::agent_icon::raster_uri_from_bytes(kind, &bytes)
+                                .ok_or_else(|| "Image is too detailed. Try a smaller one.".to_owned())
+                        }
+                        Err(_) => Err("Failed to read the file.".to_owned()),
+                    }
+                } else {
+                    match wasm_bindgen_futures::JsFuture::from(file.text()).await {
+                        Ok(text) => text.as_string().ok_or_else(|| "Failed to read the file.".to_owned()),
+                        Err(_) => Err("Failed to read the file.".to_owned()),
+                    }
                 };
                 inbox.borrow_mut().push(result);
                 wake();

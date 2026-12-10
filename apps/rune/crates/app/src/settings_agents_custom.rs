@@ -10,7 +10,7 @@ use model::settings::custom_agents::{self as rules, ParsedAgent};
 use rune::{El, TextEdit, col, row, text};
 use serde_json::Value;
 use theme::Tokens;
-use ui::agent_icon::{AgentIconData, sanitize_svg};
+use ui::agent_icon::{AgentIconData, normalize_icon};
 use ui::overlay::Dialog;
 use ui::type_::{mono, sans};
 use ui::{Button, ButtonSize, ButtonVariant, Textarea};
@@ -43,8 +43,10 @@ pub struct CustomAgentUi {
     pub icon: String,
     pub icon_touched: bool,
     pub icon_error: Option<String>,
-    /// Uploaded SVG text the web input finished reading.
+    /// Uploaded icon text/data URI the web input finished reading.
     pub inbox: IconInbox,
+    /// The stored id being edited; `None` means the add flow.
+    pub editing: Option<String>,
 }
 
 impl Default for CustomAgentUi {
@@ -59,6 +61,7 @@ impl Default for CustomAgentUi {
             icon_touched: false,
             icon_error: None,
             inbox: Rc::default(),
+            editing: None,
         }
     }
 }
@@ -75,6 +78,25 @@ fn glyphs(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).expect("bundled icon")
 }
 
+/// A picked icon file: SVG text, or a raster downscaled to a 128px PNG data URI.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_icon_file(path: &std::path::Path) -> Result<String, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "svg" {
+        return std::fs::read_to_string(path).map_err(|_| "Failed to read the file.".to_owned());
+    }
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err("Choose an SVG, PNG, JPG or WebP image.".into());
+    }
+    let bytes = std::fs::read(path).map_err(|_| "Failed to read the file.".to_owned())?;
+    let image = image::load_from_memory(&bytes).map_err(|_| "Could not read the image.".to_owned())?;
+    let thumb = image.thumbnail(128, 128);
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    thumb.write_to(&mut encoded, image::ImageFormat::Png).map_err(|_| "Could not prepare the image.".to_owned())?;
+    ui::agent_icon::raster_uri_from_bytes("png", encoded.get_ref())
+        .ok_or_else(|| "Image is too detailed. Try a smaller one.".to_owned())
+}
+
 fn fresh_custom_id() -> String {
     format!("custom-{}", &crate::ids::uuid()[..8])
 }
@@ -82,6 +104,21 @@ fn fresh_custom_id() -> String {
 impl State {
     pub(crate) fn custom_agent_open(&mut self) {
         self.settings_ui.custom_agent.reset();
+        self.overlays.open(ADD_DIALOG);
+    }
+
+    /// Edit a saved custom agent: seed the paste field and icon from its record and keep
+    /// its identity on save.
+    pub(crate) fn custom_agent_open_edit(&mut self, id: &str) {
+        let Some(agent) = self.composer.agents.iter().find(|a| a.id == id) else { return };
+        let Some(config) = model::selector::StoredConfig::from_value(&agent.raw) else { return };
+        let json = model::settings::agents::export_config(&config).unwrap_or_default();
+        let icon = config.icon.unwrap_or_default();
+        self.settings_ui.custom_agent.reset();
+        let ui = &mut self.settings_ui.custom_agent;
+        ui.json = TextEdit::new(&json);
+        ui.icon = icon;
+        ui.editing = Some(id.to_owned());
         self.overlays.open(ADD_DIALOG);
     }
 
@@ -113,7 +150,7 @@ impl State {
         // Sync the picker from a pasted icon when the user has not touched it, so the grid's
         // selected state is the value about to be saved.
         if !self.settings_ui.custom_agent.icon_touched
-            && let Some(icon) = parsed.icon.as_deref().and_then(sanitize_svg)
+            && let Some(icon) = parsed.icon.as_deref().and_then(normalize_icon)
         {
             self.settings_ui.custom_agent.icon = icon;
         }
@@ -124,6 +161,20 @@ impl State {
     /// The stored config of `saveAgentConfig`: a pasted configId updates its existing agent;
     /// otherwise a fresh `custom-<uuid8>` identity is minted by the React dialog's rules.
     fn custom_agent_stored(&self, parsed: &ParsedAgent) -> Value {
+        let ui = &self.settings_ui.custom_agent;
+        // Editing keeps the saved identity: update the record in place.
+        if let Some(editing) = ui.editing.as_deref()
+            && let Some(agent) = self.composer.agents.iter().find(|a| a.id == editing)
+        {
+            let config_id = agent.raw.get("configId").and_then(Value::as_str).unwrap_or(&agent.id).to_owned();
+            let existing_icon = agent.raw.get("icon").and_then(Value::as_str);
+            let icon = if ui.icon_touched {
+                normalize_icon(&ui.icon)
+            } else {
+                parsed.icon.as_deref().and_then(normalize_icon).or_else(|| existing_icon.map(str::to_owned))
+            };
+            return parsed.save_value(&agent.id, &config_id, icon.as_deref());
+        }
         let fresh = fresh_custom_id();
         let had_config_id = parsed.config_id.is_some();
         let config_id = parsed.config_id.clone().unwrap_or_else(|| fresh.clone());
@@ -133,11 +184,10 @@ impl State {
         });
         let id = existing.map(|agent| agent.id.clone()).unwrap_or_else(|| if had_config_id { fresh_custom_id() } else { config_id.clone() });
         let existing_icon = existing.and_then(|agent| agent.raw.get("icon").and_then(Value::as_str));
-        let ui = &self.settings_ui.custom_agent;
         let icon = if ui.icon_touched {
-            sanitize_svg(&ui.icon)
+            normalize_icon(&ui.icon)
         } else {
-            parsed.icon.as_deref().and_then(sanitize_svg).or_else(|| existing_icon.map(str::to_owned))
+            parsed.icon.as_deref().and_then(normalize_icon).or_else(|| existing_icon.map(str::to_owned))
         };
         parsed.save_value(&id, &config_id, icon.as_deref())
     }
@@ -180,7 +230,12 @@ impl State {
         self.settings_ui.custom_agent.saving = true;
         let name = stored.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
         let next = crate::settings_agents::upsert_for_dialog(&self.raw_agents(), stored);
-        self.agents_save(Save::Custom { name }, next);
+        let save = if self.settings_ui.custom_agent.editing.is_some() {
+            Save::Edit { name }
+        } else {
+            Save::Custom { name }
+        };
+        self.agents_save(save, next);
     }
 
     /// The custom-agent write settled. Success resets and closes; failure rolls back (the
@@ -222,13 +277,12 @@ impl State {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let options = rune::FileDialogOptions { title: "Upload custom SVG".into(), ..Default::default() }.filter("SVG images", &["svg"]);
+            let options = rune::FileDialogOptions { title: "Upload custom icon".into(), ..Default::default() }.filter("Images", &["svg", "png", "jpg", "jpeg", "webp"]);
             tx.open_file(options, |s: &mut State, answer, _tx| match answer {
-                Ok(Some(path)) => s.custom_agent_icon_file(
-                    std::fs::read(&path).map_err(|_| "Failed to read the file.".to_owned()).and_then(|bytes| {
-                        String::from_utf8(bytes).map_err(|_| "Invalid SVG: must be a single `<svg>` with a `viewBox`.".to_owned())
-                    }),
-                ),
+                Ok(Some(path)) => {
+                    let result = read_icon_file(std::path::Path::new(&path));
+                    s.custom_agent_icon_file(result);
+                }
                 Ok(None) => {}
                 Err(_) => s.settings_ui.custom_agent.icon_error = Some("Failed to read the file.".into()),
             });
@@ -238,22 +292,26 @@ impl State {
     /// One uploaded SVG text (or an upload error) from either picker.
     pub(crate) fn custom_agent_icon_file(&mut self, result: Result<String, String>) {
         let ui = &mut self.settings_ui.custom_agent;
-        let svg = match result {
-            Ok(svg) => svg,
+        let icon = match result {
+            Ok(icon) => icon,
             Err(error) => {
                 ui.icon_error = Some(error);
                 return;
             }
         };
-        if svg.len() > rules::MAX_ICON_BYTES {
+        if !icon.starts_with("data:image/") && icon.len() > rules::MAX_ICON_BYTES {
             ui.icon_error = Some("Icon file too large (max 64KB).".into());
-        } else if let Some(sanitized) = sanitize_svg(&svg) {
-            ui.icon = sanitized;
+        } else if let Some(normalized) = normalize_icon(&icon) {
+            ui.icon = normalized;
             ui.icon_touched = true;
             ui.icon_error = None;
             self.close(ICON_PICKER);
         } else {
-            ui.icon_error = Some("Invalid SVG: must be a single `<svg>` with a `viewBox`.".into());
+            ui.icon_error = Some(if icon.trim_start().starts_with('<') {
+                "Invalid SVG: must be a single `<svg>` with a `viewBox`.".into()
+            } else {
+                "Invalid icon: choose an SVG, PNG, JPG or WebP image.".into()
+            });
         }
     }
 
@@ -290,12 +348,15 @@ fn add_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .build(t)
         .key("cancel")
         .on_press(cancel);
+    let editing = ui.editing.is_some();
     let action_label = if ui.saving {
         "Saving…"
     } else if ui.step == Step::ConfirmTerminal {
         "Confirm — Allow Terminal"
     } else if confirming {
         "Confirm — Execute Command"
+    } else if editing {
+        "Save changes"
     } else {
         "Save Agent"
     };
@@ -306,12 +367,22 @@ fn add_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .build(t)
         .key("save")
         .on_press(if confirming { |s: &mut State| s.custom_agent_confirm() } else { |s: &mut State| s.custom_agent_save_click() });
-    Dialog::new(ADD_DIALOG, if confirming { "Confirm arbitrary command" } else { "Add Custom ACP Agent" })
-        .description(if confirming {
-            "Persisting this agent will let it execute the configured command. Review it before confirming."
-        } else {
-            "Paste an ACP agent config as JSON (flat or Zed agent_servers format). Env values must be $VAR placeholders."
-        })
+    let title = if confirming {
+        "Confirm arbitrary command"
+    } else if editing {
+        "Edit Custom ACP Agent"
+    } else {
+        "Add Custom ACP Agent"
+    };
+    let description = if confirming {
+        "Persisting this agent will let it execute the configured command. Review it before confirming."
+    } else if editing {
+        "Update this custom ACP agent. Its identity stays the same; env values must be $VAR placeholders."
+    } else {
+        "Paste an ACP agent config as JSON (flat or Zed agent_servers format). Env values must be $VAR placeholders."
+    };
+    Dialog::new(ADD_DIALOG, title)
+        .description(description)
         .width(560.0)
         .child(col().key("body-scroll").w_full().max_h(620.0).child(body).scroll(rune::ScrollSpec { stick_bottom: false }))
         .footer(cancel_button)

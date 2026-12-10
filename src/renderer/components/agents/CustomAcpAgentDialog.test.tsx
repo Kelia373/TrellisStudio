@@ -435,4 +435,34 @@ describe('CustomAcpAgentDialog', () => {
     expect(reimported.name).toBe('Icon Agent')
     expect(reimported.id).toMatch(/^custom-[0-9a-f]{8}$/)
   })
+
+  it('seeds the edit form and keeps the saved identity on save', async () => {
+    const stored: StoredAgentConfig = {
+      id: 'custom-edit01',
+      configId: 'custom-edit01',
+      name: 'Editable Agent',
+      command: '/usr/local/bin/editable',
+      args: ['acp'],
+      env: {},
+      allowTerminal: false
+    }
+    agentConfigsRef.current = [stored]
+    render(<CustomAcpAgentDialog open={true} editingAgent={stored} onOpenChange={() => {}} />)
+
+    expect(screen.getByText('Edit Custom ACP Agent')).toBeInTheDocument()
+    const textarea = screen.getByLabelText('Agent config JSON') as HTMLTextAreaElement
+    expect(textarea.value).toContain('"name": "Editable Agent"')
+    expect(textarea.value).toContain('/usr/local/bin/editable')
+
+    await clickButton('Save changes')
+    expect(screen.getByText(/execute an arbitrary command/i)).toBeInTheDocument()
+    await clickButton('Confirm — Execute Command')
+    await waitFor(() => expect(mockSaveAgentConfig).toHaveBeenCalledTimes(1))
+
+    const saved = mockSaveAgentConfig.mock.calls[0][0] as StoredAgentConfig
+    expect(saved.id).toBe('custom-edit01')
+    expect(saved.configId).toBe('custom-edit01')
+    expect(saved.name).toBe('Editable Agent')
+    expect(saved.command).toBe('/usr/local/bin/editable')
+  })
 })

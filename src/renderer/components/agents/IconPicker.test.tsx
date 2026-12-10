@@ -23,14 +23,18 @@ describe('IconPicker', () => {
     render(<IconPicker value="" onChange={() => {}} />)
     fireEvent.click(screen.getByLabelText('Choose icon'))
     expect(screen.getByRole('heading', { name: 'Choose icon' })).toBeInTheDocument()
-    expect(screen.getByLabelText('Upload custom SVG icon')).toBeInTheDocument()
+    expect(screen.getByLabelText('Upload custom icon')).toBeInTheDocument()
+    expect(screen.getByLabelText('Upload custom icon')).toHaveAttribute(
+      'accept',
+      '.svg,image/svg+xml,image/png,image/jpeg,image/webp'
+    )
   })
 
   it('accepts a valid uploaded SVG and calls onChange', async () => {
     const onChange = vi.fn()
     render(<IconPicker value="" onChange={onChange} />)
     fireEvent.click(screen.getByLabelText('Choose icon'))
-    const input = screen.getByLabelText('Upload custom SVG icon') as HTMLInputElement
+    const input = screen.getByLabelText('Upload custom icon') as HTMLInputElement
     const file = new File([VALID_SVG], 'icon.svg', { type: 'image/svg+xml' })
     fireEvent.change(input, { target: { files: [file] } })
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1))
@@ -42,7 +46,7 @@ describe('IconPicker', () => {
     const onChange = vi.fn()
     render(<IconPicker value="" onChange={onChange} />)
     fireEvent.click(screen.getByLabelText('Choose icon'))
-    const input = screen.getByLabelText('Upload custom SVG icon') as HTMLInputElement
+    const input = screen.getByLabelText('Upload custom icon') as HTMLInputElement
     const file = new File([INVALID_SVG], 'bad.svg', { type: 'image/svg+xml' })
     fireEvent.change(input, { target: { files: [file] } })
     await waitFor(() => {
@@ -55,7 +59,7 @@ describe('IconPicker', () => {
     const onChange = vi.fn()
     render(<IconPicker value="" onChange={onChange} />)
     fireEvent.click(screen.getByLabelText('Choose icon'))
-    const input = screen.getByLabelText('Upload custom SVG icon') as HTMLInputElement
+    const input = screen.getByLabelText('Upload custom icon') as HTMLInputElement
     // 65KB string — over the 64KB cap.
     const big = 'x'.repeat(65 * 1024)
     const file = new File([big], 'big.svg', { type: 'image/svg+xml' })
@@ -74,5 +78,14 @@ describe('IconPicker', () => {
     expect(trigger).toBeInTheDocument()
     // The trigger contains an inline span with the SVG (sanitized).
     expect(trigger.querySelector('svg')).not.toBeNull()
+  })
+
+  it('renders a stored raster avatar as an image', () => {
+    const png =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    render(<IconPicker value={png} onChange={() => {}} />)
+    const image = screen.getByLabelText('Choose icon').querySelector('img')
+    expect(image).not.toBeNull()
+    expect(image).toHaveAttribute('src', png)
   })
 })

@@ -2,14 +2,22 @@ import { useMemo, useRef, useState } from 'react'
 import { Check, Edit, Upload } from '@/components/icons'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
-import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
+import {
+  MAX_RASTER_ICON_BYTES,
+  normalizeAgentIconValue,
+  sanitizeInlineAgentSvg
+} from '@/lib/agents/sanitize-agent-icon'
 import { cn } from '@/lib/utils'
 
 const MAX_ICON_FILE_BYTES = 64 * 1024
+/** A source raster may be larger; it is downscaled before storage. */
+const MAX_RASTER_FILE_BYTES = 2 * 1024 * 1024
+/** Longest edge of the stored raster avatar. */
+const RASTER_MAX_EDGE = 128
 
 interface IconPickerProps {
   value: string
-  onChange: (svg: string) => void
+  onChange: (icon: string) => void
 }
 
 /** Render a sanitized SVG icon string inline with the current text color. */
@@ -22,6 +30,52 @@ function InlineIcon({ svg, className }: { svg: string; className?: string }): Re
       dangerouslySetInnerHTML={{ __html: sanitized ?? '' }}
     />
   )
+}
+
+/** A stored icon: inline SVG, or a raster data URI (PNG/JPG/WebP). */
+function IconPreview({
+  value,
+  className
+}: {
+  value: string
+  className?: string
+}): React.JSX.Element | null {
+  const normalized = normalizeAgentIconValue(value)
+  if (normalized?.kind === 'dataUri') {
+    return (
+      <img
+        src={normalized.url}
+        alt=""
+        className={cn('h-full w-full rounded-sm object-contain', className)}
+      />
+    )
+  }
+  if (normalized?.kind === 'svg') return <InlineIcon svg={normalized.svg} className={className} />
+  return null
+}
+
+/**
+ * Downscale a picked raster to `RASTER_MAX_EDGE` and encode it as WebP (PNG
+ * when the canvas has no WebP encoder). The result is what lands in `icon`.
+ */
+async function rasterFileToIcon(file: File): Promise<string> {
+  if (typeof createImageBitmap !== 'function') throw new Error('This build cannot read images.')
+  const bitmap = await createImageBitmap(file)
+  try {
+    const ratio = Math.min(1, RASTER_MAX_EDGE / Math.max(bitmap.width, bitmap.height))
+    const width = Math.max(1, Math.round(bitmap.width * ratio))
+    const height = Math.max(1, Math.round(bitmap.height * ratio))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Could not prepare the image.')
+    context.drawImage(bitmap, 0, 0, width, height)
+    const webp = canvas.toDataURL('image/webp', 0.9)
+    return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/png')
+  } finally {
+    bitmap.close?.()
+  }
 }
 
 /**
@@ -38,7 +92,8 @@ export function IconPicker({ value, onChange }: IconPickerProps): React.JSX.Elem
 
   const catalog = useAgentIconCatalog()
   const selectedEntry = useMemo(() => catalog.bySvg(value), [catalog, value])
-  // A non-empty value not in the bundled catalog is a custom (uploaded) SVG.
+  // A non-empty value not in the bundled catalog is a custom uploaded icon
+  // (SVG markup or a raster data URI).
   const isCustomSvg = value.length > 0 && !selectedEntry
 
   const handleSelect = (svg: string) => {
@@ -49,12 +104,45 @@ export function IconPicker({ value, onChange }: IconPickerProps): React.JSX.Elem
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    const input = e.target
     setUploadError(null)
+
+    const raster =
+      file.type === 'image/png' || file.type === 'image/jpeg' || file.type === 'image/webp'
+    if (raster) {
+      if (file.size > MAX_RASTER_FILE_BYTES) {
+        setUploadError('Image too large (max 2MB).')
+        input.value = ''
+        return
+      }
+      void (async () => {
+        try {
+          const dataUri = await rasterFileToIcon(file)
+          if (dataUri.length > MAX_RASTER_ICON_BYTES) {
+            setUploadError('Image is too detailed. Try a smaller one.')
+            input.value = ''
+            return
+          }
+          onChange(dataUri)
+          setOpen(false)
+        } catch (err) {
+          setUploadError(err instanceof Error ? err.message : 'Failed to read the image.')
+          input.value = ''
+        }
+      })()
+      return
+    }
+
+    if (file.type !== 'image/svg+xml' && !file.name.toLowerCase().endsWith('.svg')) {
+      setUploadError('Choose an SVG, PNG, JPG or WebP image.')
+      input.value = ''
+      return
+    }
 
     if (file.size > MAX_ICON_FILE_BYTES) {
       setUploadError('Icon file too large (max 64KB).')
       // Reset so the same file can be re-selected after correction.
-      e.target.value = ''
+      input.value = ''
       return
     }
 
@@ -64,7 +152,7 @@ export function IconPicker({ value, onChange }: IconPickerProps): React.JSX.Elem
       const sanitized = sanitizeInlineAgentSvg(text)
       if (!sanitized) {
         setUploadError('Invalid SVG: must be a single `<svg>` with a `viewBox`.')
-        e.target.value = ''
+        input.value = ''
         return
       }
       onChange(sanitized)
@@ -72,7 +160,7 @@ export function IconPicker({ value, onChange }: IconPickerProps): React.JSX.Elem
     }
     reader.onerror = () => {
       setUploadError('Failed to read the file.')
-      e.target.value = ''
+      input.value = ''
     }
     reader.readAsText(file)
   }
@@ -83,7 +171,7 @@ export function IconPicker({ value, onChange }: IconPickerProps): React.JSX.Elem
     </div>
   ) : isCustomSvg ? (
     <div className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-secondary p-1.5 hover:bg-secondary/80 transition-colors">
-      <InlineIcon svg={value} className="h-5 w-5 text-foreground" />
+      <IconPreview value={value} className="h-5 w-5 text-foreground" />
     </div>
   ) : (
     <div className="flex h-9 w-9 items-center justify-center rounded-md border border-dashed border-muted-foreground/40 text-muted-foreground hover:bg-secondary/60 transition-colors">
@@ -141,7 +229,7 @@ export function IconPicker({ value, onChange }: IconPickerProps): React.JSX.Elem
                   aria-label="Custom uploaded icon"
                   aria-pressed
                 >
-                  <InlineIcon svg={value} className="h-5 w-5" />
+                  <IconPreview value={value} className="h-5 w-5" />
                   <Check size={10} className="absolute -right-0.5 -top-0.5 text-primary" />
                 </button>
               )}
@@ -181,15 +269,15 @@ export function IconPicker({ value, onChange }: IconPickerProps): React.JSX.Elem
               className="flex items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-secondary transition-colors"
             >
               <Upload size={12} />
-              Upload custom SVG
+              Upload icon
             </button>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".svg,image/svg+xml"
+              accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp"
               onChange={handleFileChange}
               className="hidden"
-              aria-label="Upload custom SVG icon"
+              aria-label="Upload custom icon"
             />
             {uploadError && (
               <p role="alert" className="text-xs text-destructive">

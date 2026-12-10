@@ -39,6 +39,16 @@ describe('AgentGlyph brand colour', () => {
     expect(glyph(container)).toHaveClass('text-foreground/80')
   })
 
+  it('renders a raster avatar as an image with no brand recolour', () => {
+    const png =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const { container } = render(<AgentGlyph icon={png} templateId="claude-acp" size={16} />)
+    const image = container.querySelector('img')
+    expect(image).not.toBeNull()
+    expect(image).toHaveAttribute('src', png)
+    expect(glyph(container)).not.toHaveAttribute('data-agent-brand')
+  })
+
   it('redraws with the host overlay once it arrives, keeping a full-colour logo’s own fills', () => {
     const { container } = render(<AgentGlyph templateId="claude-acp" />)
     expect(glyph(container)).toHaveAttribute('data-agent-brand')

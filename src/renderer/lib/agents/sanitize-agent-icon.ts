@@ -53,6 +53,36 @@ function getIconPurifier(): Purifier {
   return purifier
 }
 
+/**
+ * Largest stored raster icon string. The picker downscales to a 128px edge and
+ * emits WebP/PNG, so a real avatar stays far below this; the cap only stops a
+ * hand-edited `icon` from eating the whole `acp/agents` store budget.
+ */
+export const MAX_RASTER_ICON_BYTES = 64 * 1024
+
+const RASTER_DATA_URI_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/
+
+/** One persisted agent icon: sanitized inline SVG, or a base64 raster data URI. */
+export type AgentIconValue = { kind: 'svg'; svg: string } | { kind: 'dataUri'; url: string } | null
+
+/**
+ * Normalize a persisted `icon` for rendering. SVG goes through the sanitizer;
+ * PNG/JPG/WebP data URIs are accepted as-is under the size cap. Anything else
+ * (a remote URL, a malformed data URI, an oversized raster) resolves to null so
+ * every surface falls back to the catalog or the letter tile.
+ */
+export function normalizeAgentIconValue(icon: string | null | undefined): AgentIconValue {
+  if (!icon) return null
+  if (icon.startsWith('data:image/')) {
+    if (RASTER_DATA_URI_RE.test(icon) && icon.length <= MAX_RASTER_ICON_BYTES) {
+      return { kind: 'dataUri', url: icon }
+    }
+    return null
+  }
+  const svg = sanitizeInlineAgentSvg(icon)
+  return svg ? { kind: 'svg', svg } : null
+}
+
 /** Sanitize inline agent SVG before rendering with dangerouslySetInnerHTML. */
 export function sanitizeInlineAgentSvg(svg: string): string | null {
   const cleaned = getIconPurifier().sanitize(svg, {

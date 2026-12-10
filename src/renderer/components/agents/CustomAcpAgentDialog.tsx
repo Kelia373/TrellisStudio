@@ -22,7 +22,7 @@
  * (strips `id`/`templateId`) so it round-trips through this import validator.
  */
 
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { IconPicker } from '@/components/agents/IconPicker'
 import { ClipboardPaste, Plus } from '@/components/icons'
@@ -42,7 +42,7 @@ import {
   validateAgentConfig
 } from '@/lib/acp-agents-persistence'
 import type { AgentConfig } from '@/lib/acp-api'
-import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
+import { normalizeAgentIconValue } from '@/lib/agents/sanitize-agent-icon'
 import { logFrontendError } from '@/lib/log-api'
 import { randomUUID } from '@/lib/uuid'
 import { useAcpStore } from '@/stores/acp-store'
@@ -50,6 +50,8 @@ import { useAcpStore } from '@/stores/acp-store'
 interface CustomAcpAgentDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** An existing custom agent to edit; null or absent opens the add flow. */
+  editingAgent?: StoredAgentConfig | null
 }
 
 /** Fields allowed in a pasted AgentConfig JSON (camelCase), incl. `icon`. */
@@ -286,8 +288,13 @@ function parsePastedAgentConfig(raw: string): ParsedConfig | { error: string } {
     if (obj.icon.length > MAX_ICON_BYTES) {
       return { error: 'icon is too large (max 64KB).' }
     }
-    const sanitized = sanitizeInlineAgentSvg(obj.icon)
-    sanitizedIcon = sanitized ?? undefined
+    const normalized = normalizeAgentIconValue(obj.icon)
+    sanitizedIcon =
+      normalized?.kind === 'svg'
+        ? normalized.svg
+        : normalized?.kind === 'dataUri'
+          ? normalized.url
+          : undefined
   }
 
   const cfg: AgentConfig & { icon?: string } = {
@@ -330,7 +337,8 @@ function parsePastedAgentConfig(raw: string): ParsedConfig | { error: string } {
 
 export function CustomAcpAgentDialog({
   open,
-  onOpenChange
+  onOpenChange,
+  editingAgent
 }: CustomAcpAgentDialogProps): React.JSX.Element {
   const [jsonText, setJsonText] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -340,6 +348,24 @@ export function CustomAcpAgentDialog({
   const [icon, setIcon] = useState('')
   const [iconTouched, setIconTouched] = useState(false)
   const saveAgentConfig = useAcpStore((s) => s.saveAgentConfig)
+  const editing = Boolean(editingAgent)
+
+  // Editing seeds the dialog from the saved record; a plain open stays empty.
+  // Keyed on the agent so opening a different row refills it.
+  useEffect(() => {
+    if (!open || !editingAgent) return
+    try {
+      setJsonText(exportAgentConfig(editingAgent))
+    } catch {
+      setJsonText('')
+    }
+    setIcon(editingAgent.icon ?? '')
+    setIconTouched(false)
+    setError(null)
+    setSaving(false)
+    setStep('idle')
+    setPendingConfig(null)
+  }, [open, editingAgent])
 
   const reset = useCallback(() => {
     setJsonText('')
@@ -406,15 +432,28 @@ export function CustomAcpAgentDialog({
     // instead of creating a duplicate. If a config with this configId is
     // already saved, reuse its `id` so `saveAgentConfig` upserts (updates
     // name/command/args/env/allowTerminal) rather than appending a second row.
-    const configId = hadConfigId && config.configId ? config.configId : freshCustomId()
-    const existing = useAcpStore
-      .getState()
-      .agentConfigs.find((c) => (c.configId ?? c.id) === configId)
+    // Editing keeps the saved identity: the record updates in place instead of
+    // minting a new configId or id.
+    const configId = editingAgent
+      ? (editingAgent.configId ?? editingAgent.id)
+      : hadConfigId && config.configId
+        ? config.configId
+        : freshCustomId()
+    const existing = editingAgent
+      ? editingAgent
+      : useAcpStore.getState().agentConfigs.find((c) => (c.configId ?? c.id) === configId)
     // `id` (local persistence key) vs `configId` (stable namespace key):
+    //   - editing → keep the saved ids
     //   - existing config found → reuse its id (upsert)
     //   - configId pasted, no existing → fresh `custom-<uuid8>` id (configId honored)
     //   - no configId pasted, no existing → id == configId (one fresh identity)
-    const id = existing ? existing.id : hadConfigId ? freshCustomId() : configId
+    const id = editingAgent
+      ? editingAgent.id
+      : existing
+        ? existing.id
+        : hadConfigId
+          ? freshCustomId()
+          : configId
     // Icon precedence: if the user interacted with the picker (incl. clearing
     // to "No icon"), the picker state wins — even when empty (clearing).
     // Otherwise fall back to the pasted icon, then the existing agent's icon.
@@ -437,7 +476,7 @@ export function CustomAcpAgentDialog({
     // `allowTerminal: true` advances to a SECOND confirmation after the first.
     setPendingConfig(stored)
     setStep('confirm')
-  }, [jsonText, saving, step, icon, iconTouched])
+  }, [jsonText, saving, step, icon, iconTouched, editingAgent])
 
   const handleConfirmArbitrary = useCallback(() => {
     if (!pendingConfig || saving) return
@@ -463,12 +502,18 @@ export function CustomAcpAgentDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Plus size={18} />
-            {confirming ? 'Confirm arbitrary command' : 'Add Custom ACP Agent'}
+            {confirming
+              ? 'Confirm arbitrary command'
+              : editing
+                ? 'Edit Custom ACP Agent'
+                : 'Add Custom ACP Agent'}
           </DialogTitle>
           <DialogDescription>
             {confirming
               ? 'Persisting this agent will let it execute the configured command. Review it before confirming.'
-              : 'Paste an ACP agent config as JSON (flat or Zed agent_servers format). Env values must be $VAR placeholders.'}
+              : editing
+                ? 'Update this custom ACP agent. Its identity stays the same; env values must be $VAR placeholders.'
+                : 'Paste an ACP agent config as JSON (flat or Zed agent_servers format). Env values must be $VAR placeholders.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -567,7 +612,7 @@ export function CustomAcpAgentDialog({
                 onClick={() => void handleSave()}
                 disabled={saving || !jsonText.trim()}
               >
-                {saving ? 'Saving…' : 'Save Agent'}
+                {saving ? 'Saving…' : editing ? 'Save changes' : 'Save Agent'}
               </Button>
             </>
           ) : (

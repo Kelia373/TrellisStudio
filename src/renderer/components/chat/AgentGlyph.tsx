@@ -6,7 +6,7 @@ import {
   useAgentIconCatalog,
   withBrandGradient
 } from '@/lib/agents/agent-icon-catalog'
-import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
+import { normalizeAgentIconValue, sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
 import { cn } from '@/lib/utils'
 
 /**
@@ -34,19 +34,28 @@ export function AgentGlyph({
   className?: string
 }): React.JSX.Element {
   const catalog = useAgentIconCatalog()
+  const persisted = useMemo(() => normalizeAgentIconValue(icon), [icon])
   const normalized = useMemo(() => {
-    if (icon) {
-      const sanitized = sanitizeInlineAgentSvg(icon)
-      if (sanitized) return sanitized
-    }
+    if (persisted?.kind === 'svg') return persisted.svg
     if (!templateId) return null
     const svg = catalog.byKey(`acp:${templateId}`)?.svg
     return svg ? sanitizeInlineAgentSvg(svg) : null
-  }, [catalog, icon, templateId])
+  }, [persisted, catalog, templateId])
   const gradientId = brandGradientId(useId())
   const brand = normalized ? catalog.brandColor(icon, templateId) : null
   const brandProps = brand ? agentBrandProps(brand, gradientId) : null
 
+  if (persisted?.kind === 'dataUri') {
+    return (
+      <span
+        aria-hidden="true"
+        style={{ width: size, height: size }}
+        className={cn('inline-flex shrink-0 overflow-hidden rounded-sm', className)}
+      >
+        <img src={persisted.url} alt="" className="h-full w-full object-contain" />
+      </span>
+    )
+  }
   if (normalized) {
     return (
       <span

@@ -27,7 +27,10 @@ vi.mock('@/lib/api', async (importActual) => {
   return { ...actual, acpCatalogApi: { ...actual.acpCatalogApi, listCatalog: mockListCatalog } }
 })
 vi.mock('@/components/agents/CustomAcpAgentDialog', () => ({
-  CustomAcpAgentDialog: () => null,
+  CustomAcpAgentDialog: ({ open, editingAgent }: { open: boolean; editingAgent?: unknown }) =>
+    open ? (
+      <div data-testid="custom-agent-dialog" data-editing={editingAgent ? 'true' : 'false'} />
+    ) : null,
   exportAgentConfig: vi.fn(() => '{}')
 }))
 vi.mock('@/lib/tauri-runtime', () => ({
@@ -337,6 +340,15 @@ describe('AcpAgentsSettings custom agent removal (#1503)', () => {
       expect(useAcpStore.getState().agentConfigs).toEqual([])
     })
     expect(toast.success).toHaveBeenCalledWith('My Custom Agent removed')
+  })
+
+  it('opens the edit dialog from a custom row with its saved values', async () => {
+    render(<AcpAgentsSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+    const dialog = await screen.findByTestId('custom-agent-dialog')
+    expect(dialog).toHaveAttribute('data-editing', 'true')
   })
 
   it('keeps the custom agent when the removal is cancelled', async () => {
