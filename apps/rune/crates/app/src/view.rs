@@ -42,6 +42,8 @@ impl Caption {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.tokens();
+    // The chat column width for this frame: a live drag preview, else the stored preference.
+    ui::chat::set_column_width(s.chat_column_width());
     // Each build records afresh the chats it draws (`chat_view::tab_body`).
     s.chat.drawn.borrow_mut().clear();
     let caption = Caption::of(cx.chrome_insets());

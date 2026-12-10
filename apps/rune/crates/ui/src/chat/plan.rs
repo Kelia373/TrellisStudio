@@ -105,7 +105,7 @@ pub fn panel<S: 'static>(t: &'static Tokens, session: &str, entries: &[PlanEntry
         .role("region")
         .label("Execution plan")
         .w_full()
-        .max_w(super::COLUMN_MAX_W)
+        .max_w(super::column_width())
         .radius(8.0)
         .clip_rounded(8.0)
         .border(1.0, c.border.alpha(0.5))

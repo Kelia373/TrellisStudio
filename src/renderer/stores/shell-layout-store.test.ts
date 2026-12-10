@@ -327,6 +327,7 @@ describe('shell-layout-store', () => {
         sshSectionVisible: false,
         sshSectionHeight: 200,
         gitHistoryDetailWidth: 400,
+        chatColumnWidth: 768,
         lastColumnTabByProject: {},
         worktreePickByProject: { p1: 'c:/repo/.termul/worktrees/feat' },
         chatsHiddenByProject: {}

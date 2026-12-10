@@ -15,7 +15,7 @@ export function ChatAutomationSuggestion({
   const { suggestion } = offer
   return (
     <div className={`${CHAT_GUTTER_X} pb-2 pt-3`}>
-      <div className="mx-auto w-full max-w-3xl">
+      <div className="chat-column">
         <AutomationSuggestionCard
           suggestion={suggestion}
           busy={offer.busy}

@@ -56,7 +56,7 @@ fn view(s: &S, _cx: &mut Cx<S>) -> El {
         select: |s: &mut S, session, selected| s.selected = selected.map(|x| (session.to_owned(), x)),
         note_flash: |_, _| None,
     };
-    transcript(theme::tokens("termul", true), s, "c1", lenses, Hooks::default())
+    transcript(theme::tokens("termul", true), s, "c1", 768.0, lenses, Hooks::default())
 }
 
 fn chat(turns: usize) -> Runtime<S> {

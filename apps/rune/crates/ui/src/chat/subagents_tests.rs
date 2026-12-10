@@ -162,7 +162,7 @@ fn view(s: &S, _cx: &mut Cx<S>) -> El {
         select: |_: &mut S, _, _| {},
         note_flash: |_, _| None,
     };
-    transcript(theme::tokens("termul", true), s, "c1", lenses, Hooks::default())
+    transcript(theme::tokens("termul", true), s, "c1", 768.0, lenses, Hooks::default())
 }
 
 fn message(id: &str, role: &str, seq: f64, text: &str) -> model::acp::types::ChatMessage {

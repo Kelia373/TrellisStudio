@@ -74,6 +74,8 @@ pub struct Hooks<S> {
     pub link_scan: Option<LinkScan>,
     /// The chat region's font size in px (`chatFontSize`), so Markdown scales with Ctrl+wheel.
     pub font_size: f32,
+    /// A drag on the chat reading column's edges; the app previews and commits the width.
+    pub resize_chat_column: Option<Rc<dyn Fn(&mut S, crate::chat::ColumnDrag)>>,
 }
 
 impl<S> Clone for Hooks<S> {
@@ -85,6 +87,7 @@ impl<S> Clone for Hooks<S> {
             link_chips: self.link_chips.clone(),
             link_scan: self.link_scan.clone(),
             font_size: self.font_size,
+            resize_chat_column: self.resize_chat_column.clone(),
         }
     }
 }
@@ -98,6 +101,7 @@ impl<S> Default for Hooks<S> {
             link_chips: None,
             link_scan: None,
             font_size: 14.0,
+            resize_chat_column: None,
         }
     }
 }

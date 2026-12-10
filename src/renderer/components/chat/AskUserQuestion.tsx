@@ -110,13 +110,13 @@ export function AskUserQuestion({
       data-testid="ask-user-question"
       data-approval-prompt={`question:${question.questionId}`}
     >
-      {/* Composer-surface chrome (rounded-2xl border bg-card, max-w-3xl): the
+      {/* Composer-surface chrome (rounded-2xl border bg-card, chat-column): the
           composer morphs into the question dialog rather than surfacing a
           separate warning-tinted notice. */}
       <section
         aria-labelledby={`ask-user-question-title-${question.questionId}`}
         aria-live="polite"
-        className={cn('mx-auto w-full max-w-3xl', PROMPT_PANEL_CLASS)}
+        className={cn('chat-column', PROMPT_PANEL_CLASS)}
       >
         <QuestionStepper
           heading={question.question}

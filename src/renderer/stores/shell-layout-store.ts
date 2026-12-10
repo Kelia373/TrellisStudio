@@ -60,6 +60,7 @@ interface ShellLayoutState extends ShellLayoutRecord {
   setSshSectionVisible: (visible: boolean) => void
   setSshSectionHeight: (height: number) => void
   setGitHistoryDetailWidth: (width: number) => void
+  setChatColumnWidth: (width: number) => void
   setLastColumnTab: (projectId: string, tab: ShellLastColumnTab) => void
   /** Stores `normalizePath(path)`; `null` clears the pick. */
   setWorktreePick: (projectId: string, path: string | null) => void
@@ -90,6 +91,7 @@ function snapshotOf(state: ShellLayoutRecord): ShellLayoutRecord {
     sshSectionVisible: state.sshSectionVisible,
     sshSectionHeight: state.sshSectionHeight,
     gitHistoryDetailWidth: state.gitHistoryDetailWidth,
+    chatColumnWidth: state.chatColumnWidth,
     lastColumnTabByProject: { ...state.lastColumnTabByProject },
     worktreePickByProject: { ...state.worktreePickByProject },
     chatsHiddenByProject: { ...state.chatsHiddenByProject }
@@ -269,6 +271,10 @@ export const useShellLayoutStore = create<ShellLayoutState>((_set, get) => ({
     mutate('setGitHistoryDetailWidth', () => ({
       gitHistoryDetailWidth: clampToBounds(width, SHELL_LAYOUT_BOUNDS.gitHistoryDetailWidth)
     })),
+  setChatColumnWidth: (width) =>
+    mutate('setChatColumnWidth', () => ({
+      chatColumnWidth: clampToBounds(width, SHELL_LAYOUT_BOUNDS.chatColumnWidth)
+    })),
   setLastColumnTab: (projectId, tab) => {
     // SSH is a mode, never a last tab: anything else is ignored.
     if (!projectId || projectId === '__proto__' || !isShellLastColumnTab(tab)) return
@@ -357,6 +363,8 @@ export const useSshSectionHeight = (): number =>
   useShellLayoutStore((state) => state.sshSectionHeight)
 export const useGitHistoryDetailWidth = (): number =>
   useShellLayoutStore((state) => state.gitHistoryDetailWidth)
+export const useChatColumnWidth = (): number =>
+  useShellLayoutStore((state) => state.chatColumnWidth)
 export const useLastColumnTab = (projectId: string): ShellLastColumnTab | undefined =>
   useShellLayoutStore((state) => state.lastColumnTabByProject[projectId])
 export const useWorktreePick = (projectId: string): string | undefined =>

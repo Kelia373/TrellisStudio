@@ -1648,6 +1648,16 @@
     }
   }
 
+  /* The chat reading column. One width preference (`--chat-column`, set on the
+     chat root) serves prose, composer and prompt cards; `min(..., 100%)`
+     compresses it to the pane, so a split pane or a narrower window shrinks the
+     column without rewriting the preference. */
+  .chat-column {
+    width: 100%;
+    max-width: min(var(--chat-column, 48rem), 100%);
+    margin-inline: auto;
+  }
+
   .chat-streamdown {
     min-width: 0;
     overflow-wrap: anywhere;

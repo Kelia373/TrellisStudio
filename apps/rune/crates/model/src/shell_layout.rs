@@ -57,6 +57,12 @@ pub const GIT_HISTORY_DETAIL_WIDTH: Bounds = Bounds {
     max: 560.0,
     default: 400.0,
 };
+/// The chat reading column; the drawn width clamps again to its pane.
+pub const CHAT_COLUMN_WIDTH: Bounds = Bounds {
+    min: 400.0,
+    max: 1200.0,
+    default: 768.0,
+};
 
 /// The rail's width when collapsed to icons (`COLLAPSED_WIDTH`).
 pub const COLLAPSED_RAIL_WIDTH: f64 = 56.0;
@@ -108,6 +114,8 @@ pub struct Record {
     pub ssh_section_visible: bool,
     pub ssh_section_height: f64,
     pub git_history_detail_width: f64,
+    /// User preference for the chat reading column; the drawn width clamps to the pane.
+    pub chat_column_width: f64,
     pub last_column_tab_by_project: BTreeMap<String, Tab>,
     /// A normalized working-copy path (a key, not a cwd) per project.
     pub worktree_pick_by_project: BTreeMap<String, String>,
@@ -127,6 +135,7 @@ impl Default for Record {
             ssh_section_visible: true,
             ssh_section_height: SSH_SECTION_HEIGHT.default,
             git_history_detail_width: GIT_HISTORY_DETAIL_WIDTH.default,
+            chat_column_width: CHAT_COLUMN_WIDTH.default,
             last_column_tab_by_project: BTreeMap::new(),
             worktree_pick_by_project: BTreeMap::new(),
             chats_hidden_by_project: BTreeMap::new(),
@@ -190,6 +199,7 @@ pub enum Event {
     SetSshSectionVisible(Value),
     SetSshSectionHeight(Value),
     SetGitHistoryDetailWidth(Value),
+    SetChatColumnWidth(Value),
     SetLastColumnTab(String, Value),
     SetWorktreePick(String, Option<Value>),
     SetProjectChatsHidden(String, Value),
@@ -241,6 +251,7 @@ pub fn sanitize(raw: &Value) -> Record {
         ssh_section_visible: flag("sshSectionVisible", defaults.ssh_section_visible),
         ssh_section_height: size("sshSectionHeight", SSH_SECTION_HEIGHT),
         git_history_detail_width: size("gitHistoryDetailWidth", GIT_HISTORY_DETAIL_WIDTH),
+        chat_column_width: size("chatColumnWidth", CHAT_COLUMN_WIDTH),
         last_column_tab_by_project: sanitize_map(raw.get("lastColumnTabByProject"), Tab::parse),
         worktree_pick_by_project: sanitize_map(raw.get("worktreePickByProject"), |v| {
             v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
@@ -393,6 +404,10 @@ fn hydrate(state: &mut State, outcome: Option<ReadOutcome>, effects: &mut Vec<Ef
     }
 }
 
+#[cfg(test)]
+#[path = "shell_layout_tests.rs"]
+mod tests;
+
 /// Applies one event; returns the effects to run in order.
 pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
     let mut effects = Vec::new();
@@ -436,6 +451,9 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             mutate(state, fx, |r| {
                 r.git_history_detail_width = clamp(&v, GIT_HISTORY_DETAIL_WIDTH)
             });
+        }
+        Event::SetChatColumnWidth(v) => {
+            mutate(state, fx, |r| r.chat_column_width = clamp(&v, CHAT_COLUMN_WIDTH));
         }
         Event::SetLastColumnTab(project_id, tab) => {
             if let Some(tab) = Tab::parse(&tab).filter(|_| safe_key(&project_id)) {

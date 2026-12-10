@@ -160,7 +160,7 @@ pub fn chat_dock(s: &State, t: &'static Tokens, session_id: &str, place: Place) 
         .child(
             col()
                 .w_full()
-                .max_w(ui::chat::COLUMN_MAX_W)
+                .max_w(ui::chat::column_width())
                 .child(composer(s, t, &host, place)),
         )
 }
