@@ -133,7 +133,10 @@ async fn the_catalog_lists_oh_my_pi_from_the_bundled_overlay() {
     assert!(catalog
         .agents
         .iter()
-        .filter(|agent| !["oh-my-pi", "hermes"].contains(&agent.id.as_str()))
+        .filter(|agent| {
+            !["oh-my-pi", "hermes", crate::acp::commandcode_agent::AGENT_ID]
+                .contains(&agent.id.as_str())
+        })
         .all(|agent| agent.source == CatalogSource::Bundled));
 }
 
