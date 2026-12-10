@@ -131,6 +131,44 @@ describe('ChatMarkdownTable', () => {
     expect(group).not.toHaveClass('px-1.5', 'py-1')
   })
 
+  it('floats the toolbar over the table instead of reserving a header band', () => {
+    const { container } = render(
+      withControlsEnabled(
+        <ChatMarkdownTable>
+          <tbody>
+            <tr>
+              <td>cell</td>
+            </tr>
+          </tbody>
+        </ChatMarkdownTable>
+      )
+    )
+
+    const toolbar = container.querySelector('[data-streamdown="table-toolbar"]')
+    expect(toolbar).toHaveClass('absolute', 'right-0', 'top-0', 'opacity-0')
+    // Hover or keyboard focus reveals it on desktop; touch keeps it visible.
+    expect(toolbar).toHaveClass('group-hover/table:opacity-100', 'pointer-coarse:opacity-100')
+  })
+
+  it('adds hidden overflow fades that appear only when the table scrolls sideways', () => {
+    const { container } = render(
+      <ChatMarkdownTable>
+        <tbody>
+          <tr>
+            <td>cell</td>
+          </tr>
+        </tbody>
+      </ChatMarkdownTable>
+    )
+
+    const fades = container.querySelectorAll('.table-fade')
+    expect(fades).toHaveLength(2)
+    for (const fade of fades) {
+      expect(fade).toHaveAttribute('aria-hidden', 'true')
+      expect(fade).toHaveClass('opacity-0')
+    }
+  })
+
   it('IconActionGroup dense variant applies compact padding', async () => {
     const { IconActionGroup } = await import('@/components/ui/icon-action-button')
     const { container } = render(

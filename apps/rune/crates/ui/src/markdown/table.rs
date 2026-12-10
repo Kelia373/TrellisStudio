@@ -55,8 +55,8 @@ pub(super) fn framed<S: 'static>(t: &'static Tokens, src: &str, drawn: &str, liv
                 .key("table-toolbar")
                 .w_full()
                 .justify_end()
-                .px(4.0)
-                .py(2.0)
+                .px(2.0)
+                .py(1.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], edge)
                 .child(icon_action_group(t, true, buttons)),
         )
