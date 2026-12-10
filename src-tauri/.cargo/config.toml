@@ -12,3 +12,8 @@
 # available").
 [target.'cfg(not(target_os = "windows"))']
 rustflags = ["--cfg", "async_process_force_signal_backend"]
+
+# See the repo-root `.cargo/config.toml`: link MSVC with the toolchain's
+# rust-lld. Both copies must stay in sync (different cwds load different files).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

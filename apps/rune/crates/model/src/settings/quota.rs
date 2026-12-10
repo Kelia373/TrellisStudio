@@ -9,9 +9,6 @@ use crate::settings::accounts::{
     self as rules, AccountTone, Meter, Provider, Readiness, UsageTone,
 };
 
-/// Provider order in the Level-1 menu (matches React `use-quota-overview.ts`).
-pub const PROVIDERS: [Provider; 3] = [Provider::Antigravity, Provider::Claude, Provider::Codex];
-
 /// Whether percentages and bar fills show remaining quota or used quota.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayMode {
@@ -180,6 +177,78 @@ pub fn summarize_accounts(
     usage_by_id: &std::collections::BTreeMap<String, Value>,
     loading: bool,
 ) -> (Option<AccountSummary>, Vec<AccountSummary>) {
+    summarize(Family::Provider(provider), snapshot, usage_by_id, loading)
+}
+
+/// The meters of one Command Code usage entry: its credits window.
+#[must_use]
+pub fn commandcode_meters(usage: Option<&Value>) -> Vec<Meter> {
+    rules::usage_windows(usage)
+        .into_iter()
+        .map(rules::commandcode_meter)
+        .collect()
+}
+
+/// Build the normalized active account and saved accounts for Command Code.
+#[must_use]
+pub fn summarize_commandcode(
+    snapshot: Option<&Value>,
+    usage_by_id: &std::collections::BTreeMap<String, Value>,
+    loading: bool,
+) -> (Option<AccountSummary>, Vec<AccountSummary>) {
+    summarize(Family::CommandCode, snapshot, usage_by_id, loading)
+}
+
+/// Whether a provider has an account confirmed signed in, i.e. one worth
+/// querying and listing in the popover. An unconfirmed login (`Unconfirmed`,
+/// from a failed probe) is not activated: the popover would show a provider
+/// with nothing to query, and a signed-out one is excluded too.
+#[must_use]
+pub fn is_activated(active: Option<&AccountSummary>, saved: &[AccountSummary]) -> bool {
+    fn confirmed(account: &AccountSummary) -> bool {
+        matches!(
+            account.tone,
+            AccountTone::Ok | AccountTone::Warning | AccountTone::Critical
+        )
+    }
+    active.into_iter().chain(saved.iter()).any(confirmed)
+}
+
+#[derive(Clone, Copy)]
+enum Family {
+    Provider(Provider),
+    CommandCode,
+}
+
+impl Family {
+    fn meters(self, usage: Option<&Value>) -> Vec<Meter> {
+        match self {
+            Self::Provider(provider) => rules::meters(provider, usage),
+            Self::CommandCode => commandcode_meters(usage),
+        }
+    }
+
+    fn plan_key(self) -> &'static str {
+        match self {
+            Self::Provider(Provider::Claude) => "subscriptionType",
+            _ => "planType",
+        }
+    }
+
+    fn default_status(self) -> &'static str {
+        match self {
+            Self::Provider(Provider::Antigravity) => "Usage unknown: not checked yet",
+            _ => "No plan limits",
+        }
+    }
+}
+
+fn summarize(
+    family: Family,
+    snapshot: Option<&Value>,
+    usage_by_id: &std::collections::BTreeMap<String, Value>,
+    loading: bool,
+) -> (Option<AccountSummary>, Vec<AccountSummary>) {
     let default_id = snapshot
         .and_then(|s| s.get("defaultAccountId"))
         .and_then(Value::as_str);
@@ -200,7 +269,7 @@ pub fn summarize_accounts(
             let meters = if readiness == Readiness::SignedOut {
                 Vec::new()
             } else {
-                rules::meters(provider, usage)
+                family.meters(usage)
             };
             let primary = tightest_meter(&meters);
             let tone = if readiness == Readiness::SignedOut {
@@ -227,13 +296,16 @@ pub fn summarize_accounts(
                     Some("unavailable") => "No plan limits",
                     Some("error") => "Usage unavailable",
                     None if loading => "Loading…",
-                    None if provider == Provider::Antigravity => "Usage unknown: not checked yet",
+                    None => family.default_status(),
                     _ => "No plan limits",
                 }
             };
 
-            let plan_key = if provider == Provider::Claude { "subscriptionType" } else { "planType" };
-            let plan = rules::plan_label(usage.and_then(|u| u.get(plan_key)).and_then(Value::as_str));
+            let plan = rules::plan_label(
+                usage
+                    .and_then(|u| u.get(family.plan_key()))
+                    .and_then(Value::as_str),
+            );
             let checked_at = usage
                 .and_then(|u| u.get("checkedAt"))
                 .and_then(Value::as_f64)
@@ -285,24 +357,25 @@ pub fn provider_status_label(
 }
 
 /// Compute the Rail footer trigger summary from the tightest active meter
-/// across all providers.
+/// across the listed providers. Each pair carries the provider's heading, so
+/// the same rule serves the three account groups and Command Code.
 #[must_use]
 pub fn trigger_summary(
-    primaries: &[(Provider, Option<&Meter>)],
+    primaries: &[(&'static str, Option<&Meter>)],
     mode: DisplayMode,
 ) -> TriggerSummary {
-    let mut best: Option<(Provider, f64)> = None;
-    for &(provider, meter) in primaries {
+    let mut best: Option<(&'static str, f64)> = None;
+    for &(heading, meter) in primaries {
         let Some(m) = meter else { continue };
         if best.is_none_or(|(_, top)| m.percent > top) {
-            best = Some((provider, m.percent));
+            best = Some((heading, m.percent));
         }
     }
     match best {
         None => TriggerSummary::default(),
-        Some((provider, used)) => TriggerSummary {
+        Some((heading, used)) => TriggerSummary {
             percent: Some(display_percent(used, mode)),
-            provider_name: Some(provider.heading()),
+            provider_name: Some(heading),
             tone: Some(rules::usage_tone(used)),
         },
     }

@@ -3,7 +3,7 @@
 //! recessed active-account meter card, saved accounts section, and Manage accounts
 //! footer.
 
-use model::settings::accounts::{self as rules, Provider, UsageTone};
+use model::settings::accounts::{self as rules, UsageTone};
 use model::settings::quota::{self, AccountSummary, DisplayMode};
 use rune::{El, col, el, icon, row, text};
 use theme::Tokens;
@@ -13,7 +13,7 @@ use ui::type_::sans;
 use crate::State;
 use crate::settings_accounts::{dot, percent_color};
 
-use super::{glyph, provider_tile, quota_bar, separator};
+use super::{QuotaTarget, glyph, provider_tile, quota_bar, separator};
 
 fn oldest_checked(active: Option<&AccountSummary>, saved: &[AccountSummary]) -> Option<f64> {
     active
@@ -26,13 +26,13 @@ fn oldest_checked(active: Option<&AccountSummary>, saved: &[AccountSummary]) -> 
 pub(super) fn flyout_body(
     s: &State,
     t: &'static Tokens,
-    p: Provider,
+    p: QuotaTarget,
     with_back: bool,
     now: f64,
 ) -> El {
     let c = &t.colors;
-    let g = s.account_group(p);
-    let (active, saved) = quota::summarize_accounts(p, g.snapshot.as_ref(), &g.usage, g.loading);
+    let g = p.group(s);
+    let (active, saved) = p.summarize(g);
     let mode = s.quota_popover.mode;
     let status = quota::provider_status_label(g.loading, g.error.is_some(), active.as_ref());
     let checked = oldest_checked(active.as_ref(), &saved);
@@ -186,7 +186,7 @@ pub(super) fn flyout_body(
                     UsageTone::Normal => c.foreground,
                 };
                 let mut left = row().min_w(0.0).grow(1.0).gap(4.0).items_center().child(
-                    text(quota::full_label(p, &m.label))
+                    text(p.full_label(&m.label))
                         .font(sans(12.0, 500.0, 16.0))
                         .color(label_color)
                         .single_line()

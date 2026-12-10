@@ -28,6 +28,11 @@ import type {
   RemovedCodexAccount
 } from '@shared/types/codex-accounts.types'
 import type {
+  CommandCodeAccountsSnapshot,
+  CommandCodeAccountUsage,
+  CommandCodeAccountView
+} from '@shared/types/commandcode-accounts.types'
+import type {
   McpCatalogIconPayload,
   McpCatalogPage,
   McpCatalogSearchRequest,
@@ -1373,6 +1378,53 @@ export class WsAcpTransport implements AcpTransport {
       undefined,
       options
     )
+  }
+
+  async startCommandCodeLogin(accountId: string): Promise<void> {
+    await this.connect()
+    await this.request('start_commandcode_login', { accountId })
+  }
+
+  async addCommandCodeAccount(name: string): Promise<CommandCodeAccountView> {
+    await this.connect()
+    return this.request<CommandCodeAccountView>('add_commandcode_account', { name })
+  }
+
+  async renameCommandCodeAccount(accountId: string, name: string): Promise<void> {
+    await this.connect()
+    await this.request('rename_commandcode_account', { accountId, name })
+  }
+
+  async setDefaultCommandCodeAccount(accountId: string): Promise<void> {
+    await this.connect()
+    await this.request('set_default_commandcode_account', { accountId })
+  }
+
+  async removeCommandCodeAccount(accountId: string): Promise<void> {
+    await this.connect()
+    await this.request('remove_commandcode_account', { accountId })
+  }
+
+  async logoutCommandCodeAccount(accountId: string): Promise<void> {
+    await this.connect()
+    await this.request('logout_commandcode_account', { accountId })
+  }
+
+  async listCommandCodeUsage(force = false): Promise<CommandCodeAccountUsage[]> {
+    await this.connect()
+    const reply = await this.request<{ usage: CommandCodeAccountUsage[] }>(
+      'list_commandcode_usage',
+      { force }
+    )
+    return reply?.usage ?? []
+  }
+
+  async listCommandCodeAccounts(): Promise<CommandCodeAccountsSnapshot> {
+    await this.connect()
+    const reply = await this.request<
+      Omit<CommandCodeAccountsSnapshot, 'chatAccounts'> & { chatAccounts?: unknown }
+    >('list_commandcode_accounts', {})
+    return { ...reply, chatAccounts: stringRecord(reply.chatAccounts) }
   }
 
   async listAntigravityAccounts(): Promise<AntigravityAccountsSnapshot> {

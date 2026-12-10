@@ -250,6 +250,62 @@ describe('AcpAgentsSettings Check for updates', () => {
   })
 })
 
+describe('AcpAgentsSettings source groups', () => {
+  function seedSources(): void {
+    mockListCatalog.mockResolvedValue({
+      success: true,
+      data: {
+        host: { os: 'macos', arch: 'aarch64', runtimes: { npx: true } },
+        agents: [
+          {
+            id: 'command-code-acp',
+            name: 'Command Code',
+            version: '1.96.0',
+            description: "Command Code's coding agent",
+            source: 'native',
+            distribution: { npx: { package: 'command-code', args: ['acp'] } },
+            runtimeRequirements: [],
+            status: 'ready',
+            platformTargets: [],
+            installed: { command: 'cmdc', args: ['acp'], version: '1.96.0' }
+          },
+          {
+            id: 'factory-droid',
+            name: 'Factory Droid',
+            version: '0.219.0',
+            description: 'Factory Droid - AI coding agent powered by Factory AI',
+            source: 'registry',
+            distribution: { npx: { package: 'droid@0.219.0' } },
+            runtimeRequirements: ['npx'],
+            status: 'ready',
+            platformTargets: [],
+            installed: null
+          }
+        ]
+      }
+    })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAcpStore.setState({ agentConfigs: [] })
+    seedSources()
+  })
+
+  it('groups rows by where they came from and labels each row', async () => {
+    render(<AcpAgentsSettings />)
+
+    await screen.findByText('Command Code')
+    // Two sections: the built-in row and the registry one, in that order.
+    const headings = Array.from(document.querySelectorAll('span')).map((el) => el.textContent)
+    expect(headings.indexOf('Built-in')).toBeGreaterThanOrEqual(0)
+    expect(headings.indexOf('Built-in')).toBeLessThan(headings.indexOf('Registry'))
+
+    expect(screen.getByTestId('agent-source-command-code-acp')).toHaveTextContent('Built-in')
+    expect(screen.getByTestId('agent-source-factory-droid')).toHaveTextContent('Registry')
+  })
+})
+
 describe('AcpAgentsSettings custom agent removal (#1503)', () => {
   const customConfig: StoredAgentConfig = {
     id: 'custom-my-agent',

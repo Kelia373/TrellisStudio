@@ -14,7 +14,10 @@ import {
   loadAuthMethodMemory as loadAuthMethodMemoryFromDisk,
   normalizeAuthMethodMemory
 } from '@/lib/acp-auth-method-memory'
-import { migrateRetiredCodexConfig } from '@/lib/agents/supported-acp-agents'
+import {
+  legacyCommandCodeConfigs,
+  migrateRetiredCodexConfig
+} from '@/lib/agents/supported-acp-agents'
 import { logFrontendError } from '@/lib/log-api'
 import { syncSharedKey } from '@/lib/shared-key-sync'
 import { configIdFromReuseKey, parseReuseKey } from '../../acp-reuse-keys'
@@ -116,15 +119,36 @@ export const createConfigSlice: StateCreator<AcpState, [], [], ConfigSliceState>
   loadAgentConfigs: async () => {
     try {
       const loaded = await loadAgentConfigsFromDisk()
-      let changed = false
-      const configs = loaded.map((config) => {
-        const migrated = migrateRetiredCodexConfig(config)
-        if (!migrated) return config
-        changed = true
-        return migrated
-      })
+      // Command Code used to be a pasted custom agent. It is a built-in row
+      // now, so its saved custom configs are dropped once at load: two rows for
+      // one CLI is a duplicate, and new chats launch the built-in config.
+      const legacyCommandCode = new Set(legacyCommandCodeConfigs(loaded).map((config) => config.id))
+      let changed = legacyCommandCode.size > 0
+      const configs = loaded
+        .filter((config) => !legacyCommandCode.has(config.id))
+        .map((config) => {
+          const migrated = migrateRetiredCodexConfig(config)
+          if (!migrated) return config
+          changed = true
+          return migrated
+        })
       set({ agentConfigs: configs })
-      if (changed) {
+      if (legacyCommandCode.size > 0) {
+        try {
+          await saveAgentConfigsToDisk(configs)
+          void logFrontendError({
+            level: 'info',
+            source: 'acp.loadAgentConfigs',
+            message: `Command Code is a built-in agent now; dropped ${legacyCommandCode.size} saved custom config(s)`
+          })
+        } catch (error) {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.loadAgentConfigs',
+            message: `Command Code config cleanup was kept in memory but not saved: ${error instanceof Error ? error.message : String(error)}`
+          })
+        }
+      } else if (changed) {
         try {
           const fresh = await loadAgentConfigsFromDisk()
           const migratedById = new Map(

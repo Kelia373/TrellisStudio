@@ -24,10 +24,11 @@ export type SupportedAcpAgentStatus =
   | 'unavailable'
 
 /**
- * Whether a catalog entry came from the trusted bundled baseline, the CDN, or
- * Troupe's own registry overlay (only ids neither of the others lists).
+ * Whether a catalog entry came from the trusted bundled baseline, the CDN,
+ * Troupe's own registry overlay (only ids neither of the others lists), or is
+ * one of Troupe's first-class agents resolved on the host (`native`).
  */
-export type CatalogSource = 'bundled' | 'registry' | 'troupe'
+export type CatalogSource = 'bundled' | 'registry' | 'troupe' | 'native'
 
 /**
  * An agent's brand colour per appearance: `light` for light themes, `dark`

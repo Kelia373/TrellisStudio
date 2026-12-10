@@ -79,6 +79,33 @@ pub struct Target {
 #[derive(Default)]
 pub struct AccountsUi {
     pub groups: [Group; 3],
+    /// The Command Code Account list. Not one of `groups`: the CLI owns each
+    /// login, so the group has its own add, sign-in and switch flow.
+    pub commandcode: Group,
+    /// The Command Code Account whose `cmdc login` console is open; the group
+    /// polls until it is signed in.
+    pub commandcode_signing_in: Option<String>,
+    /// The Add account dialog's name field.
+    pub commandcode_adding: Option<TextEdit>,
+    pub commandcode_add_error: Option<String>,
+    pub commandcode_add_busy: bool,
+    /// When to read the Command Code account again while signing in.
+    pub next_commandcode: Option<f64>,
+    /// When to stop waiting for the browser.
+    pub commandcode_deadline: Option<f64>,
+    /// The Command Code row whose ⋯ menu is open.
+    pub commandcode_menu: Option<String>,
+    /// The Account being renamed.
+    pub commandcode_renaming: Option<String>,
+    pub commandcode_rename: TextEdit,
+    pub commandcode_rename_error: Option<String>,
+    pub commandcode_rename_busy: bool,
+    /// The Account whose sign-out confirm is open.
+    pub commandcode_signing_out: Option<String>,
+    pub commandcode_signout_busy: bool,
+    /// The Account whose remove confirm is open.
+    pub commandcode_removing: Option<String>,
+    pub commandcode_remove_busy: bool,
     pub menu: Option<(Provider, String)>,
     pub expanded: BTreeSet<String>,
     pub renaming: Option<Target>,
@@ -140,6 +167,22 @@ pub enum AccountsCall {
     /// `set_project_*_account` from the project window's Save, for the project and the pick's
     /// revision (`ProjectAccountsUi::revision`).
     ProjectChoice(Provider, String, u64),
+    /// The Command Code login list read, with its number (`Group::list_asked`).
+    CommandCodeList(u64),
+    /// `add_commandcode_account`, the new signed-out Account.
+    CommandCodeAdd,
+    /// `start_commandcode_login`, which opens the CLI's login console.
+    CommandCodeLogin,
+    /// `list_commandcode_usage`, the selected Account's plan and credits.
+    CommandCodeUsage,
+    /// `rename_commandcode_account`, Troupe's display name only.
+    CommandCodeRename(String),
+    /// `set_default_commandcode_account`, the Account the CLI runs on.
+    CommandCodeDefault(String),
+    /// `remove_commandcode_account`.
+    CommandCodeRemove(String),
+    /// `logout_commandcode_account`.
+    CommandCodeLogout(String),
 }
 
 fn index(p: Provider) -> usize {
@@ -231,7 +274,138 @@ impl State {
             self.accounts_reload(p);
             self.accounts_usage(p, false);
         }
+        let unread = self.accounts_ui.commandcode.snapshot.is_none();
+        self.accounts_ui.commandcode.loading = unread;
+        self.accounts_commandcode_reload();
+        self.accounts_commandcode_usage(false);
         self.accounts_ui.next_usage = Some(self.now + USAGE_POLL);
+    }
+
+    fn commandcode_name(&self, account_id: &str) -> String {
+        self.accounts_ui
+            .commandcode
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap["accounts"].as_array())
+            .and_then(|accounts| {
+                accounts
+                    .iter()
+                    .find(|account| account["id"] == json!(account_id))
+                    .and_then(|account| account["name"].as_str())
+            })
+            .unwrap_or("Command Code")
+            .to_owned()
+    }
+
+    /// Open the Command Code CLI's login console, then poll until signed in.
+    pub(crate) fn accounts_commandcode_login(&mut self, account_id: &str) {
+        self.accounts_ui.commandcode_signing_in = Some(account_id.to_owned());
+        self.accounts_ui.next_commandcode = Some(self.now + 2.0);
+        self.accounts_ui.commandcode_deadline = Some(self.now + 300.0);
+        self.call(WsRequestType::StartCommandCodeLogin, json!({ "accountId": account_id }), Pending::Accounts(AccountsCall::CommandCodeLogin));
+    }
+
+    /// The Add account dialog: a name, then the CLI login for the new Account.
+    pub(crate) fn accounts_commandcode_open_add(&mut self) {
+        self.accounts_ui.commandcode_adding = Some(TextEdit::new(""));
+        self.accounts_ui.commandcode_add_error = None;
+    }
+
+    pub(crate) fn accounts_commandcode_close_add(&mut self) {
+        self.accounts_ui.commandcode_adding = None;
+        self.accounts_ui.commandcode_add_error = None;
+        self.accounts_ui.commandcode_add_busy = false;
+    }
+
+    pub(crate) fn accounts_commandcode_submit_add(&mut self) {
+        if self.accounts_ui.commandcode_add_busy {
+            return;
+        }
+        let Some(field) = &self.accounts_ui.commandcode_adding else { return };
+        let name = field.text.trim().to_owned();
+        if name.is_empty() {
+            self.accounts_ui.commandcode_add_error = Some("Enter a name.".into());
+            return;
+        }
+        self.accounts_ui.commandcode_add_busy = true;
+        self.accounts_ui.commandcode_add_error = None;
+        // `add_commandcode_account` is a ledgered command (the host replays it
+        // on a reconnect), so it goes through `command`, not `call`.
+        self.command(WsRequestType::AddCommandCodeAccount, json!({ "name": name }), Pending::Accounts(AccountsCall::CommandCodeAdd));
+    }
+
+    /// The selected Account's plan and credits.
+    pub(crate) fn accounts_commandcode_usage(&mut self, force: bool) {
+        self.accounts_ui.commandcode.refreshing = true;
+        self.call(WsRequestType::ListCommandCodeUsage, json!({ "force": force }), Pending::Accounts(AccountsCall::CommandCodeUsage));
+    }
+
+    pub(crate) fn accounts_commandcode_make_default(&mut self, account_id: &str) {
+        self.accounts_ui.commandcode_menu = None;
+        self.call(WsRequestType::SetDefaultCommandCodeAccount, json!({ "accountId": account_id }), Pending::Accounts(AccountsCall::CommandCodeDefault(account_id.to_owned())));
+    }
+
+    pub(crate) fn accounts_commandcode_open_rename(&mut self, account_id: &str) {
+        self.accounts_ui.commandcode_menu = None;
+        let name = self.commandcode_name(account_id);
+        self.accounts_ui.commandcode_rename = TextEdit::new(&name);
+        self.accounts_ui.commandcode_rename_error = None;
+        self.accounts_ui.commandcode_renaming = Some(account_id.to_owned());
+    }
+
+    pub(crate) fn accounts_commandcode_submit_rename(&mut self) {
+        if self.accounts_ui.commandcode_rename_busy {
+            return;
+        }
+        let Some(account_id) = self.accounts_ui.commandcode_renaming.clone() else { return };
+        let name = self.accounts_ui.commandcode_rename.text.trim().to_owned();
+        if name.is_empty() {
+            self.accounts_ui.commandcode_rename_error = Some("Enter a name.".into());
+            return;
+        }
+        self.accounts_ui.commandcode_rename_busy = true;
+        self.accounts_ui.commandcode_rename_error = None;
+        self.call(WsRequestType::RenameCommandCodeAccount, json!({ "accountId": account_id, "name": name }), Pending::Accounts(AccountsCall::CommandCodeRename(account_id)));
+    }
+
+    pub(crate) fn accounts_commandcode_open_signout(&mut self, account_id: &str) {
+        self.accounts_ui.commandcode_menu = None;
+        self.accounts_ui.commandcode_signing_out = Some(account_id.to_owned());
+    }
+
+    pub(crate) fn accounts_commandcode_confirm_signout(&mut self) {
+        if self.accounts_ui.commandcode_signout_busy {
+            return;
+        }
+        let Some(account_id) = self.accounts_ui.commandcode_signing_out.clone() else { return };
+        self.accounts_ui.commandcode_signout_busy = true;
+        self.call(WsRequestType::LogoutCommandCodeAccount, json!({ "accountId": account_id }), Pending::Accounts(AccountsCall::CommandCodeLogout(account_id)));
+    }
+
+    pub(crate) fn accounts_commandcode_open_remove(&mut self, account_id: &str) {
+        self.accounts_ui.commandcode_menu = None;
+        self.accounts_ui.commandcode_removing = Some(account_id.to_owned());
+    }
+
+    pub(crate) fn accounts_commandcode_confirm_remove(&mut self) {
+        if self.accounts_ui.commandcode_remove_busy {
+            return;
+        }
+        let Some(account_id) = self.accounts_ui.commandcode_removing.clone() else { return };
+        self.accounts_ui.commandcode_remove_busy = true;
+        self.call(WsRequestType::RemoveCommandCodeAccount, json!({ "accountId": account_id }), Pending::Accounts(AccountsCall::CommandCodeRemove(account_id)));
+    }
+
+    /// The Command Code login list read.
+    pub(crate) fn accounts_commandcode_reload(&mut self) {
+        let g = &mut self.accounts_ui.commandcode;
+        g.list_asked += 1;
+        let seq = g.list_asked;
+        self.call(
+            WsRequestType::ListCommandCodeAccounts,
+            json!({}),
+            Pending::Accounts(AccountsCall::CommandCodeList(seq)),
+        );
     }
 
     pub(crate) fn accounts_reload(&mut self, p: Provider) {
@@ -252,15 +426,32 @@ impl State {
             || self.overlays.is_open(crate::quota_popover::KEY);
         if !showing {
             self.accounts_ui.next_usage = None;
+            self.accounts_ui.next_commandcode = None;
             return None;
         }
         if self.accounts_ui.next_usage.is_some_and(|at| at <= now) {
             for p in Provider::ALL {
                 self.accounts_usage(p, false);
             }
+            self.accounts_commandcode_usage(false);
             self.accounts_ui.next_usage = Some(now + USAGE_POLL);
         }
-        self.accounts_ui.next_usage
+        if self.accounts_ui.commandcode_signing_in.is_some() {
+            if self.accounts_ui.commandcode_deadline.is_some_and(|at| at <= now) {
+                self.accounts_ui.commandcode_signing_in = None;
+                self.accounts_ui.next_commandcode = None;
+                self.accounts_ui.commandcode_deadline = None;
+            } else if self.accounts_ui.next_commandcode.is_none_or(|at| at <= now) {
+                self.accounts_commandcode_reload();
+                self.accounts_ui.next_commandcode = Some(now + 2.0);
+            }
+        } else {
+            self.accounts_ui.next_commandcode = None;
+        }
+        match (self.accounts_ui.next_usage, self.accounts_ui.next_commandcode) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(crate) fn accounts_make_default(&mut self, target: Target) {
@@ -401,6 +592,106 @@ impl State {
                 }
             }
             AccountsCall::ProjectChoice(p, project, revision) => self.project_account_saved_reply(p, &project, revision, result),
+            AccountsCall::CommandCodeList(_seq) => {
+                self.accounts_ui.commandcode.loading = false;
+                match result {
+                    Ok(Some(snapshot)) => {
+                        let signing_in = self.accounts_ui.commandcode_signing_in.clone();
+                        let signed_in = signing_in.as_deref().is_some_and(|id| {
+                            snapshot["accounts"].as_array().is_some_and(|accounts| {
+                                accounts
+                                    .iter()
+                                    .any(|a| a["id"] == json!(id) && a["signedIn"].as_bool() == Some(true))
+                            })
+                        });
+                        self.accounts_ui.commandcode.snapshot = Some(snapshot);
+                        self.accounts_ui.commandcode.error = None;
+                        if signed_in {
+                            self.accounts_ui.commandcode_signing_in = None;
+                            self.accounts_ui.next_commandcode = None;
+                            self.accounts_ui.commandcode_deadline = None;
+                            self.accounts_commandcode_usage(true);
+                        }
+                    }
+                    Ok(None) => self.accounts_ui.commandcode.error = Some("The host sent no account list".into()),
+                    Err(e) => {
+                        log::warn!("[commandcodeAccounts.list] Command Code account list failed: {}", e.code);
+                        self.accounts_ui.commandcode.error = Some(e.message);
+                    }
+                }
+            }
+            AccountsCall::CommandCodeAdd => {
+                self.accounts_ui.commandcode_add_busy = false;
+                match result {
+                    Ok(Some(account)) => {
+                        self.accounts_ui.commandcode_adding = None;
+                        self.accounts_ui.commandcode_add_error = None;
+                        self.accounts_commandcode_reload();
+                        if let Some(id) = account["id"].as_str() {
+                            self.accounts_commandcode_login(id);
+                        }
+                    }
+                    Ok(None) => self.accounts_ui.commandcode_add_error = Some("The host sent no account.".into()),
+                    Err(e) => self.accounts_ui.commandcode_add_error = Some(e.message),
+                }
+            }
+            AccountsCall::CommandCodeUsage => {
+                let g = &mut self.accounts_ui.commandcode;
+                g.refreshing = false;
+                if let Ok(Some(reply)) = result {
+                    g.usage = reply["usage"].as_array().into_iter().flatten().filter_map(|u| Some((u["accountId"].as_str()?.to_owned(), u.clone()))).collect();
+                }
+            }
+            AccountsCall::CommandCodeLogin => {
+                if let Err(e) = result {
+                    self.accounts_ui.commandcode_signing_in = None;
+                    self.accounts_ui.next_commandcode = None;
+                    self.accounts_ui.commandcode_deadline = None;
+                    self.toasts.push(self.now, ToastKind::Error, format!("Could not start Command Code sign-in: {}", e.message), None);
+                }
+            }
+            AccountsCall::CommandCodeRename(_account) => {
+                self.accounts_ui.commandcode_rename_busy = false;
+                match result {
+                    Ok(_) => {
+                        self.accounts_ui.commandcode_renaming = None;
+                        self.accounts_commandcode_reload();
+                    }
+                    Err(e) => self.accounts_ui.commandcode_rename_error = Some(e.message),
+                }
+            }
+            AccountsCall::CommandCodeDefault(_account) => {
+                if let Err(e) = result {
+                    self.toasts.push(self.now, ToastKind::Error, format!("Could not change the default account: {}", e.message), None);
+                }
+                self.accounts_commandcode_reload();
+            }
+            AccountsCall::CommandCodeRemove(_account) => {
+                self.accounts_ui.commandcode_remove_busy = false;
+                match result {
+                    Ok(_) => {
+                        self.accounts_ui.commandcode_removing = None;
+                        self.accounts_commandcode_reload();
+                        self.toasts.push(self.now, ToastKind::Success, "Command Code account removed".to_string(), None);
+                    }
+                    Err(e) => {
+                        self.toasts.push(self.now, ToastKind::Error, format!("Could not remove the account: {}", e.message), None);
+                    }
+                }
+            }
+            AccountsCall::CommandCodeLogout(_account) => {
+                self.accounts_ui.commandcode_signout_busy = false;
+                match result {
+                    Ok(_) => {
+                        self.accounts_ui.commandcode_signing_out = None;
+                        self.accounts_commandcode_reload();
+                        self.toasts.push(self.now, ToastKind::Success, "Signed out of Command Code".to_string(), None);
+                    }
+                    Err(e) => {
+                        self.toasts.push(self.now, ToastKind::Error, format!("Could not sign out: {}", e.message), None);
+                    }
+                }
+            }
             other => self.accounts_add_answered(other, result),
         }
     }
@@ -709,10 +1000,117 @@ fn provider_group(s: &State, t: &'static Tokens, p: Provider, layer: &mut Vec<El
     out.child(rows).child(footer(t, p, accounts.len(), auto, g.saving_auto))
 }
 
+/// The Command Code group: the CLI's one local login (`CommandCodeProviderSettings`).
+fn commandcode_group(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
+    let c = &t.colors;
+    let g = &s.accounts_ui.commandcode;
+    let failed = !g.loading && (g.error.is_some() || g.snapshot.is_none());
+    let accounts: Vec<Value> = g.snapshot.as_ref().and_then(|snap| snap["accounts"].as_array().cloned()).unwrap_or_default();
+    let icon = ui::agent_icon::AgentIconData {
+        agent_id: None,
+        template_id: Some("command-code-acp".to_owned()),
+        name: Some("Command Code".to_owned()),
+        icon: None,
+        definition_icon: None,
+    };
+    let logo = row()
+        .size(20.0, 20.0)
+        .center()
+        .radius(6.0)
+        .fill(c.foreground.alpha(0.06))
+        .a11y_hidden()
+        .child(crate::agent_icons::view(s, t, &icon, 14.0));
+    let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().flex_wrap().child(logo).child(text("Command Code").font(sans(14.0, 500.0, 20.0)).color(c.foreground).role("heading"));
+    if g.snapshot.is_some() && !failed {
+        head = head.child(text(rules::count_text(accounts.len())).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).key("count"));
+    }
+    let add = Button::new("Add account")
+        .variant(ButtonVariant::Outline)
+        .size(ButtonSize::Xs)
+        .icon(glyph("Plus"))
+        .build(t)
+        .key("add-account")
+        .on_press(|s: &mut State| s.accounts_commandcode_open_add());
+    head = head.child(rune::el().key("spacer").grow(1.0)).child(add);
+    let out = col().key("commandcode-accounts").role("group").label("Command Code").w_full().gap(12.0).items_stretch().child(head);
+    if g.loading {
+        return out.child(text("Loading Command Code account…").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).key("loading"));
+    }
+    if failed {
+        let why = g.error.as_ref().map(|e| format!("{e}. ")).unwrap_or_default();
+        let words = col()
+            .key("words")
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(text("The Command Code account is not available right now").font(sans(12.0, 500.0, 16.0)).color(c.foreground))
+            .child(text(format!("{why}Chats keep using the account they started with.")).font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).wrap());
+        let retry = Button::new("Try again").variant(ButtonVariant::Outline).size(ButtonSize::Xs).icon(glyph("RotateCcw")).build(t).key("retry").on_press(|s: &mut State| s.accounts_commandcode_reload());
+        return out.child(row().key("failed").w_full().py(16.0).gap(12.0).items_center().child(rune::icon(glyph("WifiOff"), 16.0).color(c.muted_foreground).a11y_hidden()).child(words).child(retry));
+    }
+    let rows = accounts.iter().fold(col().key("rows").w_full().px(16.0).radius(8.0).fill(c.card).border(1.0, c.border).items_stretch(), |rows, a| {
+        let id = a["id"].as_str().unwrap_or_default();
+        let name = a["name"].as_str().unwrap_or_default();
+        let (tone, meta) = if s.accounts_ui.commandcode_signing_in.as_deref() == Some(id) {
+            (AccountTone::Waiting, "Waiting for the browser…".to_owned())
+        } else {
+            rules::other_status(a, None, &[])
+        };
+        let title = text(name).font(sans(12.0, 500.0, 16.0)).color(c.foreground).single_line().truncate().min_w(0.0);
+        let meta_row = row().key("meta").min_w(0.0).gap(6.0).items_center().child(dot(t, tone)).child(text(meta).font(sans(11.0, 400.0, 15.0)).color(c.muted_foreground).single_line().truncate().min_w(0.0));
+        let who = col().key("who").min_w(0.0).gap(4.0).child(title).child(meta_row);
+        let account_id = id.to_owned();
+        let is_default = s.accounts_ui.commandcode.snapshot.as_ref().is_some_and(|snap| snap["defaultAccountId"] == json!(id));
+        let signed_in = a["signedIn"].as_bool() == Some(true);
+        let builtin = a["builtin"].as_bool() == Some(true);
+        let open = s.accounts_ui.commandcode_menu.as_deref() == Some(id);
+        let trigger = ui::quiet_icon_button(t, glyph("MoreHorizontal"), format!("Actions for {name}"), 28.0, 14.0).key(format!("commandcode-actions-{id}")).on_press({
+            let account_id = account_id.clone();
+            move |s: &mut State| s.accounts_ui.commandcode_menu = Some(account_id.clone())
+        });
+        let mut menu = Menu::new(format!("commandcode-menu-{id}"))
+            .width(176.0)
+            .open(open)
+            .on_close(|s: &mut State| s.accounts_ui.commandcode_menu = None);
+        if !is_default {
+            let default_id = account_id.clone();
+            let mut item = MenuItem::new("Make default").disabled(!signed_in).on_select(move |s: &mut State| s.accounts_commandcode_make_default(&default_id));
+            if !signed_in {
+                item = item.shortcut("Sign in to it first");
+            }
+            menu = menu.item(item);
+        }
+        let sign_id = account_id.clone();
+        menu = menu.item(MenuItem::new(if signed_in { "Sign in again" } else { "Sign in" }).on_select(move |s: &mut State| s.accounts_commandcode_login(&sign_id)));
+        let rename_id = account_id.clone();
+        menu = menu.item(MenuItem::new("Rename").on_select(move |s: &mut State| s.accounts_commandcode_open_rename(&rename_id)));
+        if signed_in {
+            let out_id = account_id.clone();
+            menu = menu.item(MenuItem::new("Sign out").destructive().on_select(move |s: &mut State| s.accounts_commandcode_open_signout(&out_id)));
+        }
+        if !builtin {
+            let remove_id = account_id.clone();
+            menu = menu.separator().item(MenuItem::new("Remove").destructive().on_select(move |s: &mut State| s.accounts_commandcode_open_remove(&remove_id)));
+        }
+        let actions = menu.build(t, layer, trigger);
+        let line = row().key("line").w_full().gap(10.0).items_center().child(avatar(t, name)).child(who.grow(1.0).min_w(0.0)).child(actions);
+        rows.child(col().key(format!("commandcode-account-{id}")).w_full().py(14.0).gap(10.0).items_stretch().border_sides([0.0, 0.0, 1.0, 0.0], c.border.alpha(0.6)).child(line))
+    });
+    let hint = row()
+        .key("commandcode-hint")
+        .pt(12.0)
+        .gap(8.0)
+        .items_start()
+        .child(rune::icon(glyph("KeyRound"), 12.0).color(c.muted_foreground).mt(2.0).a11y_hidden())
+        .child(text("Each Command Code account signs in through the CLI's own login window, opened on the host. The default account is the one the Command Code CLI runs on.").font(sans(11.0, 400.0, 17.0)).color(c.muted_foreground).wrap());
+    out.child(rows).child(hint)
+}
+
 /// The page.
 pub fn page(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
     let c = &t.colors;
     let mut out: Vec<El> = Provider::ALL.iter().map(|p| provider_group(s, t, *p, layer)).collect();
+    out.push(commandcode_group(s, t, layer));
     out.push(
         row()
             .key("per-project-note")

@@ -127,6 +127,33 @@ export interface SupportedAcpAgentEntry {
    * detection compares this against the registry version.
    */
   installedVersion?: string
+  /**
+   * Where the row came from: the host catalog's `source` for catalog entries
+   * (`native` for Troupe's own agents), or `custom` for a pasted agent. The
+   * settings list groups and labels rows by it.
+   */
+  source: EntrySource
+}
+
+/** The source shown in the settings list. */
+export type EntrySource = 'native' | 'bundled' | 'registry' | 'troupe' | 'custom'
+
+/** The row's short source label ("Built-in", "Registry", "Custom"). */
+export function entrySourceLabel(source: EntrySource): string {
+  return source === 'registry' ? 'Registry' : source === 'custom' ? 'Custom' : 'Built-in'
+}
+
+/**
+ * The single group a row falls in, in menu order: Troupe's own agents and the
+ * trusted bundled baseline read as `builtin`, the CDN snapshot as `registry`,
+ * and pasted agents as `custom`.
+ */
+export type EntrySourceGroup = 'builtin' | 'registry' | 'custom'
+
+export function entrySourceGroup(source: EntrySource): EntrySourceGroup {
+  if (source === 'registry') return 'registry'
+  if (source === 'custom') return 'custom'
+  return 'builtin'
 }
 
 /**
@@ -303,7 +330,8 @@ export function buildSupportedAcpAgents(
         install: null,
         manualInstall: null,
         runtimeLauncher: null,
-        unavailableReason: null
+        unavailableReason: null,
+        source: 'bundled'
       })
       continue
     }
@@ -324,7 +352,8 @@ export function buildSupportedAcpAgents(
           install: null,
           manualInstall: null,
           runtimeLauncher: 'npx',
-          unavailableReason: runtimeUnavailableReason('npx')
+          unavailableReason: runtimeUnavailableReason('npx'),
+          source: 'bundled'
         })
         continue
       }
@@ -338,7 +367,8 @@ export function buildSupportedAcpAgents(
           install: null,
           manualInstall: null,
           runtimeLauncher: 'uvx',
-          unavailableReason: runtimeUnavailableReason('uvx')
+          unavailableReason: runtimeUnavailableReason('uvx'),
+          source: 'bundled'
         })
         continue
       }
@@ -351,7 +381,8 @@ export function buildSupportedAcpAgents(
         install: null,
         manualInstall: null,
         runtimeLauncher: null,
-        unavailableReason: null
+        unavailableReason: null,
+        source: 'bundled'
       })
       continue
     }
@@ -371,7 +402,8 @@ export function buildSupportedAcpAgents(
         },
         manualInstall: null,
         runtimeLauncher: null,
-        unavailableReason: null
+        unavailableReason: null,
+        source: 'bundled'
       })
       continue
     }
@@ -389,7 +421,8 @@ export function buildSupportedAcpAgents(
           env: derived.env
         },
         runtimeLauncher: null,
-        unavailableReason: manualInstallReason(agent, derived.cmd, derived.args)
+        unavailableReason: manualInstallReason(agent, derived.cmd, derived.args),
+        source: 'bundled'
       })
       continue
     }
@@ -402,7 +435,8 @@ export function buildSupportedAcpAgents(
       install: null,
       manualInstall: null,
       runtimeLauncher: null,
-      unavailableReason: 'This agent is not available for your platform.'
+      unavailableReason: 'This agent is not available for your platform.',
+      source: 'bundled'
     })
   }
 
@@ -447,6 +481,65 @@ export function migrateRetiredCodexConfig(config: StoredAgentConfig): StoredAgen
   })
   if (!changed) return null
   return { ...config, args }
+}
+
+/** The catalog id of Troupe's built-in Command Code agent. */
+export const COMMAND_CODE_AGENT_ID = 'command-code-acp'
+
+const COMMAND_CODE_SHIMS = new Set(['cmdc', 'cmd', 'command-code', 'commandcode', 'command_code'])
+
+/**
+ * True for a saved custom agent that launches Command Code's CLI (`cmdc acp`
+ * and its shims). Command Code used to be pasted by hand; the catalog now
+ * ships it as a built-in, so such a config is folded into that row.
+ */
+export function isLegacyCommandCodeConfig(config: StoredAgentConfig): boolean {
+  if (typeof config.id !== 'string' || config.id.startsWith('acp-registry:')) return false
+  const stem = config.command
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    ?.replace(/\.(exe|cmd|bat)$/i, '')
+    .toLowerCase()
+  if (!stem || !COMMAND_CODE_SHIMS.has(stem)) return false
+  return config.args.some((arg) => arg.toLowerCase() === 'acp')
+}
+
+/**
+ * The catalog's built-in Command Code entry, given the rows it was resolved
+ * from, or undefined when the catalog did not list it.
+ */
+export function commandCodeEntry(
+  entries: readonly SupportedAcpAgentEntry[]
+): SupportedAcpAgentEntry | undefined {
+  return entries.find((entry) => entry.id === COMMAND_CODE_AGENT_ID && entry.source !== 'custom')
+}
+
+/**
+ * The rows the settings list draws. A saved custom Command Code config is
+ * dropped once the built-in row exists: Command Code is native now, and two
+ * rows for one CLI is a duplicate. Chats already saved against the legacy
+ * config keep launching it until the store is cleaned up.
+ */
+export function visibleAgentEntries(
+  entries: readonly SupportedAcpAgentEntry[]
+): SupportedAcpAgentEntry[] {
+  if (!commandCodeEntry(entries)) return [...entries]
+  return entries.filter(
+    (entry) =>
+      !(
+        entry.source === 'custom' &&
+        entry.config !== null &&
+        isLegacyCommandCodeConfig(entry.config)
+      )
+  )
+}
+
+/** The saved configs to drop: legacy Command Code entries the catalog now covers. */
+export function legacyCommandCodeConfigs(
+  configs: readonly StoredAgentConfig[]
+): StoredAgentConfig[] {
+  return configs.filter(isLegacyCommandCodeConfig)
 }
 
 export function needsPersistedConfigUpdate(
@@ -518,7 +611,8 @@ function customAgentEntriesFromPersisted(
       install: null,
       manualInstall: null,
       runtimeLauncher: null,
-      unavailableReason: null
+      unavailableReason: null,
+      source: 'custom'
     })
   }
   return entries
@@ -614,7 +708,8 @@ export async function resolveSupportedAcpAgents(
         manualInstall: null,
         runtimeLauncher: null,
         unavailableReason: null,
-        installedVersion: agent.installed?.version ?? undefined
+        installedVersion: agent.installed?.version ?? undefined,
+        source: agent.source
       })
       continue
     }
@@ -721,7 +816,8 @@ export async function resolveSupportedAcpAgents(
               )
             : agent.status === 'manual-install' && derived.kind === 'needs-install'
               ? manualInstallReason(registryAgent, derived.cmd, derived.args)
-              : null)
+              : null),
+      source: agent.source
     })
   }
 

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::State;
 use crate::composer::{AgentConfig, Host};
-use crate::sync::Pending;
+use crate::sync::{Pending, Shared};
 
 #[cfg(test)]
 pub use ui::composer::attach::MAX_IMAGE_BYTES;
@@ -176,9 +176,24 @@ impl State {
     /// The agent configs (`acp/agents`) as read.
     pub(crate) fn agents_loaded(&mut self, data: Option<Value>) {
         self.composer.agents_read = true;
-        self.composer.agents = data
+        let raw: Vec<Value> = data
             .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Command Code used to be a pasted custom agent; it is a built-in row
+        // now, so its saved custom configs are dropped once at load the same
+        // way the React store does, and new chats launch the built-in config.
+        let legacy_command_code = raw.iter().any(|value| {
+            model::selector::StoredConfig::from_value(value)
+                .is_some_and(|config| model::selector::is_legacy_command_code(&config))
+        });
+        let raw: Vec<Value> = raw
+            .into_iter()
+            .filter(|value| {
+                !model::selector::StoredConfig::from_value(value)
+                    .is_some_and(|config| model::selector::is_legacy_command_code(&config))
+            })
+            .collect();
+        self.composer.agents = raw
             .into_iter()
             .filter_map(|raw| {
                 let id = raw.get("id").and_then(Value::as_str)?.to_owned();
@@ -186,6 +201,10 @@ impl State {
                 Some(AgentConfig { id, name, raw })
             })
             .collect();
+        if legacy_command_code {
+            log::info!("[composer] Command Code is a built-in agent now; dropped its saved custom config");
+            self.write_shared(Shared::AcpAgents, Value::Array(self.raw_agents()));
+        }
         log::info!("[composer] {} agent configs", self.composer.agents.len());
         let configs = self.composer.agents.iter().filter_map(|a| a.raw.as_object().cloned()).collect();
         self.acp_step(model::acp::Event::AgentConfigsChanged(configs));

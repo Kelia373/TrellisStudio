@@ -13,6 +13,11 @@ import type {
   CodexAccountUsage,
   CodexUsageWindow
 } from '@shared/types/codex-accounts.types'
+import type {
+  CommandCodeAccountsSnapshot,
+  CommandCodeAccountUsage,
+  CommandCodeUsageWindow
+} from '@shared/types/commandcode-accounts.types'
 import { type AccountTone, accountReadiness } from '@/components/settings/provider/account-status'
 import { antigravityAccountReadiness } from '@/components/settings/provider/antigravity-account-status'
 import { codexAccountReadiness } from '@/components/settings/provider/codex-account-status'
@@ -38,7 +43,7 @@ import {
   primaryCodexWindow
 } from '@/lib/codex-usage-format'
 
-export type QuotaProviderId = 'antigravity' | 'claude' | 'codex'
+export type QuotaProviderId = 'antigravity' | 'claude' | 'codex' | 'commandcode'
 export type QuotaDisplayMode = 'remaining' | 'used'
 export type QuotaDensity = 'detailed' | 'compact'
 
@@ -67,6 +72,12 @@ export interface QuotaAccountSummary {
   /** Readiness / usage summary when there are no windows to show. */
   statusLabel: string
   usageStatus: 'ok' | 'signed_out' | 'not_checked' | 'unavailable' | 'error' | 'loading'
+  /**
+   * Confirmed signed in. The popover only lists a provider while at least one
+   * of its accounts is activated: an account the host could not confirm (or
+   * one with no accounts at all) has nothing to query.
+   */
+  activated: boolean
   checkedAt: number | null
   windows: QuotaWindowItem[]
   primaryWindow: QuotaWindowItem | null
@@ -314,6 +325,7 @@ export function buildAntigravitySummary(
       tone,
       statusLabel: accountStatusText(usageStatus, windows.length > 0),
       usageStatus,
+      activated: readiness === 'ready',
       checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
       windows,
       primaryWindow
@@ -377,6 +389,7 @@ export function buildClaudeSummary(
       tone,
       statusLabel: accountStatusText(usageStatus, windows.length > 0),
       usageStatus,
+      activated: readiness === 'ready',
       checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
       windows,
       primaryWindow
@@ -447,6 +460,7 @@ export function buildCodexSummary(
       tone,
       statusLabel: accountStatusText(usageStatus, windows.length > 0),
       usageStatus,
+      activated: readiness === 'ready',
       checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
       windows,
       primaryWindow
@@ -459,6 +473,73 @@ export function buildCodexSummary(
     id: 'codex',
     name: 'Codex',
     iconKey: 'acp:codex-acp',
+    loading: state.loading,
+    refreshing: state.refreshing,
+    error: state.error,
+    activeAccount,
+    savedAccounts,
+    primaryWindow,
+    nearestReset: activeAccount ? earliestResetLabel(activeAccount.windows, now) : null,
+    lastChecked: oldestCheckedAt(accounts),
+    statusLabel: providerStatusText(state.loading, state.error, activeAccount),
+    tone: providerTone(activeAccount, primaryWindow)
+  }
+}
+
+function mapCommandCodeWindow(window: CommandCodeUsageWindow, now: number): QuotaWindowItem {
+  return {
+    id: window.kind,
+    label: 'Credits',
+    shortLabel: 'Credits',
+    usedPercent: window.percent,
+    tone: usageTone(window.percent),
+    resetsAt: window.resetsAt,
+    resetLabel: sentenceResetLabel(window.resetsAt, now)
+  }
+}
+
+export function buildCommandCodeSummary(
+  snapshot: CommandCodeAccountsSnapshot | null,
+  usage: Record<string, CommandCodeAccountUsage>,
+  state: { loading: boolean; refreshing: boolean; error: string | null },
+  now = Date.now()
+): ProviderQuotaSummary {
+  const accounts: QuotaAccountSummary[] = (snapshot?.accounts ?? []).map((account) => {
+    const read = usage[account.id]
+    const signedIn = account.signedIn === true
+    const isSignedOut = account.signedIn === false || read?.status === 'signed_out'
+    const usageStatus: QuotaAccountSummary['usageStatus'] = isSignedOut
+      ? 'signed_out'
+      : read?.status === 'ok'
+        ? 'ok'
+        : read?.status === 'error'
+          ? 'error'
+          : state.loading
+            ? 'loading'
+            : 'unavailable'
+    const windows =
+      read?.status === 'ok' ? read.windows.map((window) => mapCommandCodeWindow(window, now)) : []
+    return {
+      id: account.id,
+      name: account.name,
+      isDefault: account.id === snapshot?.defaultAccountId,
+      plan: claudePlanLabel(read?.planType ?? null),
+      tone: isSignedOut ? 'signed-out' : signedIn ? 'ok' : 'unknown',
+      statusLabel: accountStatusText(usageStatus, windows.length > 0),
+      usageStatus,
+      activated: signedIn,
+      checkedAt: read && read.checkedAt > 0 ? read.checkedAt : null,
+      windows,
+      primaryWindow: windows[0] ?? null
+    }
+  })
+
+  const { activeAccount, savedAccounts } = pickActiveAndSaved(accounts)
+  const primaryWindow = activeAccount?.primaryWindow ?? null
+  return {
+    id: 'commandcode',
+    name: 'Command Code',
+    iconKey: 'acp:command-code-acp',
     loading: state.loading,
     refreshing: state.refreshing,
     error: state.error,

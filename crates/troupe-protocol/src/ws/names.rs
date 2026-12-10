@@ -238,6 +238,26 @@ wire_enum! {
         // Account. The client then calls `authenticate_agent` with `chat-gpt` or
         // `chat-gpt-device-code`. The config env is not stored in the ledger.
         StartCodexAccountLogin = "start_codex_account_login",
+        // Command Code Accounts. One local login, read from the Command Code
+        // CLI's own auth file on the host. `list` → `CommandCodeAccountsSnapshot`.
+        // There is no add, rename, remove or switch: the CLI owns that login.
+        ListCommandCodeAccounts = "list_commandcode_accounts",
+        // `{}` → `{}`: the host opens the Command Code CLI's own login console,
+        // which opens the browser. The client lists again until signed in.
+        StartCommandCodeLogin = "start_commandcode_login",
+        // `{ name }` → `{}`: Troupe's display name for the one login.
+        RenameCommandCodeAccount = "rename_commandcode_account",
+        // `{}` → `{}`: runs `cmdc logout`; the display name stays.
+        LogoutCommandCodeAccount = "logout_commandcode_account",
+        // `{ name }` → the new signed-out Account.
+        AddCommandCodeAccount = "add_commandcode_account",
+        // `{ accountId }` → `{}`: the Account the CLI runs on.
+        SetDefaultCommandCodeAccount = "set_default_commandcode_account",
+        // `{ accountId }` → `{}`.
+        RemoveCommandCodeAccount = "remove_commandcode_account",
+        // `{ force? }` → `{ usage: CommandCodeAccountUsage[] }` for the selected
+        // Account, from the CLI API (alpha).
+        ListCommandCodeUsage = "list_commandcode_usage",
         // Antigravity Accounts. Google logins only; the same shapes as the Codex
         // Accounts with `AntigravityAccountsSnapshot` and `AntigravityAccountUsage`
         // (one `model` window per quota bucket). `list` → the snapshot.

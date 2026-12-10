@@ -790,6 +790,82 @@
       "autoSwitch": true
     }
   },
+  "list_commandcode_accounts": {
+    "id": "req-91b",
+    "ok": true,
+    "payload": {
+      "accounts": [
+        {
+          "id": "default",
+          "name": "Command Code",
+          "builtin": true,
+          "signedIn": true
+        }
+      ],
+      "defaultAccountId": "default",
+      "projectAccounts": {},
+      "chatAccounts": {},
+      "autoSwitch": false
+    }
+  },
+  "start_commandcode_login": {
+    "id": "req-91c",
+    "ok": true,
+    "payload": {}
+  },
+  "rename_commandcode_account": {
+    "id": "req-91d",
+    "ok": true,
+    "payload": {}
+  },
+  "logout_commandcode_account": {
+    "id": "req-91e",
+    "ok": true,
+    "payload": {}
+  },
+  "add_commandcode_account": {
+    "id": "req-91f",
+    "ok": true,
+    "payload": {
+      "id": "ab12",
+      "name": "Work",
+      "builtin": false,
+      "signedIn": false
+    }
+  },
+  "set_default_commandcode_account": {
+    "id": "req-91g",
+    "ok": true,
+    "payload": {}
+  },
+  "remove_commandcode_account": {
+    "id": "req-91h",
+    "ok": true,
+    "payload": {}
+  },
+  "list_commandcode_usage": {
+    "id": "req-91i",
+    "ok": true,
+    "payload": {
+      "usage": [
+        {
+          "accountId": "default",
+          "status": "ok",
+          "planType": "goat",
+          "windows": [
+            {
+              "kind": "credits",
+              "percent": 50.0,
+              "resetsAt": "2026-01-01T00:00:00Z",
+              "windowDurationMins": null
+            }
+          ],
+          "checkedAt": 1795449271365,
+          "message": null
+        }
+      ]
+    }
+  },
   "list_codex_usage": {
     "id": "req-92",
     "ok": true,

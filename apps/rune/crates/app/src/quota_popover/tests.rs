@@ -1,11 +1,10 @@
 use client::ws::{Command, Output};
-use model::settings::accounts::Provider;
 use model::settings::quota::{Density, DisplayMode};
 use rune::Runtime;
 use serde_json::{Value, json};
 use troupe_protocol::ws::{WsError, WsRequestType};
 
-use super::KEY;
+use super::{KEY, QuotaTarget};
 use crate::State;
 use crate::settings_accounts::PAGE as ACCOUNTS_PAGE;
 use crate::tests::{present, runtime_at, tap};
@@ -130,13 +129,33 @@ fn toggles_mode_manages_accounts_and_drills_down_on_phone() {
     assert!(!rt.state.overlays.is_open(KEY));
     assert!(rt.state.overlays.is_open(crate::settings_view::APP));
     assert_eq!(rt.state.settings_page().id, ACCOUNTS_PAGE);
+}
 
-    // Narrow / phone width uses inline drilldown with Back button.
+#[test]
+fn only_activated_providers_list_and_command_code_drills_down_on_phone() {
+    // A provider with no signed-in account has nothing to query, so its row
+    // is not drawn at all.
     let mut phone = runtime_at((390.0, 844.0));
     edit(&mut phone, |s| s.open_quota_popover());
-    tap(&mut phone, "quota-row-claude");
-    assert_eq!(phone.state.quota_popover.drilldown, Some(Provider::Claude));
-    assert!(present(&phone, "quota-flyout-claude"));
+    assert!(!present(&phone, "quota-row-claude"), "a signed-out provider is hidden");
+
+    // Command Code is a row of its own next to the three account groups.
+    let cc_snapshot = json!({
+        "defaultAccountId": "default",
+        "accounts": [{ "id": "default", "name": "Work", "builtin": true, "signedIn": true }]
+    });
+    let (list, _) = calls(&phone, WsRequestType::ListCommandCodeAccounts)
+        .pop()
+        .expect("command code list call");
+    reply(&mut phone, list, Ok(cc_snapshot));
+    assert!(
+        present(&phone, "quota-row-commandcode"),
+        "an activated Command Code account shows its row"
+    );
+
+    tap(&mut phone, "quota-row-commandcode");
+    assert_eq!(phone.state.quota_popover.drilldown, Some(QuotaTarget::CommandCode));
+    assert!(present(&phone, "quota-flyout-commandcode"));
     assert!(present(&phone, "quota-back"));
 
     tap(&mut phone, "quota-back");

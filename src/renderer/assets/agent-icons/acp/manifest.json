@@ -45,6 +45,11 @@
     "file": "codex-acp.svg"
   },
   {
+    "id": "command-code-acp",
+    "name": "Command Code",
+    "file": "command-code-acp.svg"
+  },
+  {
     "id": "cortex-code",
     "name": "Cortex Code",
     "file": "cortex-code.svg"

@@ -223,6 +223,17 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         "start_codex_account_login" => {
             handle_start_codex_account_login(id, &req.payload, acp, req.command_id.clone()).await
         }
+        // Command Code Accounts: the CLI's one local login.
+        "list_commandcode_accounts" => handle_list_commandcode_accounts(id).await,
+        "add_commandcode_account" => handle_add_commandcode_account(id, &req.payload).await,
+        "rename_commandcode_account" => handle_rename_commandcode_account(id, &req.payload).await,
+        "set_default_commandcode_account" => {
+            handle_set_default_commandcode_account(id, &req.payload).await
+        }
+        "remove_commandcode_account" => handle_remove_commandcode_account(id, &req.payload).await,
+        "start_commandcode_login" => handle_start_commandcode_login(id, &req.payload).await,
+        "logout_commandcode_account" => handle_logout_commandcode_account(id, &req.payload).await,
+        "list_commandcode_usage" => handle_list_commandcode_usage(id).await,
         // Antigravity Accounts: the Codex Account surface for Google logins.
         "list_antigravity_accounts" => handle_list_antigravity_accounts(id, acp).await,
         "list_antigravity_usage" => handle_list_antigravity_usage(id, acp),

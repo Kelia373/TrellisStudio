@@ -1423,6 +1423,14 @@ export type WsRequestType =
   | 'rename_codex_account'
   | 'remove_codex_account'
   | 'start_codex_account_login'
+  | 'list_commandcode_accounts'
+  | 'start_commandcode_login'
+  | 'rename_commandcode_account'
+  | 'logout_commandcode_account'
+  | 'add_commandcode_account'
+  | 'set_default_commandcode_account'
+  | 'remove_commandcode_account'
+  | 'list_commandcode_usage'
   | 'list_antigravity_accounts'
   | 'list_antigravity_usage'
   | 'check_antigravity_usage'
@@ -1556,6 +1564,14 @@ export const WsRequestTypeValues = [
   'rename_codex_account',
   'remove_codex_account',
   'start_codex_account_login',
+  'list_commandcode_accounts',
+  'start_commandcode_login',
+  'rename_commandcode_account',
+  'logout_commandcode_account',
+  'add_commandcode_account',
+  'set_default_commandcode_account',
+  'remove_commandcode_account',
+  'list_commandcode_usage',
   'list_antigravity_accounts',
   'list_antigravity_usage',
   'check_antigravity_usage',

@@ -113,6 +113,30 @@ describe('provider quota builders', () => {
     expect(summary.nearestReset).toBe('Resets in 4h 42m')
     expect(summary.savedAccounts).toHaveLength(1)
     expect(summary.savedAccounts[0]?.usageStatus).toBe('not_checked')
+    // A signed-in account is activated; a provider only lists accounts that are.
+    expect(summary.activeAccount?.activated).toBe(true)
+    expect(summary.savedAccounts[0]?.activated).toBe(true)
+  })
+
+  it('does not activate an account whose login is signed out or unconfirmed', () => {
+    // The bug this pins: filtering on "not signed_out" kept a provider visible
+    // whenever the usage read merely failed, so a signed-out Claude Code
+    // account still took a row in the popover.
+    const snapshot: ClaudeAccountsSnapshot = {
+      defaultAccountId: 'c-out',
+      accounts: [
+        { id: 'c-out', name: 'Old', isBuiltIn: false, signedIn: false, chatCount: 0 },
+        { id: 'c-unknown', name: 'Probe failed', isBuiltIn: false, signedIn: null, chatCount: 0 }
+      ]
+    }
+    const summary = buildClaudeSummary(
+      snapshot,
+      {},
+      { loading: false, refreshing: false, error: null },
+      NOW
+    )
+    expect(summary.activeAccount?.activated).toBe(false)
+    expect(summary.savedAccounts[0]?.activated).toBe(false)
   })
 
   it('normalizes Claude Code warning/critical tones and Codex signed-out state', () => {

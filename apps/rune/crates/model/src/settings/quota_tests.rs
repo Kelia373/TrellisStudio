@@ -4,8 +4,9 @@ use serde_json::json;
 
 use crate::settings::accounts::{Meter, Provider, UsageTone};
 use crate::settings::quota::{
-    Density, DisplayMode, bar_fill_fraction, display_percent, full_label, provider_status_label,
-    sentence_reset, short_label, summarize_accounts, trigger_summary,
+    Density, DisplayMode, bar_fill_fraction, commandcode_meters, display_percent, full_label,
+    is_activated, provider_status_label, sentence_reset, short_label, summarize_accounts,
+    summarize_commandcode, trigger_summary,
 };
 
 #[test]
@@ -87,9 +88,9 @@ fn summarizes_active_and_saved_accounts_and_picks_tightest_trigger() {
     };
     let trigger = trigger_summary(
         &[
-            (Provider::Antigravity, active.primary.as_ref()),
-            (Provider::Claude, Some(&claude_meter)),
-            (Provider::Codex, None),
+            ("Antigravity", active.primary.as_ref()),
+            ("Claude Code", Some(&claude_meter)),
+            ("Codex", None),
         ],
         DisplayMode::Remaining,
     );
@@ -100,4 +101,59 @@ fn summarizes_active_and_saved_accounts_and_picks_tightest_trigger() {
     assert_eq!(Density::from_index(1), Density::Compact);
     assert_eq!(Density::from_index(0), Density::Detailed);
     assert_eq!(DisplayMode::Remaining.toggle(), DisplayMode::Used);
+}
+
+#[test]
+fn summarizes_command_code_credits_and_keeps_only_activated_providers() {
+    let snap = json!({
+        "defaultAccountId": "default",
+        "accounts": [
+            { "id": "default", "name": "Work", "builtin": true, "signedIn": true },
+            { "id": "backup", "name": "Backup", "builtin": false, "signedIn": true }
+        ]
+    });
+    let mut usage = BTreeMap::new();
+    usage.insert(
+        "default".to_owned(),
+        json!({
+            "accountId": "default",
+            "status": "ok",
+            "planType": "goat",
+            "checkedAt": 1_700_000_000_000.0,
+            "windows": [{ "kind": "credits", "percent": 64.0, "resetsAt": "2026-01-01T00:00:00Z" }]
+        }),
+    );
+
+    let (active, saved) = summarize_commandcode(Some(&snap), &usage, false);
+    let active = active.expect("active account");
+    assert_eq!(active.name, "Work");
+    assert_eq!(active.plan.as_deref(), Some("Goat"));
+    assert_eq!(active.meters.len(), 1);
+    assert_eq!(active.meters[0].label, "Credits");
+    assert_eq!(active.primary.as_ref().map(|m| m.percent), Some(64.0));
+    assert_eq!(saved.len(), 1);
+    assert!(is_activated(Some(&active), &saved));
+
+    let signed_out = json!({ "id": "x", "name": "Old", "signedIn": false });
+    let (only, none) = summarize_commandcode(Some(&json!({ "accounts": [signed_out] })), &usage, false);
+    assert!(!is_activated(only.as_ref(), &none), "a signed-out account is not activated");
+    assert_eq!(
+        commandcode_meters(None).len(),
+        0,
+        "no usage entry means no meters"
+    );
+}
+
+#[test]
+fn an_unconfirmed_login_is_not_activated() {
+    // `signedIn: null` means the host could not probe the login. The row must
+    // not appear on that alone, or a Claude Code account the probe failed on
+    // would occupy the popover with nothing to show.
+    let snap = json!({
+        "defaultAccountId": "unknown",
+        "accounts": [{ "id": "unknown", "name": "Probe failed", "signedIn": null }]
+    });
+    let (active, saved) = summarize_commandcode(Some(&snap), &BTreeMap::new(), false);
+    assert_eq!(active.as_ref().map(|a| a.tone), Some(crate::settings::accounts::AccountTone::Unknown));
+    assert!(!is_activated(active.as_ref(), &saved), "unconfirmed is not activated");
 }

@@ -175,6 +175,66 @@ pub struct SupportedEntry {
     pub unavailable_reason: Option<String>,
     #[serde(default)]
     pub installed_version: Option<String>,
+    /// Where the row came from (`CatalogAgent.source`), or `custom` for a
+    /// pasted agent. The settings list groups and labels rows by it.
+    #[serde(default)]
+    pub source: EntrySource,
+}
+
+/// `EntrySource`: the host catalog's source, plus `custom` for saved agents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntrySource {
+    Native,
+    #[default]
+    Bundled,
+    Registry,
+    Troupe,
+    Custom,
+}
+
+impl EntrySource {
+    /// The group heading the row falls under, in menu order.
+    #[must_use]
+    pub fn group(self) -> EntrySourceGroup {
+        match self {
+            Self::Registry => EntrySourceGroup::Registry,
+            Self::Custom => EntrySourceGroup::Custom,
+            Self::Native | Self::Bundled | Self::Troupe => EntrySourceGroup::Builtin,
+        }
+    }
+
+    /// The row's short label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Registry => "Registry",
+            Self::Custom => "Custom",
+            Self::Native | Self::Bundled | Self::Troupe => "Built-in",
+        }
+    }
+}
+
+/// `EntrySourceGroup`: the three sections the settings list draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntrySourceGroup {
+    Builtin,
+    Registry,
+    Custom,
+}
+
+impl EntrySourceGroup {
+    /// The three sections, in menu order.
+    pub const ALL: [Self; 3] = [Self::Builtin, Self::Registry, Self::Custom];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Builtin => "Built-in",
+            Self::Registry => "Registry",
+            Self::Custom => "Custom",
+        }
+    }
 }
 
 /// `AgentTab` in `selector-model.ts`.

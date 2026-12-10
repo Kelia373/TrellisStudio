@@ -482,8 +482,24 @@ pub fn available(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>
                 .child(clear),
         );
     } else {
-        let rows = visible.into_iter().map(|e| agent_row(s, t, e, &drift, phone)).collect();
-        content.push(card(t, "agents-card", rows));
+        for group in model::selector::EntrySourceGroup::ALL {
+            let rows: Vec<El> = visible
+                .iter()
+                .filter(|e| e.source.group() == group)
+                .map(|e| agent_row(s, t, e, &drift, phone))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            content.push(
+                text(group.label())
+                    .key(format!("agents-source-{}", group.label()))
+                    .font(sans(11.0, 500.0, 14.0))
+                    .color(t.colors.muted_foreground)
+                    .px(4.0),
+            );
+            content.push(card(t, &format!("agents-card-{}", group.label()), rows));
+        }
     }
     if let Some((id, name)) = ui.removing.clone() {
         let busy = ui.busy.contains(&id);
@@ -529,6 +545,19 @@ fn agent_row(s: &State, t: &'static Tokens, entry: &SupportedEntry, drift: &rule
     if !entry.version.is_empty() {
         head = head.child(text(format!("v{}", entry.version)).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line());
     }
+    head = head.child(
+        row()
+            .key("source")
+            .px(6.0)
+            .radius(4.0)
+            .fill(c.muted)
+            .child(
+                text(entry.source.label())
+                    .font(mono(12.0, 400.0, 16.0))
+                    .color(c.muted_foreground)
+                    .single_line(),
+            ),
+    );
     let badge = |words: String, color: rune::Color, key: &str| {
         row().key(key.to_owned()).px(6.0).radius(4.0).fill(c.muted).child(text(words).font(mono(12.0, 400.0, 16.0)).color(color).single_line())
     };
