@@ -408,11 +408,33 @@ impl State {
 
     /// Whether Cmd/Ctrl+L, arriving with `focused` focused, has a selection to add.
     pub(crate) fn can_add_selection(&self, focused: Option<&str>) -> bool {
+        self.can_use_selection(focused)
+    }
+
+    /// Whether Cmd/Ctrl+C, arriving with `focused` focused, has a selection to copy.
+    pub(crate) fn can_copy_selection(&self, focused: Option<&str>) -> bool {
+        self.can_use_selection(focused)
+    }
+
+    fn can_use_selection(&self, focused: Option<&str>) -> bool {
         self.chat
             .selection
             .held
             .as_ref()
             .is_some_and(|h| !h.cleared && !h.dragging && self.selection_shown(h) && selection_focus_ok(focused, &h.session))
+    }
+
+    /// Copies the held selection to the clipboard, keeping it selected so it can still be
+    /// added as a context pill afterwards.
+    pub(crate) fn copy_selection(&mut self, tx: &mut rune::Tx) -> bool {
+        let Some(held) = self.chat.selection.held.clone() else { return false };
+        if !self.selection_shown(&held) {
+            self.chat.selection.drop_held();
+            return false;
+        }
+        log::info!("[chat] copied a transcript selection ({} chars)", held.context.text.chars().count());
+        tx.copy(held.context.text);
+        true
     }
 
     /// Adds the held selection to its chat's composer as a context pill at the caret.

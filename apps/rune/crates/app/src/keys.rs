@@ -142,6 +142,11 @@ pub fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     if ui::chat::selection::is_save_shortcut(key, s.shortcuts.platform.mac) && s.can_add_selection(tx.focused()) {
         return s.save_selection_note(tx);
     }
+    // Cmd+C (Ctrl+C) copies a transcript selection to the clipboard. Only keys no control
+    // claimed reach here, so the composer and editors keep their own copy.
+    if ui::chat::selection::is_copy_shortcut(key, s.shortcuts.platform.mac) && s.can_copy_selection(tx.focused()) {
+        return s.copy_selection(tx);
+    }
     false
 }
 

@@ -1,11 +1,12 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BlockQuote, Note } from '@/components/icons'
+import { BlockQuote, Copy, Note } from '@/components/icons'
 import { Kbd } from '@/components/ui/kbd'
 import { FOCUS_RING_OVERLAY_CLASS } from '@/components/ui/panel-styles'
 import { createSelectionContext, type SelectionContext } from '@/lib/composer/selection-context'
 import { logFrontendError } from '@/lib/log-api'
 import { isMac } from '@/lib/platform'
+import { copySelection } from '@/lib/text-edit-ops'
 import {
   type ExcerptPayload,
   excerptSourceOf,
@@ -20,9 +21,11 @@ const SOURCE_SELECTOR = '[data-selection-context-source]'
 const CODE_BODY_SELECTOR = '[data-streamdown="code-block-body"]'
 const SHORTCUT_LABEL = isMac ? '⌘L' : 'Ctrl+L'
 const SAVE_SHORTCUT_LABEL = isMac ? '⌘⇧L' : 'Ctrl+Shift+L'
+const COPY_SHORTCUT_LABEL = isMac ? '⌘C' : 'Ctrl+C'
 const BUTTON_HEIGHT = 32
 const BUTTON_GAP = 6
-/** The bar's width before it is measured: one action, or both. */
+/** The bar's width before it is measured: the Copy action plus one or both of the others. */
+const EST_COPY_WIDTH = 84
 const EST_BAR_WIDTH = 164
 const EST_BOTH_BAR_WIDTH = 324
 /** The gap the bar keeps from the list's left and right edges. */
@@ -150,12 +153,12 @@ interface SelectionContextLayerProps {
 
 /**
  * Container for the message list that turns selected message text into a
- * selection context or a note. With a pointer selection it floats an
- * "Add to context | Save to Notes" bar near the selection; Cmd+L / Ctrl+L
- * adds the selection from the keyboard and Cmd+Shift+L / Ctrl+Shift+L saves
- * it. Touch selections get no floating bar (the OS selection menu owns that
- * space), but the shortcuts still work. A selection can also be dragged out
- * onto the Notes panel.
+ * selection context or a note. With a pointer selection it floats a
+ * "Copy | Add to context | Save to Notes" bar near the selection; Cmd+C /
+ * Ctrl+C copies the selection, Cmd+L / Ctrl+L adds it and Cmd+Shift+L /
+ * Ctrl+Shift+L saves it. Touch selections get no floating bar (the OS
+ * selection menu owns that space), but the shortcuts still work. A selection
+ * can also be dragged out onto the Notes panel.
  */
 export function SelectionContextLayer({
   onAdd,
@@ -214,6 +217,42 @@ export function SelectionContextLayer({
     },
     [onSaveNote]
   )
+
+  const copy = useCallback((): boolean => {
+    const root = rootRef.current
+    if (!root || !readMessageSelection(root)) return false
+    // Keeps the DOM selection: only the clipboard receives the text.
+    void copySelection()
+    return true
+  }, [])
+
+  // Cmd/Ctrl+C copies a chat-message selection to the system clipboard, even
+  // when the composer handlers are absent (a hidden composer would otherwise
+  // skip the whole selection layer). Terminals, editors and inputs keep their
+  // own Ctrl+C: their selection lives outside `root`, or focus is editable.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const onCopyKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'c') return
+      const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      if (!mod || isBoundAppShortcut(event)) return
+      const active = document.activeElement
+      if (
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        (active instanceof HTMLElement && active.isContentEditable)
+      ) {
+        return
+      }
+      if (!copy()) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    document.addEventListener('keydown', onCopyKeyDown)
+    return () => document.removeEventListener('keydown', onCopyKeyDown)
+  }, [copy])
 
   useEffect(() => {
     if (!enabled) return
@@ -306,7 +345,7 @@ export function SelectionContextLayer({
     ? clampBarCentre(
         current.centre,
         current.layerWidth,
-        barWidth ?? (both ? EST_BOTH_BAR_WIDTH : EST_BAR_WIDTH)
+        (barWidth ?? (both ? EST_BOTH_BAR_WIDTH : EST_BAR_WIDTH)) + EST_COPY_WIDTH
       )
     : 0
   return (
@@ -338,6 +377,18 @@ export function SelectionContextLayer({
                 'bg-popover text-xs font-medium text-popover-foreground shadow-md'
               )}
             >
+              <SelectionAction
+                label="Copy"
+                shortcut={COPY_SHORTCUT_LABEL}
+                icon={
+                  <Copy size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                }
+                density={density}
+                onClick={() => {
+                  copy()
+                }}
+              />
+              <span aria-hidden="true" className="my-1.5 w-[0.5px] shrink-0 bg-border" />
               {onAdd && (
                 <SelectionAction
                   label="Add to context"

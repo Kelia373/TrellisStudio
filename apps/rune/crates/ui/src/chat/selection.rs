@@ -1,6 +1,7 @@
 //! `SelectionContextLayer`: text selected in a chat's messages becomes a selection context in
 //! its composer. A finished pointer selection floats an "Add to context" button over it (under
-//! it near the transcript's top); Cmd+L on macOS, Ctrl+L elsewhere, adds it from the keyboard.
+//! it near the transcript's top); Cmd+L on macOS, Ctrl+L elsewhere, adds it from the keyboard,
+//! and Cmd+C / Ctrl+C copies it to the system clipboard.
 
 use rune::{El, KeyEvent, row, text};
 use theme::Tokens;
@@ -23,22 +24,30 @@ pub fn shortcut_label(mac: bool) -> &'static str {
 /// `isAddShortcut`: L with Cmd on macOS (Ctrl elsewhere), no Shift or Alt.
 #[must_use]
 pub fn is_add_shortcut(key: &KeyEvent, mac: bool) -> bool {
-    selection_shortcut(key, mac, false)
+    selection_shortcut(key, mac, false, 'l')
 }
 
 /// `isSaveToNotesShortcut`: Cmd/Ctrl+Shift+L, no Alt.
+#[must_use]
 pub fn is_save_shortcut(key: &KeyEvent, mac: bool) -> bool {
-    selection_shortcut(key, mac, true)
+    selection_shortcut(key, mac, true, 'l')
 }
 
-fn selection_shortcut(key: &KeyEvent, mac: bool, shift: bool) -> bool {
-    let letter = match &key.key {
-        rune::Key::Text(t) => t.eq_ignore_ascii_case("l"),
-        rune::Key::Command(c) => c.eq_ignore_ascii_case(&'l'),
+/// `isCopyShortcut`: C with Cmd on macOS (Ctrl elsewhere), no Shift or Alt.
+/// Only reached for keys no control claimed, so editor and composer copy win.
+#[must_use]
+pub fn is_copy_shortcut(key: &KeyEvent, mac: bool) -> bool {
+    selection_shortcut(key, mac, false, 'c')
+}
+
+fn selection_shortcut(key: &KeyEvent, mac: bool, shift: bool, letter: char) -> bool {
+    let matches = match &key.key {
+        rune::Key::Text(t) => t.eq_ignore_ascii_case(&letter.to_string()),
+        rune::Key::Command(c) => c.eq_ignore_ascii_case(&letter),
         _ => false,
     };
     let m = key.mods;
-    if !letter || m.shift != shift || m.alt {
+    if !matches || m.shift != shift || m.alt {
         return false;
     }
     if mac { m.cmd && !m.ctrl } else { m.ctrl && !m.logo }
@@ -167,5 +176,18 @@ mod tests {
         assert!(!is_add_shortcut(&key(true, true, true), false), "Shift+Ctrl+L is not it");
         assert!(!is_add_shortcut(&key(false, false, false), false));
         assert_eq!(shortcut_label(false), "Ctrl+L");
+    }
+
+    #[test]
+    fn copy_is_cmd_c_on_the_mac_and_ctrl_c_elsewhere_without_shift_or_alt() {
+        let key = |ctrl: bool, cmd: bool, shift: bool| KeyEvent {
+            key: rune::Key::Command('c'),
+            mods: rune::Mods { ctrl, cmd, shift, ..rune::Mods::default() },
+        };
+        assert!(is_copy_shortcut(&key(false, true, false), true));
+        assert!(!is_copy_shortcut(&key(true, false, false), true), "macOS Ctrl+C is not copy");
+        assert!(is_copy_shortcut(&key(true, true, false), false));
+        assert!(!is_copy_shortcut(&key(true, true, true), false), "Shift+Ctrl+C is not copy");
+        assert!(!is_copy_shortcut(&key(false, false, false), false));
     }
 }

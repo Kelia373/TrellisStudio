@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isMac } from '@/lib/platform'
+import { copySelection } from '@/lib/text-edit-ops'
 import { useKeyboardShortcutsStore } from '@/stores/keyboard-shortcuts-store'
 import { clampBarCentre, SelectionContextLayer, selectionBarDensity } from './SelectionContextLayer'
+
+vi.mock('@/lib/text-edit-ops', () => ({ copySelection: vi.fn(async () => true) }))
 
 function renderLayer(onAdd = vi.fn(), onSaveNote?: ReturnType<typeof vi.fn>) {
   render(
@@ -68,9 +71,24 @@ function pressShortcut(shiftKey = false): KeyboardEvent {
   return event
 }
 
+function pressCopy(): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    key: 'c',
+    bubbles: true,
+    cancelable: true,
+    metaKey: isMac,
+    ctrlKey: !isMac
+  })
+  act(() => {
+    document.dispatchEvent(event)
+  })
+  return event
+}
+
 afterEach(() => {
   document.getSelection()?.removeAllRanges()
   useKeyboardShortcutsStore.getState().resetAllShortcuts()
+  vi.clearAllMocks()
 })
 
 describe('SelectionContextLayer', () => {
@@ -179,6 +197,44 @@ describe('SelectionContextLayer', () => {
     const event = pressShortcut()
     expect(event.defaultPrevented).toBe(false)
     expect(onAdd).not.toHaveBeenCalled()
+  })
+
+  it('copies a chat selection with Cmd+C / Ctrl+C and keeps it selected', () => {
+    renderLayer()
+    select('prose')
+    const event = pressCopy()
+    expect(event.defaultPrevented).toBe(true)
+    expect(copySelection).toHaveBeenCalledTimes(1)
+    // The selection stays so it can still be added to the composer afterwards.
+    expect(document.getSelection()?.toString()).toBe('The agent explains the bug.')
+  })
+
+  it('leaves Cmd+C / Ctrl+C alone outside chat messages', () => {
+    renderLayer()
+    select('composer')
+    const event = pressCopy()
+    expect(event.defaultPrevented).toBe(false)
+    expect(copySelection).not.toHaveBeenCalled()
+  })
+
+  it('copies even when the composer handlers are unavailable', () => {
+    render(
+      <SelectionContextLayer>
+        <div data-selection-context-source="">
+          <p data-testid="prose">text</p>
+        </div>
+      </SelectionContextLayer>
+    )
+    select('prose')
+    pressCopy()
+    expect(copySelection).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers a Copy button on the floating bar', () => {
+    renderLayer()
+    select('prose')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(copySelection).toHaveBeenCalledTimes(1)
   })
 
   it('defers to a user shortcut bound to the same keys', () => {
