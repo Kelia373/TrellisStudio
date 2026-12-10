@@ -17,6 +17,7 @@ import {
   TOOL_PILL_NODE
 } from '@/lib/composer/doc-to-prompt'
 import { draftFromTokens } from '@/lib/composer/draft-from-tokens'
+import { useT } from '@/lib/i18n'
 import { logFrontendError } from '@/lib/log-api'
 import { cn } from '@/lib/utils'
 import { CanvasPill } from './CanvasPillNode'
@@ -259,11 +260,13 @@ export function ChatComposerEditor({
   editorClassName,
   enterKeyHint = 'send'
 }: ChatComposerEditorProps): React.JSX.Element {
+  const t = useT()
+  const translatedPlaceholder = placeholder ? t(placeholder) : placeholder
   const onValueChangeRef = useRef(onValueChange)
   const onCaretChangeRef = useRef(onCaretChange)
   const onPasteAttachmentsRef = useRef(onPasteAttachments)
   const getSkillPathsRef = useRef(getSkillPaths)
-  const placeholderRef = useRef(placeholder ?? '')
+  const placeholderRef = useRef(translatedPlaceholder ?? '')
 
   // Per-instance ref holding the latest `onBeforeEditorKeyDown`; the keymap
   // plugin reads it at keydown time, with no cross-talk between editors.
@@ -425,14 +428,14 @@ export function ChatComposerEditor({
   // Refresh the current view state when the value changes so it repaints without
   // dispatching a transaction from a React effect or losing selection/history.
   useEffect(() => {
-    placeholderRef.current = placeholder ?? ''
+    placeholderRef.current = translatedPlaceholder ?? ''
     if (!editor) return
     try {
       editor.view.updateState(editor.state)
     } catch {
       // Editor being destroyed — ignore.
     }
-  }, [editor, placeholder])
+  }, [editor, translatedPlaceholder])
 
   // Expose the editor instance to the host (and to `useChatComposer`).
   useEffect(() => {

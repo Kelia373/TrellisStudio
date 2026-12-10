@@ -80,7 +80,7 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'That worktree is no longer available.': '该工作树已不可用。',
   'Worktree:': '工作树：',
   Worktree: '工作树',
-  'Current checkout': '当前检出目录',
+  'Current checkout': '当前检出',
   'Existing worktree': '已有工作树',
   'Switch to Next Worktree': '切换到下一个工作树',
   'Switch to Previous Worktree': '切换到上一个工作树',

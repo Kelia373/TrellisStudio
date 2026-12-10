@@ -10,6 +10,58 @@ interface TranslationPattern {
   replace: (...args: string[]) => string
 }
 
+const ACTIVITY_PART_SOURCE =
+  'thought(?: \\d+ times)?|ran \\d+ (?:commands?|searches?|background agents?|agents?)|read \\d+ files?|created \\d+ files?|edited \\d+ files?|deleted \\d+ files?|moved \\d+ files?|fetched \\d+ pages?|sent \\d+ agent commands?|switched mode(?: \\d+ times)?|used \\d+ tools?'
+
+/** Full rollup labels only, so arbitrary prose is never rewritten piecemeal. */
+const ACTIVITY_LABEL_RE = new RegExp(
+  `^(?:${ACTIVITY_PART_SOURCE})(?:, (?:${ACTIVITY_PART_SOURCE}))*(?:, and \\d+ more)?$`,
+  'i'
+)
+
+const ACTIVITY_SEGMENTS: readonly TranslationPattern[] = [
+  { regex: /^thought (\d+) times$/, replace: (_, n) => `思考 ${n} 次` },
+  { regex: /^thought$/, replace: () => '思考' },
+  { regex: /^ran (\d+) commands?$/, replace: (_, n) => `运行 ${n} 个命令` },
+  { regex: /^ran (\d+) background agents?$/, replace: (_, n) => `运行 ${n} 个后台智能体` },
+  { regex: /^ran (\d+) agents?$/, replace: (_, n) => `运行 ${n} 个智能体` },
+  { regex: /^ran (\d+) searches?$/, replace: (_, n) => `执行 ${n} 次搜索` },
+  { regex: /^read (\d+) files?$/, replace: (_, n) => `读取 ${n} 个文件` },
+  { regex: /^created (\d+) files?$/, replace: (_, n) => `创建 ${n} 个文件` },
+  { regex: /^edited (\d+) files?$/, replace: (_, n) => `编辑 ${n} 个文件` },
+  { regex: /^deleted (\d+) files?$/, replace: (_, n) => `删除 ${n} 个文件` },
+  { regex: /^moved (\d+) files?$/, replace: (_, n) => `移动 ${n} 个文件` },
+  { regex: /^fetched (\d+) pages?$/, replace: (_, n) => `抓取 ${n} 个页面` },
+  { regex: /^sent (\d+) agent commands?$/, replace: (_, n) => `发送 ${n} 条智能体指令` },
+  { regex: /^switched mode (\d+) times$/, replace: (_, n) => `切换模式 ${n} 次` },
+  { regex: /^switched mode$/, replace: () => '切换模式' },
+  { regex: /^used (\d+) tools?$/, replace: (_, n) => `使用 ${n} 个工具` }
+]
+
+/**
+ * Translates a tool-activity rollup ("Thought 3 times, ran 2 commands, and 5
+ * more"). Returns null when any segment is unknown so the caller can leave the
+ * original label untouched.
+ */
+function translateActivityLabel(label: string): string | null {
+  let body = label
+  let suffix = ''
+  const more = /^(.*), and (\d+) more$/.exec(label)
+  if (more) {
+    body = more[1]
+    suffix = `，还有 ${more[2]} 项`
+  }
+  const translated: string[] = []
+  for (const part of body.split(', ')) {
+    const segment = part.charAt(0).toLowerCase() + part.slice(1)
+    const entry = ACTIVITY_SEGMENTS.find((candidate) => candidate.regex.test(segment))
+    const result = entry?.regex.exec(segment)
+    if (!entry || !result) return null
+    translated.push(entry.replace(...result))
+  }
+  return translated.join('，') + suffix
+}
+
 export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^Sign out of (.+)\?$/,
@@ -43,6 +95,24 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^What should we do in (.+)\?$/,
     replace: (_, project) => `在 ${project} 中要做些什么？`
+  },
+  // Composer foot, mode menu & work status lines
+  {
+    regex: /^Let (.+) act$/,
+    replace: (_, agent) => `让 ${agent} 行动`
+  },
+  {
+    regex: /^Current checkout · (.+)$/,
+    replace: (_, branch) => `当前检出 · ${branch}`
+  },
+  {
+    regex: /^Worked for (.+)$/,
+    replace: (_, duration) => `处理耗时 ${duration}`
+  },
+  // Tool-activity rollups ("Thought 2 times, ran 1 command, and 3 more")
+  {
+    regex: ACTIVITY_LABEL_RE,
+    replace: (match) => translateActivityLabel(match) ?? match
   },
   // Tab / dialog close & counts
   {

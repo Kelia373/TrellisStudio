@@ -37,6 +37,26 @@ describe('i18n translateText', () => {
     expect(translateText('Copied abc1234', 'zh-CN')).toBe('已复制 abc1234')
   })
 
+  it('translates mode labels, composer foot text, and tool-activity rollups', () => {
+    expect(translateText('Use with care', 'zh-CN')).toBe('谨慎使用')
+    expect(translateText('Other modes', 'zh-CN')).toBe('其他模式')
+    expect(translateText('Let TrellisStudio act', 'zh-CN')).toBe('让 TrellisStudio 行动')
+    expect(translateText('Current checkout · dev', 'zh-CN')).toBe('当前检出 · dev')
+    expect(translateText('Detached HEAD', 'zh-CN')).toBe('分离头指针 (Detached HEAD)')
+    expect(translateText('Ask anything…', 'zh-CN')).toBe('想问什么都可以…')
+    expect(translateText('Worked for 5s', 'zh-CN')).toBe('处理耗时 5s')
+    expect(translateText('Thought 3 times, ran 2 commands', 'zh-CN')).toBe(
+      '思考 3 次，运行 2 个命令'
+    )
+    expect(translateText('Thought 3 times, ran 2 commands, and 5 more', 'zh-CN')).toBe(
+      '思考 3 次，运行 2 个命令，还有 5 项'
+    )
+  })
+
+  it('keeps the Steer action untranslated in zh-CN', () => {
+    expect(translateText('Steer', 'zh-CN')).toBe('Steer')
+  })
+
   it('leaves arbitrary non-UI user or agent prose untouched', () => {
     const prose = 'I refactored the parser and added unit tests for the new language selector.'
     expect(translateText(prose, 'zh-CN')).toBe(prose)
@@ -99,18 +119,42 @@ describe('i18n DOM translator', () => {
     expect(dynamic.getAttribute('title')).toBe('刷新')
   })
 
+  it('translates shimmer data-text attributes and restores them on en', () => {
+    document.body.innerHTML = `
+      <span class="t-think-text" data-text="Thinking…">Thinking…</span>
+      <span class="t-shimmer" data-text="Working…">Working…</span>
+    `
+
+    syncDocumentLanguage('zh-CN')
+
+    const think = document.querySelector('.t-think-text') as HTMLElement
+    const shimmer = document.querySelector('.t-shimmer') as HTMLElement
+    expect(think.getAttribute('data-text')).toBe('思考中…')
+    expect(think.textContent).toBe('思考中…')
+    expect(shimmer.getAttribute('data-text')).toBe('处理中…')
+    expect(shimmer.textContent).toBe('处理中…')
+
+    syncDocumentLanguage('en')
+
+    expect(think.getAttribute('data-text')).toBe('Thinking…')
+    expect(think.textContent).toBe('Thinking…')
+    expect(shimmer.getAttribute('data-text')).toBe('Working…')
+    expect(shimmer.textContent).toBe('Working…')
+  })
+
   it('never translates content inside non-UI containers', () => {
     document.body.innerHTML = `
       <div data-i18n-ignore="true">
         <span>Preferences</span>
         <span title="Refresh">Save</span>
+        <span data-text="Thinking…">Thinking…</span>
       </div>
       <code>Save</code>
       <pre>Preferences</pre>
       <kbd>Delete</kbd>
       <div class="cm-editor"><span>Preferences</span></div>
       <div class="xterm"><span>Save</span></div>
-      <div class="ProseMirror"><p>Cancel</p></div>
+      <div class="ProseMirror"><p>Cancel</p><span data-text="Thinking…">Thinking…</span></div>
       <div contenteditable="true"><span>Settings</span></div>
     `
 
@@ -119,6 +163,12 @@ describe('i18n DOM translator', () => {
     expect(document.querySelector('[data-i18n-ignore] span')?.textContent).toBe('Preferences')
     expect(document.querySelector('[data-i18n-ignore] [title]')?.getAttribute('title')).toBe(
       'Refresh'
+    )
+    expect(
+      document.querySelector('[data-i18n-ignore] [data-text]')?.getAttribute('data-text')
+    ).toBe('Thinking…')
+    expect(document.querySelector('.ProseMirror [data-text]')?.getAttribute('data-text')).toBe(
+      'Thinking…'
     )
     expect(document.querySelector('code')?.textContent).toBe('Save')
     expect(document.querySelector('pre')?.textContent).toBe('Preferences')
