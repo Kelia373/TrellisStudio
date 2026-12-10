@@ -458,5 +458,18 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
     '如果浏览器与 Troupe 在同一台电脑上，登录会自动完成并关闭此对话框。',
   'Redirect delivered — finishing sign-in.': '已收到重定向，正在完成登录。',
   'Delivering…': '正在提交…',
-  'Completing…': '正在完成…'
+  'Completing…': '正在完成…',
+  'Text sizes': '文字大小',
+  'Per-area text size. Ctrl+wheel over an area changes it; Ctrl+0 resets it.':
+    '按区域调整文字大小。在区域内使用 Ctrl+滚轮调整，Ctrl+0 重置。',
+  'Chat text size': '对话文字大小',
+  'Chat transcript and Markdown text.': '对话正文和 Markdown 文本。',
+  'File explorer text size': '文件浏览器文字大小',
+  'File tree rows and folders.': '文件树条目和文件夹。',
+  'Editor text size': '编辑器文字大小',
+  'Code editor font size.': '代码编辑器字号。',
+  'Sidebar text size': '侧边栏文字大小',
+  'Projects and chats in the sidebar.': '侧边栏中的项目和对话。',
+  'Decrease text size': '减小文字',
+  'Increase text size': '增大文字'
 }

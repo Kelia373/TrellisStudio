@@ -98,7 +98,8 @@ const { '.cm-content': _caretContent, ...termulSelectionThemeSpec } = termulCare
 
 export function createTermulTheme(
   isDark: boolean,
-  syntaxColors?: ResolvedSyntaxColors | null
+  syntaxColors?: ResolvedSyntaxColors | null,
+  fontSizePx = 13
 ): Extension[] {
   const colors = syntaxColors ?? (isDark ? defaultDarkSyntax : defaultLightSyntax)
   const highlightStyle = buildHighlightStyle(colors)
@@ -119,7 +120,7 @@ export function createTermulTheme(
           fontVariantLigatures: 'common-ligatures',
           fontVariantNumeric: 'slashed-zero',
           fontSynthesisStyle: 'none',
-          fontSize: '0.8125rem',
+          fontSize: `${fontSizePx / 16}rem`,
           lineHeight: '1.6'
         },
         ...termulSelectionThemeSpec,

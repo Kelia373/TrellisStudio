@@ -146,6 +146,13 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
     keywords: ['theme', 'appearance', 'color', 'new project'],
     anchorId: rowId('default-project-color')
   },
+  {
+    categoryId: 'preferences',
+    label: 'Text sizes',
+    description: 'Per-area text size for chat, explorer, editor and sidebar.',
+    keywords: ['font', 'font size', 'zoom', 'ctrl wheel', 'chat', 'explorer', 'editor', 'sidebar'],
+    anchorId: rowId('chat-font-size')
+  },
   // Terminal
   {
     categoryId: 'terminal',

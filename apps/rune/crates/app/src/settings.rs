@@ -115,6 +115,14 @@ impl State {
         if let Some(k) = self.settings.get("uiZoomLevel").as_f64() {
             self.zoom = ui::Zoom::new(k as f32);
         }
+        let mut fonts = ui::region_fonts::RegionFonts::default();
+        for region in ui::region_fonts::Region::ALL {
+            if let Some(size) = self.settings.get(region.key()).as_f64() {
+                fonts.set(region, size as f32);
+            }
+        }
+        self.fonts = fonts;
+        self.terms.set_terminal_font_size(fonts.terminal);
     }
 }
 

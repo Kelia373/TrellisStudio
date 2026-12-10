@@ -53,6 +53,7 @@ pub(crate) fn hooks() -> Hooks<State> {
         open_external: desktop.then_some(open_external as fn(&mut State, &str)),
         reveal: desktop.then_some(reveal as fn(&mut State, &str)),
         open_match,
+        font_scale: 1.0,
     }
 }
 

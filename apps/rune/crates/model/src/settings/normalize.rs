@@ -22,6 +22,10 @@ pub fn defaults() -> Map<String, Value> {
     let value = json!({
         "terminalFontFamily": MONO_STACK,
         "terminalFontSize": 14,
+        "chatFontSize": 14,
+        "explorerFontSize": 13,
+        "editorFontSize": 13,
+        "sidebarFontSize": 12,
         "terminalBufferSize": 10000,
         "terminalRenderer": "auto",
         "terminalScreenReaderMode": false,
@@ -103,6 +107,23 @@ pub fn normalize(data: &Value, system_dark: bool, effects: &mut Vec<Effect>) -> 
 
     for key in RETIRED {
         changed |= settings.shift_remove(key).is_some();
+    }
+
+    // Every region font size shares the Ctrl+wheel bounds (10–28 px). A corrupt
+    // or hand-edited value is rewritten once, like the React normalizer does.
+    for (key, fallback) in [
+        ("terminalFontSize", 14.0),
+        ("chatFontSize", 14.0),
+        ("explorerFontSize", 13.0),
+        ("editorFontSize", 13.0),
+        ("sidebarFontSize", 12.0),
+    ] {
+        let raw = settings.get(key).and_then(Value::as_f64).unwrap_or(fallback);
+        let clamped = raw.round().clamp(10.0, 28.0) as i64;
+        if settings.get(key).and_then(Value::as_i64) != Some(clamped) {
+            settings.insert(key.into(), json!(clamped));
+            changed = true;
+        }
     }
 
     let raw_appearance = data.get("appearanceMode");

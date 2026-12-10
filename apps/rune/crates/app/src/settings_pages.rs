@@ -255,7 +255,48 @@ fn preferences(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) 
             )],
         )],
     );
-    vec![appearance, notifications, editor, new_projects]
+    let text_sizes = described(
+        t,
+        "text-sizes",
+        "Text sizes",
+        "Per-area text size. Ctrl+wheel over an area changes it; Ctrl+0 resets it.",
+        vec![],
+        vec![card(
+            t,
+            "text-sizes-card",
+            vec![
+                font_size_row(s, t, "chat-font-size", "Chat text size", "chatFontSize"),
+                font_size_row(s, t, "explorer-font-size", "File explorer text size", "explorerFontSize"),
+                font_size_row(s, t, "editor-font-size", "Editor text size", "editorFontSize"),
+                font_size_row(s, t, "sidebar-font-size", "Sidebar text size", "sidebarFontSize"),
+            ],
+        )],
+    );
+    vec![appearance, text_sizes, notifications, editor, new_projects]
+}
+
+/// One region's font-size stepper (`RegionFontSizeGroup` in the React preferences page).
+fn font_size_row(s: &State, t: &'static Tokens, key: &str, label: &str, setting_key: &'static str) -> El {
+    let size = number(s, setting_key).unwrap_or(14.0);
+    let el = stepper(
+        t,
+        Stepper {
+            key,
+            label,
+            value: format!("{size} px"),
+            decrement: "Decrease text size",
+            increment: "Increase text size",
+            at_min: size <= f64::from(ui::region_fonts::MIN),
+            at_max: size >= f64::from(ui::region_fonts::MAX),
+            reset: None,
+        },
+        |key, e| {
+            let next = if key.ends_with("-dec") { size - 1.0 } else { size + 1.0 }
+                .clamp(f64::from(ui::region_fonts::MIN), f64::from(ui::region_fonts::MAX));
+            e.on_press(move |s: &mut State| s.set_setting(setting_key, json!(next)))
+        },
+    );
+    setting(t, key, label, "", Some(el))
 }
 
 pub(crate) const COLOURS: [&str; 9] = ["blue", "purple", "pink", "red", "orange", "yellow", "green", "cyan", "gray"];
@@ -358,11 +399,11 @@ fn terminal(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> Vec<El> {
             decrement: "Decrease font size",
             increment: "Increase font size",
             at_min: size <= 10.0,
-            at_max: size >= 24.0,
+            at_max: size >= 28.0,
             reset: None,
         },
         |key, e| {
-            let next = if key.ends_with("-dec") { size - 1.0 } else { size + 1.0 }.clamp(10.0, 24.0);
+            let next = if key.ends_with("-dec") { size - 1.0 } else { size + 1.0 }.clamp(10.0, 28.0);
             e.on_press(move |s: &mut State| s.set_setting("terminalFontSize", json!(next)))
         },
     );

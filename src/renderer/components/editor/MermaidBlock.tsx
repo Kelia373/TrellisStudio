@@ -120,6 +120,8 @@ export function MermaidBlock({ source }: MermaidBlockProps): React.JSX.Element {
     if (!node) return
 
     const onWheel = (e: WheelEvent) => {
+      // Ctrl/Cmd+wheel is the chat region's font zoom, not a diagram zoom.
+      if (e.ctrlKey || e.metaKey) return
       e.preventDefault()
       e.stopPropagation()
 

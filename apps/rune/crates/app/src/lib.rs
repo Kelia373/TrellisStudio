@@ -348,6 +348,8 @@ pub struct State {
     pub phone: phone::PhoneUi,
     /// `settings/app` `uiZoomLevel`.
     pub zoom: ui::Zoom,
+    /// The five per-region Ctrl+wheel font sizes (`chatFontSize`, …).
+    pub fonts: ui::region_fonts::RegionFonts,
     /// The visible project's panes and tabs.
     pub workspace: Workspace,
     /// The chats the workspace shows: their transcripts and the transcript's own UI state.
@@ -472,6 +474,7 @@ impl Default for State {
             keys: keys::KeysUi::default(),
             phone: phone::PhoneUi::default(),
             zoom: ui::Zoom::DEFAULT,
+            fonts: ui::region_fonts::RegionFonts::default(),
             workspace: Workspace::new(Box::new(Uuids::new(seed()))),
             chat: chat::ChatUi::default(),
             composer: composer::ComposerUi::default(),

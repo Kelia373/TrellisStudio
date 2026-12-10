@@ -36,6 +36,8 @@ pub struct Hooks<S> {
     /// Desktop only: Open with External App on a file and Show in File Manager on any row
     /// (absent on the web, as React gates them by `isTauriContext()`).
     pub open_external: Option<fn(&mut S, &str)>,
+    /// Row text scale from `explorerFontSize` / 13 (Ctrl+wheel in this region).
+    pub font_scale: f32,
     pub reveal: Option<fn(&mut S, &str)>,
     /// A search result: open the file with the caret on this line.
     pub open_match: fn(&mut S, &str, usize),
@@ -146,7 +148,7 @@ fn tree_list<S: 'static>(x: &Explorer, get: Get<S>, lens: Lens<S>, t: &'static T
         .virtual_rows_version(version.finish())
         .virtual_rows(
             rows.len(),
-            ROW,
+            (ROW * hooks.font_scale.max(0.5)).max(ROW),
             move |s: &S, i| match get(s).tree.rows().get(i) {
                 Some(Row::Entry { entry, .. }) => row_key(&entry.path).into(),
                 _ => "explorer-create".into(),
@@ -269,15 +271,17 @@ fn loading(t: &Tokens) -> El {
     out
 }
 
-fn tree_style(t: &Tokens, k: &rune_kit::Kit) -> TreeStyle {
+fn tree_style(t: &Tokens, k: &rune_kit::Kit, scale: f32) -> TreeStyle {
     let c = &t.colors;
+    let scale = scale.max(0.5);
     let mut style = TreeStyle::from_kit(k)
         .hover(c.foreground.alpha(0.03))
         .radius(6.0)
         .gap(6.0)
-        .label(sans(12.0, 400.0, 16.0), c.secondary_foreground, c.foreground)
+        .label(sans(12.0 * scale, 400.0, 16.0 * scale), c.secondary_foreground, c.foreground)
         .chevron_colors(c.muted_foreground.alpha(0.7), c.muted_foreground.alpha(0.7));
-    style.row_height = ROW;
+    // Keep the row at least its base height, then grow it with the text.
+    style.row_height = (ROW * scale).max(ROW);
     style.indent = 14.0;
     style.padding = 4.0;
     style.guide = c.border;
@@ -287,8 +291,8 @@ fn tree_style(t: &Tokens, k: &rune_kit::Kit) -> TreeStyle {
 
 fn tree_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, r: &Row<'_>, hooks: Hooks<S>) -> El {
     match *r {
-        Row::Create { kind, depth } => name_row(x, lens, t, depth, kind == Kind::Folder, "explorer-create"),
-        Row::Entry { entry, depth, renaming: true, .. } => name_row(x, lens, t, depth, entry.dir, &row_key(&entry.path)),
+        Row::Create { kind, depth } => name_row(x, lens, t, depth, kind == Kind::Folder, "explorer-create", hooks.font_scale),
+        Row::Entry { entry, depth, renaming: true, .. } => name_row(x, lens, t, depth, entry.dir, &row_key(&entry.path), hooks.font_scale),
         Row::Entry { entry, depth, open, .. } => entry_row(x, lens, t, entry, depth, open, hooks),
     }
 }
@@ -342,7 +346,7 @@ fn entry_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, entry:
     let state = TreeRow::new(&entry.path, depth).expanded(entry.dir.then_some(open)).selected(selection == Selection::Primary);
     let (pressed, menu_path, dragged) = (entry.path.clone(), entry.path.clone(), entry.path.clone());
     let mut e = item
-        .build(k, &state, &tree_style(t, k))
+        .build(k, &state, &tree_style(t, k, hooks.font_scale))
         .label(said)
         .key(row_key(&entry.path))
         .on_press_tx(move |s: &mut S, tx| {
@@ -401,14 +405,14 @@ fn mark_color(t: &Tokens, mark: model::explorer::git::Mark) -> rune::Color {
 }
 
 /// The create or rename row (`InlineCreateRow`, `InlineNameInput`).
-fn name_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, depth: u32, dir: bool, key: &str) -> El {
+fn name_row<S: 'static>(x: &Explorer, lens: Lens<S>, t: &'static Tokens, depth: u32, dir: bool, key: &str, scale: f32) -> El {
     let c = &t.colors;
     let (label, placeholder) = match &x.tree.inline {
         Some(Inline::Rename { .. }) => ("New name", "New name..."),
         Some(Inline::Create { kind: Kind::Folder, .. }) => ("New folder name", "Folder name..."),
         _ => ("New file name", "File name..."),
     };
-    let field = text_input(&x.name, sans(12.0, 400.0, 16.0))
+    let field = text_input(&x.name, sans(12.0 * scale.max(0.5), 400.0, 16.0 * scale.max(0.5)))
         .key(NAME_KEY)
         .single_line()
         .label(label.to_owned())

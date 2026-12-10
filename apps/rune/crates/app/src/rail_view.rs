@@ -323,7 +323,7 @@ fn group_row(s: &State, t: &'static Tokens, group: &Group, folded: bool) -> El {
     let menu_id = id.clone();
     e.child(
         text(group.name.clone())
-            .font(sans(12.0, 500.0, 16.0))
+            .font(sans(12.0 * s.fonts.scale(ui::region_fonts::Region::Sidebar), 500.0, 16.0 * s.fonts.scale(ui::region_fonts::Region::Sidebar)))
             .color(c.foreground)
             .single_line()
             .truncate()
@@ -595,13 +595,13 @@ pub(crate) fn chat_list(s: &State, t: &'static Tokens, key: &str, chats: Vec<&Ch
         .map(|(i, chat)| chat_row(s, t, chat, Some(i) == pinned, peek))
         .collect();
     if hidden > 0 || all {
-        out.push(show_more(t, key, hidden, all, nested, peek));
+        out.push(show_more(s, t, key, hidden, all, nested, peek));
     }
     out
 }
 
 /// `RailShowMore`: a 30 px row whose muted words sit on the title column.
-fn show_more(t: &'static Tokens, key: &str, hidden: usize, all: bool, nested: bool, peek: bool) -> El {
+fn show_more(s: &State, t: &'static Tokens, key: &str, hidden: usize, all: bool, nested: bool, peek: bool) -> El {
     let c = &t.colors;
     let list = key.to_owned();
     let words = if all { "Show less".to_owned() } else { format!("Show {hidden} more") };
@@ -621,7 +621,7 @@ fn show_more(t: &'static Tokens, key: &str, hidden: usize, all: bool, nested: bo
         .focus_ring(2.0, 0.0, c.focus_ring)
         .child(
             text(words)
-                .font(sans(12.0, 400.0, 16.0))
+                .font(sans(12.0 * s.fonts.scale(ui::region_fonts::Region::Sidebar), 400.0, 16.0 * s.fonts.scale(ui::region_fonts::Region::Sidebar)))
                 .color(c.muted_foreground)
                 .group_color(c.foreground)
                 .single_line(),
@@ -699,7 +699,7 @@ fn chat_row(s: &State, t: &'static Tokens, chat: &Chat, open: bool, peek: bool) 
         .child(crate::rail_live_view::chat_icon(s, t, chat, surface, 12.0, false))
         .child(
             text(chat.label().to_owned())
-                .font(sans(12.0, 400.0, 16.0))
+                .font(sans(12.0 * s.fonts.scale(ui::region_fonts::Region::Sidebar), 400.0, 16.0 * s.fonts.scale(ui::region_fonts::Region::Sidebar)))
                 .color(c.secondary_foreground)
                 .single_line()
                 .truncate()

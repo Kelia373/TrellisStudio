@@ -73,7 +73,13 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, touch: bool) -> Option
         .clip_rounded(0.0)
         .focusable(true)
         .on_key(move |s: &mut State, key, tx| s.terminal_key(&keyed, key, tx))
-        .on_wheel(move |s: &mut State, e, _tx| s.terminal_wheel(&wheeled, &e))
+        .on_wheel(move |s: &mut State, e, _tx| {
+            // Ctrl+wheel is the terminal region's font zoom, not mouse reporting.
+            if crate::view::region_font_wheel(s, &e, ui::region_fonts::Region::Terminal) {
+                return true;
+            }
+            s.terminal_wheel(&wheeled, &e)
+        })
         .on_layout_tx(move |s: &mut State, [_, _, w, h], tx| s.terminal_measured(&measured, w, h, tx))
         .child(screen);
     if let Some(find) = &view.find {

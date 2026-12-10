@@ -66,7 +66,7 @@ pub(super) fn framed<S: 'static>(t: &'static Tokens, src: &str, drawn: &str, liv
                 .label("Markdown table")
                 .w_full()
                 .fill(c.background)
-                .child(super::stream_reveal(t, markdown(t, drawn.to_owned(), streaming, hooks), live).render(&super::markdown_style(t))),
+                .child(super::stream_reveal(t, markdown(t, drawn.to_owned(), streaming, hooks), live).render(&super::markdown_style_scaled(t, hooks.font_size / 14.0))),
         )
 }
 
@@ -116,7 +116,7 @@ pub fn table_zoom<S: 'static>(
                     col()
                         .w_full()
                         .border(1.0, c.border)
-                        .child(markdown(t, table.drawn.clone(), false, hooks).render(&super::markdown_style(t))),
+                        .child(markdown(t, table.drawn.clone(), false, hooks).render(&super::markdown_style_scaled(t, hooks.font_size / 14.0))),
                 ),
         );
     layer.push(shut.modal(body));

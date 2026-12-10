@@ -99,6 +99,7 @@ fn hooks(s: &State, session: Option<&str>) -> Hooks<State> {
             };
             Some(LinkChipView { label, icon })
         })),
+        font_size: s.fonts.chat,
     }
 }
 

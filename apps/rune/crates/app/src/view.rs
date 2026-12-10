@@ -242,6 +242,21 @@ fn resize(edge: Edge, sign: f32) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 's
     }
 }
 
+/// Ctrl+wheel over one region steps its stored font size, and consumes the gesture so the
+/// framework's whole-window zoom never fires (`useRegionFontZoom`).
+pub(crate) fn region_font_wheel(s: &mut State, e: &rune::WheelEvent, region: ui::region_fonts::Region) -> bool {
+    if !e.mods.ctrl || e.dy == 0.0 {
+        return false;
+    }
+    let current = s.fonts.get(region);
+    let step = if e.dy < 0.0 { 1.0 } else { -1.0 };
+    let next = (current + step).clamp(ui::region_fonts::MIN, ui::region_fonts::MAX);
+    if next != current {
+        s.set_setting(region.key(), serde_json::json!(next));
+    }
+    true
+}
+
 fn rail(s: &State, t: &'static Tokens, collapsed: bool, still: bool, width: f32, layer: &mut Vec<El>) -> El {
     let width = if collapsed { COLLAPSED_RAIL } else { width };
     let mut nav = col()
@@ -252,6 +267,7 @@ fn rail(s: &State, t: &'static Tokens, collapsed: bool, still: bool, width: f32,
         .h_full()
         .clip_rounded(0.0)
         .fill(t.colors.background)
+        .on_wheel(|s: &mut State, e, _tx| region_font_wheel(s, &e, ui::region_fonts::Region::Sidebar))
         .child(crate::rail_view::body(s, t, collapsed, still, (!collapsed).then(|| rail_toggle(t, true)), layer));
     if !collapsed {
         nav = nav.child(
@@ -333,7 +349,13 @@ fn main_area(
             .collect();
         let menus = std::cell::RefCell::new(Vec::new());
         let tab = |tab: &model::workspace::Tab| {
-            crate::terminal_view::tab_body(s, t, tab, false)
+            let region = match tab {
+                model::workspace::Tab::AgentChat { .. } => Some(ui::region_fonts::Region::Chat),
+                model::workspace::Tab::Editor { .. } => Some(ui::region_fonts::Region::Editor),
+                model::workspace::Tab::Terminal { .. } => Some(ui::region_fonts::Region::Terminal),
+                _ => None,
+            };
+            let body = crate::terminal_view::tab_body(s, t, tab, false)
                 .or_else(|| crate::git_history_view::tab_body(s, t, tab, &mut menus.borrow_mut()))
                 .or_else(|| crate::chat_view::tab_body(s, t, tab, ui::composer::view::Place::Chat))
                 .or_else(|| crate::git_diff::tab_body(s, t, tab))
@@ -342,7 +364,11 @@ fn main_area(
                 .or_else(|| editor_body(s, t, tab, false))
                 .or_else(|| crate::automations_view::tab_body(s, t, tab, false))
                 .or_else(|| s.canvas_tab_body(t, tab, false))
-                .or_else(|| s.browser_tab_body(t, tab, false, &mut menus.borrow_mut()))
+                .or_else(|| s.browser_tab_body(t, tab, false, &mut menus.borrow_mut()));
+            match (body, region) {
+                (Some(body), Some(region)) => Some(body.on_wheel(move |s: &mut State, e, _tx| region_font_wheel(s, &e, region))),
+                (body, _) => body,
+            }
         };
         let slots = ui::workspace::Slots {
             leading,
@@ -481,9 +507,14 @@ fn side_panel(s: &State, t: &'static Tokens, caption: f32, layer: &mut Vec<El>) 
         .on_press(close_panel);
     let (mut actions, body) = match tab {
         Tab::Explorer => {
+            let scale = s.fonts.scale(ui::region_fonts::Region::Explorer).max(1.0);
             let actions = ui::explorer::header_actions(s, explorer_host::get, explorer_host::lens, t, layer);
-            ui::explorer::layer(s, explorer_host::get, explorer_host::lens, t, explorer_host::hooks(), layer);
-            (actions, ui::explorer::view(s, explorer_host::get, explorer_host::lens, t, explorer_host::hooks()))
+            let mut layer_hooks = explorer_host::hooks();
+            layer_hooks.font_scale = scale;
+            ui::explorer::layer(s, explorer_host::get, explorer_host::lens, t, layer_hooks, layer);
+            let mut body_hooks = explorer_host::hooks();
+            body_hooks.font_scale = scale;
+            (actions, ui::explorer::view(s, explorer_host::get, explorer_host::lens, t, body_hooks))
         }
         Tab::Changes => (crate::git_view::header_actions(s, t, layer), crate::git_view::changes_panel(s, t, false)),
         Tab::Github => (Vec::new(), crate::github_view::panel(s, t, false, layer)),
@@ -501,6 +532,7 @@ fn side_panel(s: &State, t: &'static Tokens, caption: f32, layer: &mut Vec<El>) 
         .w(s.width(Edge::SidePanel) as f32)
         .h_full()
         .border_sides([0.0, 0.0, 0.0, 1.0], t.colors.border)
+        .on_wheel(|s: &mut State, e, _tx| region_font_wheel(s, &e, ui::region_fonts::Region::Explorer))
         .child(shell::panel_header(t, tab.label(), actions))
         .child(body)
         .child(

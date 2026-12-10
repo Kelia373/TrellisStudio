@@ -21,6 +21,7 @@ import { useDockClearance } from '@/hooks/use-dock-clearance'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useInterfaceOverlayOpen } from '@/hooks/use-native-webview-occlusion'
 import { useOskViewport } from '@/hooks/use-osk-viewport'
+import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
 import type { AvailableCommand, ContentBlock, PlanEntry, SessionId } from '@/lib/acp-api'
 import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
@@ -749,6 +750,7 @@ export function AgentChatPanel({
   // the inner message-scroller viewport and scroll the latest message into
   // view (T2.2).
   const rootRef = useRef<HTMLDivElement>(null)
+  useRegionFontZoom(rootRef, 'chat')
 
   // Mobile dock around approvals: compact the plan bar while
   // the keyboard is up with an approval pending, and return focus to the

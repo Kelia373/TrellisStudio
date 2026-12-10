@@ -29,7 +29,7 @@ import {
 import { BUFFER_SIZE_OPTIONS, TERMINAL_RENDERER_OPTIONS } from '@/types/settings'
 
 const FONT_SIZE_MIN = 10
-const FONT_SIZE_MAX = 24
+const FONT_SIZE_MAX = 28
 
 const BUFFER_OPTIONS = BUFFER_SIZE_OPTIONS.map((option) => ({
   value: String(option.value),
@@ -57,7 +57,7 @@ function TextGroup(): React.JSX.Element {
           id={rowId('terminal-font-size')}
           label="Font size"
           describes="terminal-font-size"
-          description={`Terminal text size, from ${FONT_SIZE_MIN} to ${FONT_SIZE_MAX} px.`}
+          description="Terminal text size, from 10 to 28 px."
         >
           <SettingsStepper
             role="group"

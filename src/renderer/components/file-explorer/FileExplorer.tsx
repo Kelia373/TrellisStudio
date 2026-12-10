@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
+import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
 import { clipboardApi, openerApi } from '@/lib/api'
 import { isCanvasDocPath } from '@/lib/canvas-doc'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -126,6 +127,7 @@ export function FileExplorer(): React.JSX.Element {
   } = useFileExplorerActions()
 
   const containerRef = useRef<HTMLDivElement>(null)
+  useRegionFontZoom(containerRef, 'explorer')
 
   const rootEntries = rootPath ? directoryContents.get(rootPath) : undefined
   const isMobileWebShell = useMobileWebShell()

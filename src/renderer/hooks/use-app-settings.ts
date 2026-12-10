@@ -12,7 +12,7 @@ import { useShellLayoutStore } from '@/stores/shell-layout-store'
 import { setSidebarVisible } from '@/stores/sidebar-store'
 import { setSSHPanelVisible } from '@/stores/ssh-panel-store'
 import type { AppSettings, AppSettingsUpdate } from '@/types/settings'
-import { DEFAULT_APP_SETTINGS } from '@/types/settings'
+import { DEFAULT_APP_SETTINGS, REGION_FONT_SIZE_MAX, REGION_FONT_SIZE_MIN } from '@/types/settings'
 
 type PanelSettingKey = 'sidebarVisible' | 'fileExplorerVisible' | 'sshPanelVisible'
 
@@ -142,6 +142,25 @@ function normalizeStoredSettings(data: AppSettings): { settings: AppSettings; ch
   if ((settings as unknown as Record<string, unknown>).terminalRenderer === 'canvas') {
     settings = { ...settings, terminalRenderer: 'dom' as const }
     changed = true
+  }
+
+  // Clamp every region font size to the Ctrl+wheel bounds the same way the
+  // Rune client does, so a corrupt or hand-edited value cannot break layout.
+  const fontSizeKeys = [
+    'terminalFontSize',
+    'chatFontSize',
+    'explorerFontSize',
+    'editorFontSize',
+    'sidebarFontSize'
+  ] as const
+  for (const key of fontSizeKeys) {
+    const fallback = DEFAULT_APP_SETTINGS[key]
+    const size = Number.isFinite(settings[key]) ? Math.round(settings[key]) : fallback
+    const clamped = Math.min(REGION_FONT_SIZE_MAX, Math.max(REGION_FONT_SIZE_MIN, size))
+    if (clamped !== settings[key]) {
+      settings = { ...settings, [key]: clamped }
+      changed = true
+    }
   }
   return { settings, changed }
 }

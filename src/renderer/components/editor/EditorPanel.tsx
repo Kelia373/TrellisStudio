@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
+import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
 import { useTocSettings } from '@/hooks/use-toc-settings'
 import { type EditorViewMode, textPreviewForPath } from '@/lib/editor-file-kind'
 import { basename } from '@/lib/path-basename'
@@ -62,6 +63,8 @@ function TextFilePanel({
   file: TextFileState
   isVisible: boolean
 }): React.JSX.Element {
+  const panelRef = useRef<HTMLDivElement>(null)
+  useRegionFontZoom(panelRef, 'editor')
   const { filePath } = file
   const { updateContent, setViewMode, updateCursorPosition, updateScrollTop } =
     useEditorStore.getState()
@@ -119,7 +122,7 @@ function TextFilePanel({
   )
 
   return (
-    <div className="flex h-full w-full flex-col bg-background">
+    <div ref={panelRef} className="flex h-full w-full flex-col bg-background">
       <EditorDraftConflictBanner filePath={filePath} />
       {preview && (
         <EditorToolbar

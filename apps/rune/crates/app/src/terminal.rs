@@ -57,6 +57,8 @@ pub struct TerminalUi {
     /// project switch.
     shown: Option<(String, BTreeSet<String>)>,
     metrics: Option<Metrics>,
+    /// `settings/app` `terminalFontSize`; 0 until the settings are read.
+    font_size: f32,
     /// The terminal that took the last key or press: the Terminal Search shortcut's target.
     pub focused: Option<String>,
     /// What a find field edits when its terminal is gone mid-frame.
@@ -95,9 +97,30 @@ pub struct TerminalUi {
 }
 
 impl TerminalUi {
-    /// The cell box, measured once the fonts are loaded.
+    /// The stored terminal font size, falling back to the React default before settings load.
+    fn effective_font(&self) -> f32 {
+        if self.font_size > 0.0 { self.font_size } else { ui::terminal::FONT_SIZE }
+    }
+
+    /// The cell box, measured once the fonts are loaded; a size change invalidates it.
     pub fn metrics(&self) -> Metrics {
-        self.metrics.unwrap_or_else(|| Metrics::new(ui::terminal::FONT_SIZE, ui::terminal::LINE_HEIGHT))
+        let size = self.effective_font();
+        self.metrics
+            .filter(|m| (m.style.size - size).abs() < 0.01)
+            .unwrap_or_else(|| Metrics::new(size, ui::terminal::LINE_HEIGHT))
+    }
+
+    /// Ctrl+wheel in the terminal region: re-measure on the next frame and drop the row caches.
+    pub(crate) fn set_terminal_font_size(&mut self, size: f32) {
+        let size = size.clamp(ui::region_fonts::MIN, ui::region_fonts::MAX);
+        if (self.effective_font() - size).abs() < 0.01 {
+            return;
+        }
+        self.font_size = size;
+        self.metrics = None;
+        for view in self.views.values_mut() {
+            view.cache = std::cell::RefCell::default();
+        }
     }
 
     fn call(&mut self) -> CallId {
@@ -176,7 +199,8 @@ impl State {
     /// Carries out what the terminal link said; true when the view must redraw.
     pub(crate) fn pump_terminals(&mut self, now: f64) -> bool {
         if self.terms.metrics.is_none() && self.terms.host.is_some() {
-            self.terms.metrics = Some(Metrics::new(ui::terminal::FONT_SIZE, ui::terminal::LINE_HEIGHT));
+            let size = self.terms.effective_font();
+            self.terms.metrics = Some(Metrics::new(size, ui::terminal::LINE_HEIGHT));
         }
         let Some(host) = &mut self.terms.host else { return self.refresh_terminal_finds(&[], now) };
         let events = host.drain(now);

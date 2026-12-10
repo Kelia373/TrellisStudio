@@ -48,6 +48,14 @@ export interface AppSettings {
   /** Persisted for old profiles. The terminal ignores this and uses Paper Mono. */
   terminalFontFamily: string
   terminalFontSize: number
+  /** Chat transcript font size, px (Ctrl+wheel over the chat region). */
+  chatFontSize: number
+  /** File explorer font size, px. */
+  explorerFontSize: number
+  /** Code editor font size, px. */
+  editorFontSize: number
+  /** Project sidebar font size, px. */
+  sidebarFontSize: number
   terminalBufferSize: number // Scrollback buffer size in lines
   terminalRenderer: 'auto' | 'webgl' | 'dom'
   terminalScreenReaderMode: boolean // xterm screenReaderMode for new terminals (off by default)
@@ -136,6 +144,39 @@ export const UI_ZOOM_DEFAULT = 1.0
 export const UI_ZOOM_MIN = 0.5
 export const UI_ZOOM_MAX = 3.0
 export const UI_ZOOM_STEP = 0.1
+
+/** Per-region Ctrl+wheel font bounds (px). */
+export const REGION_FONT_SIZE_MIN = 10
+export const REGION_FONT_SIZE_MAX = 28
+/** Base px each region's CSS type ramp is scaled from. */
+export const REGION_FONT_BASE: Record<RegionFontKey, number> = {
+  chat: 14,
+  explorer: 13,
+  editor: 13,
+  sidebar: 12,
+  terminal: 14
+}
+export const REGION_FONT_DEFAULT: Record<RegionFontKey, number> = {
+  chat: 14,
+  explorer: 13,
+  editor: 13,
+  sidebar: 12,
+  terminal: 14
+}
+export type RegionFontKey = 'chat' | 'explorer' | 'editor' | 'sidebar' | 'terminal'
+export type RegionFontSettingKey =
+  | 'chatFontSize'
+  | 'explorerFontSize'
+  | 'editorFontSize'
+  | 'sidebarFontSize'
+  | 'terminalFontSize'
+export const REGION_FONT_SETTING: Record<RegionFontKey, RegionFontSettingKey> = {
+  chat: 'chatFontSize',
+  explorer: 'explorerFontSize',
+  editor: 'editorFontSize',
+  sidebar: 'sidebarFontSize',
+  terminal: 'terminalFontSize'
+}
 
 export type AppSettingsUpdate = Partial<AppSettings>
 
@@ -284,7 +325,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   // Kept so old profiles still parse. The terminal always renders MONO_STACK
   // and does not read this value.
   terminalFontFamily: MONO_STACK,
-  terminalFontSize: 14,
+  terminalFontSize: REGION_FONT_DEFAULT.terminal,
+  chatFontSize: REGION_FONT_DEFAULT.chat,
+  explorerFontSize: REGION_FONT_DEFAULT.explorer,
+  editorFontSize: REGION_FONT_DEFAULT.editor,
+  sidebarFontSize: REGION_FONT_DEFAULT.sidebar,
   terminalBufferSize: 10000,
   terminalRenderer: 'auto',
   terminalScreenReaderMode: false,
