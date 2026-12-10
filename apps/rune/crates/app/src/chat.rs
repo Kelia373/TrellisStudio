@@ -49,6 +49,10 @@ pub struct ChatUi {
     pub(crate) next_file_link: u64,
     /// The chat whose Background status panel is open.
     pub background_open: Option<String>,
+    /// The chat column's live width while an edge is dragged (not persisted).
+    pub column_preview: Option<f32>,
+    /// The side and start width of the running chat-column drag.
+    pub(crate) column_drag: Option<(ui::chat::ColumnSide, f32)>,
     /// The chat whose Subagents status panel is open.
     pub subagents_open: Option<String>,
     /// The phone Stop asking before it stops a subagent (`SubagentRowStop`).

@@ -303,6 +303,41 @@ fn adding_a_custom_agent_confirms_once_then_writes_the_normalized_config() {
 }
 
 #[test]
+fn editing_a_custom_agent_keeps_its_identity_and_updates_in_place() {
+    let mut rt = opened();
+    tap(&mut rt, "edit");
+    assert!(present(&rt, "custom-agent-add-dialog"));
+    assert_eq!(rt.state.settings_ui.custom_agent.editing.as_deref(), Some("mine"));
+    assert!(rt.state.settings_ui.custom_agent.json.text.contains("\"name\": \"Mine\""), "the paste field is seeded");
+    paste(&mut rt, r#"{"configId":"mine","name":"Mine Renamed","command":"/bin/mine","args":[],"env":{}}"#);
+    tap(&mut rt, "save");
+    let (write, payload) = finish_add(&mut rt);
+    let data = payload["value"]["data"].as_array().expect("agents");
+    assert_eq!(data.len(), 2, "an edit updates in place instead of appending");
+    let mine = data.iter().find(|a| a["id"] == "mine").expect("mine");
+    assert_eq!(mine["name"], "Mine Renamed");
+    assert_eq!(mine["configId"], "mine");
+    reply(&mut rt, write, Ok(json!({"revision":4})));
+    assert!(!present(&rt, "custom-agent-add-dialog"));
+    assert!(toasted(&rt, "Agent \"Mine Renamed\" saved"));
+}
+
+#[test]
+fn a_raster_avatar_is_stored_as_a_data_uri() {
+    let mut rt = opened();
+    tap(&mut rt, "add-custom-agent");
+    let uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    edit(&mut rt, |s| s.custom_agent_icon_file(Ok(uri.into())));
+    assert_eq!(rt.state.settings_ui.custom_agent.icon, uri);
+    assert!(rt.state.settings_ui.custom_agent.icon_touched);
+    paste(&mut rt, r#"{"name":"Avatar Agent","command":"node"}"#);
+    tap(&mut rt, "save");
+    let (_, payload) = finish_add(&mut rt);
+    let added = payload["value"]["data"].as_array().unwrap().iter().find(|a| a["name"] == "Avatar Agent").unwrap();
+    assert_eq!(added["icon"], uri);
+}
+
+#[test]
 fn terminal_access_confirms_twice_and_zed_wrapper_fields_are_dropped() {
     let mut rt = opened();
     tap(&mut rt, "add-custom-agent");

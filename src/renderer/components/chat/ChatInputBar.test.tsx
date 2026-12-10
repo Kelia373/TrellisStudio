@@ -546,7 +546,7 @@ describe('ChatInputBar config controls', () => {
     expect(container.querySelector('[data-chat-start-context-row]')).toBeNull()
     expect(screen.queryByText('Worktree')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Switch git branch' })).not.toBeInTheDocument()
-    const column = document.querySelector('[data-chat-composer="true"]')?.closest('.max-w-3xl')
+    const column = document.querySelector('[data-chat-composer="true"]')?.closest('.chat-column')
     expect(column).not.toBeNull()
   })
 
@@ -554,7 +554,7 @@ describe('ChatInputBar config controls', () => {
     renderInputBar({ startScreen: true })
     const column = document.querySelector('[data-chat-composer="true"]')?.closest('.mx-auto')
     expect(column).toHaveClass('max-w-[680px]')
-    expect(column).not.toHaveClass('max-w-3xl')
+    expect(column).not.toHaveClass('chat-column')
   })
 
   it('uses model config and native Agent/mode picker without duplicate Agent chips', async () => {

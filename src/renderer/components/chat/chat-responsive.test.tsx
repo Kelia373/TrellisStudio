@@ -206,7 +206,7 @@ describe('Story 5.1 responsive chat layout', () => {
     restoreResizeMocks()
   })
 
-  it('keeps max-w-3xl + container gutter classes on the thread column (wide non-regression)', () => {
+  it('keeps the chat-column width + container gutter classes on the thread column', () => {
     const { container } = render(
       <TooltipProvider>
         <ChatMessageList
@@ -216,7 +216,8 @@ describe('Story 5.1 responsive chat layout', () => {
         />
       </TooltipProvider>
     )
-    expect(container.innerHTML).toContain('max-w-3xl')
+    expect(container.innerHTML).toContain('chat-column')
+    expect(container.innerHTML).toContain('data-chat-column')
     expect(container.innerHTML).toContain(CHAT_GUTTER_X.split(' ')[0]!)
     expect(container.innerHTML).toContain('@[400px]:px-5')
   })
@@ -227,7 +228,7 @@ describe('Story 5.1 responsive chat layout', () => {
     const plan = render(
       <PlanPanel entries={[{ content: 'step', status: 'pending', priority: 'low' }]} />
     )
-    expect(plan.container.innerHTML).toContain('max-w-3xl')
+    expect(plan.container.innerHTML).toContain('chat-column')
     expect(plan.container.innerHTML).toContain('@[400px]:px-5')
     plan.unmount()
   })

@@ -62,39 +62,46 @@ pub fn syntax_theme(t: &Tokens) -> SyntaxTheme {
     theme
 }
 
-/// The chat prose style for `t`.
+/// The chat prose style for `t` at the user's chat font size.
 pub fn markdown_style(t: &Tokens) -> MarkdownStyle {
+    markdown_style_scaled(t, 1.0)
+}
+
+/// [`markdown_style`] with every size and line height multiplied by `scale` (`chatFontSize` /
+/// 14), so Ctrl+wheel in the chat region resizes prose, headings, code and tables together.
+pub fn markdown_style_scaled(t: &Tokens, scale: f32) -> MarkdownStyle {
+    let s = scale.max(0.5);
     let c = &t.colors;
     MarkdownStyle::neutral(true)
         .text(c.foreground)
         .muted(c.muted_foreground)
         .link(c.primary)
-        .body_font(sans(14.0, 400.0, 22.75))
-        .heading_font(1, sans(24.0, 600.0, 32.0))
-        .heading_font(2, sans(20.0, 600.0, 28.0))
-        .heading_font(3, sans(18.0, 600.0, 28.0))
+        .body_font(sans(14.0 * s, 400.0, 22.75 * s))
+        .heading_font(1, sans(24.0 * s, 600.0, 32.0 * s))
+        .heading_font(2, sans(20.0 * s, 600.0, 28.0 * s))
+        .heading_font(3, sans(18.0 * s, 600.0, 28.0 * s))
         .strong_weight(600.0)
         .inline_code_bg(c.muted)
         .inline_code_font(0.88, 400.0)
         .inline_code_pad(3.7)
         .code_block(Color::TRANSPARENT, Color::TRANSPARENT)
         .code_block_padding(16.0, 16.0)
-        .code_block_font(mono(14.0, 400.0, 20.0))
+        .code_block_font(mono(14.0 * s, 400.0, 20.0 * s))
         .code_block_text(c.foreground)
         .code_margin(0.0, 0.0)
         .syntax_theme(syntax_theme(t))
         .quote(c.border, 4.0, 16.0, c.muted_foreground)
         .rule(c.border)
-        .table(c.border, Color::TRANSPARENT)
+        .table(c.border, c.muted.alpha(0.35))
         .table_outline(None)
         .table_rules(c.border)
         .table_header_text(c.foreground)
         .table_header_weight(600.0)
-        .table_cell_padding(8.0, 5.3)
+        .table_cell_padding(8.0, 4.8)
         .table_header_pad(8.0, 4.8)
         .table_flush_left(false)
         .table_full_width(true)
         .table_tabular_figures(false)
         .table_margin(0.0, 0.0)
-        .table_font(sans(14.0, 400.0, 20.0))
+        .table_font(sans(14.0 * s, 400.0, 20.0 * s))
 }

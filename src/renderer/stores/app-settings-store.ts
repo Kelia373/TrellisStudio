@@ -62,6 +62,12 @@ export const useTerminalFontFamily = () =>
   useAppSettingsStore((state) => state.settings.terminalFontFamily)
 export const useTerminalFontSize = () =>
   useAppSettingsStore((state) => state.settings.terminalFontSize)
+export const useChatFontSize = () => useAppSettingsStore((state) => state.settings.chatFontSize)
+export const useExplorerFontSize = () =>
+  useAppSettingsStore((state) => state.settings.explorerFontSize)
+export const useEditorFontSize = () => useAppSettingsStore((state) => state.settings.editorFontSize)
+export const useSidebarFontSize = () =>
+  useAppSettingsStore((state) => state.settings.sidebarFontSize)
 export const useDefaultShell = () => useAppSettingsStore((state) => state.settings.defaultShell)
 export const useDefaultProjectColor = () =>
   useAppSettingsStore((state) => state.settings.defaultProjectColor)

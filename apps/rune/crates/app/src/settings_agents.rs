@@ -29,6 +29,8 @@ const FIRST_CHECK_DELAY_S: f64 = 5.0;
 pub(crate) enum Save {
     Update(String),
     Custom { name: String },
+    /// An existing custom agent edited in the dialog (identity kept).
+    Edit { name: String },
     Path { id: String, name: String },
     Clear { id: String, name: String },
     Remove { id: String, name: String },
@@ -300,7 +302,7 @@ impl State {
     }
 
     fn agents_settle(&mut self, save: Save, result: Result<(), String>) {
-        if let Save::Custom { name } = &save {
+        if let Save::Custom { name } | Save::Edit { name } = &save {
             if result.is_ok() {
                 self.toasts.push(self.now, ToastKind::Success, format!("Agent \"{name}\" saved"), None);
             }
@@ -308,7 +310,7 @@ impl State {
             return;
         }
         let (ok, failed): (Option<String>, Option<String>) = match (&save, &result) {
-            (Save::Custom { .. }, _) => unreachable!("custom saves settle above"),
+            (Save::Custom { .. } | Save::Edit { .. }, _) => unreachable!("custom saves settle above"),
             (Save::Update(id), _) => {
                 let step = self.agents_ui.updates.saved(id, result.clone());
                 self.agents_run(step);
@@ -321,7 +323,7 @@ impl State {
         };
         let id = match &save {
             Save::Path { id, .. } | Save::Clear { id, .. } | Save::Remove { id, .. } => id.clone(),
-            Save::Update(_) | Save::Custom { .. } => unreachable!("settled above"),
+            Save::Update(_) | Save::Custom { .. } | Save::Edit { .. } => unreachable!("settled above"),
         };
         self.agents_ui.busy.remove(&id);
         if result.is_ok() {
@@ -539,6 +541,15 @@ fn agent_row(s: &State, t: &'static Tokens, entry: &SupportedEntry, drift: &rule
         definition_icon: None,
     };
     let tile = row().key("icon").size(28.0, 28.0).center().radius(6.0).fill(c.muted).child(crate::agent_icons::view(s, t, &icon_data, 20.0));
+    // A custom agent's avatar opens the editor too (`onEdit` on the React tile).
+    let tile = match (rules::is_custom(entry), entry.config.as_ref()) {
+        (true, Some(config)) => {
+            let id = config.id.clone();
+            let label = format!("Edit {}", entry.agent_name);
+            tile.key("edit-icon").role("button").label(label).focusable(true).on_press(move |s: &mut State| s.custom_agent_open_edit(&id))
+        }
+        _ => tile,
+    };
     let mut head = row().key("head").w_full().min_h(28.0).gap(8.0).items_center().child(
         text(entry.agent_name.clone()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).single_line().truncate().min_w(0.0),
     );
@@ -599,6 +610,14 @@ fn agent_row(s: &State, t: &'static Tokens, entry: &SupportedEntry, drift: &rule
     {
         let (copy_id, id, name) = (entry.id.clone(), config.id.clone(), entry.agent_name.clone());
         let busy = s.agents_ui.busy.contains(&config.id);
+        let edit_id = config.id.clone();
+        let edit = Button::new("Edit")
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Sm)
+            .icon(glyph("Edit"))
+            .build(t)
+            .key("edit")
+            .on_press(move |s: &mut State| s.custom_agent_open_edit(&edit_id));
         let copy = Button::new("Copy JSON")
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::Sm)
@@ -613,7 +632,7 @@ fn agent_row(s: &State, t: &'static Tokens, entry: &SupportedEntry, drift: &rule
             .build(t)
             .key("remove")
             .on_press(move |s: &mut State| s.agents_ui.removing = Some((id.clone(), name.clone())));
-        body = body.child(row().key("custom-actions").mt(6.0).gap(4.0).child(copy).child(remove));
+        body = body.child(row().key("custom-actions").mt(6.0).gap(4.0).child(edit).child(copy).child(remove));
     }
     row()
         .key(format!("agent-row-{}", entry.id))

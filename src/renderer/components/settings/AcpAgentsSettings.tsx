@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { CustomAcpAgentDialog, exportAgentConfig } from '@/components/agents/CustomAcpAgentDialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Clipboard, Plus, RefreshCw } from '@/components/icons'
+import { Clipboard, Edit, Plus, RefreshCw } from '@/components/icons'
 import { SettingsFilter } from '@/components/settings/SettingsFilter'
 import {
   SETTINGS_CARD_CLASS,
@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { useAcpRegistryCatalog } from '@/hooks/use-acp-registry-catalog'
 import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
+import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import { agentPolicy } from '@/lib/agents/acp-registry'
 import { useAgentIconCatalog } from '@/lib/agents/agent-icon-catalog'
 import {
@@ -22,7 +23,7 @@ import {
   deriveAgentUpdates,
   deriveSpawnBasis
 } from '@/lib/agents/agent-update-utils'
-import { sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
+import { normalizeAgentIconValue, sanitizeInlineAgentSvg } from '@/lib/agents/sanitize-agent-icon'
 import {
   type EntrySourceGroup,
   entrySourceGroup,
@@ -60,9 +61,14 @@ function InlineIcon({ svg }: { svg: string }): React.JSX.Element {
   )
 }
 
-/** True when the SVG sanitizes to a non-null value (safe to render). */
-function iconSanitizesOk(svg: string): boolean {
-  return sanitizeInlineAgentSvg(svg) !== null
+/** A stored custom icon: inline SVG, or a raster avatar data URI. */
+function AgentIconTile({ icon }: { icon: string }): React.JSX.Element | null {
+  const normalized = normalizeAgentIconValue(icon)
+  if (normalized?.kind === 'dataUri') {
+    return <img src={normalized.url} alt="" className="size-5 object-contain" />
+  }
+  if (normalized?.kind === 'svg') return <InlineIcon svg={normalized.svg} />
+  return null
 }
 
 /**
@@ -192,9 +198,11 @@ interface AgentRowProps {
   /** No drift for this agent after a completed check (spawn version matches). */
   latest?: boolean
   onUpdate: (entry: SupportedAcpAgentEntry, update: AgentUpdate) => void
+  /** Opens the edit dialog for a custom agent. */
+  onEdit: (config: StoredAgentConfig) => void
 }
 
-function AgentRow({ entry, update, latest, onUpdate }: AgentRowProps): React.JSX.Element {
+function AgentRow({ entry, update, latest, onUpdate, onEdit }: AgentRowProps): React.JSX.Element {
   const warmState = useConfigWarmState(entry.configId)
   const deleteAgentConfig = useAcpStore((s) => s.deleteAgentConfig)
   const [removeOpen, setRemoveOpen] = useState(false)
@@ -261,19 +269,36 @@ function AgentRow({ entry, update, latest, onUpdate }: AgentRowProps): React.JSX
     }
   }
 
+  const iconTile = (
+    <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
+      {customIcon && normalizeAgentIconValue(customIcon) ? (
+        <AgentIconTile icon={customIcon} />
+      ) : iconEntry ? (
+        <InlineIcon svg={iconEntry.svg} />
+      ) : (
+        <span className="text-xs font-semibold uppercase text-muted-foreground">
+          {entry.agent.name.charAt(0)}
+        </span>
+      )}
+    </span>
+  )
+  const editableConfig = isCustomAgentEntry(entry) ? entry.config : undefined
+
   return (
     <div className="flex items-start gap-3 px-4 py-3">
-      <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
-        {customIcon && iconSanitizesOk(customIcon) ? (
-          <InlineIcon svg={customIcon} />
-        ) : iconEntry ? (
-          <InlineIcon svg={iconEntry.svg} />
-        ) : (
-          <span className="text-xs font-semibold uppercase text-muted-foreground">
-            {entry.agent.name.charAt(0)}
-          </span>
-        )}
-      </div>
+      {editableConfig ? (
+        <button
+          type="button"
+          onClick={() => onEdit(editableConfig)}
+          title="Edit agent"
+          aria-label={`Edit ${entry.agent.name}`}
+          className="shrink-0 rounded-md transition-shadow hover:ring-1 hover:ring-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          {iconTile}
+        </button>
+      ) : (
+        iconTile
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
@@ -355,6 +380,15 @@ function AgentRow({ entry, update, latest, onUpdate }: AgentRowProps): React.JSX
         )}
         {isCustomAgentEntry(entry) && entry.config && (
           <div className="mt-1.5 flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => onEdit(entry.config as StoredAgentConfig)}
+            >
+              <Edit size={13} className="mr-1.5" />
+              Edit
+            </Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => void handleCopyJson()}>
               <Clipboard size={13} className="mr-1.5" />
               Copy JSON
@@ -393,6 +427,7 @@ function AgentRow({ entry, update, latest, onUpdate }: AgentRowProps): React.JSX
 export function AcpAgentsSettings(): React.JSX.Element {
   const [filter, setFilter] = useState('')
   const [customDialogOpen, setCustomDialogOpen] = useState(false)
+  const [editingAgent, setEditingAgent] = useState<StoredAgentConfig | null>(null)
   const {
     usingRemoteRegistry,
     remoteAvailable,
@@ -527,7 +562,10 @@ export function AcpAgentsSettings(): React.JSX.Element {
             type="button"
             size="xs"
             variant="secondary"
-            onClick={() => setCustomDialogOpen(true)}
+            onClick={() => {
+              setEditingAgent(null)
+              setCustomDialogOpen(true)
+            }}
           >
             <Plus size={12} />
             Add custom agent
@@ -564,6 +602,10 @@ export function AcpAgentsSettings(): React.JSX.Element {
                     update={updateByConfigId.get(entry.configId)}
                     latest={latestConfigIds.has(entry.configId)}
                     onUpdate={handleAgentUpdate}
+                    onEdit={(config) => {
+                      setEditingAgent(config)
+                      setCustomDialogOpen(true)
+                    }}
                   />
                 ))}
               </SettingsCard>
@@ -572,7 +614,14 @@ export function AcpAgentsSettings(): React.JSX.Element {
         </div>
       )}
 
-      <CustomAcpAgentDialog open={customDialogOpen} onOpenChange={setCustomDialogOpen} />
+      <CustomAcpAgentDialog
+        open={customDialogOpen || editingAgent !== null}
+        editingAgent={editingAgent}
+        onOpenChange={(next) => {
+          setCustomDialogOpen(next)
+          if (!next) setEditingAgent(null)
+        }}
+      />
     </SettingsGroup>
   )
 }

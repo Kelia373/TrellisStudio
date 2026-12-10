@@ -1,5 +1,5 @@
 import { useReducedMotion } from 'framer-motion'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useShallow } from 'zustand/shallow'
 import {
@@ -9,6 +9,7 @@ import {
 import { ChatAutomationSuggestion } from '@/components/automations/ChatAutomationSuggestion'
 import { BrowserAgentIndicator } from '@/components/browser/BrowserAgentStop'
 import { armModelPick } from '@/components/chat/agent-model-selector/use-agent-switch'
+import { ChatColumnResizeHandles } from '@/components/chat/ChatColumnResizeHandles'
 import { MODEL_CATEGORY } from '@/components/chat/chat-input-bar-config'
 import { SkillFilesProvider } from '@/components/chat/skill-file-links'
 import { openChangesTab } from '@/components/shell/column-tab-focus'
@@ -21,6 +22,7 @@ import { useDockClearance } from '@/hooks/use-dock-clearance'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { useInterfaceOverlayOpen } from '@/hooks/use-native-webview-occlusion'
 import { useOskViewport } from '@/hooks/use-osk-viewport'
+import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
 import type { AvailableCommand, ContentBlock, PlanEntry, SessionId } from '@/lib/acp-api'
 import { formatAcpAgentError } from '@/lib/agents/acp-spawn-errors'
 import { CODEX_CLI_SIGNED_OUT_MESSAGE } from '@/lib/agents/codex-cli-auth'
@@ -43,6 +45,7 @@ import { hydrateGithubChatLinks } from '@/stores/github-chat-links-store'
 import { useProjectStore } from '@/stores/project-store'
 import { isAgentDeadError, sessionTurnBusy } from '@/stores/prompt-queue-orchestration'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
+import { useChatColumnWidth } from '@/stores/shell-layout-store'
 import { agentChatTabId, useWorkspaceStore } from '@/stores/workspace-store'
 import { ComuAgentIndicator, ComuConsentCard } from '../comu/ComuConsentCardHost'
 import { AgentConnectionLamp } from './AgentConnectionLamp'
@@ -749,6 +752,13 @@ export function AgentChatPanel({
   // the inner message-scroller viewport and scroll the latest message into
   // view (T2.2).
   const rootRef = useRef<HTMLDivElement>(null)
+  const chatColumnWidth = useChatColumnWidth()
+  // Only a width change writes the var: during a drag the handles own it, so a
+  // streaming re-render must not snap the preview back to the saved value.
+  useLayoutEffect(() => {
+    rootRef.current?.style.setProperty('--chat-column', `${chatColumnWidth}px`)
+  }, [chatColumnWidth])
+  useRegionFontZoom(rootRef, 'chat')
 
   // Mobile dock around approvals: compact the plan bar while
   // the keyboard is up with an approval pending, and return focus to the
@@ -1035,7 +1045,7 @@ export function AgentChatPanel({
         // the user can re-check it (same id; a new send only after a rejection).
         // In flow above the composer so it never covers the transcript.
         <div className={`${CHAT_GUTTER_X} pb-1 pt-2`}>
-          <div className="mx-auto w-full max-w-3xl">
+          <div className="chat-column">
             <PromptReconcileNotice
               state={promptCommand}
               onRecheck={() => recheckPromptCommand(sessionId)}
@@ -1050,28 +1060,28 @@ export function AgentChatPanel({
           and closed sessions never leave an empty gutter block. */}
       {!isClosed && drivesBrowser && (
         <div className={`${CHAT_GUTTER_X} pt-2`}>
-          <div className="mx-auto w-full max-w-3xl">
+          <div className="chat-column">
             <BrowserAgentIndicator sessionId={sessionId} />
           </div>
         </div>
       )}
       {!isClosed && drivesComu && (
         <div className={`${CHAT_GUTTER_X} pt-2`}>
-          <div className="mx-auto w-full max-w-3xl">
+          <div className="chat-column">
             <ComuAgentIndicator sessionId={sessionId} />
           </div>
         </div>
       )}
       {showBrowserConsentCard && (
         <div className={`${CHAT_GUTTER_X} pb-2 pt-3`}>
-          <div className="mx-auto w-full max-w-3xl">
+          <div className="chat-column">
             <BrowserConsentCard consent={pendingBrowserConsent} />
           </div>
         </div>
       )}
       {showComuConsentCard && pendingComuConsent != null && (
         <div className={`${CHAT_GUTTER_X} pb-2 pt-3`}>
-          <div className="mx-auto w-full max-w-3xl">
+          <div className="chat-column">
             <ComuConsentCard consent={pendingComuConsent} />
           </div>
         </div>
@@ -1086,7 +1096,7 @@ export function AgentChatPanel({
         <div ref={dockRef} data-chat-dock="true" className={dockClassName}>
           {activeError && !atUsageLimit && (
             <div className={`${CHAT_GUTTER_X} pt-3`}>
-              <div className={`mx-auto w-full max-w-3xl overflow-hidden ${COMPOSER_CARD_CLASS}`}>
+              <div className={`chat-column overflow-hidden ${COMPOSER_CARD_CLASS}`}>
                 {errorNotice}
               </div>
             </div>
@@ -1100,7 +1110,7 @@ export function AgentChatPanel({
           )}
           {pendingPermission && (
             <div className={`${CHAT_GUTTER_X} pb-2 pt-3`}>
-              <div className="mx-auto w-full max-w-3xl">
+              <div className="chat-column">
                 <PermissionPrompt
                   permission={pendingPermission}
                   embedded={false}
@@ -1191,6 +1201,7 @@ export function AgentChatPanel({
           />
         </div>
       )}
+      <ChatColumnResizeHandles rootRef={rootRef} />
     </div>
   )
 

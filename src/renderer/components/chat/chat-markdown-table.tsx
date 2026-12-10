@@ -1,4 +1,12 @@
-import { type ComponentPropsWithoutRef, memo, useCallback, useContext, useState } from 'react'
+import {
+  type ComponentPropsWithoutRef,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 import {
   type ControlsConfig,
   StreamdownContext,
@@ -114,17 +122,54 @@ function ChatMarkdownTableComponent({
   const showDownload = showControls && tableControlEnabled(controls, 'download')
   const showFullscreen = showControls && tableControlEnabled(controls, 'fullscreen')
   const toolbar = showCopy || showDownload || showFullscreen
+  const scrollRef = useRef<HTMLElement>(null)
+  const [edges, setEdges] = useState({ start: false, end: false })
+
+  // Only a table wider than the column scrolls; the fade hints say there is
+  // more on that side. jsdom has no layout, so the fades stay hidden there.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const update = (): void => {
+      const overflow = el.scrollWidth - el.clientWidth
+      setEdges({
+        start: el.scrollLeft > 1,
+        end: overflow > 1 && el.scrollLeft < overflow - 1
+      })
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(update)
+      observer.observe(el)
+    }
+    return () => {
+      el.removeEventListener('scroll', update)
+      observer?.disconnect()
+    }
+  }, [])
 
   return (
     <div
-      className="my-1 min-w-0 overflow-hidden rounded-md border border-border/40"
+      className="group/table relative my-1 min-w-0 overflow-hidden rounded-md border border-border/40"
       data-streamdown="table-wrapper"
     >
       {toolbar ? (
         <div
-          // Touch: a 44px row so the buttons' 44px hit areas are not clipped
-          // by the wrapper's overflow-hidden, and 20px gaps so they never overlap.
-          className="flex justify-end border-b border-border/40 px-1 py-0.5 pointer-coarse:px-2.5 pointer-coarse:py-2.5"
+          // Desktop: a compact overlay in the top-right corner, shown on hover
+          // or keyboard focus so it no longer reserves a blank header band.
+          // Touch has no hover: keep a real 44px row (and 20px gaps between
+          // hit areas) that is never hidden.
+          className={cn(
+            'absolute right-0 top-0 z-10 flex justify-end p-0.5',
+            'rounded-bl-md border-b border-l border-border/40 bg-popover/85 backdrop-blur-sm',
+            'opacity-0 transition-opacity duration-quick',
+            'group-focus-within/table:opacity-100 group-hover/table:opacity-100',
+            'pointer-coarse:static pointer-coarse:rounded-none pointer-coarse:border-l-0',
+            'pointer-coarse:bg-transparent pointer-coarse:px-2.5 pointer-coarse:py-2.5',
+            'pointer-coarse:opacity-100 pointer-coarse:backdrop-blur-none'
+          )}
           data-streamdown="table-toolbar"
         >
           <IconActionGroup className="gap-0.5 pointer-coarse:gap-5" dense>
@@ -150,20 +195,31 @@ function ChatMarkdownTableComponent({
           </IconActionGroup>
         </div>
       ) : null}
-      <section
-        className="scroller-thin max-w-full overflow-x-auto bg-background"
-        aria-label="Markdown table"
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable table region is intentionally focusable so keyboard users can scroll wide tables (WAI-ARIA scrollable-region pattern)
-        tabIndex={0}
-      >
-        <table
-          className={cn('w-full divide-y divide-border text-sm', className)}
-          data-streamdown="table"
-          {...props}
+      <div className="table-scroll-shell relative">
+        <section
+          ref={scrollRef}
+          className="scroller-thin max-w-full overflow-x-auto bg-background"
+          aria-label="Markdown table"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable table region is intentionally focusable so keyboard users can scroll wide tables (WAI-ARIA scrollable-region pattern)
+          tabIndex={0}
         >
-          {children}
-        </table>
-      </section>
+          <table
+            className={cn('w-full divide-y divide-border text-sm', className)}
+            data-streamdown="table"
+            {...props}
+          >
+            {children}
+          </table>
+        </section>
+        <span
+          aria-hidden="true"
+          className={cn('table-fade table-fade-start', edges.start ? 'opacity-100' : 'opacity-0')}
+        />
+        <span
+          aria-hidden="true"
+          className={cn('table-fade table-fade-end', edges.end ? 'opacity-100' : 'opacity-0')}
+        />
+      </div>
     </div>
   )
 }

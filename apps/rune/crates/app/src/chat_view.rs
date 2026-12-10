@@ -99,6 +99,44 @@ fn hooks(s: &State, session: Option<&str>) -> Hooks<State> {
             };
             Some(LinkChipView { label, icon })
         })),
+        font_size: s.fonts.chat,
+        resize_chat_column: Some(Rc::new(|s: &mut State, drag: ui::chat::ColumnDrag| {
+            let bounds = model::shell_layout::CHAT_COLUMN_WIDTH;
+            if drag.done {
+                let started = s.chat.column_drag.take();
+                s.chat.column_preview = None;
+                if !drag.cancelled
+                    && let Some((side, start)) = started
+                {
+                    // Commit the final geometry, not the last preview: a fast drag can
+                    // release without a move event after the press.
+                    let sign = if side == ui::chat::ColumnSide::Left { -1.0 } else { 1.0 };
+                    let next = (start + sign * drag.travel * 2.0)
+                        .clamp(bounds.min as f32, bounds.max as f32);
+                    s.layout_step(model::shell_layout::Event::SetChatColumnWidth(
+                        serde_json::json!(next),
+                    ));
+                }
+                return;
+            }
+            let Some((side, start)) = s.chat.column_drag else {
+                s.chat.column_drag = Some((drag.side, s.chat_column_width()));
+                return;
+            };
+            let sign = if side == ui::chat::ColumnSide::Left { -1.0 } else { 1.0 };
+            let next = (start + sign * drag.travel * 2.0)
+                .clamp(bounds.min as f32, bounds.max as f32);
+            s.chat.column_preview = Some(next);
+        })),
+    }
+}
+
+impl State {
+    /// The chat column width as drawn: a live drag preview, else the stored preference.
+    pub(crate) fn chat_column_width(&self) -> f32 {
+        self.chat
+            .column_preview
+            .unwrap_or(self.layout.record.chat_column_width as f32)
     }
 }
 
@@ -115,7 +153,14 @@ pub fn tab_body(s: &State, t: &'static Tokens, tab: &Tab, place: ui::composer::v
     }
     let c = &t.colors;
     let body = if s.chat.loaded.contains(session_id) {
-        ui::chat::transcript(t, s, session_id, lenses(), hooks(s, Some(session_id)))
+        ui::chat::transcript(
+            t,
+            s,
+            session_id,
+            s.chat_column_width(),
+            lenses(),
+            hooks(s, Some(session_id)),
+        )
     } else {
         col().key(format!("chat-loading-{session_id}")).w_full().grow(1.0).min_h(0.0).center().child(
             text("Loading chat…").font(sans(13.0, 400.0, 20.0)).color(c.muted_foreground),
@@ -400,7 +445,7 @@ fn reconcile_notice(s: &State, t: &'static Tokens, session_id: &str, phone: bool
             .px(if phone { 16.0 } else { 20.0 })
             .pt(8.0)
             .pb(4.0)
-            .child(row().w_full().max_w(ui::chat::COLUMN_MAX_W).child(notice)),
+            .child(row().w_full().max_w(ui::chat::column_width()).child(notice)),
     )
 }
 
@@ -418,11 +463,11 @@ fn mcp_install_dock(s: &State, t: &'static Tokens, session_id: &str, install: &s
         .pt(12.0)
         .pb(24.0);
     if let Some(error) = error_notice(s, t, session_id) {
-        dock = dock.child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).mb(12.0).child(error));
+        dock = dock.child(col().w_full().max_w(ui::chat::column_width()).mb(12.0).child(error));
     }
     // An open choice's menu goes in the window layer (`layer`).
     drop(menus);
-    dock.child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).child(card))
+    dock.child(col().w_full().max_w(ui::chat::column_width()).child(card))
 }
 
 /// The open choice menu of an MCP install card, which floats over the window.
@@ -525,7 +570,7 @@ fn question_dock(s: &State, t: &'static Tokens, q: &model::acp::approvals::Pendi
         .child(
             col()
                 .w_full()
-                .max_w(ui::chat::COLUMN_MAX_W)
+                .max_w(ui::chat::column_width())
                 .child(ui::chat::approvals::question_card(t, q, picked, s.chat.reader.picks.other_of(&q.question_id), s.chat.reader.picks.is_minimized(&q.question_id), phone, lenses())),
         )
 }
@@ -554,7 +599,7 @@ fn consent_card(s: &State, t: &'static Tokens, session_id: &str, phone: bool) ->
             .px(if phone { 16.0 } else { 20.0 })
             .pt(12.0)
             .pb(8.0)
-            .child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).child(card)),
+            .child(col().w_full().max_w(ui::chat::column_width()).child(card)),
     )
 }
 
@@ -571,7 +616,7 @@ fn elicitation_dock(s: &State, t: &'static Tokens, e: &model::acp::approvals::Pe
         .px(if phone { 16.0 } else { 20.0 })
         .pt(12.0)
         .pb(24.0)
-        .child(col().w_full().max_w(ui::chat::COLUMN_MAX_W).child(prompt))
+        .child(col().w_full().max_w(ui::chat::column_width()).child(prompt))
 }
 
 fn elicitation_prompt(s: &State, t: &'static Tokens, e: &model::acp::approvals::PendingElicitation, phone: bool, layer: &mut Vec<El>) -> El {
@@ -722,3 +767,7 @@ pub fn layer(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) {
     };
     ui::markdown::table_zoom(t, table, true, &hooks(s, s.chat.zoomed_session.as_deref()), State::close_table_zoom, layer);
 }
+
+#[cfg(test)]
+#[path = "chat_view_tests.rs"]
+mod tests;

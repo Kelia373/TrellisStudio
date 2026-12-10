@@ -1,11 +1,12 @@
 import { useReducedMotion } from 'framer-motion'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { RailBody } from '@/components/shell/RailBody'
 import { RailDensityProvider } from '@/components/shell/rail/rail-density'
 import { RAIL_WIDTH_TRANSITION_CLASS, useRailMotion } from '@/components/shell/rail/rail-motion'
 import { COLLAPSED_WIDTH, RAIL_HOVER_OPEN_DELAY } from '@/components/shell/rail-layout'
 import { useRailResize } from '@/components/shell/use-rail-resize'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
 import { useWorktreeReconciler } from '@/hooks/use-worktree-reconciler'
 import { setTrafficLightsHidden } from '@/lib/tauri-traffic-lights'
 import { cn } from '@/lib/utils'
@@ -65,6 +66,8 @@ export function ShellRail({
 }: ShellRailProps): React.JSX.Element {
   const reducedMotion = useReducedMotion() ?? false
   const expanded = useSidebarVisible()
+  const navRef = useRef<HTMLElement>(null)
+  useRegionFontZoom(navRef, 'sidebar')
   const { width, onResizeMouseDown, onResizeKeyDown } = useRailResize()
 
   // The reconciler keeps running while the Rail is collapsed (the expanded
@@ -89,6 +92,7 @@ export function ShellRail({
   return (
     <TooltipProvider delayDuration={RAIL_HOVER_OPEN_DELAY}>
       <nav
+        ref={navRef}
         aria-label="Projects"
         data-testid="shell-rail"
         data-expanded={expanded}

@@ -243,3 +243,16 @@ fn repeat_renders_do_not_parse_again() {
     icons.view(t, invalid, 16.0, 2.0, t.colors.foreground, true);
     assert_eq!(parses(), rejected, "an invalid icon caches its rejection instead of reparsing every frame");
 }
+
+#[test]
+fn normalize_icon_accepts_a_raster_avatar_and_still_sanitizes_svg() {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    assert_eq!(normalize_icon(png).as_deref(), Some(png));
+    assert!(normalize_icon("https://evil.example/icon.png").is_none());
+    assert!(normalize_icon("data:image/gif;base64,AAAA").is_none());
+    let encoded = raster_uri_from_bytes("png", b"\x89PNG").expect("a data uri");
+    assert!(encoded.starts_with("data:image/png;base64,"));
+    assert_eq!(normalize_icon(&encoded).as_deref(), Some(encoded.as_str()));
+    let sanitized = normalize_icon(r#"<svg viewBox="0 0 1 1" width="4"><path d="M0 0h1v1z"/></svg>"#).expect("a valid svg");
+    assert!(!sanitized.contains("width="), "the root size is stripped");
+}

@@ -415,7 +415,7 @@ function VirtualizedTimeline({
         : 0
     const rendered = firstIndex === 0 ? groupedItems : groupedItems.slice(firstIndex)
     return (
-      <MessageScrollerContent live={live} className="relative mx-auto w-full max-w-3xl py-4">
+      <MessageScrollerContent live={live} data-chat-column="" className="chat-column relative py-4">
         {rendered.map((item, offset) => (
           <MessageScrollerItem
             key={item.key}
@@ -434,7 +434,8 @@ function VirtualizedTimeline({
     <MessageScrollerContent
       ref={virtualizer.containerRef}
       live={live}
-      className="mx-auto w-full max-w-3xl"
+      data-chat-column=""
+      className="chat-column"
       style={{ position: 'relative' }}
     >
       {virtualItems.map((virtualItem) => {
@@ -527,6 +528,7 @@ export function ChatMessageList({
           <ItemCountReporter count={stableItems.length} />
           <MessageScroller>
             <MessageScrollerViewport
+              data-chat-scroll=""
               className={cn(CHAT_GUTTER_X, STATUS_RAIL_GUTTER_X, railShown && NOTE_RAIL_GUTTER_L)}
             >
               <VirtualizedTimeline

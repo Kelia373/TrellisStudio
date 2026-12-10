@@ -22,6 +22,7 @@ import {
   getLastAppliedColorThemeId,
   resolveSyntaxColors
 } from '@/lib/themes'
+import { useEditorFontSize } from '@/stores/app-settings-store'
 
 const EDITOR_FONT_LOADS = ['400 0.8125rem "Paper Mono"', '700 0.8125rem "Paper Mono"'] as const
 
@@ -199,6 +200,9 @@ export function useCodeMirror(
   const scrollDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const visibleRangeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const themeCompartment = useRef(new Compartment())
+  const editorFontSize = useEditorFontSize()
+  const editorFontSizeRef = useRef(editorFontSize)
+  editorFontSizeRef.current = editorFontSize
   const syntaxColorsRef = useRef<ColorThemeChangedDetail['syntax'] | null>(
     resolveSyntaxColors(getColorThemeDefinition(getLastAppliedColorThemeId()))
   )
@@ -281,7 +285,9 @@ export function useCodeMirror(
         ])
       ),
       keymap.of([...editorFindKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
-      themeCompartment.current.of(createTermulTheme(isDark, syntaxColorsRef.current)),
+      themeCompartment.current.of(
+        createTermulTheme(isDark, syntaxColorsRef.current, editorFontSizeRef.current)
+      ),
       updateListener,
       scrollListener,
       EditorView.lineWrapping
@@ -370,7 +376,7 @@ export function useCodeMirror(
       const isDarkNow = document.documentElement.classList.contains('dark')
       view.dispatch({
         effects: themeCompartment.current.reconfigure(
-          createTermulTheme(isDarkNow, syntaxColorsRef.current)
+          createTermulTheme(isDarkNow, syntaxColorsRef.current, editorFontSizeRef.current)
         )
       })
     }
@@ -396,6 +402,19 @@ export function useCodeMirror(
       window.removeEventListener(COLOR_THEME_CHANGED_EVENT, handleColorThemeChanged)
     }
   }, [])
+
+  // Ctrl+wheel in the editor region changes only the code face. Reconfiguring
+  // the theme compartment keeps the caret and history and reflows the document.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    const isDarkNow = document.documentElement.classList.contains('dark')
+    view.dispatch({
+      effects: themeCompartment.current.reconfigure(
+        createTermulTheme(isDarkNow, syntaxColorsRef.current, editorFontSize)
+      )
+    })
+  }, [editorFontSize])
 
   const flushPendingContent = useCallback((): void => {
     if (debounceTimerRef.current) {

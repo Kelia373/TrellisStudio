@@ -30,6 +30,7 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
+import { useRegionFontZoom } from '@/hooks/use-region-font-zoom'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
 import { useTerminalClipboard } from '@/hooks/use-terminal-clipboard'
 import { useTerminalColorTheme } from '@/hooks/use-terminal-color-theme'
@@ -261,6 +262,7 @@ function ConnectedTerminalComponent({
   const instanceIdRef = useRef<string>(`conn-${Math.random().toString(36).slice(2, 9)}`)
   const instanceId = instanceIdRef.current
   const containerRef = useRef<HTMLDivElement>(null)
+  useRegionFontZoom(containerRef, 'terminal')
   const terminalRef = useRef<Terminal | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
   const searchAddonRef = useRef<SearchAddon | null>(null)

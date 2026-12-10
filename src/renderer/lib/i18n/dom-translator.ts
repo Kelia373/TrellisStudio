@@ -1,7 +1,7 @@
 import type { AppLanguage } from '../../types/settings'
 import { translateText } from './translator'
 
-const TRANSLATABLE_ATTRS = ['placeholder', 'title'] as const
+const TRANSLATABLE_ATTRS = ['placeholder', 'title', 'data-text'] as const
 const MAX_TRANSLATABLE_TEXT_LENGTH = 400
 
 const IGNORED_TEXT_TAGS = new Set([

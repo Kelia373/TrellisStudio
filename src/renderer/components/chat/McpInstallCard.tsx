@@ -146,7 +146,7 @@ export function McpInstallCard({ install, projectId }: McpInstallCardProps): Rea
       className={cn(CHAT_GUTTER_X, 'pb-6 pt-3')}
       data-testid="mcp-install-card"
     >
-      <section className={cn('mx-auto w-full max-w-3xl', PROMPT_PANEL_CLASS)}>
+      <section className={cn('chat-column', PROMPT_PANEL_CLASS)}>
         <div
           className={cn('grid gap-3 overflow-y-auto p-4', QUESTION_PANEL_MAX_H, 'scroller-thin')}
         >

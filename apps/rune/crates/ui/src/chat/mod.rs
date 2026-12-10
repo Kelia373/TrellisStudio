@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use model::acp;
-use rune::{El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
+use rune::{Cursor, Drag, El, GrowthSpec, Phase, ScrollSpec, col, el, icon, row, text};
 use theme::Tokens;
 use theme::icons as i;
 
@@ -63,8 +63,26 @@ pub use timeline::{Activity, Item, Row, RowKind, message_text, rows};
 
 /// `LIST_PADDING_Y_PX`: room above the first row and below the last.
 pub const LIST_PADDING_Y: f32 = 24.0;
-/// `max-w-3xl`.
+/// `max-w-3xl`: the chat column's default width (`CHAT_COLUMN_WIDTH.default`).
 pub const COLUMN_MAX_W: f32 = 768.0;
+
+thread_local! {
+    /// The chat column width for the frame being built. The app sets it from the shell-layout
+    /// record (or a live drag preview) before the shell; composer and prompt cards read it so
+    /// they line up with the transcript without threading a parameter through every card.
+    static COLUMN_WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(COLUMN_MAX_W) };
+}
+
+/// The chat column width for this frame (`--chat-column` in React).
+#[must_use]
+pub fn column_width() -> f32 {
+    COLUMN_WIDTH.with(std::cell::Cell::get)
+}
+
+/// Set the chat column width for the frame about to be built.
+pub fn set_column_width(width: f32) {
+    COLUMN_WIDTH.with(|cell| cell.set(width.clamp(400.0, 1200.0)));
+}
 /// How many older messages one scroll-up pages in (`loadOlderMessages(sessionId, 50)`).
 pub const OLDER_PAGE: usize = 50;
 /// The scroll viewport's key; a chat's is `chat-scroll-{session}`.
@@ -420,6 +438,23 @@ impl<S> Ctx<S> {
     }
 }
 
+/// Which edge of the chat reading column a drag grabbed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnSide {
+    Left,
+    Right,
+}
+
+/// One phase of a chat-column drag. The UI reports the pointer travel; the app keeps the
+/// start width (a rebuild per frame must not lose it) and previews/commits the new width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnDrag {
+    pub side: ColumnSide,
+    pub travel: f32,
+    pub cancelled: bool,
+    pub done: bool,
+}
+
 /// Whether the session has a turn open (`activeTurn`).
 pub fn turn_active(state: &acp::State, session_id: &str) -> bool {
     state.sessions.get(session_id).is_some_and(|s| s.active_turn)
@@ -430,6 +465,7 @@ pub fn transcript<S: 'static>(
     t: &'static Tokens,
     state: &S,
     session_id: &str,
+    column_width: f32,
     lenses: Lenses<S>,
     hooks: Hooks<S>,
 ) -> El {
@@ -449,6 +485,7 @@ pub fn transcript<S: 'static>(
     }
     let count = rows.len();
     let away = (lenses.reader)(state).is_away(session_id);
+    let resize_column = hooks.resize_chat_column.clone();
     let ctx = Rc::new(Ctx { t, session: session_id.to_owned(), rows, lenses, hooks });
     let (keys, build, visible) = (ctx.clone(), ctx.clone(), ctx.clone());
     let sources = std::rc::Rc::new(message_sources(messages));
@@ -468,8 +505,6 @@ pub fn transcript<S: 'static>(
             (lenses.select)(s, &selecting, selected);
         })
         .w_full()
-        .max_w(COLUMN_MAX_W)
-        .self_center()
         .growth(GrowthSpec::default())
         .virtual_rows(
             count,
@@ -510,6 +545,7 @@ pub fn transcript<S: 'static>(
             .a11y_hidden();
         if top { e.pin(Some(0.0), Some(0.0), Some(0.0), None) } else { e.pin(Some(0.0), None, Some(0.0), Some(0.0)) }
     };
+    let column = column_width_box(t, session_id, column_width, resize_column, list);
     let session = session_id.to_owned();
     let frame = el()
         .key(format!("chat-transcript-{session_id}"))
@@ -534,11 +570,61 @@ pub fn transcript<S: 'static>(
                     }
                     changed
                 })
-                .child(col().w_full().pt(LIST_PADDING_Y).pb(LIST_PADDING_Y).child(list)),
+                .child(col().w_full().pt(LIST_PADDING_Y).pb(LIST_PADDING_Y).child(column)),
         )
         .child(fade(true))
         .child(fade(false));
     if away { frame.child(scroll_to_latest::<S>(t, session_id)) } else { frame }
+}
+
+/// The reading column: `list` capped at `width` and centred, with a drag handle on each edge.
+/// `w_full().max_w(width)` is the CSS `min(var(--chat-column), 100%)`: a narrower pane (a
+/// split, the side panel, a small window) compresses the column without changing the stored
+/// width. The handles report their drag to the app, which previews and commits the width.
+fn column_width_box<S: 'static>(
+    t: &'static Tokens,
+    session_id: &str,
+    width: f32,
+    resize: Option<Rc<dyn Fn(&mut S, ColumnDrag)>>,
+    list: El,
+) -> El {
+    let handle = |side: ColumnSide| -> El {
+        let Some(resize) = resize.clone() else { return el() };
+        let (key, label) = match side {
+            ColumnSide::Left => ("chat-column-handle-left", "Resize chat column (left)"),
+            ColumnSide::Right => ("chat-column-handle-right", "Resize chat column (right)"),
+        };
+        let mut e = row()
+            .key(format!("{key}-{session_id}"))
+            .role("separator")
+            .label(label)
+            .w(8.0)
+            .center()
+            .cursor(Cursor::ResizeColumn)
+            .child(el().w(1.0).h_full().fill(t.colors.border))
+            .on_drag(move |s: &mut S, d: &mut Drag, _tx: &mut rune::Tx| {
+                let done = d.phase == Phase::Up;
+                if matches!(d.phase, Phase::Down | Phase::Move) || done {
+                    resize(
+                        s,
+                        ColumnDrag { side, travel: d.dx, cancelled: d.cancelled(), done },
+                    );
+                }
+            });
+        e = match side {
+            ColumnSide::Left => e.pin(Some(-4.0), Some(0.0), None, Some(0.0)),
+            ColumnSide::Right => e.pin(None, Some(0.0), Some(-4.0), Some(0.0)),
+        };
+        e
+    };
+    col()
+        .key(format!("chat-column-{session_id}"))
+        .w_full()
+        .max_w(width)
+        .self_center()
+        .child(list)
+        .child(handle(ColumnSide::Left))
+        .child(handle(ColumnSide::Right))
 }
 
 /// `MessageScrollerButton`: a round arrow centred over the transcript's bottom that scrolls

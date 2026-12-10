@@ -25,6 +25,9 @@ mod tests;
 /// More SVG than a logo can need; the decoder's byte and pixel caps still apply.
 pub const MAX_ICON_BYTES: usize = 256 * 1024;
 
+/// Largest stored raster avatar string (the React picker emits a 128px WebP/PNG).
+pub const MAX_RASTER_ICON_BYTES: usize = 64 * 1024;
+
 /// The memo tables are content-keyed, so entries stay correct across overlay
 /// swaps and agent renames. The caps bound them; a full table starts over
 /// rather than growing without end, and reparsing a dropped entry is cheap.
@@ -362,6 +365,52 @@ fn local_urls_only(value: &str) -> bool {
     true
 }
 
+/// A stored raster avatar: `data:image/(png|jpeg|webp);base64,...` under the cap.
+#[must_use]
+pub fn raster_data_uri(icon: &str) -> Option<&str> {
+    let rest = icon.strip_prefix("data:image/")?;
+    let (mime, b64) = rest.split_once(";base64,")?;
+    if !matches!(mime, "png" | "jpeg" | "webp")
+        || b64.is_empty()
+        || icon.len() > MAX_RASTER_ICON_BYTES
+    {
+        return None;
+    }
+    if !b64.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
+        return None;
+    }
+    Some(icon)
+}
+
+/// Build a raster avatar data URI from encoded image bytes (`raster_data_uri` rules apply).
+#[must_use]
+pub fn raster_uri_from_bytes(mime: &str, bytes: &[u8]) -> Option<String> {
+    use base64::Engine;
+    if !matches!(mime, "png" | "jpeg" | "webp") || bytes.is_empty() {
+        return None;
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let uri = format!("data:image/{mime};base64,{encoded}");
+    raster_data_uri(&uri).map(str::to_owned)
+}
+
+/// The bytes behind a raster avatar data URI.
+fn raster_bytes(icon: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let rest = raster_data_uri(icon)?.strip_prefix("data:image/")?;
+    let (_, b64) = rest.split_once(";base64,")?;
+    base64::engine::general_purpose::STANDARD.decode(b64).ok()
+}
+
+/// `normalizeAgentIconValue`: a sanitized SVG, or a raster avatar data URI.
+#[must_use]
+pub fn normalize_icon(icon: &str) -> Option<String> {
+    if icon.starts_with("data:image/") {
+        return raster_data_uri(icon).map(str::to_owned);
+    }
+    sanitize_svg(icon)
+}
+
 fn strip_root_dimensions(svg: &str, start: usize) -> Option<String> {
     let bytes = svg.as_bytes();
     if !bytes.get(start..start + 4)?.eq_ignore_ascii_case(b"<svg") {
@@ -554,14 +603,14 @@ impl AgentIcons {
     /// Resolution whose custom-icon validity checks go through the content-keyed
     /// memo: the first frame parses, later frames only hash the text for the lookup.
     fn resolve_memoized<'a>(&self, input: AgentIconInput<'a>) -> ResolvedAgentIcon {
-        resolve_validating(&self.catalog, input, |icon| self.valid_svg(icon))
+        resolve_validating(&self.catalog, input, |icon| self.valid_icon(icon))
     }
 
-    fn valid_svg(&self, raw: &str) -> bool {
+    fn valid_icon(&self, raw: &str) -> bool {
         if let Some(valid) = self.valid.borrow().get(raw) {
             return *valid;
         }
-        let valid = sanitize_svg(raw).is_some();
+        let valid = normalize_icon(raw).is_some();
         let mut memo = self.valid.borrow_mut();
         if memo.len() >= VALID_MEMO_CAP {
             memo.clear();
@@ -611,6 +660,25 @@ impl AgentIcons {
 
     fn view_with(&self, resolved: &ResolvedAgentIcon, size: f32, scale: f32, fallback_colour: Color, dark: bool, fallback: impl FnOnce() -> El) -> El {
         if let Some((raw, cache)) = resolved.svg.as_ref().zip(self.cache.as_ref()) {
+            // A raster avatar decodes straight from its bytes; no SVG preparation
+            // or recolouring applies.
+            if raw.starts_with("data:image/") {
+                let Some(bytes) = raster_bytes(raw) else { return fallback() };
+                let image = cache.load(bytes);
+                if image.is_ready() && image.error().is_none() {
+                    return el()
+                        .size(size, size)
+                        .shrink()
+                        .a11y_hidden()
+                        .pixels_fit(image.pixels(), SurfaceFit::Fit);
+                }
+                return el()
+                    .size(size, size)
+                    .shrink()
+                    .a11y_hidden()
+                    .child(fallback())
+                    .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(image.pixels(), SurfaceFit::Fit));
+            }
             if let Some(prepared) = self.prepared_bytes(raw, resolved.brand_color.as_ref(), fallback_colour, dark, scale) {
                 let image = cache.svg(prepared, size, scale);
                 if image.is_ready() && image.error().is_none() {

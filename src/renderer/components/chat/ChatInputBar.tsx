@@ -696,7 +696,7 @@ export function ChatInputBar({
       <div
         className={cn(
           'relative mx-auto w-full',
-          startScreen ? CHAT_START_COLUMN_CLASS : 'max-w-3xl'
+          startScreen ? CHAT_START_COLUMN_CLASS : 'chat-column'
         )}
       >
         {slashOpen && (

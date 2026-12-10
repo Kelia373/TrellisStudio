@@ -49,6 +49,27 @@ fn a_falsy_record_reads_as_a_first_run() {
 }
 
 #[test]
+fn region_font_sizes_default_and_clamp_to_the_wheel_bounds() {
+    let state = loaded(json!({}));
+    assert_eq!(state.get("chatFontSize"), &json!(14));
+    assert_eq!(state.get("explorerFontSize"), &json!(13));
+    assert_eq!(state.get("editorFontSize"), &json!(13));
+    assert_eq!(state.get("sidebarFontSize"), &json!(12));
+    assert_eq!(state.get("terminalFontSize"), &json!(14));
+
+    let state = loaded(json!({
+        "chatFontSize": 99,
+        "explorerFontSize": 2,
+        "editorFontSize": 15.6,
+        "sidebarFontSize": "big"
+    }));
+    assert_eq!(state.get("chatFontSize"), &json!(28));
+    assert_eq!(state.get("explorerFontSize"), &json!(10));
+    assert_eq!(state.get("editorFontSize"), &json!(16));
+    assert_eq!(state.get("sidebarFontSize"), &json!(12), "a non-number falls back");
+}
+
+#[test]
 fn a_newer_choice_voids_the_boot_reads_window() {
     let mut state = loaded(json!({ "appearanceMode": "dark" }));
     step(&mut state, Event::SetAgentIdleWindow(json!(900)));

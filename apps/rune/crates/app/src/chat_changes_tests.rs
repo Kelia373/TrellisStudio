@@ -173,6 +173,49 @@ fn ctrl_l(rt: &mut Runtime<State>) -> bool {
     handled
 }
 
+fn ctrl_c(rt: &mut Runtime<State>) -> bool {
+    let mac = rt.state.shortcuts.platform.mac;
+    let mods = if mac { rune::Mods { cmd: true, ..rune::Mods::default() } } else { rune::Mods { ctrl: true, cmd: true, ..rune::Mods::default() } };
+    let mut handled = false;
+    rt.update_if(|s, tx| {
+        handled = crate::keys::on_key(s, &rune::KeyEvent { key: rune::Key::Command('c'), mods }, tx);
+        handled
+    });
+    handled
+}
+
+#[test]
+fn ctrl_c_copies_the_selection_to_the_clipboard_and_keeps_it() {
+    let mut rt = changed_chat();
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    select(&mut rt, "fn main() {}");
+    assert!(ctrl_c(&mut rt));
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("fn main() {}"));
+    assert!(rt.state.chat.selection.held.is_some(), "the selection stays for Add to context");
+    assert!(rt.state.can_add_selection(None), "it can still be added afterwards");
+    assert!(ctrl_c(&mut rt), "a second press copies the same live selection again");
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("fn main() {}"));
+}
+
+#[test]
+fn copy_uses_the_same_focus_rule_as_add() {
+    let mut rt = changed_chat();
+    select(&mut rt, "quoted");
+    let field = format!("{}-field", Host::Chat(CHAT.into()).key());
+    assert!(rt.state.can_copy_selection(None));
+    assert!(rt.state.can_copy_selection(Some(&field)), "the chat's own composer");
+    assert!(rt.state.can_copy_selection(Some("chat-scroll-chat-1")), "its transcript");
+    assert!(!rt.state.can_copy_selection(Some("editor-pane-1")), "an editor keeps its Ctrl+C");
+    assert!(!rt.state.can_copy_selection(Some("tool-strip-changes")), "the tool strip is not the transcript");
+}
+
+#[test]
+fn ctrl_c_passes_on_when_nothing_is_selected() {
+    let mut rt = changed_chat();
+    assert!(!ctrl_c(&mut rt));
+}
+
 #[test]
 fn switching_to_another_chat_lets_the_selection_go() {
     let mut rt = changed_chat();

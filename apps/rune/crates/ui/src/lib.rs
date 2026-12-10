@@ -33,6 +33,7 @@ pub mod paint;
 pub mod settings;
 pub mod shell;
 pub mod terminal;
+pub mod region_fonts;
 pub mod type_;
 pub mod viewers;
 pub mod workspace;

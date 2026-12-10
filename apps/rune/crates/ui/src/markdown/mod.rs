@@ -45,7 +45,7 @@ pub use fences::{PLAN_LANGUAGE, agent_prose, normalize_plan_fence_boundary, stri
 pub use highlight::{highlighter, recut};
 pub use links::{FILE_SCHEME, LinkTarget, classify, find_paths, link_file_paths};
 pub use segments::{Segment, segments};
-pub use style::{markdown_style, syntax_colour, syntax_theme};
+pub use style::{markdown_style, markdown_style_scaled, syntax_colour, syntax_theme};
 pub use table::{TABLE_ZOOM, ZoomedTable, table_zoom};
 
 use crate::type_::mono;
@@ -72,6 +72,10 @@ pub struct Hooks<S> {
     pub link_chips: Option<LinkChips>,
     /// Rendered-message report for link scanning. Chat transcripts set it.
     pub link_scan: Option<LinkScan>,
+    /// The chat region's font size in px (`chatFontSize`), so Markdown scales with Ctrl+wheel.
+    pub font_size: f32,
+    /// A drag on the chat reading column's edges; the app previews and commits the width.
+    pub resize_chat_column: Option<Rc<dyn Fn(&mut S, crate::chat::ColumnDrag)>>,
 }
 
 impl<S> Clone for Hooks<S> {
@@ -82,6 +86,8 @@ impl<S> Clone for Hooks<S> {
             images: self.images.clone(),
             link_chips: self.link_chips.clone(),
             link_scan: self.link_scan.clone(),
+            font_size: self.font_size,
+            resize_chat_column: self.resize_chat_column.clone(),
         }
     }
 }
@@ -94,6 +100,8 @@ impl<S> Default for Hooks<S> {
             images: Rc::new(|_| None),
             link_chips: None,
             link_scan: None,
+            font_size: 14.0,
+            resize_chat_column: None,
         }
     }
 }
@@ -138,16 +146,17 @@ pub fn prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bo
 /// `thoughtMarkdown`.
 pub fn thought_prose<S: 'static>(t: &'static Tokens, key: &str, raw: &str, streaming: bool, hooks: &Hooks<S>) -> El {
     let c = &t.colors;
-    let body = crate::type_::sans(12.0, 400.0, 16.0);
-    let heading = crate::type_::sans(12.0, 600.0, 16.0);
-    let style = markdown_style(t)
+    let scale = hooks.font_size / 14.0;
+    let body = crate::type_::sans(12.0 * scale, 400.0, 16.0 * scale);
+    let heading = crate::type_::sans(12.0 * scale, 600.0, 16.0 * scale);
+    let style = markdown_style_scaled(t, scale)
         .text(c.muted_foreground)
         .body_font(body)
         .heading_font(1, heading)
         .heading_font(2, heading)
         .heading_font(3, heading)
         .inline_code_bg(c.muted.alpha(0.45))
-        .code_block_font(crate::type_::mono(12.0, 400.0, 16.0))
+        .code_block_font(crate::type_::mono(12.0 * scale, 400.0, 16.0 * scale))
         .code_block_text(c.muted_foreground)
         .table_font(body);
     let md = markdown(t, link_file_paths(raw), streaming, hooks).render(&style);
@@ -202,7 +211,7 @@ pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: b
 }
 
 fn prose_run<S: 'static>(t: &'static Tokens, src: String, live: Live, hooks: &Hooks<S>) -> El {
-    let mut style = markdown_style(t);
+    let mut style = markdown_style_scaled(t, hooks.font_size / 14.0);
     if hooks.link_chips.is_some() {
         style = style.link_icons(14.0, 4.0);
     }

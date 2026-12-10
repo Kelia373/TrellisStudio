@@ -158,7 +158,7 @@ export function PlanPanel({
         >
           <div className={cn(CHAT_GUTTER_X, STATUS_RAIL_GUTTER_X, 'py-2')}>
             <section
-              className="mx-auto w-full max-w-3xl overflow-hidden rounded-lg bg-card/30 ring-1 ring-border/50"
+              className="chat-column overflow-hidden rounded-lg bg-card/30 ring-1 ring-border/50"
               aria-label="Execution plan"
             >
               <button

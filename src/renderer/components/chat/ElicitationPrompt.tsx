@@ -182,7 +182,7 @@ export function ElicitationPrompt({
       data-testid="elicitation-prompt"
       data-approval-prompt={`elicitation:${request.requestId}`}
     >
-      {/* Composer-surface chrome (rounded-2xl border bg-card, max-w-3xl): the
+      {/* Composer-surface chrome (rounded-2xl border bg-card, chat-column): the
           composer morphs into the question dialog rather than surfacing a
           separate warning-tinted notice. */}
       <section
@@ -190,11 +190,7 @@ export function ElicitationPrompt({
           questionShaped ? questionHeadingId : `elicitation-title-${request.requestId}`
         }
         aria-live="polite"
-        className={cn(
-          'mx-auto w-full max-w-3xl',
-          PROMPT_PANEL_CLASS,
-          !questionShaped && 'px-3.5 py-3 sm:px-4'
-        )}
+        className={cn('chat-column', PROMPT_PANEL_CLASS, !questionShaped && 'px-3.5 py-3 sm:px-4')}
       >
         {questionShaped ? (
           <ElicitationQuestions

@@ -42,6 +42,9 @@ import {
   LANGUAGE_OPTIONS,
   LINK_OPEN_MODE_OPTIONS,
   type LinkOpenMode,
+  REGION_FONT_SIZE_MAX,
+  REGION_FONT_SIZE_MIN,
+  type RegionFontSettingKey,
   UI_ZOOM_DEFAULT,
   UI_ZOOM_MAX,
   UI_ZOOM_MIN,
@@ -65,11 +68,92 @@ export function PreferencesSection(): React.JSX.Element {
   return (
     <SettingsSection id="preferences">
       <AppearanceGroup />
+      <RegionFontSizeGroup />
       <NotificationsGroup />
       {canOpenInTroupeBrowser() && <LinksGroup />}
       <EditorGroup />
       <NewProjectsGroup />
     </SettingsSection>
+  )
+}
+
+const REGION_FONT_ROWS: ReadonlyArray<{
+  settingKey: RegionFontSettingKey
+  slug: string
+  label: string
+  description: string
+}> = [
+  {
+    settingKey: 'chatFontSize',
+    slug: 'chat-font-size',
+    label: 'Chat text size',
+    description: 'Chat transcript and Markdown text.'
+  },
+  {
+    settingKey: 'explorerFontSize',
+    slug: 'explorer-font-size',
+    label: 'File explorer text size',
+    description: 'File tree rows and folders.'
+  },
+  {
+    settingKey: 'editorFontSize',
+    slug: 'editor-font-size',
+    label: 'Editor text size',
+    description: 'Code editor font size.'
+  },
+  {
+    settingKey: 'sidebarFontSize',
+    slug: 'sidebar-font-size',
+    label: 'Sidebar text size',
+    description: 'Projects and chats in the sidebar.'
+  }
+]
+
+function RegionFontSizeGroup(): React.JSX.Element {
+  const t = useT()
+  return (
+    <SettingsGroup
+      title={t('Text sizes')}
+      description={t('Per-area text size. Ctrl+wheel over an area changes it; Ctrl+0 resets it.')}
+    >
+      <SettingsCard>
+        {REGION_FONT_ROWS.map((row) => (
+          <RegionFontRow key={row.settingKey} {...row} />
+        ))}
+      </SettingsCard>
+    </SettingsGroup>
+  )
+}
+
+function RegionFontRow({
+  settingKey,
+  slug,
+  label,
+  description
+}: {
+  settingKey: RegionFontSettingKey
+  slug: string
+  label: string
+  description: string
+}): React.JSX.Element {
+  const t = useT()
+  const updateSetting = useUpdateAppSetting()
+  const value = useAppSettingsStore((state) => state.settings[settingKey])
+  return (
+    <SettingsRow id={rowId(slug)} label={t(label)} describes={slug} description={t(description)}>
+      <SettingsStepper
+        role="group"
+        aria-label={t(label)}
+        aria-describedby={settingsDescriptionId(slug)}
+        value={value}
+        min={REGION_FONT_SIZE_MIN}
+        max={REGION_FONT_SIZE_MAX}
+        onValueChange={(next) => updateSetting(settingKey, next)}
+        format={(next) => `${next} px`}
+        decrementLabel={t('Decrease text size')}
+        incrementLabel={t('Increase text size')}
+      />
+    </SettingsRow>
   )
 }
 

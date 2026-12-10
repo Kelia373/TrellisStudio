@@ -35,7 +35,9 @@ export const SHELL_LAYOUT_BOUNDS = {
   railWidth: { min: 180, max: 360, default: 248 },
   sidePanelWidth: { min: 220, max: 560, default: 340 },
   sshSectionHeight: { min: 48, max: 400, default: 140 },
-  gitHistoryDetailWidth: { min: 320, max: 560, default: 400 }
+  gitHistoryDetailWidth: { min: 320, max: 560, default: 400 },
+  /** The chat reading column; the rendered width clamps again to the pane. */
+  chatColumnWidth: { min: 400, max: 1200, default: 768 }
 } as const satisfies Record<string, ShellLayoutBounds>
 
 export interface ShellLayoutRecord {
@@ -47,6 +49,8 @@ export interface ShellLayoutRecord {
   sshSectionVisible: boolean
   sshSectionHeight: number
   gitHistoryDetailWidth: number
+  /** User preference for the chat reading column (px); auto-clamped to the pane. */
+  chatColumnWidth: number
   lastColumnTabByProject: Record<string, ShellLastColumnTab>
   /** Normalized working-copy path (a key, not a cwd) per project. */
   worktreePickByProject: Record<string, string>
@@ -65,6 +69,7 @@ export function defaultShellLayoutRecord(): ShellLayoutRecord {
     sshSectionVisible: true,
     sshSectionHeight: SHELL_LAYOUT_BOUNDS.sshSectionHeight.default,
     gitHistoryDetailWidth: SHELL_LAYOUT_BOUNDS.gitHistoryDetailWidth.default,
+    chatColumnWidth: SHELL_LAYOUT_BOUNDS.chatColumnWidth.default,
     lastColumnTabByProject: {},
     worktreePickByProject: {},
     chatsHiddenByProject: {}
@@ -131,6 +136,7 @@ export function sanitizeShellLayout(raw: unknown): ShellLayoutRecord {
       raw.gitHistoryDetailWidth,
       SHELL_LAYOUT_BOUNDS.gitHistoryDetailWidth
     ),
+    chatColumnWidth: clampToBounds(raw.chatColumnWidth, SHELL_LAYOUT_BOUNDS.chatColumnWidth),
     lastColumnTabByProject: sanitizeMap(raw.lastColumnTabByProject, isShellLastColumnTab),
     worktreePickByProject: sanitizeMap(raw.worktreePickByProject, isNonEmptyString),
     chatsHiddenByProject: sanitizeMap(raw.chatsHiddenByProject, isTrue)

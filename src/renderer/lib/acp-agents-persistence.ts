@@ -9,7 +9,9 @@
 
 import { PersistenceKeys } from '@shared/types/persistence.types'
 import type { AgentConfig } from '@/lib/acp-api'
+import { normalizeAgentIconValue } from '@/lib/agents/sanitize-agent-icon'
 import { persistenceApi } from '@/lib/api'
+import { STORE_VALUE_MAX_BYTES, storedValueBytes } from '@/lib/persistence-trim'
 
 /** A persisted agent config carries a stable local id. */
 export interface StoredAgentConfig extends AgentConfig {
@@ -106,7 +108,10 @@ export function normalizeAgentConfigs(data: unknown): StoredAgentConfig[] {
       Object.values(cfg.env).every((v) => typeof v === 'string')
         ? (cfg.env as Record<string, string>)
         : {}
-    const icon = typeof cfg.icon === 'string' ? cfg.icon : undefined
+    const icon =
+      typeof cfg.icon === 'string' && normalizeAgentIconValue(cfg.icon) !== null
+        ? cfg.icon
+        : undefined
     return {
       ...cfg,
       id,
@@ -146,6 +151,14 @@ export async function saveAgentConfigs(list: StoredAgentConfig[]): Promise<void>
         )
       }
     }
+  }
+  // `acp/agents` is one whole-list LWW value with a fixed host cap. Icons are
+  // inline, so a raster avatar that pushes the list over the cap must fail
+  // loudly instead of being silently dropped by the store.
+  if (storedValueBytes(list) > STORE_VALUE_MAX_BYTES) {
+    throw new Error(
+      `The agent list is too large (max ${Math.round(STORE_VALUE_MAX_BYTES / 1024)}KB). Remove an agent or use a smaller avatar.`
+    )
   }
   const res = await persistenceApi.write(PersistenceKeys.acpAgents, list)
   if (!res.success) {

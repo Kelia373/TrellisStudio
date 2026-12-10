@@ -208,6 +208,14 @@ vi.mock('@/lib/api', () => ({
 }))
 
 vi.mock('@/stores/app-settings-store', () => ({
+  // `useRegionFontZoom` (terminal region) reads the setting and writes on Ctrl+wheel.
+  useAppSettingsStore: Object.assign(
+    (selector?: (state: { settings: Record<string, unknown> }) => unknown) => {
+      const state = { settings: { terminalFontSize: 14, updateSetting: () => {} } }
+      return selector ? selector(state) : state
+    },
+    { getState: () => ({ settings: { terminalFontSize: 14, updateSetting: () => {} } }) }
+  ),
   useTerminalFontFamily: vi.fn(() => 'JetBrains Mono, monospace'),
   useTerminalFontSize: vi.fn(() => 14),
   useTerminalBufferSize: vi.fn(() => 10000),

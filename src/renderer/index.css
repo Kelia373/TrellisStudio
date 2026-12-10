@@ -1648,6 +1648,16 @@
     }
   }
 
+  /* The chat reading column. One width preference (`--chat-column`, set on the
+     chat root) serves prose, composer and prompt cards; `min(..., 100%)`
+     compresses it to the pane, so a split pane or a narrower window shrinks the
+     column without rewriting the preference. */
+  .chat-column {
+    width: 100%;
+    max-width: min(var(--chat-column, 48rem), 100%);
+    margin-inline: auto;
+  }
+
   .chat-streamdown {
     min-width: 0;
     overflow-wrap: anywhere;
@@ -1808,13 +1818,45 @@
     height: 0.875rem;
     flex-shrink: 0;
   }
+  /* Natural width: a 2–4 column table fits the reply width and wraps instead
+     of forcing a horizontal scrollbar (`max-content` was the old culprit). */
   .chat-streamdown [data-streamdown="table"] {
-    min-width: max-content;
+    min-width: 100%;
+    table-layout: auto;
     font-size: 0.875rem;
   }
   .chat-streamdown [data-streamdown="table"] th {
     background: oklch(var(--muted) / 0.35);
     font-weight: 600;
+  }
+  .chat-streamdown [data-streamdown="table"] tbody tr:hover {
+    background: var(--row-hover);
+  }
+  /* Overflow hints: only a table wider than the column scrolls sideways. */
+  .table-scroll-shell {
+    position: relative;
+  }
+  .table-fade {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.25rem;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--duration-quick, 150ms) ease-out;
+  }
+  .table-fade-start {
+    left: 0;
+    background: linear-gradient(to right, oklch(var(--background)), transparent);
+  }
+  .table-fade-end {
+    right: 0;
+    background: linear-gradient(to left, oklch(var(--background)), transparent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .table-fade {
+      transition: none;
+    }
   }
 
   /* GitHub issue and PR bodies: long-form markdown written for github.com.
@@ -2170,12 +2212,32 @@
     box-decoration-break: clone;
   }
 
-  /* Table cells: tighter padding for compact rows. */
+  /* Table cells: wrap long Chinese text and inline identifiers, read from the
+     top of a multi-line cell, and keep GFM `:---:` / `---:` alignment. */
   .chat-streamdown [data-streamdown="table"] th,
   .chat-streamdown [data-streamdown="table"] td {
     border-color: oklch(var(--border) / 0.45);
     padding: 0.3rem 0.5rem;
-    text-align: left;
+    vertical-align: top;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .chat-streamdown [data-streamdown="table"] th:not([align]),
+  .chat-streamdown [data-streamdown="table"] td:not([align]) {
+    text-align: start;
+  }
+  .chat-streamdown [data-streamdown="table"] th[align="center"],
+  .chat-streamdown [data-streamdown="table"] td[align="center"] {
+    text-align: center;
+  }
+  .chat-streamdown [data-streamdown="table"] th[align="right"],
+  .chat-streamdown [data-streamdown="table"] td[align="right"] {
+    text-align: right;
+  }
+  .chat-streamdown [data-streamdown="table"] th code,
+  .chat-streamdown [data-streamdown="table"] td code {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 
