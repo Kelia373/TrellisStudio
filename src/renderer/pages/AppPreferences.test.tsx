@@ -615,6 +615,14 @@ describe.each([
     renderPage()
 
     const toggle = await findSwitch()
+    // Other mounts in this file can log on their own; this claim is about the
+    // toggle's own boundary entry, one per toggle.
+    const screenReaderLogs = (): unknown[][] =>
+      mockLogFrontendError.mock.calls.filter(
+        ([entry]) =>
+          (entry as { source?: string } | undefined)?.source ===
+          'AppPreferences.terminalScreenReaderMode'
+      )
     fireEvent.click(toggle)
 
     await waitFor(() => {
@@ -626,9 +634,9 @@ describe.each([
       expect.objectContaining({ terminalScreenReaderMode: true })
     )
     await waitFor(() => {
-      expect(mockLogFrontendError).toHaveBeenCalledTimes(1)
+      expect(screenReaderLogs()).toHaveLength(1)
     })
-    expect(mockLogFrontendError).toHaveBeenLastCalledWith(
+    expect(screenReaderLogs().at(-1)?.[0]).toEqual(
       expect.objectContaining({
         level: 'info',
         source: 'AppPreferences.terminalScreenReaderMode',
@@ -647,9 +655,9 @@ describe.each([
       expect.objectContaining({ terminalScreenReaderMode: false })
     )
     await waitFor(() => {
-      expect(mockLogFrontendError).toHaveBeenCalledTimes(2)
+      expect(screenReaderLogs()).toHaveLength(2)
     })
-    expect(mockLogFrontendError).toHaveBeenLastCalledWith(
+    expect(screenReaderLogs().at(-1)?.[0]).toEqual(
       expect.objectContaining({
         level: 'info',
         source: 'AppPreferences.terminalScreenReaderMode',
