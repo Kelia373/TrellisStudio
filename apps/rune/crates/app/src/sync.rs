@@ -456,6 +456,8 @@ impl State {
                 crate::host::Fetch::Mcp(effect) => self.mcp_fetched(*effect, result),
                 crate::host::Fetch::McpPoll(url) => self.mcp_polled(&url, result),
                 crate::host::Fetch::SecretSet => self.secret_set_fetched(result),
+                crate::host::Fetch::McpImportPreview => self.mcp_import_previewed(result),
+                crate::host::Fetch::McpImportCommit => self.mcp_import_committed(result),
                 crate::host::Fetch::BugReport(step) => self.bug_report_fetched(step, result),
                 crate::host::Fetch::About(tag) => self.about_fetched(tag, result),
                 crate::host::Fetch::Catalog(tag) => self.catalog_fetched(tag, result),

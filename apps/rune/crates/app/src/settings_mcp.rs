@@ -52,10 +52,35 @@ impl Action {
     }
 }
 
+/// One server another CLI configured, as the import panel lists it.
+pub struct ImportRow {
+    pub name: String,
+    pub source: String,
+    pub transport: String,
+    pub target: String,
+    /// The env/header names that move into the vault when it is imported.
+    pub sensitive: Vec<String>,
+    /// Troupe already has a server with this name.
+    pub duplicate: bool,
+}
+
+/// The import panel: what the host found in other CLIs, and what to copy in.
+#[derive(Default)]
+pub struct ImportUi {
+    pub loading: bool,
+    pub servers: Vec<ImportRow>,
+    /// Files that exist but could not be read, with a value-free reason.
+    pub skipped: Vec<(String, String)>,
+    pub selected: std::collections::BTreeSet<usize>,
+    pub committing: bool,
+}
+
 #[derive(Default)]
 pub struct McpUi {
     /// The server whose detail page is open.
     pub detail: Option<String>,
+    /// The import panel, while it shows.
+    pub import: Option<ImportUi>,
     /// A form save waiting on the vault: each value marked Encrypt is written
     /// first, then the server saves with `${NAME}` in its place.
     pub secret_save: Option<crate::settings_mcp_dialog::SecretSave>,
@@ -89,6 +114,29 @@ pub struct McpUi {
 
 fn glyph(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).expect("bundled icon")
+}
+
+/// One server of an import preview reply, or `None` when it has no name.
+fn import_row(server: &Value) -> Option<ImportRow> {
+    let name = server.get("name").and_then(Value::as_str)?.to_owned();
+    let source = server.get("source").and_then(Value::as_str)?.to_owned();
+    let transport = server.get("transport").and_then(Value::as_str).unwrap_or("stdio").to_owned();
+    let target = match server.get("url").and_then(Value::as_str) {
+        Some(url) => url.to_owned(),
+        None => {
+            let mut parts: Vec<String> = server.get("command").and_then(Value::as_str).map(str::to_owned).into_iter().collect();
+            parts.extend(server.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+            parts.join(" ")
+        }
+    };
+    let sensitive = ["env", "headers"]
+        .iter()
+        .flat_map(|field| server.get(*field).and_then(Value::as_array).into_iter().flatten())
+        .filter(|pair| pair.get("sensitive").and_then(Value::as_bool) == Some(true) && pair.get("hasValue").and_then(Value::as_bool) == Some(true))
+        .filter_map(|pair| pair.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let duplicate = server.get("duplicateOf").and_then(Value::as_str).is_some();
+    Some(ImportRow { name, source, transport, target, sensitive, duplicate })
 }
 
 fn tone(t: Tone) -> StatusTone {
@@ -199,6 +247,81 @@ impl State {
         self.mcp_ui.registry_step = false;
     }
 
+    /// The import panel opened: ask the host what the other CLIs configured.
+    pub(crate) fn open_mcp_import(&mut self) {
+        self.mcp_ui.import = Some(ImportUi { loading: true, ..ImportUi::default() });
+        self.mcp_post("/mcp-servers/import-preview", json!({ "paths": [] }), crate::host::Fetch::McpImportPreview);
+    }
+
+    /// The preview answered: the servers to pick from, each importable one selected.
+    pub(crate) fn mcp_import_previewed(&mut self, result: Result<Value, client::http::HttpError>) {
+        let Some(import) = &mut self.mcp_ui.import else { return };
+        import.loading = false;
+        let Ok(reply) = result else {
+            log::warn!("[settings.McpServersSettings] MCP import preview failed");
+            self.mcp_ui.import = None;
+            self.toast_error("Could not read the MCP servers other apps configured.", "");
+            return;
+        };
+        let rows: Vec<ImportRow> = reply["servers"].as_array().map(|servers| servers.iter().filter_map(import_row).collect()).unwrap_or_default();
+        import.selected = rows.iter().enumerate().filter(|(_, row)| !row.duplicate).map(|(i, _)| i).collect();
+        import.skipped = reply["skipped"].as_array().map(|files| {
+            files.iter().filter_map(|file| Some((file.get("path")?.as_str()?.to_owned(), file.get("reason")?.as_str()?.to_owned()))).collect()
+        }).unwrap_or_default();
+        import.servers = rows;
+    }
+
+    /// The user picked or unpicked one previewed server.
+    pub(crate) fn mcp_import_toggle(&mut self, index: usize) {
+        let Some(import) = &mut self.mcp_ui.import else { return };
+        if !import.selected.insert(index) {
+            import.selected.remove(&index);
+        }
+    }
+
+    /// Import the picked servers. The host moves their credentials into the vault.
+    pub(crate) fn mcp_import_commit(&mut self) {
+        let Some(import) = &mut self.mcp_ui.import else { return };
+        let picks: Vec<Value> = import
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| import.selected.contains(i))
+            .map(|(_, row)| json!({ "source": row.source, "name": row.name }))
+            .collect();
+        if picks.is_empty() {
+            return;
+        }
+        import.committing = true;
+        self.mcp_post("/mcp-servers/import", json!({ "servers": picks }), crate::host::Fetch::McpImportCommit);
+    }
+
+    /// The import answered: say what landed and read the registry again.
+    pub(crate) fn mcp_import_committed(&mut self, result: Result<Value, client::http::HttpError>) {
+        if self.mcp_ui.import.is_none() {
+            return;
+        }
+        let added: Vec<String> = result.as_ref().ok().and_then(|reply| reply.as_array()).map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+        if result.is_err() || added.is_empty() {
+            log::warn!("[settings.McpServersSettings] MCP import stored nothing");
+            if let Some(import) = &mut self.mcp_ui.import {
+                import.committing = false;
+            }
+            self.toast_error("Nothing was imported. The servers may already be in Troupe.", "");
+            return;
+        }
+        self.mcp_ui.import = None;
+        let n = added.len();
+        self.toasts.push(
+            self.now,
+            ui::overlay::ToastKind::Success,
+            format!("Imported {n} MCP server{}", if n == 1 { "" } else { "s" }),
+            Some("Open chats keep their tools. Start a new chat to use these servers."),
+        );
+        self.mcp_ui.probed = None;
+        self.acp_step(Event::LoadMcpServers(Vec::new()));
+    }
+
     /// The page's write landed.
     pub(crate) fn mcp_action_landed(&mut self, action: Action) {
         self.mcp_dialog_settled();
@@ -276,7 +399,19 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
             .key("add-server")
             .on_press(|s: &mut State| s.open_mcp_add())
     };
+    let import = || {
+        Button::new("Import from another app")
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Xs)
+            .disabled(!s.chat.acp.mcp_servers_loaded)
+            .build(t)
+            .key("import-open")
+            .on_press(|s: &mut State| s.open_mcp_import())
+    };
     let later = crate::mcp_catalog::browser(s, t, phone);
+    if s.mcp_ui.import.is_some() {
+        return vec![import_section(s, t), later];
+    }
     if servers.is_empty() {
         let empty = empty_state(
             t,
@@ -284,9 +419,8 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
             "Server",
             "No MCP servers yet",
             "Add a stdio, HTTP, or SSE server, or install one from the catalog below. New agent chats can then use its tools.",
-            Some(add()),
-        );
-        return vec![section(t, "mcp-added", Heading { title: "Added", ..Heading::default() }, Layout::Stacked, vec![], vec![empty]), later];
+            Some(row().gap(8.0).child(add()).child(import())),
+        );        return vec![section(t, "mcp-added", Heading { title: "Added", ..Heading::default() }, Layout::Stacked, vec![], vec![empty]), later];
     }
     let on = servers.iter().filter(|s| enabled(s)).count();
     let plural = if servers.len() == 1 { "" } else { "s" };
@@ -319,7 +453,78 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
         grid = grid.child(r);
         line += 1;
     }
-    vec![section(t, "mcp-added", Heading { title: "Added", meta: &meta, ..Heading::default() }, Layout::Stacked, vec![add()], vec![grid]), later]
+    vec![section(t, "mcp-added", Heading { title: "Added", meta: &meta, ..Heading::default() }, Layout::Stacked, vec![import(), add()], vec![grid]), later]
+}
+
+/// The import panel: what other CLIs configured, one switch per server, and the
+/// commit. A duplicate of a server Troupe already has cannot be picked.
+fn import_section(s: &State, t: &'static Tokens) -> El {
+    let c = &t.colors;
+    let Some(import) = &s.mcp_ui.import else { return rune::el() };
+    let menu = ui::settings::Heading { title: "Import", meta: "From the apps on this computer", ..ui::settings::Heading::default() };
+    let cancel = Button::new("Cancel")
+        .variant(ButtonVariant::Ghost)
+        .size(ButtonSize::Xs)
+        .disabled(import.committing)
+        .build(t)
+        .key("import-cancel")
+        .on_press(|s: &mut State| s.mcp_ui.import = None);
+    let picks = import.selected.len();
+    let commit = Button::new(if import.committing { "Importing…".to_owned() } else { format!("Import {picks} server{}", if picks == 1 { "" } else { "s" }) })
+        .size(ButtonSize::Xs)
+        .disabled(picks == 0 || import.committing || import.loading)
+        .build(t)
+        .key("import-commit")
+        .on_press(|s: &mut State| s.mcp_import_commit());
+
+    let mut body: Vec<El> = Vec::new();
+    if import.loading {
+        body.push(text("Looking for MCP servers…".to_owned()).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
+    } else if import.servers.is_empty() {
+        body.push(toned_notice(t, "import-none", ui::settings::Tone::Info, "No MCP servers found in another app's config."));
+    } else {
+        let mut list = col().key("import-list").w_full().gap(8.0).items_stretch();
+        for (i, pick) in import.servers.iter().enumerate() {
+            let selected = import.selected.contains(&i);
+            let detail = if pick.duplicate {
+                "Already in Troupe".to_owned()
+            } else if pick.sensitive.is_empty() {
+                pick.source.clone()
+            } else {
+                let one = pick.sensitive.len() == 1;
+                format!("{} value{} to encrypt: {}", pick.sensitive.len(), if one { "" } else { "s" }, pick.sensitive.join(", "))
+            };
+            list = list.child(
+                row()
+                    .key(format!("import-row-{}", pick.name))
+                    .w_full()
+                    .gap(12.0)
+                    .items_center()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(text(pick.name.clone()).font(sans(14.0, 500.0, 20.0)).color(c.foreground).single_line().truncate())
+                            .child(text(format!("{} · {}", pick.transport, pick.target)).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground).single_line().truncate())
+                            .child(text(detail).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground)),
+                    )
+                    .child(
+                        Switch::new(selected)
+                            .label(format!("Import {}", pick.name))
+                            .disabled(pick.duplicate)
+                            .build(t)
+                            .key(format!("import-toggle-{i}"))
+                            .on_press(move |s: &mut State| s.mcp_import_toggle(i)),
+                    ),
+            );
+        }
+        body.push(list);
+    }
+    if !import.skipped.is_empty() {
+        let lines: Vec<String> = import.skipped.iter().map(|(path, reason)| format!("{path} ({reason})")).collect();
+        body.push(toned_notice(t, "import-skipped", ui::settings::Tone::Warning, &format!("Skipped {} file(s): {}", import.skipped.len(), lines.join("; "))));
+    }
+    section(t, "mcp-import", menu, Layout::Stacked, vec![cancel, commit], body)
 }
 
 fn switch(t: &Tokens, server: &Object) -> El {

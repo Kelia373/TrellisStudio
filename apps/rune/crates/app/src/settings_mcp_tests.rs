@@ -569,3 +569,60 @@ fn a_refused_vault_write_keeps_the_dialog_and_stores_nothing() {
     assert_eq!(d.env[0].value.text, "ghp_live_value", "the value never leaves the form");
     assert!(toasts(&rt).iter().any(|t| t.contains("Could not save GITHUB_TOKEN")), "{:?}", toasts(&rt));
 }
+
+#[test]
+fn the_import_panel_lists_what_another_app_configured_and_imports_the_picks() {
+    let mut rt = opened();
+    tap(&mut rt, "import-open");
+    assert_eq!(posted(&rt, "/mcp-servers/import-preview"), vec![json!({ "paths": [] })]);
+
+    edit(&mut rt, |s| {
+        s.mcp_import_previewed(Ok(json!({
+            "sources": [{ "path": "C:/x/.cursor/mcp.json", "servers": 2 }],
+            "skipped": [],
+            "servers": [
+                {
+                    "name": "github", "transport": "stdio", "command": "npx", "args": ["-y", "x"],
+                    "env": [{ "name": "GITHUB_TOKEN", "hasValue": true, "sensitive": true }],
+                    "headers": [], "source": "C:/x/.cursor/mcp.json"
+                },
+                {
+                    "name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp",
+                    "env": [], "headers": [], "source": "C:/x/.cursor/mcp.json", "duplicateOf": "docs"
+                }
+            ]
+        })))
+    });
+
+    assert!(present(&rt, "import-row-github"), "the previewed server is listed");
+    assert_eq!(rt.state.mcp_ui.import.as_ref().unwrap().selected.len(), 1, "a duplicate is not picked");
+
+    tap(&mut rt, "import-commit");
+    assert_eq!(
+        posted(&rt, "/mcp-servers/import")[0]["servers"],
+        json!([{ "source": "C:/x/.cursor/mcp.json", "name": "github" }])
+    );
+
+    edit(&mut rt, |s| s.mcp_import_committed(Ok(json!(["github"]))));
+    assert!(rt.state.mcp_ui.import.is_none(), "a finished import closes the panel");
+    assert!(toasts(&rt).iter().any(|t| t.contains("Imported 1 MCP server")), "{:?}", toasts(&rt));
+}
+
+#[test]
+fn a_refused_import_keeps_the_panel_open_and_stores_nothing() {
+    let mut rt = opened();
+    tap(&mut rt, "import-open");
+    edit(&mut rt, |s| {
+        s.mcp_import_previewed(Ok(json!({
+            "sources": [], "skipped": [],
+            "servers": [{ "name": "github", "transport": "stdio", "command": "npx", "args": [], "env": [], "headers": [], "source": "C:/x/mcp.json" }]
+        })))
+    });
+    tap(&mut rt, "import-commit");
+    edit(&mut rt, |s| s.mcp_import_committed(Ok(json!([]))));
+
+    let panel = rt.state.mcp_ui.import.as_ref().expect("the panel stays open");
+    assert!(!panel.committing);
+    assert_eq!(registry_calls(&rt).iter().filter(|(_, k, _)| *k == WsRequestType::StoreWrite).count(), 0);
+    assert!(toasts(&rt).iter().any(|t| t.contains("Nothing was imported")), "{:?}", toasts(&rt));
+}
