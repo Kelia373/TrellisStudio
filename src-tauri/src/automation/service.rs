@@ -83,7 +83,8 @@ impl ServiceError {
             Self::Secret(SecretError::KeychainUnavailable) => "keychain_unavailable",
             Self::Secret(SecretError::Missing(_)) => "secret_missing",
             Self::Secret(SecretError::InvalidName(_) | SecretError::EmptyValue) => "invalid_input",
-            Self::Secret(SecretError::Store(_)) | Self::Internal(_) => "internal",
+            Self::Secret(SecretError::Store(_) | SecretError::VerifyFailed(_))
+            | Self::Internal(_) => "internal",
         }
     }
 }

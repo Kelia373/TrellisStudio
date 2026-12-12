@@ -61,8 +61,12 @@ impl McpClient for RmcpClient {
 async fn open(server: &McpServerConfig, cwd: Option<&Path>) -> Result<McpConnection, McpFailure> {
     connect(server, cwd).await.map_err(|error| match error {
         ConnectError::AuthRequired { .. } => McpFailure::AuthRequired,
-        ConnectError::Failed(reason) => {
-            McpFailure::Unavailable(Redactor::new(server, None).text(&reason))
+        ConnectError::MissingVars(missing) => McpFailure::Unavailable(
+            Redactor::new(server, None)
+                .text(&format!("missing MCP variables: {}", missing.join(", "))),
+        ),
+        ConnectError::Failed(failure) => {
+            McpFailure::Unavailable(Redactor::new(server, None).text(&failure.reason))
         }
     })
 }

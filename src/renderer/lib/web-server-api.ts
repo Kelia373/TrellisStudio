@@ -615,6 +615,37 @@ export const webServerMcpProbe = {
 }
 
 /**
+ * The shared secret vault (`/secrets/*`). A value is only ever sent *to* the
+ * host: no reply carries one, so these routes cannot leak a credential back to
+ * the browser.
+ */
+export const webServerSecrets = {
+  configured(
+    scope: string,
+    owner: string,
+    names: string[]
+  ): Promise<IpcResult<Record<string, boolean>>> {
+    return postJson<Record<string, boolean>>('/secrets/configured', { scope, owner, names })
+  },
+  set(scope: string, owner: string, name: string, value: string): Promise<IpcResult<void>> {
+    return postJson<void>('/secrets/set', { scope, owner, name, value })
+  },
+  delete(scope: string, owner: string, name: string): Promise<IpcResult<void>> {
+    return postJson<void>('/secrets/delete', { scope, owner, name })
+  }
+}
+
+/** The one-way MCP import: a preview that carries no values, and a commit. */
+export const webServerMcpImport = {
+  preview(paths?: string[]): Promise<IpcResult<unknown>> {
+    return postJson<unknown>('/mcp-servers/import-preview', { paths: paths ?? [] })
+  },
+  commit(servers: { source: string; name: string }[]): Promise<IpcResult<string[]>> {
+    return postJson<string[]>('/mcp-servers/import', { servers })
+  }
+}
+
+/**
  * Worktree ops routed to `termul-server` (`/worktree/*`). CAP — Web worktree
  * parity: each method mirrors a desktop `#[tauri::command] worktree_*` handler
  * and returns the SAME `IpcResult<T>` contract (the renderer facade

@@ -366,6 +366,12 @@ export interface ProbeResult {
   status: ProbeStatus
   tools: McpToolInfo[]
   error?: string
+  /** Stable code for an outcome the UI branches on (`MCP_MISSING_ENV_VARS`). */
+  code?: string
+  /** `${VAR}` names with no value in the vault or the host environment. */
+  missingVars?: string[]
+  /** The server's own stderr lines that explain a failure, noise filtered. */
+  diagnostics?: string[]
   wwwAuthenticateHeader?: string
 }
 /** Wire type forwarded verbatim to the backend `create_session` request. */

@@ -68,8 +68,10 @@ mod listeners_api_tests;
 mod html_preview_api_tests;
 #[cfg(test)]
 mod link_preview_api_tests;
+pub mod mcp_import_api;
 pub mod mcp_probe_api;
 pub mod mcp_registry;
+pub mod secrets_api;
 pub mod openapi;
 pub mod origin;
 pub mod parent_watch;

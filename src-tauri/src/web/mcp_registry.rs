@@ -138,6 +138,23 @@ pub fn import_project_files(
     })
 }
 
+/// The stored id of the MCP server named `name`, so a probe that only knows the
+/// display name still resolves `mcp:<id>:<NAME>` from the vault. `None` when the
+/// list is not stored yet or has no such name.
+pub fn server_id_by_name(store: &WebStore, name: &str) -> Result<Option<String>, StoreError> {
+    let Some(value) = store.peek(STORE_KEY)? else {
+        return Ok(None);
+    };
+    let Some(entries) = value.get("data").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    Ok(entries
+        .iter()
+        .find(|entry| entry.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(|entry| entry.get("id").and_then(Value::as_str))
+        .map(str::to_string))
+}
+
 /// `aliases`, in order, while the stored envelope of the ones kept fits in
 /// `max_bytes`; and how many were left out.
 fn bounded<'a>(

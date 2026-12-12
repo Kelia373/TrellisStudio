@@ -17,6 +17,33 @@ vi.mock('sonner', () => ({
 
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn(async () => {}) }))
 
+const { secretSet } = vi.hoisted(() => ({
+  secretSet: vi.fn(async (_scope: string, _owner: string, _name: string, _value: string) => ({
+    success: true,
+    data: undefined
+  }))
+}))
+
+vi.mock('@/lib/web-server-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/web-server-api')>()
+  return {
+    ...actual,
+    webServerSecrets: { ...actual.webServerSecrets, set: secretSet }
+  }
+})
+
+vi.mock('@/lib/acp-mcp-probe', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/acp-mcp-probe')>()
+  return {
+    ...actual,
+    probeDiagnosis: () => ({
+      code: 'MCP_MISSING_ENV_VARS',
+      missingVars: ['GITHUB_TOKEN'],
+      diagnostics: ['Error: connect ECONNREFUSED 127.0.0.1:7801']
+    })
+  }
+})
+
 const saveMcpServer = vi.fn(async () => {})
 const importMcpServers = vi.fn(async (_servers: unknown[]) => {})
 const setMcpServerEnabled = vi.fn(async () => {})
@@ -731,7 +758,11 @@ describe('McpServersSettings', () => {
           enabled: true
         }
       ])
-      await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('Added 1 MCP server'))
+      await waitFor(() =>
+        expect(toastSuccess).toHaveBeenCalledWith(
+          'Added 1 MCP server · open chats keep their current tools'
+        )
+      )
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
@@ -955,7 +986,11 @@ describe('McpServersSettings', () => {
         enabled: false,
         catalog
       })
-      await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('MCP server updated'))
+      await waitFor(() =>
+        expect(toastSuccess).toHaveBeenCalledWith(
+          'MCP server updated · open chats keep their current tools'
+        )
+      )
 
       chooseRowAction('Files', 'Edit')
       type('Command', 'npx -y @example/files --root /')
@@ -1048,6 +1083,92 @@ describe('McpServersSettings', () => {
         message: 'MCP server add failed to save; the store rolled back'
       })
       expect(screen.getByLabelText('Server URL')).toHaveValue('https://mcp.linear.app/mcp')
+    })
+  })
+
+  describe('encrypted env and header values', () => {
+    it('moves a marked env value into the vault and stores a ${NAME} reference', async () => {
+      render(<McpServersSettings />)
+      openAddForm()
+      fireEvent.click(screen.getByRole('radio', { name: /on this computer/i }))
+      type('Name', 'github')
+      type('Command', 'npx -y @example/github')
+      type('Environment variable 1 name', 'GITHUB_TOKEN')
+      type('Environment variable 1 value', 'ghp_real-token')
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /save environment variable 1 encrypted/i })
+      )
+      // The value field masks itself once the row is marked.
+      expect(screen.getByLabelText('Environment variable 1 value')).toHaveAttribute(
+        'type',
+        'password'
+      )
+      expect(
+        screen.getByRole('button', { name: /environment variable 1 is saved encrypted/i })
+      ).toHaveAttribute('aria-pressed', 'true')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add server' }))
+      await waitFor(() => expect(importMcpServers).toHaveBeenCalledTimes(1))
+
+      const id = (vi.mocked(importMcpServers).mock.calls[0]?.[0] as { id: string }[])[0]?.id
+      expect(secretSet).toHaveBeenCalledWith('mcp', id, 'GITHUB_TOKEN', 'ghp_real-token')
+      const batch = vi.mocked(importMcpServers).mock.calls[0]?.[0] as {
+        env: { name: string; value: string }[]
+      }[]
+      expect(batch[0]?.env).toEqual([{ name: 'GITHUB_TOKEN', value: '${GITHUB_TOKEN}' }])
+    })
+
+    it('keeps the dialog open and the value in the field when the vault refuses', async () => {
+      secretSet.mockResolvedValueOnce({
+        success: false,
+        error: 'keychain_unavailable',
+        code: 'KEYCHAIN_UNAVAILABLE'
+      })
+      render(<McpServersSettings />)
+      openAddForm()
+      fireEvent.click(screen.getByRole('radio', { name: /on this computer/i }))
+      type('Name', 'github')
+      type('Command', 'npx -y @example/github')
+      type('Environment variable 1 name', 'GITHUB_TOKEN')
+      type('Environment variable 1 value', 'ghp_real-token')
+      fireEvent.click(
+        screen.getByRole('button', { name: /save environment variable 1 encrypted/i })
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Add server' }))
+
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith(
+          expect.stringMatching(/could not save github_token to the encrypted vault/i)
+        )
+      )
+      // Nothing was written, so no plaintext can reach the config either.
+      expect(importMcpServers).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('Environment variable 1 value')).toHaveValue('ghp_real-token')
+    })
+
+    it('names the ${VAR} values a failed probe could not resolve', () => {
+      useAcpStore.setState({
+        mcpServers: [
+          {
+            id: 's1',
+            type: 'stdio',
+            name: 'Files',
+            command: 'npx',
+            args: [],
+            env: [{ name: 'GITHUB_TOKEN', value: '${GITHUB_TOKEN}' }],
+            enabled: true
+          }
+        ],
+        mcpProbeStatus: { s1: 'disconnected' },
+        mcpProbeError: { s1: 'missing MCP variables: GITHUB_TOKEN' }
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+
+      expect(screen.getByText('GITHUB_TOKEN')).toBeInTheDocument()
+      expect(screen.getByText(/referenced but not set/i)).toBeInTheDocument()
+      expect(screen.getByText(/ECONNREFUSED/)).toBeInTheDocument()
     })
   })
 })

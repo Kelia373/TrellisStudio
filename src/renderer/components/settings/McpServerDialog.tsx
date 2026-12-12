@@ -16,6 +16,7 @@ import type { McpServerConfig } from '@/lib/acp-api'
 import { type StoredMcpServer, sameLaunch, transportOf } from '@/lib/acp-mcp-persistence'
 import { logFrontendError } from '@/lib/log-api'
 import { parseMcpJsonImport } from '@/lib/mcp-json-import'
+import { SECRET_REFERENCE_SAMPLE, stageSecureRows } from '@/lib/mcp-secrets'
 import {
   type DraftErrors,
   draftFromServer,
@@ -48,8 +49,9 @@ const trustNote = (
 // Next to the env and header fields it is about (it used to sit on the page).
 const secretsNote = (
   <SettingsNotice tone="warning">
-    Environment values and headers are saved in app data. Use <code>$VARIABLE</code> references
-    instead of real secrets.
+    Environment values and headers are saved in app data unless you select Encrypt, which keeps the
+    value in the encrypted vault and leaves <code>{SECRET_REFERENCE_SAMPLE}</code> in the config.
+    Write <code>$VARIABLE</code> to use a shell variable instead.
   </SettingsNotice>
 )
 
@@ -195,11 +197,17 @@ export function useMcpServerDialog(): {
     })
   }
 
-  const commitAdd = async (configs: McpServerConfig[]): Promise<void> => {
-    const batch = configs.map((config) => ({ ...config, id: randomUUID(), enabled: true }))
+  const commitAdd = async (configs: McpServerConfig[], ids?: string[]): Promise<void> => {
+    const batch = configs.map((config, index) => ({
+      ...config,
+      id: ids?.[index] ?? randomUUID(),
+      enabled: true
+    }))
     try {
       await importMcpServers(batch)
-      toast.success(`Added ${batch.length} MCP server${batch.length === 1 ? '' : 's'}`)
+      toast.success(
+        `Added ${batch.length} MCP server${batch.length === 1 ? '' : 's'} · open chats keep their current tools`
+      )
       closeDialog()
     } catch {
       logSaveFailure('add')
@@ -219,7 +227,7 @@ export function useMcpServerDialog(): {
         enabled,
         ...(target.catalog && sameLaunch(target, config) ? { catalog: target.catalog } : {})
       })
-      toast.success('MCP server updated')
+      toast.success('MCP server updated · open chats keep their current tools')
       closeDialog()
     } catch {
       logSaveFailure('edit')
@@ -284,19 +292,31 @@ export function useMcpServerDialog(): {
   }
 
   const saveForm = async (state: McpDialogState & { view: 'form' }): Promise<void> => {
-    const result = draftToConfig(state.draft)
-    if ('errors' in result) {
+    const checked = draftToConfig(state.draft)
+    if ('errors' in checked) {
       void logFrontendError({
         level: 'warn',
         source: LOG_SOURCE,
-        message: `MCP server form rejected: ${Object.keys(result.errors).join(', ')}`
+        message: `MCP server form rejected: ${Object.keys(checked.errors).join(', ')}`
       })
       setDialog((prev) => (prev?.view === 'form' ? { ...prev, showErrors: true } : prev))
       return
     }
+    // The vault owner is the server id the config will be stored under: the
+    // existing one when editing, the id this save mints for an add.
+    const owner = state.mode === 'edit' ? state.server.id : randomUUID()
     setSaving(true)
     try {
-      if (state.mode === 'add') await commitAdd([result.config])
+      const staged = await stageSecureRows(state.draft, owner)
+      if (staged.failed.length > 0) {
+        toast.error(
+          `Could not save ${staged.failed.join(', ')} to the encrypted vault. Nothing was changed.`
+        )
+        return
+      }
+      const result = draftToConfig(staged.draft)
+      if ('errors' in result) return
+      if (state.mode === 'add') await commitAdd([result.config], [owner])
       else await commitEdit(state.server, result.config, state.server.enabled ?? true)
     } finally {
       setSaving(false)

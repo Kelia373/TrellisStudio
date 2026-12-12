@@ -14,6 +14,7 @@ import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { Switch } from '@/components/ui/switch'
 import type { McpToolInfo, ProbeStatus } from '@/lib/acp-api'
 import { type StoredMcpServer, transportOf } from '@/lib/acp-mcp-persistence'
+import { probeDiagnosis } from '@/lib/acp-mcp-probe'
 import { cn } from '@/lib/utils'
 import {
   type McpServerStatus,
@@ -71,6 +72,10 @@ export function McpServerDetail({
   const transport = transportOf(server)
   const target = mcpServerTarget(server)
   const remote = mcpServerIsRemote(server)
+  // The last probe's structured diagnosis (missing `${VAR}` names, filtered
+  // stderr). Undefined when the probe had nothing to add.
+  const diagnosis = probeDiagnosis(server)
+  const missingVars = diagnosis?.missingVars ?? []
 
   // The tool list loads on demand; opening the page is the demand.
   // biome-ignore lint/correctness/useExhaustiveDependencies: load once per server; onLoadTools is recreated each render
@@ -181,6 +186,36 @@ export function McpServerDetail({
           >
             Troupe could not reach this server. Check the command, URL and environment values, then
             try again.
+            {missingVars.length > 0 ? (
+              <span className="mt-2 block">
+                <span className="block text-foreground">
+                  {missingVars.length === 1 ? 'This value is' : 'These values are'} referenced but
+                  not set:
+                </span>
+                <span className="mt-1 flex flex-wrap gap-1.5">
+                  {missingVars.map((name) => (
+                    <span
+                      key={name}
+                      className="rounded-md border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 font-mono text-xs text-destructive"
+                    >
+                      {name}
+                    </span>
+                  ))}
+                </span>
+                <span className="mt-1 block">
+                  Add {missingVars.length === 1 ? 'it' : 'them'} under Edit → Encrypt, or set{' '}
+                  {missingVars.length === 1 ? 'it' : 'them'} in your shell, then test again.
+                </span>
+              </span>
+            ) : null}
+            {diagnosis?.diagnostics.length ? (
+              <span className="mt-2 block">
+                <span className="block text-foreground">The server said:</span>
+                <span className="mt-1 block whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground">
+                  {diagnosis.diagnostics.join('\n')}
+                </span>
+              </span>
+            ) : null}
             {probeError ? (
               <span className="mt-1 block break-words font-mono text-muted-foreground">
                 {probeError}

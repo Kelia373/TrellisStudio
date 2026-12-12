@@ -434,6 +434,11 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|| "(none)".to_string()),
             cfg.service_account_state_dir().display()
         );
+        // The shared secret vault (automation, MCP and provider keys) lives in
+        // the same state dir the stores use. Installing it before the store
+        // opens means an MCP probe resolves `${VAR}` from it from the first
+        // request on.
+        termul_manager_lib::secrets::install_in(&data_paths.state_dir);
         // AD-14/AD-18: the web store is opened here, after the data locks are
         // held. A newer-schema file (or a legacy file that cannot be backed
         // up before migration) refuses startup visibly instead of degrading;

@@ -39,6 +39,7 @@ fn rejects_unsupported_transport() {
     // The config is loose enough to accept any `type`; the probe rejects
     // unknown transports with a disconnected result (no panic).
     let config = McpServerConfig {
+        id: None,
         r#type: Some("ftp".to_string()),
         name: "bad".to_string(),
         command: None,
@@ -58,6 +59,7 @@ async fn unreachable_stdio_command_returns_disconnected() {
     // A command path that cannot exist → spawn fails → disconnected. The
     // error must NOT echo env values (none here, but the contract holds).
     let config = McpServerConfig {
+        id: None,
         r#type: Some("stdio".to_string()),
         name: "ghost".to_string(),
         command: Some("this-binary-does-not-exist-12345".to_string()),
@@ -83,6 +85,7 @@ async fn unreachable_stdio_command_returns_disconnected() {
 #[tokio::test]
 async fn missing_stdio_command_returns_disconnected() {
     let config = McpServerConfig {
+        id: None,
         r#type: Some("stdio".to_string()),
         name: "empty".to_string(),
         command: Some("   ".to_string()),
@@ -137,6 +140,7 @@ async fn unreachable_http_url_returns_disconnected() {
     // A port nothing listens on → connect failure → disconnected. The error
     // must not leak header values.
     let config = McpServerConfig {
+        id: None,
         r#type: Some("http".to_string()),
         name: "dead".to_string(),
         command: None,
@@ -164,6 +168,7 @@ async fn concurrent_identical_probes_share_one_spawn() {
     let dir = tempfile::tempdir().expect("temp dir");
     let spawn_log = dir.path().join("spawns");
     let config = || McpServerConfig {
+        id: None,
         r#type: Some("stdio".to_string()),
         name: "spawn-counter".to_string(),
         command: Some("sh".to_string()),
@@ -228,6 +233,7 @@ async fn probe_started_before_a_token_change_is_not_joined() {
     use std::sync::atomic::Ordering;
     let (url, requests) = serve_slow_oauth_challenge().await;
     let config = || McpServerConfig {
+        id: None,
         r#type: Some("http".to_string()),
         name: "oauth-server".to_string(),
         command: None,
@@ -262,6 +268,7 @@ async fn probe_started_before_a_token_change_is_not_joined() {
 #[tokio::test]
 async fn panicking_probe_task_leaves_no_in_flight_entry() {
     let config = McpServerConfig {
+        id: None,
         r#type: Some("stdio".to_string()),
         name: "panicking-probe".to_string(),
         command: Some("unused".to_string()),
@@ -327,6 +334,7 @@ async fn authorization_values_sent(configured: &str) -> Vec<String> {
     .unwrap();
 
     probe(McpServerConfig {
+        id: None,
         r#type: Some("http".to_string()),
         name: "api-key-server".to_string(),
         command: None,
@@ -386,5 +394,57 @@ fn a_listed_tool_keeps_its_input_schema_on_the_wire() {
             "description": "Add labels",
             "inputSchema": schema
         })
+    );
+}
+
+#[test]
+fn a_configured_value_is_scrubbed_from_what_the_probe_reports() {
+    let config = McpServerConfig {
+        id: None,
+        r#type: Some("http".to_string()),
+        name: "srv".to_string(),
+        command: None,
+        args: Vec::new(),
+        env: Vec::new(),
+        url: Some("https://mcp.example.com/mcp".to_string()),
+        headers: vec![McpNameValuePair {
+            name: "Authorization".to_string(),
+            value: "Bearer super-secret-token-value".to_string(),
+        }],
+    };
+    let mut result = ProbeResult::disconnected(
+        "initialize failed: rejected Authorization: Bearer super-secret-token-value",
+    )
+    .with_diagnostics(vec!["sent Bearer super-secret-token-value".to_string()]);
+
+    redact_resolved_values(&mut result, &config);
+
+    let shown = serde_json::to_string(&result).unwrap();
+    assert!(!shown.contains("super-secret-token-value"), "{shown}");
+    assert!(shown.contains("[redacted]"));
+}
+
+#[test]
+fn a_short_value_is_not_scrubbed_out_of_every_message() {
+    let config = McpServerConfig {
+        id: None,
+        r#type: Some("http".to_string()),
+        name: "srv".to_string(),
+        command: None,
+        args: Vec::new(),
+        env: Vec::new(),
+        url: Some("https://mcp.example.com/mcp".to_string()),
+        headers: vec![McpNameValuePair {
+            name: "X-Debug".to_string(),
+            value: "1".to_string(),
+        }],
+    };
+    let mut result = ProbeResult::disconnected("initialize failed: 404 not found");
+
+    redact_resolved_values(&mut result, &config);
+
+    assert_eq!(
+        result.error.as_deref(),
+        Some("initialize failed: 404 not found")
     );
 }

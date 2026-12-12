@@ -11,6 +11,7 @@ use crate::web::ws::ClientIdentity;
 
 fn stdio(name: &str, command: &str) -> McpServerConfig {
     McpServerConfig {
+        id: None,
         r#type: None,
         name: name.to_string(),
         command: Some(command.to_string()),
