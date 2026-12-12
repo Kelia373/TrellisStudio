@@ -45,6 +45,7 @@ mod junction;
 mod legacy_uninstall;
 mod logging;
 pub mod mcp_catalog;
+pub mod mcp_import;
 mod media_bytes;
 mod migrations;
 // macOS: lift WKWebView's 60 fps pacing so the UI runs at the panel's rate.
@@ -58,6 +59,7 @@ mod project_icon;
 mod pty;
 mod remote;
 mod rune_handoff;
+pub mod secrets;
 mod secure_storage;
 // Opt-in `termul-server` self-update subsystem. The library module itself is
 // intentionally NOT feature-gated so its full test suite — including signature
@@ -1388,6 +1390,11 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| format!("failed to resolve app data directory: {error}"))?;
+            // The shared secret vault (automation, MCP, provider keys) reads
+            // and writes inside the same locked data dir. Installing it before
+            // any store opens means the first MCP probe already resolves
+            // `${VAR}` from it.
+            crate::secrets::install_in(&app_data_dir);
             match data_lock::lock_desktop_data(&app_data_dir) {
                 Ok(locks) => {
                     app.manage(locks);
@@ -1416,8 +1423,13 @@ pub fn run() {
                     // desktop carrier (renamed afterwards).
                     let store = store
                         .with_desktop_legacy(web::store::desktop_legacy_file(&app_data_dir));
+                    // The host's one store, reachable from host code that has
+                    // no `&WebStore` (the ACP dispatcher maps an MCP server
+                    // name to its registry id to find `mcp:<id>:<NAME>`).
+                    let store = std::sync::Arc::new(store);
+                    web::store::install_global(std::sync::Arc::clone(&store));
                     app.manage(remote::SharedLiveData {
-                        store: Arc::new(store),
+                        store,
                         data_dir: app_data_dir.clone(),
                     });
                 }
@@ -2479,6 +2491,14 @@ pub fn run() {
             acp::commands::acp_set_agent_idle_window,
             acp::commands::acp_get_agent_idle_window,
             acp::commands::acp_probe_mcp_server,
+            // Shared secret vault (MCP env/header values today, provider keys
+            // next). The matching server routes are `/secrets/*`.
+            commands::secrets::secret_configured,
+            commands::secrets::secret_set,
+            commands::secrets::secret_delete,
+            // One-way import of the MCP servers another CLI configured.
+            commands::mcp_import::mcp_import_preview,
+            commands::mcp_import::mcp_import_commit,
             acp::commands::acp_mcp_oauth_start,
             acp::commands::acp_answer_mcp_install,
             acp::commands::acp_mcp_oauth_has_token,

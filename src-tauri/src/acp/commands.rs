@@ -322,8 +322,20 @@ pub fn acp_probe_runtime() -> crate::acp::config::AcpRuntimeProbe {
 /// `acp_probe_runtime`.
 #[tauri::command]
 pub async fn acp_probe_mcp_server(
-    server: crate::acp::mcp_probe::McpServerConfig,
+    shared_live_data: tauri::State<'_, crate::remote::SharedLiveData>,
+    mut server: crate::acp::mcp_probe::McpServerConfig,
 ) -> Result<crate::acp::mcp_probe::ProbeResult, String> {
+    // The renderer sends the launch config without the registry id; fill it in
+    // so `${VAR}` resolves from `mcp:<id>:<NAME>`. An unreadable list leaves
+    // the server name as the owner.
+    if server.id.is_none() {
+        if let Ok(id) = crate::web::mcp_registry::server_id_by_name(
+            shared_live_data.store.as_ref(),
+            &server.name,
+        ) {
+            server.id = id;
+        }
+    }
     Ok(crate::acp::mcp_probe::probe(server).await)
 }
 /// Start the MCP OAuth flow for a server URL. Discovers the OAuth endpoints,

@@ -30,6 +30,7 @@ use crate::mcp_catalog::{
     CancelRequest, CommitRequest, CommitResult, FormReply, FormRequest, McpCatalogPage,
     McpCatalogSearchRequest, McpCatalogStatus, PlanReply, PlanRequest,
 };
+use crate::mcp_import::ImportPreview;
 use crate::link_preview::LinkPreview;
 use crate::project_icon::ProjectIcon;
 use crate::skills::files::SkillFileEntry;
@@ -67,6 +68,8 @@ use crate::web::html_preview_api::{
 };
 use crate::web::log_api::FrontendErrorRequest;
 use crate::web::mcp_catalog_api::{SetMcpCatalogSyncRequest, WithClient};
+use crate::web::mcp_import_api::{self as mcp_import_api, PreviewRequest};
+use crate::web::secrets_api;
 use crate::web::mcp_oauth_api::{
     OAuthCallbackQuery, OAuthCompleteRequest, OAuthStartRequest, OAuthStartResponse,
     OAuthStatusRequest, OAuthStatusResponse,
@@ -405,6 +408,34 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/mcp-servers/probe", Tag::McpServers, "Connect to an MCP server and list its tools")
         .json::<McpServerConfig>()
         .ipc::<ProbeResult>(),
+    ApiRoute::post(
+        "/mcp-servers/import-preview",
+        Tag::McpServers,
+        "Preview the MCP servers another CLI configured",
+    )
+    .json::<PreviewRequest>()
+    .ipc::<ImportPreview>(),
+    ApiRoute::post(
+        "/mcp-servers/import",
+        Tag::McpServers,
+        "Import the picked MCP servers, moving their credentials into the vault",
+    )
+    .json::<mcp_import_api::ImportRequest>()
+    .ipc::<Vec<String>>(),
+    // The shared secret vault: names and booleans only, never a value.
+    ApiRoute::post(
+        "/secrets/configured",
+        Tag::Host,
+        "Which of the named secrets are configured",
+    )
+    .json::<secrets_api::SecretConfiguredRequest>()
+    .ipc::<std::collections::BTreeMap<String, bool>>(),
+    ApiRoute::post("/secrets/set", Tag::Host, "Save a secret in the host vault")
+        .json::<secrets_api::SecretSetRequest>()
+        .ipc::<()>(),
+    ApiRoute::post("/secrets/delete", Tag::Host, "Delete a secret from the host vault")
+        .json::<secrets_api::SecretDeleteRequest>()
+        .ipc::<()>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
         .ipc::<OAuthStartResponse>(),

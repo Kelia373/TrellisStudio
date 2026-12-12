@@ -45,7 +45,7 @@ pub async fn probe(
     ) {
         return Json(forbidden);
     }
-    let server: McpServerConfig = match serde_json::from_slice(&body) {
+    let mut server: McpServerConfig = match serde_json::from_slice(&body) {
         Ok(server) => server,
         Err(error) => {
             tracing::warn!(error = %error, "MCP probe rejected malformed config");
@@ -55,6 +55,20 @@ pub async fn probe(
             ));
         }
     };
+    // The renderer sends the launch config, not the registry entry, so the
+    // server id the vault keys on (`mcp:<id>:<NAME>`) is filled in here. A list
+    // that cannot be read just leaves the name as the owner.
+    if server.id.is_none() {
+        if let Some(store) = state.store.as_deref() {
+            match crate::web::mcp_registry::server_id_by_name(store, &server.name) {
+                Ok(id) => server.id = id,
+                Err(error) => tracing::warn!(
+                    error = %error,
+                    "MCP probe could not read the server list for the server id"
+                ),
+            }
+        }
+    }
     let result = mcp_probe::probe(server).await;
     Json(IpcBody::ok(result))
 }

@@ -71,7 +71,8 @@ pub(crate) use activity::{ParentActivity, ParentActivitySource};
 mod close;
 mod exit;
 pub(crate) use gates::{
-    gate_mcp_servers, ApiKey, AuthCredential, ConfigOptionValue, GatewayAuthInput,
+    expand_mcp_secret_vars, gate_mcp_servers, ApiKey, AuthCredential, ConfigOptionValue,
+    GatewayAuthInput,
 };
 mod history;
 mod import_session_history;

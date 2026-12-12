@@ -6,7 +6,16 @@ import {
   validateMcpServer
 } from '@/lib/acp-mcp-persistence'
 
-export type KeyValueRow = { id: string; name: string; value: string }
+export type KeyValueRow = {
+  id: string
+  name: string
+  value: string
+  /**
+   * Save this value in the host's secret vault and keep `${name}` in the
+   * server config (draft-only: never serialized into a `McpServerConfig`).
+   */
+  secure?: boolean
+}
 
 export type RemoteTransport = 'http' | 'sse'
 

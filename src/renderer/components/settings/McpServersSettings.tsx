@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Plus, Server } from '@/components/icons'
+import { useMcpImportDialog } from '@/components/settings/McpImportDialog'
 import { McpServerCard } from '@/components/settings/McpServerCard'
 import { McpServerDetail } from '@/components/settings/McpServerDetail'
 import { useMcpServerDialog } from '@/components/settings/McpServerDialog'
@@ -57,6 +58,7 @@ export function McpServersSettings({
   const detailId = detailIdProp === undefined ? ownDetailId : detailIdProp
   const onDetailChange = onDetailChangeProp ?? setOwnDetailId
   const mcpDialog = useMcpServerDialog()
+  const importDialog = useMcpImportDialog()
   const servers = useAcpStore((state) => state.mcpServers)
   const saveMcpServer = useAcpStore((state) => state.saveMcpServer)
   const setMcpServerEnabled = useAcpStore((state) => state.setMcpServerEnabled)
@@ -186,6 +188,7 @@ export function McpServersSettings({
           }}
         />
         {mcpDialog.element}
+        {importDialog.element}
       </>
     )
   }
@@ -203,9 +206,14 @@ export function McpServersSettings({
         }
         actions={
           servers.length > 0 ? (
-            <Button type="button" size="xs" variant="secondary" onClick={mcpDialog.openAdd}>
-              <Plus size={12} /> Add server
-            </Button>
+            <>
+              <Button type="button" size="xs" variant="ghost" onClick={importDialog.open}>
+                Import from another app
+              </Button>
+              <Button type="button" size="xs" variant="secondary" onClick={mcpDialog.openAdd}>
+                <Plus size={12} /> Add server
+              </Button>
+            </>
           ) : null
         }
       >
@@ -222,9 +230,12 @@ export function McpServersSettings({
               Add a stdio, HTTP, or SSE server, or install one from the catalog below. New agent
               chats can then use its tools.
             </p>
-            <div className="pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
               <Button type="button" size="xs" variant="secondary" onClick={mcpDialog.openAdd}>
                 <Plus size={12} /> Add server
+              </Button>
+              <Button type="button" size="xs" variant="ghost" onClick={importDialog.open}>
+                Import from another app
               </Button>
             </div>
           </div>
@@ -253,6 +264,7 @@ export function McpServersSettings({
         )}
       </SettingsGroup>
       {mcpDialog.element}
+      {importDialog.element}
     </>
   )
 }
