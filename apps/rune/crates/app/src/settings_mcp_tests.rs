@@ -635,26 +635,45 @@ fn the_detail_names_the_agents_that_cannot_use_a_remote_server() {
             serde_json::from_value(json!({ "id": "cfg-a", "configId": "cfg-a", "name": "Claude", "command": "claude", "args": [], "env": {} })).unwrap(),
             serde_json::from_value(json!({ "id": "cfg-b", "configId": "cfg-b", "name": "Codex", "command": "codex", "args": [], "env": {} })).unwrap()
         ];
+        // Claude has run and advertised HTTP only; Codex has never run.
         s.chat.acp.config_to_live_agent = serde_json::from_value(json!({ "cfg-a\u{0}/work": "agent-1" })).unwrap();
         s.chat.acp.agents.insert(
             "agent-1".to_owned(),
-            json!({ "id": "agent-1", "capabilities": { "mcpCapabilities": { "http": false } } })
+            json!({ "id": "agent-1", "capabilities": { "mcpCapabilities": { "http": true, "sse": false } } })
         );
     });
     tap(&mut rt, "mcp-server-card-lin");
 
-    let rows = rt.state.mcp_agent_support("http");
-    assert_eq!(rows.len(), 2, "one row per configured agent");
-    assert_eq!(rows[0].0, "Claude");
-    assert!(matches!(rows[0].1, super::AgentSupport::Unsupported));
-    assert_eq!(rows[1].0, "Codex");
-    assert!(matches!(rows[1].1, super::AgentSupport::Unknown), "a config that never ran says nothing");
-    assert!(present(&rt, "compatibility-card"), "the page lists the agents");
-    assert!(present(&rt, "agent-0"), "with a row per agent");
+    assert_eq!(rt.state.mcp_agents_needing("sse"), vec!["Claude".to_owned()], "the probed agent names itself");
+    assert!(rt.state.mcp_agents_needing("http").is_empty(), "it advertised HTTP");
+    assert!(!present(&rt, "compatibility"), "an HTTP server Claude supports shows no warning");
+
+    // The same server as SSE: Claude advertised http only, so the page warns.
+    edit(&mut rt, |s| {
+        if let Some(server) = s.chat.acp.mcp_servers.iter_mut().find(|server| server["id"] == json!("lin")) {
+            server.insert("type".into(), json!("sse"));
+        }
+    });
+    assert!(present(&rt, "compatibility"), "an SSE server Claude cannot use warns on the page");
 }
 
 #[test]
-fn a_stdio_server_shows_no_compatibility_list() {
+fn a_stdio_server_names_nobody() {
     let rt = opened();
-    assert!(rt.state.mcp_agent_support("stdio").is_empty() || rt.state.mcp_agent_support("stdio").iter().all(|(_, s)| matches!(s, super::AgentSupport::Supported)));
+    assert!(rt.state.mcp_agents_needing("stdio").is_empty(), "every ACP agent starts a stdio server");
+}
+
+#[test]
+fn an_agent_without_a_configured_name_falls_back_to_its_id() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        s.chat.acp.agent_configs.clear();
+        s.chat.acp.config_to_live_agent = serde_json::from_value(json!({ "gone\u{0}/work": "agent-7" })).unwrap();
+        s.chat.acp.agents.insert(
+            "agent-7".to_owned(),
+            json!({ "id": "agent-7", "capabilities": { "mcpCapabilities": { "sse": false } } })
+        );
+    });
+
+    assert_eq!(rt.state.mcp_agents_needing("sse"), vec!["agent-7".to_owned()]);
 }

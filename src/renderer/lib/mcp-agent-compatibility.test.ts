@@ -1,59 +1,78 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentCapabilities } from '@/lib/acp-api'
-import { agentCompatibility, transportSupport } from './mcp-agent-compatibility'
+import {
+  advertises,
+  agentsNeedingTransport,
+  compatibilityWarning,
+  type ProbedAgent
+} from './mcp-agent-compatibility'
 
 function capabilities(mcp: Record<string, unknown> | null): AgentCapabilities {
   return { mcpCapabilities: mcp } as unknown as AgentCapabilities
 }
 
-describe('transportSupport', () => {
-  it('always supports stdio, even before the agent has run', () => {
-    expect(transportSupport('stdio', null)).toBe('supported')
-    expect(transportSupport('stdio', capabilities({ http: false, sse: false }))).toBe('supported')
-  })
+function probed(name: string | undefined, mcp: Record<string, unknown> | null): ProbedAgent {
+  return { agentId: `agent-${name ?? 'x'}`, name, capabilities: capabilities(mcp) }
+}
 
+describe('advertises', () => {
   it('reads the advertised flag for http and sse', () => {
-    const http = capabilities({ http: true, sse: false })
-    expect(transportSupport('http', http)).toBe('supported')
-    expect(transportSupport('sse', http)).toBe('unsupported')
-    expect(transportSupport('sse', capabilities({ http: true, sse: true }))).toBe('supported')
+    const agent = probed('Claude', { http: true, sse: false })
+    expect(advertises(agent, 'http')).toBe(true)
+    expect(advertises(agent, 'sse')).toBe(false)
   })
 
-  it('treats an agent that advertised neither as unsupported, not unknown', () => {
-    expect(transportSupport('http', capabilities({}))).toBe('unsupported')
-    expect(transportSupport('sse', capabilities({}))).toBe('unsupported')
+  it('treats an agent that said nothing as able to use it', () => {
+    // No `mcpCapabilities` at all: nothing to warn about, not a failure.
+    expect(advertises({ agentId: 'x', capabilities: null }, 'http')).toBe(true)
+    expect(advertises({ agentId: 'x', capabilities: capabilities(null) }, 'sse')).toBe(true)
   })
 
-  it('treats an agent with no capabilities yet as unknown', () => {
-    expect(transportSupport('http', null)).toBe('unknown')
-    expect(transportSupport('http', capabilities(null))).toBe('unknown')
+  it('treats an advertised but empty object as not supporting the transport', () => {
+    expect(advertises(probed('Codex', {}), 'http')).toBe(false)
   })
 })
 
-describe('agentCompatibility', () => {
-  const agents = [
-    { configId: 'claude', name: 'Claude' },
-    { configId: 'codex', name: 'Codex' },
-    { configId: 'gemini', name: 'Gemini' }
-  ]
-
-  it('keeps the configured order and one row per agent', () => {
-    const rows = agentCompatibility(agents, 'http', (id) =>
-      id === 'claude'
-        ? capabilities({ http: true })
-        : id === 'codex'
-          ? capabilities({ http: false })
-          : null
-    )
-    expect(rows).toEqual([
-      { agent: 'Claude', support: 'supported' },
-      { agent: 'Codex', support: 'unsupported' },
-      { agent: 'Gemini', support: 'unknown' }
-    ])
+describe('agentsNeedingTransport', () => {
+  it('lists only the agents that cannot use it, in order and once', () => {
+    const agents = [
+      probed('Claude', { http: true }),
+      probed('Codex', { http: false }),
+      probed('Codex', { http: false }),
+      probed('Gemini', null)
+    ]
+    expect(agentsNeedingTransport(agents, 'http')).toEqual(['Codex'])
   })
 
-  it('drops a config that has no configId rather than showing a nameless row', () => {
-    const rows = agentCompatibility([{ configId: undefined, name: 'Broken' }], 'stdio', () => null)
-    expect(rows).toEqual([])
+  it('falls back to the agent id when no display name resolves', () => {
+    const agent = { agentId: 'agent-7', capabilities: capabilities({ sse: false }) }
+    expect(agentsNeedingTransport([agent], 'sse')).toEqual(['agent-7'])
+  })
+
+  it('is empty when everyone can use it', () => {
+    expect(agentsNeedingTransport([probed('Claude', { http: true })], 'http')).toEqual([])
+  })
+})
+
+describe('compatibilityWarning', () => {
+  it('names one agent and says it starts without the server', () => {
+    expect(compatibilityWarning([probed('Codex', { http: false })], 'http')).toBe(
+      'Codex cannot use an HTTP server, so a new chat on it starts without this server.'
+    )
+  })
+
+  it('names several agents', () => {
+    expect(
+      compatibilityWarning(
+        [probed('Codex', { sse: false }), probed('Gemini', { sse: false })],
+        'sse'
+      )
+    ).toBe(
+      'Codex, Gemini cannot use an SSE server, so a new chat on them starts without this server.'
+    )
+  })
+
+  it('says nothing when nobody is affected', () => {
+    expect(compatibilityWarning([probed('Claude', { http: true })], 'http')).toBeNull()
   })
 })

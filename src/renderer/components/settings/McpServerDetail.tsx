@@ -15,7 +15,7 @@ import { Switch } from '@/components/ui/switch'
 import type { McpToolInfo, ProbeStatus } from '@/lib/acp-api'
 import { type StoredMcpServer, transportOf } from '@/lib/acp-mcp-persistence'
 import { probeDiagnosis } from '@/lib/acp-mcp-probe'
-import { agentCompatibility, type TransportSupport } from '@/lib/mcp-agent-compatibility'
+import { compatibilityWarning } from '@/lib/mcp-agent-compatibility'
 import { cn } from '@/lib/utils'
 import { configIdFromReuseKey } from '@/stores/acp-reuse-keys'
 import { useAcpStore } from '@/stores/acp-store'
@@ -83,19 +83,23 @@ export function McpServerDetail({
   const liveChat = useAcpStore((state) =>
     Object.values(state.sessions ?? {}).some((session) => session?.status !== 'closed')
   )
-  // Which agents can use this transport, from what each advertised at
-  // `initialize`. A config with no live process reads as "unknown".
+  // The agents that have initialized and cannot use this server's transport,
+  // from what each advertised. Only a remote server can lose this way (stdio is
+  // mandatory in ACP). A live process with no configured name shows its id.
   const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
   const agents = useAcpStore((state) => state.agents ?? {})
   const configToLiveAgent = useAcpStore((state) => state.configToLiveAgent ?? {})
-  const compatibility = agentCompatibility(agentConfigs, transport, (configId) => {
-    for (const [key, agentId] of Object.entries(configToLiveAgent)) {
-      if (configIdFromReuseKey(key) !== configId) continue
-      const capabilities = agents[agentId]?.capabilities
-      if (capabilities) return capabilities
-    }
-    return null
-  })
+  const compatibility =
+    transport === 'stdio'
+      ? null
+      : compatibilityWarning(
+          Object.entries(configToLiveAgent).map(([key, agentId]) => {
+            const configId = configIdFromReuseKey(key)
+            const name = agentConfigs.find((config) => config.configId === configId)?.name
+            return { agentId, name, capabilities: agents[agentId]?.capabilities }
+          }),
+          transport
+        )
 
   // The tool list loads on demand; opening the page is the demand.
   // biome-ignore lint/correctness/useExhaustiveDependencies: load once per server; onLoadTools is recreated each render
@@ -286,20 +290,7 @@ export function McpServerDetail({
         </SettingsCard>
       </SettingsGroup>
 
-      {compatibility.length > 0 && remote ? (
-        <SettingsGroup
-          title="Compatibility"
-          description={`Which agents can use a ${transport.toUpperCase()} server.`}
-        >
-          <SettingsCard>
-            {compatibility.map((row) => (
-              <DetailRow key={row.agent} label={row.agent}>
-                <CompatibilityWord support={row.support} />
-              </DetailRow>
-            ))}
-          </SettingsCard>
-        </SettingsGroup>
-      ) : null}
+      {compatibility ? <SettingsNotice tone="warning">{compatibility}</SettingsNotice> : null}
 
       <ToolsGroup enabled={enabled} tools={tools} probing={probing} probeStatus={probeStatus} />
 
@@ -345,16 +336,6 @@ function DetailRow({
 }
 
 /** One agent's compatibility with this server's transport, as a word and tone. */
-function CompatibilityWord({ support }: { support: TransportSupport }): React.JSX.Element {
-  if (support === 'supported') {
-    return <StatusWord tone="success">Supported</StatusWord>
-  }
-  if (support === 'unsupported') {
-    return <StatusWord tone="warning">Needs a transport it lacks</StatusWord>
-  }
-  return <StatusWord tone="muted">Not started yet</StatusWord>
-}
-
 function ToolsGroup({
   enabled,
   tools,

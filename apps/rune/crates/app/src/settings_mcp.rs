@@ -116,35 +116,6 @@ fn glyph(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).expect("bundled icon")
 }
 
-/// Whether an agent can use a server of one transport.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AgentSupport {
-    Supported,
-    Unsupported,
-    Unknown,
-}
-
-/// `stdio` is mandatory in ACP; `http`/`sse` compare the advertised flags. No
-/// capabilities at all (or no `mcpCapabilities` object) means the agent has not
-/// said yet.
-fn support_of(transport: &str, capabilities: Option<&Value>) -> AgentSupport {
-    if transport == "stdio" {
-        return AgentSupport::Supported;
-    }
-    let Some(mcp) = capabilities
-        .and_then(|caps| caps.get("mcpCapabilities"))
-        .filter(|value| !value.is_null())
-    else {
-        return AgentSupport::Unknown;
-    };
-    let flag = if transport == "http" { "http" } else { "sse" };
-    if mcp.get(flag).and_then(Value::as_bool) == Some(true) {
-        AgentSupport::Supported
-    } else {
-        AgentSupport::Unsupported
-    }
-}
-
 /// One server of an import preview reply, or `None` when it has no name.
 fn import_row(server: &Value) -> Option<ImportRow> {
     let name = server.get("name").and_then(Value::as_str)?.to_owned();
@@ -212,41 +183,65 @@ impl State {
             .any(|session| session.status != model::acp::types::SessionStatus::Closed)
     }
 
-    /// Which configured agents can use a server of `transport`, from what each
-    /// advertised at `initialize`: stdio is mandatory in ACP, HTTP and SSE are
-    /// optional flags. An agent that has not run yet advertises nothing yet.
-    fn mcp_agent_support(&self, transport: &str) -> Vec<(String, AgentSupport)> {
-        let mut rows = Vec::new();
-        for config in &self.chat.acp.agent_configs {
-            let Some(config_id) = config
-                .get("configId")
-                .and_then(Value::as_str)
-                .or_else(|| config.get("id").and_then(Value::as_str))
+    /// The agents that have initialized and cannot use `transport`, by display
+    /// name (or the live agent id when no configured name resolves), in order.
+    /// Stdio needs no list: every ACP agent can start one.
+    fn mcp_agents_needing(&self, transport: &str) -> Vec<String> {
+        if transport == "stdio" {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = Vec::new();
+        for (key, agent_id) in &self.chat.acp.config_to_live_agent {
+            let Some(agent_id) = agent_id.as_str() else { continue };
+            let Some(mcp) = self
+                .chat
+                .acp
+                .agents
+                .get(agent_id)
+                .and_then(|agent| agent.get("capabilities"))
+                .and_then(|caps| caps.get("mcpCapabilities"))
+                .filter(|value| !value.is_null())
             else {
+                // The agent has advertised nothing yet: no warning to make.
                 continue;
             };
-            let name = config.get("name").and_then(Value::as_str).unwrap_or(config_id).to_owned();
-            rows.push((name, support_of(transport, self.mcp_agent_capabilities(config_id))));
-        }
-        rows
-    }
-
-    /// The capabilities the agent's config advertised, from any live process of it.
-    fn mcp_agent_capabilities(&self, config_id: &str) -> Option<&Value> {
-        for (key, agent_id) in &self.chat.acp.config_to_live_agent {
-            if model::acp::queries::config_id_from_reuse_key(key) != config_id {
+            let flag = if transport == "http" { "http" } else { "sse" };
+            if mcp.get(flag).and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            let capabilities = agent_id
-                .as_str()
-                .and_then(|id| self.chat.acp.agents.get(id))
-                .and_then(|agent| agent.get("capabilities"))
-                .filter(|value| !value.is_null());
-            if capabilities.is_some() {
-                return capabilities;
+            let config_id = model::acp::queries::config_id_from_reuse_key(key);
+            let label = self
+                .chat
+                .acp
+                .agent_configs
+                .iter()
+                .find(|config| {
+                    config.get("configId").and_then(Value::as_str) == Some(config_id)
+                        || config.get("id").and_then(Value::as_str) == Some(config_id)
+                })
+                .and_then(|config| config.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or(agent_id)
+                .to_owned();
+            if !names.contains(&label) {
+                names.push(label);
             }
         }
-        None
+        names
+    }
+
+    /// The one sentence the connection group shows, or `None`.
+    fn mcp_compatibility_warning(&self, transport: &str) -> Option<String> {
+        let names = self.mcp_agents_needing(transport);
+        if names.is_empty() {
+            return None;
+        }
+        let who = names.join(", ");
+        let pronoun = if names.len() == 1 { "it" } else { "them" };
+        Some(format!(
+            "{who} cannot use an {} server, so a new chat on {pronoun} starts without this server.",
+            transport.to_uppercase()
+        ))
     }
 
     fn server_status(&self, server: &Object) -> rules::Status {
@@ -872,44 +867,24 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
         );
     // The server's header sits above Connection, so Connection draws its hairline.
     ui::settings::after_lead();
-    vec![col()
+    let mut page = col()
         .key("mcp-server-detail")
         .w_full()
         .gap(if ui::settings::split() { 24.0 } else { 32.0 })
         .items_stretch()
         .child(top)
-        .child(group(t, "connection", "Connection", actions, connection))
-        .child(compatibility(s, t, server))
+        .child(group(t, "connection", "Connection", actions, connection));
+    // Only a remote server can lose this way: stdio is mandatory in ACP.
+    if let Some(warning) = s.mcp_compatibility_warning(rules::transport_of(server)) {
+        page = page.child(toned_notice(t, "compatibility", ui::settings::Tone::Warning, &warning));
+    }
+    page = page
         .child(tools(s, t, server, phone))
-        .child(described(t, "mcp-remove", "Remove", "Stop offering this server's tools to new chats.", vec![], vec![remove]))]
+        .child(described(t, "mcp-remove", "Remove", "Stop offering this server's tools to new chats.", vec![], vec![remove]));
+    vec![page]
 }
 
-/// `CompatibilityGroup`: which configured agents can use this server. Only a
-/// remote server can be unusable (stdio is mandatory in ACP), so a stdio server
-/// shows no list.
-fn compatibility(s: &State, t: &'static Tokens, server: &Object) -> El {
-    let transport = rules::transport_of(server);
-    let rows = if transport == "stdio" { Vec::new() } else { s.mcp_agent_support(transport) };
-    if rows.is_empty() {
-        return rune::el();
-    }
-    let mut body = Vec::new();
-    for (i, (name, support)) in rows.iter().enumerate() {
-        let (word, tone) = match support {
-            AgentSupport::Supported => ("Supported", StatusTone::Success),
-            AgentSupport::Unsupported => ("Needs a transport it lacks", StatusTone::Warning),
-            AgentSupport::Unknown => ("Not started yet", StatusTone::Muted),
-        };
-        body.push(detail_row(
-            t,
-            &format!("agent-{i}"),
-            name,
-            status_word(t, &format!("agent-{i}-status"), tone, word, false),
-            None,
-        ));
-    }
-    group(t, "compatibility", "Compatibility", vec![], vec![card(t, "compatibility-card", body)])
-}
+/// `stdio` is mandatory in ACP, so only a remote server can be unusable.
 
 /// `ToolsGroup`: the first five, a filter once there are more, and Show all.
 fn tools(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> El {
