@@ -150,7 +150,7 @@ impl State {
         None
     }
 
-    fn mcp_post(&mut self, path: &str, body: Value, tag: Fetch) {
+    pub(crate) fn mcp_post(&mut self, path: &str, body: Value, tag: Fetch) {
         #[cfg(test)]
         self.mcp_ui.posted.push((path.to_owned(), body.clone()));
         let request = HttpRequest { method: Method::Post, path: path.to_owned(), body: Some(body), command_id: None };
@@ -319,6 +319,23 @@ impl State {
                 self.mcp_answer(effect, outcome, None);
             }
             _ => self.mcp_answer(effect, result.map_err(error_of), None),
+        }
+    }
+
+    /// `POST /secrets/set` answered: the next value, or the form save.
+    pub(crate) fn secret_set_fetched(&mut self, result: Result<Value, HttpError>) {
+        let Some(save) = &mut self.mcp_ui.secret_save else { return };
+        let name = save.current.clone().unwrap_or_default();
+        match result {
+            Ok(_) => {
+                save.current = None;
+                save.written.push(name);
+                self.mcp_secret_next();
+            }
+            Err(e) => {
+                log::warn!("[settings.McpServersSettings] MCP secret {name} was not saved ({e})");
+                self.mcp_secret_failed(&name);
+            }
         }
     }
 

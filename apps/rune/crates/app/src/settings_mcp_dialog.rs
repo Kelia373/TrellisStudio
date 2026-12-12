@@ -27,16 +27,43 @@ const COMMAND_STARTERS: [&str; 3] = ["npx -y", "uvx", "docker run -i --rm"];
 pub struct RowEdit {
     pub name: TextEdit,
     pub value: TextEdit,
+    /// Save this value in the host's vault and keep `${name}` in the config.
+    pub secure: bool,
 }
 
 impl RowEdit {
     fn of(row: &Row) -> Self {
-        Self { name: TextEdit::new(&row.name), value: TextEdit::new(&row.value) }
+        // A stored `${NAME}` is already vaulted: show it marked, so re-saving
+        // does not copy the reference into the vault.
+        let secure = row.value.trim().starts_with("${");
+        Self { name: TextEdit::new(&row.name), value: TextEdit::new(&row.value), secure }
     }
 
     fn row(&self) -> Row {
         Row::new(&self.name.text, &self.value.text)
     }
+
+    /// `isSecretReference`: the value names a variable instead of holding one.
+    fn is_reference(&self) -> bool {
+        self.value.text.trim().starts_with("${")
+    }
+
+    /// A row whose value can move into the vault now.
+    fn writable(&self) -> bool {
+        self.secure && !self.name.text.trim().is_empty() && !self.value.text.trim().is_empty() && !self.is_reference()
+    }
+}
+
+/// A form save waiting on the vault: the values marked Encrypt, and the id they
+/// belong to (the id the server saves under). The form keeps the plaintext until
+/// every write answered, so a refusal changes nothing.
+pub struct SecretSave {
+    pub owner: String,
+    pub pending: std::collections::VecDeque<(String, String)>,
+    /// The name whose `POST /secrets/set` is on the wire.
+    pub current: Option<String>,
+    /// The names already written: their rows keep `${NAME}` once the save runs.
+    pub written: Vec<String>,
 }
 
 /// The Add or Edit dialog's form (`McpDialogState` in its form view).
@@ -164,6 +191,8 @@ impl State {
     }
 
     /// `saveForm`: an invalid form shows its errors; a valid one adds or saves the server.
+    /// A row marked Encrypt is written to the vault first, and the server saves
+    /// with `${NAME}` where the value was.
     fn save_mcp_dialog(&mut self) {
         let Some(dialog) = &mut self.mcp_ui.dialog else { return };
         let config = match rules::draft_to_config(&dialog.draft()) {
@@ -175,11 +204,73 @@ impl State {
                 return;
             }
         };
+        let owner = match &dialog.editing {
+            Some(target) => target["id"].as_str().unwrap_or_default().to_owned(),
+            None => crate::ids::uuid(),
+        };
+        let pending: std::collections::VecDeque<(String, String)> = dialog
+            .headers
+            .iter()
+            .chain(dialog.env.iter())
+            .filter(|row| row.writable())
+            .map(|row| (row.name.text.trim().to_owned(), row.value.text.clone()))
+            .collect();
+        if !pending.is_empty() {
+            dialog.saving = true;
+            self.mcp_ui.secret_save = Some(SecretSave { owner, pending, current: None, written: Vec::new() });
+            self.mcp_secret_next();
+            return;
+        }
         dialog.saving = true;
-        match dialog.editing.clone() {
+        self.mcp_commit_form(config, None);
+    }
+
+    /// The next value of a form save: one `POST /secrets/set`, then the next.
+    pub(crate) fn mcp_secret_next(&mut self) {
+        let Some(save) = &mut self.mcp_ui.secret_save else { return };
+        let Some((name, value)) = save.pending.pop_front() else {
+            self.mcp_secret_done();
+            return;
+        };
+        save.current = Some(name.clone());
+        let owner = save.owner.clone();
+        let body = json!({ "scope": "mcp", "owner": owner, "name": name, "value": value });
+        self.mcp_post("/secrets/set", body, crate::host::Fetch::SecretSet);
+    }
+
+    /// Every value is in the vault: the rows keep `${NAME}` and the form saves.
+    fn mcp_secret_done(&mut self) {
+        let Some(save) = self.mcp_ui.secret_save.take() else { return };
+        self.with_dialog(|d| {
+            for row in d.headers.iter_mut().chain(d.env.iter_mut()) {
+                let name = row.name.text.trim().to_owned();
+                if save.written.contains(&name) && !row.is_reference() {
+                    row.value = TextEdit::new(&format!("${{{name}}}"));
+                    row.secure = true;
+                }
+            }
+        });
+        let Ok(config) = rules::draft_to_config(&self.mcp_ui.dialog.as_ref().expect("the dialog is open").draft()) else {
+            return;
+        };
+        self.mcp_commit_form(config, Some(save.owner));
+    }
+
+    /// A form save the vault refused: nothing is written, the form keeps its values.
+    pub(crate) fn mcp_secret_failed(&mut self, name: &str) {
+        self.mcp_ui.secret_save = None;
+        self.mcp_dialog_settled();
+        self.toast_error(&format!("Could not save {name} to the encrypted vault. Nothing was changed."), "");
+    }
+
+    /// The save the form asked for, once its values are in the vault. `id` is
+    /// the id the vault values were stored under, so an Add keeps the same one.
+    fn mcp_commit_form(&mut self, config: Object, id: Option<String>) {
+        let editing = self.mcp_ui.dialog.as_ref().and_then(|d| d.editing.clone());
+        match editing {
             None => {
                 let mut server = config;
-                server.insert("id".into(), json!(crate::ids::uuid()));
+                server.insert("id".into(), json!(id.unwrap_or_else(crate::ids::uuid)));
                 server.insert("enabled".into(), json!(true));
                 self.mcp_write(Action::Add(1), Event::ImportMcpServers(vec![server]));
             }
@@ -347,6 +438,29 @@ fn rows(t: &Tokens, list: &[RowEdit], key: &str, noun: &str, placeholders: (&str
             .grow(3.0)
             .min_w(0.0)
             .on_edit(move |s: &mut State| &mut of(s.mcp_ui.dialog.as_mut().expect("the dialog is open"))[i].value);
+        // Moves the value into the host's vault; the config keeps `${NAME}`.
+        let encrypt = {
+            let label = if r.secure { "Encrypted" } else { "Encrypt" };
+            let variant = if r.secure { ButtonVariant::Secondary } else { ButtonVariant::Ghost };
+            // Offered once the row holds a value that is not already a
+            // reference; an encrypted row stays offered so it can be undone.
+            let can = r.secure
+                || (!r.name.text.trim().is_empty() && !r.value.text.trim().is_empty() && !r.is_reference());
+            Button::new(label.to_owned())
+                .variant(variant)
+                .size(ButtonSize::Xs)
+                .build(t)
+                .key(format!("{key}-encrypt-{i}"))
+                .disabled(!can)
+                .on_press(move |s: &mut State| {
+                    s.with_dialog(|d| {
+                        let list = of(d);
+                        if i < list.len() {
+                            list[i].secure = !list[i].secure;
+                        }
+                    });
+                })
+        };
         let remove = ui::quiet_icon_button(t, glyph("X"), format!("Remove {}", label.to_lowercase()), 32.0, 14.0).key("remove").on_press(move |s: &mut State| {
             s.with_dialog(|d| {
                 let list = of(d);
@@ -358,7 +472,7 @@ fn rows(t: &Tokens, list: &[RowEdit], key: &str, noun: &str, placeholders: (&str
                 }
             });
         });
-        let mut line = col().key(format!("row-{i}")).w_full().gap(4.0).items_stretch().child(row().key("fields").w_full().gap(8.0).items_center().child(name).child(value).child(remove));
+        let mut line = col().key(format!("row-{i}")).w_full().gap(4.0).items_stretch().child(row().key("fields").w_full().gap(8.0).items_center().child(name).child(value).child(encrypt).child(remove));
         if let Some(problem) = problem {
             line = line.child(text(problem).font(sans(12.0, 400.0, 16.0)).color(c.warning));
         }
@@ -529,7 +643,7 @@ pub fn server_dialog(s: &State, t: &'static Tokens, phone: bool, height: f32, la
         Kind::Local => local_fields(t, d, &errors),
     };
     body = body.children(fields);
-    body = body.child(toned_notice(t, "secrets", Tone::Warning, "Environment values and headers are saved in app data. Use $VARIABLE references instead of real secrets."));
+    body = body.child(toned_notice(t, "secrets", Tone::Warning, "Environment values and headers are saved in app data unless you select Encrypt, which keeps the value in the encrypted vault and leaves ${NAME} in the config."));
     let adding = d.editing.is_none();
     if adding {
         body = body.child(hint(t, "Only add servers from developers you trust. A server's tools can read and change things on your behalf, and Troupe can't check what they do."));

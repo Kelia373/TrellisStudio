@@ -516,3 +516,56 @@ fn a_probe_that_connects_clears_the_diagnosis() {
     assert!(rt.state.mcp_ui.diagnosis.get("fs").is_none(), "a reachable server has no diagnosis");
     assert!(!present(&rt, "missing-vars"));
 }
+
+#[test]
+fn an_encrypted_row_is_written_to_the_vault_and_the_config_keeps_its_name() {
+    let mut rt = opened();
+    tap(&mut rt, "add-server");
+    tap(&mut rt, "kind-local");
+    edit(&mut rt, |s| {
+        let d = s.mcp_ui.dialog.as_mut().unwrap();
+        d.name = TextEdit::new("github");
+        d.command = TextEdit::new("npx -y @example/github");
+        d.env[0].name = TextEdit::new("GITHUB_TOKEN");
+        d.env[0].value = TextEdit::new("ghp_live_value");
+    });
+    tap(&mut rt, "env-rows-encrypt-0");
+
+    tap(&mut rt, "save");
+    let secret = posted(&rt, "/secrets/set");
+    assert_eq!(secret.len(), 1, "one value is written before the server saves");
+    assert_eq!(secret[0]["scope"], "mcp");
+    assert_eq!(secret[0]["name"], "GITHUB_TOKEN");
+    assert_eq!(secret[0]["value"], "ghp_live_value");
+    let owner = secret[0]["owner"].as_str().unwrap().to_owned();
+    assert_eq!(registry_calls(&rt).iter().filter(|(_, k, _)| *k == WsRequestType::StoreWrite).count(), 0, "nothing is stored yet");
+
+    edit(&mut rt, |s| s.secret_set_fetched(Ok(json!({}))));
+    let (_, list, _) = last_write(&rt);
+    let server = list.as_array().unwrap().last().cloned().unwrap();
+    assert_eq!(server["id"], json!(owner), "the server keeps the id the vault values were stored under");
+    assert_eq!(server["env"][0]["value"], json!("${GITHUB_TOKEN}"));
+}
+
+#[test]
+fn a_refused_vault_write_keeps_the_dialog_and_stores_nothing() {
+    let mut rt = opened();
+    tap(&mut rt, "add-server");
+    tap(&mut rt, "kind-local");
+    edit(&mut rt, |s| {
+        let d = s.mcp_ui.dialog.as_mut().unwrap();
+        d.name = TextEdit::new("github");
+        d.command = TextEdit::new("npx -y @example/github");
+        d.env[0].name = TextEdit::new("GITHUB_TOKEN");
+        d.env[0].value = TextEdit::new("ghp_live_value");
+        d.env[0].secure = true;
+    });
+    tap(&mut rt, "save");
+    edit(&mut rt, |s| s.secret_set_fetched(Err(HttpError::Network("keychain_unavailable".into()))));
+
+    assert_eq!(registry_calls(&rt).iter().filter(|(_, k, _)| *k == WsRequestType::StoreWrite).count(), 0);
+    let d = rt.state.mcp_ui.dialog.as_ref().expect("the dialog stays open");
+    assert!(!d.saving);
+    assert_eq!(d.env[0].value.text, "ghp_live_value", "the value never leaves the form");
+    assert!(toasts(&rt).iter().any(|t| t.contains("Could not save GITHUB_TOKEN")), "{:?}", toasts(&rt));
+}

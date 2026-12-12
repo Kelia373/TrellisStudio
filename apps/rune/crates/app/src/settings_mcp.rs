@@ -56,6 +56,9 @@ impl Action {
 pub struct McpUi {
     /// The server whose detail page is open.
     pub detail: Option<String>,
+    /// A form save waiting on the vault: each value marked Encrypt is written
+    /// first, then the server saves with `${NAME}` in its place.
+    pub secret_save: Option<crate::settings_mcp_dialog::SecretSave>,
     pub tools_filter: TextEdit,
     pub show_all_tools: bool,
     /// The ids the open page last probed, joined: a new shape probes again.
