@@ -56,8 +56,8 @@ fn rejects_unsupported_transport() {
 
 #[tokio::test]
 async fn unreachable_stdio_command_returns_disconnected() {
-    // A command path that cannot exist → spawn fails → disconnected. The
-    // error must NOT echo env values (none here, but the contract holds).
+    // A command path that cannot exist → spawn fails → disconnected. The error
+    // must NOT echo env values.
     let config = McpServerConfig {
         id: None,
         r#type: Some("stdio".to_string()),
@@ -66,7 +66,7 @@ async fn unreachable_stdio_command_returns_disconnected() {
         args: Vec::new(),
         env: vec![McpNameValuePair {
             name: "SECRET".to_string(),
-            value: "$DO_NOT_LEAK".to_string(),
+            value: "value-that-must-not-be-echoed".to_string(),
         }],
         url: None,
         headers: Vec::new(),
@@ -75,11 +75,37 @@ async fn unreachable_stdio_command_returns_disconnected() {
     assert_eq!(result.status, ProbeStatus::Disconnected);
     let error = result.error.expect("disconnected carries an error");
     assert!(
-        !error.contains("DO_NOT_LEAK"),
-        "error must not leak env value references: {error}"
+        !error.contains("value-that-must-not-be-echoed"),
+        "error must not leak env values: {error}"
     );
     assert!(error.contains("spawn failed"));
     assert!(result.tools.is_empty());
+}
+
+#[tokio::test]
+async fn an_undefined_placeholder_blocks_the_probe_and_names_the_variable() {
+    // The old behavior expanded an unset `$VAR` to the empty string and spawned
+    // the server with an empty token. It now fails before the spawn, with the
+    // name (never a value) so the settings page can point at it.
+    let config = McpServerConfig {
+        id: None,
+        r#type: Some("stdio".to_string()),
+        name: "ghost".to_string(),
+        command: Some("this-binary-does-not-exist-12345".to_string()),
+        args: Vec::new(),
+        env: vec![McpNameValuePair {
+            name: "SECRET".to_string(),
+            value: "$TRELLIS_TEST_ABSENT_9F3A".to_string(),
+        }],
+        url: None,
+        headers: Vec::new(),
+    };
+    let result = probe(config).await;
+    assert_eq!(result.status, ProbeStatus::Disconnected);
+    assert_eq!(result.code.as_deref(), Some(MISSING_VARS_CODE));
+    assert_eq!(result.missing_vars, vec!["TRELLIS_TEST_ABSENT_9F3A"]);
+    let error = result.error.expect("disconnected carries an error");
+    assert!(error.contains("TRELLIS_TEST_ABSENT_9F3A"), "{error}");
 }
 
 #[tokio::test]

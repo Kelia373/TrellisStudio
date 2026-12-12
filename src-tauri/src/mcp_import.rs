@@ -26,7 +26,7 @@ const MAX_SERVERS_PER_FILE: usize = 100;
 
 /// One `env`/`header` entry as the preview shows it: the name, whether it
 /// carries a value, and whether that value looks like a credential.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPair {
     pub name: String,
@@ -37,7 +37,7 @@ pub struct PreviewPair {
 }
 
 /// A server found in a CLI config file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewServer {
     pub name: String,
@@ -57,7 +57,7 @@ pub struct PreviewServer {
 }
 
 /// One readable config file and what it held.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSource {
     pub path: String,
@@ -65,7 +65,7 @@ pub struct ImportSource {
 }
 
 /// What the import screen shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
     pub sources: Vec<ImportSource>,
@@ -74,7 +74,7 @@ pub struct ImportPreview {
     pub servers: Vec<PreviewServer>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSkipped {
     pub path: String,
@@ -195,6 +195,7 @@ pub fn commit(
         let id = new_id();
         let entry = absorb(entry, &id, vault);
         let mut object = entry.as_object().cloned().unwrap_or_default();
+        object.insert("name".to_string(), json!(name));
         object.insert("id".to_string(), json!(id));
         object.insert("enabled".to_string(), json!(true));
         prepared.push((name.clone(), Value::Object(object)));
@@ -426,6 +427,10 @@ fn preview_server(name: &str, entry: &Value, source: &str) -> Option<PreviewServ
 /// its name says so, or its shape does (a provider prefix or a long token).
 #[must_use]
 pub fn looks_sensitive(name: &str, value: &str) -> bool {
+    // A reference is not a credential: the value lives in the vault already.
+    if value.starts_with("${") || value.is_empty() {
+        return false;
+    }
     let name = name.to_ascii_lowercase();
     const SECRET_NAMES: &[&str] = &[
         "token",
@@ -444,9 +449,6 @@ pub fn looks_sensitive(name: &str, value: &str) -> bool {
     ];
     if SECRET_NAMES.iter().any(|needle| name.contains(needle)) {
         return true;
-    }
-    if value.starts_with("${") || value.is_empty() {
-        return false;
     }
     const PREFIXES: &[&str] = &[
         "sk-", "ghp_", "gho_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "AKIA", "AIza",

@@ -185,11 +185,11 @@ pub struct ProbeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Present when the outcome has a stable code the UI can branch on, e.g.
-    /// [`MISSING_VARS_CODE`].
+    /// `MCP_MISSING_ENV_VARS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// The `${VAR}` names that had no value in the vault or the host
-    /// environment. Present with [`MISSING_VARS_CODE`].
+    /// environment. Present when `code` is `MCP_MISSING_ENV_VARS`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_vars: Vec<String>,
     /// The filtered stderr lines that explain a failure (npm/node chatter

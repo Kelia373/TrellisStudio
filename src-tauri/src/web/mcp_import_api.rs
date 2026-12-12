@@ -28,21 +28,21 @@ use crate::web::ws::AppState;
 
 /// `{"paths": [...]}` overrides the scan (tests and an operator pointing at
 /// another file); an empty or missing list scans the defaults.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewRequest {
     #[serde(default)]
     pub paths: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportRequest {
     #[serde(default)]
     pub servers: Vec<ImportPick>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPick {
     pub source: String,
