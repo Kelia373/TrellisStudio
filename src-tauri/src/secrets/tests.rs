@@ -254,13 +254,9 @@ fn a_value_never_appears_in_an_error() {
     let error = service
         .set(SecretScope::Mcp, "srv-1", "BAD NAME", "sk-do-not-print")
         .unwrap_err();
-    assert!(!error.to_string().contains("sk-do-not-print"));
-    assert_eq!(
-        service
-            .resolve(SecretScope::Mcp, "srv-1", "ABSENT")
-            .unwrap()
-            .map(|value| value)
-            .is_none(),
-        true
-    );
+    assert!(error.to_string().find("sk-do-not-print").is_none());
+    assert!(service
+        .resolve(SecretScope::Mcp, "srv-1", "ABSENT")
+        .unwrap()
+        .is_none());
 }

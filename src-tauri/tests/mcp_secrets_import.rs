@@ -110,7 +110,7 @@ fn a_credential_in_a_cli_config_is_previewed_by_name_and_imported_into_the_vault
     .unwrap();
 
     // The preview: two servers, one already in Troupe, no value anywhere.
-    let found = preview(&[config.clone()], &["taken".to_string()]);
+    let found = preview(std::slice::from_ref(&config), &["taken".to_string()]);
     assert_eq!(found.servers.len(), 2);
     let github = found
         .servers

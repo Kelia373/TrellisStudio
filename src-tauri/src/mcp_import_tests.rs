@@ -38,7 +38,7 @@ fn one_file_yields_its_servers_with_their_transport_and_names() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), "mcp.json", COMMANDCODE);
 
-    let found = preview(&[path.clone()], &[]);
+    let found = preview(std::slice::from_ref(&path), &[]);
 
     assert_eq!(found.skipped, Vec::new());
     assert_eq!(found.sources.len(), 1);
