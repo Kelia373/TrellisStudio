@@ -49,7 +49,7 @@ pub struct ScopeRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ConfiguredRequest {
+pub struct SecretConfiguredRequest {
     pub scope: String,
     pub owner: String,
     #[serde(default)]
@@ -58,7 +58,7 @@ pub struct ConfiguredRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SetRequest {
+pub struct SecretSetRequest {
     pub scope: String,
     pub owner: String,
     pub name: String,
@@ -67,7 +67,7 @@ pub struct SetRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct DeleteRequest {
+pub struct SecretDeleteRequest {
     pub scope: String,
     pub owner: String,
     pub name: String,
@@ -88,7 +88,7 @@ pub async fn configured(
     ) {
         return Json(forbidden);
     }
-    let request: ConfiguredRequest = match serde_json::from_slice(&body) {
+    let request: SecretConfiguredRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(error) => {
             tracing::warn!(error = %error, "secrets: malformed configured request");
@@ -142,7 +142,7 @@ pub async fn set(
     ) {
         return Json(forbidden);
     }
-    let request: SetRequest = match serde_json::from_slice(&body) {
+    let request: SecretSetRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(error) => {
             tracing::warn!(error = %error, "secrets: malformed set request");
@@ -169,7 +169,7 @@ pub async fn delete(
     ) {
         return Json(forbidden);
     }
-    let request: DeleteRequest = match serde_json::from_slice(&body) {
+    let request: SecretDeleteRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(error) => {
             tracing::warn!(error = %error, "secrets: malformed delete request");
@@ -181,7 +181,7 @@ pub async fn delete(
     };
     write(
         SecretOp::Delete,
-        SetRequest {
+        SecretSetRequest {
             scope: request.scope,
             owner: request.owner,
             name: request.name,
@@ -198,7 +198,7 @@ enum SecretOp {
 
 /// The shared tail of `set` and `delete`: validate the scope, run the vault
 /// operation, and report only its outcome. The value is never logged.
-async fn write(op: SecretOp, request: SetRequest) -> Json<IpcBody<()>> {
+async fn write(op: SecretOp, request: SecretSetRequest) -> Json<IpcBody<()>> {
     let scope = match SecretScope::parse(&request.scope) {
         Some(scope) => scope,
         None => {

@@ -428,13 +428,13 @@ pub static ROUTES: &[ApiRoute] = &[
         Tag::Host,
         "Which of the named secrets are configured",
     )
-    .json::<secrets_api::ConfiguredRequest>()
+    .json::<secrets_api::SecretConfiguredRequest>()
     .ipc::<std::collections::BTreeMap<String, bool>>(),
     ApiRoute::post("/secrets/set", Tag::Host, "Save a secret in the host vault")
-        .json::<secrets_api::SetRequest>()
+        .json::<secrets_api::SecretSetRequest>()
         .ipc::<()>(),
     ApiRoute::post("/secrets/delete", Tag::Host, "Delete a secret from the host vault")
-        .json::<secrets_api::DeleteRequest>()
+        .json::<secrets_api::SecretDeleteRequest>()
         .ipc::<()>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
