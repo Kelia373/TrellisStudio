@@ -72,6 +72,10 @@ pub struct McpUi {
     pub polls: Vec<Poll>,
     pub dialog: Option<crate::settings_mcp_dialog::ServerDialog>,
     pub paste: crate::settings_mcp_dialog::PasteUi,
+    /// The last probe's diagnosis, keyed by server id: the `${VAR}` names that
+    /// had no value and the server's own filtered stderr. Derived from the probe
+    /// reply, so it is not part of the shared registry.
+    pub diagnosis: std::collections::BTreeMap<String, crate::mcp_host::Diagnosis>,
     /// The catalog under the added servers.
     pub catalog: crate::mcp_catalog::CatalogUi,
     pub install: crate::mcp_install::InstallUi,
@@ -116,6 +120,16 @@ impl State {
 
     fn probe_status(&self, id: &str) -> Option<&str> {
         self.chat.acp.mcp_probe_status.get(id).and_then(Value::as_str)
+    }
+
+    /// Whether a chat is open on an agent: a change to a server only reaches
+    /// chats started after it, so the page says so while one is running.
+    fn mcp_chat_is_live(&self) -> bool {
+        self.chat
+            .acp
+            .sessions
+            .values()
+            .any(|session| session.status != model::acp::types::SessionStatus::Closed)
     }
 
     fn server_status(&self, server: &Object) -> rules::Status {
@@ -437,6 +451,13 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
     if let Some(name) = server.get("catalog").and_then(|c| c.get("name")).and_then(Value::as_str) {
         top = top.child(text(format!("From the catalog · {name}")).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground));
     }
+    if s.mcp_chat_is_live() {
+        top = top.child(
+            text("Open chats keep the tools they started with. Start a new chat to use changes to this server.")
+                .font(sans(12.0, 400.0, 16.0))
+                .color(c.muted_foreground),
+        );
+    }
     let small = |label: &str, icon: Option<&str>| {
         let mut b = Button::new(label.to_owned()).variant(ButtonVariant::Secondary).size(ButtonSize::Xs);
         if let Some(icon) = icon {
@@ -476,21 +497,45 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
             body = format!("{body}\n{error}");
         }
         let target = id.clone();
-        connection.push(
-            col()
-                .key("unreachable")
-                .w_full()
-                .gap(8.0)
-                .items_start()
-                .child(toned_notice(t, "unreachable-notice", ui::settings::Tone::Danger, &body))
-                .child(
-                    small("Try again", Some("RefreshCw"))
-                        .disabled(probing)
-                        .build(t)
-                        .key("retry")
-                        .on_press(move |s: &mut State| s.acp_step(Event::ProbeMcpServer(target.clone()))),
-                ),
-        );
+        let diagnosis = s.mcp_ui.diagnosis.get(&id);
+        let mut block = col()
+            .key("unreachable")
+            .w_full()
+            .gap(8.0)
+            .items_start()
+            .child(toned_notice(t, "unreachable-notice", ui::settings::Tone::Danger, &body));
+        if let Some(diagnosis) = diagnosis {
+            if !diagnosis.missing_vars.is_empty() {
+                let names = diagnosis.missing_vars.join(", ");
+                let one = diagnosis.missing_vars.len() == 1;
+                block = block.child(toned_notice(
+                    t,
+                    "missing-vars",
+                    ui::settings::Tone::Danger,
+                    &format!(
+                        "{} referenced but not set: {names}. Add {} under Edit �� Encrypt, or set {} in your shell, then test again.",
+                        if one { "This value is" } else { "These values are" },
+                        if one { "it" } else { "them" },
+                        if one { "it" } else { "them" },
+                    ),
+                ));
+            }
+            if !diagnosis.diagnostics.is_empty() {
+                let mut lines = col().key("server-said").w_full().gap(2.0).items_start();
+                lines = lines.child(text("The server said:").font(sans(12.0, 500.0, 16.0)).color(c.foreground));
+                for line in &diagnosis.diagnostics {
+                    lines = lines.child(text(line.clone()).font(mono(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap());
+                }
+                block = block.child(lines);
+            }
+        }
+        connection.push(block.child(
+            small("Try again", Some("RefreshCw"))
+                .disabled(probing)
+                .build(t)
+                .key("retry")
+                .on_press(move |s: &mut State| s.acp_step(Event::ProbeMcpServer(target.clone()))),
+        ));
     }
     let mono_value = |v: &str| text(v.to_owned()).font(mono(12.0, 400.0, 16.0)).color(c.foreground).wrap();
     let mut rows = vec![

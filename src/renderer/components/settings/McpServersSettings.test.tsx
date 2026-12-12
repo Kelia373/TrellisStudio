@@ -1170,5 +1170,32 @@ describe('McpServersSettings', () => {
       expect(screen.getByText(/referenced but not set/i)).toBeInTheDocument()
       expect(screen.getByText(/ECONNREFUSED/)).toBeInTheDocument()
     })
+
+    it('says open chats keep their tools while a chat is live', () => {
+      const live = { id: 'chat-1', status: 'active' } as unknown as ReturnType<
+        typeof useAcpStore.getState
+      >['sessions'][string]
+      useAcpStore.setState({
+        mcpServers: [{ id: 's1', type: 'stdio', name: 'Files', command: 'npx', enabled: true }],
+        sessions: { 'chat-1': live }
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+
+      expect(screen.getByText(/Open chats keep the tools they started with/)).toBeInTheDocument()
+    })
+
+    it('stays quiet about open chats when none is running', () => {
+      useAcpStore.setState({
+        mcpServers: [{ id: 's1', type: 'stdio', name: 'Files', command: 'npx', enabled: true }],
+        sessions: {}
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+
+      expect(
+        screen.queryByText(/Open chats keep the tools they started with/)
+      ).not.toBeInTheDocument()
+    })
   })
 })

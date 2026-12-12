@@ -24,6 +24,33 @@ use crate::sync::{Pending, stored_value};
 const POLL_EVERY: f64 = 1.0;
 const POLL_FOR: f64 = 300.0;
 
+/// What a failed probe said beyond its one-line error: the `${VAR}` names that
+/// had no value in the vault or the host environment, and the server's own
+/// stderr lines (filtered host-side). Never a value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Diagnosis {
+    pub code: Option<String>,
+    pub missing_vars: Vec<String>,
+    pub diagnostics: Vec<String>,
+}
+
+impl Diagnosis {
+    /// The diagnosis a probe reply carries; `None` when it carries none.
+    fn of(reply: &Value) -> Option<Self> {
+        let code = reply.get("code").and_then(Value::as_str).map(str::to_owned);
+        let missing_vars = names(reply.get("missingVars"));
+        let diagnostics = names(reply.get("diagnostics"));
+        if code.is_none() && missing_vars.is_empty() && diagnostics.is_empty() {
+            return None;
+        }
+        Some(Self { code, missing_vars, diagnostics })
+    }
+}
+
+fn names(field: Option<&Value>) -> Vec<String> {
+    field.and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
+}
+
 /// A web sign-in waiting for its token: `startMcpOAuth`'s poll of `/mcp-servers/oauth/status`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Poll {
@@ -254,6 +281,18 @@ impl State {
                     };
                     json!({ "status": "disconnected", "tools": [], "error": detail })
                 });
+                // What the failure notice shows beyond its one line: the names
+                // that had no value and the server's own stderr.
+                if let Some(id) = server.get("id").and_then(Value::as_str) {
+                    match Diagnosis::of(&reply) {
+                        Some(diagnosis) => {
+                            self.mcp_ui.diagnosis.insert(id.to_owned(), diagnosis);
+                        }
+                        None => {
+                            self.mcp_ui.diagnosis.remove(id);
+                        }
+                    }
+                }
                 self.mcp_answer(effect, Ok(reply), None);
             }
             Effect::StartMcpOAuth { project_id, url, .. } => match result {

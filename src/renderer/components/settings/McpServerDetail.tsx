@@ -16,6 +16,7 @@ import type { McpToolInfo, ProbeStatus } from '@/lib/acp-api'
 import { type StoredMcpServer, transportOf } from '@/lib/acp-mcp-persistence'
 import { probeDiagnosis } from '@/lib/acp-mcp-probe'
 import { cn } from '@/lib/utils'
+import { useAcpStore } from '@/stores/acp-store'
 import {
   type McpServerStatus,
   mcpServerIsRemote,
@@ -76,6 +77,10 @@ export function McpServerDetail({
   // stderr). Undefined when the probe had nothing to add.
   const diagnosis = probeDiagnosis(server)
   const missingVars = diagnosis?.missingVars ?? []
+  // A change only reaches chats started after it.
+  const liveChat = useAcpStore((state) =>
+    Object.values(state.sessions ?? {}).some((session) => session?.status !== 'closed')
+  )
 
   // The tool list loads on demand; opening the page is the demand.
   // biome-ignore lint/correctness/useExhaustiveDependencies: load once per server; onLoadTools is recreated each render
@@ -122,6 +127,12 @@ export function McpServerDetail({
         {server.catalog && (
           <p className="text-xs text-muted-foreground">
             From the catalog · <span className="font-mono">{server.catalog.name}</span>
+          </p>
+        )}
+        {liveChat && (
+          <p className="text-xs text-muted-foreground">
+            Open chats keep the tools they started with. Start a new chat to use changes to this
+            server.
           </p>
         )}
       </div>

@@ -474,3 +474,45 @@ fn use_the_form_needs_exactly_one_server() {
     assert!(d.json.is_none());
     assert_eq!((d.name.text.as_str(), d.url.text.as_str()), ("a", "https://a.example.com/sse"));
 }
+
+#[test]
+fn a_failed_probe_names_the_missing_variables_and_the_server_line() {
+    let mut rt = opened();
+    tap(&mut rt, "mcp-server-card-fs");
+    probe_answer(
+        &mut rt,
+        "fs",
+        Ok(json!({
+            "status": "disconnected",
+            "error": "missing MCP variables: GITHUB_TOKEN",
+            "code": "MCP_MISSING_ENV_VARS",
+            "missingVars": ["GITHUB_TOKEN"],
+            "diagnostics": ["Error: connect ECONNREFUSED 127.0.0.1:7801"]
+        })),
+    );
+
+    assert_eq!(
+        rt.state.mcp_ui.diagnosis.get("fs").map(|d| d.missing_vars.clone()),
+        Some(vec!["GITHUB_TOKEN".to_owned()]),
+        "the probe reply is kept beside the page"
+    );
+    assert!(present(&rt, "missing-vars"), "the notice names the value that is not set");
+    assert!(present(&rt, "server-said"), "the server's own line shows");
+}
+
+#[test]
+fn a_probe_that_connects_clears_the_diagnosis() {
+    let mut rt = opened();
+    tap(&mut rt, "mcp-server-card-fs");
+    probe_answer(
+        &mut rt,
+        "fs",
+        Ok(json!({ "status": "disconnected", "error": "x", "missingVars": ["A"], "diagnostics": ["y"] })),
+    );
+    assert!(rt.state.mcp_ui.diagnosis.contains_key("fs"));
+
+    probe_answer(&mut rt, "fs", Ok(json!({ "status": "connected", "tools": [] })));
+
+    assert!(rt.state.mcp_ui.diagnosis.get("fs").is_none(), "a reachable server has no diagnosis");
+    assert!(!present(&rt, "missing-vars"));
+}
