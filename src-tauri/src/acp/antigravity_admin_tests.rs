@@ -78,6 +78,8 @@ fn add_rename_default_project_and_remove() {
         run(&service, &["project", "lab", "default"]),
         ExitCode::SUCCESS
     );
+    // The chosen default Account is only cleared; move the default back first.
+    assert_eq!(run(&service, &["default", "default"]), ExitCode::SUCCESS);
     assert_eq!(run(&service, &["remove", &work]), ExitCode::SUCCESS);
     assert_eq!(run(&service, &["login", "missing"]), ExitCode::from(1));
     assert_eq!(run(&service, &["nope"]), ExitCode::from(2));

@@ -70,6 +70,40 @@ use crate::acp::AcpCatalogService;
 use crate::acp_registry_snapshot::is_safe_agent_id;
 
 // ---------------------------------------------------------------------------
+// Install root
+// ---------------------------------------------------------------------------
+
+/// `TROUPE_ACP_INSTALL_ROOT` / `TERMUL_ACP_INSTALL_ROOT`: use this directory
+/// instead of the host's own install root. A development build points it at a
+/// release build's root so installed agents are reused, not downloaded again.
+pub const INSTALL_ROOT_ENV_SUFFIX: &str = "ACP_INSTALL_ROOT";
+
+/// The install root to open: `default_root`, unless the environment names one.
+#[must_use]
+pub fn configured_install_root(default_root: PathBuf) -> PathBuf {
+    resolve_install_root(default_root, crate::brand_env::var(INSTALL_ROOT_ENV_SUFFIX))
+}
+
+/// [`configured_install_root`] with the environment read supplied, so the
+/// absent/blank/value cases are unit-testable without process env.
+fn resolve_install_root(default_root: PathBuf, found: Option<crate::brand_env::EnvValue>) -> PathBuf {
+    let Some(found) = found else {
+        return default_root;
+    };
+    let dir = found.value.trim();
+    if dir.is_empty() {
+        return default_root;
+    }
+    let root = PathBuf::from(dir);
+    log::info!(
+        "[acp-install] install root from {}: {}",
+        found.name,
+        root.display()
+    );
+    root
+}
+
+// ---------------------------------------------------------------------------
 // Wire types (camelCase serde, byte-identical to the TS shapes)
 // ---------------------------------------------------------------------------
 

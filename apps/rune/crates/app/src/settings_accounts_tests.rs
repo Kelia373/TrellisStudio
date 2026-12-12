@@ -186,6 +186,30 @@ fn remove_acts_on_the_picked_account_only_after_the_confirm() {
 }
 
 #[test]
+fn clearing_the_antigravity_default_account_resets_the_builtin() {
+    let mut rt = opened();
+    let target = super::Target { provider: model::settings::accounts::Provider::Antigravity, id: "default".into(), name: "Default".into() };
+    edit(&mut rt, |s| s.accounts_open_remove(target));
+    assert!(present(&rt, "remove-confirm"));
+    tap(&mut rt, "remove-confirm");
+    let (call, payload) = last(&rt, WsRequestType::RemoveAntigravityAccount);
+    assert_eq!(payload, json!({ "accountId": "default" }));
+    reply(&mut rt, call, Ok(json!({ "movedProjectIds": [], "movedChatIds": [] })));
+    assert!(rt.state.toasts.visible().iter().any(|t| t.title == "The built-in Antigravity account was reset"));
+}
+
+#[test]
+fn removing_a_non_default_antigravity_account_says_removed() {
+    let mut rt = opened();
+    let target = super::Target { provider: model::settings::accounts::Provider::Antigravity, id: "ab12".into(), name: "Work".into() };
+    edit(&mut rt, |s| s.accounts_open_remove(target));
+    tap(&mut rt, "remove-confirm");
+    let (call, _) = last(&rt, WsRequestType::RemoveAntigravityAccount);
+    reply(&mut rt, call, Ok(json!({ "movedProjectIds": [], "movedChatIds": [] })));
+    assert!(rt.state.toasts.visible().iter().any(|t| t.title == "Work was removed"));
+}
+
+#[test]
 fn a_refused_remove_keeps_the_confirm_and_says_why() {
     let mut rt = opened();
     let target = super::Target { provider: model::settings::accounts::Provider::Codex, id: "default".into(), name: "Default".into() };
@@ -447,6 +471,42 @@ fn a_missing_provider_agent_fails_the_sign_in_before_a_host_spawn() {
         Some("The Codex agent is not set up on this host.")
     );
     assert_eq!(sign.method, None);
+}
+
+#[test]
+fn a_host_installed_agent_signs_in_without_a_saved_config() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        s.composer.agents.clear();
+        s.composer.selector.acp_catalog = Some(json!({
+            "host": { "os": "windows", "arch": "x86_64" },
+            "agents": [
+                { "id": "antigravity-acp", "name": "Google Antigravity", "version": "1.1.1", "status": "ready",
+                  "distribution": { "binary": { "windows-x86_64": {
+                      "cmd": "./agy_acp_server.exe",
+                      "archive": "https://example.com/a.zip"
+                  } } },
+                  "installed": { "command": "C:\\tools\\agy_acp_server.exe", "args": [] }
+                }
+            ]
+        }));
+    });
+    let target = super::Target {
+        provider: model::settings::accounts::Provider::Antigravity,
+        id: "default".into(),
+        name: "Default".into(),
+    };
+    edit(&mut rt, |s| s.accounts_sign_in(target));
+    tap(&mut rt, "method-oauth-personal");
+    let (_, payload) = last(&rt, WsRequestType::StartAntigravityAccountLogin);
+    assert_eq!(
+        payload["config"]["configId"],
+        json!("acp-registry:antigravity-acp")
+    );
+    assert_eq!(
+        payload["config"]["command"],
+        json!("C:\\tools\\agy_acp_server.exe")
+    );
 }
 
 

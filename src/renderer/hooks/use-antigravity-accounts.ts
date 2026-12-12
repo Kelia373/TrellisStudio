@@ -75,7 +75,10 @@ export function useAntigravityAccounts(
   const checkUsage = useCallback(async (accountId: string) => {
     setCheckingAccountIds((ids) => new Set(ids).add(accountId))
     try {
-      const read = await antigravityAccountsApi.checkUsage(accountId, antigravityLaunchConfig())
+      const read = await antigravityAccountsApi.checkUsage(
+        accountId,
+        await antigravityLaunchConfig()
+      )
       if (mounted.current) setUsage((reads) => ({ ...reads, [accountId]: read }))
     } finally {
       if (mounted.current) {

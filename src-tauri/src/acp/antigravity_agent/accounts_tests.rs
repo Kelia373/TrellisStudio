@@ -147,8 +147,59 @@ async fn remove_signs_out_that_home_then_moves_projects() {
         )
     );
     assert!(!service.has_account(&work.id).unwrap());
-    assert!(service.remove_account("default").await.is_err());
-    assert_eq!(probe.logouts.lock().unwrap().len(), 1);
+    // The built-in Account is reset in place, never removed.
+    assert!(service.remove_account("default").await.is_ok());
+    assert!(service.has_account("default").unwrap());
+    assert_eq!(probe.logouts.lock().unwrap().len(), 2);
+    assert_eq!(probe.logouts.lock().unwrap()[1], None);
+}
+
+#[tokio::test]
+async fn removing_the_builtin_resets_its_name_and_keeps_the_chosen_default() {
+    let (_root, service, probe) = host(&[]);
+    let work = service.insert_profile("Work").unwrap();
+    service.rename_account("default", "KeliCrush").unwrap();
+    service
+        .set_default_account(&work.id, AntigravitySignInCheck::Required)
+        .await
+        .unwrap();
+
+    service.remove_account("default").await.unwrap();
+
+    let snapshot = service.profile_list().await.unwrap();
+    assert_eq!(snapshot.default_account_id, work.id);
+    let builtin = snapshot
+        .profiles
+        .iter()
+        .find(|row| row.id == "default")
+        .unwrap();
+    assert_eq!(builtin.name, "Default");
+    assert!(probe.logouts.lock().unwrap().contains(&None));
+}
+
+#[tokio::test]
+async fn removing_the_default_account_clears_it_instead() {
+    let (_root, service, probe) = host(&[]);
+    let work = service.insert_profile("Work").unwrap();
+    service
+        .set_default_account(&work.id, AntigravitySignInCheck::Required)
+        .await
+        .unwrap();
+
+    let moved = service.remove_account(&work.id).await.unwrap();
+
+    assert!(moved.moved_project_ids.is_empty());
+    let snapshot = service.profile_list().await.unwrap();
+    assert_eq!(snapshot.default_account_id, work.id);
+    assert!(snapshot.profiles.iter().any(|row| row.id == work.id));
+    assert!(
+        probe
+            .logouts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|home| home.is_some())
+    );
 }
 
 #[tokio::test]

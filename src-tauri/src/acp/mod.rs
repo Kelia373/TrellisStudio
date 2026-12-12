@@ -90,8 +90,8 @@ pub use config::{AgentConfig, AgentId, SessionId};
 pub use history_import::import_chat_history;
 #[allow(unused_imports)]
 pub use install::{
-    AcpInstallService, DownloadedArchive, Downloader, Extractor, InstallError, InstallOutcome,
-    InstallRequest, InstalledAgent, InstalledManifestFile,
+    AcpInstallService, configured_install_root, DownloadedArchive, Downloader, Extractor,
+    InstallError, InstallOutcome, InstallRequest, InstalledAgent, InstalledManifestFile,
 };
 #[allow(unused_imports)]
 pub use manager::{AcpManager, AgentSummary, SessionCreationContext, SpawnOutcome, SpawnScope};

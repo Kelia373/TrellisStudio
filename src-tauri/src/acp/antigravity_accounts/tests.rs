@@ -411,6 +411,30 @@ fn the_builtin_account_cannot_be_removed() {
 }
 
 #[test]
+fn resetting_the_builtin_keeps_the_chosen_default_and_clears_its_links() {
+    let f = fixture();
+    let s = store(&f);
+    let work = s.add("Work").unwrap();
+    s.set_default(&work.id).unwrap();
+    s.rename(BUILTIN_ACCOUNT_ID, "KeliCrush").unwrap();
+    s.set_project_account("office", Some(BUILTIN_ACCOUNT_ID), None)
+        .unwrap();
+
+    let moved = s.reset_builtin().unwrap();
+
+    assert_eq!(moved.moved_project_ids, vec!["office".to_string()]);
+    let snapshot = s.snapshot().unwrap();
+    assert_eq!(snapshot.default_account_id, work.id);
+    let builtin = snapshot
+        .profiles
+        .iter()
+        .find(|row| row.id == BUILTIN_ACCOUNT_ID)
+        .unwrap();
+    assert_eq!(builtin.name, "Default");
+    assert!(snapshot.project_profiles.is_empty());
+}
+
+#[test]
 fn rename_changes_the_name_and_rejects_duplicates() {
     let f = fixture();
     let s = store(&f);

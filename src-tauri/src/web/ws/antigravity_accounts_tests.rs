@@ -193,7 +193,8 @@ async fn add_rename_and_remove_round_trip() {
     let builtin =
         handle_remove_antigravity_account("6".into(), &json!({ "accountId": "default" }), &acp)
             .await;
-    assert!(!builtin.ok);
+    // The built-in Account is reset in place, never removed.
+    assert!(builtin.ok);
     assert!(stored(&root)["accounts"]
         .as_array()
         .unwrap()

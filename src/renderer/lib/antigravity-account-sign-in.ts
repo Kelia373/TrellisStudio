@@ -12,6 +12,7 @@ import {
   ANTIGRAVITY_GOOGLE_METHOD
 } from '@shared/types/antigravity-accounts.types'
 import type { AgentConfig } from '@/lib/acp-api'
+import { entryServesConfigId, resolveSupportedAcpAgents } from '@/lib/agents/supported-acp-agents'
 import { antigravityAccountsApi } from '@/lib/antigravity-accounts-api'
 import { logFrontendError } from '@/lib/log-api'
 import { useAcpStore } from '@/stores/acp-store'
@@ -25,21 +26,41 @@ export function isAntigravitySignInMethod(methodId: string): boolean {
   return methodId === ANTIGRAVITY_GOOGLE_METHOD || methodId === ANTIGRAVITY_BUSINESS_METHOD
 }
 
-export function antigravityLaunchConfig(): AgentConfig {
-  const stored = useAcpStore
-    .getState()
-    .agentConfigs.find((config) => config.id === ANTIGRAVITY_AGENT_CONFIG_ID)
-  if (!stored) {
-    throw new Error('The Antigravity agent is not set up on this host.')
-  }
+function launchConfig(
+  config: Pick<AgentConfig, 'name' | 'command' | 'args' | 'env' | 'allowTerminal'>
+): AgentConfig {
   return {
     configId: ANTIGRAVITY_AGENT_CONFIG_ID,
-    name: stored.name,
-    command: stored.command,
-    args: stored.args ?? [],
-    env: { ...(stored.env ?? {}) },
-    allowTerminal: stored.allowTerminal
+    name: config.name,
+    command: config.command,
+    args: config.args ?? [],
+    env: { ...(config.env ?? {}) },
+    allowTerminal: config.allowTerminal
   }
+}
+
+/**
+ * The launch config of a managed Antigravity spawn. A config saved on this
+ * device wins. When none is saved — a fresh device scope, or a client that
+ * never saved the agent — the host catalog still carries the command of a
+ * host-installed agent, so use it instead of asking for a reinstall.
+ */
+export async function antigravityLaunchConfig(): Promise<AgentConfig> {
+  const store = useAcpStore.getState()
+  const stored = store.agentConfigs.find((config) => config.id === ANTIGRAVITY_AGENT_CONFIG_ID)
+  if (stored) return launchConfig(stored)
+  const installed = (await resolveSupportedAcpAgents(store.agentConfigs)).find((entry) =>
+    entryServesConfigId(entry, ANTIGRAVITY_AGENT_CONFIG_ID)
+  )
+  if (installed?.status === 'ready' && installed.config) {
+    void logFrontendError({
+      level: 'info',
+      source: 'antigravityAccounts.launchConfig',
+      message: `No saved Antigravity config on this device; using the host-installed one at ${installed.config.command}`
+    })
+    return launchConfig(installed.config)
+  }
+  throw new Error('The Antigravity agent is not set up on this host.')
 }
 
 /**
@@ -56,7 +77,7 @@ export async function signInAntigravityAccount(
   if (!isAntigravitySignInMethod(methodId)) {
     throw new Error('Antigravity accounts sign in with Google only.')
   }
-  const config = antigravityLaunchConfig()
+  const config = await antigravityLaunchConfig()
   const result = await antigravityAccountsApi.startLogin(accountId, config)
   useAcpStore.setState((state) => ({
     agents: {

@@ -208,6 +208,16 @@ async fn run_usage_command(
         .await
         .map_err(Failure::from_error)?;
     let reply = reader.take_text();
+    let first_line = reply
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    log::info!(
+        "[antigravity-usage] /usage reply: {} byte(s), first line: {}",
+        reply.len(),
+        first_line.chars().take(200).collect::<String>()
+    );
     agent.stop().await;
     Ok(reply)
 }

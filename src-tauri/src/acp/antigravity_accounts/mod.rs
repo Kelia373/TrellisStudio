@@ -395,6 +395,55 @@ impl AntigravityAccountStore {
         })
     }
 
+    /// Reset the built-in Account after its Google login was cleared. The
+    /// entry stays — it is the host's shared home and every Account flow needs
+    /// it — but its name returns to the default, and the Projects and chats
+    /// that named it follow the Default again. The chosen default Account is
+    /// left alone: clearing a non-default built-in never changes it. Returns
+    /// what moved.
+    pub fn reset_builtin(&self) -> Result<RemovedAccount, String> {
+        let _guard = self.lock_store()?;
+        let mut file = self.load()?;
+        let Some(account) = file
+            .entries
+            .iter_mut()
+            .find(|a| a.id == BUILTIN_ACCOUNT_ID)
+        else {
+            return Err("The built-in account is missing".to_string());
+        };
+        account.name = BUILTIN_ACCOUNT_NAME.to_string();
+        if !file.has_account(&file.default_account_id) {
+            file.default_account_id = BUILTIN_ACCOUNT_ID.to_string();
+        }
+        let moved: Vec<String> = file
+            .project_profiles
+            .iter()
+            .filter(|(_, account)| account.as_str() == BUILTIN_ACCOUNT_ID)
+            .map(|(project, _)| project.clone())
+            .collect();
+        for project in &moved {
+            file.project_profiles.remove(project);
+        }
+        let moved_chats: Vec<String> = file
+            .chat_profiles
+            .iter()
+            .filter(|(_, account)| account.as_str() == BUILTIN_ACCOUNT_ID)
+            .map(|(chat, _)| chat.clone())
+            .collect();
+        file.chat_profiles
+            .retain(|_, account| account.as_str() != BUILTIN_ACCOUNT_ID);
+        self.save(&file)?;
+        log::info!(
+            "[antigravity-accounts] built-in profile reset; {} projects moved to the default, {} chats follow their project",
+            moved.len(),
+            moved_chats.len()
+        );
+        Ok(RemovedAccount {
+            moved_project_ids: moved,
+            moved_chat_ids: moved_chats,
+        })
+    }
+
     pub fn set_default(&self, id: &str) -> Result<(), String> {
         let _guard = self.lock_store()?;
         let mut file = self.load()?;

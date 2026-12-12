@@ -3,17 +3,20 @@ import { useAcpStore } from '@/stores/acp-store'
 import { FRESH } from '@/stores/acp-store/testkit'
 import { signInAntigravityAccount } from './antigravity-account-sign-in'
 
-const { api, authenticateAgent, killAgent } = vi.hoisted(() => ({
+const { api, authenticateAgent, killAgent, listCatalog } = vi.hoisted(() => ({
   api: { startLogin: vi.fn() },
   authenticateAgent: vi.fn(),
-  killAgent: vi.fn()
+  killAgent: vi.fn(),
+  listCatalog: vi.fn()
 }))
 
 vi.mock('@/lib/antigravity-accounts-api', () => ({ antigravityAccountsApi: api }))
+vi.mock('@/lib/api', () => ({ acpCatalogApi: { listCatalog } }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
 
 beforeEach(() => {
   vi.clearAllMocks()
+  listCatalog.mockResolvedValue({ success: false })
   authenticateAgent.mockResolvedValue(true)
   killAgent.mockResolvedValue(undefined)
   api.startLogin.mockResolvedValue({
@@ -74,6 +77,50 @@ describe('signInAntigravityAccount', () => {
     useAcpStore.setState({ agentConfigs: [] } as never)
     await expect(signInAntigravityAccount('ab12', 'oauth-personal')).rejects.toThrow(/not set up/)
     expect(api.startLogin).not.toHaveBeenCalled()
+  })
+
+  it('uses the host-installed catalog config when none is saved on this device', async () => {
+    useAcpStore.setState({ agentConfigs: [] } as never)
+    listCatalog.mockResolvedValueOnce({
+      success: true,
+      data: {
+        host: {
+          os: 'windows',
+          arch: 'x86_64',
+          runtimes: { npx: true, uvx: false, node: true, bun: false, python3: false }
+        },
+        agents: [
+          {
+            id: 'antigravity-acp',
+            name: 'Google Antigravity',
+            version: '1.1.1',
+            description: 'Google AI coding agent',
+            source: 'bundled',
+            distribution: {
+              binary: {
+                'windows-x86_64': {
+                  cmd: './agy_acp_server.exe',
+                  archive:
+                    'https://dl.google.com/agy-extensions/releases/windows/agy-acp-server_1.1.1-windows-x86_64.zip'
+                }
+              }
+            },
+            runtimeRequirements: [],
+            status: 'ready',
+            platformTargets: [{ os: 'windows', arch: 'x86_64' }],
+            installed: { command: 'C:\\tools\\agy_acp_server.exe', args: [] }
+          }
+        ]
+      }
+    })
+    await signInAntigravityAccount('ab12', 'oauth-personal')
+    expect(api.startLogin).toHaveBeenCalledWith(
+      'ab12',
+      expect.objectContaining({
+        configId: 'acp-registry:antigravity-acp',
+        command: 'C:\\tools\\agy_acp_server.exe'
+      })
+    )
   })
 
   it('stops the agent when authenticate fails', async () => {

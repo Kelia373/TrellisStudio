@@ -10,7 +10,6 @@ import {
 
 interface AntigravityAccountActionsProps {
   accountName: string
-  builtin: boolean
   isDefault: boolean
   signedOut: boolean
   ready: boolean
@@ -19,13 +18,13 @@ interface AntigravityAccountActionsProps {
   onSignIn: () => void
   onMakeDefault: () => void
   onRename: () => void
+  onClear: () => void
   onRemove: () => void
 }
 
 /** Settings → Provider row menu for one Antigravity Account. */
 export function AntigravityAccountActions({
   accountName,
-  builtin,
   isDefault,
   signedOut,
   ready,
@@ -34,6 +33,7 @@ export function AntigravityAccountActions({
   onSignIn,
   onMakeDefault,
   onRename,
+  onClear,
   onRemove
 }: AntigravityAccountActionsProps): React.JSX.Element {
   if (isDefault && !canManage) return <span aria-hidden="true" className="size-7" />
@@ -70,14 +70,14 @@ export function AntigravityAccountActions({
             <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
           </>
         )}
-        {canManage && !builtin && (
+        {canManage && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              onSelect={onRemove}
+              onSelect={isDefault ? onClear : onRemove}
               className="text-destructive focus:bg-destructive/10 focus:text-destructive"
             >
-              Remove
+              {isDefault ? 'Clear' : 'Remove'}
             </DropdownMenuItem>
           </>
         )}

@@ -4,6 +4,7 @@
 //! a credential: it goes to the host and is never logged or kept after the step ends.
 
 use model::acp::{Effect, Event, Killer};
+use model::selector::AgentStatus;
 use model::settings::accounts::{self as rules, Provider, Readiness};
 use rune::{El, TextEdit, Tx, col, row, text};
 use serde_json::{Value, json};
@@ -149,36 +150,54 @@ impl State {
     /// spawn fields cross the wire; the account's own home is set on the host.
     fn provider_sign_in_config(&self, p: Provider) -> Result<Value, String> {
         let canonical = sign_in_config_id(p);
-        let stored = self
-            .composer
-            .agents
-            .iter()
-            .find(|agent| {
-                let raw = &agent.raw;
-                if p == Provider::Antigravity {
-                    return agent.id == canonical;
-                }
-                agent.id == canonical
-                    || agent.id == "codex-acp"
-                    || raw.get("templateId").and_then(Value::as_str) == Some("codex-acp")
-                    || raw.get("args").and_then(Value::as_array).is_some_and(|args| {
-                        args.iter().filter_map(Value::as_str).any(|arg| {
-                            arg == "codex-acp"
-                                || arg == "@agentclientprotocol/codex-acp"
-                                || arg.starts_with("@agentclientprotocol/codex-acp@")
-                                || arg == "@zed-industries/codex-acp"
-                                || arg.starts_with("@zed-industries/codex-acp@")
-                        })
+        let stored = self.composer.agents.iter().find(|agent| {
+            let raw = &agent.raw;
+            if p == Provider::Antigravity {
+                return agent.id == canonical;
+            }
+            agent.id == canonical
+                || agent.id == "codex-acp"
+                || raw.get("templateId").and_then(Value::as_str) == Some("codex-acp")
+                || raw.get("args").and_then(Value::as_array).is_some_and(|args| {
+                    args.iter().filter_map(Value::as_str).any(|arg| {
+                        arg == "codex-acp"
+                            || arg == "@agentclientprotocol/codex-acp"
+                            || arg.starts_with("@agentclientprotocol/codex-acp@")
+                            || arg == "@zed-industries/codex-acp"
+                            || arg.starts_with("@zed-industries/codex-acp@")
                     })
-            })
-            .ok_or_else(|| format!("The {} agent is not set up on this host.", p.name()))?;
+                })
+        });
         let mut config = serde_json::Map::new();
         config.insert("configId".into(), json!(canonical));
-        for field in ["name", "command", "args", "env", "allowTerminal"] {
-            if let Some(value) = stored.raw.get(field) {
-                config.insert(field.into(), value.clone());
+        if let Some(stored) = stored {
+            for field in ["name", "command", "args", "env", "allowTerminal"] {
+                if let Some(value) = stored.raw.get(field) {
+                    config.insert(field.into(), value.clone());
+                }
             }
+            return Ok(Value::Object(config));
         }
+        // A host-installed agent this device never saved still has a launch
+        // config in the host catalog (`resolveSupportedAcpAgents` fallback):
+        // sign in with it instead of reporting the agent as not set up.
+        let installed = self
+            .agent_entries()
+            .into_iter()
+            .find(|entry| entry.config_id == canonical && entry.status == AgentStatus::Ready)
+            .and_then(|entry| entry.config);
+        let Some(installed) = installed else {
+            return Err(format!("The {} agent is not set up on this host.", p.name()));
+        };
+        log::info!(
+            "[settings.Accounts] {} sign-in uses the host-installed config (no saved config on this device)",
+            p.name()
+        );
+        config.insert("name".into(), json!(installed.name));
+        config.insert("command".into(), json!(installed.command));
+        config.insert("args".into(), json!(installed.args));
+        config.insert("env".into(), json!(installed.env));
+        config.insert("allowTerminal".into(), json!(installed.allow_terminal));
         Ok(Value::Object(config))
     }
 
@@ -807,9 +826,17 @@ fn commandcode_remove_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>)
 fn remove_dialog(s: &State, t: &'static Tokens, target: &Target, layer: &mut Vec<El>) {
     let c = &t.colors;
     let who = if target.provider == Provider::Claude { "Claude Code" } else { target.provider.name() };
+    let group = s.account_group(target.provider);
+    let account = group.snapshot.as_ref().and_then(|v| v["accounts"].as_array()).and_then(|a| a.iter().find(|x| x["id"] == json!(target.id)));
+    let builtin = account.and_then(|x| x["builtin"].as_bool()).unwrap_or(false);
+    let is_default = group.snapshot.as_ref().and_then(|v| v["defaultAccountId"].as_str()).is_some_and(|id| id == target.id);
+    // Only Antigravity clears its chosen default; the other providers remove
+    // any account they can remove.
+    let clearing = target.provider == Provider::Antigravity && is_default;
+    let resetting = target.provider == Provider::Antigravity && builtin;
     let mut body = col().key("remove-body").w_full().gap(12.0).items_stretch();
     let moving = s.accounts_moving(target);
-    if !moving.is_empty() {
+    if !clearing && !moving.is_empty() {
         let g = s.account_group(target.provider);
         let default_id = g.snapshot.as_ref().and_then(|v| v["defaultAccountId"].as_str()).unwrap_or_default();
         let default_name = (default_id != target.id).then(|| g.snapshot.as_ref().and_then(|v| v["accounts"].as_array()).and_then(|a| a.iter().find(|x| x["id"] == json!(default_id))).and_then(|x| x["name"].as_str())).flatten();
@@ -820,12 +847,27 @@ fn remove_dialog(s: &State, t: &'static Tokens, target: &Target, layer: &mut Vec
         body = body.child(list);
     }
     let busy = s.accounts_ui.remove_busy;
-    Dialog::new(REMOVE, format!("Remove {}?", target.name))
-        .description(format!("{who} signs out of this account on this computer. Its chat history stays."))
+    let title = if clearing { format!("Clear {}?", target.name) } else { format!("Remove {}?", target.name) };
+    let description = if resetting {
+        format!("{who} signs out of the Google account on this computer and resets the built-in account to Default. Its chat history stays.")
+    } else if clearing {
+        format!("{who} signs out of this account on this computer and resets it to an empty account. Its chat history stays.")
+    } else {
+        format!("{who} signs out of this account on this computer. Its chat history stays.")
+    };
+    let confirm_label = if busy {
+        if clearing { "Clearing…" } else { "Removing…" }
+    } else if clearing {
+        "Clear"
+    } else {
+        "Remove"
+    };
+    Dialog::new(REMOVE, title)
+        .description(description)
         .width(420.0)
         .child(body)
         .footer(Button::new("Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(busy).build(t).key("remove-cancel").on_press(|s: &mut State| s.accounts_ui.removing = None))
-        .footer(Button::new(if busy { "Removing…" } else { "Remove" }).variant(ButtonVariant::Destructive).size(ButtonSize::Sm).disabled(busy).build(t).key("remove-confirm").on_press(|s: &mut State| s.accounts_confirm_remove()))
+        .footer(Button::new(confirm_label).variant(ButtonVariant::Destructive).size(ButtonSize::Sm).disabled(busy).build(t).key("remove-confirm").on_press(|s: &mut State| s.accounts_confirm_remove()))
         .open(true)
         .on_close(|s: &mut State| {
             if !s.accounts_ui.remove_busy {

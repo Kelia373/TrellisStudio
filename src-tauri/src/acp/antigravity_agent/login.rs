@@ -123,33 +123,83 @@ impl AntigravityLoginStatus for SystemAntigravityLoginProbe {
         Ok(from_file)
     }
 
-    /// Delete the token files of a non-host home. The host home (`None`) is
-    /// never signed out here.
+    /// Delete the token files of an Account home. The built-in Account is
+    /// signed out through `logout_host_home`.
     async fn logout(&self, home: Option<&Path>) -> Result<(), String> {
         let Some(dir) = home else {
             return Ok(());
         };
-        let mut failed = false;
-        for path in token_files(dir) {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    log::warn!(
-                        "[antigravity-accounts] could not delete a login file: {:?}",
-                        error.kind()
-                    );
-                    failed = true;
-                }
+        remove_token_files(dir)
+    }
+
+    /// Sign the built-in Account out: its home is the host's shared Antigravity
+    /// home, and on macOS its login may live in the keychain instead of a file.
+    async fn logout_host_home(&self) -> Result<(), String> {
+        let Some(dir) = AntigravityAccountStore::host_shared_dir() else {
+            return Ok(());
+        };
+        let files = remove_token_files(&dir);
+        #[cfg(target_os = "macos")]
+        keychain_logout().await;
+        files
+    }
+}
+
+/// Delete `home`'s Antigravity login files. Other files of the agent directory
+/// (settings, trusted workspaces) stay.
+fn remove_token_files(home: &Path) -> Result<(), String> {
+    let mut failed = false;
+    for path in token_files(home) {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log::warn!(
+                    "[antigravity-accounts] could not delete a login file: {:?}",
+                    error.kind()
+                );
+                failed = true;
             }
         }
-        if failed {
-            Err("Antigravity sign-out did not finish".to_string())
-        } else {
-            log::info!("[antigravity-accounts] login files deleted");
-            Ok(())
+    }
+    if failed {
+        Err("Antigravity sign-out did not finish".to_string())
+    } else {
+        log::info!("[antigravity-accounts] login files deleted");
+        Ok(())
+    }
+}
+
+/// Best-effort removal of the built-in Account's macOS keychain logins. A
+/// missing entry exits non-zero; nothing here reads or logs a secret.
+#[cfg(target_os = "macos")]
+async fn keychain_logout() {
+    for account in KEYCHAIN_ACCOUNTS {
+        let mut command = tokio::process::Command::new("/usr/bin/security");
+        command
+            .args([
+                "delete-generic-password",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                account,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        match tokio::time::timeout(KEYCHAIN_TIMEOUT, command.status()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                log::warn!(
+                    "[antigravity-accounts] keychain sign-out could not run: {:?}",
+                    error.kind()
+                );
+            }
+            Err(_) => log::warn!("[antigravity-accounts] keychain sign-out timed out"),
         }
     }
+    log::info!("[antigravity-accounts] keychain logins deleted");
 }
 
 #[cfg(test)]
