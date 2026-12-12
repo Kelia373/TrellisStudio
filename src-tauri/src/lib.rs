@@ -1423,8 +1423,13 @@ pub fn run() {
                     // desktop carrier (renamed afterwards).
                     let store = store
                         .with_desktop_legacy(web::store::desktop_legacy_file(&app_data_dir));
+                    // The host's one store, reachable from host code that has
+                    // no `&WebStore` (the ACP dispatcher maps an MCP server
+                    // name to its registry id to find `mcp:<id>:<NAME>`).
+                    let store = std::sync::Arc::new(store);
+                    web::store::install_global(std::sync::Arc::clone(&store));
                     app.manage(remote::SharedLiveData {
-                        store: Arc::new(store),
+                        store,
                         data_dir: app_data_dir.clone(),
                     });
                 }

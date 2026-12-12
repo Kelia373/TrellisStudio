@@ -169,6 +169,7 @@ pub(super) async fn run_command_loop(
                 let req_state = driver_state.clone();
                 let req_persistence = persistence.clone();
                 spawn_request(&cx, slot, async move {
+                    let mcp_servers = expand_mcp_secret_vars(mcp_servers);
                     let mut request = NewSessionRequest::new(cwd.clone())
                         .mcp_servers(mcp_servers)
                         .additional_directories(additional_directories);
@@ -456,7 +457,7 @@ pub(super) async fn run_command_loop(
                     let mut request = LoadSessionRequest::new(&session_id, cwd.clone())
                         .additional_directories(additional_directories);
                     if let Some(mcp_servers) = mcp_servers {
-                        request = request.mcp_servers(mcp_servers);
+                        request = request.mcp_servers(expand_mcp_secret_vars(mcp_servers));
                     }
                     if profile.summarize_thinking {
                         request = request.meta(summarized_thinking_meta());
@@ -593,7 +594,7 @@ pub(super) async fn run_command_loop(
                     let mut request = ResumeSessionRequest::new(&session_id, cwd.clone())
                         .additional_directories(additional_directories);
                     if let Some(mcp_servers) = mcp_servers {
-                        request = request.mcp_servers(mcp_servers);
+                        request = request.mcp_servers(expand_mcp_secret_vars(mcp_servers));
                     }
                     if profile.summarize_thinking {
                         request = request.meta(summarized_thinking_meta());

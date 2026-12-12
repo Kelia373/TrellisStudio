@@ -56,13 +56,26 @@ pub struct SecretConfiguredRequest {
     pub names: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretSetRequest {
     pub scope: String,
     pub owner: String,
     pub name: String,
     pub value: String,
+}
+
+/// The one body that carries a value, so the one `Debug` that must not print
+/// it: a `?`/`%` log call on this struct is a credential leak otherwise.
+impl std::fmt::Debug for SecretSetRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretSetRequest")
+            .field("scope", &self.scope)
+            .field("owner", &self.owner)
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

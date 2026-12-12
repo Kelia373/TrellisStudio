@@ -454,11 +454,16 @@ fn main() -> ExitCode {
                     store.with_legacy_manifests(legacy_manifests_dir(&data_paths.state_dir));
                 // The retired plugin-store file `termul-data.json` of the
                 // Tauri app moves into the first desktop device.
-                Arc::new(if launch.desktop {
+                let store = Arc::new(if launch.desktop {
                     desktop_mode::with_desktop_legacy(store, &data_paths.state_dir)
                 } else {
                     store
-                })
+                });
+                // The host's one store, reachable from host code that has no
+                // `&WebStore` (the ACP dispatcher maps an MCP server name to
+                // its registry id to find `mcp:<id>:<NAME>`).
+                termul_manager_lib::web::store::install_global(Arc::clone(&store));
+                store
             }
             Err(error) => {
                 error!("troupe-server: refusing to start: {error}");
