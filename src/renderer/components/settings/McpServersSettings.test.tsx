@@ -1197,5 +1197,38 @@ describe('McpServersSettings', () => {
         screen.queryByText(/Open chats keep the tools they started with/)
       ).not.toBeInTheDocument()
     })
+
+    it('names the agents that cannot use an HTTP server, from what they advertised', () => {
+      useAcpStore.setState({
+        mcpServers: [
+          {
+            id: 's1',
+            type: 'http',
+            name: 'Linear',
+            url: 'https://mcp.linear.app/mcp',
+            enabled: true
+          }
+        ],
+        agentConfigs: [
+          { id: 'cfg-a', configId: 'cfg-a', name: 'Claude', command: 'claude', args: [], env: {} },
+          { id: 'cfg-b', configId: 'cfg-b', name: 'Codex', command: 'codex', args: [], env: {} }
+        ],
+        configToLiveAgent: { 'cfg-a\u0000/work': 'agent-1' },
+        agents: {
+          'agent-1': {
+            id: 'agent-1',
+            capabilities: { mcpCapabilities: { http: false } }
+          }
+        }
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Linear' }))
+
+      expect(screen.getByText('Compatibility')).toBeInTheDocument()
+      expect(screen.getByText('Claude')).toBeInTheDocument()
+      expect(screen.getByText('Needs a transport it lacks')).toBeInTheDocument()
+      // Codex has never run, so its capabilities are unknown rather than wrong.
+      expect(screen.getByText('Not started yet')).toBeInTheDocument()
+    })
   })
 })

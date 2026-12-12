@@ -116,6 +116,35 @@ fn glyph(name: &str) -> &'static rune::Icon {
     theme::icons::named(name).expect("bundled icon")
 }
 
+/// Whether an agent can use a server of one transport.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentSupport {
+    Supported,
+    Unsupported,
+    Unknown,
+}
+
+/// `stdio` is mandatory in ACP; `http`/`sse` compare the advertised flags. No
+/// capabilities at all (or no `mcpCapabilities` object) means the agent has not
+/// said yet.
+fn support_of(transport: &str, capabilities: Option<&Value>) -> AgentSupport {
+    if transport == "stdio" {
+        return AgentSupport::Supported;
+    }
+    let Some(mcp) = capabilities
+        .and_then(|caps| caps.get("mcpCapabilities"))
+        .filter(|value| !value.is_null())
+    else {
+        return AgentSupport::Unknown;
+    };
+    let flag = if transport == "http" { "http" } else { "sse" };
+    if mcp.get(flag).and_then(Value::as_bool) == Some(true) {
+        AgentSupport::Supported
+    } else {
+        AgentSupport::Unsupported
+    }
+}
+
 /// One server of an import preview reply, or `None` when it has no name.
 fn import_row(server: &Value) -> Option<ImportRow> {
     let name = server.get("name").and_then(Value::as_str)?.to_owned();
@@ -181,6 +210,43 @@ impl State {
             .sessions
             .values()
             .any(|session| session.status != model::acp::types::SessionStatus::Closed)
+    }
+
+    /// Which configured agents can use a server of `transport`, from what each
+    /// advertised at `initialize`: stdio is mandatory in ACP, HTTP and SSE are
+    /// optional flags. An agent that has not run yet advertises nothing yet.
+    fn mcp_agent_support(&self, transport: &str) -> Vec<(String, AgentSupport)> {
+        let mut rows = Vec::new();
+        for config in &self.chat.acp.agent_configs {
+            let Some(config_id) = config
+                .get("configId")
+                .and_then(Value::as_str)
+                .or_else(|| config.get("id").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            let name = config.get("name").and_then(Value::as_str).unwrap_or(config_id).to_owned();
+            rows.push((name, support_of(transport, self.mcp_agent_capabilities(config_id))));
+        }
+        rows
+    }
+
+    /// The capabilities the agent's config advertised, from any live process of it.
+    fn mcp_agent_capabilities(&self, config_id: &str) -> Option<&Value> {
+        for (key, agent_id) in &self.chat.acp.config_to_live_agent {
+            if model::acp::queries::config_id_from_reuse_key(key) != config_id {
+                continue;
+            }
+            let capabilities = agent_id
+                .as_str()
+                .and_then(|id| self.chat.acp.agents.get(id))
+                .and_then(|agent| agent.get("capabilities"))
+                .filter(|value| !value.is_null());
+            if capabilities.is_some() {
+                return capabilities;
+            }
+        }
+        None
     }
 
     fn server_status(&self, server: &Object) -> rules::Status {
@@ -813,8 +879,36 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
         .items_stretch()
         .child(top)
         .child(group(t, "connection", "Connection", actions, connection))
+        .child(compatibility(s, t, server))
         .child(tools(s, t, server, phone))
         .child(described(t, "mcp-remove", "Remove", "Stop offering this server's tools to new chats.", vec![], vec![remove]))]
+}
+
+/// `CompatibilityGroup`: which configured agents can use this server. Only a
+/// remote server can be unusable (stdio is mandatory in ACP), so a stdio server
+/// shows no list.
+fn compatibility(s: &State, t: &'static Tokens, server: &Object) -> El {
+    let transport = rules::transport_of(server);
+    let rows = if transport == "stdio" { Vec::new() } else { s.mcp_agent_support(transport) };
+    if rows.is_empty() {
+        return rune::el();
+    }
+    let mut body = Vec::new();
+    for (i, (name, support)) in rows.iter().enumerate() {
+        let (word, tone) = match support {
+            AgentSupport::Supported => ("Supported", StatusTone::Success),
+            AgentSupport::Unsupported => ("Needs a transport it lacks", StatusTone::Warning),
+            AgentSupport::Unknown => ("Not started yet", StatusTone::Muted),
+        };
+        body.push(detail_row(
+            t,
+            &format!("agent-{i}"),
+            name,
+            status_word(t, &format!("agent-{i}-status"), tone, word, false),
+            None,
+        ));
+    }
+    group(t, "compatibility", "Compatibility", vec![], vec![card(t, "compatibility-card", body)])
 }
 
 /// `ToolsGroup`: the first five, a filter once there are more, and Show all.

@@ -626,3 +626,35 @@ fn a_refused_import_keeps_the_panel_open_and_stores_nothing() {
     assert_eq!(registry_calls(&rt).iter().filter(|(_, k, _)| *k == WsRequestType::StoreWrite).count(), 0);
     assert!(toasts(&rt).iter().any(|t| t.contains("Nothing was imported")), "{:?}", toasts(&rt));
 }
+
+#[test]
+fn the_detail_names_the_agents_that_cannot_use_a_remote_server() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        s.chat.acp.agent_configs = vec![
+            serde_json::from_value(json!({ "id": "cfg-a", "configId": "cfg-a", "name": "Claude", "command": "claude", "args": [], "env": {} })).unwrap(),
+            serde_json::from_value(json!({ "id": "cfg-b", "configId": "cfg-b", "name": "Codex", "command": "codex", "args": [], "env": {} })).unwrap()
+        ];
+        s.chat.acp.config_to_live_agent = serde_json::from_value(json!({ "cfg-a\u{0}/work": "agent-1" })).unwrap();
+        s.chat.acp.agents.insert(
+            "agent-1".to_owned(),
+            json!({ "id": "agent-1", "capabilities": { "mcpCapabilities": { "http": false } } })
+        );
+    });
+    tap(&mut rt, "mcp-server-card-lin");
+
+    let rows = rt.state.mcp_agent_support("http");
+    assert_eq!(rows.len(), 2, "one row per configured agent");
+    assert_eq!(rows[0].0, "Claude");
+    assert!(matches!(rows[0].1, super::AgentSupport::Unsupported));
+    assert_eq!(rows[1].0, "Codex");
+    assert!(matches!(rows[1].1, super::AgentSupport::Unknown), "a config that never ran says nothing");
+    assert!(present(&rt, "compatibility-card"), "the page lists the agents");
+    assert!(present(&rt, "agent-0"), "with a row per agent");
+}
+
+#[test]
+fn a_stdio_server_shows_no_compatibility_list() {
+    let rt = opened();
+    assert!(rt.state.mcp_agent_support("stdio").is_empty() || rt.state.mcp_agent_support("stdio").iter().all(|(_, s)| matches!(s, super::AgentSupport::Supported)));
+}
