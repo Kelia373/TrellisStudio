@@ -73,6 +73,27 @@ fn the_agent_error_lines_are_kept_word_for_word() {
 }
 
 #[test]
+fn an_account_google_requires_verification_for_gets_a_readable_note() {
+    let reply = "### Session Usage
+- **Session total:** data not available yet
+
+### Quota Limits
+- Unable to retrieve quota status (retrieveUserQuotaSummary failed (HTTP 403): {
+  \"error\": {
+    \"code\": 403,
+    \"message\": \"Verify your account to continue.\",
+    \"details\": [{ \"reason\": \"VALIDATION_REQUIRED\" }]
+  }
+})";
+    assert_eq!(
+        parse_usage_reply(reply),
+        no_meters(&[
+            "Google requires this account to be verified before it can read the quota. Verify the account at accounts.google.com, then check again."
+        ])
+    );
+}
+
+#[test]
 fn unit_counts_and_disabled_buckets_are_notes_not_meters() {
     let reply = "### Quota Limits
 - **Gemini Models**

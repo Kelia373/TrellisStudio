@@ -275,15 +275,39 @@ impl AntigravityAgentService {
         )))
     }
 
-    /// Delete the Account's login files, then remove it. A failed
-    /// sign-out is logged; the Account is still removed. Returns the Projects
-    /// and chats that moved.
+    /// Delete the Account's login files, then remove it. The chosen default
+    /// Account is only cleared — it signs out and stays in place — and the
+    /// built-in Account is reset in place (its entry is the host's shared
+    /// home). A failed sign-out is logged; the Account is still removed,
+    /// cleared or reset. Returns the Projects and chats that moved.
     pub async fn remove_account(&self, id: &str) -> Result<RemovedAccount, String> {
         let store = self.account_store()?;
         if id == BUILTIN_ACCOUNT_ID {
-            return store.remove(id);
+            if !self.has_account(id)? {
+                return Err("That Antigravity account does not exist".to_string());
+            }
+            match self.login_probe.logout_host_home().await {
+                Ok(()) => log::info!("[antigravity-accounts] built-in signed out before reset"),
+                Err(_error) => log::warn!("[antigravity-accounts] built-in sign-out failed"),
+            }
+            return store.reset_builtin().inspect(|_| self.usage.forget(id));
         }
         let known = self.has_account(id)?;
+        if known && store.snapshot()?.default_account_id == id {
+            // The default Account can only be cleared: sign it out and keep the
+            // entry, so the chosen default never disappears.
+            if let Some(dir) = store.config_dir(id) {
+                match self.login_probe.logout(Some(dir.as_path())).await {
+                    Ok(()) => log::info!("[antigravity-accounts] default account cleared"),
+                    Err(_error) => log::warn!("[antigravity-accounts] clear sign-out failed"),
+                }
+            }
+            self.usage.forget(id);
+            return Ok(RemovedAccount {
+                moved_project_ids: Vec::new(),
+                moved_chat_ids: Vec::new(),
+            });
+        }
         if let Some(dir) = store.config_dir(id).filter(|_| known) {
             match self.login_probe.logout(Some(dir.as_path())).await {
                 Ok(()) => log::info!("[antigravity-accounts] signed out before removal"),
@@ -393,6 +417,11 @@ impl super::AntigravityLoginStatus for FixedLogins {
             .lock()
             .expect("logout record")
             .push(antigravity_home.map(std::path::Path::to_path_buf));
+        Ok(())
+    }
+
+    async fn logout_host_home(&self) -> Result<(), String> {
+        self.logouts.lock().expect("logout record").push(None);
         Ok(())
     }
 }

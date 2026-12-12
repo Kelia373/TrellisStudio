@@ -42,8 +42,9 @@ fn install_root(app: &AppHandle, agent_id: &str) -> Result<PathBuf, String> {
     let base = app
         .path()
         .app_data_dir()
-        .map_err(|e| format!("app data dir: {e}"))?;
-    Ok(base.join("acp-registry-binaries").join(agent_id))
+        .map_err(|e| format!("app data dir: {e}"))?
+        .join("acp-registry-binaries");
+    Ok(crate::acp::install::configured_install_root(base).join(agent_id))
 }
 
 /// Download + extract into a private staging directory; only swap it into the

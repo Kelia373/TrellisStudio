@@ -63,6 +63,7 @@ pub const UPLOAD_SETTLE: Duration = secs(2);
 /// WebKit: how long the upload's `input`/`change` watch listens. It starts
 /// before the chooser opens, so it outlasts the open call, the chooser
 /// wait, the settle wait and that wait's last file-count poll.
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
 pub const UPLOAD_WATCH: Duration = EVAL_STEP
     .saturating_add(FILE_CHOOSER)
     .saturating_add(UPLOAD_SETTLE)

@@ -268,6 +268,9 @@ impl State {
 
     /// The page opened: every group reads its accounts and usage.
     pub(crate) fn accounts_opened(&mut self) {
+        // A sign-in falls back to the host catalog when this device never saved
+        // the agent's launch config, so read it with the accounts.
+        self.fetch_acp_catalog();
         for p in Provider::ALL {
             let unread = self.account_group(p).snapshot.is_none();
             self.account_group_mut(p).loading = unread;
@@ -580,11 +583,23 @@ impl State {
                 self.accounts_ui.remove_busy = false;
                 match result {
                     Ok(reply) => {
+                        let group = self.account_group(target.provider);
+                        let builtin = group.snapshot.as_ref().and_then(|v| v["accounts"].as_array()).and_then(|a| a.iter().find(|x| x["id"] == json!(target.id))).and_then(|x| x["builtin"].as_bool()).unwrap_or(false);
+                        let is_default = group.snapshot.as_ref().and_then(|v| v["defaultAccountId"].as_str()).is_some_and(|id| id == target.id);
+                        let clearing = target.provider == Provider::Antigravity && is_default;
+                        let resetting = target.provider == Provider::Antigravity && builtin;
+                        let title = if resetting {
+                            format!("The built-in {} account was reset", target.provider.name())
+                        } else if clearing {
+                            format!("{} was cleared", target.name)
+                        } else {
+                            format!("{} was removed", target.name)
+                        };
                         let moved = reply.as_ref().and_then(|r| r["movedProjectIds"].as_array()).map_or(0, Vec::len);
                         log::info!("[settings.Accounts] {} account removed; {moved} projects moved", target.provider.id());
                         self.accounts_ui.removing = None;
                         self.accounts_reload(target.provider);
-                        self.toasts.push(self.now, ToastKind::Success, format!("{} was removed", target.name), None);
+                        self.toasts.push(self.now, ToastKind::Success, title, None);
                     }
                     Err(e) => {
                         self.toasts.push(self.now, ToastKind::Error, format!("Could not remove {}: {}", target.name, e.message), None);
@@ -827,9 +842,16 @@ fn actions(s: &State, t: &'static Tokens, target: &Target, builtin: bool, is_def
     }));
     let rename = target.clone();
     menu = menu.item(MenuItem::new("Rename").on_select(move |s: &mut State| s.accounts_open_rename(rename.clone())));
-    if !builtin {
+    if target.provider == Provider::Antigravity || !builtin {
         let remove = target.clone();
-        menu = menu.separator().item(MenuItem::new("Remove").destructive().on_select(move |s: &mut State| s.accounts_open_remove(remove.clone())));
+        // The chosen default Account is cleared in place; a non-default one is
+        // removed. Only Antigravity supports clearing.
+        let label = if target.provider == Provider::Antigravity && is_default {
+            "Clear"
+        } else {
+            "Remove"
+        };
+        menu = menu.separator().item(MenuItem::new(label).destructive().on_select(move |s: &mut State| s.accounts_open_remove(remove.clone())));
     }
     menu.build(t, layer, trigger)
 }
@@ -955,7 +977,19 @@ fn provider_group(s: &State, t: &'static Tokens, p: Provider, layer: &mut Vec<El
     let c = &t.colors;
     let g = s.account_group(p);
     let failed = !g.loading && (g.error.is_some() || g.snapshot.is_none());
-    let accounts: Vec<Value> = g.snapshot.as_ref().and_then(|snap| snap["accounts"].as_array().cloned()).unwrap_or_default();
+    let mut accounts: Vec<Value> = g.snapshot.as_ref().and_then(|snap| snap["accounts"].as_array().cloned()).unwrap_or_default();
+    // The chosen Antigravity default Account leads the list.
+    if p == Provider::Antigravity
+        && let Some(index) = g
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap["defaultAccountId"].as_str())
+            .and_then(|id| accounts.iter().position(|a| a["id"].as_str() == Some(id)))
+        && index > 0
+    {
+        let first = accounts.remove(index);
+        accounts.insert(0, first);
+    }
     let logo = row()
         .size(20.0, 20.0)
         .center()

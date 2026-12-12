@@ -274,6 +274,7 @@ describe('AntigravityProviderSettings', () => {
 
     openMenu('Personal')
     expect(screen.queryByRole('menuitem', { name: 'Remove' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: 'Clear' })).toBeInTheDocument()
     fireEvent.keyDown(document.body, { key: 'Escape' })
 
     openMenu('Work')
@@ -284,11 +285,34 @@ describe('AntigravityProviderSettings', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith('ab12'))
-    expect(applyRemovedAntigravityAccount).toHaveBeenCalledWith(
-      { movedProjectIds: ['office'], movedChatIds: [] },
-      []
-    )
+    expect(applyRemovedAntigravityAccount).toHaveBeenCalledWith({
+      movedProjectIds: ['office'],
+      movedChatIds: []
+    })
     expect(applyProjectAntigravityAccount).not.toHaveBeenCalled()
+  })
+
+  it('clears the default account instead of removing it', async () => {
+    render(<AntigravityProviderSettings />)
+    await screen.findByTestId('antigravity-account-default')
+    openMenu('Personal')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear' }))
+    expect(await screen.findByText(/resets the built-in account to Default/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear' }))
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith('default'))
+    expect(applyRemovedAntigravityAccount).not.toHaveBeenCalled()
+    expect(toast.success).toHaveBeenCalledWith('The built-in Antigravity account was reset')
+  })
+
+  it('puts the default account first', async () => {
+    api.list.mockResolvedValue({
+      ...SNAPSHOT,
+      accounts: [SNAPSHOT.accounts[1], SNAPSHOT.accounts[0]]
+    })
+    render(<AntigravityProviderSettings />)
+    await screen.findByTestId('antigravity-account-default')
+    const rows = screen.getAllByTestId(/^antigravity-account-/)
+    expect(rows[0]).toHaveAttribute('data-testid', 'antigravity-account-default')
   })
 
   it('does not make a signed-out account the default', async () => {
@@ -332,7 +356,7 @@ describe('AntigravityProviderSettings', () => {
 
     fireEvent.click(within(personal).getByRole('button', { name: 'Check usage of Personal' }))
 
-    expect(api.checkUsage).toHaveBeenCalledWith('default', LAUNCH_CONFIG)
+    await waitFor(() => expect(api.checkUsage).toHaveBeenCalledWith('default', LAUNCH_CONFIG))
     expect(await within(personal).findByText('Reading usage…')).toBeInTheDocument()
     expect(within(personal).getByRole('button', { name: 'Check usage of Personal' })).toBeDisabled()
     const checkedAt = new Date(2026, 10, 24, 14, 5).getTime()

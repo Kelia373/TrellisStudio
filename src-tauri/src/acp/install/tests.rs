@@ -1214,3 +1214,26 @@ fn archive_host_for_log_extracts_host_only() {
     );
     assert_eq!(archive_host_for_log("not-a-url"), "not-a-url");
 }
+
+#[test]
+fn an_absent_or_blank_install_root_override_keeps_the_default() {
+    let default = PathBuf::from("/default/acp-registry-binaries");
+    assert_eq!(resolve_install_root(default.clone(), None), default);
+    let blank = crate::brand_env::EnvValue {
+        name: "TROUPE_ACP_INSTALL_ROOT".to_string(),
+        value: "   ".to_string(),
+    };
+    assert_eq!(resolve_install_root(default.clone(), Some(blank)), default);
+}
+
+#[test]
+fn an_install_root_override_replaces_the_default() {
+    let override_dir = crate::brand_env::EnvValue {
+        name: "TROUPE_ACP_INSTALL_ROOT".to_string(),
+        value: " /shared/acp-registry-binaries ".to_string(),
+    };
+    assert_eq!(
+        resolve_install_root(PathBuf::from("/default/acp-registry-binaries"), Some(override_dir)),
+        PathBuf::from("/shared/acp-registry-binaries")
+    );
+}

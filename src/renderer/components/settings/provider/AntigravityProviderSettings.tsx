@@ -72,7 +72,14 @@ export function AntigravityProviderSettings(): React.JSX.Element {
     return byAccount
   }, [snapshot, projects])
 
-  const accounts = snapshot?.accounts ?? []
+  // The chosen default Account leads the list; the rest keep their order.
+  const accounts = useMemo(() => {
+    const list = snapshot?.accounts ?? []
+    const defaultId = snapshot?.defaultAccountId
+    const index = defaultId ? list.findIndex((account) => account.id === defaultId) : -1
+    if (index <= 0) return list
+    return [list[index], ...list.slice(0, index), ...list.slice(index + 1)]
+  }, [snapshot])
   const defaultAccount = accounts.find((a) => a.id === snapshot?.defaultAccountId) ?? null
   const failed = !loading && (error !== null || !snapshot)
 
@@ -102,19 +109,23 @@ export function AntigravityProviderSettings(): React.JSX.Element {
   const confirmRemove = async (): Promise<void> => {
     if (!removing || !snapshot) return
     const account = removing
-    const followers =
-      account.id === snapshot.defaultAccountId
-        ? projects.filter((p) => !(p.id in snapshot.projectAccounts)).map((p) => p.id)
-        : []
+    const isDefault = account.id === snapshot.defaultAccountId
     setRemoveBusy(true)
     try {
       const removed = await antigravityAccountsApi.remove(account.id)
-      void applyRemovedAntigravityAccount(removed, followers)
+      // The default Account is only cleared: its chats keep their Account.
+      if (!isDefault) void applyRemovedAntigravityAccount(removed)
       setRemoving(null)
       await reload()
-      toast.success(`${account.name} was removed`)
+      toast.success(
+        account.builtin
+          ? 'The built-in Antigravity account was reset'
+          : isDefault
+            ? `${account.name} was cleared`
+            : `${account.name} was removed`
+      )
     } catch (err) {
-      toast.error(`Could not remove ${account.name}: ${errorText(err)}`)
+      toast.error(`Could not ${isDefault ? 'clear' : 'remove'} ${account.name}: ${errorText(err)}`)
     } finally {
       setRemoveBusy(false)
     }
@@ -129,6 +140,7 @@ export function AntigravityProviderSettings(): React.JSX.Element {
   }
 
   const removingProjects = removing ? (projectsByAccount[removing.id] ?? []) : []
+  const removingIsDefault = removing !== null && snapshot?.defaultAccountId === removing.id
 
   return (
     <ProviderGroup
@@ -224,7 +236,6 @@ export function AntigravityProviderSettings(): React.JSX.Element {
                 {canManage && (
                   <AntigravityAccountActions
                     accountName={account.name}
-                    builtin={account.builtin}
                     isDefault={account.id === snapshot.defaultAccountId}
                     signedOut={readiness === 'signed-out'}
                     ready={readiness === 'ready'}
@@ -233,6 +244,7 @@ export function AntigravityProviderSettings(): React.JSX.Element {
                     onSignIn={() => setSigningIn(account)}
                     onMakeDefault={() => void makeDefault(account)}
                     onRename={() => setRenaming(account)}
+                    onClear={() => setRemoving(account)}
                     onRemove={() => setRemoving(account)}
                   />
                 )}
@@ -303,15 +315,25 @@ export function AntigravityProviderSettings(): React.JSX.Element {
 
       <ConfirmDialog
         isOpen={removing !== null}
-        title={removing ? `Remove ${removing.name}?` : 'Remove account?'}
-        message="Antigravity signs out of this Google account on this computer. Its chat history stays."
-        confirmLabel="Remove"
+        title={
+          removing
+            ? `${removingIsDefault ? 'Clear' : 'Remove'} ${removing.name}?`
+            : 'Remove account?'
+        }
+        message={
+          removing && (removingIsDefault || removing.builtin)
+            ? removing.builtin
+              ? 'Antigravity signs out of the Google account on this computer and resets the built-in account to Default. Its chat history stays.'
+              : 'Antigravity signs out of this account on this computer and resets it to an empty account. Its chat history stays.'
+            : 'Antigravity signs out of this Google account on this computer. Its chat history stays.'
+        }
+        confirmLabel={removingIsDefault ? 'Clear' : 'Remove'}
         variant="danger"
         isLoading={removeBusy}
         onConfirm={() => void confirmRemove()}
         onCancel={() => setRemoving(null)}
       >
-        {removingProjects.length > 0 && (
+        {!removingIsDefault && removingProjects.length > 0 && (
           <div className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3">
             <span className="text-2xs font-medium text-secondary-foreground">
               {removingProjects.length === 1

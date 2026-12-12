@@ -197,6 +197,7 @@ fn resolve_executable_from_path(command: &str) -> Option<String> {
 pub use acp::{
     AcpCatalogService, AcpInstallService, AcpManager, AntigravityAgentService, ChatHistoryStore,
     ClaudeAgentService, ClaudeAuthMode, ClaudeAuthStatus, CodexAgentService, SessionPersistence,
+    configured_install_root,
 };
 // Host-injected `plan` MCP tool: the `--internal-mcp-plan-server`
 // subcommand branch in `main.rs` + `server_main.rs` reaches `host_mcp::CHILD_ARG`
@@ -1712,17 +1713,21 @@ pub fn run() {
             // CAP-6 / Story 9: open the host-owned verified-atomic ACP install
             // root. The desktop owns its own root under
             // `<app_data_dir>/acp-registry-binaries` (NEVER shared with a
-            // standalone `termul-server` on the same machine). The install
+            // standalone `termul-server` on the same machine) unless
+            // `TROUPE_ACP_INSTALL_ROOT` names another one, which a development
+            // build uses to reuse a release build's installs. The install
             // service downloads + verifies (sha256) + extracts + atomically
             // activates ACP agent archives resolved from the catalog, records
             // an installed-agents manifest, and exposes `install_agent(agentId)`
             // across all three transports. `None` degrades to
             // `ACP_INSTALL_UNAVAILABLE`.
-            let acp_install_root = handle
-                .path()
-                .app_data_dir()
-                .map_err(|error| format!("failed to resolve app data directory: {error}"))?
-                .join("acp-registry-binaries");
+            let acp_install_root = crate::acp::install::configured_install_root(
+                handle
+                    .path()
+                    .app_data_dir()
+                    .map_err(|error| format!("failed to resolve app data directory: {error}"))?
+                    .join("acp-registry-binaries"),
+            );
             let acp_install_service =
                 match acp_catalog_service.as_ref().zip(Some(acp_install_root.clone())) {
                     Some((catalog, root)) => {

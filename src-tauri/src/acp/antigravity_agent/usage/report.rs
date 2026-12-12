@@ -6,6 +6,12 @@ const QUOTA_HEADING: &str = "### Quota Limits";
 const RESET_FORMAT: &str = "%b %d, %Y, %H:%M UTC";
 const MAX_LINE_CHARS: usize = 300;
 
+/// Google's account check. The agent passes the 403 through as text; the
+/// account has to be verified before any quota can be read.
+const VERIFY_ACCOUNT_MARKER: &str = "VALIDATION_REQUIRED";
+const VERIFY_ACCOUNT_MESSAGE: &str =
+    "Google requires this account to be verified before it can read the quota. Verify the account at accounts.google.com, then check again.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum QuotaReport {
     Meters {
@@ -34,6 +40,9 @@ impl QuotaReport {
 
 #[must_use]
 pub(crate) fn parse_usage_reply(text: &str) -> QuotaReport {
+    if text.contains(VERIFY_ACCOUNT_MARKER) {
+        return QuotaReport::NoMeters(vec![VERIFY_ACCOUNT_MESSAGE.to_string()]);
+    }
     let Some(section) = quota_section(text) else {
         return QuotaReport::NoMeters(vec![first_line(text)]);
     };

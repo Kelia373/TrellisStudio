@@ -493,11 +493,12 @@ fn main() -> ExitCode {
         // CAP-6 / Story 9: open the host-owned verified-atomic ACP install
         // root. The standalone binary owns its own root — NEVER shared with a
         // desktop host on the same machine. Defaults to
-        // `<state dir>/acp-registry-binaries`. The install service holds the
-        // catalog `Arc` for the convenience `install_by_id` path.
-        let acp_install_dir = cfg
-            .service_account_state_dir()
-            .join("acp-registry-binaries");
+        // `<state dir>/acp-registry-binaries`, or `TROUPE_ACP_INSTALL_ROOT` when
+        // set. The install service holds the catalog `Arc` for the convenience
+        // `install_by_id` path.
+        let acp_install_dir = termul_manager_lib::configured_install_root(
+            cfg.service_account_state_dir().join("acp-registry-binaries"),
+        );
         let claude_agent = Arc::new(termul_manager_lib::ClaudeAgentService::system(
             acp_install_dir.clone(),
         ));
@@ -1363,6 +1364,8 @@ ENVIRONMENT:
                                   RUST_LOG=termul_manager_lib=debug
     TERMUL_PROJECT_ROOT           Removed fallback for --project-root (seed only)
     TROUPE_PROJECTS_FILE          Fallback for --projects-file
+    TROUPE_ACP_INSTALL_ROOT       ACP binary install root [default:
+                                  <state dir>/acp-registry-binaries]
     TROUPE_SESSIONS_DIR           Fallback for --sessions-dir
     TROUPE_STORE_FILE             Fallback for --store-file
     TROUPE_SERVER_ALLOW_REMOTE_WRITES  true|1 enables --allow-remote-writes

@@ -127,6 +127,12 @@ pub(crate) trait AntigravityLoginStatus: Send + Sync {
     async fn logout(&self, _home: Option<&Path>) -> Result<(), String> {
         Ok(())
     }
+
+    /// Best-effort sign-out of the built-in Account (the host's shared home).
+    /// The default does nothing so a test probe can ignore sign-out.
+    async fn logout_host_home(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 mod login;

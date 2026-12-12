@@ -59,3 +59,18 @@ async fn logout_deletes_only_the_token_files_of_an_account_home() {
     // The host home is never signed out here.
     probe.logout(None).await.unwrap();
 }
+
+#[test]
+fn removing_the_login_files_keeps_the_rest_of_the_agent_dir() {
+    let root = tempfile::tempdir().unwrap();
+    write_token(root.path(), TOKEN_FILE, "login");
+    write_token(root.path(), BUSINESS_TOKEN_FILE, "login");
+    write_token(root.path(), "settings.json", "{}");
+
+    remove_token_files(root.path()).unwrap();
+
+    assert_eq!(token_file_login(root.path()), Some(false));
+    assert!(root.path().join(AGENT_DIR).join("settings.json").is_file());
+    // A second call has nothing to delete and still succeeds.
+    remove_token_files(root.path()).unwrap();
+}

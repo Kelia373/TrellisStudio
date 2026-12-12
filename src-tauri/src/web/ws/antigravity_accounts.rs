@@ -397,7 +397,8 @@ pub(super) async fn handle_rename_antigravity_account(
 }
 
 /// `remove_antigravity_account { accountId }` → `{ movedProjectIds, movedChatIds }`.
-/// Deletes that home's login files first. The built-in Account is refused.
+/// Clears that home's login first. The chosen default Account is only cleared
+/// (it stays and remains the default); the built-in Account is reset in place.
 /// An Account that is already gone answers empty lists.
 pub(super) async fn handle_remove_antigravity_account(
     id: String,

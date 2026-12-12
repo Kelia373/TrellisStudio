@@ -332,6 +332,8 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Add a second account to keep work and personal apart.': '添加第二个账号以区分工作与个人用途。',
   'Make default': '设为默认',
   'Rename account': '重命名账号',
+  Remove: '移除',
+  Clear: '清空',
   'Remove account?': '移除此账号？',
   'Switch accounts automatically': '自动切换账号',
   'Sign-in': '登录',
@@ -395,6 +397,11 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
     'Codex 将在此电脑退出该账号，历史对话记录会保留。',
   'Antigravity signs out of this Google account on this computer. Its chat history stays.':
     'Antigravity 将在此电脑退出该 Google 账号，历史对话记录会保留。',
+  'Antigravity signs out of the Google account on this computer and resets the built-in account to Default. Its chat history stays.':
+    'Antigravity 将在此电脑退出该 Google 账号，并将内置账号重置为 Default，历史对话记录会保留。',
+  'Antigravity signs out of this account on this computer and resets it to an empty account. Its chat history stays.':
+    'Antigravity 将在此电脑退出该账号并清空为初始状态，历史对话记录会保留。',
+  'The built-in Antigravity account was reset': '内置 Antigravity 账号已重置',
   'Loading Antigravity accounts…': '正在加载 Antigravity 账号…',
   'Loading Codex accounts…': '正在加载 Codex 账号…',
   'Loading Command Code account…': '正在加载 Command Code 账号…',
