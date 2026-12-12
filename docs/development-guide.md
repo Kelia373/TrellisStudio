@@ -126,6 +126,30 @@ bun run test:watch
 
 `bun run test` runs `bun test` on a pinned Bun canary (`scripts/test.ts`), because stable Bun lacks the jsdom environment, `--parallel` and `--files-from`. The first run downloads the canary into `node_modules/.cache/bun-canary/` and checks its npm sha512 integrity. Test files keep their `vitest` imports. `bun test` maps `vi`, `expect` and the hooks itself, and the `vitest` package stays only for its types. Each file runs in a fresh global, and tests run in random order. The run prints `--seed=<n>`. Pass the same `--seed` and files to reproduce an order. The test files are the tracked files that match the globs in `scripts/ci/test-files.ts`.
 
+### Rust tests on Windows
+
+Tauri's windowing code imports `comctl32` v6 entry points, and a `cargo test`
+executable is not linked with the application manifest, so Windows loads it
+against v5 and it dies at startup with `STATUS_ENTRYPOINT_NOT_FOUND`
+(`0xC0000139`) before running a single test. Put the Common-Controls manifest
+beside the test executables first:
+
+```powershell
+cd src-tauri
+.\tests\browser_conformance\build-windows-tests.ps1 --lib   # or --tests, or any cargo test --no-run flags
+cargo test --lib                                            # or cargo test
+```
+
+The script runs `cargo test --no-run --message-format=json` and copies
+`tests/browser_conformance/comctl32-v6.manifest` next to every test executable
+it built. Re-run it after any change that relinks the test binary.
+
+The whole suite also assumes the tools CI has; on a development machine a few
+hundred environment-dependent tests (`git` invocations, the `/ws` harness,
+`server_qr`, `skills`, `worktree`) can fail without touching your change. Run
+the modules you touched — `cargo test --lib "<module>::"` — and let CI run the
+rest.
+
 ### Web end-to-end suite
 
 `tests/e2e` holds Playwright specs that drive a release `troupe-server` and the built web client against a fake ACP agent (`tests/e2e/fake-longrun-agent.ts`). The suite starts its own server on `127.0.0.1:8188`, so it needs the web build, the canvas bundle and a release server build first:
@@ -278,8 +302,12 @@ From `CONTRIBUTING.md`:
 bun run lint
 bun run typecheck
 bun run test
-cd src-tauri && cargo check --all-targets && cargo test
+bun run test tools/parity/vectors   # the recorded store vectors are current
+cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
 ```
+
+On Windows, run `src-tauri\tests\browser_conformance\build-windows-tests.ps1 --lib`
+first (see "Rust tests on Windows"), otherwise the test binary fails to start.
 
 If changing release/update behavior, also review:
 

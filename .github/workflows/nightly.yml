@@ -1,9 +1,9 @@
 name: Nightly
 
-# Builds dev HEAD every night at 00:00 GMT+7 (17:00 UTC) and on manual
-# dispatch. It also runs the full Rust test suite on Linux, macOS, and
-# Windows. Pull requests run that suite on Linux only. The test job does
-# not block publish.
+# Builds a dispatched ref and publishes the nightly (manual dispatch only: the
+# upstream schedule ran every night and a fork has nothing to publish). It also
+# runs the full Rust test suite on Linux, macOS, and Windows. Pull requests run
+# that suite on Linux only. The test job does not block publish.
 #
 # Stable releases are X.Y.0 and nightlies are X.Y.N, where N counts the dev
 # commits since the newest stable tag. The build is published as a prerelease
@@ -21,8 +21,6 @@ name: Nightly
 # as workflow artifacts and publishes nothing.
 
 on:
-  schedule:
-    - cron: '0 17 * * *'
   workflow_dispatch:
     inputs:
       publish:

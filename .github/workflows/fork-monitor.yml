@@ -1,16 +1,6 @@
 name: Fork Monitor
 
 on:
-  push:
-    branches:
-      - feat/**
-      - fix/**
-      - refactor/**
-      - perf/**
-      - test/**
-      - chore/**
-      - ci/**
-      - build/**
   workflow_dispatch:
 
 permissions:

@@ -1,9 +1,10 @@
 name: CodeQL
 
 on:
+  # The Rust analysis alone runs 30-45 minutes, so PRs do not trigger it: main
+  # and the weekly schedule keep the Security tab current, and a PR that needs a
+  # scan can be dispatched by hand.
   push:
-    branches: [main, develop, dev]
-  pull_request:
     branches: [main, develop, dev]
   schedule:
     - cron: "24 3 * * 1"

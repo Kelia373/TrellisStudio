@@ -174,9 +174,11 @@ on:
       - 'src/renderer/components/onboarding/onboarding-gate.ts'
       - 'src/renderer/components/setup/RestartingScreen.tsx'
       - 'src/renderer/components/setup/ServerSetupWizard.tsx'
-  # Runs on dev save the Rust cache (`save-if` below) that PR runs restore.
+  # The cache is saved on main (PR-scoped caches are invisible to other PRs),
+  # and the full three-platform matrix only runs there or on a dispatch: a PR
+  # runs Linux and wasm, which catches a breakage without three 20-minute jobs.
   push:
-    branches: [dev]
+    branches: [main]
     paths:
       - '.github/workflows/rune.yml'
       - 'apps/rune/**'
@@ -254,7 +256,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # A PR runs Linux only; main and a dispatch run all three. The macOS and
+        # Windows legs exercise the same `hello` binary the Linux leg builds.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

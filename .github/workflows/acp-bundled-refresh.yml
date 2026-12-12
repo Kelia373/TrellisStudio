@@ -7,8 +7,6 @@ name: ACP bundled snapshot
 # `bun scripts/refresh-acp-bundled.mjs` in a normal PR.
 
 on:
-  schedule:
-    - cron: '23 3 * * 1'
   workflow_dispatch:
 
 permissions:
