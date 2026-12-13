@@ -9,6 +9,8 @@ mod agentation;
 pub mod automation;
 // TROUPE_* environment variables with the TERMUL_* names as a fallback.
 pub mod brand_env;
+// Engine-agnostic bot assets: the files a persona runs on, under app data.
+pub mod bots;
 mod browser_automation;
 #[cfg(unix)]
 mod browser_host;
@@ -2502,6 +2504,15 @@ pub fn run() {
             commands::api_providers::api_providers_save,
             commands::api_providers::api_providers_delete,
             commands::api_providers::api_providers_verify,
+            // Bots: the assets a persona runs on. The matching routes are
+            // `/bots`.
+            commands::bots::bots_list,
+            commands::bots::bots_save,
+            commands::bots::bots_delete,
+            commands::bots::bots_duplicate,
+            commands::bots::bots_file_read,
+            commands::bots::bots_file_write,
+            commands::bots::bots_preview,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,

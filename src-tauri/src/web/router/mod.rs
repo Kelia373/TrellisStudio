@@ -248,6 +248,23 @@ pub fn router(
         .route("/api-providers", get(crate::web::api_providers_api::list).post(crate::web::api_providers_api::save))
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
         .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
+        // Bots: the assets a persona runs on, under the app data dir. Writes
+        // are host-state writes; reads are open like `/api-providers`.
+        .route(
+            "/bots",
+            get(crate::web::bots_api::list).post(crate::web::bots_api::save),
+        )
+        .route("/bots/delete", post(crate::web::bots_api::delete))
+        .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
+        .route(
+            "/bots/profile",
+            get(crate::web::bots_api::read_profile).post(crate::web::bots_api::write_profile),
+        )
+        .route(
+            "/bots/{slug}/file",
+            get(crate::web::bots_api::read_file).post(crate::web::bots_api::write_file),
+        )
+        .route("/bots/{slug}/preview", get(crate::web::bots_api::preview))
         // Secret vault writes and the configured/not-configured check. Names
         // and booleans only — a value never crosses this route.
         .route("/secrets/configured", post(secrets_api::configured))
@@ -610,6 +627,23 @@ pub fn router_with_static(
         .route("/api-providers", get(crate::web::api_providers_api::list).post(crate::web::api_providers_api::save))
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
         .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
+        // Bots: the assets a persona runs on, under the app data dir. Writes
+        // are host-state writes; reads are open like `/api-providers`.
+        .route(
+            "/bots",
+            get(crate::web::bots_api::list).post(crate::web::bots_api::save),
+        )
+        .route("/bots/delete", post(crate::web::bots_api::delete))
+        .route("/bots/duplicate", post(crate::web::bots_api::duplicate))
+        .route(
+            "/bots/profile",
+            get(crate::web::bots_api::read_profile).post(crate::web::bots_api::write_profile),
+        )
+        .route(
+            "/bots/{slug}/file",
+            get(crate::web::bots_api::read_file).post(crate::web::bots_api::write_file),
+        )
+        .route("/bots/{slug}/preview", get(crate::web::bots_api::preview))
         .route("/fs/mkdir", post(fs_api::mkdir))
         .route("/fs/write", post(fs_api::write))
         .route("/fs/ls", get(fs_api::ls))

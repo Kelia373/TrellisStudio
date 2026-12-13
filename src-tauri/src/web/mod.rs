@@ -23,6 +23,7 @@ pub mod acp_api;
 pub mod assets;
 pub mod auth;
 pub mod api_providers_api;
+pub mod bots_api;
 pub mod automation_api;
 pub mod browser_policy_api;
 pub mod canvas_api;

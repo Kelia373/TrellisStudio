@@ -453,6 +453,36 @@ pub static ROUTES: &[ApiRoute] = &[
     )
     .json::<crate::web::api_providers_api::VerifyApiProviderRequest>()
     .ipc::<crate::web::api_providers_api::ChannelReadiness>(),
+    // Bots: the files a persona runs on. A read answers with text; a write is
+    // a host-state write and needs a local peer.
+    ApiRoute::get("/bots", Tag::Host, "List bots with the state of their files")
+        .ipc::<Vec<crate::bots::BotView>>(),
+    ApiRoute::post("/bots", Tag::Host, "Create a bot, or update one's manifest")
+        .json::<crate::bots::SaveBotRequest>()
+        .ipc::<crate::bots::BotView>(),
+    ApiRoute::post("/bots/delete", Tag::Host, "Delete a bot and its directory")
+        .json::<crate::bots::DeleteBotRequest>()
+        .ipc::<bool>(),
+    ApiRoute::post("/bots/duplicate", Tag::Host, "Copy a bot's files into a new bot")
+        .json::<crate::bots::DuplicateBotRequest>()
+        .ipc::<crate::bots::BotView>(),
+    ApiRoute::get("/bots/profile", Tag::Host, "Read the shared user profile")
+        .ipc::<crate::bots::BotFile>(),
+    ApiRoute::post("/bots/profile", Tag::Host, "Write the shared user profile")
+        .json::<crate::web::bots_api::WriteProfileRequest>()
+        .ipc::<crate::bots::BotFile>(),
+    ApiRoute::get("/bots/{slug}/file", Tag::Host, "Read one of a bot's files")
+        .query::<crate::web::bots_api::BotFileQuery>()
+        .ipc::<crate::bots::BotFile>(),
+    ApiRoute::post("/bots/{slug}/file", Tag::Host, "Write one of a bot's files")
+        .json::<crate::web::bots_api::WriteBotFileRequest>()
+        .ipc::<crate::bots::BotFile>(),
+    ApiRoute::get(
+        "/bots/{slug}/preview",
+        Tag::Host,
+        "Compile a bot's standing instructions, as a session would carry them",
+    )
+    .ipc::<crate::bots::InjectionPreview>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
         .ipc::<OAuthStartResponse>(),
