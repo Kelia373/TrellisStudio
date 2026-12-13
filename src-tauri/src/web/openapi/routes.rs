@@ -436,6 +436,23 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/secrets/delete", Tag::Host, "Delete a secret from the host vault")
         .json::<secrets_api::SecretDeleteRequest>()
         .ipc::<()>(),
+    // The experimental OpenCode model channel: providers and their keys. A
+    // reply carries `hasApiKey`; the key itself never crosses the wire.
+    ApiRoute::get("/api-providers", Tag::Host, "List API providers for the OpenCode channel")
+        .ipc::<Vec<crate::acp::api_providers::ApiProviderView>>(),
+    ApiRoute::post("/api-providers", Tag::Host, "Create or update an API provider")
+        .json::<crate::acp::api_providers::SaveApiProviderRequest>()
+        .ipc::<crate::acp::api_providers::ApiProviderView>(),
+    ApiRoute::post("/api-providers/delete", Tag::Host, "Delete an API provider and its key")
+        .json::<crate::acp::api_providers::DeleteApiProviderRequest>()
+        .ipc::<()>(),
+    ApiRoute::post(
+        "/api-providers/verify",
+        Tag::Host,
+        "Check that this host can start the OpenCode channel for a provider",
+    )
+    .json::<crate::web::api_providers_api::VerifyApiProviderRequest>()
+    .ipc::<crate::web::api_providers_api::ChannelReadiness>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
         .ipc::<OAuthStartResponse>(),

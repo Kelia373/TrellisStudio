@@ -72,8 +72,8 @@ impl From<SecretError> for ApiProviderError {
     }
 }
 
-/// A provider to create or update. `api_key` is write-only: absent keeps the
-/// stored key, an empty string removes it.
+/// A provider to create or update. The provider key is write-only: leave it
+/// out to keep the stored one, send an empty string to remove it.
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveApiProviderRequest {
@@ -89,7 +89,10 @@ pub struct SaveApiProviderRequest {
     pub default_model: Option<String>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// The provider key. Leave the field out to keep the stored key; send an
+    /// empty string to remove it. It is never echoed back.
     #[serde(default)]
+    #[schemars(description = "The provider key. Omit it to keep the stored one; an empty string removes it.")]
     pub api_key: Option<String>,
 }
 
@@ -141,7 +144,6 @@ impl<'a> ApiProviders<'a> {
     }
 
     /// One provider's stored config, for the overlay. Never a key.
-    #[must_use]
     pub fn config_of(&self, id: &str) -> Result<Option<ApiProviderConfig>, ApiProviderError> {
         Ok(store::read(self.store)?
             .into_iter()
@@ -190,13 +192,20 @@ impl<'a> ApiProviders<'a> {
                 ));
             }
         }
-        let id = request
+        let requested_id = request
             .id
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("apip-{}", uuid::Uuid::new_v4()));
+            .map(str::to_string);
+        // An update names a provider that must exist: a stale panel would
+        // otherwise resurrect one that was deleted in the meantime.
+        if let Some(id) = &requested_id {
+            if self.config_of(id)?.is_none() {
+                return Err(ApiProviderError::NotFound(id.clone()));
+            }
+        }
+        let id = requested_id.unwrap_or_else(|| format!("apip-{}", uuid::Uuid::new_v4()));
         let config = ApiProviderConfig {
             id: id.clone(),
             name: name.to_string(),

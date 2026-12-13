@@ -247,6 +247,7 @@ pub fn router(
         .route("/mcp-servers/import", post(mcp_import_api::import))
         .route("/api-providers", get(crate::web::api_providers_api::list).post(crate::web::api_providers_api::save))
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
+        .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
         // Secret vault writes and the configured/not-configured check. Names
         // and booleans only — a value never crosses this route.
         .route("/secrets/configured", post(secrets_api::configured))
@@ -608,6 +609,7 @@ pub fn router_with_static(
         .route("/secrets/delete", post(secrets_api::delete))
         .route("/api-providers", get(crate::web::api_providers_api::list).post(crate::web::api_providers_api::save))
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
+        .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
         .route("/fs/mkdir", post(fs_api::mkdir))
         .route("/fs/write", post(fs_api::write))
         .route("/fs/ls", get(fs_api::ls))

@@ -2501,6 +2501,7 @@ pub fn run() {
             commands::api_providers::api_providers_list,
             commands::api_providers::api_providers_save,
             commands::api_providers::api_providers_delete,
+            commands::api_providers::api_providers_verify,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,

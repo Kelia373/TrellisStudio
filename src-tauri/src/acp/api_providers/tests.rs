@@ -199,6 +199,23 @@ fn the_stored_list_is_an_envelope_the_renderer_can_read_back() {
 }
 
 #[test]
+fn an_update_that_names_a_provider_that_no_longer_exists_is_refused() {
+    let (_dir, store, _vault, service) = fixture();
+    let providers = ApiProviders::new(&store, service);
+
+    let mut stale = request(ApiProviderKind::OpenAiCompatible);
+    stale.id = Some("apip-deleted".into());
+
+    let error = providers.save(stale).unwrap_err();
+    assert!(matches!(error, ApiProviderError::NotFound(_)));
+    assert_eq!(error.code(), "API_PROVIDER_NOT_FOUND");
+    assert!(
+        providers.list().unwrap().is_empty(),
+        "a stale panel never resurrects a deleted provider"
+    );
+}
+
+#[test]
 fn each_kind_maps_to_the_opencode_plugin_that_reads_it() {
     assert_eq!(
         ApiProviderKind::OpenAiCompatible.opencode_npm(),

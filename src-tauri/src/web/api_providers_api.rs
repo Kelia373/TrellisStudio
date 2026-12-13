@@ -17,9 +17,30 @@ use crate::acp::api_providers::{
     ApiProviderError, ApiProviderView, ApiProviders, DeleteApiProviderRequest,
     SaveApiProviderRequest,
 };
+use crate::acp::opencode_overlay::{self, ChannelError, ChannelOptions};
 use crate::secrets::SecretService;
 use crate::web::fs_api::{check_local_only, IpcBody};
 use crate::web::ws::AppState;
+
+/// What the panel's Test action reports: whether this host can start the
+/// channel for the provider right now, and why not when it cannot.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelReadiness {
+    pub ready: bool,
+    /// This host has an OpenCode 2.x binary.
+    pub opencode2: bool,
+    pub has_api_key: bool,
+    /// The stable code when `ready` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyApiProviderRequest {
+    pub provider_id: String,
+}
 
 /// Run `work` against the host's store, or answer with the missing-store code.
 fn with_providers<T>(
@@ -110,3 +131,69 @@ pub async fn delete(
     }
 }
 
+
+/// `POST /api-providers/verify` — body `{"providerId": "..."}` → whether this
+/// host can start the channel: an OpenCode 2.x install, a stored key, and an
+/// overlay it can actually write. The overlay is built and dropped at once, so
+/// the check leaves no config behind.
+pub async fn verify(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<ChannelReadiness>> {
+    if let Some(forbidden) = check_local_only::<ChannelReadiness>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/api-providers/verify",
+    ) {
+        return Json(forbidden);
+    }
+    let request: VerifyApiProviderRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::warn!(error = %error, "API provider verify rejected a malformed body");
+            return Json(IpcBody::err(
+                "Malformed API provider request",
+                "API_PROVIDER_INVALID",
+            ));
+        }
+    };
+    let version = crate::acp::opencode_version::installed_v2_version();
+    let outcome = with_providers(&state, |providers| {
+        let provider = providers
+            .config_of(&request.provider_id)?
+            .ok_or_else(|| ApiProviderError::NotFound(request.provider_id.clone()))?;
+        let has_api_key = providers.api_key_of(&provider.id)?.is_some();
+        let started = match &version {
+            Some(version) => {
+                let base = opencode_overlay::user_config_dir();
+                opencode_overlay::start(
+                    &std::env::temp_dir(),
+                    base.as_deref(),
+                    providers,
+                    &provider.id,
+                    version,
+                    ChannelOptions::default(),
+                )
+            }
+            None => Err(ChannelError::Version("not installed".to_string())),
+        };
+        if let Ok(overlay) = &started {
+            // What a real start would add to the agent's environment. The
+            // directory goes in the log, never the config that holds the key.
+            let (variable, directory) = overlay.env();
+            tracing::debug!(%variable, %directory, "API provider channel overlay verified");
+        }
+        Ok(ChannelReadiness {
+            ready: started.is_ok(),
+            opencode2: version.is_some(),
+            has_api_key,
+            code: started.err().map(|error| error.code().to_string()),
+        })
+    });
+    match outcome {
+        Ok(readiness) => Json(IpcBody::ok(readiness)),
+        Err(error) => refused(error),
+    }
+}
