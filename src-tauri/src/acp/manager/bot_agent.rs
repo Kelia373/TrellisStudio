@@ -61,9 +61,22 @@ impl AcpManager {
             .ok_or_else(|| "BOT_PROVIDER_MISSING: this bot has no API provider".to_string())?
             .to_string();
         let key = bot_agent_key(bot, false);
-        let wanted = AgentId(key.clone());
-        if self.agents.lock().contains_key(&wanted) {
-            return Ok(wanted);
+        // A spawn gets its own random agent id, so the reuse key cannot be the
+        // id: find the live process that was started for this key instead.
+        let candidates: Vec<(AgentId, String)> = self
+            .bot_overlays
+            .lock()
+            .iter()
+            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .collect();
+        if let Some(agent) = reusable_agent(
+            candidates
+                .iter()
+                .map(|(agent, key)| (agent, key.as_str())),
+            &key,
+            |agent| self.agents.lock().contains_key(agent),
+        ) {
+            return Ok(agent);
         }
 
         let store = crate::web::store::global()
@@ -107,9 +120,13 @@ impl AcpManager {
             "[bots] started OpenCode for bot {} on provider {provider_id}",
             bot.slug
         );
-        self.bot_overlays
-            .lock()
-            .insert(outcome.agent_id.clone(), overlay);
+        self.bot_overlays.lock().insert(
+            outcome.agent_id.clone(),
+            BotEntry {
+                key,
+                _overlay: overlay,
+            },
+        );
         Ok(outcome.agent_id)
     }
 
@@ -120,8 +137,32 @@ impl AcpManager {
     }
 }
 
-/// The map the manager keeps: one overlay per live bot process.
-pub(super) type BotOverlays = parking_lot::Mutex<HashMap<AgentId, OpenCodeOverlay>>;
+/// One live bot process: the reuse key it was started for, and the overlay
+/// whose guard owns its temporary config directory.
+pub(super) struct BotEntry {
+    pub(super) key: String,
+    /// Held, never read: its Drop removes the generated directory when the
+    /// process goes away.
+    pub(super) _overlay: OpenCodeOverlay,
+}
+
+/// The live agent started for `key`, if any: the entry must carry the key and
+/// its agent must still be registered.
+pub(super) fn reusable_agent<'a>(
+    entries: impl IntoIterator<Item = (&'a AgentId, &'a str)>,
+    key: &str,
+    is_live: impl Fn(&AgentId) -> bool,
+) -> Option<AgentId> {
+    entries
+        .into_iter()
+        .find(|(agent, candidate)| *candidate == key && is_live(agent))
+        .map(|(agent, _)| agent.clone())
+}
+
+/// The map the manager keeps: one entry per live bot process, keyed by the
+/// agent id the spawn actually allocated (never the reuse key).
+pub(super) type BotOverlays =
+    parking_lot::Mutex<HashMap<AgentId, BotEntry>>;
 
 #[cfg(test)]
 #[path = "bot_agent_tests.rs"]

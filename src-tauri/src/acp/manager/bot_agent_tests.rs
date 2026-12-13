@@ -53,3 +53,87 @@ fn a_bot_without_a_provider_is_still_a_distinct_identity() {
     assert!(key.contains(":none:"), "{key}");
     assert_ne!(key, bot_agent_key(&bot("dev", "apip-1"), false));
 }
+
+fn entry(agent: &str, key: &str) -> (crate::acp::AgentId, String) {
+    (crate::acp::AgentId(agent.to_string()), key.to_string())
+}
+
+#[test]
+fn the_same_key_reuses_the_live_process_although_the_id_is_random() {
+    let entries = [entry("uuid-1", "bot:apip-1:dev:mcp-on")];
+    let live = |agent: &crate::acp::AgentId| agent.0 == "uuid-1";
+
+    let found = super::reusable_agent(
+        entries.iter().map(|(agent, key)| (agent, key.as_str())),
+        "bot:apip-1:dev:mcp-on",
+        live,
+    );
+
+    assert_eq!(found.map(|agent| agent.0), Some("uuid-1".to_string()));
+}
+
+#[test]
+fn a_process_that_is_gone_is_not_reused() {
+    let entries = [entry("uuid-1", "bot:apip-1:dev:mcp-on")];
+
+    let found = super::reusable_agent(
+        entries.iter().map(|(agent, key)| (agent, key.as_str())),
+        "bot:apip-1:dev:mcp-on",
+        |_| false,
+    );
+
+    assert!(found.is_none());
+}
+
+#[test]
+fn another_key_or_another_bot_is_never_reused() {
+    let entries = [entry("uuid-1", "bot:apip-1:dev:mcp-on")];
+    let live = |_: &crate::acp::AgentId| true;
+
+    for key in ["bot:apip-2:dev:mcp-on", "bot:apip-1:writer:mcp-on", "bot:apip-1:dev:mcp-off"] {
+        assert!(
+            super::reusable_agent(
+                entries.iter().map(|(agent, key)| (agent, key.as_str())),
+                key,
+                live
+            )
+            .is_none(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn forgetting_an_agent_drops_its_overlay_entry() {
+    let manager = crate::acp::AcpManager::new(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let provider = crate::acp::api_providers::ApiProviderConfig {
+        id: "apip-1".into(),
+        name: "Relay".into(),
+        kind: crate::acp::api_providers::ApiProviderKind::OpenAiCompatible,
+        base_url: "https://api.example.com/v1".into(),
+        models: vec!["gpt-5".into()],
+        default_model: None,
+        enabled: true,
+    };
+    let overlay = crate::acp::opencode_overlay::OpenCodeOverlay::create(
+        dir.path(),
+        None,
+        &provider,
+        "sk-test",
+        Default::default(),
+    )
+    .unwrap();
+    let agent = crate::acp::AgentId("uuid-1".to_string());
+    manager.bot_overlays.lock().insert(
+        agent.clone(),
+        super::BotEntry {
+            key: "bot:apip-1:dev:mcp-on".into(),
+            _overlay: overlay,
+        },
+    );
+
+    manager.forget_bot_overlay(&agent);
+
+    assert!(!manager.bot_overlays.lock().contains_key(&agent));
+}
