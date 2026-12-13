@@ -3,8 +3,9 @@
 //! writes the synced app settings, and a broken Rune on one device never moves another.
 
 use rune::El;
+use serde_json::{Value, json};
 use theme::Tokens;
-use ui::settings::{Tone, card, described, empty_state, setting, toned_notice};
+use ui::settings::{Tone, card, described, empty_state, setting, switch_row, toned_notice};
 use ui::{Button, ButtonSize, ButtonVariant};
 
 use crate::State;
@@ -62,12 +63,49 @@ pub(crate) fn about_group(s: &State, t: &'static Tokens) -> El {
 }
 
 /// Settings → Experimental, the page React's Experimental mirrors: here the way back.
-pub(crate) fn experimental_page(t: &'static Tokens) -> El {
-    if !OFFERED {
-        return empty_state(t, "experimental-empty", "Zap", "Nothing to try yet", "Experiments show up here when this Troupe build offers them.", None);
-    }
-    let back = switch_back_row(t, "clients-switch-back");
-    described(t, "clients", "Clients", "Applies to this device only. Other devices keep their own choice.", vec![], vec![card(t, "clients-card", vec![back])])
+/// Settings → Experimental: the feature flags, then the way back to the classic
+/// client (web only). A flag off hides its entry points; nothing else changes.
+pub(crate) fn experimental_page(s: &State, t: &'static Tokens) -> Vec<El> {
+    let features = described(
+        t,
+        "features",
+        "Features",
+        "Off by default. Turning one on adds its entry points; turning it off hides them and leaves the rest of the app as it was.",
+        vec![],
+        vec![card(t, "features-card", vec![
+            feature(
+                s,
+                t,
+                "experimental-api-via-opencode",
+                "Model API providers through OpenCode",
+                "Configure OpenAI-compatible or Anthropic providers as API keys and let OpenCode 2.x run the model channel. Needs OpenCode 2.0 or newer.",
+                "experimentalApiViaOpenCode",
+            ),
+            feature(
+                s,
+                t,
+                "experimental-bot",
+                "Bot",
+                "The bot surface, in preview. Nothing else in the app changes while it is off.",
+                "experimentalBot",
+            ),
+        ])],
+    );
+    let clients = if OFFERED {
+        let back = switch_back_row(t, "clients-switch-back");
+        described(t, "clients", "Clients", "Applies to this device only. Other devices keep their own choice.", vec![], vec![card(t, "clients-card", vec![back])])
+    } else {
+        empty_state(t, "experimental-empty", "Zap", "Nothing to try yet", "Experiments show up here when this Troupe build offers them.", None)
+    };
+    vec![features, clients]
+}
+
+/// One feature flag: a switch bound to a boolean app setting (off by default).
+fn feature(s: &State, t: &Tokens, key: &str, label: &str, description: &str, setting_key: &'static str) -> El {
+    let on = s.settings.get(setting_key) != &Value::Bool(false);
+    switch_row(t, key, label, description, on, move |e| {
+        e.on_press(move |s: &mut State| s.set_setting(setting_key, json!(!on)))
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
