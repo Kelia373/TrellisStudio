@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Zap } from '@/components/icons'
 import { rowId } from '@/components/settings/row-id'
-import { SettingsEmptyState } from '@/components/settings/SettingsEmptyState'
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
-import { SettingsRow } from '@/components/settings/SettingsRow'
+import { SettingsRow, settingsDescriptionId } from '@/components/settings/SettingsRow'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
+import { useUpdateAppSetting } from '@/hooks/use-app-settings'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
+import { ApiProvidersSection } from './api-providers-section'
 
 /** The address that moves this device to the Rune web client. */
 export const TRY_RUNE_URL = '/?ui=rune'
@@ -51,10 +53,49 @@ export function ExperimentalSection({
   navigate = navigateTo
 }: ExperimentalSectionProps): React.JSX.Element {
   const runeClient = useServerHasRuneClient()
+  const apiViaOpenCode = useAppSettingsStore((state) => state.settings.experimentalApiViaOpenCode)
+  const experimentalBot = useAppSettingsStore((state) => state.settings.experimentalBot)
+  const updateSetting = useUpdateAppSetting()
   const rows: React.ReactNode[] = []
   if (runeClient) rows.push(<TryRuneRow key="try-rune" navigate={navigate} />)
   return (
     <SettingsSection id="experimental">
+      <SettingsGroup
+        title="Features"
+        description="Off by default. Turning one on adds its entry points; turning it off hides them and leaves the rest of the app as it was."
+      >
+        <SettingsCard>
+          <SettingsRow
+            id={rowId('experimental-api-via-opencode')}
+            describes="experimental-api-via-opencode"
+            label="Model API providers through OpenCode"
+            description="Configure OpenAI-compatible or Anthropic providers as API keys and let OpenCode 2.x run the model channel. Needs OpenCode 2.0 or newer."
+            layout="inline"
+          >
+            <Switch
+              id="experimental-api-via-opencode"
+              aria-describedby={settingsDescriptionId('experimental-api-via-opencode')}
+              checked={apiViaOpenCode}
+              onCheckedChange={(next) => updateSetting('experimentalApiViaOpenCode', next)}
+            />
+          </SettingsRow>
+          <SettingsRow
+            id={rowId('experimental-bot')}
+            describes="experimental-bot"
+            label="Bot"
+            description="The bot surface, in preview. Nothing else in the app changes while it is off."
+            layout="inline"
+          >
+            <Switch
+              id="experimental-bot"
+              aria-describedby={settingsDescriptionId('experimental-bot')}
+              checked={experimentalBot}
+              onCheckedChange={(next) => updateSetting('experimentalBot', next)}
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsGroup>
+      {apiViaOpenCode ? <ApiProvidersSection /> : null}
       {rows.length > 0 ? (
         <SettingsGroup
           title="Clients"
@@ -62,13 +103,7 @@ export function ExperimentalSection({
         >
           <SettingsCard>{rows}</SettingsCard>
         </SettingsGroup>
-      ) : (
-        <SettingsEmptyState
-          icon={<Zap size={20} />}
-          title="Nothing to try yet"
-          description="Experiments show up here when this Troupe build offers them."
-        />
-      )}
+      ) : null}
     </SettingsSection>
   )
 }

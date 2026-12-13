@@ -137,6 +137,14 @@ export interface AppSettings {
    * Reset Settings keeps it.
    */
   onboardingCompletedAt: string | null
+  /**
+   * Phase 2A: route an agent's model channel through OpenCode 2.x with an API
+   * provider, instead of the agent's own sign-in. Off by default; while off no
+   * API-provider surface exists.
+   */
+  experimentalApiViaOpenCode: boolean
+  /** Phase 2A's second experiment, off by default: no entry point while off. */
+  experimentalBot: boolean
 }
 
 /** Whole-UI zoom bounds — match the native View menu semantics (0.5x–3.0x, 10% steps). */
@@ -361,7 +369,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notifyOnAgentChatTurnFinished: true,
   notifyOnAgentChatNeedsYou: true,
   terminalProfiles: [],
-  onboardingCompletedAt: null
+  onboardingCompletedAt: null,
+  experimentalApiViaOpenCode: false,
+  experimentalBot: false
 }
 
 // Keyboard shortcut definition
