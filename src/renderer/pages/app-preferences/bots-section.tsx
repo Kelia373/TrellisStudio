@@ -56,9 +56,16 @@ import {
   writeBotFile
 } from '@/lib/bots-api'
 import { confirm } from '@/lib/tauri-dialog'
+import { useAcpStore } from '@/stores/acp-store'
 
 /** The manifest fields the dialog edits; the rest keep their stored values. */
 interface BotDraft {
+  /** The bot's own skills, for the isolated selection. */
+  skills: string[]
+  mcpMode: 'inherit' | 'isolated'
+  mcpServerIds: string[]
+  skillMode: 'inherit' | 'isolated'
+  skillNames: string[]
   slug?: string
   name: string
   engineKind: EngineKind
@@ -72,6 +79,11 @@ interface BotDraft {
 
 function draftOf(bot: BotView): BotDraft {
   return {
+    skills: bot.skills,
+    mcpMode: bot.mcpMode,
+    mcpServerIds: bot.mcpServerIds,
+    skillMode: bot.skillMode,
+    skillNames: bot.skillNames,
     slug: bot.slug,
     name: bot.name,
     engineKind: bot.engineBinding.kind,
@@ -85,6 +97,11 @@ function draftOf(bot: BotView): BotDraft {
 }
 
 const EMPTY_DRAFT: BotDraft = {
+  skills: [],
+  mcpMode: 'inherit',
+  mcpServerIds: [],
+  skillMode: 'inherit',
+  skillNames: [],
   name: '',
   engineKind: 'acp',
   agentId: '',
@@ -108,11 +125,10 @@ export function draftToInput(draft: BotDraft): SaveBotInput {
     },
     memoryMode: draft.memoryMode,
     includeUserMd: draft.includeUserMd,
-    // Task grouping is the next step; an existing bot keeps what it had.
-    mcpMode: 'inherit',
-    mcpServerIds: [],
-    skillMode: 'inherit',
-    skillNames: [],
+    mcpMode: draft.mcpMode,
+    mcpServerIds: draft.mcpServerIds,
+    skillMode: draft.skillMode,
+    skillNames: draft.skillNames,
     permissionBias: draft.permissionBias
   }
 }
@@ -287,6 +303,7 @@ function ManifestDialog({
   onSaved: () => Promise<void>
 }): React.JSX.Element {
   const [form, setForm] = useState<BotDraft>(draft)
+  const mcpServers = useAcpStore((state) => state.mcpServers)
   const [providers, setProviders] = useState<ApiProviderView[]>([])
   const [saving, setSaving] = useState(false)
 
@@ -432,6 +449,103 @@ function ManifestDialog({
               checked={form.includeUserMd}
               onCheckedChange={(next) => update({ includeUserMd: next })}
             />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="bot-mcp" className="text-xs">
+              MCP servers
+            </Label>
+            <Select
+              value={form.mcpMode}
+              onValueChange={(value) => update({ mcpMode: value as BotDraft['mcpMode'] })}
+            >
+              <SelectTrigger id="bot-mcp" className="h-9">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="inherit">Everything a chat gets</SelectItem>
+                <SelectItem value="isolated">Only the ones I pick</SelectItem>
+              </SelectContent>
+            </Select>
+            {form.mcpMode === 'isolated' && (
+              <div className="max-h-40 space-y-1 overflow-auto rounded-md border border-border p-2">
+                {mcpServers.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No MCP servers are configured on this host.
+                  </p>
+                ) : (
+                  mcpServers.map((server) => {
+                    const id = server.id ?? server.name
+                    return (
+                      <label
+                        key={id}
+                        className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                      >
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          checked={form.mcpServerIds.includes(id)}
+                          onChange={(event) =>
+                            update({
+                              mcpServerIds: event.target.checked
+                                ? [...form.mcpServerIds, id]
+                                : form.mcpServerIds.filter((kept) => kept !== id)
+                            })
+                          }
+                        />
+                        {server.name}
+                      </label>
+                    )
+                  })
+                )}
+              </div>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="bot-skills" className="text-xs">
+              Skills
+            </Label>
+            <Select
+              value={form.skillMode}
+              onValueChange={(value) => update({ skillMode: value as BotDraft['skillMode'] })}
+            >
+              <SelectTrigger id="bot-skills" className="h-9">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="inherit">Everything a chat gets</SelectItem>
+                <SelectItem value="isolated">Only the ones I pick</SelectItem>
+              </SelectContent>
+            </Select>
+            {form.skillMode === 'isolated' && (
+              <div className="space-y-1 rounded-md border border-border p-2">
+                {form.skills.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    This bot has no skills yet. Add them under its skills folder.
+                  </p>
+                ) : (
+                  form.skills.map((skill) => (
+                    <label
+                      key={skill}
+                      className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                    >
+                      <input
+                        type="checkbox"
+                        className="accent-primary"
+                        checked={form.skillNames.includes(skill)}
+                        onChange={(event) =>
+                          update({
+                            skillNames: event.target.checked
+                              ? [...form.skillNames, skill]
+                              : form.skillNames.filter((kept) => kept !== skill)
+                          })
+                        }
+                      />
+                      {skill}
+                    </label>
+                  ))
+                )}
+              </div>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="bot-permissions" className="text-xs">

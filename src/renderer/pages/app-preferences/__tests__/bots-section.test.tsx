@@ -207,4 +207,29 @@ describe('draftToInput', () => {
       model: null
     })
   })
+
+  it('carries the bot assembly choices into the manifest', () => {
+    const input = draftToInput({
+      name: 'Dev',
+      engineKind: 'acp',
+      agentId: '',
+      providerId: '',
+      model: '',
+      memoryMode: 'trellis',
+      includeUserMd: true,
+      permissionBias: 'workspace-write',
+      skills: ['notes'],
+      mcpMode: 'isolated',
+      mcpServerIds: ['s1', 's2'],
+      skillMode: 'isolated',
+      skillNames: ['notes']
+    } as never)
+
+    expect(input).toMatchObject({
+      mcpMode: 'isolated',
+      mcpServerIds: ['s1', 's2'],
+      skillMode: 'isolated',
+      skillNames: ['notes']
+    })
+  })
 })

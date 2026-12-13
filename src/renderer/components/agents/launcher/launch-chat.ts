@@ -64,6 +64,11 @@ export interface ChatLaunchRequest {
    * Throwing {@link LaunchAbort} calls the launch off.
    */
   beforeStart?: (checkout: LaunchCheckout) => Promise<LaunchFirstTurn | undefined>
+  /**
+   * The bot this chat runs as. The host compiles the bot files once, at
+   * creation, so an edit afterwards applies to the next chat.
+   */
+  botSlug?: string
   /** The chat is open on the placeholder (runs synchronously inside {@link launchChat}). */
   onOpened?: (placeholderId: SessionId) => void
   onWorktreeCreating?: (creating: boolean) => void
@@ -242,7 +247,8 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
         request.onAdopt?.(from, to)
       },
       worktreePath: checkout.worktreePath,
-      worktreeBranch: firstTurn.worktreeBranch ?? checkout.worktreeBranch
+      worktreeBranch: firstTurn.worktreeBranch ?? checkout.worktreeBranch,
+      ...(request.botSlug ? { botSlug: request.botSlug } : {})
     })
   })().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : String(err)

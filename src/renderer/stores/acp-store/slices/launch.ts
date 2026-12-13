@@ -794,7 +794,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     initialBlocks,
     adoptSession,
     worktreePath,
-    worktreeBranch
+    worktreeBranch,
+    botSlug
   }) => {
     // Retained outside the try so a post-create failure (option application /
     // first-prompt send) still targets the real session after the merge has
@@ -813,7 +814,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         ? await get().startQuickChat(configId)
         : await get().startChat(configId, cwd, mcpServers, projectId, {
             worktreePath,
-            worktreeBranch
+            worktreeBranch,
+            ...(botSlug ? { botSlug } : {})
           })
       launchedSessionId = sessionId
       // Cancellation tombstone: the failed chat was deleted from history

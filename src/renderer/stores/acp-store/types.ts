@@ -870,6 +870,8 @@ export interface AcpState {
      */
     worktreePath?: string
     worktreeBranch?: string
+    /** The bot this chat runs as; the host compiles it at creation. */
+    botSlug?: string
   }) => Promise<SessionId>
   /** Apply launcher pending model/mode/config selections to a live session. */
   applyPendingLauncherOptions: (
