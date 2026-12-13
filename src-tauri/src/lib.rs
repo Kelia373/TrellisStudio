@@ -2496,6 +2496,11 @@ pub fn run() {
             commands::secrets::secret_configured,
             commands::secrets::secret_set,
             commands::secrets::secret_delete,
+            // API providers for the experimental OpenCode channel. The matching
+            // routes are `/api-providers`.
+            commands::api_providers::api_providers_list,
+            commands::api_providers::api_providers_save,
+            commands::api_providers::api_providers_delete,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,
