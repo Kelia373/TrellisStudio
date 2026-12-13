@@ -208,3 +208,4 @@ fn the_probe_view_and_the_sent_config_agree_on_names_and_transport() {
     let stdio_config = probe_config_of(&stdio("files", &[])).expect("stdio maps");
     assert_eq!(stdio_config.command.as_deref(), Some("/usr/bin/true"));
 }
+

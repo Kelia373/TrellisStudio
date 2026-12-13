@@ -15,7 +15,10 @@ import { Switch } from '@/components/ui/switch'
 import type { McpToolInfo, ProbeStatus } from '@/lib/acp-api'
 import { type StoredMcpServer, transportOf } from '@/lib/acp-mcp-persistence'
 import { probeDiagnosis } from '@/lib/acp-mcp-probe'
+import { compatibilityWarning } from '@/lib/mcp-agent-compatibility'
 import { cn } from '@/lib/utils'
+import { configIdFromReuseKey } from '@/stores/acp-reuse-keys'
+import { useAcpStore } from '@/stores/acp-store'
 import {
   type McpServerStatus,
   mcpServerIsRemote,
@@ -76,6 +79,27 @@ export function McpServerDetail({
   // stderr). Undefined when the probe had nothing to add.
   const diagnosis = probeDiagnosis(server)
   const missingVars = diagnosis?.missingVars ?? []
+  // A change only reaches chats started after it.
+  const liveChat = useAcpStore((state) =>
+    Object.values(state.sessions ?? {}).some((session) => session?.status !== 'closed')
+  )
+  // The agents that have initialized and cannot use this server's transport,
+  // from what each advertised. Only a remote server can lose this way (stdio is
+  // mandatory in ACP). A live process with no configured name shows its id.
+  const agentConfigs = useAcpStore((state) => state.agentConfigs ?? [])
+  const agents = useAcpStore((state) => state.agents ?? {})
+  const configToLiveAgent = useAcpStore((state) => state.configToLiveAgent ?? {})
+  const compatibility =
+    transport === 'stdio'
+      ? null
+      : compatibilityWarning(
+          Object.entries(configToLiveAgent).map(([key, agentId]) => {
+            const configId = configIdFromReuseKey(key)
+            const name = agentConfigs.find((config) => config.configId === configId)?.name
+            return { agentId, name, capabilities: agents[agentId]?.capabilities }
+          }),
+          transport
+        )
 
   // The tool list loads on demand; opening the page is the demand.
   // biome-ignore lint/correctness/useExhaustiveDependencies: load once per server; onLoadTools is recreated each render
@@ -122,6 +146,12 @@ export function McpServerDetail({
         {server.catalog && (
           <p className="text-xs text-muted-foreground">
             From the catalog · <span className="font-mono">{server.catalog.name}</span>
+          </p>
+        )}
+        {liveChat && (
+          <p className="text-xs text-muted-foreground">
+            Open chats keep the tools they started with. Start a new chat to use changes to this
+            server.
           </p>
         )}
       </div>
@@ -260,6 +290,8 @@ export function McpServerDetail({
         </SettingsCard>
       </SettingsGroup>
 
+      {compatibility ? <SettingsNotice tone="warning">{compatibility}</SettingsNotice> : null}
+
       <ToolsGroup enabled={enabled} tools={tools} probing={probing} probeStatus={probeStatus} />
 
       <SettingsGroup title="Remove" description="Stop offering this server's tools to new chats.">
@@ -303,6 +335,7 @@ function DetailRow({
   )
 }
 
+/** One agent's compatibility with this server's transport, as a word and tone. */
 function ToolsGroup({
   enabled,
   tools,

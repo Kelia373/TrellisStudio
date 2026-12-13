@@ -474,3 +474,206 @@ fn use_the_form_needs_exactly_one_server() {
     assert!(d.json.is_none());
     assert_eq!((d.name.text.as_str(), d.url.text.as_str()), ("a", "https://a.example.com/sse"));
 }
+
+#[test]
+fn a_failed_probe_names_the_missing_variables_and_the_server_line() {
+    let mut rt = opened();
+    tap(&mut rt, "mcp-server-card-fs");
+    probe_answer(
+        &mut rt,
+        "fs",
+        Ok(json!({
+            "status": "disconnected",
+            "error": "missing MCP variables: GITHUB_TOKEN",
+            "code": "MCP_MISSING_ENV_VARS",
+            "missingVars": ["GITHUB_TOKEN"],
+            "diagnostics": ["Error: connect ECONNREFUSED 127.0.0.1:7801"]
+        })),
+    );
+
+    assert_eq!(
+        rt.state.mcp_ui.diagnosis.get("fs").map(|d| d.missing_vars.clone()),
+        Some(vec!["GITHUB_TOKEN".to_owned()]),
+        "the probe reply is kept beside the page"
+    );
+    assert!(present(&rt, "missing-vars"), "the notice names the value that is not set");
+    assert!(present(&rt, "server-said"), "the server's own line shows");
+}
+
+#[test]
+fn a_probe_that_connects_clears_the_diagnosis() {
+    let mut rt = opened();
+    tap(&mut rt, "mcp-server-card-fs");
+    probe_answer(
+        &mut rt,
+        "fs",
+        Ok(json!({ "status": "disconnected", "error": "x", "missingVars": ["A"], "diagnostics": ["y"] })),
+    );
+    assert!(rt.state.mcp_ui.diagnosis.contains_key("fs"));
+
+    probe_answer(&mut rt, "fs", Ok(json!({ "status": "connected", "tools": [] })));
+
+    assert!(rt.state.mcp_ui.diagnosis.get("fs").is_none(), "a reachable server has no diagnosis");
+    assert!(!present(&rt, "missing-vars"));
+}
+
+#[test]
+fn an_encrypted_row_is_written_to_the_vault_and_the_config_keeps_its_name() {
+    let mut rt = opened();
+    tap(&mut rt, "add-server");
+    tap(&mut rt, "kind-local");
+    edit(&mut rt, |s| {
+        let d = s.mcp_ui.dialog.as_mut().unwrap();
+        d.name = TextEdit::new("github");
+        d.command = TextEdit::new("npx -y @example/github");
+        d.env[0].name = TextEdit::new("GITHUB_TOKEN");
+        d.env[0].value = TextEdit::new("ghp_live_value");
+    });
+    tap(&mut rt, "env-rows-encrypt-0");
+
+    tap(&mut rt, "save");
+    let secret = posted(&rt, "/secrets/set");
+    assert_eq!(secret.len(), 1, "one value is written before the server saves");
+    assert_eq!(secret[0]["scope"], "mcp");
+    assert_eq!(secret[0]["name"], "GITHUB_TOKEN");
+    assert_eq!(secret[0]["value"], "ghp_live_value");
+    let owner = secret[0]["owner"].as_str().unwrap().to_owned();
+    assert_eq!(registry_calls(&rt).iter().filter(|(_, k, _)| *k == WsRequestType::StoreWrite).count(), 0, "nothing is stored yet");
+
+    edit(&mut rt, |s| s.secret_set_fetched(Ok(json!({}))));
+    let (_, list, _) = last_write(&rt);
+    let server = list.as_array().unwrap().last().cloned().unwrap();
+    assert_eq!(server["id"], json!(owner), "the server keeps the id the vault values were stored under");
+    assert_eq!(server["env"][0]["value"], json!("${GITHUB_TOKEN}"));
+}
+
+#[test]
+fn a_refused_vault_write_keeps_the_dialog_and_stores_nothing() {
+    let mut rt = opened();
+    tap(&mut rt, "add-server");
+    tap(&mut rt, "kind-local");
+    edit(&mut rt, |s| {
+        let d = s.mcp_ui.dialog.as_mut().unwrap();
+        d.name = TextEdit::new("github");
+        d.command = TextEdit::new("npx -y @example/github");
+        d.env[0].name = TextEdit::new("GITHUB_TOKEN");
+        d.env[0].value = TextEdit::new("ghp_live_value");
+        d.env[0].secure = true;
+    });
+    tap(&mut rt, "save");
+    edit(&mut rt, |s| s.secret_set_fetched(Err(HttpError::Network("keychain_unavailable".into()))));
+
+    assert_eq!(registry_calls(&rt).iter().filter(|(_, k, _)| *k == WsRequestType::StoreWrite).count(), 0);
+    let d = rt.state.mcp_ui.dialog.as_ref().expect("the dialog stays open");
+    assert!(!d.saving);
+    assert_eq!(d.env[0].value.text, "ghp_live_value", "the value never leaves the form");
+    assert!(toasts(&rt).iter().any(|t| t.contains("Could not save GITHUB_TOKEN")), "{:?}", toasts(&rt));
+}
+
+#[test]
+fn the_import_panel_lists_what_another_app_configured_and_imports_the_picks() {
+    let mut rt = opened();
+    tap(&mut rt, "import-open");
+    assert_eq!(posted(&rt, "/mcp-servers/import-preview"), vec![json!({ "paths": [] })]);
+
+    edit(&mut rt, |s| {
+        s.mcp_import_previewed(Ok(json!({
+            "sources": [{ "path": "C:/x/.cursor/mcp.json", "servers": 2 }],
+            "skipped": [],
+            "servers": [
+                {
+                    "name": "github", "transport": "stdio", "command": "npx", "args": ["-y", "x"],
+                    "env": [{ "name": "GITHUB_TOKEN", "hasValue": true, "sensitive": true }],
+                    "headers": [], "source": "C:/x/.cursor/mcp.json"
+                },
+                {
+                    "name": "docs", "transport": "http", "url": "https://mcp.example.com/mcp",
+                    "env": [], "headers": [], "source": "C:/x/.cursor/mcp.json", "duplicateOf": "docs"
+                }
+            ]
+        })))
+    });
+
+    assert!(present(&rt, "import-row-github"), "the previewed server is listed");
+    assert_eq!(rt.state.mcp_ui.import.as_ref().unwrap().selected.len(), 1, "a duplicate is not picked");
+
+    tap(&mut rt, "import-commit");
+    assert_eq!(
+        posted(&rt, "/mcp-servers/import")[0]["servers"],
+        json!([{ "source": "C:/x/.cursor/mcp.json", "name": "github" }])
+    );
+
+    edit(&mut rt, |s| s.mcp_import_committed(Ok(json!(["github"]))));
+    assert!(rt.state.mcp_ui.import.is_none(), "a finished import closes the panel");
+    assert!(toasts(&rt).iter().any(|t| t.contains("Imported 1 MCP server")), "{:?}", toasts(&rt));
+}
+
+#[test]
+fn a_refused_import_keeps_the_panel_open_and_stores_nothing() {
+    let mut rt = opened();
+    tap(&mut rt, "import-open");
+    edit(&mut rt, |s| {
+        s.mcp_import_previewed(Ok(json!({
+            "sources": [], "skipped": [],
+            "servers": [{ "name": "github", "transport": "stdio", "command": "npx", "args": [], "env": [], "headers": [], "source": "C:/x/mcp.json" }]
+        })))
+    });
+    tap(&mut rt, "import-commit");
+    edit(&mut rt, |s| s.mcp_import_committed(Ok(json!([]))));
+
+    let panel = rt.state.mcp_ui.import.as_ref().expect("the panel stays open");
+    assert!(!panel.committing);
+    assert_eq!(registry_calls(&rt).iter().filter(|(_, k, _)| *k == WsRequestType::StoreWrite).count(), 0);
+    assert!(toasts(&rt).iter().any(|t| t.contains("Nothing was imported")), "{:?}", toasts(&rt));
+}
+
+#[test]
+fn the_detail_names_the_agents_that_cannot_use_a_remote_server() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        s.chat.acp.agent_configs = vec![
+            serde_json::from_value(json!({ "id": "cfg-a", "configId": "cfg-a", "name": "Claude", "command": "claude", "args": [], "env": {} })).unwrap(),
+            serde_json::from_value(json!({ "id": "cfg-b", "configId": "cfg-b", "name": "Codex", "command": "codex", "args": [], "env": {} })).unwrap()
+        ];
+        // Claude has run and advertised HTTP only; Codex has never run.
+        s.chat.acp.config_to_live_agent = serde_json::from_value(json!({ "cfg-a\u{0}/work": "agent-1" })).unwrap();
+        s.chat.acp.agents.insert(
+            "agent-1".to_owned(),
+            json!({ "id": "agent-1", "capabilities": { "mcpCapabilities": { "http": true, "sse": false } } })
+        );
+    });
+    tap(&mut rt, "mcp-server-card-lin");
+
+    assert_eq!(rt.state.mcp_agents_needing("sse"), vec!["Claude".to_owned()], "the probed agent names itself");
+    assert!(rt.state.mcp_agents_needing("http").is_empty(), "it advertised HTTP");
+    assert!(!present(&rt, "compatibility"), "an HTTP server Claude supports shows no warning");
+
+    // The same server as SSE: Claude advertised http only, so the page warns.
+    edit(&mut rt, |s| {
+        if let Some(server) = s.chat.acp.mcp_servers.iter_mut().find(|server| server["id"] == json!("lin")) {
+            server.insert("type".into(), json!("sse"));
+        }
+    });
+    assert!(present(&rt, "compatibility"), "an SSE server Claude cannot use warns on the page");
+}
+
+#[test]
+fn a_stdio_server_names_nobody() {
+    let rt = opened();
+    assert!(rt.state.mcp_agents_needing("stdio").is_empty(), "every ACP agent starts a stdio server");
+}
+
+#[test]
+fn an_agent_without_a_configured_name_falls_back_to_its_id() {
+    let mut rt = opened();
+    edit(&mut rt, |s| {
+        s.chat.acp.agent_configs.clear();
+        s.chat.acp.config_to_live_agent = serde_json::from_value(json!({ "gone\u{0}/work": "agent-7" })).unwrap();
+        s.chat.acp.agents.insert(
+            "agent-7".to_owned(),
+            json!({ "id": "agent-7", "capabilities": { "mcpCapabilities": { "sse": false } } })
+        );
+    });
+
+    assert_eq!(rt.state.mcp_agents_needing("sse"), vec!["agent-7".to_owned()]);
+}

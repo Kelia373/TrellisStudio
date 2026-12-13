@@ -36,6 +36,34 @@ pub(super) fn stable_agent_namespace(config: &AgentConfig) -> Option<String> {
     Some(format!("agent-safe:{hash:016x}"))
 }
 
+/// The servers an agent with `capabilities` accepts, and the names of the rest.
+///
+/// The session keeps every server it can start: an agent that cannot speak HTTP
+/// or SSE loses only those servers, with a warning naming each one, instead of
+/// the whole chat failing to open. `session/new`, `session/load` and
+/// `session/resume` all go through this, and the one-shot path
+/// (`acp::oneshot`) uses the same split.
+pub(crate) fn usable_mcp_servers(
+    capabilities: &AgentCapabilities,
+    servers: Vec<McpServer>,
+) -> (Vec<McpServer>, Vec<String>) {
+    let (usable, skipped): (Vec<_>, Vec<_>) = servers
+        .into_iter()
+        .partition(|server| gate_mcp_servers(capabilities, std::slice::from_ref(server)).is_ok());
+    let names = skipped.iter().map(server_name_or_transport).collect();
+    (usable, names)
+}
+
+/// A server's display name, for the warning a skip writes. Never a value.
+fn server_name_or_transport(server: &McpServer) -> String {
+    match server {
+        McpServer::Http(http) => http.name.clone(),
+        McpServer::Sse(sse) => sse.name.clone(),
+        McpServer::Stdio(stdio) => stdio.name.clone(),
+        _ => "(unknown transport)".to_string(),
+    }
+}
+
 /// Validate project/session MCP transports against negotiated capabilities.
 /// Stdio is mandatory in ACP; HTTP/SSE require their advertised flags.
 pub(crate) fn gate_mcp_servers(
@@ -849,3 +877,7 @@ pub(super) fn factory_config_option_result(
 #[cfg(test)]
 #[path = "gates_tests.rs"]
 mod gates_tests;
+#[cfg(test)]
+#[path = "gates_capability_tests.rs"]
+mod gates_capability_tests;
+

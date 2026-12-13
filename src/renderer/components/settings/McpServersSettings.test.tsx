@@ -1170,5 +1170,77 @@ describe('McpServersSettings', () => {
       expect(screen.getByText(/referenced but not set/i)).toBeInTheDocument()
       expect(screen.getByText(/ECONNREFUSED/)).toBeInTheDocument()
     })
+
+    it('says open chats keep their tools while a chat is live', () => {
+      const live = { id: 'chat-1', status: 'active' } as unknown as ReturnType<
+        typeof useAcpStore.getState
+      >['sessions'][string]
+      useAcpStore.setState({
+        mcpServers: [{ id: 's1', type: 'stdio', name: 'Files', command: 'npx', enabled: true }],
+        sessions: { 'chat-1': live }
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+
+      expect(screen.getByText(/Open chats keep the tools they started with/)).toBeInTheDocument()
+    })
+
+    it('stays quiet about open chats when none is running', () => {
+      useAcpStore.setState({
+        mcpServers: [{ id: 's1', type: 'stdio', name: 'Files', command: 'npx', enabled: true }],
+        sessions: {}
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+
+      expect(
+        screen.queryByText(/Open chats keep the tools they started with/)
+      ).not.toBeInTheDocument()
+    })
+
+    it('warns about the agents that cannot use an HTTP server, by name', () => {
+      useAcpStore.setState({
+        mcpServers: [
+          {
+            id: 's1',
+            type: 'http',
+            name: 'Linear',
+            url: 'https://mcp.linear.app/mcp',
+            enabled: true
+          }
+        ],
+        agentConfigs: [
+          { id: 'cfg-a', configId: 'cfg-a', name: 'Claude', command: 'claude', args: [], env: {} },
+          { id: 'cfg-b', configId: 'cfg-b', name: 'Codex', command: 'codex', args: [], env: {} }
+        ],
+        configToLiveAgent: { 'cfg-a\u0000/work': 'agent-1', 'cfg-b\u0000/work': 'agent-2' },
+        agents: {
+          'agent-1': { id: 'agent-1', capabilities: { mcpCapabilities: { http: true } } },
+          'agent-2': { id: 'agent-2', capabilities: { mcpCapabilities: { http: false } } }
+        }
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Linear' }))
+
+      expect(
+        screen.getByText(/Codex cannot use an HTTP server, so a new chat on it starts without/)
+      ).toBeInTheDocument()
+      // Claude advertised HTTP, so it is not named.
+      expect(screen.queryByText(/Claude cannot use/)).not.toBeInTheDocument()
+    })
+
+    it('says nothing about a stdio server, which every agent can start', () => {
+      useAcpStore.setState({
+        mcpServers: [{ id: 's1', type: 'stdio', name: 'Files', command: 'npx', enabled: true }],
+        configToLiveAgent: { 'cfg-a\u0000/work': 'agent-1' },
+        agents: {
+          'agent-1': { id: 'agent-1', capabilities: { mcpCapabilities: { http: false } } }
+        }
+      })
+      render(<McpServersSettings />)
+      fireEvent.click(screen.getByRole('button', { name: 'Files' }))
+
+      expect(screen.queryByText(/cannot use an/)).not.toBeInTheDocument()
+    })
   })
 })

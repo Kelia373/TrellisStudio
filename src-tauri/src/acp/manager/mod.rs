@@ -71,7 +71,7 @@ pub(crate) use activity::{ParentActivity, ParentActivitySource};
 mod close;
 mod exit;
 pub(crate) use gates::{
-    expand_mcp_secret_vars, gate_mcp_servers, ApiKey, AuthCredential, ConfigOptionValue,
+    expand_mcp_secret_vars, usable_mcp_servers, ApiKey, AuthCredential, ConfigOptionValue,
     GatewayAuthInput,
 };
 mod history;
@@ -1526,7 +1526,17 @@ impl AcpManager {
             // authenticated servers (e.g., Mobbin) work in agent sessions.
             let combined_mcp_servers = inject_oauth_tokens(combined_mcp_servers).await;
 
-            gate_mcp_servers(&caps, &combined_mcp_servers)?;
+            // A server this agent cannot speak (HTTP/SSE when it advertises
+            // neither) is left out with a warning instead of failing the whole
+            // session: one unusable server must not cost the chat.
+            let (combined_mcp_servers, skipped) = usable_mcp_servers(&caps, combined_mcp_servers);
+            if !skipped.is_empty() {
+                log::warn!(
+                    "[acp] {} not offered to {}: it does not advertise those MCP transports",
+                    skipped.join(", "),
+                    agent_id.0
+                );
+            }
             let tx = self.command_tx(agent_id)?;
             let additional_directories =
                 filter_additional_directories(&caps, &cwd, &context.additional_directories);

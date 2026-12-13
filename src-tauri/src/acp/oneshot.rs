@@ -18,15 +18,13 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use agent_client_protocol::schema::v1::{
-    AgentCapabilities, ContentBlock, McpServer, SessionModeState, StopReason, TextContent,
-};
+use agent_client_protocol::schema::v1::{ContentBlock, McpServer, SessionModeState, StopReason, TextContent};
 use parking_lot::Mutex;
 
 use crate::acp::config::{AgentConfig, AgentId, SessionId};
 use crate::acp::events::{self, SessionModelState};
 use crate::acp::manager::{
-    gate_mcp_servers, AcpManager, SessionCreationContext, ACP_AUTH_REQUIRED_PREFIX,
+    usable_mcp_servers, AcpManager, SessionCreationContext, ACP_AUTH_REQUIRED_PREFIX,
 };
 use crate::acp::session::ToolAllowlist;
 use crate::web::sink::{AcpEvent, EventSink};
@@ -360,27 +358,6 @@ async fn ensure_asking_mode(
             log::warn!("[acp-oneshot] agent {agent_id} mode switch failed: {error}");
             OneShotError::Spawn(format!("could not leave mode `{current}`: {error}"))
         })
-}
-
-/// The servers `session/new` accepts for an agent with `capabilities`, and
-/// the names of the rest.
-fn usable_mcp_servers(
-    capabilities: &AgentCapabilities,
-    servers: Vec<McpServer>,
-) -> (Vec<McpServer>, Vec<String>) {
-    let (usable, skipped): (Vec<_>, Vec<_>) = servers
-        .into_iter()
-        .partition(|server| gate_mcp_servers(capabilities, std::slice::from_ref(server)).is_ok());
-    let names = skipped
-        .iter()
-        .map(|server| match server {
-            McpServer::Http(http) => http.name.clone(),
-            McpServer::Sse(sse) => sse.name.clone(),
-            McpServer::Stdio(stdio) => stdio.name.clone(),
-            _ => "(unknown transport)".to_string(),
-        })
-        .collect();
-    (usable, names)
 }
 
 fn start_error(error: String) -> OneShotError {

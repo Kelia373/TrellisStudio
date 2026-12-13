@@ -65,6 +65,12 @@ pub enum Fetch {
     Mcp(Box<model::acp::Effect>),
     /// A web sign-in's token poll (`/mcp-servers/oauth/status`), by server URL.
     McpPoll(String),
+    /// `POST /secrets/set` for a form row the user marked Encrypt.
+    SecretSet,
+    /// `/mcp-servers/import-preview` of the import panel.
+    McpImportPreview,
+    /// `/mcp-servers/import` of the picked servers.
+    McpImportCommit,
     /// A Report a Bug collect or submit (`/log/*`).
     BugReport(crate::bug_report::Step),
     /// A Settings → About read or save (`/server/config`, the log row's `/log/diagnostics`).
