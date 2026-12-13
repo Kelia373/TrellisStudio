@@ -100,7 +100,18 @@ impl AcpManager {
         let mcp = if background || bot.mcp_mode != crate::bots::McpMode::Isolated {
             None
         } else {
-            Some(opencode_overlay::mcp_config(&selected_servers(store.as_ref(), &bot.mcp_server_ids)))
+            Some(opencode_overlay::mcp_config(
+                &selected_servers(store.as_ref(), &bot.mcp_server_ids),
+                &|owner, name| {
+                    // Vault first, then the host environment: the order the
+                    // probe uses, so an encrypted entry keeps working here.
+                    SecretService::global()
+                        .resolve(crate::secrets::SecretScope::Mcp, owner, name)
+                        .ok()
+                        .flatten()
+                        .or_else(|| std::env::var(name).ok())
+                },
+            ))
         };
         let options = ChannelOptions { disable_mcp: background };
         let overlay = OpenCodeOverlay::create_for_bot(

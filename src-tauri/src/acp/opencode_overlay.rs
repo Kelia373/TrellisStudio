@@ -290,8 +290,18 @@ pub fn provider_config(
 /// The `mcp` block for the generated config, from the host's MCP list entries
 /// (`{ name, command, args, env }` for stdio, `{ name, url, headers }` for
 /// remote). A disabled or malformed entry is left out rather than half-written.
+///
+/// `${VAR}` references in `env` and `headers` are expanded in memory, vault
+/// first and host environment second — the same order the probe uses, so a
+/// server the user encrypted in Settings keeps working here. `lookup` is
+/// `(owner, name)`; a server with a reference it cannot resolve is skipped
+/// whole and logged by name only, because a half-expanded credential would
+/// either break the server or leak into its logs.
 #[must_use]
-pub fn mcp_config(servers: &[Value]) -> Value {
+pub fn mcp_config(
+    servers: &[Value],
+    lookup: &dyn Fn(&str, &str) -> Option<String>,
+) -> Value {
     let mut map = Map::new();
     for server in servers {
         if server.get("enabled").and_then(Value::as_bool) == Some(false) {
@@ -304,6 +314,7 @@ pub fn mcp_config(servers: &[Value]) -> Value {
             continue;
         }
         let mut entry = Map::new();
+        let mut complete = true;
         match server.get("command").and_then(Value::as_str) {
             Some(command) if !command.trim().is_empty() => {
                 let mut argv = vec![json!(command)];
@@ -312,8 +323,13 @@ pub fn mcp_config(servers: &[Value]) -> Value {
                 }
                 entry.insert("type".into(), json!("local"));
                 entry.insert("command".into(), Value::Array(argv));
-                if let Some(env) = server.get("env").and_then(Value::as_object) {
-                    entry.insert("environment".into(), Value::Object(env.clone()));
+                if let Some(env) = server.get("env") {
+                    match expand_pairs(name, env, lookup) {
+                        Some(env) => {
+                            entry.insert("environment".into(), env);
+                        }
+                        None => complete = false,
+                    }
                 }
             }
             _ => {
@@ -322,15 +338,54 @@ pub fn mcp_config(servers: &[Value]) -> Value {
                 };
                 entry.insert("type".into(), json!("remote"));
                 entry.insert("url".into(), json!(url));
-                if let Some(headers) = server.get("headers").and_then(Value::as_object) {
-                    entry.insert("headers".into(), Value::Object(headers.clone()));
+                if let Some(headers) = server.get("headers") {
+                    match expand_pairs(name, headers, lookup) {
+                        Some(headers) => {
+                            entry.insert("headers".into(), headers);
+                        }
+                        None => complete = false,
+                    }
                 }
             }
+        }
+        if !complete {
+            log::warn!(
+                "[opencode-overlay] MCP server {name} left out: a reference in its env or headers is not set"
+            );
+            continue;
         }
         entry.insert("enabled".into(), json!(true));
         map.insert(name.to_string(), Value::Object(entry));
     }
     Value::Object(map)
+}
+
+/// `pairs` with every `${VAR}` expanded for `owner`, or `None` when a
+/// reference cannot be resolved.
+fn expand_pairs(
+    owner: &str,
+    pairs: &Value,
+    lookup: &dyn Fn(&str, &str) -> Option<String>,
+) -> Option<Value> {
+    let Some(pairs) = pairs.as_object() else {
+        return Some(pairs.clone());
+    };
+    let mut expanded = Map::new();
+    for (key, value) in pairs {
+        let Some(text) = value.as_str() else {
+            expanded.insert(key.clone(), value.clone());
+            continue;
+        };
+        let missing = crate::acp::mcp_probe::vars::placeholders(text)
+            .into_iter()
+            .any(|name| lookup(owner, &name).is_none());
+        if missing {
+            return None;
+        }
+        let value = crate::acp::mcp_probe::vars::expand(text, &|name| lookup(owner, name));
+        expanded.insert(key.clone(), Value::String(value));
+    }
+    Some(Value::Object(expanded))
 }
 
 /// Refuse anything but OpenCode 2.x. The text is `opencode --version`'s output.

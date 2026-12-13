@@ -204,7 +204,7 @@ fn the_bots_selected_servers_become_opencode_mcp_entries() {
         serde_json::json!({"id":"s4","name":"","command":"x"}),
     ];
 
-    let mcp = mcp_config(&servers);
+    let mcp = mcp_config(&servers, &|_, _| None);
 
     assert_eq!(mcp["docs"]["type"], serde_json::json!("local"));
     assert_eq!(mcp["docs"]["command"], serde_json::json!(["npx", "-y", "docs-mcp"]));
@@ -218,11 +218,48 @@ fn the_bots_selected_servers_become_opencode_mcp_entries() {
 #[test]
 fn an_isolated_selection_is_written_and_an_inherited_one_is_not() {
     let servers = vec![serde_json::json!({"id":"s1","name":"docs","command":"npx"})];
-    let mcp = mcp_config(&servers);
+    let mcp = mcp_config(&servers, &|_, _| None);
 
     let isolated = provider_config(&provider(), "sk", ChannelOptions::default(), Some(&mcp));
     assert_eq!(isolated["mcp"]["docs"]["type"], serde_json::json!("local"));
 
     let inherited = provider_config(&provider(), "sk", ChannelOptions::default(), None);
     assert!(inherited.get("mcp").is_none(), "OpenCode keeps its own list");
+}
+
+#[test]
+fn environment_and_headers_references_expand_from_the_lookup() {
+    let servers = vec![
+        serde_json::json!({"id":"s1","name":"docs","command":"npx","env":{"TOKEN":"${DOCS_TOKEN}","PLAIN":"kept"}}),
+        serde_json::json!({"id":"s2","name":"remote","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer ${REMOTE_TOKEN}"}}),
+    ];
+    let lookup = |owner: &str, name: &str| -> Option<String> {
+        match (owner, name) {
+            ("docs", "DOCS_TOKEN") => Some("vault-docs".to_string()),
+            ("remote", "REMOTE_TOKEN") => Some("vault-remote".to_string()),
+            _ => None,
+        }
+    };
+
+    let mcp = mcp_config(&servers, &lookup);
+
+    assert_eq!(mcp["docs"]["environment"]["TOKEN"], serde_json::json!("vault-docs"));
+    assert_eq!(mcp["docs"]["environment"]["PLAIN"], serde_json::json!("kept"));
+    assert_eq!(
+        mcp["remote"]["headers"]["Authorization"],
+        serde_json::json!("Bearer vault-remote")
+    );
+}
+
+#[test]
+fn a_server_with_a_reference_that_cannot_be_resolved_is_left_out_whole() {
+    let servers = vec![
+        serde_json::json!({"id":"s1","name":"docs","command":"npx","env":{"TOKEN":"${MISSING}"}}),
+        serde_json::json!({"id":"s2","name":"fine","command":"npx"}),
+    ];
+
+    let mcp = mcp_config(&servers, &|_, _| None);
+
+    assert!(mcp.get("docs").is_none(), "a half-expanded server is not written");
+    assert!(mcp.get("fine").is_some(), "the others still are");
 }
