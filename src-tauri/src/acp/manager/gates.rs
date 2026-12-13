@@ -735,6 +735,10 @@ pub(super) struct AgentRuntimeProfile {
     /// How long the agent may take to exit after its protocol ends
     /// ([`agent_exit_grace`]).
     pub(super) exit_grace: Duration,
+    /// The Antigravity ACP agent accepts `_meta.antigravity.systemPrompt.append`
+    /// on `session/new`, so a bot's standing instructions go there instead of
+    /// ahead of the first prompt.
+    pub(super) antigravity_system_prompt: bool,
 }
 
 /// True for the managed Claude ACP agent and for a process launched from the
@@ -762,6 +766,49 @@ pub(super) fn summarized_thinking_meta() -> Meta {
             }
         }),
     )])
+}
+
+/// `meta` plus a bot's standing instructions, for an engine that accepts a
+/// system-prompt append on `session/new`.
+///
+/// The text is placed under `_meta.antigravity.systemPrompt.append`, which the
+/// Antigravity ACP agent appends to its own system prompt once per session. A
+/// bot with no instructions changes nothing.
+pub(super) fn with_bot_instructions(meta: Option<Meta>, bot: &crate::bots::SessionPackage) -> Option<Meta> {
+    if bot.instructions.trim().is_empty() {
+        return meta;
+    }
+    let mut meta = meta.unwrap_or_default();
+    meta.insert(
+        "antigravity".to_string(),
+        serde_json::json!({ "systemPrompt": { "append": bot.instructions } }),
+    );
+    Some(meta)
+}
+
+/// The block an engine that takes no system prompt gets ahead of its first
+/// user turn: the same text, in a fence that says where it came from.
+pub(super) fn bot_preamble(bot: &crate::bots::SessionPackage) -> String {
+    format!(
+        "<standing-instructions bot=\"{}\">\n\n\
+         The user set these when they created this bot, and only they can change them. \
+         They are how you work in this chat.\n\n\
+         {}\n\n\
+         </standing-instructions>",
+        bot.name, bot.instructions
+    )
+}
+
+/// `content` with one text block ahead of it.
+pub(super) fn prepend_preamble(
+    content: Vec<agent_client_protocol::schema::v1::ContentBlock>,
+    preamble: &str,
+) -> Vec<agent_client_protocol::schema::v1::ContentBlock> {
+    use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
+    let mut blocks = Vec::with_capacity(content.len() + 1);
+    blocks.push(ContentBlock::Text(TextContent::new(preamble)));
+    blocks.extend(content);
+    blocks
 }
 
 /// `meta` plus the Claude Agent ACP options of a headless session. Claude
@@ -834,6 +881,10 @@ impl AgentRuntimeProfile {
             native_subagents: super::native_subagents::uses_native_subagents(config),
             init_timeout: super::initialize_timeout(config),
             exit_grace: super::agent_exit_grace(config),
+            antigravity_system_prompt: config
+                .config_id
+                .as_deref()
+                .is_some_and(|id| id == crate::acp::antigravity_agent::ANTIGRAVITY_ACP_CONFIG_ID),
         }
     }
 }
@@ -874,6 +925,9 @@ pub(super) fn factory_config_option_result(
         .map_err(|_| "Factory Droid returned invalid config options".to_string())
 }
 
+#[cfg(test)]
+#[path = "bot_delivery_tests.rs"]
+mod bot_delivery_tests;
 #[cfg(test)]
 #[path = "gates_tests.rs"]
 mod gates_tests;

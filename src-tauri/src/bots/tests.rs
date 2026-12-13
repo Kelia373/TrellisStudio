@@ -248,6 +248,32 @@ fn an_invalid_slug_from_a_client_is_a_refusal_not_a_path() {
 }
 
 #[test]
+fn a_session_package_carries_the_package_and_the_memory_location() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let dev = dir.path().join("bots/dev");
+    fs::write(dev.join("MEMORY.md"), "2026-12-01 a note\n").unwrap();
+
+    let package = bots.session_package("dev").unwrap();
+
+    assert_eq!(package.slug, "dev");
+    assert_eq!(package.name, "Dev");
+    assert_eq!(package.memory_mode, MemoryMode::Trellis);
+    assert!(package.bot_dir.ends_with("bots/dev"));
+    assert!(package.instructions.contains("<memory-notes>"));
+    assert!(package.instructions.contains("a note"));
+}
+
+#[test]
+fn a_session_package_for_an_unknown_bot_is_not_found() {
+    let (_dir, bots) = fixture();
+    assert_eq!(
+        bots.session_package("ghost").unwrap_err().code(),
+        "BOT_NOT_FOUND"
+    );
+}
+
+#[test]
 fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
     let (_dir, bots) = fixture();
     let mut body = request("Dev");

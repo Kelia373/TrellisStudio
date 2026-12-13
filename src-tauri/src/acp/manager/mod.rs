@@ -218,6 +218,9 @@ pub struct SessionCreationContext {
     pub quick_chat_id: Option<String>,
     /// The chat whose agent started this one (`start_chat`).
     pub started_by: Option<String>,
+    /// The bot this session runs as: its compiled standing instructions and
+    /// where its memory lives. `None` for an unbound chat.
+    pub bot: Option<crate::bots::SessionPackage>,
 }
 
 /// Where an orchestrated child session renders: every id the child's route
@@ -261,6 +264,8 @@ enum AcpCommand {
         tool_allowlist: Option<crate::acp::session::ToolAllowlist>,
         quick_chat_id: Option<String>,
         started_by: Option<String>,
+        /// The bot this session runs as, if any.
+        bot: Option<crate::bots::SessionPackage>,
         reply: oneshot::Sender<Result<NewSessionOutcome, String>>,
     },
     LoadSession {
@@ -1555,6 +1560,7 @@ impl AcpManager {
                 tool_allowlist: context.tool_allowlist,
                 quick_chat_id: context.quick_chat_id,
                 started_by: context.started_by,
+                bot: context.bot,
                 reply,
             })
             .await

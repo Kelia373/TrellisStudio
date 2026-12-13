@@ -88,6 +88,7 @@ async fn create_session_with_an_unknown_project_replies_not_found_before_touchin
         &acp,
         &registry,
         None,
+        None,
     )
     .await;
 
@@ -104,6 +105,7 @@ async fn create_session_refuses_a_cwd_outside_every_project() {
         &json!({"agentId": "a-1", "cwd": "/tmp"}),
         &acp,
         &registry,
+        None,
         None,
     )
     .await;
@@ -136,6 +138,7 @@ async fn create_session_refuses_the_quick_chat_root_and_a_chat_folder() {
             &acp,
             &registry,
             None,
+            None,
         )
         .await;
         assert!(!reply.ok, "{cwd}");
@@ -162,6 +165,7 @@ async fn create_session_with_a_registered_project_reaches_the_agent() {
         &json!({"agentId": "a-1", "cwd": "/work/one", "projectId": "p-2"}),
         &acp,
         &registry,
+        None,
         None,
     )
     .await;
@@ -367,4 +371,83 @@ async fn update_project_publishes_the_renamed_list_to_watchers() {
         .find(|p| p["id"] == "p-1")
         .expect("p-1 in the list");
     assert_eq!(renamed["name"], "Renamed");
+}
+
+#[tokio::test]
+async fn create_session_with_an_unknown_bot_is_refused_before_the_agent() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "cwd": "/work/one", "projectId": "p-1", "botSlug": "ghost"}),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    assert!(!reply.ok);
+    assert_eq!(reply.err.unwrap().code, "unsupported");
+}
+
+#[tokio::test]
+async fn create_session_without_a_bot_store_says_so() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "cwd": "/work/one", "projectId": "p-1", "botSlug": "dev"}),
+        &acp,
+        &registry,
+        None,
+        None,
+    )
+    .await;
+
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert_eq!(error.code, "unsupported");
+    assert!(error.message.contains("BOT_STORE_UNAVAILABLE"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    bots.save(crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+    })
+    .unwrap();
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "cwd": "/work/one", "projectId": "p-1", "botSlug": "dev"}),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    // The bot resolved; the agent lookup is what fails next.
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert!(error.message.contains("unknown agent"), "{}", error.message);
 }

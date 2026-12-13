@@ -108,6 +108,9 @@ pub(crate) struct DriverState {
     /// Canonicalized workspace root per active session, used to sandbox `fs`
     /// reads/writes to the session's `cwd`.
     session_roots: HashMap<String, PathBuf>,
+    /// A bot's standing instructions for a session whose engine takes no
+    /// system prompt: sent once, ahead of the first user turn, then dropped.
+    bot_preambles: HashMap<String, String>,
     /// Authoritative set of non-durable sessions created by the manager.
     ephemeral_sessions: HashSet<String>,
     /// Sessions with an in-flight prompt turn. The value holds the cancel
@@ -512,6 +515,17 @@ impl DriverState {
         self.session_roots.insert(session_id, root);
     }
 
+    /// Hold a bot's instructions until the session's first prompt.
+    pub(crate) fn set_bot_preamble(&mut self, session_id: &str, preamble: String) {
+        self.bot_preambles.insert(session_id.to_string(), preamble);
+    }
+
+    /// Take the preamble for a session's first prompt; later prompts get
+    /// `None`, so the instructions are sent exactly once.
+    pub(crate) fn take_bot_preamble(&mut self, session_id: &str) -> Option<String> {
+        self.bot_preambles.remove(session_id)
+    }
+
     pub(crate) fn mark_ephemeral(&mut self, session_id: String) {
         self.ephemeral_sessions.insert(session_id);
     }
@@ -643,6 +657,7 @@ impl DriverState {
     ) -> (Vec<PendingPermission>, Option<BackgroundCommandList>) {
         let pending = self.finish_turn(session_id);
         let cleared_commands = self.background_commands.forget(session_id);
+        self.bot_preambles.remove(session_id);
         self.remove_session_root(session_id);
         (pending, cleared_commands)
     }
