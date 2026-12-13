@@ -297,3 +297,112 @@ fn a_server_without_an_id_falls_back_to_its_name_as_the_owner() {
 
     assert_eq!(mcp["Docs"]["environment"]["TOKEN"], serde_json::json!("by-name"));
 }
+
+fn second_provider() -> ApiProviderConfig {
+    ApiProviderConfig {
+        id: "apip-2".into(),
+        name: "Claude".into(),
+        kind: ApiProviderKind::Anthropic,
+        base_url: "https://api.anthropic.com".into(),
+        models: vec!["claude-sonnet".into()],
+        default_model: None,
+        enabled: true,
+    }
+}
+
+#[test]
+fn a_provider_overlay_keeps_everything_the_user_already_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("user");
+    std::fs::create_dir_all(&base).unwrap();
+    let user_config = serde_json::json!({
+        "$schema": "https://opencode.ai/config.json",
+        "theme": "tokyonight",
+        "provider": {
+            "local-llama": { "npm": "@ai-sdk/openai-compatible", "options": { "baseURL": "http://localhost:11434/v1" } }
+        }
+    });
+    let user_text = serde_json::to_string_pretty(&user_config).unwrap();
+    std::fs::write(base.join(AGENTS_FILE), "their notes").unwrap();
+    std::fs::write(base.join("opencode.json"), &user_text).unwrap();
+
+    let providers = vec![
+        (provider(), "sk-1".to_string()),
+        (second_provider(), "sk-2".to_string()),
+    ];
+    let overlay = OpenCodeOverlay::create_for_providers(
+        dir.path(),
+        Some(&base),
+        &providers,
+        ChannelOptions::default(),
+    )
+    .unwrap();
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(overlay.config_dir().join("opencode.json")).unwrap())
+            .unwrap();
+    assert_eq!(written["theme"], serde_json::json!("tokyonight"), "user fields kept");
+    assert_eq!(
+        written["provider"]["local-llama"]["options"]["baseURL"],
+        serde_json::json!("http://localhost:11434/v1"),
+        "the user's own provider is kept"
+    );
+    assert_eq!(
+        written["provider"]["apip-1"]["npm"],
+        serde_json::json!("@ai-sdk/openai-compatible")
+    );
+    assert_eq!(
+        written["provider"]["apip-2"]["npm"],
+        serde_json::json!("@ai-sdk/anthropic"),
+        "every enabled provider is merged"
+    );
+    assert_eq!(
+        std::fs::read_to_string(base.join("opencode.json")).unwrap(),
+        user_text,
+        "the user's file is byte-for-byte untouched"
+    );
+    let config_dir = overlay.config_dir().to_path_buf();
+    drop(overlay);
+    assert!(!config_dir.exists(), "the overlay is removed with the process");
+    assert!(base.join("opencode.json").is_file());
+}
+
+#[test]
+fn a_provider_overlay_without_a_user_file_still_names_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = OpenCodeOverlay::create_for_providers(
+        dir.path(),
+        None,
+        &[(provider(), "sk".to_string())],
+        ChannelOptions::default(),
+    )
+    .unwrap();
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(overlay.config_dir().join("opencode.json")).unwrap())
+            .unwrap();
+    assert_eq!(written["$schema"], serde_json::json!("https://opencode.ai/config.json"));
+    assert!(written["provider"]["apip-1"].is_object());
+    assert!(written.get("mcp").is_none());
+}
+
+#[test]
+fn a_large_or_broken_user_file_is_ignored_instead_of_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("user");
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("opencode.json"), "{ not json").unwrap();
+
+    let overlay = OpenCodeOverlay::create_for_providers(
+        dir.path(),
+        Some(&base),
+        &[(provider(), "sk".to_string())],
+        ChannelOptions::default(),
+    )
+    .unwrap();
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(overlay.config_dir().join("opencode.json")).unwrap())
+            .unwrap();
+    assert!(written["provider"]["apip-1"].is_object());
+}

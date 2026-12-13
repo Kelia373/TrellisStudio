@@ -653,6 +653,14 @@ export const webServerApiProviders = {
   },
   verify(providerId: string): Promise<IpcResult<ChannelReadiness>> {
     return postJson<ChannelReadiness>('/api-providers/verify', { providerId })
+  },
+  discover(input: {
+    providerId?: string
+    kind?: string
+    baseUrl?: string
+    apiKey?: string
+  }): Promise<IpcResult<{ models: string[] }>> {
+    return postJson<{ models: string[] }>('/api-providers/discover-models', input)
   }
 }
 

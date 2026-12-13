@@ -17,7 +17,11 @@ vi.mock('@/lib/api-providers', async () => {
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
-import { ApiProvidersSection, draftErrors, draftOf } from '../api-providers-section'
+import {
+  OpenCodeProviderSettings as ApiProvidersSection,
+  draftErrors,
+  draftOf
+} from '@/components/settings/provider/OpenCodeProviderSettings'
 
 const RELAY = {
   id: 'apip-1',

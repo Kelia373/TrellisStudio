@@ -209,3 +209,60 @@ pub(super) type BotOverlays =
 #[cfg(test)]
 #[path = "bot_agent_tests.rs"]
 mod bot_agent_tests;
+
+impl AcpManager {
+    /// The overlay an ordinary OpenCode start needs, when the user enabled at
+    /// least one custom provider.
+    ///
+    /// A bot overlay already set `OPENCODE_CONFIG_DIR`, so this leaves those
+    /// processes alone. A host with no store, no enabled provider, or no key
+    /// gets `None` and an untouched process: the user's own OpenCode CLI keeps
+    /// working exactly as it did.
+    pub(super) fn provider_overlay(
+        &self,
+        config: &mut AgentConfig,
+    ) -> Option<OpenCodeOverlay> {
+        use crate::acp::opencode_overlay::CONFIG_DIR_ENV;
+        if config.env.contains_key(CONFIG_DIR_ENV) {
+            return None;
+        }
+        let command = super::stderr_ring::command_basename(&config.command).to_ascii_lowercase();
+        let config_id = config.config_id.as_deref().unwrap_or_default().to_ascii_lowercase();
+        if !command.starts_with("opencode") && !config_id.contains("opencode") {
+            return None;
+        }
+        let store = crate::web::store::global()?;
+        let providers = ApiProviders::new(store.as_ref(), SecretService::global());
+        let entries: Vec<(crate::acp::api_providers::ApiProviderConfig, String)> = providers
+            .list()
+            .ok()?
+            .into_iter()
+            .filter(|view| view.config.enabled && view.has_api_key)
+            .filter_map(|view| {
+                providers
+                    .api_key_of(&view.config.id)
+                    .ok()
+                    .flatten()
+                    .map(|key| (view.config, key))
+            })
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let overlay = OpenCodeOverlay::create_for_providers(
+            &std::env::temp_dir(),
+            crate::acp::opencode_overlay::user_config_dir().as_deref(),
+            &entries,
+            ChannelOptions::default(),
+        )
+        .map_err(|error| log::warn!("[bots] provider overlay not used: {error}"))
+        .ok()?;
+        let (variable, directory) = overlay.env();
+        config.env.insert(variable, directory);
+        log::info!(
+            "[bots] OpenCode starts with {} custom provider(s) merged into its config",
+            entries.len()
+        );
+        Some(overlay)
+    }
+}
