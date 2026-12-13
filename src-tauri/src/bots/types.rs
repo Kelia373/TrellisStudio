@@ -1,0 +1,200 @@
+//! The shapes a Bot is stored and shown as.
+//!
+//! `BotMeta` is `bot.json`: the system-managed assembly manifest (the host
+//! rewrites it). Everything a user authors lives in files next to it —
+//! `SOUL.md`, `MEMORY.md`, `memory/*.md`, `skills/` — and is never rewritten
+//! by the host.
+
+use serde::{Deserialize, Serialize};
+
+/// Where the bot's model channel runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EngineKind {
+    /// The engine is an ACP agent CLI (Claude Code, Codex, Antigravity, …).
+    #[default]
+    Acp,
+    /// The engine is OpenCode 2.x, running an API provider from
+    /// `/api-providers` instead of an agent CLI.
+    #[serde(rename = "opencode-api")]
+    OpenCodeApi,
+}
+
+/// The engine a bot is bound to.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineBinding {
+    #[serde(default)]
+    pub kind: EngineKind,
+    /// The ACP agent's config id, for `kind: "acp"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// The API provider id from `/api-providers`, for `kind: "opencode-api"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// The model the provider should run, when it serves several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Who owns the bot's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum MemoryMode {
+    /// Trellis keeps `MEMORY.md` and the `host_mcp` tools edit it.
+    #[default]
+    Trellis,
+    /// The engine's own memory files stay authoritative; Trellis only reads
+    /// them for the injection preview.
+    Native,
+    /// No memory is injected and no memory tool is offered.
+    Off,
+}
+
+/// How the bot's MCP list is assembled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum McpMode {
+    /// Every server the session would get, plus `mcp_server_ids`.
+    #[default]
+    Inherit,
+    /// Only `mcp_server_ids`.
+    Isolated,
+}
+
+/// How the bot's skill list is assembled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SkillMode {
+    /// Every skill the session would get, plus the bot's own directory.
+    #[default]
+    Inherit,
+    /// Only the bot's own `skills/` directory.
+    Isolated,
+}
+
+/// The default permission posture the bot asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionBias {
+    /// Ask before anything that changes the workspace.
+    ReadOnly,
+    /// Read and write inside the project.
+    #[default]
+    WorkspaceWrite,
+    /// Write only in an automatically created Git worktree.
+    AutoWorktree,
+}
+
+/// `bot.json`. The host owns this file: it is rewritten on every save.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMeta {
+    pub slug: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub engine_binding: EngineBinding,
+    #[serde(default)]
+    pub memory_mode: MemoryMode,
+    /// Whether the bot's standing instructions include the shared `USER.md`.
+    #[serde(default = "yes")]
+    pub include_user_md: bool,
+    #[serde(default)]
+    pub mcp_mode: McpMode,
+    #[serde(default)]
+    pub mcp_server_ids: Vec<String>,
+    #[serde(default)]
+    pub skill_mode: SkillMode,
+    #[serde(default)]
+    pub skill_names: Vec<String>,
+    #[serde(default)]
+    pub permission_bias: PermissionBias,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A bot with the state of its files, as a list or save reply shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotView {
+    #[serde(flatten)]
+    pub meta: BotMeta,
+    /// Bytes of `SOUL.md` on disk.
+    pub soul_bytes: usize,
+    /// Lines in `MEMORY.md`.
+    pub memory_lines: usize,
+    /// Directories under `skills/` that hold a `SKILL.md`.
+    pub skills: Vec<String>,
+}
+
+/// Create a bot (no `slug`) or update the manifest of one that exists.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveBotRequest {
+    /// Absent creates a bot whose slug is derived from `name`.
+    #[serde(default)]
+    pub slug: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub engine_binding: EngineBinding,
+    #[serde(default)]
+    pub memory_mode: MemoryMode,
+    #[serde(default = "yes")]
+    pub include_user_md: bool,
+    #[serde(default)]
+    pub mcp_mode: McpMode,
+    #[serde(default)]
+    pub mcp_server_ids: Vec<String>,
+    #[serde(default)]
+    pub skill_mode: SkillMode,
+    #[serde(default)]
+    pub skill_names: Vec<String>,
+    #[serde(default)]
+    pub permission_bias: PermissionBias,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteBotRequest {
+    pub slug: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateBotRequest {
+    pub slug: String,
+    /// The copy's display name; the slug is derived from it.
+    pub name: String,
+}
+
+impl SaveBotRequest {
+    /// Whether this request updates a bot rather than creating one.
+    #[must_use]
+    pub fn is_update(&self) -> bool {
+        self.slug.as_deref().is_some_and(|slug| !slug.trim().is_empty())
+    }
+}
+
+impl From<SaveBotRequest> for BotMeta {
+    fn from(request: SaveBotRequest) -> Self {
+        Self {
+            slug: request.slug.unwrap_or_default(),
+            name: request.name,
+            avatar: request.avatar,
+            engine_binding: request.engine_binding,
+            memory_mode: request.memory_mode,
+            include_user_md: request.include_user_md,
+            mcp_mode: request.mcp_mode,
+            mcp_server_ids: request.mcp_server_ids,
+            skill_mode: request.skill_mode,
+            skill_names: request.skill_names,
+            permission_bias: request.permission_bias,
+        }
+    }
+}

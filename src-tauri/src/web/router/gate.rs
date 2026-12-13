@@ -58,6 +58,7 @@ const GATED_PREFIXES: &[&str] = &[
     "/mcp-servers",
     "/secrets/",
     "/api-providers",
+    "/bots",
     "/mcp-catalog/",
     "/fs/",
     "/git/",

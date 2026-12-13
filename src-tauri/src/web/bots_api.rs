@@ -1,0 +1,250 @@
+//! `/bots` — the engine-agnostic bot assets under the app data dir.
+//!
+//! Reads answer with a bot, one of its four authored files, or the compiled
+//! injection preview. Writes are host-state writes and sit behind the same
+//! `check_local_only` guard as `/secrets/*` and `/api-providers`: a remote
+//! client cannot author the instructions a local agent will run.
+//!
+//! The bot root is the directory that holds `store.json` (the desktop's app
+//! data dir, or the standalone server's data dir), so both transports see the
+//! same bots.
+
+use std::net::SocketAddr;
+
+use axum::{
+    body::Bytes,
+    extract::{ConnectInfo, Path as RoutePath, Query, State},
+    Json,
+};
+use serde::Deserialize;
+
+use crate::bots::{
+    BotError, BotFile, BotView, Bots, DeleteBotRequest, DuplicateBotRequest, InjectionPreview,
+    SaveBotRequest,
+};
+use crate::web::fs_api::{check_local_only, IpcBody};
+use crate::web::ws::AppState;
+
+/// `?target=SOUL.md`
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct BotFileQuery {
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+/// The file write body; `slug` comes from the path.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteBotFileRequest {
+    pub target: String,
+    pub content: String,
+}
+
+/// The preview body.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PreviewBotRequest {
+    #[serde(default)]
+    pub slug: Option<String>,
+}
+
+fn refused<T>((detail, code): (String, &'static str)) -> Json<IpcBody<T>> {
+    tracing::warn!(code, "bot request refused");
+    Json(IpcBody::err(detail, code))
+}
+
+/// The bot service for this host, or the missing-store code.
+fn bots(state: &AppState) -> Result<Bots, (String, &'static str)> {
+    let Some(store) = state.store.as_deref() else {
+        return Err((
+            "This host has no data directory for bots".to_string(),
+            "BOT_STORE_UNAVAILABLE",
+        ));
+    };
+    let Some(app_data) = store.path().parent() else {
+        return Err((
+            "This host's store has no directory".to_string(),
+            "BOT_STORE_UNAVAILABLE",
+        ));
+    };
+    Ok(Bots::new(app_data))
+}
+
+fn with_bots<T>(
+    state: &AppState,
+    work: impl FnOnce(&Bots) -> Result<T, BotError>,
+) -> Result<T, (String, &'static str)> {
+    let bots = bots(state)?;
+    work(&bots).map_err(|error| (error.detail(), error.code()))
+}
+
+/// `GET /bots` → every bot, with its file state.
+pub async fn list(State(state): State<AppState>) -> Json<IpcBody<Vec<BotView>>> {
+    match with_bots(&state, Bots::list) {
+        Ok(bots) => Json(IpcBody::ok(bots)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots` — body `SaveBotRequest` → the saved bot.
+pub async fn save(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<BotView>> {
+    if let Some(forbidden) = check_local_only::<BotView>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots",
+    ) {
+        return Json(forbidden);
+    }
+    let request: SaveBotRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::warn!(error = %error, "bot save rejected a malformed body");
+            return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT"));
+        }
+    };
+    match with_bots(&state, |bots| bots.save(request)) {
+        Ok(view) => Json(IpcBody::ok(view)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/delete` — body `{ "slug": "..." }` → whether it existed.
+pub async fn delete(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<bool>> {
+    if let Some(forbidden) = check_local_only::<bool>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/delete",
+    ) {
+        return Json(forbidden);
+    }
+    let request: DeleteBotRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+    };
+    match with_bots(&state, |bots| bots.delete(&request.slug)) {
+        Ok(removed) => Json(IpcBody::ok(removed)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/duplicate` — body `{ "slug": "...", "name": "..." }`.
+pub async fn duplicate(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<BotView>> {
+    if let Some(forbidden) = check_local_only::<BotView>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/duplicate",
+    ) {
+        return Json(forbidden);
+    }
+    let request: DuplicateBotRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+    };
+    match with_bots(&state, |bots| bots.duplicate(request)) {
+        Ok(view) => Json(IpcBody::ok(view)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `GET /bots/:slug/file?target=SOUL.md` → the file's text.
+pub async fn read_file(
+    State(state): State<AppState>,
+    RoutePath(slug): RoutePath<String>,
+    Query(query): Query<BotFileQuery>,
+) -> Json<IpcBody<BotFile>> {
+    let target = query.target.unwrap_or_else(|| "SOUL.md".to_string());
+    match with_bots(&state, |bots| bots.read_file(&slug, &target)) {
+        Ok(file) => Json(IpcBody::ok(file)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/:slug/file` — body `{ "target", "content" }` → what was written.
+pub async fn write_file(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath(slug): RoutePath<String>,
+    body: Bytes,
+) -> Json<IpcBody<BotFile>> {
+    if let Some(forbidden) = check_local_only::<BotFile>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/:slug/file",
+    ) {
+        return Json(forbidden);
+    }
+    let request: WriteBotFileRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+    };
+    match with_bots(&state, |bots| {
+        bots.write_file(&slug, &request.target, &request.content)
+    }) {
+        Ok(file) => Json(IpcBody::ok(file)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `GET /bots/profile` → the shared `USER.md`.
+pub async fn read_profile(State(state): State<AppState>) -> Json<IpcBody<BotFile>> {
+    match with_bots(&state, Bots::read_user_md) {
+        Ok(file) => Json(IpcBody::ok(file)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `POST /bots/profile` — body `{ "content": "..." }` → the written profile.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteProfileRequest {
+    pub content: String,
+}
+
+pub async fn write_profile(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<BotFile>> {
+    if let Some(forbidden) = check_local_only::<BotFile>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/profile",
+    ) {
+        return Json(forbidden);
+    }
+    let request: WriteProfileRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+    };
+    match with_bots(&state, |bots| bots.write_user_md(&request.content)) {
+        Ok(file) => Json(IpcBody::ok(file)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `GET /bots/:slug/preview` → the compiled standing instructions.
+pub async fn preview(
+    State(state): State<AppState>,
+    RoutePath(slug): RoutePath<String>,
+) -> Json<IpcBody<InjectionPreview>> {
+    match with_bots(&state, |bots| bots.preview(&slug)) {
+        Ok(preview) => Json(IpcBody::ok(preview)),
+        Err(error) => refused(error),
+    }
+}

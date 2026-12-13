@@ -1,0 +1,270 @@
+//! The bot service: create/update/duplicate/delete, who owns which file, and
+//! what the panel reads back.
+
+use std::fs;
+
+use super::*;
+
+fn fixture() -> (tempfile::TempDir, Bots) {
+    let dir = tempfile::tempdir().unwrap();
+    let bots = Bots::new(dir.path());
+    (dir, bots)
+}
+
+fn request(name: &str) -> SaveBotRequest {
+    SaveBotRequest {
+        slug: None,
+        name: name.into(),
+        avatar: None,
+        engine_binding: EngineBinding::default(),
+        memory_mode: MemoryMode::Trellis,
+        include_user_md: true,
+        mcp_mode: McpMode::Inherit,
+        mcp_server_ids: Vec::new(),
+        skill_mode: SkillMode::Inherit,
+        skill_names: Vec::new(),
+        permission_bias: PermissionBias::WorkspaceWrite,
+    }
+}
+
+#[test]
+fn a_new_bot_gets_its_directory_a_soul_a_memory_and_a_manifest() {
+    let (dir, bots) = fixture();
+
+    let view = bots.save(request("Release Notes")).unwrap();
+
+    assert_eq!(view.meta.slug, "release-notes");
+    assert_eq!(view.meta.name, "Release Notes");
+    let bot_dir = dir.path().join("bots").join("release-notes");
+    for file in ["SOUL.md", "MEMORY.md", "bot.json"] {
+        assert!(bot_dir.join(file).is_file(), "{file} is written");
+    }
+    assert!(view.soul_bytes > 0);
+    assert_eq!(view.memory_lines, 0, "only the comment line is there");
+    assert_eq!(bots.list().unwrap().len(), 1);
+}
+
+#[test]
+fn a_second_bot_with_the_same_name_is_refused() {
+    let (_dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    let error = bots.save(request("dev")).unwrap_err();
+
+    assert_eq!(error, BotError::Exists("dev".into()));
+    assert_eq!(error.code(), "BOT_EXISTS");
+}
+
+#[test]
+fn an_update_rewrites_the_manifest_and_leaves_the_users_files_alone() {
+    let (dir, bots) = fixture();
+    let created = bots.save(request("Dev")).unwrap();
+    let soul = dir.path().join("bots/dev/SOUL.md");
+    fs::write(&soul, "## Role\n\nMine.").unwrap();
+
+    let mut update = request("Dev (renamed)");
+    update.slug = Some(created.meta.slug.clone());
+    update.memory_mode = MemoryMode::Native;
+    let updated = bots.save(update).unwrap();
+
+    assert_eq!(updated.meta.name, "Dev (renamed)");
+    assert_eq!(updated.meta.memory_mode, MemoryMode::Native);
+    assert_eq!(fs::read_to_string(&soul).unwrap(), "## Role\n\nMine.");
+}
+
+#[test]
+fn an_update_of_a_bot_that_does_not_exist_is_refused() {
+    let (_dir, bots) = fixture();
+    let mut update = request("Ghost");
+    update.slug = Some("ghost".into());
+
+    let error = bots.save(update).unwrap_err();
+
+    assert_eq!(error, BotError::NotFound("ghost".into()));
+    assert!(!bots_root_exists(&bots), "nothing was created");
+}
+
+fn bots_root_exists(bots: &Bots) -> bool {
+    bots.list().map(|bots| !bots.is_empty()).unwrap_or(false)
+}
+
+#[test]
+fn delete_removes_the_directory_and_a_second_delete_is_quiet() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    assert!(bots.delete("dev").unwrap());
+    assert!(!dir.path().join("bots/dev").exists());
+    assert!(bots.list().unwrap().is_empty());
+    assert!(!bots.delete("dev").unwrap());
+}
+
+#[test]
+fn duplicate_copies_the_authored_files_and_starts_a_manifest_of_its_own() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let dev = dir.path().join("bots/dev");
+    fs::write(dev.join("MEMORY.md"), "2026-12-01 a note\n").unwrap();
+    fs::create_dir_all(dev.join("memory")).unwrap();
+    fs::write(dev.join("memory/decisions.md"), "we chose A").unwrap();
+    fs::create_dir_all(dev.join("skills/notes")).unwrap();
+    fs::write(
+        dev.join("skills/notes/SKILL.md"),
+        "---\nname: Notes\ndescription: notes.\n---\nbody",
+    )
+    .unwrap();
+
+    let copy = bots
+        .duplicate(DuplicateBotRequest {
+            slug: "dev".into(),
+            name: "Dev Two".into(),
+        })
+        .unwrap();
+
+    assert_eq!(copy.meta.slug, "dev-two");
+    assert_eq!(copy.meta.name, "Dev Two");
+    assert_eq!(copy.memory_lines, 1);
+    assert_eq!(copy.skills, vec!["notes".to_string()]);
+    let copied = dir.path().join("bots/dev-two");
+    assert_eq!(
+        fs::read_to_string(copied.join("memory/decisions.md")).unwrap(),
+        "we chose A"
+    );
+    assert!(copied.join("skills/notes/SKILL.md").is_file());
+}
+
+#[test]
+fn duplicate_refuses_a_name_that_is_already_taken() {
+    let (_dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    bots.save(request("Other")).unwrap();
+
+    let error = bots
+        .duplicate(DuplicateBotRequest {
+            slug: "dev".into(),
+            name: "Other".into(),
+        })
+        .unwrap_err();
+
+    assert_eq!(error, BotError::Exists("other".into()));
+}
+
+#[test]
+fn a_file_is_written_and_read_back_through_the_service() {
+    let (_dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    let written = bots
+        .write_file("dev", "memory/decisions.md", "we chose A")
+        .unwrap();
+    assert_eq!(written.target, "memory/decisions.md");
+    assert!(written.exists);
+
+    let read_back = bots.read_file("dev", "memory/decisions.md").unwrap();
+    assert_eq!(read_back.content, "we chose A");
+}
+
+#[test]
+fn the_shared_profile_lives_beside_the_bots_and_ignores_the_slug() {
+    let (dir, bots) = fixture();
+
+    let written = bots.write_file("", "USER.md", "Ada, writes docs.").unwrap();
+    assert_eq!(written.target, "USER.md");
+    assert!(dir.path().join("bots/USER.md").is_file());
+    assert_eq!(bots.read_user_md().unwrap().content, "Ada, writes docs.");
+    assert_eq!(
+        bots.read_file("anything", "USER.md").unwrap().content,
+        "Ada, writes docs."
+    );
+}
+
+#[test]
+fn a_file_operation_on_an_unknown_bot_is_not_found() {
+    let (_dir, bots) = fixture();
+    assert_eq!(
+        bots.read_file("ghost", "SOUL.md").unwrap_err(),
+        BotError::NotFound("ghost".into())
+    );
+    assert_eq!(
+        bots.write_file("ghost", "SOUL.md", "x").unwrap_err(),
+        BotError::NotFound("ghost".into())
+    );
+}
+
+#[test]
+fn traversal_and_unknown_targets_are_refused_before_the_filesystem() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    for target in ["../SOUL.md", "memory/../../SOUL.md", "bot.json", "/etc/passwd"] {
+        let error = bots.read_file("dev", target).unwrap_err();
+        assert_eq!(error.code(), "BOT_FILE_NOT_ALLOWED", "{target}");
+    }
+    assert!(!dir.path().join("bots/dev/bot.json").metadata().is_err(), "bot.json is still there");
+}
+
+#[test]
+fn the_preview_carries_the_memory_fence_and_only_skill_descriptions() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let dev = dir.path().join("bots/dev");
+    fs::write(dev.join("MEMORY.md"), "2026-12-01 a note\n").unwrap();
+    bots.write_file("", "USER.md", "Ada, writes docs.").unwrap();
+    fs::create_dir_all(dev.join("skills/notes")).unwrap();
+    fs::write(
+        dev.join("skills/notes/SKILL.md"),
+        "---\nname: Notes\ndescription: Writes release notes.\n---\nSECRET BODY",
+    )
+    .unwrap();
+
+    let preview = bots.preview("dev").unwrap();
+
+    assert!(preview.instructions.contains("Ada, writes docs."));
+    assert!(preview.instructions.contains("<memory-notes>"));
+    assert!(preview.instructions.contains("Writes release notes."));
+    assert!(!preview.instructions.contains("SECRET BODY"));
+}
+
+#[test]
+fn a_directory_without_a_manifest_is_left_out_of_the_list() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    fs::create_dir_all(dir.path().join("bots/junk")).unwrap();
+
+    let listed = bots.list().unwrap();
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].meta.slug, "dev");
+}
+
+#[test]
+fn an_invalid_slug_from_a_client_is_a_refusal_not_a_path() {
+    let (_dir, bots) = fixture();
+    assert_eq!(
+        bots.get("../store").unwrap_err().code(),
+        "BOT_INVALID_SLUG"
+    );
+    assert_eq!(bots.preview("a/b").unwrap_err().code(), "BOT_INVALID_SLUG");
+}
+
+#[test]
+fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
+    let (_dir, bots) = fixture();
+    let mut body = request("Dev");
+    body.engine_binding = EngineBinding {
+        kind: EngineKind::OpenCodeApi,
+        agent_id: None,
+        provider_id: Some("apip-1".into()),
+        model: Some("gpt-5".into()),
+    };
+    body.mcp_server_ids = vec!["docs".into()];
+    let view = bots.save(body).unwrap();
+
+    let wire = serde_json::to_value(&view).unwrap();
+
+    assert_eq!(wire["engineBinding"]["kind"], serde_json::json!("opencode-api"));
+    assert_eq!(wire["mcpMode"], serde_json::json!("inherit"));
+    assert_eq!(wire["permissionBias"], serde_json::json!("workspace-write"));
+    assert_eq!(wire["includeUserMd"], serde_json::json!(true));
+    assert_eq!(wire["mcpServerIds"][0], serde_json::json!("docs"));
+}

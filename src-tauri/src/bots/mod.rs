@@ -1,0 +1,405 @@
+//! Bots: the engine-agnostic assets one persona runs on.
+//!
+//! A bot is a directory under `<app_data>/bots/<slug>/` and nothing else. The
+//! files split in two, and the split is the contract:
+//!
+//! - **The user owns** `SOUL.md` (the single source of how the bot works),
+//!   `MEMORY.md` plus `memory/<topic>.md` (notes, one dated fact per line) and
+//!   `skills/<name>/SKILL.md`. The host creates them once and never rewrites
+//!   them.
+//! - **The host owns** `bot.json` (the assembly manifest) and any bootstrap
+//!   shell an engine needs, such as a generated `AGENTS.md`. These are
+//!   rewritten whenever the bot is saved.
+//!
+//! `<app_data>/USER.md` is the shared profile, included by bots that ask for
+//! it. Nothing here knows about engines: binding a bot to an engine, compiling
+//! its instructions for one and injecting them at session start is the
+//! delivery layer's job. This module only answers "what does this bot consist
+//! of", which is what the panel, the preview and the delivery all read.
+
+mod files;
+mod instructions;
+mod slug;
+mod types;
+
+#[cfg(test)]
+mod files_tests;
+#[cfg(test)]
+mod instructions_tests;
+#[cfg(test)]
+mod slug_tests;
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub use files::{BotFile, FileTarget};
+pub use instructions::{InjectionPreview, PreviewSource, SkillRef};
+pub use slug::BotSlug;
+pub use types::{
+    BotMeta, BotView, DeleteBotRequest, DuplicateBotRequest, EngineBinding, EngineKind,
+    McpMode, MemoryMode, PermissionBias, SaveBotRequest, SkillMode,
+};
+
+/// The directory under the app data dir that holds every bot and `USER.md`.
+pub const BOTS_DIR: &str = "bots";
+pub const SOUL_MD: &str = "SOUL.md";
+pub const MEMORY_MD: &str = "MEMORY.md";
+pub const USER_MD: &str = "USER.md";
+pub const BOT_JSON: &str = "bot.json";
+/// The largest file the panel may write through `/bots`, in bytes.
+pub const MAX_FILE_BYTES: usize = 256 * 1024;
+
+/// A refused bot request. The variant is the code a transport returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotError {
+    /// No bot has this slug.
+    NotFound(String),
+    /// A bot already has the slug a create derived.
+    Exists(String),
+    /// The slug (or the name it was derived from) cannot be a directory name.
+    InvalidSlug(String),
+    /// A target, a name or another field is unusable.
+    InvalidInput(String),
+    /// The file is not one of the four a bot has, or its path escapes.
+    FileNotAllowed(String),
+    /// The file is larger than [`MAX_FILE_BYTES`].
+    TooLarge,
+    Io(String),
+}
+
+impl BotError {
+    /// The stable wire code a transport returns.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound(_) => "BOT_NOT_FOUND",
+            Self::Exists(_) => "BOT_EXISTS",
+            Self::InvalidSlug(_) => "BOT_INVALID_SLUG",
+            Self::InvalidInput(_) => "BOT_INVALID_INPUT",
+            Self::FileNotAllowed(_) => "BOT_FILE_NOT_ALLOWED",
+            Self::TooLarge => "BOT_FILE_TOO_LARGE",
+            Self::Io(_) => "BOT_IO_FAILED",
+        }
+    }
+
+    /// A message with no path outside the app data dir and no file contents.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        match self {
+            Self::NotFound(slug) => format!("no bot named {slug}"),
+            Self::Exists(slug) => format!("a bot named {slug} already exists"),
+            Self::InvalidSlug(slug) => format!(
+                "{slug:?} is not a usable bot slug: use lowercase letters, digits and single dashes"
+            ),
+            Self::InvalidInput(detail) => detail.clone(),
+            Self::FileNotAllowed(target) => format!("{target} is not a file a bot has"),
+            Self::TooLarge => format!("a bot file may hold at most {MAX_FILE_BYTES} bytes"),
+            Self::Io(detail) => detail.clone(),
+        }
+    }
+}
+
+impl fmt::Display for BotError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(detail) | Self::Exists(detail) | Self::InvalidSlug(detail) => {
+                write!(f, "{}: {detail}", self.code())
+            }
+            _ => write!(f, "{}: {}", self.code(), self.detail()),
+        }
+    }
+}
+
+impl std::error::Error for BotError {}
+
+impl From<std::io::Error> for BotError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+/// The bot directories of one app data dir.
+pub struct Bots {
+    root: PathBuf,
+}
+
+impl Bots {
+    /// `app_data` is the directory that also holds `store.json`.
+    #[must_use]
+    pub fn new(app_data: &Path) -> Self {
+        Self {
+            root: app_data.join(BOTS_DIR),
+        }
+    }
+
+    /// Every bot, by name. A directory without a readable `bot.json` is left
+    /// out rather than failing the list: one damaged bot must not hide the
+    /// rest.
+    pub fn list(&self) -> Result<Vec<BotView>, BotError> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(BotError::Io(error.to_string())),
+        };
+        let mut bots = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let dir = entry.path();
+            let Some(meta) = read_meta(&dir) else {
+                continue;
+            };
+            bots.push(view(&dir, meta)?);
+        }
+        bots.sort_by(|left, right| {
+            left.meta
+                .name
+                .to_lowercase()
+                .cmp(&right.meta.name.to_lowercase())
+        });
+        Ok(bots)
+    }
+
+    /// One bot.
+    pub fn get(&self, slug: &str) -> Result<BotView, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
+        view(&dir, meta)
+    }
+
+    /// Create a bot, or rewrite the manifest of one that exists. Either way
+    /// the authored files are only ever created, never replaced.
+    pub fn save(&self, request: SaveBotRequest) -> Result<BotView, BotError> {
+        let name = request.name.trim().to_string();
+        if name.is_empty() {
+            return Err(BotError::InvalidInput("a bot needs a name".into()));
+        }
+        if name.len() > 120 {
+            return Err(BotError::InvalidInput("a bot name is at most 120 characters".into()));
+        }
+        let update = request.is_update();
+        let slug = if update {
+            BotSlug::parse(request.slug.as_deref().unwrap_or_default().trim())?
+        } else {
+            BotSlug::from_name(&name)?
+        };
+        let dir = self.dir(&slug);
+        if update && !dir.is_dir() {
+            return Err(BotError::NotFound(slug.to_string()));
+        }
+        if !update && dir.exists() {
+            return Err(BotError::Exists(slug.to_string()));
+        }
+        fs::create_dir_all(&dir)?;
+
+        let mut meta = BotMeta::from(request);
+        meta.slug = slug.to_string();
+        meta.name = name.clone();
+        write_meta(&dir, &meta)?;
+
+        // A fresh bot starts with a page to edit, and its memory is empty. A
+        // second save finds both and leaves them alone.
+        let template = soul_template(&name);
+        files::create_if_missing(&dir, &FileTarget::Soul, &template)?;
+        files::create_if_missing(&dir, &FileTarget::Memory, MEMORY_TEMPLATE)?;
+
+        log::info!("[bots] {} bot {slug}", if update { "saved" } else { "created" });
+        view(&dir, meta)
+    }
+
+    /// Remove a bot and everything in its directory. A slug that names nothing
+    /// settles quietly, so a retry is not an error.
+    pub fn delete(&self, slug: &str) -> Result<bool, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        if !dir.is_dir() {
+            return Ok(false);
+        }
+        fs::remove_dir_all(&dir)?;
+        log::info!("[bots] deleted bot {slug}");
+        Ok(true)
+    }
+
+    /// Copy a bot's authored files into a new bot. The copy's manifest is
+    /// fresh: a new slug, a new name, the same binding and toggles.
+    pub fn duplicate(&self, request: DuplicateBotRequest) -> Result<BotView, BotError> {
+        let source_slug = BotSlug::parse(request.slug.trim())?;
+        let source_dir = self.dir(&source_slug);
+        let mut meta =
+            read_meta(&source_dir).ok_or_else(|| BotError::NotFound(source_slug.to_string()))?;
+        let name = request.name.trim();
+        if name.is_empty() {
+            return Err(BotError::InvalidInput("a bot needs a name".into()));
+        }
+        let slug = BotSlug::from_name(name)?;
+        let dir = self.dir(&slug);
+        if dir.exists() {
+            return Err(BotError::Exists(slug.to_string()));
+        }
+        fs::create_dir_all(&dir)?;
+        for entry in [SOUL_MD, MEMORY_MD] {
+            let from = source_dir.join(entry);
+            if from.is_file() {
+                fs::copy(&from, dir.join(entry))?;
+            }
+        }
+        for directory in ["memory", "skills"] {
+            let from = source_dir.join(directory);
+            if from.is_dir() {
+                copy_tree(&from, &dir.join(directory))?;
+            }
+        }
+        meta.slug = slug.to_string();
+        meta.name = name.to_string();
+        write_meta(&dir, &meta)?;
+        let template = soul_template(name);
+        files::create_if_missing(&dir, &FileTarget::Soul, &template)?;
+        files::create_if_missing(&dir, &FileTarget::Memory, MEMORY_TEMPLATE)?;
+        log::info!("[bots] duplicated {source_slug} as {slug}");
+        view(&dir, meta)
+    }
+
+    /// Read one of a bot's files. `USER.md` ignores `slug`.
+    pub fn read_file(&self, slug: &str, target: &str) -> Result<BotFile, BotError> {
+        let target = FileTarget::parse(target)?;
+        if target.is_global() {
+            return files::read(&self.root, &target);
+        }
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        if !dir.is_dir() {
+            return Err(BotError::NotFound(slug.to_string()));
+        }
+        files::read(&dir, &target)
+    }
+
+    /// Write one of a bot's files, atomically. `USER.md` ignores `slug`.
+    pub fn write_file(&self, slug: &str, target: &str, content: &str) -> Result<BotFile, BotError> {
+        let target = FileTarget::parse(target)?;
+        if target.is_global() {
+            fs::create_dir_all(&self.root)?;
+            return files::write(&self.root, &target, content);
+        }
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        if !dir.is_dir() {
+            return Err(BotError::NotFound(slug.to_string()));
+        }
+        let written = files::write(&dir, &target, content)?;
+        log::info!(
+            "[bots] wrote {} ({} bytes) for {slug}",
+            written.target,
+            written.bytes
+        );
+        Ok(written)
+    }
+
+    /// The shared profile, for a panel that has no bot selected.
+    pub fn read_user_md(&self) -> Result<BotFile, BotError> {
+        files::read(&self.root, &FileTarget::User)
+    }
+
+    pub fn write_user_md(&self, content: &str) -> Result<BotFile, BotError> {
+        fs::create_dir_all(&self.root)?;
+        files::write(&self.root, &FileTarget::User, content)
+    }
+
+    /// What a session bound to this bot would carry as standing instructions.
+    pub fn preview(&self, slug: &str) -> Result<InjectionPreview, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
+        let user_md = files::read(&self.root, &FileTarget::User)?.content;
+        instructions::compile(&dir, &meta, Some(&user_md))
+    }
+
+    fn dir(&self, slug: &BotSlug) -> PathBuf {
+        self.root.join(slug.as_str())
+    }
+}
+
+/// `bot.json` of one bot, or `None` when it is missing or unreadable.
+fn read_meta(dir: &Path) -> Option<BotMeta> {
+    let bytes = fs::read(dir.join(BOT_JSON)).ok()?;
+    match serde_json::from_slice::<BotMeta>(&bytes) {
+        Ok(meta) => Some(meta),
+        Err(error) => {
+            log::warn!(
+                "[bots] {} is unreadable: {error}",
+                dir.join(BOT_JSON).display()
+            );
+            None
+        }
+    }
+}
+
+/// Rewrite `bot.json`; the host owns this file.
+fn write_meta(dir: &Path, meta: &BotMeta) -> Result<(), BotError> {
+    let bytes = serde_json::to_vec_pretty(meta)
+        .map_err(|error| BotError::Io(format!("could not encode bot.json: {error}")))?;
+    crate::acp::atomic_file::replace(&dir.join(BOT_JSON), &bytes)?;
+    Ok(())
+}
+
+/// A bot with the state of its files.
+fn view(dir: &Path, meta: BotMeta) -> Result<BotView, BotError> {
+    let soul_bytes = fs::metadata(dir.join(SOUL_MD))
+        .map(|metadata| usize::try_from(metadata.len()).unwrap_or(usize::MAX))
+        .unwrap_or(0);
+    let memory = fs::read_to_string(dir.join(MEMORY_MD)).unwrap_or_default();
+    let mut skills = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir.join("skills")) {
+        for entry in entries.flatten() {
+            if entry.path().join("SKILL.md").is_file() {
+                skills.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    skills.sort();
+    Ok(BotView {
+        meta,
+        soul_bytes,
+        memory_lines: memory
+            .lines()
+            .filter(|line| {
+                let line = line.trim();
+                !line.is_empty() && !line.starts_with("<!--")
+            })
+            .count(),
+        skills,
+    })
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), BotError> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The starting `SOUL.md`: headings to fill in, not prose to keep.
+fn soul_template(name: &str) -> String {
+    format!(
+        "<!-- You own this file. It is the only place that says how {name} works. -->\n\n\
+         ## Role\n\nWhat this bot is for, in a sentence or two.\n\n\
+         ## Working style\n\nHow it should approach a task: what it reads first, when it asks, what it says when done.\n\n\
+         ## Boundaries\n\nWhat it should never do.\n"
+    )
+}
+
+/// The starting `MEMORY.md`: the format, spelled out.
+const MEMORY_TEMPLATE: &str =
+    "<!-- One fact per line, starting with the date. Longer notes go in memory/<topic>.md. -->\n";
