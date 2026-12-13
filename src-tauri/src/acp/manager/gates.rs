@@ -1,4 +1,8 @@
+use agent_client_protocol::schema::v1::HttpHeader;
+
 use super::*;
+use crate::acp::mcp_probe::{vars, McpNameValuePair, McpServerConfig};
+use crate::secrets::SecretService;
 
 pub(super) fn stable_agent_namespace(config: &AgentConfig) -> Option<String> {
     if let Some(config_id) = config
@@ -53,6 +57,176 @@ pub(crate) fn gate_mcp_servers(
         }
     }
     Ok(())
+}
+
+/// Expand `${VAR}` in every server's `env` / `headers` before it reaches the
+/// agent, the same resolution the probe uses: the shared vault
+/// (`mcp:<server_id>`, then `mcp:global`) first, the host environment second.
+///
+/// This is the session side of the vault: the settings form stores a value in
+/// the vault and leaves `${NAME}` in the config, so without this step the agent
+/// would receive the literal reference and fail with a 401 the probe never
+/// showed. Expansion happens on the copy sent to the agent; the launch recipe
+/// the host persists keeps its `${NAME}`, and no value is written back.
+///
+/// A server whose placeholders cannot be filled is dropped with a structured
+/// warning naming it and the variables, so one broken server does not prevent
+/// the chat from starting.
+pub(crate) fn expand_mcp_secret_vars(servers: Vec<McpServer>) -> Vec<McpServer> {
+    expand_mcp_secret_vars_with(servers, &SecretService::global(), |name| {
+        crate::web::store::global()
+            .and_then(|store| crate::web::mcp_registry::server_id_by_name(&store, name).ok().flatten())
+    })
+}
+
+/// [`expand_mcp_secret_vars`] over an injected vault and id lookup, so a test
+/// can pin the values that would be sent to an agent.
+fn expand_mcp_secret_vars_with(
+    servers: Vec<McpServer>,
+    service: &SecretService,
+    id_of_name: impl Fn(&str) -> Option<String>,
+) -> Vec<McpServer> {
+    let mut kept = Vec::with_capacity(servers.len());
+    for server in servers {
+        let Some(mut config) = probe_config_of(&server) else {
+            kept.push(server);
+            continue;
+        };
+        config.id = id_of_name(&config.name);
+        let missing = vars::missing(&config, service);
+        if !missing.is_empty() {
+            log::warn!(
+                "[mcp] not offering '{}' to the agent: no value for {}",
+                config.name,
+                missing.join(", ")
+            );
+            continue;
+        }
+        let resolved = vars::resolved(&config, service);
+        kept.push(with_resolved(server, &resolved));
+    }
+    kept
+}
+
+/// The probe's view of an ACP server config, so both paths resolve variables
+/// with one implementation.
+fn probe_config_of(server: &McpServer) -> Option<McpServerConfig> {
+    let (id, transport, command, args, env, url, headers) = match server {
+        McpServer::Stdio(stdio) => (
+            None,
+            "stdio",
+            Some(stdio.command.to_string_lossy().into_owned()),
+            stdio.args.clone(),
+            pairs(&stdio.env),
+            None,
+            Vec::new(),
+        ),
+        McpServer::Http(http) => (
+            None,
+            "http",
+            None,
+            Vec::new(),
+            Vec::new(),
+            Some(http.url.clone()),
+            pairs(&http.headers),
+        ),
+        McpServer::Sse(sse) => (
+            None,
+            "sse",
+            None,
+            Vec::new(),
+            Vec::new(),
+            Some(sse.url.clone()),
+            pairs(&sse.headers),
+        ),
+        _ => return None,
+    };
+    Some(McpServerConfig {
+        id,
+        r#type: Some(transport.to_string()),
+        name: server_name(server)?.to_string(),
+        command,
+        args,
+        env,
+        url,
+        headers,
+    })
+}
+
+fn server_name(server: &McpServer) -> Option<&str> {
+    match server {
+        McpServer::Stdio(stdio) => Some(&stdio.name),
+        McpServer::Http(http) => Some(&http.name),
+        McpServer::Sse(sse) => Some(&sse.name),
+        _ => None,
+    }
+}
+
+/// The same server with its env/header values replaced by the resolved ones.
+fn with_resolved(server: McpServer, resolved: &McpServerConfig) -> McpServer {
+    match server {
+        McpServer::Stdio(mut stdio) => {
+            stdio.env = resolved
+                .env
+                .iter()
+                .map(|pair| EnvVariable::new(pair.name.clone(), pair.value.clone()))
+                .collect();
+            McpServer::Stdio(stdio)
+        }
+        McpServer::Http(mut http) => {
+            http.headers = resolved
+                .headers
+                .iter()
+                .map(|pair| HttpHeader::new(pair.name.clone(), pair.value.clone()))
+                .collect();
+            McpServer::Http(http)
+        }
+        McpServer::Sse(mut sse) => {
+            sse.headers = resolved
+                .headers
+                .iter()
+                .map(|pair| HttpHeader::new(pair.name.clone(), pair.value.clone()))
+                .collect();
+            McpServer::Sse(sse)
+        }
+        other => other,
+    }
+}
+
+fn pairs<T: HasPair>(items: &[T]) -> Vec<McpNameValuePair> {
+    items
+        .iter()
+        .map(|item| McpNameValuePair {
+            name: item.name().to_string(),
+            value: item.value().to_string(),
+        })
+        .collect()
+}
+
+/// The name/value surface shared by the two pair types the schema uses.
+trait HasPair {
+    fn name(&self) -> &str;
+    fn value(&self) -> &str;
+}
+
+impl HasPair for EnvVariable {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+impl HasPair for HttpHeader {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn value(&self) -> &str {
+        &self.value
+    }
 }
 
 /// Inject OAuth Bearer tokens into HTTP/SSE MCP server configs before `session/new`. The token is loaded from the file store (written by `acp_mcp_oauth_start`) and refreshed when it has expired. Only injects if the server has no existing Authorization header — never overrides a user-configured token.
@@ -671,3 +845,7 @@ pub(super) fn factory_config_option_result(
         .map(|response| Some(response.config_options))
         .map_err(|_| "Factory Droid returned invalid config options".to_string())
 }
+
+#[cfg(test)]
+#[path = "gates_tests.rs"]
+mod gates_tests;

@@ -12,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
+import { isSecretReference, SECRET_REFERENCE_SAMPLE } from '@/lib/mcp-secrets'
 import {
   blankRow,
   type DraftErrors,
@@ -136,6 +137,8 @@ function KeyValueRows({
         const label = `${noun} ${index + 1}`
         const problem = rowProblem(row)
         const problemId = `${idPrefix}-${row.id}-problem`
+        const canEncrypt =
+          row.name.trim() !== '' && row.value.trim() !== '' && !isSecretReference(row.value)
         return (
           <div key={row.id} className="flex flex-col gap-1">
             <div className="flex items-center gap-2">
@@ -153,7 +156,7 @@ function KeyValueRows({
                 />
                 <Input
                   aria-label={`${label} value`}
-                  type={SECRET_NAME.test(row.name) ? 'password' : 'text'}
+                  type={SECRET_NAME.test(row.name) || row.secure ? 'password' : 'text'}
                   value={row.value}
                   onChange={(event) => update(row.id, { value: event.target.value })}
                   placeholder={valuePlaceholder}
@@ -164,6 +167,27 @@ function KeyValueRows({
                   aria-describedby={problem ? problemId : undefined}
                 />
               </div>
+              {canEncrypt || row.secure ? (
+                <Button
+                  type="button"
+                  variant={row.secure ? 'secondary' : 'ghost'}
+                  size="xs"
+                  aria-pressed={Boolean(row.secure)}
+                  aria-label={
+                    row.secure
+                      ? `${label} is saved encrypted; save ${row.name.trim()} as plain text`
+                      : `Save ${label.toLowerCase()} encrypted`
+                  }
+                  title={
+                    row.secure
+                      ? `Saved in the encrypted vault. The config keeps ${SECRET_REFERENCE_SAMPLE}.`
+                      : 'Save this value in the encrypted vault instead of app data.'
+                  }
+                  onClick={() => update(row.id, { secure: !row.secure })}
+                >
+                  {row.secure ? 'Encrypted' : 'Encrypt'}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"
@@ -398,8 +422,9 @@ function LocalFields({
           valuePlaceholder="value"
         />
         <p id={`${id}-env-hint`} className={HINT_CLASS}>
-          API keys and settings the server reads. Values stay in Troupe's app data. Write{' '}
-          <span className="font-mono">$VARIABLE</span> to read one from your shell instead.
+          API keys and settings the server reads. Select Encrypt to keep a value in the encrypted
+          vault; the config then holds <span className="font-mono">{SECRET_REFERENCE_SAMPLE}</span>.
+          Write <span className="font-mono">$VARIABLE</span> to read one from your shell instead.
         </p>
       </fieldset>
     </>

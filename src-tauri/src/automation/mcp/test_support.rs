@@ -23,6 +23,7 @@ pub fn server(id: &str, name: &str) -> McpServerEntry {
         server_id: id.to_string(),
         name: name.to_string(),
         config: McpServerConfig {
+            id: None,
             r#type: None,
             name: name.to_string(),
             command: Some(format!("/opt/{name}/bin/server")),

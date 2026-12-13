@@ -164,7 +164,7 @@
     "git-routes": {
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
-        "src/renderer/lib/web-server-api.ts": "e9ec35c56f2a1ccae507cf78f2774d0d491d7d04",
+        "src/renderer/lib/web-server-api.ts": "f2b5972eff90270289f7fe5b96ab87b25f571a7d",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [
@@ -243,7 +243,7 @@
     "mcp-servers": {
       "sources": {
         "src/renderer/lib/acp-mcp-persistence.ts": "bed8fcce03497836ea8c5d4ad6bfcb815fe70ec0",
-        "src/renderer/lib/mcp-server-draft.ts": "2aa122699a92f39b69b4823481d8972177d7f6ce",
+        "src/renderer/lib/mcp-server-draft.ts": "f27d1e04c23b685835e071561aff6bc53f997bd9",
         "src/renderer/components/settings/mcp-server-view.ts": "ec9facf5f655b71f2b8a9e6c2af42d1af7c311d9",
         "src/renderer/lib/mcp-catalog-copy.ts": "6b08decdad83daa9a080f337ee749dfe44ef8d35",
         "src/renderer/lib/mcp-json-import.ts": "56003bee079e54465084e2d799cac3df38c6b075",

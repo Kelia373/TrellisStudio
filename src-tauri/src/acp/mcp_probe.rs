@@ -31,12 +31,17 @@
 //!   modern streamable-http client; pure-legacy SSE-only servers may not probe
 //!   correctly. This is a known residual risk — see the spec's Design Notes.
 //!
-//! Env values in stdio configs are `$VAR`/`${VAR}`-expanded before spawn
-//! (unset variable → empty string, matching shell behavior). Header values are
-//! NOT expanded (headers are HTTP-only; shell expansion does not apply).
+//! Env values in stdio configs and header values in HTTP/SSE configs are
+//! `$VAR`/`${VAR}`-expanded in memory before the server is started: the shared
+//! secret vault (`mcp:<server_id>:<NAME>`, then `mcp:global:<NAME>`) is read
+//! first, the host environment second. A name neither holds fails the probe
+//! with `MCP_MISSING_ENV_VARS` and the names, instead of starting a server with
+//! an empty token. See [`vars`].
 //!
 //! Probe outcomes are logged (connected/disconnected + server name + transport)
-//! WITHOUT env/header values, tokens, or credentials.
+//! WITHOUT env/header values, tokens, or credentials. A stdio server's stderr
+//! is filtered to the lines that explain a failure ([`diagnostics`]); the npm /
+//! node chatter around them is dropped.
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -53,6 +58,12 @@ use rmcp::transport::StreamableHttpClientTransport;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use crate::secrets::SecretService;
+
+mod diagnostics;
+pub(crate) mod vars;
+
+pub use vars::MISSING_VARS_CODE;
 /// Probe deadline. A hanging server (dead URL, blocking stdio) must not pin
 /// the probe forever — cap the whole initialize + tools/list round-trip.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,6 +105,11 @@ impl std::fmt::Debug for McpNameValuePair {
 #[derive(Clone, PartialEq, Eq, Hash, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerConfig {
+    /// The stored server's id. It names the vault owner (`mcp:<id>:<NAME>`), so
+    /// a host that has the registry fills it in when the caller omits it; a
+    /// config without an id falls back to the server's name.
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default, rename = "type")]
     pub r#type: Option<String>,
     pub name: String,
@@ -110,6 +126,7 @@ pub struct McpServerConfig {
 impl std::fmt::Debug for McpServerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpServerConfig")
+            .field("id", &self.id)
             .field("type", &self.r#type)
             .field("name", &self.name)
             .field("command", &self.command)
@@ -167,6 +184,18 @@ pub struct ProbeResult {
     pub tools: Vec<McpToolInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Present when the outcome has a stable code the UI can branch on, e.g.
+    /// `MCP_MISSING_ENV_VARS`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The `${VAR}` names that had no value in the vault or the host
+    /// environment. Present when `code` is `MCP_MISSING_ENV_VARS`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_vars: Vec<String>,
+    /// The filtered stderr lines that explain a failure (npm/node chatter
+    /// dropped, values never included).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
     /// Present only when `status == AuthRequired`. The raw `WWW-Authenticate`
     /// header value from the `401` response (never carries tokens/credentials —
     /// it's the challenge, not the credential).
@@ -180,6 +209,9 @@ impl ProbeResult {
             status: ProbeStatus::Connected,
             tools,
             error: None,
+            code: None,
+            missing_vars: Vec::new(),
+            diagnostics: Vec::new(),
             www_authenticate_header: None,
         }
     }
@@ -189,6 +221,26 @@ impl ProbeResult {
             status: ProbeStatus::Disconnected,
             tools: Vec::new(),
             error: Some(error.into()),
+            code: None,
+            missing_vars: Vec::new(),
+            diagnostics: Vec::new(),
+            www_authenticate_header: None,
+        }
+    }
+
+    /// A config with placeholders nothing can fill: reported before anything
+    /// is spawned, so the server never starts with an empty value.
+    fn missing_vars(missing: Vec<String>) -> Self {
+        Self {
+            status: ProbeStatus::Disconnected,
+            tools: Vec::new(),
+            error: Some(format!(
+                "missing MCP variables: {}",
+                missing.join(", ")
+            )),
+            code: Some(MISSING_VARS_CODE.to_string()),
+            missing_vars: missing,
+            diagnostics: Vec::new(),
             www_authenticate_header: None,
         }
     }
@@ -198,8 +250,19 @@ impl ProbeResult {
             status: ProbeStatus::AuthRequired,
             tools: Vec::new(),
             error: None,
+            code: None,
+            missing_vars: Vec::new(),
+            diagnostics: Vec::new(),
             www_authenticate_header: Some(www_authenticate_header),
         }
+    }
+
+    /// Attach the filtered stderr lines a failed transport left behind.
+    fn with_diagnostics(mut self, diagnostics: Vec<String>) -> Self {
+        if !diagnostics.is_empty() {
+            self.diagnostics = diagnostics;
+        }
+        self
     }
 }
 
@@ -207,9 +270,9 @@ impl ProbeResult {
 /// environment. Unset variables expand to the empty string (matching POSIX
 /// shell behavior). Non-UTF8 env values are skipped.
 ///
-/// There is no existing cross-platform expander in the tree
-/// (`pty/env_refresh.rs` is Windows-only and private), so this small helper
-/// owns the behavior. It is `pub(crate)` so the test module can exercise it.
+/// The MCP spawn path no longer uses this directly — [`vars::resolved`] reads
+/// the vault first — but the expansion rules live in one place and the tests
+/// pin them here.
 pub(crate) fn expand_env(value: &str) -> String {
     expand_env_with(value, |name| std::env::var(name).ok())
 }
@@ -217,57 +280,7 @@ pub(crate) fn expand_env(value: &str) -> String {
 /// Testable core: `lookup` provides the variable map (the real expander uses
 /// `std::env::var`; tests inject a fake map). Unset → `None` → empty string.
 fn expand_env_with(value: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while !rest.is_empty() {
-        match rest.find('$') {
-            None => {
-                out.push_str(rest);
-                break;
-            }
-            Some(dollar) => {
-                out.push_str(&rest[..dollar]);
-                let after = &rest[dollar + 1..];
-                // `${VAR}` braced form.
-                if let Some(stripped) = after.strip_prefix('{') {
-                    match stripped.find('}') {
-                        Some(end) => {
-                            let name = &stripped[..end];
-                            out.push_str(&lookup(name).unwrap_or_default());
-                            rest = &stripped[end + 1..];
-                        }
-                        None => {
-                            // Unterminated `${` — treat literally (no expansion).
-                            out.push('$');
-                            out.push_str(after);
-                            break;
-                        }
-                    }
-                } else {
-                    // `$VAR` bare form: [A-Za-z_][A-Za-z0-9_]*.
-                    let end = after
-                        .char_indices()
-                        .take_while(|(i, c)| {
-                            let first = *i == 0;
-                            c.is_ascii_alphabetic() || (c == &'_') || (!first && c.is_ascii_digit())
-                        })
-                        .last()
-                        .map(|(i, c)| i + c.len_utf8())
-                        .unwrap_or(0);
-                    if end == 0 {
-                        // Lone `$` not followed by a valid name — emit literally.
-                        out.push('$');
-                        rest = after;
-                    } else {
-                        let name = &after[..end];
-                        out.push_str(&lookup(name).unwrap_or_default());
-                        rest = &after[end..];
-                    }
-                }
-            }
-        }
-    }
-    out
+    vars::expand(value, &lookup)
 }
 
 type SharedProbe = Shared<BoxFuture<'static, ProbeResult>>;
@@ -336,15 +349,24 @@ async fn probe_once(server: McpServerConfig) -> ProbeResult {
     let transport = server.transport();
     let name = server.name.clone();
     let result = tokio::time::timeout(PROBE_TIMEOUT, probe_inner(&server)).await;
-    let outcome = match result {
+    let mut outcome = match result {
         Ok(inner) => inner,
         Err(_elapsed) => ProbeResult::disconnected(format!(
             "probe timed out after {}s",
             PROBE_TIMEOUT.as_secs()
         )),
     };
+    redact_resolved_values(&mut outcome, &server);
     // Boundary log: outcome + server name + transport. NO env/header values,
     // tokens, or credentials.
+    if outcome.code.as_deref() == Some(MISSING_VARS_CODE) {
+        tracing::warn!(
+            server = %name,
+            transport = %transport,
+            missing = ?outcome.missing_vars,
+            "MCP probe blocked: placeholders have no value"
+        );
+    }
     match outcome.status {
         ProbeStatus::Connected => tracing::info!(
             server = %name,
@@ -366,23 +388,83 @@ async fn probe_once(server: McpServerConfig) -> ProbeResult {
     outcome
 }
 
+/// A value shorter than this is left alone: cutting every `1` out of a message
+/// would wreck it, and `DEBUG=1` is no credential.
+const MIN_REDACTED_LEN: usize = 8;
+
+/// Scrub every resolved `env`/`header` value out of what the probe reports.
+///
+/// The values come from the vault or the host environment, and a transport may
+/// echo a request in its error text; the stored config's own values were the
+/// only ones redacted before, so a resolved secret needs the same treatment.
+fn redact_resolved_values(result: &mut ProbeResult, server: &McpServerConfig) {
+    let resolved = vars::resolved(server, &SecretService::global());
+    let values: Vec<String> = resolved
+        .env
+        .iter()
+        .chain(resolved.headers.iter())
+        .map(|pair| pair.value.clone())
+        .filter(|value| value.len() >= MIN_REDACTED_LEN)
+        .collect();
+    if values.is_empty() {
+        return;
+    }
+    let scrub = |text: &str| -> String {
+        values
+            .iter()
+            .fold(text.to_string(), |acc, value| acc.replace(value, "[redacted]"))
+    };
+    if let Some(error) = result.error.take() {
+        result.error = Some(scrub(&error));
+    }
+    if !result.diagnostics.is_empty() {
+        result.diagnostics = result.diagnostics.iter().map(|line| scrub(line)).collect();
+    }
+}
+
 async fn probe_inner(server: &McpServerConfig) -> ProbeResult {
     match connect(server, None).await {
         Ok(connection) => drive_running(connection).await,
         Err(ConnectError::AuthRequired { www_authenticate }) => {
             ProbeResult::auth_required(www_authenticate)
         }
-        Err(ConnectError::Failed(error)) => ProbeResult::disconnected(error),
+        Err(ConnectError::MissingVars(missing)) => ProbeResult::missing_vars(missing),
+        Err(ConnectError::Failed(failure)) => ProbeResult::disconnected(failure.reason)
+            .with_diagnostics(failure.diagnostics),
     }
 }
 
 /// What [`connect`] could not do: the server wants OAuth (with its raw
-/// `WWW-Authenticate` challenge, possibly empty), or a short value-free
-/// reason.
+/// `WWW-Authenticate` challenge, possibly empty), a placeholder had no value,
+/// or a short value-free reason plus the filtered stderr lines behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConnectError {
     AuthRequired { www_authenticate: String },
-    Failed(String),
+    /// `${VAR}` names with no value in the vault or the host environment.
+    MissingVars(Vec<String>),
+    Failed(ConnectFailure),
+}
+
+/// A transport failure: the reason the client reports, and the filtered
+/// stderr lines that back it up (empty when the transport has no stderr).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConnectFailure {
+    pub reason: String,
+    pub diagnostics: Vec<String>,
+}
+
+impl ConnectFailure {
+    fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn with_diagnostics(mut self, diagnostics: Vec<String>) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
 }
 
 /// An initialized client connection. Dropping it closes the connection and
@@ -405,17 +487,32 @@ pub(crate) fn client_config() -> ClientConfig {
 /// Opens and initializes one client connection to `server`, the probe's and
 /// the automation engine's shared path. A stdio server starts in `cwd` when
 /// given, else in the host's working directory. Never logs secrets.
+///
+/// `${VAR}` placeholders in `env` and `headers` are resolved first (vault, then
+/// host environment) and only in this copy: the stored config keeps its
+/// placeholders, so a resolved secret never lands back in the registry.
 pub(crate) async fn connect(
     server: &McpServerConfig,
     cwd: Option<&std::path::Path>,
 ) -> Result<McpConnection, ConnectError> {
-    let transport = server.transport();
+    let vault = SecretService::global();
+    let missing = vars::missing(server, &vault);
+    if !missing.is_empty() {
+        tracing::warn!(
+            server = %server.name,
+            missing = missing.len(),
+            "MCP connect blocked: placeholders have no value"
+        );
+        return Err(ConnectError::MissingVars(missing));
+    }
+    let resolved = vars::resolved(server, &vault);
+    let transport = resolved.transport();
     match transport.as_str() {
-        "stdio" => connect_stdio(server, cwd).await,
-        "http" | "sse" => connect_http(server, &transport).await,
-        other => Err(ConnectError::Failed(format!(
+        "stdio" => connect_stdio(&resolved, cwd).await,
+        "http" | "sse" => connect_http(&resolved, &transport).await,
+        other => Err(ConnectError::Failed(ConnectFailure::new(format!(
             "unsupported transport '{other}'"
-        ))),
+        )))),
     }
 }
 
@@ -445,9 +542,9 @@ async fn connect_stdio(
     let command = match server.command.as_deref() {
         Some(c) if !c.trim().is_empty() => c,
         _ => {
-            return Err(ConnectError::Failed(
-                "stdio command is required".to_string(),
-            ))
+            return Err(ConnectError::Failed(ConnectFailure::new(
+                "stdio command is required",
+            )))
         }
     };
     let (program, prepend_args) = resolve_stdio_command(command);
@@ -461,8 +558,8 @@ async fn connect_stdio(
     // still wins and the probed stdio server resolves host libraries (#1435).
     crate::process_util::clean_appimage_env(&mut cmd);
     for pair in &server.env {
-        // Expand `$VAR`/`${VAR}` before spawn; unset → empty string.
-        cmd.env(&pair.name, expand_env(&pair.value));
+        // Already resolved by `connect` — vault first, then host env.
+        cmd.env(&pair.name, &pair.value);
     }
     // Windows: suppress the console window a GUI-launched probe would flash.
     // CREATE_NO_WINDOW = 0x0800_0000 (mirrors the vendored ACP patch). tokio's
@@ -478,22 +575,34 @@ async fn connect_stdio(
     // unaffected. tokio's default is to leave the child running on drop.
     cmd.kill_on_drop(true);
 
-    // Builder lets us null stderr so a chatty child does not pollute our logs.
-    // stdin/stdout stay piped (the rmcp transport owns them).
+    // stderr is piped and read on a background task: a chatty child must not
+    // pollute our logs, but the lines that explain a failure still reach the
+    // probe result, filtered. stdin/stdout stay piped (the rmcp transport owns
+    // them).
     let spawn = TokioChildProcess::builder(cmd)
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn();
-    let transport = match spawn {
-        Ok((proc, _stderr)) => proc,
-        Err(error) => return Err(ConnectError::Failed(format!("spawn failed: {error}"))),
+    let (transport, stderr) = match spawn {
+        Ok((proc, stderr)) => (proc, diagnostics::StderrTail::spawn(stderr)),
+        Err(error) => {
+            return Err(ConnectError::Failed(ConnectFailure::new(format!(
+                "spawn failed: {error}"
+            ))))
+        }
     };
     #[cfg(windows)]
     let _tree = transport.id().and_then(|pid| {
         crate::process_util::KillOnCloseJob::new_assigned_pid(pid, "MCP probe", true)
     });
-    let service = serve_client(client_config(), transport)
-        .await
-        .map_err(|error| ConnectError::Failed(format!("initialize failed: {error}")))?;
+    let initialized = serve_client(client_config(), transport).await;
+    let service = match initialized {
+        Ok(service) => service,
+        Err(error) => {
+            return Err(ConnectError::Failed(
+                failure_with_stderr(&stderr, format!("initialize failed: {error}")).await,
+            ))
+        }
+    };
     Ok(McpConnection {
         service,
         bearer: None,
@@ -502,13 +611,35 @@ async fn connect_stdio(
     })
 }
 
+/// Give a child a moment to flush its last stderr lines, then build the failure
+/// the client reports: reason, cause hint when stderr names one, and the
+/// filtered lines.
+async fn failure_with_stderr(
+    stderr: &diagnostics::StderrTail,
+    reason: String,
+) -> ConnectFailure {
+    // The child writes its closing lines just before exiting; reading at once
+    // can miss them. 50 ms is inside the probe's 10 s budget and only runs on
+    // an already-failed start.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let reason = match stderr.hint() {
+        Some(hint) => format!("{reason} ({hint})"),
+        None => reason,
+    };
+    ConnectFailure::new(reason).with_diagnostics(stderr.reported())
+}
+
 async fn connect_http(
     server: &McpServerConfig,
     transport: &str,
 ) -> Result<McpConnection, ConnectError> {
     let url = match server.url.as_deref() {
         Some(u) if !u.trim().is_empty() => u,
-        _ => return Err(ConnectError::Failed(format!("{transport} URL is required"))),
+        _ => {
+            return Err(ConnectError::Failed(ConnectFailure::new(format!(
+                "{transport} URL is required"
+            ))))
+        }
     };
     let mut config = StreamableHttpClientTransportConfig::with_uri(url);
     if !server.headers.is_empty() {
@@ -605,7 +736,9 @@ async fn connect_http(
                     www_authenticate: String::new(),
                 });
             }
-            return Err(ConnectError::Failed(format!("initialize failed: {error}")));
+            return Err(ConnectError::Failed(ConnectFailure::new(format!(
+                "initialize failed: {error}"
+            ))));
         }
     };
     Ok(McpConnection {
@@ -692,5 +825,7 @@ async fn drive_running(connection: McpConnection) -> ProbeResult {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vars_tests;
 #[cfg(all(test, windows))]
 mod windows_tests;

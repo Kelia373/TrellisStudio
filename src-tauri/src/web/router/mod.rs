@@ -36,6 +36,8 @@ use crate::web::install_api;
 use crate::web::log_api;
 use crate::web::mcp_oauth_api;
 use crate::web::mcp_probe_api;
+use crate::web::mcp_import_api;
+use crate::web::secrets_api;
 use crate::web::openapi;
 use crate::web::host_allow::{self, HostAllowList};
 use crate::web::origin::{self, OriginPolicy};
@@ -235,6 +237,19 @@ pub fn router(
         // host where stdio commands execute. Mirrors the `acp_probe_mcp_server`
         // Tauri command; returns the same `IpcBody<ProbeResult>` shape.
         .route("/mcp-servers/probe", post(mcp_probe_api::probe))
+        // One-way import of MCP servers another CLI configured: a preview that
+        // never carries a value, and a commit that moves credentials into the
+        // vault and stores `${NAME}`.
+        .route(
+            "/mcp-servers/import-preview",
+            post(mcp_import_api::import_preview),
+        )
+        .route("/mcp-servers/import", post(mcp_import_api::import))
+        // Secret vault writes and the configured/not-configured check. Names
+        // and booleans only — a value never crosses this route.
+        .route("/secrets/configured", post(secrets_api::configured))
+        .route("/secrets/set", post(secrets_api::set))
+        .route("/secrets/delete", post(secrets_api::delete))
         // MCP OAuth (web parity): start flow, check status, disconnect.
         // Registered AHEAD of the static fallback so the SPA mount cannot
         // shadow them.
@@ -581,6 +596,14 @@ pub fn router_with_static(
         .route("/projects", get(projects_api::list))
         .route("/projects/default", post(projects_api::set_default_project))
         .route("/mcp-servers/probe", post(mcp_probe_api::probe))
+        .route(
+            "/mcp-servers/import-preview",
+            post(mcp_import_api::import_preview),
+        )
+        .route("/mcp-servers/import", post(mcp_import_api::import))
+        .route("/secrets/configured", post(secrets_api::configured))
+        .route("/secrets/set", post(secrets_api::set))
+        .route("/secrets/delete", post(secrets_api::delete))
         .route("/fs/mkdir", post(fs_api::mkdir))
         .route("/fs/write", post(fs_api::write))
         .route("/fs/ls", get(fs_api::ls))

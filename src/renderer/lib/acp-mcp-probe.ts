@@ -41,9 +41,57 @@ import { webServerMcpProbe } from '@/lib/web-server-api'
  */
 export async function probeMcpServer(server: McpServerConfig): Promise<ProbeResult> {
   const result = await probe(server)
-  // The reply is the host's (or a test double's) word; reshape only a tool list.
-  if (!Array.isArray(result?.tools)) return result
-  return { ...result, tools: result.tools.map(toolInfo) }
+  const shaped = !Array.isArray(result?.tools)
+    ? result
+    : { ...result, tools: result.tools.map(toolInfo) }
+  rememberDiagnosis(server, shaped)
+  return shaped
+}
+
+/**
+ * The diagnosis of the last probe of this config: the stable code, the
+ * `${VAR}` names that had no value, and the filtered stderr lines.
+ *
+ * Kept beside the probe rather than in the store because it is derived,
+ * throwaway state: the settings page reads it right after the probe status it
+ * already subscribes to changes. Nothing here is persisted or shared.
+ */
+export interface ProbeDiagnosis {
+  code?: string
+  missingVars: string[]
+  diagnostics: string[]
+}
+
+const diagnoses = new Map<string, ProbeDiagnosis>()
+
+function diagnosisKey(server: McpServerConfig): string {
+  const stdio = server as Extract<McpServerConfig, { type?: 'stdio' }>
+  const remote = server as Extract<McpServerConfig, { type: 'http' | 'sse' }>
+  return JSON.stringify({
+    type: server.type ?? 'stdio',
+    name: server.name,
+    command: stdio.command ?? null,
+    args: stdio.args ?? [],
+    url: remote.url ?? null,
+    env: (stdio.env ?? []).map((pair) => pair.name),
+    headers: (remote.headers ?? []).map((pair) => pair.name)
+  })
+}
+
+function rememberDiagnosis(server: McpServerConfig, result: ProbeResult): void {
+  const missingVars = result.missingVars ?? []
+  const diagnostics = result.diagnostics ?? []
+  if (!result.code && missingVars.length === 0 && diagnostics.length === 0) return
+  diagnoses.set(diagnosisKey(server), {
+    code: result.code,
+    missingVars,
+    diagnostics
+  })
+}
+
+/** The last probe's diagnosis for this server config, when it had one. */
+export function probeDiagnosis(server: McpServerConfig): ProbeDiagnosis | undefined {
+  return diagnoses.get(diagnosisKey(server))
 }
 
 /** A listed tool's `inputSchema` is the server's word: keep it only when it is an object. */

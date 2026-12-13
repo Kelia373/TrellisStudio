@@ -9,6 +9,7 @@ async fn probe_timeout_kills_the_server_tree() {
     let dir = tempfile::tempdir().expect("temp dir");
     let pid_file = dir.path().join("pid");
     let config = McpServerConfig {
+        id: None,
         r#type: Some("stdio".to_string()),
         name: "hung-launcher".to_string(),
         command: Some("powershell.exe".to_string()),

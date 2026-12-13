@@ -247,6 +247,26 @@ pub struct WebStore {
     inner: Mutex<Option<State>>,
 }
 
+/// The process's store, installed once at boot so host code that never receives
+/// a `&WebStore` (the ACP session dispatcher, which has to map an MCP server
+/// name to its registry id) can still read host state. `None` in tests and on
+/// hosts that open no store, where callers fall back to the name alone.
+static GLOBAL: std::sync::OnceLock<Arc<WebStore>> = std::sync::OnceLock::new();
+
+/// Point the process at `store`. The first install wins: a host opens exactly
+/// one store (AD-14/AD-18), and a second one must not silently replace it.
+pub fn install_global(store: Arc<WebStore>) {
+    if GLOBAL.set(store).is_err() {
+        log::debug!("[store] a global store is already installed; keeping it");
+    }
+}
+
+/// The installed store, if the host opened one.
+#[must_use]
+pub fn global() -> Option<Arc<WebStore>> {
+    GLOBAL.get().cloned()
+}
+
 impl WebStore {
     /// Open (and load) the store at `path`.
     ///
