@@ -99,7 +99,7 @@ impl OpenCodeOverlay {
         api_key: &str,
         options: ChannelOptions,
     ) -> Result<Self, OverlayError> {
-        Self::create_for_bot(parent, base, provider, api_key, options, None)
+        Self::create_for_bot(parent, base, provider, api_key, options, None, None)
     }
 
     /// [Self::create] for a bot: its compiled instructions become the managed
@@ -113,6 +113,7 @@ impl OpenCodeOverlay {
         api_key: &str,
         options: ChannelOptions,
         bot: Option<&crate::bots::SessionPackage>,
+        mcp: Option<&Value>,
     ) -> Result<Self, OverlayError> {
         // A fresh directory per start: two sessions never share one config.
         let root = parent.join(format!("opencode-api-{}", uuid::Uuid::new_v4()));
@@ -121,7 +122,7 @@ impl OpenCodeOverlay {
         let overlay = Self { root, config_dir };
         overlay.link_assets(base)?;
         overlay.write_bot_assets(bot)?;
-        let config = provider_config(provider, api_key, options);
+        let config = provider_config(provider, api_key, options, mcp);
         let bytes = serde_json::to_vec_pretty(&config)
             .map_err(|error| OverlayError::Io(io::Error::other(error)))?;
         // Owner-only: this file holds the key.
@@ -254,6 +255,7 @@ pub fn provider_config(
     provider: &ApiProviderConfig,
     api_key: &str,
     options: ChannelOptions,
+    mcp: Option<&Value>,
 ) -> Value {
     let mut models = Map::new();
     for model in &provider.models {
@@ -278,8 +280,57 @@ pub fn provider_config(
     if options.disable_mcp {
         // An explicit empty map: a background task runs no MCP server at all.
         config.insert("mcp".into(), json!({}));
+    } else if let Some(mcp) = mcp {
+        // The bot's own selection, when it keeps an isolated list.
+        config.insert("mcp".into(), mcp.clone());
     }
     Value::Object(config)
+}
+
+/// The `mcp` block for the generated config, from the host's MCP list entries
+/// (`{ name, command, args, env }` for stdio, `{ name, url, headers }` for
+/// remote). A disabled or malformed entry is left out rather than half-written.
+#[must_use]
+pub fn mcp_config(servers: &[Value]) -> Value {
+    let mut map = Map::new();
+    for server in servers {
+        if server.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(name) = server.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if name.trim().is_empty() {
+            continue;
+        }
+        let mut entry = Map::new();
+        match server.get("command").and_then(Value::as_str) {
+            Some(command) if !command.trim().is_empty() => {
+                let mut argv = vec![json!(command)];
+                if let Some(args) = server.get("args").and_then(Value::as_array) {
+                    argv.extend(args.iter().cloned());
+                }
+                entry.insert("type".into(), json!("local"));
+                entry.insert("command".into(), Value::Array(argv));
+                if let Some(env) = server.get("env").and_then(Value::as_object) {
+                    entry.insert("environment".into(), Value::Object(env.clone()));
+                }
+            }
+            _ => {
+                let Some(url) = server.get("url").and_then(Value::as_str) else {
+                    continue;
+                };
+                entry.insert("type".into(), json!("remote"));
+                entry.insert("url".into(), json!(url));
+                if let Some(headers) = server.get("headers").and_then(Value::as_object) {
+                    entry.insert("headers".into(), Value::Object(headers.clone()));
+                }
+            }
+        }
+        entry.insert("enabled".into(), json!(true));
+        map.insert(name.to_string(), Value::Object(entry));
+    }
+    Value::Object(map)
 }
 
 /// Refuse anything but OpenCode 2.x. The text is `opencode --version`'s output.

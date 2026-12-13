@@ -17,6 +17,8 @@ fn package(dir: &std::path::Path, mode: MemoryMode) -> SessionPackage {
         memory_mode: mode,
         bot_dir: dir.to_path_buf(),
             engine_binding: Default::default(),
+        mcp_mode: crate::bots::McpMode::Inherit,
+        mcp_server_ids: Vec::new(),
     }
 }
 

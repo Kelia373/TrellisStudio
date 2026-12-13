@@ -18,6 +18,8 @@ fn bot(slug: &str, provider: &str) -> SessionPackage {
             provider_id: Some(provider.into()),
             model: None,
         },
+        mcp_mode: crate::bots::McpMode::Inherit,
+        mcp_server_ids: Vec::new(),
     }
 }
 
@@ -136,4 +138,39 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
     manager.forget_bot_overlay(&agent);
 
     assert!(!manager.bot_overlays.lock().contains_key(&agent));
+}
+
+#[test]
+fn the_bot_selection_reads_only_its_servers_from_the_host_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::web::store::WebStore::open(
+        dir.path().join("store.json"),
+        crate::web::store::StorePolicy::default(),
+    )
+    .unwrap();
+    store
+        .update_as_host(
+            crate::web::mcp_registry::STORE_KEY,
+            crate::web::store::unix_ms(),
+            |_| {
+                serde_json::json!({
+                    "_version": 1,
+                    "data": [
+                        {"id": "s1", "name": "docs", "command": "npx"},
+                        {"id": "s2", "name": "other", "command": "npx"}
+                    ]
+                })
+            },
+        )
+        .unwrap();
+
+    let selected = super::selected_servers(&store, &["s1".to_string()]);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0]["name"], serde_json::json!("docs"));
+
+    let unknown = super::selected_servers(&store, &["gone".to_string()]);
+    assert!(unknown.is_empty(), "a deleted id is skipped, not fatal");
+
+    let none = super::selected_servers(&store, &[]);
+    assert!(none.is_empty());
 }

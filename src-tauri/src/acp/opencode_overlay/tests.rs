@@ -22,7 +22,7 @@ fn provider() -> ApiProviderConfig {
 
 #[test]
 fn the_generated_config_names_the_provider_its_endpoint_and_its_key() {
-    let value = provider_config(&provider(), "sk-live", ChannelOptions::default());
+    let value = provider_config(&provider(), "sk-live", ChannelOptions::default(), None);
 
     assert_eq!(value["$schema"], json!("https://opencode.ai/config.json"));
     assert_eq!(value["provider"]["apip-1"]["npm"], json!("@ai-sdk/openai-compatible"));
@@ -37,7 +37,7 @@ fn the_generated_config_names_the_provider_its_endpoint_and_its_key() {
 
 #[test]
 fn a_background_task_gets_an_explicitly_empty_mcp_list() {
-    let value = provider_config(&provider(), "sk", ChannelOptions { disable_mcp: true });
+    let value = provider_config(&provider(), "sk", ChannelOptions { disable_mcp: true }, None);
     assert_eq!(value["mcp"], json!({}));
 }
 
@@ -45,7 +45,7 @@ fn a_background_task_gets_an_explicitly_empty_mcp_list() {
 fn an_anthropic_provider_uses_the_anthropic_plugin() {
     let mut config = provider();
     config.kind = ApiProviderKind::Anthropic;
-    let value = provider_config(&config, "sk", ChannelOptions::default());
+    let value = provider_config(&config, "sk", ChannelOptions::default(), None);
     assert_eq!(value["provider"]["apip-1"]["npm"], json!("@ai-sdk/anthropic"));
 }
 
@@ -139,6 +139,8 @@ fn bot(instructions: &str, skills: Option<&std::path::Path>) -> crate::bots::Ses
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| std::path::PathBuf::from("/bots/dev")),
         engine_binding: Default::default(),
+        mcp_mode: crate::bots::McpMode::Inherit,
+        mcp_server_ids: Vec::new(),
     }
 }
 
@@ -157,6 +159,7 @@ fn a_bot_overlay_writes_the_managed_agents_file_and_links_its_skills() {
         "sk",
         ChannelOptions::default(),
         Some(&package),
+        None,
     )
     .unwrap();
 
@@ -184,9 +187,42 @@ fn a_bot_without_instructions_or_skills_adds_nothing() {
         "sk",
         ChannelOptions::default(),
         Some(&package),
+        None,
     )
     .unwrap();
 
     assert!(!overlay.config_dir().join(AGENTS_FILE).exists());
     assert!(!overlay.config_dir().join("skills").exists());
+}
+
+#[test]
+fn the_bots_selected_servers_become_opencode_mcp_entries() {
+    let servers = vec![
+        serde_json::json!({"id":"s1","name":"docs","command":"npx","args":["-y","docs-mcp"],"env":{"TOKEN":"x"}}),
+        serde_json::json!({"id":"s2","name":"remote","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer y"}}),
+        serde_json::json!({"id":"s3","name":"off","command":"x","enabled":false}),
+        serde_json::json!({"id":"s4","name":"","command":"x"}),
+    ];
+
+    let mcp = mcp_config(&servers);
+
+    assert_eq!(mcp["docs"]["type"], serde_json::json!("local"));
+    assert_eq!(mcp["docs"]["command"], serde_json::json!(["npx", "-y", "docs-mcp"]));
+    assert_eq!(mcp["docs"]["environment"]["TOKEN"], serde_json::json!("x"));
+    assert_eq!(mcp["remote"]["type"], serde_json::json!("remote"));
+    assert_eq!(mcp["remote"]["headers"]["Authorization"], serde_json::json!("Bearer y"));
+    assert!(mcp.get("off").is_none(), "a disabled server is left out");
+    assert_eq!(mcp.as_object().unwrap().len(), 2, "an unnamed server is left out");
+}
+
+#[test]
+fn an_isolated_selection_is_written_and_an_inherited_one_is_not() {
+    let servers = vec![serde_json::json!({"id":"s1","name":"docs","command":"npx"})];
+    let mcp = mcp_config(&servers);
+
+    let isolated = provider_config(&provider(), "sk", ChannelOptions::default(), Some(&mcp));
+    assert_eq!(isolated["mcp"]["docs"]["type"], serde_json::json!("local"));
+
+    let inherited = provider_config(&provider(), "sk", ChannelOptions::default(), None);
+    assert!(inherited.get("mcp").is_none(), "OpenCode keeps its own list");
 }

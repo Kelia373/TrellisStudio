@@ -1500,7 +1500,7 @@ impl AcpManager {
         let instructions_in_config;
         let agent_id = match &context.bot {
             Some(bot) if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi => {
-                bot_agent = self.ensure_bot_agent(bot).await?;
+                bot_agent = self.ensure_bot_agent(bot, context.ephemeral).await?;
                 instructions_in_config = true;
                 &bot_agent
             }
