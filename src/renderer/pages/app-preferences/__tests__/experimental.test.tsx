@@ -9,6 +9,10 @@ vi.mock('@/lib/api-providers', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api-providers')>('@/lib/api-providers')
   return { ...actual, listApiProviders: vi.fn(async () => ({ ok: true, data: [] })) }
 })
+vi.mock('@/lib/bots-api', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/bots-api')>('@/lib/bots-api')
+  return { ...actual, listBots: vi.fn(async () => ({ ok: true, data: [] })) }
+})
 
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { ExperimentalSection, TRY_RUNE_URL } from '../experimental-section'
@@ -110,5 +114,16 @@ describe('ExperimentalSection', () => {
     expect(await screen.findByText('Features')).toBeTruthy()
     expect(screen.queryByText('No API providers')).toBeNull()
     expect(screen.queryByText(/providers?$/)).toBeNull()
+  })
+
+  it('shows the bot panel only when the bot experiment is on', async () => {
+    mockHealth({ status: 'ok', runeClient: false })
+    renderSection()
+    expect(await screen.findByText('Features')).toBeTruthy()
+    expect(screen.queryByText('No bots yet')).toBeNull()
+
+    useAppSettingsStore.getState().updateSetting('experimentalBot', true)
+    expect(await screen.findByText('No bots yet')).toBeTruthy()
+    useAppSettingsStore.getState().updateSetting('experimentalBot', false)
   })
 })

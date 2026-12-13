@@ -9,6 +9,7 @@ import { useUpdateAppSetting } from '@/hooks/use-app-settings'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { ApiProvidersSection } from './api-providers-section'
+import { BotsSection } from './bots-section'
 
 /** The address that moves this device to the Rune web client. */
 export const TRY_RUNE_URL = '/?ui=rune'
@@ -96,6 +97,7 @@ export function ExperimentalSection({
         </SettingsCard>
       </SettingsGroup>
       {apiViaOpenCode ? <ApiProvidersSection /> : null}
+      {experimentalBot ? <BotsSection /> : null}
       {rows.length > 0 ? (
         <SettingsGroup
           title="Clients"
