@@ -159,6 +159,7 @@ pub(super) async fn run_command_loop(
                 quick_chat_id,
                 started_by,
                 bot,
+                instructions_in_config,
                 reply,
             } => {
                 let slot = reply_slot(reply);
@@ -179,7 +180,7 @@ pub(super) async fn run_command_loop(
                     // engine that takes a system-prompt append gets them here,
                     // the rest get them ahead of the first prompt below.
                     if let Some(bot) = &bot {
-                        if profile.antigravity_system_prompt {
+                        if !instructions_in_config && profile.antigravity_system_prompt {
                             meta = with_bot_instructions(meta, bot);
                         }
                     }
@@ -208,7 +209,7 @@ pub(super) async fn run_command_loop(
                             // `session/new` meta needs nothing more. The rest
                             // get one fence ahead of their first user turn.
                             if let Some(bot) = &bot {
-                                if !profile.antigravity_system_prompt {
+                                if !instructions_in_config && !profile.antigravity_system_prompt {
                                     req_state
                                         .lock()
                                         .set_bot_preamble(&session_id.0, bot_preamble(bot));

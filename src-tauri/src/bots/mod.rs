@@ -70,6 +70,9 @@ pub struct SessionPackage {
     pub memory_mode: MemoryMode,
     /// The bot's own directory; the memory tools resolve `MEMORY.md` under it.
     pub bot_dir: PathBuf,
+    /// Where the bot's engine runs. An `opencode-api` binding is what makes the
+    /// host start OpenCode 2.x itself, with an overlay instead of a prompt fence.
+    pub engine_binding: EngineBinding,
 }
 
 /// A refused bot request. The variant is the code a transport returns.
@@ -356,6 +359,7 @@ impl Bots {
             instructions: preview.instructions,
             memory_mode: meta.memory_mode,
             bot_dir: dir,
+            engine_binding: meta.engine_binding.clone(),
         })
     }
 

@@ -14,6 +14,7 @@ fn package(instructions: &str) -> SessionPackage {
         instructions: instructions.into(),
         memory_mode: MemoryMode::Trellis,
         bot_dir: std::path::PathBuf::from("/bots/dev"),
+            engine_binding: Default::default(),
     }
 }
 

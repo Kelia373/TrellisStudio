@@ -16,6 +16,7 @@ fn package(dir: &std::path::Path, mode: MemoryMode) -> SessionPackage {
         instructions: String::new(),
         memory_mode: mode,
         bot_dir: dir.to_path_buf(),
+            engine_binding: Default::default(),
     }
 }
 

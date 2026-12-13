@@ -62,9 +62,12 @@ use crate::acp::session_persistence::{
 };
 use crate::web::EventSink;
 
+mod bot_agent;
 mod command_loop;
 mod driver;
 mod gates;
+
+use bot_agent::BotOverlays;
 
 mod activity;
 pub(crate) use activity::{ParentActivity, ParentActivitySource};
@@ -266,6 +269,9 @@ enum AcpCommand {
         started_by: Option<String>,
         /// The bot this session runs as, if any.
         bot: Option<crate::bots::SessionPackage>,
+        /// The bot's instructions arrived in the process's managed
+        /// AGENTS.md, so they must not also be sent ahead of the first turn.
+        instructions_in_config: bool,
         reply: oneshot::Sender<Result<NewSessionOutcome, String>>,
     },
     LoadSession {
@@ -589,6 +595,10 @@ struct SpawnStamp {
 pub struct AcpManager {
     sinks: Vec<Arc<dyn EventSink>>,
     agents: Arc<Mutex<HashMap<AgentId, AgentEntry>>>,
+    /// One OpenCode overlay per live bot process: the guard's lifetime is the
+    /// process's, so the generated config and the key it holds are removed when
+    /// the agent is detached.
+    bot_overlays: BotOverlays,
     /// Set by `kill_all_checked` under the `agents` lock before the map is
     /// drained; checked by `spawn_with_sinks` under the same lock at the
     /// insertion point so a spawn that finished initializing after the drain
@@ -668,7 +678,8 @@ impl AcpManager {
             crate::acp::host_mcp::parent::HostPlanServer::start(sinks.clone(), None);
         Self {
             sinks,
-            agents: Arc::new(Mutex::new(HashMap::new())),
+                    agents: Arc::new(Mutex::new(HashMap::new())),
+            bot_overlays: BotOverlays::default(),
             process_shutdown: AtomicBool::new(false),
             persistence: None,
             host_plan_server,
@@ -733,7 +744,8 @@ impl AcpManager {
         );
         Self {
             sinks,
-            agents: Arc::new(Mutex::new(HashMap::new())),
+                    agents: Arc::new(Mutex::new(HashMap::new())),
+            bot_overlays: BotOverlays::default(),
             process_shutdown: AtomicBool::new(false),
             persistence: Some(persistence),
             host_plan_server,
@@ -1481,6 +1493,22 @@ impl AcpManager {
         mcp_servers: Vec<McpServer>,
         context: SessionCreationContext,
     ) -> Result<NewSessionOutcome, String> {
+        // A bot bound to the OpenCode channel runs on a host-started process:
+        // its overlay env is process-level, so the chat must land on that
+        // process, not on whichever agent the client named.
+        let bot_agent;
+        let instructions_in_config;
+        let agent_id = match &context.bot {
+            Some(bot) if bot.engine_binding.kind == crate::bots::EngineKind::OpenCodeApi => {
+                bot_agent = self.ensure_bot_agent(bot).await?;
+                instructions_in_config = true;
+                &bot_agent
+            }
+            _ => {
+                instructions_in_config = false;
+                agent_id
+            }
+        };
         let (caps, stable_agent_namespace) = self
             .agents
             .lock()
@@ -1571,6 +1599,7 @@ impl AcpManager {
                 quick_chat_id: context.quick_chat_id,
                 started_by: context.started_by,
                 bot: context.bot,
+                instructions_in_config,
                 reply,
             })
             .await
@@ -2608,6 +2637,8 @@ impl AcpManager {
             }
             entry
         };
+        // The bot's overlay lives exactly as long as its process.
+        self.forget_bot_overlay(agent_id);
         // Orchestrated runs whose parent agent is this one stop with it in
         // the driver teardown (`settle_orphaned_runs`), which every exit runs.
         //

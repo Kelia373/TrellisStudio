@@ -531,6 +531,7 @@ fn the_memory_tools_are_offered_only_to_a_bot_that_keeps_its_memory_here() {
             instructions: String::new(),
             memory_mode: mode,
             bot_dir: PathBuf::from("/bots/dev"),
+            engine_binding: Default::default(),
         }
     }
 
