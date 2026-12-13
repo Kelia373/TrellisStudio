@@ -15,6 +15,8 @@ fn package(instructions: &str) -> SessionPackage {
         memory_mode: MemoryMode::Trellis,
         bot_dir: std::path::PathBuf::from("/bots/dev"),
             engine_binding: Default::default(),
+        mcp_mode: crate::bots::McpMode::Inherit,
+        mcp_server_ids: Vec::new(),
     }
 }
 

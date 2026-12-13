@@ -97,6 +97,13 @@ import {
 import { useComposerMentions } from '@/components/chat/use-composer-mentions'
 import { useComposerSendLock } from '@/components/chat/use-composer-send-lock'
 import { Paperclip } from '@/components/icons'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { useAcpRegistryCatalog } from '@/hooks/use-acp-registry-catalog'
 import { useAgentSkills } from '@/hooks/use-agent-skills'
 import { useAttachmentDropZone } from '@/hooks/use-attachment-drop-zone'
@@ -126,6 +133,7 @@ import {
 } from '@/lib/agents/supported-acp-agents'
 import { dialogApi, persistenceApi } from '@/lib/api'
 import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
+import { type BotView, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { logFrontendError } from '@/lib/log-api'
 import { platform as osPlatform } from '@/lib/tauri-os'
@@ -140,6 +148,11 @@ import {
   useAcpSession,
   useAcpStore
 } from '@/stores/acp-store'
+import { useAppSettingsStore } from '@/stores/app-settings-store'
+
+/** Radix Select reserves the empty string: "no bot" needs a value. */
+const NO_BOT = '__no_bot__'
+
 import {
   modelValuesPatch,
   type OptionValues,
@@ -167,6 +180,10 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   const place = useLauncherPlace(target)
   const { paneId } = place
   const [prompt, setPrompt] = useState('')
+  /** The bot this launch runs as; empty means a plain chat. */
+  const [botSlug, setBotSlug] = useState('')
+  const [bots, setBots] = useState<BotView[]>([])
+  const botExperiment = useAppSettingsStore((state) => state.settings.experimentalBot)
   const [selectedConfigId, setSelectedConfigId] = useState(() => cachedLastSelectedAgentId() ?? '')
   /**
    * Issue #907 (F1): the configId of the last EXPLICIT user pick
@@ -312,6 +329,21 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
     setBaseBranch
   })
   const [worktreeCreating, setWorktreeCreating] = useState(false)
+
+  useEffect(() => {
+    if (!botExperiment) {
+      setBots([])
+      setBotSlug('')
+      return
+    }
+    let alive = true
+    void listBots().then((outcome) => {
+      if (alive && outcome.ok) setBots(outcome.data ?? [])
+    })
+    return () => {
+      alive = false
+    }
+  }, [botExperiment])
   // New chat inside the exit window restores this exiting instance. When its
   // last launch already handed off to a chat tab, that launch can still hold
   // the in-flight flag (a claimed warm session holds it until the first turn
@@ -1460,7 +1492,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
     // Open the chat immediately; worktree prepare + ACP spawn/session/send
     // continue in the chat view.
     const claimedId =
-      preparedKeySnapshot != null && isolationMode === 'current'
+      !botSlug && preparedKeySnapshot != null && isolationMode === 'current'
         ? useAcpStore.getState().claimPreparedChat(preparedKeySnapshot, projectIdSnapshot)
         : null
 
@@ -1497,6 +1529,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
             })
           }
         },
+        ...(botSlug ? { botSlug } : {}),
         beforeStart: async () => {
           const { wireBlocks, pendingPayload } = await prepareFirstTurn()
           return { blocks: wireBlocks, pending: pendingPayload }
@@ -1574,7 +1607,8 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
     isolationMode,
     canUseWorktree,
     baseBranch,
-    existingWorktreeId
+    existingWorktreeId,
+    botSlug
   ])
 
   const handleKeyDown = useCallback(
@@ -1958,7 +1992,32 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
               </ComposerRaised>
               {isMobileShell ? null : (
                 <ComposerFootRow
-                  start={contextStrip('pl-0 pt-0')}
+                  start={
+                    <>
+                      {contextStrip('pl-0 pt-0')}
+                      {botExperiment && bots.length > 0 ? (
+                        <Select
+                          value={botSlug || NO_BOT}
+                          onValueChange={(value) => setBotSlug(value === NO_BOT ? '' : value)}
+                        >
+                          <SelectTrigger
+                            aria-label="Run as bot"
+                            className="ml-2 h-7 w-auto gap-1 border-0 bg-transparent px-2 text-xs text-muted-foreground"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value={NO_BOT}>No bot</SelectItem>
+                            {bots.map((bot) => (
+                              <SelectItem key={bot.slug} value={bot.slug}>
+                                {bot.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : null}
+                    </>
+                  }
                   end={
                     <ComposerConnectorsButton
                       connectors={launcherMcpListProps({

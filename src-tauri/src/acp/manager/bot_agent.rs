@@ -49,6 +49,7 @@ impl AcpManager {
     pub(super) async fn ensure_bot_agent(
         &self,
         bot: &SessionPackage,
+        background: bool,
     ) -> Result<AgentId, String> {
         if bot.engine_binding.kind != EngineKind::OpenCodeApi {
             return Err("BOT_ENGINE_NOT_OPENCODE: this bot runs on an ACP agent".to_string());
@@ -60,7 +61,7 @@ impl AcpManager {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| "BOT_PROVIDER_MISSING: this bot has no API provider".to_string())?
             .to_string();
-        let key = bot_agent_key(bot, false);
+        let key = bot_agent_key(bot, background);
         // A spawn gets its own random agent id, so the reuse key cannot be the
         // id: find the live process that was started for this key instead.
         let candidates: Vec<(AgentId, String)> = self
@@ -94,13 +95,30 @@ impl AcpManager {
             "OPENCODE_2_REQUIRED: install OpenCode 2.0 or newer to run this bot".to_string()
         })?;
 
+        // A background task runs with no MCP server of its own; a chat on an
+        // isolated list gets exactly the bot's selection.
+        let mcp = if background || bot.mcp_mode != crate::bots::McpMode::Isolated {
+            None
+        } else {
+            Some(opencode_overlay::mcp_config(
+                &selected_servers(store.as_ref(), &bot.mcp_server_ids),
+                &|owner, name| {
+                    // The same resolution the probe uses: the vault under the
+                    // server id (or its name), then `mcp:global`, then the host
+                    // environment.
+                    crate::acp::mcp_probe::vars::lookup(&SecretService::global(), owner, name)
+                },
+            ))
+        };
+        let options = ChannelOptions { disable_mcp: background };
         let overlay = OpenCodeOverlay::create_for_bot(
             &std::env::temp_dir(),
             opencode_overlay::user_config_dir().as_deref(),
             &config,
             &api_key,
-            ChannelOptions::default(),
+            options,
             Some(bot),
+            mcp.as_ref(),
         )
         .map_err(|error| error.to_string())?;
         let (variable, directory) = overlay.env();
@@ -144,6 +162,30 @@ pub(super) struct BotEntry {
     /// Held, never read: its Drop removes the generated directory when the
     /// process goes away.
     pub(super) _overlay: OpenCodeOverlay,
+}
+
+/// The host's MCP entries the bot selected, in the stored shape the registry
+/// keeps. An unknown id is skipped: a deleted server must not fail a chat.
+pub(super) fn selected_servers(store: &crate::web::store::WebStore, ids: &[String]) -> Vec<serde_json::Value> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(Some(value)) = store.peek(crate::web::mcp_registry::STORE_KEY) else {
+        return Vec::new();
+    };
+    let Some(entries) = value.get("data").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|server| {
+            server
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| ids.iter().any(|wanted| wanted == id))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The live agent started for `key`, if any: the entry must carry the key and

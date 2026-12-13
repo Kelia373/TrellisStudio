@@ -1634,6 +1634,8 @@ export class WsAcpTransport implements AcpTransport {
       worktreeBranch?: string
       additionalDirectories?: string[]
       kind?: 'quick'
+      /** The bot this chat runs as (additive; older hosts ignore it). */
+      botSlug?: string
     } & CommandCallOptions
   ): Promise<NewSessionOutcome> {
     // Web/remote: the host stamps `session.projectId` once — the explicit
@@ -1653,7 +1655,8 @@ export class WsAcpTransport implements AcpTransport {
         ...(options?.projectId ? { projectId: options.projectId } : {}),
         ...(options?.additionalDirectories?.length
           ? { additionalDirectories: options.additionalDirectories }
-          : {})
+          : {}),
+        ...(options?.botSlug ? { botSlug: options.botSlug } : {})
       },
       undefined,
       options

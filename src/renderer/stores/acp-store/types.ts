@@ -748,6 +748,11 @@ export interface AcpState {
       worktreeBranch?: string
       /** Host mints the folder. The client does not send a cwd. */
       kind?: 'quick'
+      /**
+       * The bot this chat runs as. The host compiles the bot's files at
+       * creation; an edit afterwards applies to the next chat, not this one.
+       */
+      botSlug?: string
     }
   ) => Promise<SessionId>
   closeSession: (sessionId: SessionId) => Promise<void>
@@ -796,7 +801,7 @@ export interface AcpState {
     cwd: string,
     mcpServers: McpServer[] | undefined,
     projectId: string,
-    opts?: { worktreePath?: string; worktreeBranch?: string }
+    opts?: { worktreePath?: string; worktreeBranch?: string; botSlug?: string }
   ) => Promise<SessionId>
   /**
    * Start a quick chat. No project env is applied. The host creates the folder
@@ -865,6 +870,8 @@ export interface AcpState {
      */
     worktreePath?: string
     worktreeBranch?: string
+    /** The bot this chat runs as; the host compiles it at creation. */
+    botSlug?: string
   }) => Promise<SessionId>
   /** Apply launcher pending model/mode/config selections to a live session. */
   applyPendingLauncherOptions: (

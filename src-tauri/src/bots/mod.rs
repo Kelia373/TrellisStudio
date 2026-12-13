@@ -73,6 +73,10 @@ pub struct SessionPackage {
     /// Where the bot's engine runs. An `opencode-api` binding is what makes the
     /// host start OpenCode 2.x itself, with an overlay instead of a prompt fence.
     pub engine_binding: EngineBinding,
+    /// How the bot's MCP list is assembled: inherit the session's, or keep only
+    /// `mcp_server_ids`.
+    pub mcp_mode: McpMode,
+    pub mcp_server_ids: Vec<String>,
 }
 
 /// A refused bot request. The variant is the code a transport returns.
@@ -360,6 +364,8 @@ impl Bots {
             memory_mode: meta.memory_mode,
             bot_dir: dir,
             engine_binding: meta.engine_binding.clone(),
+            mcp_mode: meta.mcp_mode,
+            mcp_server_ids: meta.mcp_server_ids.clone(),
         })
     }
 

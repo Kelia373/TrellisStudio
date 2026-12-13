@@ -46,6 +46,7 @@ import type {
   WorktreeProgressEvent
 } from '@shared/types/worktree.types'
 import type { ApiProviderView, ChannelReadiness, SaveApiProviderInput } from './api-providers'
+import type { BotFile, BotView, InjectionPreview, SaveBotInput } from './bots-api'
 import {
   bodyToResult,
   getJson,
@@ -652,6 +653,39 @@ export const webServerApiProviders = {
   },
   verify(providerId: string): Promise<IpcResult<ChannelReadiness>> {
     return postJson<ChannelReadiness>('/api-providers/verify', { providerId })
+  }
+}
+
+/** The bots (`/bots`): the list, the manifest and the four authored files. */
+export const webServerBots = {
+  list(): Promise<IpcResult<BotView[]>> {
+    return getJson<BotView[]>('/bots')
+  },
+  save(input: SaveBotInput): Promise<IpcResult<BotView>> {
+    return postJson<BotView>('/bots', input)
+  },
+  remove(slug: string): Promise<IpcResult<boolean>> {
+    return postJson<boolean>('/bots/delete', { slug })
+  },
+  duplicate(slug: string, name: string): Promise<IpcResult<BotView>> {
+    return postJson<BotView>('/bots/duplicate', { slug, name })
+  },
+  readFile(slug: string, target: string): Promise<IpcResult<BotFile>> {
+    if (target === 'USER.md') {
+      return getJson<BotFile>('/bots/profile')
+    }
+    return getJson<BotFile>(
+      `/bots/${encodeURIComponent(slug)}/file?target=${encodeURIComponent(target)}`
+    )
+  },
+  writeFile(slug: string, target: string, content: string): Promise<IpcResult<BotFile>> {
+    if (target === 'USER.md') {
+      return postJson<BotFile>('/bots/profile', { content })
+    }
+    return postJson<BotFile>(`/bots/${encodeURIComponent(slug)}/file`, { target, content })
+  },
+  preview(slug: string): Promise<IpcResult<InjectionPreview>> {
+    return getJson<InjectionPreview>(`/bots/${encodeURIComponent(slug)}/preview`)
   }
 }
 
