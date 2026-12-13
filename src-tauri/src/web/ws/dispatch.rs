@@ -143,7 +143,16 @@ pub(super) async fn route_request(req: WsRequest, env: &HandlerEnv) -> WsReply {
         // `config_options_update`, …) flow back automatically through the
         // existing `fan_out` → `WsRelaySink::emit` → WS frame → store pipeline.
         "create_session" => {
-            handle_create_session(id, &req.payload, acp, registry, req.command_id.clone()).await
+            let bots = store.and_then(|store| store.path().parent()).map(crate::bots::Bots::new);
+            handle_create_session(
+                id,
+                &req.payload,
+                acp,
+                registry,
+                req.command_id.clone(),
+                bots.as_ref(),
+            )
+            .await
         }
         "load_session" => handle_load_session(id, &req.payload, acp).await,
         "resume_session" => handle_resume_session(id, &req.payload, acp).await,

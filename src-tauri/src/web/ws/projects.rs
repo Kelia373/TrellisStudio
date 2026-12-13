@@ -35,6 +35,11 @@ pub(super) struct CreateSessionPayload {
     /// `"quick"` creates a chat with no project. The host mints the folder.
     #[serde(default)]
     kind: Option<String>,
+    /// The bot this chat runs as. The host compiles the bot's files into
+    /// standing instructions at creation; an edit afterwards applies to the
+    /// next chat, not this one.
+    #[serde(default)]
+    bot_slug: Option<String>,
 }
 
 /// The project id a new session is stamped with: the explicit registered id,
@@ -60,6 +65,7 @@ pub(super) async fn handle_create_session(
     acp: &Arc<AcpManager>,
     registry: &Arc<ProjectRegistry>,
     command_id: Option<String>,
+    bots: Option<&crate::bots::Bots>,
 ) -> WsReply {
     let parsed: CreateSessionPayload = match serde_json::from_value(payload.clone()) {
         Ok(p) => p,
@@ -112,6 +118,32 @@ pub(super) async fn handle_create_session(
             "create_session requires a non-empty `cwd`",
         );
     }
+    // A chat may run as a bot. The package is compiled now and carried on the
+    // session for its whole life: editing the bot later applies to the next
+    // chat, never to a turn already in flight.
+    let bot = match parsed
+        .bot_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+    {
+        Some(slug) => match bots {
+            Some(bots) => match bots.session_package(slug) {
+                Ok(package) => Some(package),
+                Err(error) => {
+                    return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
+                }
+            },
+            None => {
+                return WsReply::err(
+                    id,
+                    WsErrorCode::Unsupported,
+                    "BOT_STORE_UNAVAILABLE: this host has no bot directory",
+                )
+            }
+        },
+        None => None,
+    };
     // A project chat cannot start outside every registered project, and it
     // cannot start inside the quick-chat root. Desktop IPC and `/ws` share
     // this handler. An ephemeral warm session may use a host-chosen cwd that
@@ -189,6 +221,7 @@ pub(super) async fn handle_create_session(
                 additional_directories: parsed.additional_directories,
                 command_id,
                 quick_chat_id: prepared_quick.as_ref().map(|(chat_id, _)| chat_id.clone()),
+                bot,
                 ..Default::default()
             },
         )

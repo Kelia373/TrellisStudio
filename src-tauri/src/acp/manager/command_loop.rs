@@ -158,6 +158,8 @@ pub(super) async fn run_command_loop(
                 tool_allowlist,
                 quick_chat_id,
                 started_by,
+                bot,
+                instructions_in_config,
                 reply,
             } => {
                 let slot = reply_slot(reply);
@@ -174,6 +176,14 @@ pub(super) async fn run_command_loop(
                         .mcp_servers(mcp_servers)
                         .additional_directories(additional_directories);
                     let mut meta = profile.summarize_thinking.then(summarized_thinking_meta);
+                    // A bot's standing instructions go with the session: an
+                    // engine that takes a system-prompt append gets them here,
+                    // the rest get them ahead of the first prompt below.
+                    if let Some(bot) = &bot {
+                        if !instructions_in_config && profile.antigravity_system_prompt {
+                            meta = with_bot_instructions(meta, bot);
+                        }
+                    }
                     if let Some(allowlist) = &tool_allowlist {
                         meta = Some(with_headless_options(meta.unwrap_or_default(), allowlist));
                     }
@@ -195,6 +205,16 @@ pub(super) async fn run_command_loop(
                             let resolved =
                                 resolve_models(response.config_options.as_deref(), sent.legacy);
                             let session_id = SessionId::from(response.session_id);
+                            // An engine that took the instructions in its
+                            // `session/new` meta needs nothing more. The rest
+                            // get one fence ahead of their first user turn.
+                            if let Some(bot) = &bot {
+                                if !instructions_in_config && !profile.antigravity_system_prompt {
+                                    req_state
+                                        .lock()
+                                        .set_bot_preamble(&session_id.0, bot_preamble(bot));
+                                }
+                            }
                             // Story 8: the registration metadata is built once —
                             // durable sessions register immediately; ephemeral
                             // sessions stash it on the driver state so a later
@@ -781,6 +801,12 @@ pub(super) async fn run_command_loop(
                 };
                 let cancel_rx = handles.cancel_rx;
                 let mut idle_rx = handles.idle_rx;
+                // A bot-bound session's first prompt carries the standing
+                // instructions; the entry is taken, so later turns are plain.
+                let content = match driver_state.lock().take_bot_preamble(&session_id.0) {
+                    Some(preamble) => prepend_preamble(content, &preamble),
+                    None => content,
+                };
                 driver_state
                     .lock()
                     .set_active_turn_id(&session_id.0, turn_id.clone());

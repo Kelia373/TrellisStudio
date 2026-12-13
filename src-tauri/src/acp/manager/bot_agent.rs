@@ -1,0 +1,169 @@
+//! The OpenCode 2.x process a bot's chats run on.
+//!
+//! `OPENCODE_CONFIG_DIR` is process-level, so a bot's standing instructions and
+//! provider cannot be swapped per chat inside one process. The host therefore
+//! gives each bot its own OpenCode process, keyed by
+//! `(bot, provider, mcp posture)`:
+//!
+//! - every chat of one bot on one provider shares that process, which is what
+//!   the reviewer's rule allows;
+//! - a different bot, a different provider, or a background task that runs with
+//!   MCP off never shares it.
+//!
+//! The overlay guard lives in [`super::AcpManager::bot_overlays`] for exactly as
+//! long as the process: it is removed when the agent is detached, which drops
+//! the temporary directory. A bot edited while a process is running keeps that
+//! process on the old files; the next process reads the new ones.
+
+use std::collections::HashMap;
+
+use super::{AcpManager, AgentId};
+use crate::acp::api_providers::ApiProviders;
+use crate::acp::config::AgentConfig;
+use crate::acp::opencode_overlay::{self, ChannelOptions, OpenCodeOverlay};
+use crate::bots::{EngineKind, SessionPackage};
+use crate::secrets::SecretService;
+
+/// The process identity of a bot's OpenCode channel.
+#[must_use]
+pub(super) fn bot_agent_key(bot: &SessionPackage, disable_mcp: bool) -> String {
+    let provider = bot
+        .engine_binding
+        .provider_id
+        .as_deref()
+        .unwrap_or("none");
+    format!(
+        "bot:{provider}:{}:{}",
+        bot.slug,
+        if disable_mcp { "mcp-off" } else { "mcp-on" }
+    )
+}
+
+impl AcpManager {
+    /// The live agent for this bot, spawning it when there is none.
+    ///
+    /// Refusals are definite and named: an ACP-bound bot, a bot without a
+    /// provider, a host without a store, a provider without a key, or a host
+    /// without OpenCode 2.x all say why instead of starting a channel that
+    /// cannot work.
+    pub(super) async fn ensure_bot_agent(
+        &self,
+        bot: &SessionPackage,
+    ) -> Result<AgentId, String> {
+        if bot.engine_binding.kind != EngineKind::OpenCodeApi {
+            return Err("BOT_ENGINE_NOT_OPENCODE: this bot runs on an ACP agent".to_string());
+        }
+        let provider_id = bot
+            .engine_binding
+            .provider_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "BOT_PROVIDER_MISSING: this bot has no API provider".to_string())?
+            .to_string();
+        let key = bot_agent_key(bot, false);
+        // A spawn gets its own random agent id, so the reuse key cannot be the
+        // id: find the live process that was started for this key instead.
+        let candidates: Vec<(AgentId, String)> = self
+            .bot_overlays
+            .lock()
+            .iter()
+            .map(|(agent, entry)| (agent.clone(), entry.key.clone()))
+            .collect();
+        if let Some(agent) = reusable_agent(
+            candidates
+                .iter()
+                .map(|(agent, key)| (agent, key.as_str())),
+            &key,
+            |agent| self.agents.lock().contains_key(agent),
+        ) {
+            return Ok(agent);
+        }
+
+        let store = crate::web::store::global()
+            .ok_or_else(|| "BOT_STORE_UNAVAILABLE: this host has no data directory".to_string())?;
+        let providers = ApiProviders::new(store.as_ref(), SecretService::global());
+        let config = providers
+            .config_of(&provider_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("API_PROVIDER_NOT_FOUND: {provider_id}"))?;
+        let api_key = providers
+            .api_key_of(&provider_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("API_PROVIDER_KEY_MISSING: {provider_id}"))?;
+        let binary = crate::acp::opencode_version::probe_external_opencode_v2().ok_or_else(|| {
+            "OPENCODE_2_REQUIRED: install OpenCode 2.0 or newer to run this bot".to_string()
+        })?;
+
+        let overlay = OpenCodeOverlay::create_for_bot(
+            &std::env::temp_dir(),
+            opencode_overlay::user_config_dir().as_deref(),
+            &config,
+            &api_key,
+            ChannelOptions::default(),
+            Some(bot),
+        )
+        .map_err(|error| error.to_string())?;
+        let (variable, directory) = overlay.env();
+
+        let mut env = std::collections::HashMap::new();
+        env.insert(variable, directory);
+        let agent = AgentConfig {
+            config_id: Some(key.clone()),
+            name: format!("{} (OpenCode)", bot.name),
+            command: binary.display().to_string(),
+            args: vec!["acp".to_string()],
+            env,
+            allow_terminal: false,
+        };
+        let outcome = self.spawn(agent).await?;
+        log::info!(
+            "[bots] started OpenCode for bot {} on provider {provider_id}",
+            bot.slug
+        );
+        self.bot_overlays.lock().insert(
+            outcome.agent_id.clone(),
+            BotEntry {
+                key,
+                _overlay: overlay,
+            },
+        );
+        Ok(outcome.agent_id)
+    }
+
+    /// Drop the overlay of an agent that is going away: the guard removes its
+    /// directory, links included, and the user's own files stay untouched.
+    pub(super) fn forget_bot_overlay(&self, agent_id: &AgentId) {
+        self.bot_overlays.lock().remove(agent_id);
+    }
+}
+
+/// One live bot process: the reuse key it was started for, and the overlay
+/// whose guard owns its temporary config directory.
+pub(super) struct BotEntry {
+    pub(super) key: String,
+    /// Held, never read: its Drop removes the generated directory when the
+    /// process goes away.
+    pub(super) _overlay: OpenCodeOverlay,
+}
+
+/// The live agent started for `key`, if any: the entry must carry the key and
+/// its agent must still be registered.
+pub(super) fn reusable_agent<'a>(
+    entries: impl IntoIterator<Item = (&'a AgentId, &'a str)>,
+    key: &str,
+    is_live: impl Fn(&AgentId) -> bool,
+) -> Option<AgentId> {
+    entries
+        .into_iter()
+        .find(|(agent, candidate)| *candidate == key && is_live(agent))
+        .map(|(agent, _)| agent.clone())
+}
+
+/// The map the manager keeps: one entry per live bot process, keyed by the
+/// agent id the spawn actually allocated (never the reuse key).
+pub(super) type BotOverlays =
+    parking_lot::Mutex<HashMap<AgentId, BotEntry>>;
+
+#[cfg(test)]
+#[path = "bot_agent_tests.rs"]
+mod bot_agent_tests;

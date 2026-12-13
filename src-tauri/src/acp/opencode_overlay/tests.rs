@@ -128,3 +128,65 @@ fn opencode_2_is_required_and_1x_is_refused_with_the_found_version() {
         "an unparseable version is refused, not guessed"
     );
 }
+
+fn bot(instructions: &str, skills: Option<&std::path::Path>) -> crate::bots::SessionPackage {
+    crate::bots::SessionPackage {
+        slug: "dev".into(),
+        name: "Dev".into(),
+        instructions: instructions.into(),
+        memory_mode: crate::bots::MemoryMode::Trellis,
+        bot_dir: skills
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("/bots/dev")),
+        engine_binding: Default::default(),
+    }
+}
+
+#[test]
+fn a_bot_overlay_writes_the_managed_agents_file_and_links_its_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    let bot_dir = dir.path().join("bot");
+    std::fs::create_dir_all(bot_dir.join("skills/notes")).unwrap();
+    std::fs::write(bot_dir.join("skills/notes/SKILL.md"), "---\nname: Notes\n---\nbody").unwrap();
+    let package = bot("## Role\n\nKeep the docs true.", Some(&bot_dir));
+
+    let overlay = OpenCodeOverlay::create_for_bot(
+        dir.path(),
+        None,
+        &provider(),
+        "sk",
+        ChannelOptions::default(),
+        Some(&package),
+    )
+    .unwrap();
+
+    let agents = std::fs::read_to_string(overlay.config_dir().join(AGENTS_FILE)).unwrap();
+    assert_eq!(agents, "## Role\n\nKeep the docs true.");
+    assert!(overlay.config_dir().join("skills/notes/SKILL.md").is_file());
+    let config_dir = overlay.config_dir().to_path_buf();
+    drop(overlay);
+    assert!(!config_dir.exists(), "the overlay is gone");
+    assert!(
+        bot_dir.join("skills/notes/SKILL.md").is_file(),
+        "the user's skill survives"
+    );
+}
+
+#[test]
+fn a_bot_without_instructions_or_skills_adds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = bot("   ", None);
+
+    let overlay = OpenCodeOverlay::create_for_bot(
+        dir.path(),
+        None,
+        &provider(),
+        "sk",
+        ChannelOptions::default(),
+        Some(&package),
+    )
+    .unwrap();
+
+    assert!(!overlay.config_dir().join(AGENTS_FILE).exists());
+    assert!(!overlay.config_dir().join("skills").exists());
+}

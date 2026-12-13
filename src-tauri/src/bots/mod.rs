@@ -19,6 +19,7 @@
 
 mod files;
 mod instructions;
+pub mod memory;
 mod slug;
 mod types;
 
@@ -26,6 +27,8 @@ mod types;
 mod files_tests;
 #[cfg(test)]
 mod instructions_tests;
+#[cfg(test)]
+mod memory_tests;
 #[cfg(test)]
 mod slug_tests;
 #[cfg(test)]
@@ -51,6 +54,26 @@ pub const USER_MD: &str = "USER.md";
 pub const BOT_JSON: &str = "bot.json";
 /// The largest file the panel may write through `/bots`, in bytes.
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
+
+/// What a session bound to a bot carries: its compiled standing instructions
+/// and where its memory lives.
+///
+/// The delivery layer owns everything after this: an engine that accepts a
+/// system prompt gets it at `session/new`, one that does not gets it ahead of
+/// the first prompt, and the memory tools read and write [`SessionPackage::bot_dir`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPackage {
+    pub slug: String,
+    pub name: String,
+    /// The compiled package, as the preview shows it.
+    pub instructions: String,
+    pub memory_mode: MemoryMode,
+    /// The bot's own directory; the memory tools resolve `MEMORY.md` under it.
+    pub bot_dir: PathBuf,
+    /// Where the bot's engine runs. An `opencode-api` binding is what makes the
+    /// host start OpenCode 2.x itself, with an overlay instead of a prompt fence.
+    pub engine_binding: EngineBinding,
+}
 
 /// A refused bot request. The variant is the code a transport returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,6 +340,27 @@ impl Bots {
         let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
         let user_md = files::read(&self.root, &FileTarget::User)?.content;
         instructions::compile(&dir, &meta, Some(&user_md))
+    }
+
+    /// The package a session bound to this bot runs with.
+    ///
+    /// A read of the files only: the session is created from whatever the user
+    /// has saved now, and a later edit applies to the next session, never to a
+    /// turn already in flight.
+    pub fn session_package(&self, slug: &str) -> Result<SessionPackage, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
+        let user_md = files::read(&self.root, &FileTarget::User)?.content;
+        let preview = instructions::compile(&dir, &meta, Some(&user_md))?;
+        Ok(SessionPackage {
+            slug: slug.to_string(),
+            name: meta.name.clone(),
+            instructions: preview.instructions,
+            memory_mode: meta.memory_mode,
+            bot_dir: dir,
+            engine_binding: meta.engine_binding.clone(),
+        })
     }
 
     fn dir(&self, slug: &BotSlug) -> PathBuf {

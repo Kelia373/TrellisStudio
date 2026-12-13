@@ -65,6 +65,10 @@ struct SessionAuth {
     /// The child runs on a private session no client subscribes to. `None`:
     /// the session itself.
     card_session_id: Option<String>,
+    /// The bot this session runs as, when it is bound to one: the memory
+    /// tools answer against its directory, and only a `trellis`-memory bot is
+    /// offered them at all.
+    bot: Option<crate::bots::SessionPackage>,
 }
 
 /// The shared host plan server. Owns the listener thread + the per-session
@@ -252,6 +256,17 @@ impl HostPlanServer {
     /// `session/new` response arrives to bind it to the token.
     #[must_use]
     pub fn register_session(&self, agent_id: &str) -> (u16, String, String) {
+        self.register_session_for(agent_id, None)
+    }
+
+    /// [`Self::register_session`] for a chat bound to a bot. The package rides
+    /// the token, so the memory tools answer against that bot's files and an
+    /// unbound session is never offered them.
+    pub fn register_session_for(
+        &self,
+        agent_id: &str,
+        bot: Option<crate::bots::SessionPackage>,
+    ) -> (u16, String, String) {
         let token = Uuid::new_v4().to_string();
         let provisional_sid = Uuid::new_v4().to_string();
         {
@@ -265,6 +280,7 @@ impl HostPlanServer {
                     real_session_id: None,
                     reopen_pending: false,
                     card_session_id: None,
+                    bot,
                 },
             );
         }
@@ -627,6 +643,18 @@ impl HostPlanServer {
         if req.kind == FrameKind::DescribeComu {
             return comu::describe_comu_reply();
         }
+        if req.kind == FrameKind::BotMemory {
+            let Some(bot) = auth.bot.as_ref() else {
+                return FrameReply::err("this session is not bound to a bot");
+            };
+            let tool = req.bot_tool.unwrap_or_default();
+            let input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            return match crate::acp::host_mcp::bot_tools::memory_reply(bot, &tool, input, &today) {
+                Ok(value) => FrameReply::ok_with(value),
+                Err(error) => FrameReply::err(error),
+            };
+        }
 
         // The real session_id must be bound (post `session/new`). If not, the
         // agent called the tool before the session was created — shouldn't
@@ -779,6 +807,11 @@ impl HostPlanServer {
             }
             FrameKind::Describe => describe_reply(),
             FrameKind::DescribeComu => comu::describe_comu_reply(),
+            // Both are answered above, before the session-id binding check,
+            // because a bot's tools are described before `session/new` returns.
+            // Answered above, before the session-id binding check: the memory
+            // tools only need the token's bot, not a live session.
+            FrameKind::BotMemory => FrameReply::ok(),
             FrameKind::Comu => {
                 self.comu_call(
                     &real_session_id,

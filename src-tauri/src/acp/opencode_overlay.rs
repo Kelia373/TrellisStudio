@@ -24,6 +24,8 @@ use super::opencode_version::parse_opencode_major;
 
 /// The config file OpenCode reads from `OPENCODE_CONFIG_DIR`.
 const CONFIG_FILE: &str = "opencode.json";
+/// The managed standing instructions, read from the same directory.
+pub const AGENTS_FILE: &str = "AGENTS.md";
 /// The environment variable OpenCode resolves its config directory from.
 pub const CONFIG_DIR_ENV: &str = "OPENCODE_CONFIG_DIR";
 /// Never linked from the user's directory: the generated config replaces the
@@ -97,12 +99,28 @@ impl OpenCodeOverlay {
         api_key: &str,
         options: ChannelOptions,
     ) -> Result<Self, OverlayError> {
+        Self::create_for_bot(parent, base, provider, api_key, options, None)
+    }
+
+    /// [Self::create] for a bot: its compiled instructions become the managed
+    /// \AGENTS.md\ OpenCode reads from this directory, and its \skills/\ folder is
+    /// linked in beside it, so the standing instructions travel with the process
+    /// instead of being pasted ahead of the first prompt.
+    pub fn create_for_bot(
+        parent: &Path,
+        base: Option<&Path>,
+        provider: &ApiProviderConfig,
+        api_key: &str,
+        options: ChannelOptions,
+        bot: Option<&crate::bots::SessionPackage>,
+    ) -> Result<Self, OverlayError> {
         // A fresh directory per start: two sessions never share one config.
         let root = parent.join(format!("opencode-api-{}", uuid::Uuid::new_v4()));
         let config_dir = root.join("config");
         fs::create_dir_all(&config_dir)?;
         let overlay = Self { root, config_dir };
         overlay.link_assets(base)?;
+        overlay.write_bot_assets(bot)?;
         let config = provider_config(provider, api_key, options);
         let bytes = serde_json::to_vec_pretty(&config)
             .map_err(|error| OverlayError::Io(io::Error::other(error)))?;
@@ -151,6 +169,27 @@ impl OpenCodeOverlay {
             } else {
                 link_file(&entry.path(), &target)?;
             }
+        }
+        Ok(())
+    }
+
+    /// The bot's own assets, managed by the host: its compiled standing
+    /// instructions as `AGENTS.md` (OpenCode reads it from this directory), and
+    /// its `skills/` folder linked in beside it. A bot without instructions
+    /// writes nothing, so an empty page never hides a project's own file.
+    fn write_bot_assets(&self, bot: Option<&crate::bots::SessionPackage>) -> Result<(), OverlayError> {
+        let Some(bot) = bot else {
+            return Ok(());
+        };
+        if !bot.instructions.trim().is_empty() {
+            crate::acp::atomic_file::replace(
+                &self.config_dir.join(AGENTS_FILE),
+                bot.instructions.as_bytes(),
+            )?;
+        }
+        let skills = bot.bot_dir.join("skills");
+        if skills.is_dir() {
+            link_dir(&skills, &self.config_dir.join("skills"))?;
         }
         Ok(())
     }

@@ -467,3 +467,14 @@ fn reapable_needs_no_evidence_and_a_whole_quiet_window() {
     let busy = state.activity(1);
     assert!(!busy.is_reapable(Instant::now() + Duration::from_secs(3600), window));
 }
+
+#[test]
+fn a_bot_preamble_is_sent_exactly_once() {
+    let mut state = DriverState::new();
+
+    state.set_bot_preamble("s-1", "instructions".to_string());
+
+    assert_eq!(state.take_bot_preamble("s-1").as_deref(), Some("instructions"));
+    assert_eq!(state.take_bot_preamble("s-1"), None);
+    assert_eq!(state.take_bot_preamble("s-2"), None, "another session has none");
+}
