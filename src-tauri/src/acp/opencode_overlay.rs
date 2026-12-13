@@ -315,6 +315,14 @@ pub fn mcp_config(
         }
         let mut entry = Map::new();
         let mut complete = true;
+        // The vault owner the Encrypt flow used: the registry id, falling back
+        // to the name for a client that has not adopted ids.
+        let owner = server
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(name);
         match server.get("command").and_then(Value::as_str) {
             Some(command) if !command.trim().is_empty() => {
                 let mut argv = vec![json!(command)];
@@ -324,7 +332,7 @@ pub fn mcp_config(
                 entry.insert("type".into(), json!("local"));
                 entry.insert("command".into(), Value::Array(argv));
                 if let Some(env) = server.get("env") {
-                    match expand_pairs(name, env, lookup) {
+                    match expand_pairs(owner, env, lookup) {
                         Some(env) => {
                             entry.insert("environment".into(), env);
                         }
@@ -339,7 +347,7 @@ pub fn mcp_config(
                 entry.insert("type".into(), json!("remote"));
                 entry.insert("url".into(), json!(url));
                 if let Some(headers) = server.get("headers") {
-                    match expand_pairs(name, headers, lookup) {
+                    match expand_pairs(owner, headers, lookup) {
                         Some(headers) => {
                             entry.insert("headers".into(), headers);
                         }

@@ -103,13 +103,10 @@ impl AcpManager {
             Some(opencode_overlay::mcp_config(
                 &selected_servers(store.as_ref(), &bot.mcp_server_ids),
                 &|owner, name| {
-                    // Vault first, then the host environment: the order the
-                    // probe uses, so an encrypted entry keeps working here.
-                    SecretService::global()
-                        .resolve(crate::secrets::SecretScope::Mcp, owner, name)
-                        .ok()
-                        .flatten()
-                        .or_else(|| std::env::var(name).ok())
+                    // The same resolution the probe uses: the vault under the
+                    // server id (or its name), then `mcp:global`, then the host
+                    // environment.
+                    crate::acp::mcp_probe::vars::lookup(&SecretService::global(), owner, name)
                 },
             ))
         };

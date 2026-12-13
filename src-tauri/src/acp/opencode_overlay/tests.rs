@@ -235,8 +235,8 @@ fn environment_and_headers_references_expand_from_the_lookup() {
     ];
     let lookup = |owner: &str, name: &str| -> Option<String> {
         match (owner, name) {
-            ("docs", "DOCS_TOKEN") => Some("vault-docs".to_string()),
-            ("remote", "REMOTE_TOKEN") => Some("vault-remote".to_string()),
+            ("s1", "DOCS_TOKEN") => Some("vault-docs".to_string()),
+            ("s2", "REMOTE_TOKEN") => Some("vault-remote".to_string()),
             _ => None,
         }
     };
@@ -262,4 +262,38 @@ fn a_server_with_a_reference_that_cannot_be_resolved_is_left_out_whole() {
 
     assert!(mcp.get("docs").is_none(), "a half-expanded server is not written");
     assert!(mcp.get("fine").is_some(), "the others still are");
+}
+
+#[test]
+fn a_server_owned_by_its_id_reads_the_key_the_encrypt_flow_saved() {
+    let servers = vec![serde_json::json!({
+        "id": "srv-1",
+        "name": "Docs",
+        "command": "npx",
+        "env": { "TOKEN": "${DOCS_TOKEN}" }
+    })];
+    // The lookup only holds the id owner, as the store does after Encrypt.
+    let lookup = |owner: &str, name: &str| -> Option<String> {
+        (owner == "srv-1" && name == "DOCS_TOKEN").then(|| "from-vault".to_string())
+    };
+
+    let mcp = mcp_config(&servers, &lookup);
+
+    assert_eq!(mcp["Docs"]["environment"]["TOKEN"], serde_json::json!("from-vault"));
+}
+
+#[test]
+fn a_server_without_an_id_falls_back_to_its_name_as_the_owner() {
+    let servers = vec![serde_json::json!({
+        "name": "Docs",
+        "command": "npx",
+        "env": { "TOKEN": "${DOCS_TOKEN}" }
+    })];
+    let lookup = |owner: &str, name: &str| -> Option<String> {
+        (owner == "Docs" && name == "DOCS_TOKEN").then(|| "by-name".to_string())
+    };
+
+    let mcp = mcp_config(&servers, &lookup);
+
+    assert_eq!(mcp["Docs"]["environment"]["TOKEN"], serde_json::json!("by-name"));
 }
