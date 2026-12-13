@@ -164,7 +164,7 @@
     "git-routes": {
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
-        "src/renderer/lib/web-server-api.ts": "f2b5972eff90270289f7fe5b96ab87b25f571a7d",
+        "src/renderer/lib/web-server-api.ts": "fcb09c4ef11d498c6a0e5b8cd7d24899ad9a9654",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [

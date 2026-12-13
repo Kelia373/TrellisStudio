@@ -45,6 +45,7 @@ import type {
   WorktreeInfo,
   WorktreeProgressEvent
 } from '@shared/types/worktree.types'
+import type { ApiProviderView, ChannelReadiness, SaveApiProviderInput } from './api-providers'
 import {
   bodyToResult,
   getJson,
@@ -632,6 +633,25 @@ export const webServerSecrets = {
   },
   delete(scope: string, owner: string, name: string): Promise<IpcResult<void>> {
     return postJson<void>('/secrets/delete', { scope, owner, name })
+  }
+}
+
+/**
+ * The experimental model channel's providers (`/api-providers`): the list, a
+ * save, a delete and a readiness check. A reply never carries a key.
+ */
+export const webServerApiProviders = {
+  list(): Promise<IpcResult<ApiProviderView[]>> {
+    return getJson<ApiProviderView[]>('/api-providers')
+  },
+  save(input: SaveApiProviderInput): Promise<IpcResult<ApiProviderView>> {
+    return postJson<ApiProviderView>('/api-providers', input)
+  },
+  remove(id: string): Promise<IpcResult<void>> {
+    return postJson<void>('/api-providers/delete', { id })
+  },
+  verify(providerId: string): Promise<IpcResult<ChannelReadiness>> {
+    return postJson<ChannelReadiness>('/api-providers/verify', { providerId })
   }
 }
 

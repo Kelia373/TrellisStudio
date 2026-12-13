@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const { tauriRef } = vi.hoisted(() => ({ tauriRef: { current: false } }))
 
 vi.mock('@/lib/tauri-runtime', () => ({ isTauriContext: () => tauriRef.current }))
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@/lib/api-providers', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/api-providers')>('@/lib/api-providers')
+  return { ...actual, listApiProviders: vi.fn(async () => ({ ok: true, data: [] })) }
+})
 
 import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { ExperimentalSection, TRY_RUNE_URL } from '../experimental-section'
@@ -94,5 +99,16 @@ describe('ExperimentalSection', () => {
     await waitFor(() =>
       expect(useAppSettingsStore.getState().settings.experimentalApiViaOpenCode).toBe(true)
     )
+    // On, the panel appears below the switches.
+    expect(await screen.findByText('No API providers')).toBeTruthy()
+    useAppSettingsStore.getState().updateSetting('experimentalApiViaOpenCode', false)
+  })
+
+  it('shows no provider panel while the experiment is off', async () => {
+    mockHealth({ status: 'ok', runeClient: false })
+    renderSection()
+    expect(await screen.findByText('Features')).toBeTruthy()
+    expect(screen.queryByText('No API providers')).toBeNull()
+    expect(screen.queryByText(/providers?$/)).toBeNull()
   })
 })
