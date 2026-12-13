@@ -322,5 +322,24 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^(\d+)y ago$/,
     replace: (_, n) => `${n} 年前`
+  },
+  // A server an already-initialized agent cannot use (MCP settings).
+  {
+    regex:
+      /^(.+) cannot use an (HTTP|SSE) server, so a new chat on (it|them) starts without this server\.$/,
+    replace: (_, who, transport, pronoun) =>
+      `${who} 无法使用 ${transport} 服务器，因此在${pronoun === 'it' ? '它' : '它们'}上新建的会话不会包含此服务器。`
+  },
+  {
+    regex: /^(\d+) bots$/,
+    replace: (_, n) => `${n} 个机器人`
+  },
+  {
+    regex: /^(\d+) providers$/,
+    replace: (_, n) => `${n} 个提供商`
+  },
+  {
+    regex: /^Found (\d+) models$/,
+    replace: (_, n) => `找到 ${n} 个模型`
   }
 ]
