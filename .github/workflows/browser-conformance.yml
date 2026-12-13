@@ -16,14 +16,22 @@ name: Browser Conformance
 # ready_for_review with no new push.
 
 on:
+  # PRs run the conformance suite only when the conformance harness or the
+  # browser host it drives changes; everything else covered `src-tauri/**`
+  # (which used to run three platforms on every Rust change) is already tested
+  # by `pr-validation.yml`'s `Rust Checks`. A change that needs it on a branch
+  # can be dispatched by hand, and `release.yml` calls it through `workflow_call`.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, develop, dev]
     paths:
-      - "src-tauri/**"
+      - "src-tauri/tests/browser_conformance/**"
+      - "src-tauri/src/browser_automation/**"
+      - "src-tauri/src/browser_host/**"
       - ".github/workflows/browser-conformance.yml"
       - ".github/workflows/browser-conformance-run.yml"
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -5,12 +5,10 @@ name: Thermo Review
 # secrets.ANTHROPIC_API_KEY_2 when the first key is missing or refused.
 
 on:
-  pull_request:
-    branches: [dev]
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 
 concurrency:
-  group: thermo-review-${{ github.event.pull_request.number }}
+  group: thermo-review-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions:

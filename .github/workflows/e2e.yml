@@ -7,34 +7,30 @@ name: E2E
 #
 # It runs the ACP lifecycle specs (agent-survival, crash-recovery, elicitation,
 # switch-responsiveness, web-reopen-live-turn-tool-cards) and the automation
-# canvas specs (automation-canvas-edit, automation-run-overlay) on pull requests
-# that change ACP, relay, automation or e2e files, and daily for every other
-# change. Dispatch it by hand with a `specs` input to run other specs. The mobile
+# canvas specs (automation-canvas-edit, automation-run-overlay) on a pull
+# request that changes the chat transport, the ACP store or the server routes it
+# drives, on every push to `main`, and daily for every other change. Dispatch it
+# by hand with a `specs` input to run other specs. The mobile
 # layout specs fail on CI today and stay out of the default list (issue #1343).
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
     branches: [main, develop, dev]
+    # A PR runs the Playwright e2e only when the chat transport, the ACP store or
+    # the server routes it drives change; a merge to main and a dispatch still
+    # run the whole list.
     paths:
       - '.github/workflows/e2e.yml'
       - 'tests/e2e/**'
-      - 'src-tauri/src/acp/**'
-      - 'src-tauri/src/web/**'
-      - 'src/shared/types/web-protocol.types.ts'
-      - 'src/renderer/lib/acp-*'
+      - 'src-tauri/src/acp/manager/**'
+      - 'src-tauri/src/web/ws/**'
       - 'src/renderer/lib/acp-transport/**'
       - 'src/renderer/stores/acp-store/**'
       - 'src/renderer/stores/acp-store.ts'
-      - 'src/renderer/components/chat/**'
-      - 'src/renderer/components/automations/**'
-      - 'src-tauri/src/automation/**'
-      - 'src/shared/types/automation.types.ts'
-      - 'src/renderer/lib/automation-*'
-      - 'src-tauri/src/server_main.rs'
-      - 'src-tauri/build.rs'
-      - 'canvas/figcraft.pin'
-      - 'scripts/canvas/**'
+      - 'src/shared/types/web-protocol.types.ts'
+  push:
+    branches: [main]
   schedule:
     - cron: '0 19 * * *'
   workflow_dispatch:
