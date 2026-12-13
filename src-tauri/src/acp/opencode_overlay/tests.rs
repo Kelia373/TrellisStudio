@@ -1,0 +1,130 @@
+//! The overlay: one generated config with the provider and its key, the user's
+//! assets linked in read-only, and nothing left behind when it drops.
+
+use std::fs;
+
+use serde_json::json;
+
+use super::super::api_providers::ApiProviderKind;
+use super::*;
+
+fn provider() -> ApiProviderConfig {
+    ApiProviderConfig {
+        id: "apip-1".into(),
+        name: "Relay".into(),
+        kind: ApiProviderKind::OpenAiCompatible,
+        base_url: "https://api.example.com/v1".into(),
+        models: vec!["gpt-5".into(), "gpt-5-mini".into()],
+        default_model: Some("gpt-5".into()),
+        enabled: true,
+    }
+}
+
+#[test]
+fn the_generated_config_names_the_provider_its_endpoint_and_its_key() {
+    let value = provider_config(&provider(), "sk-live", ChannelOptions::default());
+
+    assert_eq!(value["$schema"], json!("https://opencode.ai/config.json"));
+    assert_eq!(value["provider"]["apip-1"]["npm"], json!("@ai-sdk/openai-compatible"));
+    assert_eq!(value["provider"]["apip-1"]["name"], json!("Relay"));
+    assert_eq!(
+        value["provider"]["apip-1"]["options"],
+        json!({ "baseURL": "https://api.example.com/v1", "apiKey": "sk-live" })
+    );
+    assert_eq!(value["provider"]["apip-1"]["models"]["gpt-5"]["name"], json!("gpt-5"));
+    assert!(value.get("mcp").is_none(), "MCP is left at the user's default");
+}
+
+#[test]
+fn a_background_task_gets_an_explicitly_empty_mcp_list() {
+    let value = provider_config(&provider(), "sk", ChannelOptions { disable_mcp: true });
+    assert_eq!(value["mcp"], json!({}));
+}
+
+#[test]
+fn an_anthropic_provider_uses_the_anthropic_plugin() {
+    let mut config = provider();
+    config.kind = ApiProviderKind::Anthropic;
+    let value = provider_config(&config, "sk", ChannelOptions::default());
+    assert_eq!(value["provider"]["apip-1"]["npm"], json!("@ai-sdk/anthropic"));
+}
+
+#[test]
+fn the_overlay_writes_its_config_and_reports_the_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = OpenCodeOverlay::create(dir.path(), None, &provider(), "sk-live", ChannelOptions::default()).unwrap();
+
+    let config = overlay.config_dir().join("opencode.json");
+    assert!(config.is_file(), "the config is written");
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    assert_eq!(written["provider"]["apip-1"]["options"]["apiKey"], json!("sk-live"));
+
+    let (name, value) = overlay.env();
+    assert_eq!(name, CONFIG_DIR_ENV);
+    assert_eq!(value, overlay.config_dir().display().to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&config).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the key file is owner-only");
+    }
+}
+
+#[test]
+fn the_users_own_assets_are_linked_in_but_their_config_and_auth_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    fs::create_dir_all(base.join("plugin")).unwrap();
+    fs::write(base.join("opencode.json"), "{}").unwrap();
+    fs::write(base.join("auth.json"), "{}").unwrap();
+    fs::write(base.join("AGENTS.md"), "mine").unwrap();
+
+    let overlay = OpenCodeOverlay::create(dir.path(), Some(&base), &provider(), "sk", ChannelOptions::default()).unwrap();
+
+    // Our config is ours, not the user's empty one.
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(overlay.config_dir().join("opencode.json")).unwrap()).unwrap();
+    assert_eq!(written["provider"]["apip-1"]["name"], json!("Relay"));
+    assert!(!overlay.config_dir().join("auth.json").exists(), "no credential copied");
+    assert!(overlay.config_dir().join("plugin").exists(), "plugins still apply");
+    assert!(overlay.config_dir().join("AGENTS.md").exists(), "their agent notes still apply");
+}
+
+#[test]
+fn dropping_the_overlay_removes_it_and_leaves_the_users_directory_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    fs::create_dir_all(base.join("plugin")).unwrap();
+    fs::write(base.join("AGENTS.md"), "mine").unwrap();
+    let root = dir.path().join("runs");
+
+    let overlay = OpenCodeOverlay::create(&root, Some(&base), &provider(), "sk", ChannelOptions::default()).unwrap();
+    let temp = overlay.config_dir().to_path_buf();
+    assert!(temp.join("opencode.json").is_file());
+
+    drop(overlay);
+
+    assert!(!temp.exists(), "the temporary directory is gone");
+    assert!(base.join("AGENTS.md").is_file(), "the user's file was never removed");
+    assert!(base.join("plugin").is_dir(), "and neither was their directory");
+}
+
+#[test]
+fn opencode_2_is_required_and_1x_is_refused_with_the_found_version() {
+    assert!(require_opencode_v2("2.0.25").is_ok());
+    assert!(require_opencode_v2("v2.1.0").is_ok());
+    assert!(require_opencode_v2("opencode 2.0.3").is_ok());
+
+    let error = require_opencode_v2("1.9.4").unwrap_err();
+    assert_eq!(error.code(), "OPENCODE_2_REQUIRED");
+    let shown = error.to_string();
+    assert!(shown.contains("1.9.4"), "{shown}");
+    assert!(shown.contains("2.0 or newer"), "{shown}");
+
+    assert_eq!(
+        require_opencode_v2("").unwrap_err().code(),
+        "OPENCODE_2_REQUIRED",
+        "an unparseable version is refused, not guessed"
+    );
+}

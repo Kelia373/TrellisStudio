@@ -1,0 +1,343 @@
+//! A throwaway `OPENCODE_CONFIG_DIR` that adds one API provider to OpenCode 2.x.
+//!
+//! The user's own OpenCode install keeps its config. The channel runs OpenCode
+//! against a temporary directory instead: it holds a generated `opencode.json`
+//! naming the provider and its key (read from the vault at this moment), and
+//! links the user's other on-disk assets in read-only so their local settings,
+//! plugins and agent files still apply. The generated file is the only copy of
+//! the key, it is written owner-only, and [`OpenCodeOverlay::drop`] removes the
+//! whole directory, so a finished session leaves no plaintext behind.
+//!
+//! Version gate: this channel targets OpenCode `>= 2.0` only. A 1.x install is
+//! refused with [`OverlayError::UnsupportedVersion`] rather than run in a
+//! second, untested mode — the caller offers an upgrade or the built-in catalog
+//! install instead.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+use super::api_providers::ApiProviderConfig;
+use super::opencode_version::parse_opencode_major;
+
+/// The config file OpenCode reads from `OPENCODE_CONFIG_DIR`.
+const CONFIG_FILE: &str = "opencode.json";
+/// The environment variable OpenCode resolves its config directory from.
+pub const CONFIG_DIR_ENV: &str = "OPENCODE_CONFIG_DIR";
+/// Never linked from the user's directory: the generated config replaces the
+/// first, and the second is a credential the overlay has no use for.
+const SKIPPED_ENTRIES: [&str; 2] = [CONFIG_FILE, "auth.json"];
+
+/// The OpenCode major version this channel runs.
+pub const SUPPORTED_MAJOR: u64 = 2;
+
+#[derive(Debug)]
+pub enum OverlayError {
+    /// The installed OpenCode is not 2.x; the text is the version it reported.
+    UnsupportedVersion(String),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for OverlayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedVersion(version) => write!(
+                f,
+                "opencode_2_required: this channel needs OpenCode {SUPPORTED_MAJOR}.0 or newer, found {version}"
+            ),
+            Self::Io(error) => write!(f, "opencode overlay: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for OverlayError {}
+
+impl From<io::Error> for OverlayError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl OverlayError {
+    /// The stable wire code a caller returns.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnsupportedVersion(_) => "OPENCODE_2_REQUIRED",
+            Self::Io(_) => "OPENCODE_OVERLAY_FAILED",
+        }
+    }
+}
+
+/// What one channel start needs beyond the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChannelOptions {
+    /// A background, lightweight task: pass `mcp: {}` so OpenCode starts no
+    /// stdio MCP server of its own for work that cannot use one.
+    pub disable_mcp: bool,
+}
+
+/// The temporary config directory, removed when this value drops.
+pub struct OpenCodeOverlay {
+    root: PathBuf,
+    config_dir: PathBuf,
+}
+
+impl OpenCodeOverlay {
+    /// Build the isolated directory for `provider`. `base` is the user's own
+    /// OpenCode config directory when it exists; its assets are linked in.
+    ///
+    /// The key is written only here, owner-only, and removed with the directory.
+    pub fn create(
+        parent: &Path,
+        base: Option<&Path>,
+        provider: &ApiProviderConfig,
+        api_key: &str,
+        options: ChannelOptions,
+    ) -> Result<Self, OverlayError> {
+        // A fresh directory per start: two sessions never share one config.
+        let root = parent.join(format!("opencode-api-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("config");
+        fs::create_dir_all(&config_dir)?;
+        let overlay = Self { root, config_dir };
+        overlay.link_assets(base)?;
+        let config = provider_config(provider, api_key, options);
+        let bytes = serde_json::to_vec_pretty(&config)
+            .map_err(|error| OverlayError::Io(io::Error::other(error)))?;
+        // Owner-only: this file holds the key.
+        crate::acp::atomic_file::replace_private(&overlay.config_dir.join(CONFIG_FILE), &bytes)?;
+        log::info!(
+            "[opencode-overlay] isolated config for provider {} ({}), mcp {}",
+            provider.id,
+            provider.base_url,
+            if options.disable_mcp { "off" } else { "on" }
+        );
+        Ok(overlay)
+    }
+
+    /// The directory to point `OPENCODE_CONFIG_DIR` at.
+    #[must_use]
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    /// The one environment entry a channel start adds.
+    #[must_use]
+    pub fn env(&self) -> (String, String) {
+        (
+            CONFIG_DIR_ENV.to_string(),
+            self.config_dir().display().to_string(),
+        )
+    }
+
+    /// Link the user's own assets in, read-only, so their local OpenCode setup
+    /// still applies. Their `opencode.json` and `auth.json` stay out.
+    fn link_assets(&self, base: Option<&Path>) -> Result<(), OverlayError> {
+        let Some(base) = base.filter(|base| base.is_dir()) else {
+            return Ok(());
+        };
+        for entry in fs::read_dir(base)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if SKIPPED_ENTRIES.iter().any(|skipped| *skipped == name) {
+                continue;
+            }
+            let target = self.config_dir.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                link_dir(&entry.path(), &target)?;
+            } else {
+                link_file(&entry.path(), &target)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OpenCodeOverlay {
+    fn drop(&mut self) {
+        // The links are links: removing the tree removes them, never the user's
+        // files they point at.
+        if let Err(error) = fs::remove_dir_all(&self.root) {
+            log::warn!(
+                "[opencode-overlay] could not remove {}: {}",
+                self.root.display(),
+                error.kind()
+            );
+        }
+    }
+}
+
+/// A directory link. Windows gets a junction (no privilege needed); Unix a
+/// symlink.
+fn link_dir(source: &Path, target: &Path) -> Result<(), OverlayError> {
+    #[cfg(windows)]
+    {
+        crate::junction::create_junction(source, target).map_err(|error| {
+            OverlayError::Io(io::Error::other(format!(
+                "could not link {}: {error}",
+                source.display()
+            )))
+        })
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(source, target)?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (source, target);
+        Ok(())
+    }
+}
+
+/// A file entry. A file symlink needs a privilege Windows may not grant, so the
+/// file is copied instead; both copies are removed with the overlay.
+fn link_file(source: &Path, target: &Path) -> Result<(), OverlayError> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(source, target)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::copy(source, target)?;
+        Ok(())
+    }
+}
+
+/// The `opencode.json` body for one API provider.
+#[must_use]
+pub fn provider_config(
+    provider: &ApiProviderConfig,
+    api_key: &str,
+    options: ChannelOptions,
+) -> Value {
+    let mut models = Map::new();
+    for model in &provider.models {
+        models.insert(model.clone(), json!({ "name": model }));
+    }
+    let mut entry = Map::new();
+    entry.insert("npm".into(), json!(provider.kind.opencode_npm()));
+    entry.insert("name".into(), json!(provider.name));
+    entry.insert(
+        "options".into(),
+        json!({ "baseURL": provider.base_url, "apiKey": api_key }),
+    );
+    if !models.is_empty() {
+        entry.insert("models".into(), Value::Object(models));
+    }
+    let mut config = Map::new();
+    config.insert("$schema".into(), json!("https://opencode.ai/config.json"));
+    config.insert(
+        "provider".into(),
+        json!({ provider.id.clone(): Value::Object(entry) }),
+    );
+    if options.disable_mcp {
+        // An explicit empty map: a background task runs no MCP server at all.
+        config.insert("mcp".into(), json!({}));
+    }
+    Value::Object(config)
+}
+
+/// Refuse anything but OpenCode 2.x. The text is `opencode --version`'s output.
+pub fn require_opencode_v2(version_output: &str) -> Result<(), OverlayError> {
+    match parse_opencode_major(version_output) {
+        Some(major) if major == SUPPORTED_MAJOR => Ok(()),
+        _ => Err(OverlayError::UnsupportedVersion(
+            version_output.trim().to_string(),
+        )),
+    }
+}
+
+/// Build the overlay for one provider after refusing a non-2.x install.
+pub fn prepare(
+    parent: &Path,
+    base: Option<&Path>,
+    provider: &ApiProviderConfig,
+    api_key: &str,
+    version_output: &str,
+    options: ChannelOptions,
+) -> Result<OpenCodeOverlay, OverlayError> {
+    require_opencode_v2(version_output)?;
+    OpenCodeOverlay::create(parent, base, provider, api_key, options)
+}
+
+/// Why a channel could not be built, in the codes the panel shows.
+#[derive(Debug)]
+pub enum ChannelError {
+    /// No such provider in the list.
+    NotFound(String),
+    /// The provider has no stored key.
+    KeyMissing(String),
+    /// The install is missing or not 2.x.
+    Version(String),
+    Overlay(OverlayError),
+}
+
+impl std::fmt::Display for ChannelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(id) => write!(f, "api_provider_not_found:{id}"),
+            Self::KeyMissing(id) => write!(f, "api_provider_key_missing:{id}"),
+            Self::Version(detail) => write!(f, "OPENCODE_2_REQUIRED: {detail}"),
+            Self::Overlay(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ChannelError {}
+
+impl ChannelError {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound(_) => "API_PROVIDER_NOT_FOUND",
+            Self::KeyMissing(_) => "API_PROVIDER_KEY_MISSING",
+            Self::Version(_) => "OPENCODE_2_REQUIRED",
+            Self::Overlay(error) => error.code(),
+        }
+    }
+}
+
+/// The user's own OpenCode config directory, when it exists. The overlay links
+/// its assets in and never writes to it.
+#[must_use]
+pub fn user_config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    let dir = base?.join("opencode");
+    dir.is_dir().then_some(dir)
+}
+
+/// Build a channel for a stored provider: its config, its key from the vault,
+/// and an isolated config directory the caller keeps for the session's lifetime.
+pub fn start(
+    parent: &Path,
+    base: Option<&Path>,
+    providers: &super::api_providers::ApiProviders<'_>,
+    provider_id: &str,
+    version_output: &str,
+    options: ChannelOptions,
+) -> Result<OpenCodeOverlay, ChannelError> {
+    let config = providers
+        .config_of(provider_id)
+        .map_err(|error| ChannelError::Overlay(OverlayError::Io(io::Error::other(error.to_string()))))?
+        .ok_or_else(|| ChannelError::NotFound(provider_id.to_string()))?;
+    let api_key = providers
+        .api_key_of(provider_id)
+        .map_err(|error| ChannelError::Overlay(OverlayError::Io(io::Error::other(error.to_string()))))?
+        .ok_or_else(|| ChannelError::KeyMissing(provider_id.to_string()))?;
+    prepare(parent, base, &config, &api_key, version_output, options)
+        .map_err(ChannelError::Overlay)
+}
+
+#[cfg(test)]
+mod tests;

@@ -177,5 +177,12 @@ pub(crate) fn probe_external_opencode_v2() -> Option<PathBuf> {
     None
 }
 
+/// The version text an installed OpenCode 2 reports, or `None` when this host
+/// has no 2.x binary. The channel gate reads it before building an overlay.
+pub(crate) fn installed_v2_version() -> Option<String> {
+    let path = probe_external_opencode_v2()?;
+    read_version(&path).ok()
+}
+
 #[cfg(test)]
 mod tests;
