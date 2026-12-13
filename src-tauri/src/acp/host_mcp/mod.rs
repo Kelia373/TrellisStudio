@@ -21,6 +21,7 @@
 //! pure `rmcp` + tokio, works on both binaries.
 
 pub mod automation_tools;
+pub mod bot_tools;
 pub mod bridge;
 pub mod canvas;
 pub mod canvas_budget;
@@ -39,6 +40,8 @@ pub mod worker_chats;
 
 #[cfg(test)]
 mod automation_tools_tests;
+#[cfg(test)]
+mod bot_tools_tests;
 #[cfg(test)]
 mod comu_tools_tests;
 #[cfg(test)]
@@ -82,6 +85,10 @@ pub const ENV_PORT: &str = "TERMUL_PLAN_PORT";
 pub const ENV_TOKEN: &str = "TERMUL_PLAN_TOKEN";
 pub const ENV_SESSION_ID: &str = "TERMUL_PLAN_SESSION_ID";
 pub const ENV_AGENT_ID: &str = "TERMUL_PLAN_AGENT_ID";
+/// `1` when the session is bound to a bot that keeps its memory in Trellis:
+/// the child then lists `bot_memory_save` / `bot_memory_forget`. Set at spawn
+/// rather than fetched, so the child never waits on the parent to start.
+pub const ENV_BOT_MEMORY: &str = "TERMUL_PLAN_BOT_MEMORY";
 
 /// Opens the session `instructions`: names the host tools an agent should
 /// reach for. Claude Code defers MCP tools behind tool search and shows only
@@ -237,6 +244,9 @@ pub enum FrameKind {
     DescribeComu,
     /// A `comu_*` local Computer Use tool call forwarded to `crate::comu::dispatch`.
     Comu,
+    /// A `bot_memory_*` call, answered by `crate::bots::memory` for the
+    /// calling session's bot.
+    BotMemory,
 }
 
 /// One option the agent offers in an `ask_user` question.
@@ -462,6 +472,12 @@ pub struct FrameRequest {
     /// Raw JSON object arguments of a `Comu` frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comu_input: Option<serde_json::Value>,
+    /// The `bot_memory_*` tool a `BotMemory` frame calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_tool: Option<String>,
+    /// Raw JSON object arguments of a `BotMemory` frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_input: Option<serde_json::Value>,
 }
 
 /// Parent reply frame (one per connection). `result` carries the browser

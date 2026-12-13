@@ -111,6 +111,7 @@ fn every_host_tool_input_schema_types_its_array_items() {
         token,
         session_id: provisional,
         agent_id: "agent-1".to_string(),
+            bot_memory: false,
     }));
 
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -142,4 +143,24 @@ fn every_host_tool_input_schema_types_its_array_items() {
         bad.extend(found.into_iter().map(|path| format!("{name}: {path}")));
     }
     assert!(bad.is_empty(), "arrays without typed items: {bad:#?}");
+}
+
+#[test]
+fn a_bot_bound_session_lists_the_memory_tools_and_a_plain_one_does_not() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (bot_memory, expected) in [(true, 2_usize), (false, 0)] {
+        let tools = runtime.block_on(list_tools(ChildConfig {
+            port: 9,
+            token: "tok".into(),
+            session_id: "sess".into(),
+            agent_id: "agent".into(),
+            bot_memory,
+        }));
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .filter(|name| name.starts_with("bot_memory_"))
+            .collect();
+        assert_eq!(names.len(), expected, "{names:?}");
+    }
 }

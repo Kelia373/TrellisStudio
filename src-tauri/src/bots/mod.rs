@@ -19,6 +19,7 @@
 
 mod files;
 mod instructions;
+pub mod memory;
 mod slug;
 mod types;
 
@@ -26,6 +27,8 @@ mod types;
 mod files_tests;
 #[cfg(test)]
 mod instructions_tests;
+#[cfg(test)]
+mod memory_tests;
 #[cfg(test)]
 mod slug_tests;
 #[cfg(test)]

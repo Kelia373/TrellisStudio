@@ -144,6 +144,8 @@ fn title_frame_round_trips_with_kind_and_title() {
         send_to_chat: None,
         comu_tool: None,
         comu_input: None,
+        bot_tool: None,
+        bot_input: None,
     };
     let value = serde_json::to_value(&frame).unwrap();
     assert_eq!(value["kind"], "set_title");
@@ -479,6 +481,8 @@ fn title_frame_carries_the_optional_branch_slug() {
         send_to_chat: None,
         comu_tool: None,
         comu_input: None,
+        bot_tool: None,
+        bot_input: None,
     };
     let value = serde_json::to_value(&frame).unwrap();
     assert_eq!(value["branch"], "fix-login");
@@ -513,4 +517,30 @@ fn set_title_input_branch_is_optional_in_the_schema() {
         .unwrap_or_default();
     assert!(required.contains(&"title"), "{required:?}");
     assert!(!required.contains(&"branch"), "{required:?}");
+}
+
+#[test]
+fn the_memory_tools_are_offered_only_to_a_bot_that_keeps_its_memory_here() {
+    use crate::bots::{MemoryMode, SessionPackage};
+    use std::path::PathBuf;
+
+    fn package(mode: MemoryMode) -> SessionPackage {
+        SessionPackage {
+            slug: "dev".into(),
+            name: "Dev".into(),
+            instructions: String::new(),
+            memory_mode: mode,
+            bot_dir: PathBuf::from("/bots/dev"),
+        }
+    }
+
+    assert!(crate::acp::host_mcp::bot_tools::memory_enabled(&package(
+        MemoryMode::Trellis
+    )));
+    for mode in [MemoryMode::Native, MemoryMode::Off] {
+        assert!(
+            !crate::acp::host_mcp::bot_tools::memory_enabled(&package(mode)),
+            "{mode:?}"
+        );
+    }
 }

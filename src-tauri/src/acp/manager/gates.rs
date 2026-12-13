@@ -317,12 +317,13 @@ pub(super) fn build_internal_plan_stdio(
     port: u16,
     token: &str,
     provisional_sid: &str,
+    bot_memory: bool,
 ) -> Vec<McpServer> {
     let exe = std::env::current_exe().unwrap_or_else(|e| {
         log::warn!("[host-mcp] current_exe() failed ({e}); falling back to PATH lookup");
         std::path::PathBuf::from("termul-manager")
     });
-    let env = vec![
+    let mut env = vec![
         EnvVariable::new(crate::acp::host_mcp::ENV_PORT, port.to_string()),
         EnvVariable::new(crate::acp::host_mcp::ENV_TOKEN, token.to_string()),
         EnvVariable::new(
@@ -331,6 +332,12 @@ pub(super) fn build_internal_plan_stdio(
         ),
         EnvVariable::new(crate::acp::host_mcp::ENV_AGENT_ID, agent_id.to_string()),
     ];
+    if bot_memory {
+        env.push(EnvVariable::new(
+            crate::acp::host_mcp::ENV_BOT_MEMORY,
+            "1",
+        ));
+    }
     let stdio = McpServerStdio::new("troupe".to_string(), exe)
         .args(vec![crate::acp::host_mcp::CHILD_ARG.to_string()])
         .env(env);

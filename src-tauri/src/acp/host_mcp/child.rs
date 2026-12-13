@@ -32,6 +32,7 @@ use serde::Deserialize;
 
 use crate::acp::host_mcp::canvas_skill::{self, GetCanvasStyleInput, ReadCanvasGuideInput};
 use crate::acp::host_mcp::canvas_tools;
+use crate::acp::host_mcp::bot_tools;
 use crate::acp::host_mcp::comu_tools::{self, ReadComuGuideInput};
 use crate::acp::host_mcp::{
     session_instructions, FrameKind, FrameReply, FrameRequest, TermulAskUserInput,
@@ -52,6 +53,10 @@ pub struct ChildConfig {
     pub token: String,
     pub session_id: String,
     pub agent_id: String,
+    /// This session is bound to a bot whose memory Trellis keeps, so the two
+    /// memory tools are listed. Read from the spawn env, never fetched: the
+    /// child must not depend on a parent round trip to start.
+    pub bot_memory: bool,
 }
 
 /// Parse the child's env (`TERMUL_PLAN_PORT` / `_TOKEN` / `_SESSION_ID` /
@@ -73,11 +78,14 @@ pub fn parse_env() -> Result<ChildConfig, String> {
         .ok_or_else(|| format!("missing {ENV_SESSION_ID}"))?;
     // AGENT_ID is optional (used only for logging in the parent); absent → "".
     let agent_id = std::env::var(ENV_AGENT_ID).unwrap_or_default();
+    let bot_memory = std::env::var(crate::acp::host_mcp::ENV_BOT_MEMORY)
+        .is_ok_and(|value| value.trim() == "1");
     Ok(ChildConfig {
         port,
         token,
         session_id,
         agent_id,
+        bot_memory,
     })
 }
 
@@ -137,7 +145,12 @@ struct DescribedTool {
 }
 
 impl TermulPlanServer {
-    fn new(config: ChildConfig, browser: Option<DescribedTool>, comu_tools: Vec<Tool>) -> Self {
+    fn new(
+        config: ChildConfig,
+        browser: Option<DescribedTool>,
+        comu_tools: Vec<Tool>,
+        bot_tools: Vec<Tool>,
+    ) -> Self {
         let mut tool_router = Self::tool_router()
             + Self::automation_tool_router()
             + Self::read_chat_tool_router()
@@ -149,6 +162,9 @@ impl TermulPlanServer {
         }
         for tool in comu_tools {
             tool_router.add_route(comu_route(tool));
+        }
+        for tool in bot_tools {
+            tool_router.add_route(bot_route(tool));
         }
         if let Some(tool) = browser {
             tool_router.add_route(browser_route(tool));
@@ -308,6 +324,18 @@ fn comu_route(tool: Tool) -> ToolRoute<TermulPlanServer> {
                     "the Computer Use call was cancelled by the client",
                 )]),
             };
+            Ok(result.into())
+        })
+    })
+}
+
+fn bot_route(tool: Tool) -> ToolRoute<TermulPlanServer> {
+    ToolRoute::new_dyn(tool, |context: ToolCallContext<'_, TermulPlanServer>| {
+        let config = context.service.config.clone();
+        let name = context.name.to_string();
+        let arguments = context.arguments.map_or_else(|| json!({}), Value::Object);
+        Box::pin(async move {
+            let result = bot_tools::call_tool(config, name, arguments).await;
             Ok(result.into())
         })
     })
@@ -642,7 +670,15 @@ where
     });
     let browser = describe_browser_tool(&config).await;
     let comu = comu_tools::describe_tools(&config).await;
-    let service = TermulPlanServer::new(config, browser, comu);
+    // From the spawn env, not the parent: a bot-bound session lists the memory
+    // tools immediately, and the parent still refuses a call from a session
+    // that is not bound.
+    let bot_memory = if config.bot_memory {
+        bot_tools::tool_set()
+    } else {
+        Vec::new()
+    };
+    let service = TermulPlanServer::new(config, browser, comu, bot_memory);
     let running = serve_server(service, (server_read, stdout))
         .await
         .map_err(|e| format!("mcp server initialize failed: {e}"))?;

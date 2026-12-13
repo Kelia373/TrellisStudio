@@ -1508,8 +1508,9 @@ impl AcpManager {
             !context.ephemeral || context.promotable || context.child_origin.is_some();
         let (combined_mcp_servers, plan_token): (Vec<McpServer>, Option<String>) =
             if inject_host_tools {
-                let (port, token, provisional_sid) =
-                    self.host_plan_server.register_session(&agent_id.0);
+                let (port, token, provisional_sid) = self
+                    .host_plan_server
+                    .register_session_for(&agent_id.0, context.bot.clone());
                 // No client subscribes to a child's private session: its
                 // `ask_user` and `mcp_install` cards show on its chat.
                 if let Some(origin) = &context.child_origin {
@@ -1517,7 +1518,16 @@ impl AcpManager {
                         .route_cards_to_chat(&token, &origin.root_session_id);
                 }
                 let internal =
-                    build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid);
+                    build_internal_plan_stdio(
+                        &agent_id.0,
+                        port,
+                        &token,
+                        &provisional_sid,
+                        context
+                            .bot
+                            .as_ref()
+                            .is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled),
+                    );
                 // Prepend so the internal server is first in the agent's tool list.
                 let mut combined = internal;
                 combined.extend(mcp_servers);
@@ -1710,7 +1720,7 @@ impl AcpManager {
             .route_cards_to_chat(&token, &origin.root_session_id);
         self.host_plan_server
             .bind_reopen_session(&token, &session_id.0);
-        let combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid);
+        let combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false);
         if let Err(error) = gate_mcp_servers(&caps, &combined) {
             self.settle_reopen_plan_token(&session_id.0, Some(&token), false);
             return Err(error);
@@ -1869,7 +1879,7 @@ impl AcpManager {
                 (port, token.clone(), provisional_sid, Some(token))
             }
         };
-        let mut combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid);
+        let mut combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false);
         combined.extend(mcp_servers);
         // Count before OAuth injection. `inject_oauth_tokens` returns servers
         // that can carry bearer tokens. Logging that value, including its

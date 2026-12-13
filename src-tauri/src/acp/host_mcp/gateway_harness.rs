@@ -58,6 +58,7 @@ impl Harness {
                     token,
                     session_id: provisional,
                     agent_id,
+                    bot_memory: false,
                 }
             })
             .collect();
