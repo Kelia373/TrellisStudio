@@ -248,6 +248,10 @@ pub fn router(
         .route("/api-providers", get(crate::web::api_providers_api::list).post(crate::web::api_providers_api::save))
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
         .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
+        .route(
+            "/api-providers/discover-models",
+            post(crate::web::api_providers_api::discover_models),
+        )
         // Bots: the assets a persona runs on, under the app data dir. Writes
         // are host-state writes; reads are open like `/api-providers`.
         .route(
@@ -627,6 +631,10 @@ pub fn router_with_static(
         .route("/api-providers", get(crate::web::api_providers_api::list).post(crate::web::api_providers_api::save))
         .route("/api-providers/delete", post(crate::web::api_providers_api::delete))
         .route("/api-providers/verify", post(crate::web::api_providers_api::verify))
+        .route(
+            "/api-providers/discover-models",
+            post(crate::web::api_providers_api::discover_models),
+        )
         // Bots: the assets a persona runs on, under the app data dir. Writes
         // are host-state writes; reads are open like `/api-providers`.
         .route(

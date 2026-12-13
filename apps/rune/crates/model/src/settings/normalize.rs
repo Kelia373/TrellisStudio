@@ -58,7 +58,6 @@ pub fn defaults() -> Map<String, Value> {
         "notifyOnAgentChatNeedsYou": true,
         "terminalProfiles": [],
         "onboardingCompletedAt": null,
-        "experimentalApiViaOpenCode": false,
         "experimentalBot": false
     });
     match value {

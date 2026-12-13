@@ -15,7 +15,7 @@ use axum::{
 };
 use crate::acp::api_providers::{
     ApiProviderError, ApiProviderView, ApiProviders, DeleteApiProviderRequest,
-    SaveApiProviderRequest,
+    DiscoverError, DiscoverModelsRequest, DiscoveredModels, SaveApiProviderRequest,
 };
 use crate::acp::opencode_overlay::{self, ChannelError, ChannelOptions};
 use crate::secrets::SecretService;
@@ -195,5 +195,78 @@ pub async fn verify(
     match outcome {
         Ok(readiness) => Json(IpcBody::ok(readiness)),
         Err(error) => refused(error),
+    }
+}
+
+/// `POST /api-providers/discover-models` — body `{ providerId }` or
+/// `{ kind, baseUrl, apiKey }` → `{ models }`.
+///
+/// The key is used for this request and dropped: the body's `Debug` redacts
+/// it, and nothing here logs the body or the response headers.
+pub async fn discover_models(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    body: Bytes,
+) -> Json<IpcBody<DiscoveredModels>> {
+    if let Some(forbidden) = check_local_only::<DiscoveredModels>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/api-providers/discover-models",
+    ) {
+        return Json(forbidden);
+    }
+    let request: DiscoverModelsRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            // The body can hold a key: log the parse failure, never the bytes.
+            tracing::warn!(error = %error, "model discovery rejected a malformed body");
+            return Json(IpcBody::err(
+                "Malformed model discovery request",
+                "API_PROVIDER_INVALID",
+            ));
+        }
+    };
+
+    let (kind, base_url, key) = match request.provider_id.as_deref() {
+        Some(id) => {
+            let id = id.trim().to_string();
+            let resolved = with_providers(&state, |providers| {
+                let config = providers
+                    .config_of(&id)?
+                    .ok_or_else(|| ApiProviderError::NotFound(id.clone()))?;
+                let key = providers
+                    .api_key_of(&id)?
+                    .ok_or_else(|| ApiProviderError::Invalid(format!("{id} has no key yet")))?;
+                Ok((config.kind, config.base_url, key))
+            });
+            match resolved {
+                Ok(values) => values,
+                Err((detail, code)) => return Json(IpcBody::err(detail, code)),
+            }
+        }
+        None => {
+            let Some(kind) = request.kind else {
+                let error = DiscoverError::MissingBaseUrl;
+                return Json(IpcBody::err(error.to_string(), error.code()));
+            };
+            let Some(base_url) = request.base_url.filter(|url| !url.trim().is_empty()) else {
+                let error = DiscoverError::MissingBaseUrl;
+                return Json(IpcBody::err(error.to_string(), error.code()));
+            };
+            let Some(key) = request.api_key.filter(|key| !key.is_empty()) else {
+                let error = DiscoverError::KeyMissing("(unsaved)".to_string());
+                return Json(IpcBody::err(error.to_string(), error.code()));
+            };
+            (kind, base_url, key)
+        }
+    };
+
+    match crate::acp::api_providers::fetch_models(kind, &base_url, &key).await {
+        Ok(models) => Json(IpcBody::ok(DiscoveredModels { models })),
+        Err(error) => {
+            tracing::warn!(code = error.code(), "model discovery failed");
+            Json(IpcBody::err(error.to_string(), error.code()))
+        }
     }
 }

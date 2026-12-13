@@ -91,29 +91,14 @@ describe('ExperimentalSection', () => {
     expect(screen.queryByText('Try the Rune client')).toBeNull()
   })
 
-  it('turns the model API experiment on through the settings store', async () => {
-    mockHealth({ status: 'ok', runeClient: false })
-    renderSection()
-    const toggle = await waitFor(() => {
-      const element = document.getElementById('experimental-api-via-opencode')
-      expect(element).not.toBeNull()
-      return element as HTMLElement
-    })
-    fireEvent.click(toggle)
-    await waitFor(() =>
-      expect(useAppSettingsStore.getState().settings.experimentalApiViaOpenCode).toBe(true)
-    )
-    // On, the panel appears below the switches.
-    expect(await screen.findByText('No API providers')).toBeTruthy()
-    useAppSettingsStore.getState().updateSetting('experimentalApiViaOpenCode', false)
-  })
-
-  it('shows no provider panel while the experiment is off', async () => {
+  it('shows no provider panel on the experimental page', async () => {
     mockHealth({ status: 'ok', runeClient: false })
     renderSection()
     expect(await screen.findByText('Features')).toBeTruthy()
+    // Providers are a supported setting now, not an experiment: the sheet
+    // never appears here.
     expect(screen.queryByText('No API providers')).toBeNull()
-    expect(screen.queryByText(/providers?$/)).toBeNull()
+    expect(document.getElementById('experimental-api-via-opencode')).toBeNull()
   })
 
   it('shows the bot panel only when the bot experiment is on', async () => {

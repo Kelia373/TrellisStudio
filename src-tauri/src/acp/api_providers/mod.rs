@@ -11,6 +11,7 @@
 //! the request body's `apiKey` is redacted in `Debug` so a log call cannot print
 //! it.
 
+mod discover;
 mod store;
 
 use std::fmt;
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use crate::secrets::{SecretError, SecretScope, SecretService};
 use crate::web::store::{StoreError, WebStore};
 
+pub use discover::{DiscoverError, DiscoverModelsRequest, DiscoveredModels, fetch_models};
 pub use store::{ApiProviderConfig, ApiProviderKind, ApiProviderView};
 
 /// The secret name every provider key uses.
@@ -245,5 +247,7 @@ impl<'a> ApiProviders<'a> {
     }
 }
 
+#[cfg(test)]
+mod discover_tests;
 #[cfg(test)]
 mod tests;

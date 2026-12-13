@@ -75,21 +75,20 @@ fn switch_back_from_the_palette_goes_to_the_classic_client() {
 }
 
 #[test]
-fn the_features_page_offers_both_flags_and_writes_the_one_you_turn_on() {
+fn the_features_page_offers_the_bot_flag_and_writes_it() {
     let mut rt = settings((1280.0, 800.0), "experimental");
     assert!(present(&rt, "features-card"), "the feature flags always show");
-    assert!(present(&rt, "experimental-api-via-opencode-switch"));
     assert!(present(&rt, "experimental-bot-switch"));
     assert_eq!(
-        rt.state.settings.get("experimentalApiViaOpenCode"),
+        rt.state.settings.get("experimentalBot"),
         &json!(false),
         "off by default"
     );
 
-    tap(&mut rt, "experimental-api-via-opencode-switch");
+    tap(&mut rt, "experimental-bot-switch");
 
     assert_eq!(
-        rt.state.settings.get("experimentalApiViaOpenCode"),
+        rt.state.settings.get("experimentalBot"),
         &json!(true),
         "the switch writes the synced setting"
     );
