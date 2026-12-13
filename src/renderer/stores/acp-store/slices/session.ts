@@ -1764,6 +1764,7 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           ...(opts?.worktreePath ? { worktreePath: opts.worktreePath } : {}),
           ...(opts?.worktreeBranch ? { worktreeBranch: opts.worktreeBranch } : {}),
           ...(opts?.kind === 'quick' ? { kind: 'quick' as const } : {}),
+          ...(opts?.botSlug ? { botSlug: opts.botSlug } : {}),
           additionalDirectories: additionalWorkspaceRoots(
             Boolean(
               get().agents[agentId]?.capabilities?.sessionCapabilities?.additionalDirectories

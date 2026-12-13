@@ -438,9 +438,12 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const config = findStoredAgentConfig(get().agentConfigs, configId)
     if (!config) throw new Error(`unknown agent config ${configId}`)
     const key = prepareChatKey(configId, trimmedCwd, mcpServers)
+    // A bot-bound chat is not a warm session: the pool key carries no bot, so a
+    // prepared session could belong to another bot's instructions.
+    const botBound = Boolean(opts?.botSlug)
     // Loop so a cancelled in-flight prepare that returns null can pick up a
     // newer prepare that started during the await (cancel+reopen race).
-    for (;;) {
+    while (!botBound) {
       const prepared = reconcilePreparedSlot(key, get, set)
       if (prepared) {
         if (!preparedSessionFitsProject(get, prepared, projectId)) {
