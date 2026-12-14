@@ -6,7 +6,8 @@
 //! A reply never carries a key.
 
 use crate::acp::api_providers::{
-    ApiProviderView, ApiProviders, DeleteApiProviderRequest, SaveApiProviderRequest,
+    ApiProviderView, ApiProviders, DeleteApiProviderRequest, DiscoverModelsRequest,
+    DiscoveredModels, SaveApiProviderRequest,
 };
 use crate::acp::opencode_overlay::{ChannelError, ChannelOptions};
 use crate::secrets::SecretService;
@@ -80,4 +81,46 @@ pub async fn api_providers_verify(
         has_api_key,
         code: started.err().map(|error| error.code().to_string()),
     })
+}
+
+/// Ask a provider which models it serves: `{ providerId }` (key from the
+/// vault) or `{ kind, baseUrl, apiKey }` for one being added.
+#[tauri::command]
+pub async fn api_providers_discover_models(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: DiscoverModelsRequest,
+) -> Result<DiscoveredModels, String> {
+    let (kind, base_url, key) = match request.provider_id.as_deref() {
+        Some(id) => {
+            let id = id.trim().to_string();
+            let providers = providers(&data);
+            let config = providers
+                .config_of(&id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("api_provider_not_found:{id}"))?;
+            let key = providers
+                .api_key_of(&id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("api_provider_key_missing:{id}"))?;
+            (config.kind, config.base_url, key)
+        }
+        None => {
+            let kind = request
+                .kind
+                .ok_or_else(|| "API_PROVIDER_BASE_URL_REQUIRED: choose a provider or an API".to_string())?;
+            let base_url = request
+                .base_url
+                .filter(|url| !url.trim().is_empty())
+                .ok_or_else(|| "API_PROVIDER_BASE_URL_REQUIRED: a base URL is required".to_string())?;
+            let key = request
+                .api_key
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| "API_PROVIDER_KEY_MISSING: send a key to discover models".to_string())?;
+            (kind, base_url, key)
+        }
+    };
+    let models = crate::acp::api_providers::fetch_models(kind, &base_url, &key)
+        .await
+        .map_err(|error| format!("{}: {error}", error.code()))?;
+    Ok(DiscoveredModels { models })
 }

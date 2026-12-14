@@ -947,9 +947,22 @@ impl AcpManager {
         let (host_auth_ready, claude, codex, antigravity) = self
             .prepare_spawn_config(&mut config, scope.project_id.as_deref(), &scope.chat)
             .await?;
+        // A plain OpenCode start picks up the user's enabled API providers
+        // through an isolated overlay, merged over their own config file. A bot
+        // process already carries its overlay, so this leaves it alone.
+        let provider_overlay = self.provider_overlay(&mut config);
         let outcome = self
             .spawn_with_sinks(config, host_auth_ready, self.sinks.clone(), command_id)
             .await?;
+        if let Some(overlay) = provider_overlay {
+            self.bot_overlays.lock().insert(
+                outcome.agent_id.clone(),
+                bot_agent::BotEntry {
+                    key: "opencode-providers".to_string(),
+                    _overlay: overlay,
+                },
+            );
+        }
         self.record_agent_launch(
             &outcome.agent_id,
             AgentLaunch {

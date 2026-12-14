@@ -50,7 +50,7 @@
     "shortcuts": {
       "sources": {
         "src/renderer/stores/keyboard-shortcuts-store.ts": "5950ca70d442e27b357a98e274c283b936c51f02",
-        "src/renderer/types/settings.ts": "2c1195c384851079198d9ef051245c1bd27af5c7",
+        "src/renderer/types/settings.ts": "94a0828fd148a004a1b72b7b58c3d45af68f9819",
         "src/renderer/lib/platform.ts": "17a189bf41b26507ad845fa1605e303018dd3d67"
       },
       "vectors": [
@@ -164,7 +164,7 @@
     "git-routes": {
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
-        "src/renderer/lib/web-server-api.ts": "918c907fc1525ff9f903ad0f63ae97b81a6397da",
+        "src/renderer/lib/web-server-api.ts": "5dc9e4b1f6fe964ba511c4c4456537d3c6222146",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [
@@ -176,7 +176,7 @@
       "sources": {
         "src/renderer/stores/app-settings-store.ts": "73d94eff99c05346ac36ea75dd0e9d1c709933d6",
         "src/renderer/hooks/use-app-settings.ts": "fb32c1887c7de7248e2ab97787e45b0faef9c474",
-        "src/renderer/types/settings.ts": "2c1195c384851079198d9ef051245c1bd27af5c7",
+        "src/renderer/types/settings.ts": "94a0828fd148a004a1b72b7b58c3d45af68f9819",
         "src/renderer/lib/terminal-profiles.ts": "1cec5dfe62d3e4be0c3c7174ff19b98559567799",
         "src/renderer/lib/themes/theme-appearance.ts": "e5cc2d761062a7a057a2e0847aef9797c9ea83cf"
       },

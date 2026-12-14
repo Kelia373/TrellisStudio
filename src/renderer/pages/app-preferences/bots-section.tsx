@@ -405,7 +405,7 @@ function ManifestDialog({
                 </Select>
                 {providers.length === 0 && (
                   <p className="text-xs text-muted-foreground">
-                    Turn on “Model API providers through OpenCode” above and add one first.
+                    Add a provider in Settings → Providers first.
                   </p>
                 )}
                 <Input

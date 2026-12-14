@@ -76,14 +76,6 @@ pub(crate) fn experimental_page(s: &State, t: &'static Tokens) -> Vec<El> {
             feature(
                 s,
                 t,
-                "experimental-api-via-opencode",
-                "Model API providers through OpenCode",
-                "Configure OpenAI-compatible or Anthropic providers as API keys and let OpenCode 2.x run the model channel. Needs OpenCode 2.0 or newer.",
-                "experimentalApiViaOpenCode",
-            ),
-            feature(
-                s,
-                t,
                 "experimental-bot",
                 "Bot",
                 "The bot surface, in preview. Nothing else in the app changes while it is off.",

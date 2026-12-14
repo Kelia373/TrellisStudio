@@ -8,7 +8,6 @@ import { Switch } from '@/components/ui/switch'
 import { useUpdateAppSetting } from '@/hooks/use-app-settings'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
-import { ApiProvidersSection } from './api-providers-section'
 import { BotsSection } from './bots-section'
 
 /** The address that moves this device to the Rune web client. */
@@ -54,7 +53,6 @@ export function ExperimentalSection({
   navigate = navigateTo
 }: ExperimentalSectionProps): React.JSX.Element {
   const runeClient = useServerHasRuneClient()
-  const apiViaOpenCode = useAppSettingsStore((state) => state.settings.experimentalApiViaOpenCode)
   const experimentalBot = useAppSettingsStore((state) => state.settings.experimentalBot)
   const updateSetting = useUpdateAppSetting()
   const rows: React.ReactNode[] = []
@@ -66,20 +64,6 @@ export function ExperimentalSection({
         description="Off by default. Turning one on adds its entry points; turning it off hides them and leaves the rest of the app as it was."
       >
         <SettingsCard>
-          <SettingsRow
-            id={rowId('experimental-api-via-opencode')}
-            describes="experimental-api-via-opencode"
-            label="Model API providers through OpenCode"
-            description="Configure OpenAI-compatible or Anthropic providers as API keys and let OpenCode 2.x run the model channel. Needs OpenCode 2.0 or newer."
-            layout="inline"
-          >
-            <Switch
-              id="experimental-api-via-opencode"
-              aria-describedby={settingsDescriptionId('experimental-api-via-opencode')}
-              checked={apiViaOpenCode}
-              onCheckedChange={(next) => updateSetting('experimentalApiViaOpenCode', next)}
-            />
-          </SettingsRow>
           <SettingsRow
             id={rowId('experimental-bot')}
             describes="experimental-bot"
@@ -96,7 +80,6 @@ export function ExperimentalSection({
           </SettingsRow>
         </SettingsCard>
       </SettingsGroup>
-      {apiViaOpenCode ? <ApiProvidersSection /> : null}
       {experimentalBot ? <BotsSection /> : null}
       {rows.length > 0 ? (
         <SettingsGroup

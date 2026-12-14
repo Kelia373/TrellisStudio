@@ -2504,6 +2504,7 @@ pub fn run() {
             commands::api_providers::api_providers_save,
             commands::api_providers::api_providers_delete,
             commands::api_providers::api_providers_verify,
+            commands::api_providers::api_providers_discover_models,
             // Bots: the assets a persona runs on. The matching routes are
             // `/bots`.
             commands::bots::bots_list,

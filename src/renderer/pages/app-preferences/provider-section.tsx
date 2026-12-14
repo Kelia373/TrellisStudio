@@ -2,6 +2,7 @@ import { Info } from '@/components/icons'
 import { AntigravityProviderSettings } from '@/components/settings/provider/AntigravityProviderSettings'
 import { CodexProviderSettings } from '@/components/settings/provider/CodexProviderSettings'
 import { CommandCodeProviderSettings } from '@/components/settings/provider/CommandCodeProviderSettings'
+import { OpenCodeProviderSettings } from '@/components/settings/provider/OpenCodeProviderSettings'
 import { ProviderSettings } from '@/components/settings/provider/ProviderSettings'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
 import { useServerAdmitsRemoteWrites } from '@/hooks/use-server-admits-remote-writes'
@@ -19,6 +20,7 @@ export function ProviderSection(): React.JSX.Element {
       <CodexProviderSettings />
       <AntigravityProviderSettings />
       <CommandCodeProviderSettings />
+      <OpenCodeProviderSettings />
       {canManage && (
         <p className="mt-2 flex items-center gap-1.5 text-2xs text-muted-foreground @[52rem]/settings:pl-[272px]">
           <Info size={12} aria-hidden="true" className="shrink-0" />

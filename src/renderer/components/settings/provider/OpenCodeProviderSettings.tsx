@@ -36,6 +36,7 @@ import {
   type ApiProviderKind,
   type ApiProviderView,
   deleteApiProvider,
+  discoverModels,
   listApiProviders,
   PROVIDER_KIND_LABEL,
   readinessMessage,
@@ -112,7 +113,7 @@ export function draftErrors(draft: ProviderDraft): Record<string, string> {
   return errors
 }
 
-export function ApiProvidersSection(): React.JSX.Element {
+export function OpenCodeProviderSettings(): React.JSX.Element {
   const [providers, setProviders] = useState<ApiProviderView[]>([])
   const [loading, setLoading] = useState(true)
   const [editor, setEditor] = useState<ProviderDraft | null>(null)
@@ -192,7 +193,7 @@ export function ApiProvidersSection(): React.JSX.Element {
         <SettingsEmptyState
           icon={<KeyRound size={20} />}
           title="No API providers"
-          description="Add an OpenAI-compatible or Anthropic endpoint, then let OpenCode 2.x run the model channel with it."
+          description="Add an OpenAI-compatible or Anthropic provider. Its models appear in the chat model picker."
           action={addButton}
         />
       ) : (
@@ -322,6 +323,7 @@ function ProviderDialog({
   const [form, setForm] = useState<ProviderDraft>(draft)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
+  const [discovering, setDiscovering] = useState(false)
   const models = modelsOf(form)
 
   const update = (patch: Partial<ProviderDraft>): void => {
@@ -337,6 +339,42 @@ function ProviderDialog({
     const saved = await onSave(form)
     setSaving(false)
     if (saved) onClose()
+  }
+
+  /**
+   * Ask the provider for its model list. A saved provider uses its stored key;
+   * a new one sends the key once. A failure is a toast, not a dead end: the
+   * user can still type the ids.
+   */
+  const discover = async (): Promise<void> => {
+    const baseUrl = form.baseUrl.trim()
+    if (!baseUrl) {
+      toast.error('Add the base URL first')
+      return
+    }
+    const useStoredKey = Boolean(form.id) && form.hasApiKey && !form.apiKey
+    if (!useStoredKey && !form.apiKey) {
+      toast.error('Add the API key first')
+      return
+    }
+    setDiscovering(true)
+    const outcome = await discoverModels(
+      useStoredKey && form.id
+        ? { providerId: form.id }
+        : { kind: form.kind, baseUrl, apiKey: form.apiKey }
+    )
+    setDiscovering(false)
+    if (!outcome.ok) {
+      toast.error('Could not read the models', { description: outcome.message })
+      return
+    }
+    const found = outcome.data ?? []
+    if (found.length === 0) {
+      toast.error('The provider returned no models')
+      return
+    }
+    update({ models: found.join('\n') })
+    toast.success(found.length === 1 ? 'Found 1 model' : `Found ${found.length} models`)
   }
 
   const errorText = (key: string): React.JSX.Element | null =>
@@ -403,9 +441,20 @@ function ProviderDialog({
             {errorText('baseUrl')}
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor={`${fieldId}-models`} className="text-xs">
-              Models
-            </Label>
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor={`${fieldId}-models`} className="text-xs">
+                Models
+              </Label>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={discovering}
+                onClick={() => void discover()}
+              >
+                {discovering ? 'Discovering…' : 'Discover models'}
+              </Button>
+            </div>
             <Textarea
               id={`${fieldId}-models`}
               value={form.models}
@@ -415,7 +464,9 @@ function ProviderDialog({
               aria-invalid={Boolean(errors.models)}
               className="font-mono text-xs"
             />{' '}
-            <p className="text-xs text-muted-foreground">One model id per line.</p>
+            <p className="text-xs text-muted-foreground">
+              One model id per line. Discover fills this from the provider.
+            </p>
             {errorText('models')}
           </div>
           <div className="space-y-1.5">

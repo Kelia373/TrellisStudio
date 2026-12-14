@@ -26,6 +26,8 @@ use super::opencode_version::parse_opencode_major;
 const CONFIG_FILE: &str = "opencode.json";
 /// The managed standing instructions, read from the same directory.
 pub const AGENTS_FILE: &str = "AGENTS.md";
+/// The largest user config this host will merge, in bytes.
+const MAX_USER_CONFIG_BYTES: u64 = 1024 * 1024;
 /// The environment variable OpenCode resolves its config directory from.
 pub const CONFIG_DIR_ENV: &str = "OPENCODE_CONFIG_DIR";
 /// Never linked from the user's directory: the generated config replaces the
@@ -115,6 +117,36 @@ impl OpenCodeOverlay {
         bot: Option<&crate::bots::SessionPackage>,
         mcp: Option<&Value>,
     ) -> Result<Self, OverlayError> {
+        Self::create_merged(
+            parent,
+            base,
+            &[(provider.clone(), api_key.to_string())],
+            options,
+            bot,
+            mcp,
+        )
+    }
+
+    /// [`Self::create`] for a plain OpenCode start with the user's enabled API
+    /// providers merged in: their own `opencode.json` is read and kept, and the
+    /// providers are added beside whatever it already names.
+    pub fn create_for_providers(
+        parent: &Path,
+        base: Option<&Path>,
+        providers: &[(ApiProviderConfig, String)],
+        options: ChannelOptions,
+    ) -> Result<Self, OverlayError> {
+        Self::create_merged(parent, base, providers, options, None, None)
+    }
+
+    fn create_merged(
+        parent: &Path,
+        base: Option<&Path>,
+        providers: &[(ApiProviderConfig, String)],
+        options: ChannelOptions,
+        bot: Option<&crate::bots::SessionPackage>,
+        mcp: Option<&Value>,
+    ) -> Result<Self, OverlayError> {
         // A fresh directory per start: two sessions never share one config.
         let root = parent.join(format!("opencode-api-{}", uuid::Uuid::new_v4()));
         let config_dir = root.join("config");
@@ -122,15 +154,17 @@ impl OpenCodeOverlay {
         let overlay = Self { root, config_dir };
         overlay.link_assets(base)?;
         overlay.write_bot_assets(bot)?;
-        let config = provider_config(provider, api_key, options, mcp);
+        // The user's own file is read here and never written: the merged body
+        // goes to the overlay's owner-only copy.
+        let user = user_config(base);
+        let config = config_with_providers(user.as_ref(), providers, options, mcp);
         let bytes = serde_json::to_vec_pretty(&config)
             .map_err(|error| OverlayError::Io(io::Error::other(error)))?;
         // Owner-only: this file holds the key.
         crate::acp::atomic_file::replace_private(&overlay.config_dir.join(CONFIG_FILE), &bytes)?;
         log::info!(
-            "[opencode-overlay] isolated config for provider {} ({}), mcp {}",
-            provider.id,
-            provider.base_url,
+            "[opencode-overlay] isolated config for {} provider(s), mcp {}",
+            providers.len(),
             if options.disable_mcp { "off" } else { "on" }
         );
         Ok(overlay)
@@ -250,6 +284,7 @@ fn link_file(source: &Path, target: &Path) -> Result<(), OverlayError> {
 }
 
 /// The `opencode.json` body for one API provider.
+#[cfg(test)]
 #[must_use]
 pub fn provider_config(
     provider: &ApiProviderConfig,
@@ -257,6 +292,56 @@ pub fn provider_config(
     options: ChannelOptions,
     mcp: Option<&Value>,
 ) -> Value {
+    config_with_providers(None, &[(provider.clone(), api_key.to_string())], options, mcp)
+}
+
+/// The `opencode.json` body for any number of providers, merged over the
+/// user's own file.
+///
+/// `user` is what the user's `opencode.json` already says, when this host
+/// found one. Every field and every provider entry in it is kept; ours are
+/// added beside them, replacing only an entry with the same id. The user's
+/// file on disk is read, never written: this body goes to the overlay's own
+/// directory.
+#[must_use]
+pub fn config_with_providers(
+    user: Option<&Value>,
+    providers: &[(ApiProviderConfig, String)],
+    options: ChannelOptions,
+    mcp: Option<&Value>,
+) -> Value {
+    let mut config = user
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    config
+        .entry("$schema".to_string())
+        .or_insert_with(|| json!("https://opencode.ai/config.json"));
+
+    let mut merged = config
+        .get("provider")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (provider, api_key) in providers {
+        merged.insert(provider.id.clone(), provider_entry(provider, api_key));
+    }
+    if !merged.is_empty() {
+        config.insert("provider".into(), Value::Object(merged));
+    }
+
+    if options.disable_mcp {
+        // An explicit empty map: a background task runs no MCP server at all.
+        config.insert("mcp".into(), json!({}));
+    } else if let Some(mcp) = mcp {
+        // The bot's own selection, when it keeps an isolated list.
+        config.insert("mcp".into(), mcp.clone());
+    }
+    Value::Object(config)
+}
+
+/// One provider's entry, in the shape OpenCode reads.
+fn provider_entry(provider: &ApiProviderConfig, api_key: &str) -> Value {
     let mut models = Map::new();
     for model in &provider.models {
         models.insert(model.clone(), json!({ "name": model }));
@@ -271,20 +356,40 @@ pub fn provider_config(
     if !models.is_empty() {
         entry.insert("models".into(), Value::Object(models));
     }
-    let mut config = Map::new();
-    config.insert("$schema".into(), json!("https://opencode.ai/config.json"));
-    config.insert(
-        "provider".into(),
-        json!({ provider.id.clone(): Value::Object(entry) }),
-    );
-    if options.disable_mcp {
-        // An explicit empty map: a background task runs no MCP server at all.
-        config.insert("mcp".into(), json!({}));
-    } else if let Some(mcp) = mcp {
-        // The bot's own selection, when it keeps an isolated list.
-        config.insert("mcp".into(), mcp.clone());
+    Value::Object(entry)
+}
+
+/// The user's own `opencode.json`, when `base` has one that parses as an
+/// object. A large or malformed file is ignored with a warning: the overlay
+/// still works, it just cannot merge what it cannot read.
+fn user_config(base: Option<&Path>) -> Option<Value> {
+    let path = base?.join(CONFIG_FILE);
+    let metadata = fs::metadata(&path).ok()?;
+    if metadata.len() > MAX_USER_CONFIG_BYTES {
+        log::warn!(
+            "[opencode-overlay] {} is larger than {MAX_USER_CONFIG_BYTES} bytes; not merging it",
+            path.display()
+        );
+        return None;
     }
-    Value::Object(config)
+    let text = fs::read_to_string(&path).ok()?;
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) if value.is_object() => Some(value),
+        Ok(_) => {
+            log::warn!(
+                "[opencode-overlay] {} is not a JSON object; not merging it",
+                path.display()
+            );
+            None
+        }
+        Err(error) => {
+            log::warn!(
+                "[opencode-overlay] {} does not parse ({error}); not merging it",
+                path.display()
+            );
+            None
+        }
+    }
 }
 
 /// The `mcp` block for the generated config, from the host's MCP list entries

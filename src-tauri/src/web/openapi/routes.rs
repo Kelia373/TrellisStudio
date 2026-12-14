@@ -453,6 +453,13 @@ pub static ROUTES: &[ApiRoute] = &[
     )
     .json::<crate::web::api_providers_api::VerifyApiProviderRequest>()
     .ipc::<crate::web::api_providers_api::ChannelReadiness>(),
+    ApiRoute::post(
+        "/api-providers/discover-models",
+        Tag::Host,
+        "Ask a provider which models it serves",
+    )
+    .json::<crate::acp::api_providers::DiscoverModelsRequest>()
+    .ipc::<crate::acp::api_providers::DiscoveredModels>(),
     // Bots: the files a persona runs on. A read answers with text; a write is
     // a host-state write and needs a local peer.
     ApiRoute::get("/bots", Tag::Host, "List bots with the state of their files")

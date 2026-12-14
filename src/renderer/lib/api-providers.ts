@@ -141,6 +141,39 @@ export function verifyApiProvider(
   })
 }
 
+/** Ask a provider which models it serves, so the user need not type ids. */
+export interface DiscoverModelsInput {
+  /** A saved provider: its stored key is used. */
+  providerId?: string
+  /** A provider being added: the key travels once and is not stored. */
+  kind?: ApiProviderKind
+  baseUrl?: string
+  apiKey?: string
+}
+
+/**
+ * The models a provider reports. A failure is a normal outcome (a wrong key, a
+ * proxy that does not implement the endpoint): the panel offers manual entry
+ * instead of blocking the save.
+ */
+export function discoverModels(input: DiscoverModelsInput): Promise<ApiProviderOutcome<string[]>> {
+  return run('discover', async () => {
+    if (isTauriContext()) {
+      const result = await invoke<{ models: string[] }>('api_providers_discover_models', {
+        request: input
+      })
+      return { ok: true, data: result.models }
+    }
+    const result = await webServerApiProviders.discover(input)
+    return result.success && result.data
+      ? { ok: true, data: result.data.models }
+      : {
+          ok: false,
+          message: result.success ? 'No models were returned' : result.error || result.code
+        }
+  })
+}
+
 /** A verdict as a sentence, for the row under the button. */
 export function readinessMessage(readiness: ChannelReadiness): string {
   if (readiness.ready) return 'Ready: OpenCode 2.x is installed and this provider has a key.'
