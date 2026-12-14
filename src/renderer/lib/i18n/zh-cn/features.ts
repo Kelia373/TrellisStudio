@@ -1,0 +1,204 @@
+/**
+ * Simplified Chinese for the surfaces added in Phase 1.5, Phase 2A and the
+ * provider graduation: MCP encryption and import, the bot panel, the
+ * provider sheet and the launcher's bot picker.
+ *
+ * Keys are the exact English strings the components render, because the
+ * translator matches whole strings against this dictionary.
+ */
+export const ZH_CN_FEATURES: Record<string, string> = {
+  // Experimental page
+  Features: '功能预览',
+  'Off by default. Turning one on adds its entry points; turning it off hides them and leaves the rest of the app as it was.':
+    '默认关闭。打开后会出现对应入口；关闭后入口消失，应用其余部分保持原样。',
+  Bot: '机器人',
+  'The bot surface, in preview. Nothing else in the app changes while it is off.':
+    '机器人功能预览。关闭时应用其它部分不受影响。',
+  'Applies to this device only. Other devices keep their own choice.':
+    '仅对本设备生效，其它设备保留各自的选择。',
+  'Try the Rune client': '试用 Rune 客户端',
+  'Open the new Rune client on this device. Settings, About has the way back.':
+    '在本设备打开新的 Rune 客户端。Settings → About 可以切回。',
+
+  // MCP server form and dialog
+  'Add MCP server': '添加 MCP 服务器',
+  'Edit MCP server': '编辑 MCP 服务器',
+  'Add MCP servers': '添加 MCP 服务器',
+  'Add server': '添加服务器',
+  'Use the form': '使用表单',
+  'Edit as JSON': '以 JSON 编辑',
+  'Import JSON instead': '改为导入 JSON',
+  'Change how Troupe reaches this server.': '修改 Troupe 连接该服务器的方式。',
+  'Where does this server run? The setup page or README usually tells you.':
+    '这个服务器运行在哪里？安装页或 README 通常会说明。',
+  'Edit this server as JSON. Unknown fields are dropped on save.':
+    '以 JSON 编辑该服务器。保存时会丢弃无法识别的字段。',
+  'Paste a Claude Desktop "mcpServers" config or a single server object.':
+    '粘贴 Claude Desktop 的 "mcpServers" 配置，或单个服务器对象。',
+  'The form holds one valid server. Fix the JSON, or save it from here.':
+    '表单里只有一个有效服务器。请修正 JSON，或直接从表单保存。',
+  'No MCP servers found in the JSON.': 'JSON 中没有找到 MCP 服务器。',
+  'Edit expects a single server object — remove the "mcpServers" wrapper.':
+    '编辑模式只接受单个服务器对象——请去掉 "mcpServers" 外层。',
+  'Edit expects exactly one server object.': '编辑模式只接受一个服务器对象。',
+  "Only add servers from developers you trust. A server's tools can read and change things on your":
+    '只添加你信任的开发者提供的服务器。服务器的工具可以读取和修改你的',
+  'Environment values and headers are saved in app data unless you select Encrypt, which keeps the':
+    '环境变量和请求头默认保存在应用数据里；勾选“加密”后改为保存在',
+  'Where the server runs': '服务器运行位置',
+  'On the internet': '在互联网上',
+  'On this computer': '在这台电脑上',
+  'The server is hosted for you. You paste a link and sign in.':
+    '服务器由服务方托管。粘贴链接并登录即可。',
+  'Troupe starts the server with a command, like npx or uvx.':
+    'Troupe 用命令启动服务器，例如 npx 或 uvx。',
+  'Troupe runs it on this computer.': 'Troupe 在本机运行它。',
+  'Troupe runs it on the computer that hosts this workspace.':
+    'Troupe 在托管此工作区的电脑上运行它。',
+  'Environment variable': '环境变量',
+  'Header name': '请求头名称',
+  'Needs a name.': '需要名称。',
+  'Needs a value.': '需要值。',
+  Encrypt: '加密',
+  Encrypted: '已加密',
+  'Save this value in the encrypted vault instead of app data.':
+    '把这个值存入加密保险库，而不是应用数据。',
+  'API keys and settings the server reads. Select Encrypt to keep a value in the encrypted':
+    '服务器读取的 API key 和设置。勾选“加密”可把值保存在加密',
+  'Most hosted servers (Linear, Notion, Asana) use browser sign-in. Pick API key only if the':
+    '多数托管服务器（Linear、Notion、Asana）使用浏览器登录。只有文档要求时才选 API key，',
+  'Picked from the URL. Change it only if the docs say SSE and the URL does not end in':
+    '根据 URL 自动判断。仅当文档说明是 SSE 且 URL 不以该后缀结尾时才需要修改',
+  'Shown in the server list and in chat tool calls.': '显示在服务器列表和聊天工具调用中。',
+  'Could not save the MCP server. Your previous settings were restored.':
+    '无法保存 MCP 服务器，已恢复之前的设置。',
+  'Could not save the MCP servers. Your previous settings were restored.':
+    '无法保存 MCP 服务器，已恢复之前的设置。',
+  'MCP server updated — open chats keep their current tools':
+    'MCP 服务器已更新——已打开的会话继续使用当前工具',
+  'Show all': '显示全部',
+
+  // MCP import
+  'Import from another app': '从其它应用导入',
+  'Nothing was imported. The servers may already be in Troupe.':
+    '没有导入任何内容，这些服务器可能已在 Troupe 中。',
+  'Tokens moved into the encrypted vault. Start a new chat to use these servers.':
+    '令牌已移入加密保险库。新建会话后即可使用这些服务器。',
+  'Checked Cursor, Claude, Command Code and Windsurf.':
+    '已检查 Cursor、Claude、Command Code 和 Windsurf。',
+  'Already in Troupe': '已在 Troupe 中',
+  'From the apps on this computer. Tokens are moved into the encrypted vault; Troupe':
+    '来自本机上的这些应用。令牌会移入加密保险库；Troupe',
+
+  // Bot panel
+  'No bots yet': '还没有机器人',
+  'A bot keeps its own instructions, memory and skills, and runs on an agent you choose.':
+    '机器人有自己的指令、记忆和技能，并运行在你选择的 Agent 上。',
+  'A chat can run as a bot. Its SOUL.md is the only page that says how it works.':
+    '会话可以以机器人的身份运行。SOUL.md 是唯一说明它如何工作的页面。',
+  '1 bot': '1 个机器人',
+  'New bot': '新建机器人',
+  'Edit bot': '编辑机器人',
+  'Name, engine, memory and permissions': '名称、引擎、记忆与权限',
+  'Delete bot': '删除机器人',
+  'Could not read the bots': '无法读取机器人列表',
+  'Could not save the bot': '无法保存机器人',
+  'Could not save the bot files': '无法保存机器人文件',
+  'Could not save the profile': '无法保存共享画像',
+  'Saved the shared profile': '已保存共享画像',
+  'The preview could not be compiled': '无法生成预览',
+  'A bot needs a name': '机器人需要一个名称',
+  'e.g. Release notes': '例如：发布说明',
+  'The files are created with the bot; you write SOUL.md afterwards.':
+    '创建机器人时会生成这些文件；之后由你来写 SOUL.md。',
+  'Runs on': '运行于',
+  'Agent id, when the chat should reuse one': 'Agent id（需要复用时的可选填写）',
+  'Choose a provider': '选择提供商',
+  'Model (optional)': '模型（可选）',
+  'Choose the API provider this bot runs on': '选择该机器人使用的 API 提供商',
+  'Include the shared profile': '包含共享画像',
+  'USER.md applies to every bot that asks for it.': 'USER.md 对所有勾选它的机器人生效。',
+  'MCP servers': 'MCP 服务器',
+  'Everything a chat gets': '与普通会话相同',
+  'Only the ones I pick': '仅使用我勾选的',
+  'No MCP servers are configured on this host.': '本机还没有配置 MCP 服务器。',
+  Skills: '技能',
+  'This bot has no skills yet. Add them under its skills folder.':
+    '该机器人还没有技能。可在它的 skills 目录下添加。',
+  'What it may do': '权限倾向',
+  'Read only': '只读',
+  'Write in the project': '项目内可写',
+  'Write in a worktree': '在 Worktree 中写入',
+  Memory: '记忆',
+  'Troupe memory': 'Troupe 统一记忆',
+  'The engine’s own memory': '沿用引擎自身记忆',
+  'No memory': '不使用记忆',
+  'Edit the shared profile': '编辑共享画像',
+  'Shared profile': '共享画像',
+  'USER.md is included by every bot that asks for it: who you are and what you expect.':
+    'USER.md 会被所有勾选它的机器人包含：你是谁、你有什么期望。',
+  'SOUL.md is the only page that says how the bot works. MEMORY.md is one dated fact per':
+    'SOUL.md 是唯一说明机器人如何工作的页面。MEMORY.md 一行一条带日期的事实',
+  'SOUL.md, the shared profile when included, the memory notes inside their fence, and the':
+    'SOUL.md、按需包含的共享画像、围栏中的记忆笔记，以及',
+  'what a chat carries': '会话实际携带的内容',
+  'No token estimate is made.': '不做 Token 估算。',
+
+  // Provider sheet
+  'No API providers': '还没有自定义提供商',
+  '1 provider': '1 个提供商',
+  'Add an OpenAI-compatible or Anthropic provider. Its models appear in the chat model picker.':
+    '添加 OpenAI 兼容或 Anthropic 提供商，其模型会出现在聊天的模型选择器中。',
+  "Keys go to this host's vault. A reply only ever says whether one is stored.":
+    '密钥保存在本机保险库，接口回复只会说明是否已保存。',
+  'Key saved': '密钥已保存',
+  'No key': '未保存密钥',
+  'Add provider': '添加提供商',
+  'New provider': '新建提供商',
+  'Edit provider': '编辑提供商',
+  'A provider needs a name.': '提供商需要一个名称。',
+  'The base URL must start with http:// or https://.': 'Base URL 必须以 http:// 或 https:// 开头。',
+  'List the models this endpoint serves, one per line.': '每行一个该端点提供的模型。',
+  'The default model must be one of the listed models.': '默认模型必须是已列出的模型之一。',
+  'Could not read the providers': '无法读取提供商列表',
+  'Could not read the API providers': '无法读取提供商列表',
+  'Could not save the provider': '无法保存提供商',
+  'e.g. Work relay': '例如：办公中转',
+  'Base URL': 'Base URL',
+  Models: '模型',
+  'Discover models': '探测模型',
+  'One model id per line. Discover fills this from the provider.':
+    '每行一个模型 id。“探测模型”会从提供商读取并填入。',
+  'Add the base URL first': '请先填写 Base URL',
+  'Add the API key first': '请先填写 API Key',
+  'Could not read the models': '无法读取模型列表',
+  'The provider returned no models': '提供商没有返回任何模型',
+  'Found 1 model': '找到 1 个模型',
+  '(saved; leave empty to keep it)': '（已保存；留空则保持不变）',
+  '(optional here)': '（此处可选）',
+  'Remove saved key': '移除已保存的密钥',
+  'Key will be removed': '保存后将移除密钥',
+  'Stored in this host’s vault, never shown again. Leaving the field empty keeps a saved key.':
+    '保存在本机保险库，之后不再显示。留空表示保留已保存的密钥。',
+  'Trellis stores the endpoint and the models; OpenCode 2.x runs the model channel with':
+    'Trellis 保存端点与模型；OpenCode 2.x 使用',
+  'Ready: OpenCode 2.x is installed and this provider has a key.':
+    '就绪：已安装 OpenCode 2.x，且该提供商已保存密钥。',
+  'OpenCode 2.0 or newer is not installed on this host.': '本机未安装 OpenCode 2.0 或更新版本。',
+  'This provider has no key yet. Add one, then test again.':
+    '该提供商还没有密钥。填写后再测试一次。',
+  'Not ready.': '尚未就绪。',
+
+  // Launcher
+  'Run as bot': '以机器人身份运行',
+  'No bot': '不使用机器人',
+
+  // Rail: the Bots section
+  Bots: '机器人',
+  'No bots yet.': '还没有机器人。',
+  'Open folder': '打开文件夹',
+  'Bot settings': '机器人设置',
+  'Choose an agent for this bot first': '请先为该机器人选择 Agent',
+  'Could not start the chat': '无法开始对话',
+  'Could not open the bot folder': '无法打开机器人文件夹'
+}

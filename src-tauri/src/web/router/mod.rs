@@ -269,6 +269,16 @@ pub fn router(
             get(crate::web::bots_api::read_file).post(crate::web::bots_api::write_file),
         )
         .route("/bots/{slug}/preview", get(crate::web::bots_api::preview))
+        .route(
+            "/bots/{slug}/open-folder",
+            post(crate::web::bots_api::open_folder),
+        )
+        .route("/bots/{slug}/memory", get(crate::web::bots_api::memory_topics))
+        .route("/bots/{slug}/skills", get(crate::web::bots_api::skills))
+        .route(
+            "/bots/{slug}/skill",
+            get(crate::web::bots_api::read_skill).post(crate::web::bots_api::write_skill),
+        )
         // Secret vault writes and the configured/not-configured check. Names
         // and booleans only — a value never crosses this route.
         .route("/secrets/configured", post(secrets_api::configured))
@@ -652,6 +662,16 @@ pub fn router_with_static(
             get(crate::web::bots_api::read_file).post(crate::web::bots_api::write_file),
         )
         .route("/bots/{slug}/preview", get(crate::web::bots_api::preview))
+        .route(
+            "/bots/{slug}/open-folder",
+            post(crate::web::bots_api::open_folder),
+        )
+        .route("/bots/{slug}/memory", get(crate::web::bots_api::memory_topics))
+        .route("/bots/{slug}/skills", get(crate::web::bots_api::skills))
+        .route(
+            "/bots/{slug}/skill",
+            get(crate::web::bots_api::read_skill).post(crate::web::bots_api::write_skill),
+        )
         .route("/fs/mkdir", post(fs_api::mkdir))
         .route("/fs/write", post(fs_api::write))
         .route("/fs/ls", get(fs_api::ls))

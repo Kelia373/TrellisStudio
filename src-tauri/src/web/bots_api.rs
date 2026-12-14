@@ -248,3 +248,105 @@ pub async fn preview(
         Err(error) => refused(error),
     }
 }
+
+/// `POST /bots/{slug}/open-folder` — open the bot's own folder in this
+/// computer's file manager. A local-only action: a remote client cannot make
+/// the host pop a window.
+pub async fn open_folder(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath(slug): RoutePath<String>,
+) -> Json<IpcBody<String>> {
+    if let Some(forbidden) = check_local_only::<String>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/:slug/open-folder",
+    ) {
+        return Json(forbidden);
+    }
+    let folder = match with_bots(&state, |bots| bots.folder_of(&slug)) {
+        Ok(folder) => folder,
+        Err(error) => return refused(error),
+    };
+    if let Err(error) = crate::bots::reveal_in_file_manager(&folder) {
+        return refused((error.detail(), error.code()));
+    }
+    Json(IpcBody::ok(folder.display().to_string()))
+}
+
+/// `GET /bots/{slug}/memory` → the `memory/<topic>.md` files.
+pub async fn memory_topics(
+    State(state): State<AppState>,
+    RoutePath(slug): RoutePath<String>,
+) -> Json<IpcBody<Vec<crate::bots::MemoryTopic>>> {
+    match with_bots(&state, |bots| bots.memory_topics(&slug)) {
+        Ok(topics) => Json(IpcBody::ok(topics)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `GET /bots/{slug}/skills` → the bot's skills with their descriptions.
+pub async fn skills(
+    State(state): State<AppState>,
+    RoutePath(slug): RoutePath<String>,
+) -> Json<IpcBody<Vec<crate::bots::SkillEntry>>> {
+    match with_bots(&state, |bots| bots.skills(&slug)) {
+        Ok(skills) => Json(IpcBody::ok(skills)),
+        Err(error) => refused(error),
+    }
+}
+
+/// `?name=` for a skill file.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SkillNameQuery {
+    #[serde(default)]
+    pub name: String,
+}
+
+/// `GET /bots/{slug}/skill?name=notes` → that skill's `SKILL.md`.
+pub async fn read_skill(
+    State(state): State<AppState>,
+    RoutePath(slug): RoutePath<String>,
+    Query(query): Query<SkillNameQuery>,
+) -> Json<IpcBody<crate::bots::SkillFile>> {
+    match with_bots(&state, |bots| bots.read_skill(&slug, &query.name)) {
+        Ok(file) => Json(IpcBody::ok(file)),
+        Err(error) => refused(error),
+    }
+}
+
+/// The skill write body.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteSkillRequest {
+    pub name: String,
+    pub content: String,
+}
+
+/// `POST /bots/{slug}/skill` — body `{ name, content }`.
+pub async fn write_skill(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RoutePath(slug): RoutePath<String>,
+    body: Bytes,
+) -> Json<IpcBody<crate::bots::SkillFile>> {
+    if let Some(forbidden) = check_local_only::<crate::bots::SkillFile>(
+        peer,
+        state.allow_remote_writes,
+        state.shared_live_writes_denied,
+        "/bots/:slug/skill",
+    ) {
+        return Json(forbidden);
+    }
+    let request: WriteSkillRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return Json(IpcBody::err("Malformed skill request", "BOT_INVALID_INPUT")),
+    };
+    match with_bots(&state, |bots| {
+        bots.write_skill(&slug, &request.name, &request.content)
+    }) {
+        Ok(file) => Json(IpcBody::ok(file)),
+        Err(error) => refused(error),
+    }
+}

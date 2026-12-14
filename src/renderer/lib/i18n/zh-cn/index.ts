@@ -1,5 +1,6 @@
 import { ZH_CN_CHAT } from './chat'
 import { ZH_CN_EDITOR_GIT } from './editor-git'
+import { ZH_CN_FEATURES } from './features'
 import { ZH_CN_PATTERNS } from './patterns'
 import { ZH_CN_SETTINGS } from './settings'
 import { ZH_CN_SETTINGS_EXTENDED } from './settings-extended'
@@ -33,7 +34,8 @@ function buildLookupMap(): Map<string, string> {
     ZH_CN_CHAT,
     ZH_CN_SHELL,
     ZH_CN_SETTINGS_EXTENDED,
-    ZH_CN_SETTINGS
+    ZH_CN_SETTINGS,
+    ZH_CN_FEATURES
   ]
   for (const source of sources) {
     for (const [key, value] of Object.entries(source)) {

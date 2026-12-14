@@ -14,10 +14,12 @@ import {
   SETUP_ERROR_LABELS
 } from '@/lib/agents/acp-spawn-errors'
 import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
+import { listBots } from '@/lib/bots-api'
 import { logFrontendError } from '@/lib/log-api'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
 import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
+import { derivedBotConfig } from '../bot-agent-config'
 import { isScopedOption, userPickedDuringRestore } from '../composer-options'
 import {
   cacheOptionsFromSession,
@@ -461,7 +463,27 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       if (!inFlight) break
       await inFlight
     }
-    const agentId = await ensureLiveAgent(get, set, configId, trimmedCwd, {
+    // A bot's flags reach the process here: the chat already skips the warm
+    // pool, so a derived config is spawned for this bot and no one else. With
+    // no flags the configured agent is used exactly as before.
+    let effectiveConfigId = configId
+    if (opts?.botSlug) {
+      const bots = await listBots()
+      const bot = bots.ok ? bots.data?.find((entry) => entry.slug === opts.botSlug) : undefined
+      const flags = bot?.extraArgs ?? []
+      const base = findStoredAgentConfig(get().agentConfigs, configId)
+      const derived = base ? derivedBotConfig(base, opts.botSlug, flags) : null
+      if (base && derived) {
+        set((s) => ({
+          agentConfigs: [
+            ...s.agentConfigs.filter((entry) => entry.id !== derived.id),
+            { ...base, ...derived }
+          ]
+        }))
+        effectiveConfigId = derived.id
+      }
+    }
+    const agentId = await ensureLiveAgent(get, set, effectiveConfigId, trimmedCwd, {
       projectId,
       holder: 'chat'
     })

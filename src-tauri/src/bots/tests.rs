@@ -24,6 +24,8 @@ fn request(name: &str) -> SaveBotRequest {
         skill_mode: SkillMode::Inherit,
         skill_names: Vec::new(),
         permission_bias: PermissionBias::WorkspaceWrite,
+        extra_args: Vec::new(),
+        default_working_dir: None,
     }
 }
 
@@ -293,4 +295,88 @@ fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
     assert_eq!(wire["permissionBias"], serde_json::json!("workspace-write"));
     assert_eq!(wire["includeUserMd"], serde_json::json!(true));
     assert_eq!(wire["mcpServerIds"][0], serde_json::json!("docs"));
+}
+
+#[test]
+fn a_bot_reports_its_own_folder_and_hides_behind_a_valid_slug() {
+    let (dir, bots) = fixture();
+    let view = bots.save(request("Dev")).unwrap();
+
+    let expected = dir.path().join("bots").join("dev");
+    assert_eq!(view.folder_path, expected.display().to_string());
+    assert_eq!(bots.folder_of("dev").unwrap(), expected);
+    assert_eq!(bots.folder_of("ghost").unwrap_err().code(), "BOT_NOT_FOUND");
+    assert_eq!(bots.folder_of("../x").unwrap_err().code(), "BOT_INVALID_SLUG");
+}
+
+#[test]
+fn extra_args_and_a_default_working_dir_are_part_of_the_manifest() {
+    let (dir, bots) = fixture();
+    let mut body = request("Dev");
+    body.extra_args = vec!["--fast".into(), "--no-color".into()];
+    body.default_working_dir = Some("/work/dev".into());
+    let view = bots.save(body).unwrap();
+
+    assert_eq!(view.meta.extra_args, vec!["--fast", "--no-color"]);
+    assert_eq!(view.meta.default_working_dir.as_deref(), Some("/work/dev"));
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("bots/dev/bot.json")).unwrap()).unwrap();
+    assert_eq!(stored["extraArgs"][0], serde_json::json!("--fast"));
+    assert_eq!(stored["defaultWorkingDir"], serde_json::json!("/work/dev"));
+    let listed = bots.get("dev").unwrap();
+    assert_eq!(listed.meta.extra_args.len(), 2);
+}
+
+#[test]
+fn memory_topics_and_skills_are_listed_without_leaving_the_bot_folder() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let dev = dir.path().join("bots/dev");
+    fs::create_dir_all(dev.join("memory")).unwrap();
+    fs::write(dev.join("memory/decisions.md"), "we chose A").unwrap();
+    fs::write(dev.join("memory/notes.txt"), "not a topic").unwrap();
+    fs::create_dir_all(dev.join("skills/notes")).unwrap();
+    fs::write(
+        dev.join("skills/notes/SKILL.md"),
+        "---\nname: Notes\ndescription: Writes release notes.\n---\nbody",
+    )
+    .unwrap();
+
+    let topics = bots.memory_topics("dev").unwrap();
+    assert_eq!(topics.len(), 1);
+    assert_eq!(topics[0].name, "decisions");
+
+    let skills = bots.skills("dev").unwrap();
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "notes");
+    assert_eq!(skills[0].description, "Writes release notes.");
+
+    let read = bots.read_skill("dev", "notes").unwrap();
+    assert!(read.content.contains("Writes release notes."));
+}
+
+#[test]
+fn a_skill_name_cannot_leave_the_bot_folder() {
+    let (_dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    for name in ["../x", "a/b", "Notes", ""] {
+        let error = bots.read_skill("dev", name).unwrap_err();
+        assert_eq!(error.code(), "BOT_FILE_NOT_ALLOWED", "{name}");
+    }
+}
+
+#[test]
+fn writing_a_skill_creates_its_folder_and_reads_back() {
+    let (_dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    let written = bots
+        .write_skill("dev", "release-notes", "---\nname: Notes\ndescription: Writes notes.\n---\n")
+        .unwrap();
+    assert_eq!(written.name, "release-notes");
+    let read = bots.read_skill("dev", "release-notes").unwrap();
+    assert_eq!(read.content, written.content);
+    let listed = bots.skills("dev").unwrap();
+    assert_eq!(listed.len(), 1);
 }

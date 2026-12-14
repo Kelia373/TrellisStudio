@@ -45,11 +45,17 @@ export interface BotMeta {
   skillMode: SkillMode
   skillNames: string[]
   permissionBias: PermissionBias
+  /** Flags the bot engine starts with; one entry is one argument. */
+  extraArgs: string[]
+  /** Where a chat starts when no workspace is named. */
+  defaultWorkingDir?: string | null
 }
 
 /** A bot with the state of its files, as the list shows it. */
 export interface BotView extends BotMeta {
   soulBytes: number
+  /** The bot own folder on this host. */
+  folderPath: string
   memoryLines: number
   skills: string[]
 }
@@ -207,6 +213,18 @@ export function writeBotFile(
 }
 
 /** What a session bound to this bot would carry as standing instructions. */
+export function openBotFolder(slug: string): Promise<BotOutcome<string>> {
+  return run('open-folder', async () => {
+    if (isTauriContext()) {
+      const folder = await invoke<string>('bots_open_folder', { request: { slug } })
+      return { ok: true, data: folder }
+    }
+    const result = await webServerBots.openFolder(slug)
+    if (!result.success) return { ok: false, message: result.error || result.code }
+    return { ok: true, data: result.data ?? '' }
+  })
+}
+
 export function previewBot(slug: string): Promise<BotOutcome<InjectionPreview>> {
   return run('preview', async () => {
     if (isTauriContext()) {

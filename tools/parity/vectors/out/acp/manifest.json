@@ -43,7 +43,7 @@
         "src/renderer/stores/acp-store/slices/mcp.ts": "a0c6e6daa0b96171edd28c548d539f808aee1626",
         "src/renderer/lib/acp-mcp-persistence.ts": "bed8fcce03497836ea8c5d4ad6bfcb815fe70ec0",
         "src/renderer/lib/mcp-install-request.ts": "39fbc1fb23e5bf1a8704eaa8450de163df2c9647",
-        "src/renderer/stores/acp-store/slices/launch.ts": "fa1b618ab25db659ed731328623cbd79fdaf6497",
+        "src/renderer/stores/acp-store/slices/launch.ts": "5a99bd6e71bb28f96f26ddbee189e7d2801c72f4",
         "src/renderer/stores/acp-store/slices/config.ts": "64ca01c883581d304c62d4864b462ef27013eb3f",
         "src/renderer/lib/env-parser.ts": "22f02e7cd11210b5c1065f38d37a9cd1f5434d75",
         "src/renderer/lib/agents/agent-aliases.ts": "0a5430d9172f39f34622ca50ba2459661ee0fa7a",

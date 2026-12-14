@@ -108,16 +108,6 @@ pub(super) async fn handle_create_session(
         Some((_, dir)) => dir.clone(),
         None => parsed.cwd,
     };
-    // Story 1.8 review (EC4): reject an empty cwd (the desktop store path
-    // trims + rejects `cwd.length === 0`; the WS path must not diverge — an
-    // empty cwd would give the agent subprocess undefined cwd semantics).
-    if !quick && cwd.trim().is_empty() {
-        return WsReply::err(
-            id,
-            WsErrorCode::Unsupported,
-            "create_session requires a non-empty `cwd`",
-        );
-    }
     // A chat may run as a bot. The package is compiled now and carried on the
     // session for its whole life: editing the bot later applies to the next
     // chat, never to a turn already in flight.
@@ -144,6 +134,27 @@ pub(super) async fn handle_create_session(
         },
         None => None,
     };
+    // A bot chat may name no workspace: the bot's own default working folder
+    // is the fallback, and its own folder is the fallback of that. Any other
+    // chat still needs one.
+    let cwd = if !quick && cwd.trim().is_empty() {
+        match bot.as_ref() {
+            Some(package) => package
+                .default_working_dir
+                .clone()
+                .filter(|dir| !dir.trim().is_empty())
+                .unwrap_or_else(|| package.bot_dir.display().to_string()),
+            None => {
+                return WsReply::err(
+                    id,
+                    WsErrorCode::Unsupported,
+                    "create_session requires a non-empty `cwd`",
+                )
+            }
+        }
+    } else {
+        cwd
+    };
     // A project chat cannot start outside every registered project, and it
     // cannot start inside the quick-chat root. Desktop IPC and `/ws` share
     // this handler. An ephemeral warm session may use a host-chosen cwd that
@@ -156,7 +167,25 @@ pub(super) async fn handle_create_session(
                 "that folder is reserved for quick chats",
             );
         }
-        if !parsed.ephemeral && registry.find_by_path(&cwd).is_none() {
+        // A bot chat's workspace is the bot's own folder, which is not a
+        // project by design: it is the bot's notes and skills, not a repo.
+        //
+        // The check is not lexical: a cwd containing a parent component is
+        // refused outright (a path like <bot>/../../etc would pass a string
+        // prefix test), and both sides are canonicalized so a link cannot
+        // point outside either.
+        if !quick && has_parent_dir(&cwd) {
+            return WsReply::err(
+                id,
+                WsErrorCode::Unsupported,
+                "create_session refuses a cwd containing a parent directory",
+            );
+        }
+        let bot_workspace = match bot.as_ref() {
+            Some(package) => is_inside(&cwd, &package.bot_dir),
+            None => false,
+        };
+        if !parsed.ephemeral && !bot_workspace && registry.find_by_path(&cwd).is_none() {
             warn!(
                 target: "termul::web::ws",
                 "create_session: cwd is outside every registered project"
@@ -508,4 +537,24 @@ pub(super) async fn handle_load_session(
         Ok(outcome) => ok_with_payload(id, &outcome),
         Err(e) => acp_err_to_reply(id, e),
     }
+}
+
+/// Whether any component of the path is a parent: such a cwd is never accepted
+/// as a session workspace, whatever it resolves to.
+fn has_parent_dir(cwd: &str) -> bool {
+    std::path::Path::new(cwd)
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
+/// Whether the path really sits under `root`, after both are canonicalized. A
+/// missing path or a link that resolves elsewhere answers `false`.
+fn is_inside(cwd: &str, root: &std::path::Path) -> bool {
+    let Ok(cwd) = std::path::Path::new(cwd).canonicalize() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    cwd.starts_with(root)
 }

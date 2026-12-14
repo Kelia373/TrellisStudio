@@ -433,6 +433,8 @@ async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
         skill_mode: Default::default(),
         skill_names: Vec::new(),
         permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
     })
     .unwrap();
 
@@ -450,4 +452,164 @@ async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
     assert!(!reply.ok);
     let error = reply.err.unwrap();
     assert!(error.message.contains("unknown agent"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn a_bot_chat_with_no_workspace_falls_back_to_the_bots_own_folder() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    let mut body = crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    };
+    body.name = "Dev".into();
+    bots.save(body).unwrap();
+
+    // No `cwd` at all: the bot's folder becomes the workspace, which is then
+    // judged like any other (outside this test's registry, so the refusal is
+    // about the project, never about a missing cwd).
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "projectId": "p-1", "botSlug": "dev"}),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert!(
+        !error.message.contains("non-empty `cwd`"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn a_bot_workspace_is_accepted_although_it_is_not_a_project() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    bots.save(crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    })
+    .unwrap();
+    let folder = bots.folder_of("dev").unwrap();
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({
+            "agentId": "a-1",
+            "cwd": folder.display().to_string(),
+            "botSlug": "dev"
+        }),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    // The bot's folder is not a project, yet the chat is allowed to start in
+    // it: the next failure is the unknown agent, not the workspace.
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert!(
+        error.message.contains("unknown agent"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn a_plain_chat_outside_every_project_is_still_refused() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "cwd": "/tmp/not-a-project"}),
+        &acp,
+        &registry,
+        None,
+        None,
+    )
+    .await;
+
+    assert!(!reply.ok);
+}
+
+#[tokio::test]
+async fn a_bot_workspace_may_not_climb_out_with_a_parent_component() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    bots.save(crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    })
+    .unwrap();
+    let escaping = format!("{}/../../etc", bots.folder_of("dev").unwrap().display());
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({
+            "agentId": "a-1",
+            "cwd": escaping,
+            "botSlug": "dev"
+        }),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert!(
+        error.message.contains("parent directory"),
+        "{}",
+        error.message
+    );
 }
