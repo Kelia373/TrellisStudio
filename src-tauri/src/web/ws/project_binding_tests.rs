@@ -566,3 +566,50 @@ async fn a_plain_chat_outside_every_project_is_still_refused() {
 
     assert!(!reply.ok);
 }
+
+#[tokio::test]
+async fn a_bot_workspace_may_not_climb_out_with_a_parent_component() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    bots.save(crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    })
+    .unwrap();
+    let escaping = format!("{}/../../etc", bots.folder_of("dev").unwrap().display());
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({
+            "agentId": "a-1",
+            "cwd": escaping,
+            "botSlug": "dev"
+        }),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert!(
+        error.message.contains("parent directory"),
+        "{}",
+        error.message
+    );
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { FolderOpen, Plus, Settings } from '@/components/icons'
+import { useRailCollapsed } from '@/components/shell/rail/rail-density'
 import {
   RAIL_SECTION_BUTTON_CLASS,
   RailSectionHeader
@@ -29,6 +30,9 @@ function engineLabel(bot: BotView): string {
  */
 export function BotsSection(): React.JSX.Element | null {
   const enabled = useAppSettingsStore((state) => state.settings.experimentalBot)
+  const collapsed = useRailCollapsed()
+  // The settings modal is where a bot is created, renamed or deleted: when it
+  // closes, the list on the Rail may be stale.
   const [bots, setBots] = useState<BotView[]>([])
   const [busySlug, setBusySlug] = useState<string | null>(null)
 
@@ -45,7 +49,18 @@ export function BotsSection(): React.JSX.Element | null {
     void refresh()
   }, [enabled, refresh])
 
-  if (!enabled) return null
+  // The settings modal is where a bot is created, renamed or deleted: when it
+  // closes, the list on the Rail may be stale.
+  useEffect(() => {
+    if (!enabled) return
+    return useSettingsModalStore.subscribe((state, previous) => {
+      if (previous.view !== null && state.view === null) void refresh()
+    })
+  }, [enabled, refresh])
+
+  // The narrow Rail has no room for a row's text and buttons, so the section
+  // is absent there rather than overflowing.
+  if (!enabled || collapsed) return null
 
   const openSettings = (): void => {
     useSettingsModalStore.getState().openApp()
@@ -59,9 +74,14 @@ export function BotsSection(): React.JSX.Element | null {
     }
     setBusySlug(bot.slug)
     try {
-      const sessionId = await useAcpStore
-        .getState()
-        .startChat(agentConfigId, bot.folderPath, undefined, '', { botSlug: bot.slug })
+      const sessionId = await useAcpStore.getState().startChat(
+        agentConfigId,
+        // The bot's own default workspace wins; its folder is the fallback.
+        bot.defaultWorkingDir || bot.folderPath,
+        undefined,
+        '',
+        { botSlug: bot.slug }
+      )
       useWorkspaceStore.getState().addAgentChatTab(sessionId)
     } catch (error) {
       void logFrontendError({

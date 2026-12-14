@@ -169,9 +169,22 @@ pub(super) async fn handle_create_session(
         }
         // A bot chat's workspace is the bot's own folder, which is not a
         // project by design: it is the bot's notes and skills, not a repo.
-        let bot_workspace = bot
-            .as_ref()
-            .is_some_and(|package| std::path::Path::new(&cwd).starts_with(&package.bot_dir));
+        //
+        // The check is not lexical: a cwd containing a parent component is
+        // refused outright (a path like <bot>/../../etc would pass a string
+        // prefix test), and both sides are canonicalized so a link cannot
+        // point outside either.
+        if !quick && has_parent_dir(&cwd) {
+            return WsReply::err(
+                id,
+                WsErrorCode::Unsupported,
+                "create_session refuses a cwd containing a parent directory",
+            );
+        }
+        let bot_workspace = match bot.as_ref() {
+            Some(package) => is_inside(&cwd, &package.bot_dir),
+            None => false,
+        };
         if !parsed.ephemeral && !bot_workspace && registry.find_by_path(&cwd).is_none() {
             warn!(
                 target: "termul::web::ws",
@@ -524,4 +537,24 @@ pub(super) async fn handle_load_session(
         Ok(outcome) => ok_with_payload(id, &outcome),
         Err(e) => acp_err_to_reply(id, e),
     }
+}
+
+/// Whether any component of the path is a parent: such a cwd is never accepted
+/// as a session workspace, whatever it resolves to.
+fn has_parent_dir(cwd: &str) -> bool {
+    std::path::Path::new(cwd)
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
+/// Whether the path really sits under `root`, after both are canonicalized. A
+/// missing path or a link that resolves elsewhere answers `false`.
+fn is_inside(cwd: &str, root: &std::path::Path) -> bool {
+    let Ok(cwd) = std::path::Path::new(cwd).canonicalize() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    cwd.starts_with(root)
 }
