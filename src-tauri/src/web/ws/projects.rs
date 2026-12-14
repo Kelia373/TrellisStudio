@@ -108,16 +108,6 @@ pub(super) async fn handle_create_session(
         Some((_, dir)) => dir.clone(),
         None => parsed.cwd,
     };
-    // Story 1.8 review (EC4): reject an empty cwd (the desktop store path
-    // trims + rejects `cwd.length === 0`; the WS path must not diverge — an
-    // empty cwd would give the agent subprocess undefined cwd semantics).
-    if !quick && cwd.trim().is_empty() {
-        return WsReply::err(
-            id,
-            WsErrorCode::Unsupported,
-            "create_session requires a non-empty `cwd`",
-        );
-    }
     // A chat may run as a bot. The package is compiled now and carried on the
     // session for its whole life: editing the bot later applies to the next
     // chat, never to a turn already in flight.
@@ -143,6 +133,27 @@ pub(super) async fn handle_create_session(
             }
         },
         None => None,
+    };
+    // A bot chat may name no workspace: the bot's own default working folder
+    // is the fallback, and its own folder is the fallback of that. Any other
+    // chat still needs one.
+    let cwd = if !quick && cwd.trim().is_empty() {
+        match bot.as_ref() {
+            Some(package) => package
+                .default_working_dir
+                .clone()
+                .filter(|dir| !dir.trim().is_empty())
+                .unwrap_or_else(|| package.bot_dir.display().to_string()),
+            None => {
+                return WsReply::err(
+                    id,
+                    WsErrorCode::Unsupported,
+                    "create_session requires a non-empty `cwd`",
+                )
+            }
+        }
+    } else {
+        cwd
     };
     // A project chat cannot start outside every registered project, and it
     // cannot start inside the quick-chat root. Desktop IPC and `/ws` share

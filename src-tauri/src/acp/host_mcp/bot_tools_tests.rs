@@ -19,6 +19,8 @@ fn package(dir: &std::path::Path, mode: MemoryMode) -> SessionPackage {
             engine_binding: Default::default(),
         mcp_mode: crate::bots::McpMode::Inherit,
         mcp_server_ids: Vec::new(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
     }
 }
 

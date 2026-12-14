@@ -24,6 +24,15 @@ use crate::acp::opencode_overlay::{self, ChannelOptions, OpenCodeOverlay};
 use crate::bots::{EngineKind, SessionPackage};
 use crate::secrets::SecretService;
 
+/// The argv a bot's OpenCode process starts with: the ACP subcommand, then
+/// the bot's own flags — one entry is one argument, never re-split.
+#[must_use]
+pub(super) fn bot_agent_args(bot: &SessionPackage) -> Vec<String> {
+    let mut args = vec!["acp".to_string()];
+    args.extend(bot.extra_args.iter().cloned());
+    args
+}
+
 /// The process identity of a bot's OpenCode channel.
 #[must_use]
 pub(super) fn bot_agent_key(bot: &SessionPackage, disable_mcp: bool) -> String {
@@ -129,7 +138,7 @@ impl AcpManager {
             config_id: Some(key.clone()),
             name: format!("{} (OpenCode)", bot.name),
             command: binary.display().to_string(),
-            args: vec!["acp".to_string()],
+            args: bot_agent_args(bot),
             env,
             allow_terminal: false,
         };

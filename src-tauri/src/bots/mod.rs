@@ -77,6 +77,10 @@ pub struct SessionPackage {
     /// `mcp_server_ids`.
     pub mcp_mode: McpMode,
     pub mcp_server_ids: Vec<String>,
+    /// Flags the bot's engine starts with, when the host starts the process.
+    pub extra_args: Vec<String>,
+    /// The workspace a chat starts in when the caller names none.
+    pub default_working_dir: Option<String>,
 }
 
 /// A refused bot request. The variant is the code a transport returns.
@@ -404,6 +408,8 @@ impl Bots {
             engine_binding: meta.engine_binding.clone(),
             mcp_mode: meta.mcp_mode,
             mcp_server_ids: meta.mcp_server_ids.clone(),
+            extra_args: meta.extra_args.clone(),
+            default_working_dir: meta.default_working_dir.clone(),
         })
     }
 

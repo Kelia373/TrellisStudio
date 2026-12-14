@@ -453,3 +453,49 @@ async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
     let error = reply.err.unwrap();
     assert!(error.message.contains("unknown agent"), "{}", error.message);
 }
+
+#[tokio::test]
+async fn a_bot_chat_with_no_workspace_falls_back_to_the_bots_own_folder() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    let mut body = crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    };
+    body.name = "Dev".into();
+    bots.save(body).unwrap();
+
+    // No `cwd` at all: the bot's folder becomes the workspace, which is then
+    // judged like any other (outside this test's registry, so the refusal is
+    // about the project, never about a missing cwd).
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "projectId": "p-1", "botSlug": "dev"}),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert!(
+        !error.message.contains("non-empty `cwd`"),
+        "{}",
+        error.message
+    );
+}

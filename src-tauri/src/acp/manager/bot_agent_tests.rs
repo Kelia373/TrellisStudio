@@ -20,6 +20,8 @@ fn bot(slug: &str, provider: &str) -> SessionPackage {
         },
         mcp_mode: crate::bots::McpMode::Inherit,
         mcp_server_ids: Vec::new(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
     }
 }
 
@@ -173,4 +175,16 @@ fn the_bot_selection_reads_only_its_servers_from_the_host_list() {
 
     let none = super::selected_servers(&store, &[]);
     assert!(none.is_empty());
+}
+
+#[test]
+fn the_bot_flags_follow_the_acp_subcommand_one_entry_each() {
+    let mut package = bot("dev", "apip-1");
+    package.extra_args = vec!["--fast".into(), "--no-color".into()];
+
+    assert_eq!(
+        super::bot_agent_args(&package),
+        vec!["acp", "--fast", "--no-color"]
+    );
+    assert_eq!(super::bot_agent_args(&bot("dev", "apip-1")), vec!["acp"]);
 }
