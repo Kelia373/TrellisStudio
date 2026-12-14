@@ -62,6 +62,8 @@ import { useAcpStore } from '@/stores/acp-store'
 interface BotDraft {
   /** The bot's own skills, for the isolated selection. */
   skills: string[]
+  extraArgs: string[]
+  defaultWorkingDir: string
   mcpMode: 'inherit' | 'isolated'
   mcpServerIds: string[]
   skillMode: 'inherit' | 'isolated'
@@ -80,6 +82,8 @@ interface BotDraft {
 function draftOf(bot: BotView): BotDraft {
   return {
     skills: bot.skills,
+    extraArgs: bot.extraArgs,
+    defaultWorkingDir: bot.defaultWorkingDir ?? '',
     mcpMode: bot.mcpMode,
     mcpServerIds: bot.mcpServerIds,
     skillMode: bot.skillMode,
@@ -98,6 +102,8 @@ function draftOf(bot: BotView): BotDraft {
 
 const EMPTY_DRAFT: BotDraft = {
   skills: [],
+  extraArgs: [],
+  defaultWorkingDir: '',
   mcpMode: 'inherit',
   mcpServerIds: [],
   skillMode: 'inherit',
@@ -129,7 +135,9 @@ export function draftToInput(draft: BotDraft): SaveBotInput {
     mcpServerIds: draft.mcpServerIds,
     skillMode: draft.skillMode,
     skillNames: draft.skillNames,
-    permissionBias: draft.permissionBias
+    permissionBias: draft.permissionBias,
+    extraArgs: draft.extraArgs ?? [],
+    defaultWorkingDir: draft.defaultWorkingDir ?? null
   }
 }
 

@@ -45,11 +45,17 @@ export interface BotMeta {
   skillMode: SkillMode
   skillNames: string[]
   permissionBias: PermissionBias
+  /** Flags the bot engine starts with; one entry is one argument. */
+  extraArgs: string[]
+  /** Where a chat starts when no workspace is named. */
+  defaultWorkingDir?: string | null
 }
 
 /** A bot with the state of its files, as the list shows it. */
 export interface BotView extends BotMeta {
   soulBytes: number
+  /** The bot own folder on this host. */
+  folderPath: string
   memoryLines: number
   skills: string[]
 }
