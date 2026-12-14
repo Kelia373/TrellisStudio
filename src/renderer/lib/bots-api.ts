@@ -45,6 +45,8 @@ export interface BotMeta {
   skillMode: SkillMode
   skillNames: string[]
   permissionBias: PermissionBias
+  /** Whether the bot is offered in the Rail. Defaults to on. */
+  enabled: boolean
   /** Flags the bot engine starts with; one entry is one argument. */
   extraArgs: string[]
   /** Where a chat starts when no workspace is named. */
@@ -87,6 +89,25 @@ export interface InjectionPreview {
   skills: SkillRef[]
   sources: PreviewSource[]
   bytes: number
+}
+
+/** One `memory/<topic>.md` file. */
+export interface BotMemoryTopic {
+  name: string
+  bytes: number
+}
+
+/** One `skills/<name>/SKILL.md`, as a bot's page lists it. */
+export interface BotSkillEntry {
+  name: string
+  description: string
+  bytes: number
+}
+
+/** A skill's file, for an editor. */
+export interface BotSkillFile {
+  name: string
+  content: string
 }
 
 export interface BotOutcome<T> {
@@ -212,7 +233,7 @@ export function writeBotFile(
   })
 }
 
-/** What a session bound to this bot would carry as standing instructions. */
+/** Opens the bot's own folder in the file manager. */
 export function openBotFolder(slug: string): Promise<BotOutcome<string>> {
   return run('open-folder', async () => {
     if (isTauriContext()) {
@@ -225,6 +246,65 @@ export function openBotFolder(slug: string): Promise<BotOutcome<string>> {
   })
 }
 
+/** The topic files under the bot's memory folder. */
+export function listBotMemoryTopics(slug: string): Promise<BotOutcome<BotMemoryTopic[]>> {
+  return run('memory', async () => {
+    if (isTauriContext()) {
+      const topics = await invoke<BotMemoryTopic[]>('bots_memory_topics', { request: { slug } })
+      return { ok: true, data: topics }
+    }
+    const result = await webServerBots.memoryTopics(slug)
+    if (!result.success) return { ok: false, message: result.error || result.code }
+    return { ok: true, data: result.data ?? [] }
+  })
+}
+
+/** The skills the bot owns. */
+export function listBotSkills(slug: string): Promise<BotOutcome<BotSkillEntry[]>> {
+  return run('skills', async () => {
+    if (isTauriContext()) {
+      const skills = await invoke<BotSkillEntry[]>('bots_skills', { request: { slug } })
+      return { ok: true, data: skills }
+    }
+    const result = await webServerBots.skills(slug)
+    if (!result.success) return { ok: false, message: result.error || result.code }
+    return { ok: true, data: result.data ?? [] }
+  })
+}
+
+/** Read one of the bot's skill files. */
+export function readBotSkill(slug: string, name: string): Promise<BotOutcome<BotSkillFile>> {
+  return run('skill-read', async () => {
+    if (isTauriContext()) {
+      const file = await invoke<BotSkillFile>('bots_skill_read', { request: { slug, name } })
+      return { ok: true, data: file }
+    }
+    const result = await webServerBots.readSkill(slug, name)
+    if (!result.success) return { ok: false, message: result.error || result.code }
+    return { ok: true, data: result.data }
+  })
+}
+
+/** Write one of the bot's skill files, creating its folder. */
+export function writeBotSkill(
+  slug: string,
+  name: string,
+  content: string
+): Promise<BotOutcome<BotSkillFile>> {
+  return run('skill-write', async () => {
+    if (isTauriContext()) {
+      const file = await invoke<BotSkillFile>('bots_skill_write', {
+        request: { slug, name, content }
+      })
+      return { ok: true, data: file }
+    }
+    const result = await webServerBots.writeSkill(slug, name, content)
+    if (!result.success) return { ok: false, message: result.error || result.code }
+    return { ok: true, data: result.data }
+  })
+}
+
+/** What a session bound to this bot would carry as standing instructions. */
 export function previewBot(slug: string): Promise<BotOutcome<InjectionPreview>> {
   return run('preview', async () => {
     if (isTauriContext()) {

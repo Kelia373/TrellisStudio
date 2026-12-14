@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type BotChatEntry, chatLabel, chatsOfBot, relativeTime } from './bot-chats'
+import { type BotChatEntry, chatLabel, chatsOfBot } from './bot-chats'
 
 function chat(id: string, slug: string | undefined, at: number, home = false): BotChatEntry {
   return { id, title: id, botSlug: slug, botHome: home, lastActivityAt: at }
@@ -33,20 +33,5 @@ describe('a bot’s chats', () => {
   it('labels an untitled chat instead of showing an empty row', () => {
     expect(chatLabel({ ...chat('x', 'dev', 1), title: '  ' })).toBe('Untitled chat')
     expect(chatLabel(chat('Release notes', 'dev', 1))).toBe('Release notes')
-  })
-})
-
-describe('relative times', () => {
-  const now = 1_800_000_000_000
-
-  it('reads as now, minutes, hours and days', () => {
-    expect(relativeTime(now - 5_000, now)).toBe('now')
-    expect(relativeTime(now - 5 * 60_000, now)).toBe('5m')
-    expect(relativeTime(now - 3 * 3_600_000, now)).toBe('3h')
-    expect(relativeTime(now - 2 * 86_400_000, now)).toBe('2d')
-  })
-
-  it('falls back to a date past a month', () => {
-    expect(relativeTime(now - 60 * 86_400_000, now)).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   })
 })

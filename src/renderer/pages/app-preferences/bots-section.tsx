@@ -77,6 +77,8 @@ interface BotDraft {
   memoryMode: MemoryMode
   includeUserMd: boolean
   permissionBias: PermissionBias
+  /** Whether the bot is offered in the Rail; absent means on. */
+  enabled?: boolean
 }
 
 function draftOf(bot: BotView): BotDraft {
@@ -96,7 +98,8 @@ function draftOf(bot: BotView): BotDraft {
     model: bot.engineBinding.model ?? '',
     memoryMode: bot.memoryMode,
     includeUserMd: bot.includeUserMd,
-    permissionBias: bot.permissionBias
+    permissionBias: bot.permissionBias,
+    enabled: bot.enabled
   }
 }
 
@@ -115,7 +118,8 @@ const EMPTY_DRAFT: BotDraft = {
   model: '',
   memoryMode: 'trellis',
   includeUserMd: true,
-  permissionBias: 'workspace-write'
+  permissionBias: 'workspace-write',
+  enabled: true
 }
 
 /** The request a draft saves: an absent slug creates a bot from the name. */
@@ -136,6 +140,7 @@ export function draftToInput(draft: BotDraft): SaveBotInput {
     skillMode: draft.skillMode,
     skillNames: draft.skillNames,
     permissionBias: draft.permissionBias,
+    enabled: draft.enabled ?? true,
     extraArgs: draft.extraArgs ?? [],
     defaultWorkingDir: draft.defaultWorkingDir ?? null
   }
@@ -220,7 +225,7 @@ export function BotsSection(): React.JSX.Element {
                     {bot.name}
                   </div>
                   <div className="fade-end mt-0.5 text-xs leading-4 text-muted-foreground">
-                    {botSummary(bot)}
+                    {bot.enabled === false ? 'Paused · not in the Rail' : botSummary(bot)}
                   </div>
                 </div>
                 <Button
@@ -456,6 +461,19 @@ function ManifestDialog({
               id="bot-include-user"
               checked={form.includeUserMd}
               onCheckedChange={(next) => update({ includeUserMd: next })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-foreground">Offered in the Rail</div>
+              <div className="text-xs text-muted-foreground">
+                A paused bot keeps its files and stays in this list.
+              </div>
+            </div>
+            <Switch
+              id="bot-enabled"
+              checked={form.enabled ?? true}
+              onCheckedChange={(next) => update({ enabled: next })}
             />
           </div>
           <div className="space-y-1.5">

@@ -43,20 +43,3 @@ export function chatLabel(entry: BotChatEntry): string {
   const title = entry.title.trim()
   return title.length > 0 ? title : 'Untitled chat'
 }
-
-/**
- * A short relative time for a row: `now`, `5m`, `3h`, `2d`, then a date.
- * Kept here (not in a formatting library) so the rail's copy is predictable
- * and testable.
- */
-export function relativeTime(at: number, now: number): string {
-  const seconds = Math.max(0, Math.round((now - at) / 1000))
-  if (seconds < 60) return 'now'
-  const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes}m`
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `${hours}h`
-  const days = Math.round(hours / 24)
-  if (days < 30) return `${days}d`
-  return new Date(at).toISOString().slice(0, 10)
-}

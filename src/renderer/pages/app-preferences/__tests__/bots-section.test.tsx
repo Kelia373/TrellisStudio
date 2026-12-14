@@ -232,4 +232,30 @@ describe('draftToInput', () => {
       skillNames: ['notes']
     })
   })
+
+  it('offers the bot in the Rail unless the draft pauses it', () => {
+    const base = {
+      name: 'Dev',
+      engineKind: 'acp' as const,
+      agentId: '',
+      providerId: '',
+      model: '',
+      memoryMode: 'trellis' as const,
+      includeUserMd: true,
+      permissionBias: 'workspace-write' as const
+    }
+
+    expect(draftToInput(base as never).enabled).toBe(true)
+    expect(draftToInput({ ...base, enabled: false } as never).enabled).toBe(false)
+  })
+})
+
+describe('a paused bot', () => {
+  it('is listed here, where it can be turned back on', async () => {
+    api.listBots.mockResolvedValue({ ok: true, data: [{ ...DEV, enabled: false }] })
+
+    render(<BotsSection />)
+
+    expect(await screen.findByText('Paused · not in the Rail')).toBeTruthy()
+  })
 })
