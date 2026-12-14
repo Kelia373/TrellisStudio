@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   FolderOpen,
+  Home,
   Plus,
   Search,
   Settings,
@@ -27,6 +28,7 @@ import { useChatLiveState } from '@/components/shell/use-project-chats'
 import { RAIL_SECTION_BUTTON_CLASS } from '@/components/sidebar/rail-section-header'
 import { FIELD_FOCUS_CLASS, FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
+import { agentForBot } from '@/lib/bot-agent'
 import { type BotChatEntry, chatLabel, chatsOfBot } from '@/lib/bot-chats'
 import { type BotView, listBots, openBotFolder } from '@/lib/bots-api'
 import { logFrontendError } from '@/lib/log-api'
@@ -61,12 +63,15 @@ function BotChatRow({
   title,
   sessionId,
   lastActivityAt,
+  icon,
   onOpen
 }: {
   index: number
   title: string
   sessionId: string
   lastActivityAt: number
+  /** The row's glyph; the main chat is a house, a chat is a speech bubble. */
+  icon: React.ReactNode
   onOpen: () => void
 }): React.JSX.Element {
   const { liveState } = useChatLiveState(sessionId)
@@ -78,7 +83,7 @@ function BotChatRow({
           aria-hidden="true"
           className={cn(RAIL_ICON_BOX_CLASS, 'relative text-muted-foreground')}
         >
-          <Chat size={14} />
+          {icon}
         </span>
         <RailChatTitle>{title}</RailChatTitle>
         <span className="flex shrink-0 items-center">
@@ -242,6 +247,7 @@ function BotTreeItem({
                   title="Main chat"
                   sessionId={chats.home.id}
                   lastActivityAt={chats.home.lastActivityAt}
+                  icon={<Home size={14} />}
                   onOpen={() => onOpenChat(chats.home ? chats.home.id : '')}
                 />
               ) : (
@@ -257,7 +263,7 @@ function BotTreeItem({
                       aria-hidden="true"
                       className={cn(RAIL_ICON_BOX_CLASS, 'relative text-muted-foreground')}
                     >
-                      <Chat size={14} />
+                      <Home size={14} />
                     </span>
                     <RailChatTitle className="text-muted-foreground">Main chat</RailChatTitle>
                   </RailChatRow>
@@ -270,6 +276,7 @@ function BotTreeItem({
                   title={chatLabel(entry)}
                   sessionId={entry.id}
                   lastActivityAt={entry.lastActivityAt}
+                  icon={<Chat size={14} />}
                   onOpen={() => onOpenChat(entry.id)}
                 />
               ))}
@@ -299,8 +306,12 @@ export function BotsSection(): React.JSX.Element | null {
   const enabled = useAppSettingsStore((state) => state.settings.experimentalBot)
   const collapsed = useRailCollapsed()
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
+  const agentConfigs = useAcpStore((state) => state.agentConfigs)
   const [bots, setBots] = useState<BotView[]>([])
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  // Open by default, like Orca: a bot shows its main chat and recent chats
+  // until the user folds it. Storing the folded ones (not the open ones) means
+  // a new bot arrives open.
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [open, setOpen] = useState(true)
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
@@ -361,7 +372,7 @@ export function BotsSection(): React.JSX.Element | null {
   const searchingNow = needle.length > 0
 
   const toggle = (slug: string): void => {
-    setExpanded((current) => {
+    setFolded((current) => {
       const next = new Set(current)
       if (next.has(slug)) next.delete(slug)
       else next.add(slug)
@@ -370,7 +381,10 @@ export function BotsSection(): React.JSX.Element | null {
   }
 
   const startChat = async (bot: BotView, home: boolean): Promise<void> => {
-    const agentConfigId = bot.engineBinding.agentId ?? cachedLastSelectedAgentId()
+    // A custom-API bot has no agent of its own; the host overlays its provider
+    // on OpenCode, so that is the config to spawn rather than whichever agent
+    // the last unrelated chat happened to use.
+    const agentConfigId = agentForBot(bot.engineBinding, agentConfigs, cachedLastSelectedAgentId())
     if (!agentConfigId) {
       toast.error('Choose an agent for this bot first')
       return
@@ -506,7 +520,7 @@ export function BotsSection(): React.JSX.Element | null {
                   key={bot.slug}
                   bot={bot}
                   chats={chats}
-                  expanded={expanded.has(bot.slug) || searchingNow}
+                  expanded={!folded.has(bot.slug) || searchingNow}
                   busy={busySlug === bot.slug}
                   onToggle={() => toggle(bot.slug)}
                   onOpen={() => setEditor({ bot, page: 'home' })}

@@ -37,6 +37,10 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('Enabled')).toBe('已启用')
     expect(translateZhCn('Permission')).toBe('权限')
     expect(translateZhCn('Not connected')).toBe('未连接')
+    expect(translateZhCn('Custom API provider')).toBe('自定义 API 提供商')
+    expect(translateZhCn('Injection preview')).toBe('注入预览')
+    expect(translateZhCn('Topic name')).toBe('主题名称')
+    expect(translateZhCn('Save skill')).toBe('保存技能')
     // The bot page's chat tab; the word the command palette and the idle-chat
     // setting use too.
     expect(translateZhCn('Chats')).toBe('聊天')

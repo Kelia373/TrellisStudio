@@ -389,7 +389,7 @@ function ManifestDialog({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="acp">An ACP agent</SelectItem>
-                <SelectItem value="opencode-api">An API provider through OpenCode</SelectItem>
+                <SelectItem value="opencode-api">Custom API provider</SelectItem>
               </SelectContent>
             </Select>
             {form.engineKind === 'acp' ? (

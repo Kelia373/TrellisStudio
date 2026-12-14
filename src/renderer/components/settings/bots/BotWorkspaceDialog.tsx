@@ -2,12 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Bot as BotIcon,
+  Brain,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Folder,
   FolderOpen,
+  Home,
+  Layers,
   MessageSquarePlus,
+  Plug,
   Settings,
-  Trash2
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wrench
 } from '@/components/icons'
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSwitchRow } from '@/components/settings/SettingsSwitchRow'
@@ -24,6 +33,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { type ApiProviderView, listApiProviders } from '@/lib/api-providers'
 import { chatLabel, chatsOfBot } from '@/lib/bot-chats'
 import {
   BOT_FILE_TARGETS,
@@ -32,16 +42,20 @@ import {
   type BotView,
   botSummary,
   deleteBot,
+  type InjectionPreview,
   listBotMemoryTopics,
   listBotSkills,
   MEMORY_MODE_LABEL,
   type MemoryMode,
   PERMISSION_BIAS_LABEL,
   type PermissionBias,
+  previewBot,
   readBotFile,
+  readBotSkill,
   type SaveBotInput,
   saveBot,
-  writeBotFile
+  writeBotFile,
+  writeBotSkill
 } from '@/lib/bots-api'
 import { formatRailRelativeTime } from '@/lib/relative-time'
 import { confirm } from '@/lib/tauri-dialog'
@@ -142,6 +156,9 @@ function lineCount(count: number): string {
   return count === 1 ? '1 line' : `${count} lines`
 }
 
+/** A topic or skill name: what the host's file routes accept. */
+const FILE_NAME_RE = /^[a-z0-9_-]+$/
+
 /** The files behind a settings row: none, one, or a count. */
 function fileCount(count: number): string {
   if (count === 0) return 'No files'
@@ -153,27 +170,27 @@ function serverCount(count: number): string {
   return count === 1 ? '1 MCP server' : `${count} MCP servers`
 }
 
-/** The bot's engine, as the settings row and the avatar card name it. */
-function engineLabel(draft: Draft): string {
-  if (draft.engineKind === 'opencode-api') {
-    return draft.providerId ? `OpenCode · ${draft.providerId}` : 'OpenCode'
-  }
-  return draft.agentId || 'An ACP agent'
+/** The bot's engine, as the settings rows name it: the choice, not its id. */
+function engineLabel(draft: Draft, agentName: string | null, providerName: string | null): string {
+  if (draft.engineKind === 'opencode-api') return providerName ?? 'Custom API provider'
+  return agentName ?? 'An ACP agent'
 }
 
 /**
- * One drill-down row: what the setting is, its current value, and the chevron
- * that opens the panel. A trailing control (a Switch) takes the chevron's
- * place and is a sibling of the button, never a control inside one.
+ * One drill-down row: its icon, what the setting is, its current value, and the
+ * chevron that opens the panel. A trailing control (a Switch) takes the
+ * chevron's place and is a sibling of the button, never a control inside one.
  */
 function DrillRow({
   id,
+  icon,
   label,
   summary,
   trailing,
   onOpen
 }: {
   id: string
+  icon?: React.ReactNode
   label: string
   summary?: string
   trailing?: React.ReactNode
@@ -186,10 +203,16 @@ function DrillRow({
         id={id}
         onClick={onOpen}
         className={cn(
-          'flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left',
+          'flex min-w-0 flex-1 cursor-pointer items-center gap-3 px-4 py-3 text-left',
+          'transition-colors duration-150 ease-out hover:bg-foreground/[0.04]',
           trailing ? 'pr-2' : 'pr-3'
         )}
       >
+        {icon ? (
+          <span aria-hidden="true" className="flex shrink-0 text-muted-foreground">
+            {icon}
+          </span>
+        ) : null}
         <span className="min-w-0 flex-1 text-xs font-medium text-foreground">{label}</span>
         {summary ? (
           <span className="max-w-[60%] shrink-0 truncate text-xs text-muted-foreground">
@@ -245,13 +268,27 @@ export function BotWorkspaceDialog({
   const [userMd, setUserMd] = useState('')
   const [topics, setTopics] = useState<BotMemoryTopic[]>([])
   const [skills, setSkills] = useState<BotSkillEntry[]>([])
+  /** The `memory/<topic>.md` open in the Memory panel, and its text. */
+  const [topicName, setTopicName] = useState('')
+  const [topicBody, setTopicBody] = useState('')
+  /** The `skills/<name>/SKILL.md` open in the Skills panel, and its text. */
+  const [skillName, setSkillName] = useState('')
+  const [skillBody, setSkillBody] = useState('')
+  /** The compiled instructions, once the soul panel asks for them. */
+  const [preview, setPreview] = useState<InjectionPreview | null>(null)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [providers, setProviders] = useState<ApiProviderView[]>([])
   const [busy, setBusy] = useState(false)
   const mcpServers = useAcpStore((state) => state.mcpServers)
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
+  const agentConfigs = useAcpStore((state) => state.agentConfigs)
   const slug = bot?.slug ?? ''
   const chats = chatsOfBot(sessionIndex, slug)
   const homeChat = chats.home
   const now = Date.now()
+  const agentName = agentConfigs.find((config) => config.id === draft.agentId)?.name ?? null
+  const providerName = providers.find((provider) => provider.id === draft.providerId)?.name ?? null
+  const engineSummary = engineLabel(draft, agentName, providerName)
 
   const update = (patch: Partial<Draft>): void => setDraft((current) => ({ ...current, ...patch }))
 
@@ -278,6 +315,18 @@ export function BotWorkspaceDialog({
     setSkills(skillList.data ?? [])
   }, [slug])
 
+  // A custom-API bot needs a provider to exist before one can be picked.
+  useEffect(() => {
+    if (!open || draft.engineKind !== 'opencode-api') return
+    let alive = true
+    void listApiProviders().then((outcome) => {
+      if (alive && outcome.ok) setProviders(outcome.data ?? [])
+    })
+    return () => {
+      alive = false
+    }
+  }, [open, draft.engineKind])
+
   // The dialog opens on the page the row asked for; the files are re-read then,
   // and only then. A save may hand the dialog a fresh copy of the bot (the rail
   // re-reads its list), and that copy must not reset the page or the edits.
@@ -294,6 +343,12 @@ export function BotWorkspaceDialog({
     setReturnPage(initialPage === 'settings' ? 'home' : initialPage)
     setSection(null)
     setDraft(draftOf(bot))
+    setTopicName('')
+    setTopicBody('')
+    setSkillName('')
+    setSkillBody('')
+    setPreview(null)
+    setPreviewOpen(false)
     void loadFiles()
   }, [open, bot, initialPage, loadFiles])
 
@@ -345,6 +400,76 @@ export function BotWorkspaceDialog({
     toast.success(`Deleted ${bot.name}`)
     onSaved()
     onClose()
+  }
+
+  const openTopic = async (name: string): Promise<void> => {
+    setTopicName(name)
+    setTopicBody('')
+    if (!bot || !name) return
+    const outcome = await readBotFile(bot.slug, `memory/${name}.md`)
+    setTopicBody(outcome.data?.content ?? '')
+  }
+
+  const saveTopic = async (): Promise<void> => {
+    if (!bot) return
+    const name = topicName.trim()
+    if (!FILE_NAME_RE.test(name)) {
+      toast.error('Use lowercase letters, digits, dashes and underscores')
+      return
+    }
+    setBusy(true)
+    const outcome = await writeBotFile(bot.slug, `memory/${name}.md`, topicBody)
+    setBusy(false)
+    if (!outcome.ok) {
+      toast.error('Could not save the page', { description: outcome.message })
+      return
+    }
+    const refreshed = await listBotMemoryTopics(bot.slug)
+    setTopics(refreshed.data ?? [])
+    setTopicName(name)
+    toast.success('Saved')
+    onSaved()
+  }
+
+  const openSkill = async (name: string): Promise<void> => {
+    setSkillName(name)
+    setSkillBody('')
+    if (!bot || !name) return
+    const outcome = await readBotSkill(bot.slug, name)
+    setSkillBody(outcome.ok ? (outcome.data?.content ?? '') : '')
+  }
+
+  const saveSkill = async (): Promise<void> => {
+    if (!bot) return
+    const name = skillName.trim()
+    if (!FILE_NAME_RE.test(name)) {
+      toast.error('Use lowercase letters, digits, dashes and underscores')
+      return
+    }
+    setBusy(true)
+    const outcome = await writeBotSkill(bot.slug, name, skillBody)
+    setBusy(false)
+    if (!outcome.ok) {
+      toast.error('Could not save the skill', { description: outcome.message })
+      return
+    }
+    const refreshed = await listBotSkills(bot.slug)
+    setSkills(refreshed.data ?? [])
+    setSkillName(name)
+    toast.success('Saved')
+    onSaved()
+  }
+
+  const togglePreview = async (): Promise<void> => {
+    const next = !previewOpen
+    setPreviewOpen(next)
+    if (!next || !bot || preview) return
+    const outcome = await previewBot(bot.slug)
+    if (!outcome.ok) {
+      toast.error('The preview could not be compiled', { description: outcome.message })
+      return
+    }
+    setPreview(outcome.data ?? null)
   }
 
   const openFolder = (target: BotView | null): void => {
@@ -411,14 +536,16 @@ export function BotWorkspaceDialog({
       <SettingsCard>
         <DrillRow
           id="bot-home-main-chat"
+          icon={<Home size={14} />}
           label="Main chat"
           summary={homeChat ? formatRailRelativeTime(homeChat.lastActivityAt, now) : 'Not started'}
           onOpen={openMainChat}
         />
         <DrillRow
           id="bot-home-settings"
+          icon={<Settings size={14} />}
           label="Bot settings"
-          summary={engineLabel(draft)}
+          summary={engineSummary}
           onOpen={openSettings}
         />
       </SettingsCard>
@@ -459,6 +586,7 @@ export function BotWorkspaceDialog({
         {homeChat ? (
           <DrillRow
             id="bot-chats-home"
+            icon={<Home size={14} />}
             label="Main chat"
             summary={formatRailRelativeTime(homeChat.lastActivityAt, now)}
             onOpen={() => onOpenChat(homeChat.id)}
@@ -466,9 +594,12 @@ export function BotWorkspaceDialog({
         ) : (
           <button
             type="button"
-            className="flex min-w-0 items-center gap-3 px-4 py-3 text-left"
+            className="flex min-w-0 cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors duration-150 ease-out hover:bg-foreground/[0.04]"
             onClick={() => onStartChat(true)}
           >
+            <span aria-hidden="true" className="flex shrink-0 text-muted-foreground">
+              <Home size={14} />
+            </span>
             <span className="min-w-0 flex-1 text-xs font-medium text-foreground">Main chat</span>
             <span className="shrink-0 text-xs text-muted-foreground">Not started</span>
             <ChevronRight size={12} aria-hidden="true" className="shrink-0 text-muted-foreground" />
@@ -522,12 +653,14 @@ export function BotWorkspaceDialog({
           fileRow(`memory/${topic.name}.md`, `${topic.bytes} B`, () => {
             setPage('settings')
             setSection('memory')
+            void openTopic(topic.name)
           })
         )}
         {skills.map((skill) =>
           fileRow(`skills/${skill.name}/SKILL.md`, `${skill.bytes} B`, () => {
             setPage('settings')
             setSection('skills')
+            void openSkill(skill.name)
           })
         )}
       </SettingsCard>
@@ -545,18 +678,21 @@ export function BotWorkspaceDialog({
         <SettingsCard>
           <DrillRow
             id="bot-row-agent"
+            icon={<BotIcon size={14} />}
             label="Agent"
-            summary={engineLabel(draft)}
+            summary={engineSummary}
             onOpen={() => setSection('agent')}
           />
           <DrillRow
             id="bot-row-permission"
+            icon={<ShieldCheck size={14} />}
             label="Permission"
             summary={PERMISSION_BIAS_LABEL[draft.permissionBias]}
             onOpen={() => setSection('permission')}
           />
           <DrillRow
             id="bot-row-workspace"
+            icon={<Folder size={14} />}
             label="Working directory"
             summary={draft.defaultWorkingDir || 'The bot folder'}
             onOpen={() => setSection('workspace')}
@@ -575,12 +711,14 @@ export function BotWorkspaceDialog({
         <SettingsCard>
           <DrillRow
             id="bot-row-soul"
+            icon={<Sparkles size={14} />}
             label="Soul"
             summary="SOUL.md, USER.md"
             onOpen={() => setSection('soul')}
           />
           <DrillRow
             id="bot-row-memory"
+            icon={<Brain size={14} />}
             label="Memory"
             summary={fileCount(topics.length)}
             onOpen={() => setSection('memory')}
@@ -591,12 +729,14 @@ export function BotWorkspaceDialog({
         <SettingsCard>
           <DrillRow
             id="bot-row-connectors"
+            icon={<Plug size={14} />}
             label="Connectors"
             summary="Not connected"
             onOpen={() => setPage('connectors')}
           />
           <DrillRow
             id="bot-row-tools"
+            icon={<Wrench size={14} />}
             label="Tools"
             summary={
               draft.mcpMode === 'inherit' ? 'Inherited' : serverCount(draft.mcpServerIds.length)
@@ -605,6 +745,7 @@ export function BotWorkspaceDialog({
           />
           <DrillRow
             id="bot-row-skills"
+            icon={<Layers size={14} />}
             label="Skills"
             summary={fileCount(skills.length)}
             onOpen={() => setSection('skills')}
@@ -660,36 +801,62 @@ export function BotWorkspaceDialog({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="acp">An ACP agent</SelectItem>
-            <SelectItem value="opencode-api">An API provider through OpenCode</SelectItem>
+            <SelectItem value="opencode-api">Custom API provider</SelectItem>
           </SelectContent>
         </Select>
       </div>
       {draft.engineKind === 'acp' ? (
         <div className="space-y-1.5">
           <Label htmlFor="bot-agent-id" className="text-xs">
-            Agent id
+            Agent
           </Label>
-          <Input
-            id="bot-agent-id"
-            value={draft.agentId}
-            onChange={(event) => update({ agentId: event.target.value })}
-            placeholder="The agent a new chat starts with"
-            className="h-9 font-mono"
-          />
+          <Select
+            value={draft.agentId || undefined}
+            onValueChange={(value) => update({ agentId: value })}
+          >
+            <SelectTrigger id="bot-agent-id" className="h-9">
+              <SelectValue placeholder="Choose an agent" />
+            </SelectTrigger>
+            <SelectContent>
+              {agentConfigs.map((config) => (
+                <SelectItem key={config.id} value={config.id}>
+                  {config.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {agentConfigs.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No agents are configured on this host. Add one in Settings, Agents.
+            </p>
+          ) : null}
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="bot-agent-provider" className="text-xs">
-              Provider id
+              API provider
             </Label>
-            <Input
-              id="bot-agent-provider"
-              value={draft.providerId}
-              onChange={(event) => update({ providerId: event.target.value })}
-              placeholder="apip-…"
-              className="h-9 font-mono"
-            />
+            <Select
+              value={draft.providerId || undefined}
+              onValueChange={(value) => update({ providerId: value })}
+            >
+              <SelectTrigger id="bot-agent-provider" className="h-9">
+                <SelectValue placeholder="Choose a provider" />
+              </SelectTrigger>
+              <SelectContent>
+                {providers.map((provider) => (
+                  <SelectItem key={provider.id} value={provider.id}>
+                    {provider.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {providers.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                Add an API provider in Settings, then pick it here.
+              </p>
+            ) : null}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="bot-agent-model" className="text-xs">
@@ -800,6 +967,41 @@ export function BotWorkspaceDialog({
           The shared profile, included by every bot that asks for it.
         </p>
       </div>
+      <div className="rounded-md border border-border">
+        <button
+          type="button"
+          aria-expanded={previewOpen}
+          className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.04]"
+          onClick={() => void togglePreview()}
+        >
+          Injection preview
+          {previewOpen ? (
+            <ChevronDown size={12} aria-hidden="true" className="text-muted-foreground" />
+          ) : (
+            <ChevronRight size={12} aria-hidden="true" className="text-muted-foreground" />
+          )}
+        </button>
+        {previewOpen ? (
+          <div className="space-y-2 border-t border-border p-3">
+            {preview ? (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  {`${preview.bytes} B`} ·{' '}
+                  {preview.sources
+                    .filter((source) => source.included)
+                    .map((source) => source.path)
+                    .join(', ')}
+                </p>
+                <pre className="max-h-64 overflow-auto text-xs whitespace-pre-wrap">
+                  {preview.instructions}
+                </pre>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">Compiling…</p>
+            )}
+          </div>
+        ) : null}
+      </div>
     </div>
   )
 
@@ -855,6 +1057,75 @@ export function BotWorkspaceDialog({
         {topics.length === 0
           ? 'No topic files yet.'
           : topics.map((topic) => `memory/${topic.name}.md`).join(', ')}
+      </div>
+      <div className="space-y-2 rounded-md border border-border p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">Topic files</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={!bot}
+            onClick={() => {
+              setTopicName('')
+              setTopicBody('')
+            }}
+          >
+            New topic
+          </Button>
+        </div>
+        {topics.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No topic files yet.</p>
+        ) : (
+          <div className="flex flex-wrap gap-1">
+            {topics.map((topic) => (
+              <button
+                key={topic.name}
+                type="button"
+                className={cn(
+                  'cursor-pointer rounded-md px-2 py-1 font-mono text-xs transition-colors duration-150 ease-out',
+                  topicName === topic.name
+                    ? 'bg-secondary text-foreground'
+                    : 'text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground'
+                )}
+                onClick={() => void openTopic(topic.name)}
+              >
+                {topic.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="space-y-1.5">
+          <Label htmlFor="bot-topic-name" className="text-xs">
+            Topic name
+          </Label>
+          <Input
+            id="bot-topic-name"
+            value={topicName}
+            onChange={(event) => setTopicName(event.target.value)}
+            placeholder="decisions"
+            className="h-8 font-mono text-xs"
+            disabled={!bot}
+          />
+          <Textarea
+            aria-label="Topic file"
+            value={topicBody}
+            onChange={(event) => setTopicBody(event.target.value)}
+            rows={6}
+            className="font-mono text-xs"
+            disabled={!bot}
+          />
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="xs"
+              disabled={!bot || busy}
+              onClick={() => void saveTopic()}
+            >
+              Save topic
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -933,36 +1204,91 @@ export function BotWorkspaceDialog({
           </SelectContent>
         </Select>
       </div>
-      {skills.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          This bot has no skills yet. A skill is a folder under skills/ with its own SKILL.md.
-        </p>
-      ) : (
-        <div className="space-y-1 rounded-md border border-border p-2">
-          {skills.map((skill) => (
-            <label
-              key={skill.name}
-              className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
-            >
-              <input
-                type="checkbox"
-                className="accent-primary"
-                checked={draft.skillNames.includes(skill.name)}
-                disabled={draft.skillMode !== 'isolated'}
-                onChange={(event) =>
-                  update({
-                    skillNames: event.target.checked
-                      ? [...draft.skillNames, skill.name]
-                      : draft.skillNames.filter((kept) => kept !== skill.name)
-                  })
-                }
-              />
-              <span className="min-w-0 flex-1 truncate">{skill.name}</span>
-              <span className="shrink-0 text-muted-foreground">{skill.description}</span>
-            </label>
-          ))}
+      <div className="space-y-2 rounded-md border border-border p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">Skill files</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={!bot}
+            onClick={() => {
+              setSkillName('')
+              setSkillBody('')
+            }}
+          >
+            New skill
+          </Button>
         </div>
-      )}
+        {skills.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            This bot has no skills yet. A skill is a folder under skills/ with its own SKILL.md.
+          </p>
+        ) : (
+          <div className="space-y-1">
+            {skills.map((skill) => (
+              <div key={skill.name} className="flex items-center gap-2 text-xs text-foreground">
+                <input
+                  type="checkbox"
+                  aria-label={`Use ${skill.name}`}
+                  className="accent-primary"
+                  checked={draft.skillNames.includes(skill.name)}
+                  disabled={draft.skillMode !== 'isolated'}
+                  onChange={(event) =>
+                    update({
+                      skillNames: event.target.checked
+                        ? [...draft.skillNames, skill.name]
+                        : draft.skillNames.filter((kept) => kept !== skill.name)
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  className={cn(
+                    'min-w-0 flex-1 cursor-pointer truncate rounded px-1 py-0.5 text-left transition-colors duration-150 ease-out hover:bg-foreground/[0.04]',
+                    skillName === skill.name && 'bg-secondary text-foreground'
+                  )}
+                  onClick={() => void openSkill(skill.name)}
+                >
+                  {skill.name}
+                </button>
+                <span className="shrink-0 truncate text-muted-foreground">{skill.description}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="space-y-1.5">
+          <Label htmlFor="bot-skill-name" className="text-xs">
+            Skill name
+          </Label>
+          <Input
+            id="bot-skill-name"
+            value={skillName}
+            onChange={(event) => setSkillName(event.target.value)}
+            placeholder="release-notes"
+            className="h-8 font-mono text-xs"
+            disabled={!bot}
+          />
+          <Textarea
+            aria-label="SKILL.md"
+            value={skillBody}
+            onChange={(event) => setSkillBody(event.target.value)}
+            rows={8}
+            className="font-mono text-xs"
+            disabled={!bot}
+          />
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              size="xs"
+              disabled={!bot || busy}
+              onClick={() => void saveSkill()}
+            >
+              Save skill
+            </Button>
+          </div>
+        </div>
+      </div>
       <div className="flex justify-end">
         <Button
           type="button"

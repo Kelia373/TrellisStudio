@@ -21,7 +21,10 @@ const { api, store, workspace, rail } = vi.hoisted(() => ({
       lastActivityAt: number
     }[],
     startChat: vi.fn(),
-    mcpServers: [] as { id?: string; name: string }[]
+    mcpServers: [] as { id?: string; name: string }[],
+    agentConfigs: [
+      { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
+    ] as { id: string; name: string; templateId?: string; command?: string }[]
   },
   workspace: { addAgentChatTab: vi.fn() },
   rail: { collapsed: false }
@@ -105,6 +108,9 @@ beforeEach(() => {
   api.deleteBot.mockResolvedValue({ ok: true, data: true })
   store.startChat.mockResolvedValue('session-1')
   store.sessionIndex = []
+  store.agentConfigs = [
+    { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
+  ]
   useAppSettingsStore.getState().updateSetting('experimentalBot', true)
 })
 
@@ -169,7 +175,7 @@ describe('BotsSection', () => {
     expect(await screen.findByText('Every bot is paused')).toBeTruthy()
   })
 
-  it('shows the main chat first, then the bot’s own chats', async () => {
+  it('shows the main chat first, then the bot’s own chats, open by default', async () => {
     indexWithChats()
 
     render(
@@ -177,12 +183,17 @@ describe('BotsSection', () => {
         <BotsSection />
       </TooltipProvider>
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Show chats of Dev' }))
 
-    expect(screen.getByText('Main chat')).toBeTruthy()
+    expect(await screen.findByText('Main chat')).toBeTruthy()
     expect(screen.getByText('Fix the build')).toBeTruthy()
     expect(screen.queryByText('Not this bot')).toBeNull()
     expect(screen.getByText('2 chats')).toBeTruthy()
+
+    // Folding is a click on the chevron; opening it again brings the rows back.
+    fireEvent.click(screen.getByRole('button', { name: 'Hide chats of Dev' }))
+    expect(screen.queryByText('Fix the build')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show chats of Dev' }))
+    expect(screen.getByText('Fix the build')).toBeTruthy()
   })
 
   it('opens a chat from the tree in a tab', async () => {
@@ -193,8 +204,7 @@ describe('BotsSection', () => {
         <BotsSection />
       </TooltipProvider>
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Show chats of Dev' }))
-    fireEvent.click(screen.getByText('Fix the build'))
+    fireEvent.click(await screen.findByText('Fix the build'))
 
     expect(workspace.addAgentChatTab).toHaveBeenCalledWith('s-2')
   })
@@ -205,8 +215,7 @@ describe('BotsSection', () => {
         <BotsSection />
       </TooltipProvider>
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Show chats of Dev' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Start the main chat' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start the main chat' }))
 
     await waitFor(() => expect(store.startChat).toHaveBeenCalledTimes(1))
     expect(store.startChat).toHaveBeenCalledWith('agent-1', 'C:/data/bots/dev', undefined, '', {
@@ -229,6 +238,38 @@ describe('BotsSection', () => {
       botSlug: 'dev',
       botHome: false
     })
+  })
+
+  it('starts a custom-API bot on its OpenCode config, not on the last chat’s agent', async () => {
+    api.listBots.mockResolvedValue({
+      ok: true,
+      data: [
+        {
+          ...DEV,
+          engineBinding: { kind: 'opencode-api', agentId: null, providerId: 'apip-1', model: null }
+        }
+      ]
+    })
+    store.agentConfigs = [
+      { id: 'cfg-claude', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' },
+      { id: 'cfg-opencode', name: 'OpenCode', templateId: 'opencode', command: 'opencode' }
+    ]
+
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'New chat as Dev' }))
+
+    await waitFor(() => expect(store.startChat).toHaveBeenCalledTimes(1))
+    expect(store.startChat).toHaveBeenCalledWith(
+      'cfg-opencode',
+      'C:/data/bots/dev',
+      undefined,
+      '',
+      { botSlug: 'dev', botHome: false }
+    )
   })
 
   it('opens the bot folder and the bot settings from the row', async () => {
