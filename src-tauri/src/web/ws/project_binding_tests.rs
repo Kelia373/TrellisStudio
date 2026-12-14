@@ -433,6 +433,8 @@ async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
         skill_mode: Default::default(),
         skill_names: Vec::new(),
         permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
     })
     .unwrap();
 

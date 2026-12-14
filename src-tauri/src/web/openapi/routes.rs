@@ -490,6 +490,19 @@ pub static ROUTES: &[ApiRoute] = &[
         "Compile a bot's standing instructions, as a session would carry them",
     )
     .ipc::<crate::bots::InjectionPreview>(),
+    ApiRoute::post("/bots/{slug}/open-folder", Tag::Host, "Open a bot's folder in the file manager")
+        .json::<crate::commands::bots::BotSlugRequest>()
+        .ipc::<String>(),
+    ApiRoute::get("/bots/{slug}/memory", Tag::Host, "List a bot's memory topic files")
+        .ipc::<Vec<crate::bots::MemoryTopic>>(),
+    ApiRoute::get("/bots/{slug}/skills", Tag::Host, "List a bot's skills")
+        .ipc::<Vec<crate::bots::SkillEntry>>(),
+    ApiRoute::get("/bots/{slug}/skill", Tag::Host, "Read one of a bot's skill files")
+        .query::<crate::web::bots_api::SkillNameQuery>()
+        .ipc::<crate::bots::SkillFile>(),
+    ApiRoute::post("/bots/{slug}/skill", Tag::Host, "Write one of a bot's skill files")
+        .json::<crate::web::bots_api::WriteSkillRequest>()
+        .ipc::<crate::bots::SkillFile>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
         .ipc::<OAuthStartResponse>(),

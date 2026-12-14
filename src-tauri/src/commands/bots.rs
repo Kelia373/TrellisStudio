@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::bots::{
     BotFile, BotView, Bots, DeleteBotRequest, DuplicateBotRequest, InjectionPreview,
-    SaveBotRequest,
+    MemoryTopic, SaveBotRequest, SkillEntry, SkillFile,
 };
 
 fn bots(data: &crate::remote::SharedLiveData) -> Bots {
@@ -108,5 +108,83 @@ pub async fn bots_preview(
 ) -> Result<InjectionPreview, String> {
     bots(&data)
         .preview(&request.slug)
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotSlugRequest {
+    pub slug: String,
+}
+
+/// Open the bot's own folder in this computer's file manager.
+#[tauri::command]
+pub async fn bots_open_folder(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: BotSlugRequest,
+) -> Result<String, String> {
+    let folder = bots(&data)
+        .folder_of(&request.slug)
+        .map_err(|error| error.to_string())?;
+    crate::bots::reveal_in_file_manager(&folder).map_err(|error| error.to_string())?;
+    Ok(folder.display().to_string())
+}
+
+/// The topic files under the bot's memory folder.
+#[tauri::command]
+pub async fn bots_memory_topics(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: BotSlugRequest,
+) -> Result<Vec<MemoryTopic>, String> {
+    bots(&data)
+        .memory_topics(&request.slug)
+        .map_err(|error| error.to_string())
+}
+
+/// The skills the bot owns.
+#[tauri::command]
+pub async fn bots_skills(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: BotSlugRequest,
+) -> Result<Vec<SkillEntry>, String> {
+    bots(&data)
+        .skills(&request.slug)
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotSkillRequest {
+    pub slug: String,
+    pub name: String,
+}
+
+/// Read one of the bot's skill files.
+#[tauri::command]
+pub async fn bots_skill_read(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: BotSkillRequest,
+) -> Result<SkillFile, String> {
+    bots(&data)
+        .read_skill(&request.slug, &request.name)
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteBotSkillRequest {
+    pub slug: String,
+    pub name: String,
+    pub content: String,
+}
+
+/// Write one of the bot's skill files, creating its folder.
+#[tauri::command]
+pub async fn bots_skill_write(
+    data: tauri::State<'_, crate::remote::SharedLiveData>,
+    request: WriteBotSkillRequest,
+) -> Result<SkillFile, String> {
+    bots(&data)
+        .write_skill(&request.slug, &request.name, &request.content)
         .map_err(|error| error.to_string())
 }

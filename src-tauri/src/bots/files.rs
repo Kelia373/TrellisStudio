@@ -175,3 +175,173 @@ pub(super) fn create_if_missing(
         Err(error) => Err(BotError::Io(error.to_string())),
     }
 }
+
+/// One `memory/<topic>.md` file, as the panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTopic {
+    pub name: String,
+    pub bytes: usize,
+}
+
+/// One `skills/<name>/SKILL.md`, as the panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillEntry {
+    pub name: String,
+    pub description: String,
+    pub bytes: usize,
+}
+
+/// A skill's file, for the panel's editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFile {
+    pub name: String,
+    pub content: String,
+}
+
+/// The topic files under `memory/`, sorted by name. A directory is not a
+/// topic, and a name the file route would refuse is left out.
+pub(super) fn memory_topics(bot_dir: &Path) -> Result<Vec<MemoryTopic>, BotError> {
+    let entries = match fs::read_dir(bot_dir.join("memory")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(BotError::Io(error.to_string())),
+    };
+    let mut topics = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| BotError::Io(error.to_string()))?;
+        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let file = entry.file_name().to_string_lossy().to_string();
+        let Some(topic) = file.strip_suffix(".md") else {
+            continue;
+        };
+        if FileTarget::parse(&format!("memory/{topic}.md")).is_err() {
+            continue;
+        }
+        let bytes = entry.metadata().map(|meta| meta.len() as usize).unwrap_or(0);
+        topics.push(MemoryTopic {
+            name: topic.to_string(),
+            bytes,
+        });
+    }
+    topics.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(topics)
+}
+
+/// A skill directory name is one path component with the same alphabet the
+/// topic files use.
+pub(super) fn check_skill_name(name: &str) -> Result<String, BotError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > MAX_TOPIC_LEN
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-')
+    {
+        return Err(BotError::FileNotAllowed(format!("skill {name:?}")));
+    }
+    Ok(name.to_string())
+}
+
+/// The skills a bot has: directories holding a `SKILL.md`.
+pub(super) fn skills(bot_dir: &Path) -> Result<Vec<SkillEntry>, BotError> {
+    let entries = match fs::read_dir(bot_dir.join("skills")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(BotError::Io(error.to_string())),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| BotError::Io(error.to_string()))?;
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let path = entry.path().join("SKILL.md");
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        found.push(SkillEntry {
+            name,
+            description: first_prose(&text),
+            bytes: text.len(),
+        });
+    }
+    found.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(found)
+}
+
+/// The first sentence a `SKILL.md` offers: its frontmatter description, or
+/// the first prose line after any frontmatter block.
+fn first_prose(text: &str) -> String {
+    let mut in_frontmatter = false;
+    let mut description: Option<String> = None;
+    let mut fallback: Option<String> = None;
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if index == 0 && line == "---" {
+            in_frontmatter = true;
+            continue;
+        }
+        if in_frontmatter {
+            if line == "---" {
+                in_frontmatter = false;
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("description:") {
+                let value = value.trim().trim_matches('"').trim_matches('\'');
+                if !value.is_empty() {
+                    description = Some(value.to_string());
+                }
+            }
+            continue;
+        }
+        if fallback.is_none() && !line.is_empty() && !line.starts_with('#') && line != "---" {
+            fallback = Some(line.to_string());
+        }
+    }
+    description
+        .or(fallback)
+        .unwrap_or_else(|| "No description yet.".to_string())
+}
+
+/// Read `skills/<name>/SKILL.md`; a missing file reads as empty.
+pub(super) fn read_skill(bot_dir: &Path, name: &str) -> Result<SkillFile, BotError> {
+    let name = check_skill_name(name)?;
+    let path = contained(bot_dir, &Path::new("skills").join(&name).join("SKILL.md"))?;
+    let content = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(BotError::Io(error.to_string())),
+    };
+    if content.len() > MAX_FILE_BYTES {
+        return Err(BotError::TooLarge);
+    }
+    Ok(SkillFile { name, content })
+}
+
+/// Write `skills/<name>/SKILL.md`, creating the folder.
+pub(super) fn write_skill(
+    bot_dir: &Path,
+    name: &str,
+    content: &str,
+) -> Result<SkillFile, BotError> {
+    let name = check_skill_name(name)?;
+    if content.len() > MAX_FILE_BYTES {
+        return Err(BotError::TooLarge);
+    }
+    let path = contained(bot_dir, &Path::new("skills").join(&name).join("SKILL.md"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| BotError::Io(error.to_string()))?;
+    }
+    crate::acp::atomic_file::replace(&path, content.as_bytes())
+        .map_err(|error| BotError::Io(error.to_string()))?;
+    Ok(SkillFile {
+        name,
+        content: content.to_string(),
+    })
+}

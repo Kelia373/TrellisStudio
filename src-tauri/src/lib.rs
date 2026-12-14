@@ -2514,6 +2514,11 @@ pub fn run() {
             commands::bots::bots_file_read,
             commands::bots::bots_file_write,
             commands::bots::bots_preview,
+            commands::bots::bots_open_folder,
+            commands::bots::bots_memory_topics,
+            commands::bots::bots_skills,
+            commands::bots::bots_skill_read,
+            commands::bots::bots_skill_write,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,

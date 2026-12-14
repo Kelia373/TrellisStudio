@@ -111,6 +111,14 @@ pub struct BotMeta {
     pub skill_names: Vec<String>,
     #[serde(default)]
     pub permission_bias: PermissionBias,
+    /// Flags passed to the bot's engine when it starts (one per entry, never
+    /// re-split), for CLIs that take options the host does not model.
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    /// The folder a chat in this bot starts in when the caller names none: the
+    /// bot's own folder by default, so its notes and skills are the workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_working_dir: Option<String>,
 }
 
 fn yes() -> bool {
@@ -129,6 +137,9 @@ pub struct BotView {
     pub memory_lines: usize,
     /// Directories under `skills/` that hold a `SKILL.md`.
     pub skills: Vec<String>,
+    /// The bot's own folder on this host, for "open folder" and for a chat
+    /// that starts in the bot's workspace.
+    pub folder_path: String,
 }
 
 /// Create a bot (no `slug`) or update the manifest of one that exists.
@@ -157,6 +168,10 @@ pub struct SaveBotRequest {
     pub skill_names: Vec<String>,
     #[serde(default)]
     pub permission_bias: PermissionBias,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub default_working_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -195,6 +210,8 @@ impl From<SaveBotRequest> for BotMeta {
             skill_mode: request.skill_mode,
             skill_names: request.skill_names,
             permission_bias: request.permission_bias,
+            extra_args: request.extra_args,
+            default_working_dir: request.default_working_dir,
         }
     }
 }

@@ -38,7 +38,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use files::{BotFile, FileTarget};
+pub use files::{BotFile, FileTarget, MemoryTopic, SkillEntry, SkillFile};
 pub use instructions::{InjectionPreview, PreviewSource, SkillRef};
 pub use slug::BotSlug;
 pub use types::{
@@ -351,6 +351,44 @@ impl Bots {
     /// A read of the files only: the session is created from whatever the user
     /// has saved now, and a later edit applies to the next session, never to a
     /// turn already in flight.
+    /// The folder a bot lives in, for "open folder" and for a chat that
+    /// starts in the bot's own workspace.
+    pub fn folder_of(&self, slug: &str) -> Result<PathBuf, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        if !dir.is_dir() {
+            return Err(BotError::NotFound(slug.to_string()));
+        }
+        Ok(dir)
+    }
+
+    /// The topic files under the bot's memory folder.
+    pub fn memory_topics(&self, slug: &str) -> Result<Vec<MemoryTopic>, BotError> {
+        files::memory_topics(&self.folder_of(slug)?)
+    }
+
+    /// The skills the bot owns.
+    pub fn skills(&self, slug: &str) -> Result<Vec<SkillEntry>, BotError> {
+        files::skills(&self.folder_of(slug)?)
+    }
+
+    /// Read one of the bot's skill files.
+    pub fn read_skill(&self, slug: &str, name: &str) -> Result<SkillFile, BotError> {
+        files::read_skill(&self.folder_of(slug)?, name)
+    }
+
+    /// Write one of the bot's skill files, creating its folder.
+    pub fn write_skill(
+        &self,
+        slug: &str,
+        name: &str,
+        content: &str,
+    ) -> Result<SkillFile, BotError> {
+        let written = files::write_skill(&self.folder_of(slug)?, name, content)?;
+        log::info!("[bots] wrote skills/{}/SKILL.md for {slug}", written.name);
+        Ok(written)
+    }
+
     pub fn session_package(&self, slug: &str) -> Result<SessionPackage, BotError> {
         let slug = BotSlug::parse(slug.trim())?;
         let dir = self.dir(&slug);
@@ -415,6 +453,7 @@ fn view(dir: &Path, meta: BotMeta) -> Result<BotView, BotError> {
     Ok(BotView {
         meta,
         soul_bytes,
+        folder_path: dir.display().to_string(),
         memory_lines: memory
             .lines()
             .filter(|line| {
@@ -453,3 +492,31 @@ fn soul_template(name: &str) -> String {
 /// The starting `MEMORY.md`: the format, spelled out.
 const MEMORY_TEMPLATE: &str =
     "<!-- One fact per line, starting with the date. Longer notes go in memory/<topic>.md. -->\n";
+
+/// Open `path` in this computer's file manager. The command is spawned, not
+/// waited on: the file manager outlives this call.
+pub fn reveal_in_file_manager(path: &Path) -> Result<(), BotError> {
+    use std::process::Command;
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("explorer");
+        command.arg(path);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(path);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| BotError::Io(error.to_string()))
+}
