@@ -35,6 +35,8 @@ async fn relay_with_session(
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: sid.to_string(),
             cwd,
             ..Default::default()

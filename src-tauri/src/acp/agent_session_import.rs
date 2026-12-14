@@ -159,6 +159,8 @@ where
         .filter(|at| *at > 0 && *at <= now_millis() + MAX_FUTURE_SKEW_MS);
     let created_at = updated_at.unwrap_or_else(now_millis);
     let registration = SessionRegistration {
+        bot_slug: None,
+        bot_home: None,
         session_id: session_id.clone(),
         stable_agent_namespace: namespace,
         runtime_agent_id: Some(request.agent_id.0.to_string()),

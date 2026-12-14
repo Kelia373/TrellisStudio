@@ -32,6 +32,8 @@ impl Harness {
             for (session_id, project_id) in sessions {
                 persistence
                     .register_session(crate::acp::SessionRegistration {
+                        bot_slug: None,
+                        bot_home: None,
                         session_id: (*session_id).into(),
                         stable_agent_namespace: Some("config:test".into()),
                         runtime_agent_id: Some("agent-1".into()),

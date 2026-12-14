@@ -256,6 +256,8 @@ async fn import_session(
     let continued_from = metadata.get("continuedFrom").and_then(Value::as_str);
 
     let registration = SessionRegistration {
+        bot_slug: None,
+        bot_home: None,
         session_id: session_id.to_string(),
         stable_agent_namespace: agent_config_id.map(|config_id| format!("config:{config_id}")),
         runtime_agent_id: (!agent_id.is_empty()).then(|| agent_id.clone()),

@@ -184,6 +184,13 @@ pub struct SessionMetadata {
     /// tool. Absent on chats a person started and on old records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The bot this session runs as, when it was created from one. Older
+    /// records deserialize as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_slug: Option<String>,
+    /// True for a bot's home chat: the row its tree lists first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_home: Option<bool>,
 }
 
 impl SessionMetadata {
@@ -269,6 +276,12 @@ pub struct SessionIndexEntry {
     /// See [`SessionMetadata::started_by`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// See [`SessionMetadata::bot_slug`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_slug: Option<String>,
+    /// See [`SessionMetadata::bot_home`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_home: Option<bool>,
 }
 
 impl From<&SessionMetadata> for SessionIndexEntry {
@@ -296,6 +309,8 @@ impl From<&SessionMetadata> for SessionIndexEntry {
             model_name: metadata.model_name.clone(),
             log_epoch: metadata.log_epoch.clone(),
             continued_from: metadata.continued_from.clone(),
+            bot_slug: metadata.bot_slug.clone(),
+            bot_home: metadata.bot_home,
             kind: metadata.kind,
             quick_chat_id: metadata.quick_chat_id.clone(),
             started_by: metadata.started_by.clone(),
@@ -348,6 +363,10 @@ pub struct SessionRegistration {
     pub command_id: Option<String>,
     /// See [`SessionMetadata::started_by`].
     pub started_by: Option<String>,
+    /// The bot creating this session, when there is one.
+    pub bot_slug: Option<String>,
+    /// Whether this session is that bot's home chat.
+    pub bot_home: Option<bool>,
 }
 
 /// A session's current model id plus a display-name snapshot (CAP-3).

@@ -730,6 +730,8 @@ fn bound_title_call_persists_and_broadcasts() {
         let persistence = Arc::new(SessionPersistence::open(root.join("store")).await.unwrap());
         persistence
             .register_session(crate::acp::SessionRegistration {
+                bot_slug: None,
+                bot_home: None,
                 session_id: "sess-real".into(),
                 stable_agent_namespace: Some("config:test".into()),
                 runtime_agent_id: Some("agent-1".into()),
@@ -788,6 +790,8 @@ fn second_title_call_same_session_is_success_noop() {
         let persistence = Arc::new(SessionPersistence::open(root.join("store")).await.unwrap());
         persistence
             .register_session(crate::acp::SessionRegistration {
+                bot_slug: None,
+                bot_home: None,
                 session_id: "sess-real".into(),
                 stable_agent_namespace: Some("config:test".into()),
                 runtime_agent_id: Some("agent-1".into()),
@@ -861,6 +865,8 @@ fn title_per_session_flag_survives_a_new_turn() {
         let persistence = Arc::new(SessionPersistence::open(root.join("store")).await.unwrap());
         persistence
             .register_session(crate::acp::SessionRegistration {
+                bot_slug: None,
+                bot_home: None,
                 session_id: "sess-real".into(),
                 stable_agent_namespace: Some("config:test".into()),
                 runtime_agent_id: Some("agent-1".into()),
@@ -992,6 +998,8 @@ async fn worktree_fixture() -> WorktreeFixture {
         .unwrap();
     persistence
         .register_session(crate::acp::SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-real".into(),
             stable_agent_namespace: Some("config:test".into()),
             runtime_agent_id: Some("agent-1".into()),
@@ -1677,6 +1685,8 @@ fn read_chat_metadata(
     project_id: Option<&str>,
 ) -> crate::acp::session_persistence::SessionMetadata {
     crate::acp::session_persistence::SessionMetadata {
+        bot_slug: None,
+        bot_home: None,
         schema_version: crate::acp::session_persistence::SESSION_SCHEMA_VERSION,
         storage_key: "key".to_string(),
         session_id: "chat-b".to_string(),

@@ -292,6 +292,8 @@ async fn a_turn_end_before_registration_is_read_under_the_persisted_epoch() {
     });
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: SID.to_string(),
             cwd,
             ..Default::default()

@@ -21,6 +21,8 @@ async fn open_store(root: &Path, session_id: &str) -> Arc<SessionPersistence> {
     let persistence = SessionPersistence::open(root.join("store")).await.unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: session_id.to_string(),
             stable_agent_namespace: Some("config:one".to_string()),
             runtime_agent_id: Some("runtime-1".to_string()),

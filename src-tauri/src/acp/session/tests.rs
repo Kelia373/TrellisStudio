@@ -152,6 +152,8 @@ fn unmark_ephemeral_promotes_and_drops_stashed_registration() {
     state.note_promotable_registration(
         "warm".to_string(),
         SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "warm".to_string(),
             cwd: PathBuf::from("/tmp/ws"),
             ..Default::default()
@@ -199,6 +201,8 @@ fn remove_session_root_drops_stashed_registration() {
     state.note_promotable_registration(
         "warm".to_string(),
         SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "warm".to_string(),
             cwd: PathBuf::from("/tmp/ws"),
             ..Default::default()

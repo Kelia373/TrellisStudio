@@ -24,6 +24,7 @@ fn request(name: &str) -> SaveBotRequest {
         skill_mode: SkillMode::Inherit,
         skill_names: Vec::new(),
         permission_bias: PermissionBias::WorkspaceWrite,
+        enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
     }
@@ -379,4 +380,21 @@ fn writing_a_skill_creates_its_folder_and_reads_back() {
     assert_eq!(read.content, written.content);
     let listed = bots.skills("dev").unwrap();
     assert_eq!(listed.len(), 1);
+}
+
+#[test]
+fn a_bot_is_enabled_unless_it_says_otherwise() {
+    let (dir, bots) = fixture();
+    let view = bots.save(request("Dev")).unwrap();
+    assert!(view.meta.enabled, "a new bot is offered");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("bots/dev/bot.json")).unwrap()).unwrap();
+    assert_eq!(stored["enabled"], serde_json::json!(true));
+
+    let mut off = request("Dev");
+    off.slug = Some("dev".into());
+    off.enabled = false;
+    let updated = bots.save(off).unwrap();
+    assert!(!updated.meta.enabled);
+    assert!(!bots.get("dev").unwrap().meta.enabled, "the choice persists");
 }

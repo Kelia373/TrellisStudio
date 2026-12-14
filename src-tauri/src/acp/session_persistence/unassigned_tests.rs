@@ -12,6 +12,8 @@ fn temp_dir(label: &str) -> PathBuf {
 
 fn registration(session_id: &str, project_id: Option<&str>, cwd: &Path) -> SessionRegistration {
     SessionRegistration {
+        bot_slug: None,
+        bot_home: None,
         session_id: session_id.to_string(),
         stable_agent_namespace: Some("config:test".to_string()),
         runtime_agent_id: Some("agent-1".to_string()),
@@ -247,6 +249,40 @@ async fn a_skipped_session_keeps_the_migration_open_until_every_session_is_visit
     fs::remove_dir_all(&broken).unwrap();
     let persistence = SessionPersistence::open(store.clone()).await.unwrap();
     assert!(store.join(UNASSIGNED_MIGRATION_MARKER).is_file());
+    persistence.shutdown().await.unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_bot_session_records_its_bot_and_which_chat_is_the_home_one() {
+    let root = temp_dir("bot-stamp");
+    let cwd = root.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("store")).await.unwrap();
+
+    let mut bot = registration("s-bot", None, &cwd);
+    bot.bot_slug = Some("dev".to_string());
+    bot.bot_home = Some(true);
+    let entry = persistence.register_session(bot).await.unwrap();
+    let plain = persistence
+        .register_session(registration("s-plain", None, &cwd))
+        .await
+        .unwrap();
+
+    assert_eq!(entry.bot_slug.as_deref(), Some("dev"));
+    assert_eq!(entry.bot_home, Some(true));
+    assert_eq!(plain.bot_slug, None);
+    assert_eq!(plain.bot_home, None);
+
+    // The index the Rail reads carries the same two fields.
+    let listed = persistence.list_sessions();
+    let recorded = listed
+        .iter()
+        .find(|item| item.session_id == "s-bot")
+        .expect("the bot session is indexed");
+    assert_eq!(recorded.bot_slug.as_deref(), Some("dev"));
+    assert_eq!(recorded.bot_home, Some(true));
+
     persistence.shutdown().await.unwrap();
     let _ = fs::remove_dir_all(root);
 }

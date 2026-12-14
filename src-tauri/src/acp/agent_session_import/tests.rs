@@ -330,6 +330,8 @@ async fn an_unhealthy_writer_after_the_flush_fails_the_import() {
         .await
         .expect("open session persistence");
     let registration = SessionRegistration {
+        bot_slug: None,
+        bot_home: None,
         session_id: "cc-writer".to_string(),
         stable_agent_namespace: Some("mock".to_string()),
         cwd: dir.clone(),

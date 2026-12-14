@@ -484,6 +484,8 @@ async fn the_record_names_the_project_the_session_was_created_in() {
         .unwrap();
     persistence
         .register_session(crate::acp::SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: SESSION.to_string(),
             runtime_agent_id: Some(AGENT.to_string()),
             project_id: Some("p-1".to_string()),

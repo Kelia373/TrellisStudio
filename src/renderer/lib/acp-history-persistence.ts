@@ -67,6 +67,10 @@ export interface SessionIndexEntry {
   status: SessionStatus
   /** Agent-owned metadata mirror created from ACP `session/list`; no local transcript. */
   discovered?: boolean
+  /** The bot this chat runs as, when it was created from one. */
+  botSlug?: string
+  /** True for that bot's home chat, the row its tree lists first. */
+  botHome?: boolean
   /**
    * Issue #838: true while a prompt turn is in progress on the host (a
    * `user_prompt` without a matching `prompt_complete`). Additive: absent on

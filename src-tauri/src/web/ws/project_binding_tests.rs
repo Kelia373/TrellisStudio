@@ -433,6 +433,7 @@ async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
         skill_mode: Default::default(),
         skill_names: Vec::new(),
         permission_bias: Default::default(),
+        enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
     })
@@ -472,6 +473,7 @@ async fn a_bot_chat_with_no_workspace_falls_back_to_the_bots_own_folder() {
         skill_mode: Default::default(),
         skill_names: Vec::new(),
         permission_bias: Default::default(),
+        enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
     };
@@ -518,6 +520,7 @@ async fn a_bot_workspace_is_accepted_although_it_is_not_a_project() {
         skill_mode: Default::default(),
         skill_names: Vec::new(),
         permission_bias: Default::default(),
+        enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
     })
@@ -585,6 +588,7 @@ async fn a_bot_workspace_may_not_climb_out_with_a_parent_component() {
         skill_mode: Default::default(),
         skill_names: Vec::new(),
         permission_bias: Default::default(),
+        enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
     })

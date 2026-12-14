@@ -54,6 +54,8 @@ async fn subscribe_and_snapshot_replies_carry_a_still_pending_permission() {
         .unwrap();
     persistence
         .register_session(crate::acp::SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: SID.to_string(),
             cwd,
             ..Default::default()
@@ -332,6 +334,8 @@ async fn subscribe_and_snapshot_replies_carry_pending_questions_and_elicitations
         .unwrap();
     persistence
         .register_session(crate::acp::SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: SID.to_string(),
             cwd,
             ..Default::default()

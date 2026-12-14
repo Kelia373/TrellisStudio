@@ -479,6 +479,8 @@ async fn durable_replay_catches_more_than_ring_capacity_then_streams_live() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-durable".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -865,6 +867,8 @@ async fn relay_reconciles_cached_seq_with_durable_frontier_after_background_titl
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-coll".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -965,6 +969,8 @@ async fn deleted_session_event_is_skipped_without_failing_the_relay() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-gone".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -1036,6 +1042,8 @@ async fn title_metadata_events_publish_history_changed_when_persistent() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-title".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -1107,6 +1115,8 @@ async fn subscribe_with_hole_below_durable_frontier_returns_promptly() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-hole".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -1140,6 +1150,8 @@ async fn subscribe_with_hole_below_durable_frontier_returns_promptly() {
     // Now register + emit 2..=6 (these persist).
     persistence2
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-hole".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -1210,6 +1222,8 @@ async fn pre_registration_events_are_buffered_and_flushed_on_registration() {
     // Register, then notify the sink so it flushes the buffer.
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-prereg".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -1272,6 +1286,8 @@ async fn registration_flush_reaches_sinks_through_the_event_sink_trait() {
     }
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-trait".to_string(),
             cwd,
             ..Default::default()
@@ -1331,6 +1347,8 @@ async fn a_late_event_after_kill_reaches_the_log_once_after_reopen() {
     };
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: sid.to_string(),
             cwd,
             ..Default::default()
@@ -1450,6 +1468,8 @@ async fn unpaced_chunk_burst_persists_and_replays_in_order() {
     persistence.set_writer_gate_test_hook(gate.clone());
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-burst".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,

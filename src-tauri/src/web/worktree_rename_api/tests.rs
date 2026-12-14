@@ -175,6 +175,8 @@ async fn fixture(label: &str) -> Fixture {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "s1".to_string(),
             stable_agent_namespace: Some("config:one".to_string()),
             runtime_agent_id: Some("runtime-1".to_string()),

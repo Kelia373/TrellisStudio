@@ -10,6 +10,8 @@ const BASE: u64 = 1_762_596_000_000;
 
 fn metadata() -> SessionMetadata {
     SessionMetadata {
+        bot_slug: None,
+        bot_home: None,
         schema_version: SESSION_SCHEMA_VERSION,
         storage_key: "0a0b0c0d-0e0f-4a0b-8c0d-0e0f10111213".to_string(),
         session_id: "chat-b".to_string(),
@@ -178,6 +180,8 @@ This chat has no messages."
     );
 
     let unassigned = SessionMetadata {
+        bot_slug: None,
+        bot_home: None,
         project_id: Some("__unassigned__".to_string()),
         stable_agent_namespace: None,
         title: None,
