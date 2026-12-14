@@ -357,5 +357,33 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^(\d+) bots$/,
     replace: (_, n) => `${n} 个机器人`
+  },
+  // A bot's one-line summary: engine, memory lines, skills.
+  {
+    regex:
+      /^(ACP agent|OpenCode API) · (\d+) (?:memory lines?|memory line) · (\d+) (?:skills?|skill)$/,
+    replace: (_, engine, lines, skills) =>
+      `${engine === 'OpenCode API' ? 'OpenCode API' : 'ACP 智能体'} · ${lines} 条记忆 · ${skills} 项技能`
+  },
+  // A bot's chats, files and their sizes
+  {
+    regex: /^(\d+) chats$/,
+    replace: (_, n) => `${n} 个聊天`
+  },
+  {
+    regex: /^(\d+) files$/,
+    replace: (_, n) => `${n} 个文件`
+  },
+  {
+    regex: /^(\d+) lines$/,
+    replace: (_, n) => `${n} 行`
+  },
+  {
+    regex: /^(\d+) MCP servers$/,
+    replace: (_, n) => `${n} 个 MCP 服务器`
+  },
+  {
+    regex: /^(\d+) B$/,
+    replace: (_, n) => `${n} 字节`
   }
 ]

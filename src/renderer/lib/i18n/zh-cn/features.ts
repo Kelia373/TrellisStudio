@@ -200,5 +200,69 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Bot settings': '机器人设置',
   'Choose an agent for this bot first': '请先为该机器人选择 Agent',
   'Could not start the chat': '无法开始对话',
-  'Could not open the bot folder': '无法打开机器人文件夹'
+  'Could not open the bot folder': '无法打开机器人文件夹',
+
+  // A bot's tree in the Rail, and its own pages
+  'No chats': '暂无聊天',
+  '1 chat': '1 个聊天',
+  'Main chat': '主聊天',
+  'Not started': '尚未开始',
+  'Search bots': '搜索机器人',
+  'No bots match': '没有匹配的机器人',
+  'New chat': '新建聊天',
+  Home: '主页',
+  'Not connected': '未连接',
+  Soul: '灵魂',
+  'Soul and memory': '灵魂与记忆',
+  Access: '访问权限',
+  Enabled: '已启用',
+  Permission: '权限',
+  Inherited: '继承自聊天',
+  'No skills': '暂无技能',
+  'No files': '暂无文件',
+  Shared: '共享',
+  'The bot folder': '机器人文件夹',
+  'An ACP agent': '一个 ACP 智能体',
+  'Agent id': '智能体 ID',
+  'Provider id': '提供方 ID',
+  'Launch flags': '启动参数',
+  'Default working directory': '默认工作目录',
+  'An API provider through OpenCode': '通过 OpenCode 运行的 API 提供方',
+  'Delete bot…': '删除机器人…',
+  'No chats yet.': '还没有聊天。',
+  'No topic files yet.': '还没有主题文件。',
+  'A bot keeps its own instructions, memory and skills.': '机器人有自己的指令、记忆和技能。',
+  'The folder is created with the bot.': '保存机器人时会创建文件夹。',
+  'Its SOUL.md is the only page that says how it works; its memory and skills are files in its own folder.':
+    'SOUL.md 是唯一说明它如何工作的页面；记忆和技能都是它自己文件夹里的文件。',
+  'A registry of connectors is coming. Until then nothing can be connected here, and a bot reaches other services only through the MCP servers under Tools.':
+    '连接器注册表仍在开发中。在此之前这里无法连接任何服务，机器人只能通过“工具”里的 MCP 服务器访问其他服务。',
+  "Every file lives in the bot's folder; a skill is a folder with its own SKILL.md.":
+    '所有文件都在机器人的文件夹里；技能是一个带 SKILL.md 的文件夹。',
+  'One flag per line; the host passes each as its own argument.':
+    '每行一个参数，主机把每个参数单独传入。',
+  'The agent a new chat starts with': '新聊天默认使用的智能体',
+  "The bot's own folder when empty": '留空时使用机器人自己的文件夹',
+  'The same limit every chat can ask for: reading only, writing in the workspace, or writing in a worktree.':
+    '与其他聊天相同的权限上限：只读、在工作区内写入，或在 Worktree 中写入。',
+  "Where a chat as this bot starts. The bot's folder holds its notes and skills.":
+    '以该机器人身份开始的聊天所在目录。机器人文件夹存放它的笔记和技能。',
+  'The shared profile, included by every bot that asks for it.':
+    '共享档案，所有勾选包含它的机器人都会带上。',
+  'This bot has no skills yet. A skill is a folder under skills/ with its own SKILL.md.':
+    '这个机器人还没有技能。技能是 skills/ 下带 SKILL.md 的文件夹。',
+  'Delete this bot? Its SOUL.md, memory and skills are removed with it.':
+    '删除这个机器人？它的 SOUL.md、记忆和技能会一并删除。',
+  'Its folder, SOUL.md, memory and skills are removed with it.':
+    '它的文件夹、SOUL.md、记忆和技能会一并删除。',
+  'Offered in the Rail': '在侧边栏中显示',
+  'A paused bot keeps its files and stays in this list.':
+    '暂停的机器人保留文件，并继续留在此列表中。',
+  'Paused · not in the Rail': '已暂停 · 不在侧边栏',
+  '1 file': '1 个文件',
+  '1 line': '1 行',
+  '0 lines': '0 行',
+  '1 MCP server': '1 个 MCP 服务器',
+  'Every bot is paused': '所有机器人都已暂停',
+  'Could not save the page': '无法保存该页面'
 }

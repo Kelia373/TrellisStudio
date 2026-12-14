@@ -30,6 +30,26 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('No API providers')).toBe('还没有自定义提供商')
   })
 
+  it('translates the bot tree and the bot pages', () => {
+    expect(translateZhCn('Main chat')).toBe('主聊天')
+    expect(translateZhCn('Soul and memory')).toBe('灵魂与记忆')
+    expect(translateZhCn('Access')).toBe('访问权限')
+    expect(translateZhCn('Enabled')).toBe('已启用')
+    expect(translateZhCn('Permission')).toBe('权限')
+    expect(translateZhCn('Not connected')).toBe('未连接')
+    // The bot page's chat tab; the word the command palette and the idle-chat
+    // setting use too.
+    expect(translateZhCn('Chats')).toBe('聊天')
+
+    // Counts are whole-string patterns, never substring rewrites.
+    expect(translateZhCn('3 chats')).toBe('3 个聊天')
+    expect(translateZhCn('12 files')).toBe('12 个文件')
+    expect(translateZhCn('840 B')).toBe('840 字节')
+    expect(translateZhCn('ACP agent · 2 memory lines · 1 skill')).toBe(
+      'ACP 智能体 · 2 条记忆 · 1 项技能'
+    )
+  })
+
   it('leaves a string it does not know alone', () => {
     const prose = 'a sentence nobody translated yet'
     expect(translateZhCn(prose)).toBe(prose)
