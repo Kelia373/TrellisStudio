@@ -167,7 +167,12 @@ pub(super) async fn handle_create_session(
                 "that folder is reserved for quick chats",
             );
         }
-        if !parsed.ephemeral && registry.find_by_path(&cwd).is_none() {
+        // A bot chat's workspace is the bot's own folder, which is not a
+        // project by design: it is the bot's notes and skills, not a repo.
+        let bot_workspace = bot
+            .as_ref()
+            .is_some_and(|package| std::path::Path::new(&cwd).starts_with(&package.bot_dir));
+        if !parsed.ephemeral && !bot_workspace && registry.find_by_path(&cwd).is_none() {
             warn!(
                 target: "termul::web::ws",
                 "create_session: cwd is outside every registered project"

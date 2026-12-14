@@ -499,3 +499,70 @@ async fn a_bot_chat_with_no_workspace_falls_back_to_the_bots_own_folder() {
         error.message
     );
 }
+
+#[tokio::test]
+async fn a_bot_workspace_is_accepted_although_it_is_not_a_project() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    bots.save(crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    })
+    .unwrap();
+    let folder = bots.folder_of("dev").unwrap();
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({
+            "agentId": "a-1",
+            "cwd": folder.display().to_string(),
+            "botSlug": "dev"
+        }),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    // The bot's folder is not a project, yet the chat is allowed to start in
+    // it: the next failure is the unknown agent, not the workspace.
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert!(
+        error.message.contains("unknown agent"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn a_plain_chat_outside_every_project_is_still_refused() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "cwd": "/tmp/not-a-project"}),
+        &acp,
+        &registry,
+        None,
+        None,
+    )
+    .await;
+
+    assert!(!reply.ok);
+}
