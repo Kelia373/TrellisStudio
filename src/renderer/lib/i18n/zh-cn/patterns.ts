@@ -341,5 +341,21 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^Found (\d+) models$/,
     replace: (_, n) => `找到 ${n} 个模型`
+  },
+  {
+    regex: /^Start a chat as (.+)$/,
+    replace: (_, name) => `以 ${name} 身份开始对话`
+  },
+  {
+    regex: /^Open (.+) folder$/,
+    replace: (_, name) => `打开 ${name} 的文件夹`
+  },
+  {
+    regex: /^(.+) settings$/,
+    replace: (_, name) => `${name} 设置`
+  },
+  {
+    regex: /^(\d+) bots$/,
+    replace: (_, n) => `${n} 个机器人`
   }
 ]

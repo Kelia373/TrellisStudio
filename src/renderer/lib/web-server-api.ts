@@ -692,6 +692,9 @@ export const webServerBots = {
     }
     return postJson<BotFile>(`/bots/${encodeURIComponent(slug)}/file`, { target, content })
   },
+  openFolder(slug: string): Promise<IpcResult<string>> {
+    return postJson<string>(`/bots/${encodeURIComponent(slug)}/open-folder`, {})
+  },
   preview(slug: string): Promise<IpcResult<InjectionPreview>> {
     return getJson<InjectionPreview>(`/bots/${encodeURIComponent(slug)}/preview`)
   }

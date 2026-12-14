@@ -213,6 +213,18 @@ export function writeBotFile(
 }
 
 /** What a session bound to this bot would carry as standing instructions. */
+export function openBotFolder(slug: string): Promise<BotOutcome<string>> {
+  return run('open-folder', async () => {
+    if (isTauriContext()) {
+      const folder = await invoke<string>('bots_open_folder', { request: { slug } })
+      return { ok: true, data: folder }
+    }
+    const result = await webServerBots.openFolder(slug)
+    if (!result.success) return { ok: false, message: result.error || result.code }
+    return { ok: true, data: result.data ?? '' }
+  })
+}
+
 export function previewBot(slug: string): Promise<BotOutcome<InjectionPreview>> {
   return run('preview', async () => {
     if (isTauriContext()) {

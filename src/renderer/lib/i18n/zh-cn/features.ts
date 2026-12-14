@@ -191,5 +191,14 @@ export const ZH_CN_FEATURES: Record<string, string> = {
 
   // Launcher
   'Run as bot': '以机器人身份运行',
-  'No bot': '不使用机器人'
+  'No bot': '不使用机器人',
+
+  // Rail: the Bots section
+  Bots: '机器人',
+  'No bots yet.': '还没有机器人。',
+  'Open folder': '打开文件夹',
+  'Bot settings': '机器人设置',
+  'Choose an agent for this bot first': '请先为该机器人选择 Agent',
+  'Could not start the chat': '无法开始对话',
+  'Could not open the bot folder': '无法打开机器人文件夹'
 }

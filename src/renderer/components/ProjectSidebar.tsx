@@ -16,6 +16,7 @@ import { useRailCollapsed } from './shell/rail/rail-density'
 import { RAIL_BLOCK_FADE_CLASS } from './shell/rail/rail-motion'
 import { useOpenRailWorktreeSwitcher } from './shell/rail/worktree-switcher'
 import { AddProjectMenu } from './sidebar/add-project-menu'
+import { BotsSection } from './sidebar/BotsSection'
 import { GroupContextMenuContent } from './sidebar/group-context-menu'
 import {
   ArchivedProjectContextMenuContent,
@@ -392,6 +393,8 @@ export function ProjectSidebar({
       )}
 
       <OlderChatsGroup />
+
+      <BotsSection />
 
       {/* Group Delete Confirmation Dialog */}
       <ConfirmDialog
