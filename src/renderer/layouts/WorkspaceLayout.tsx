@@ -33,9 +33,11 @@ import { useWorkspaceKeyboard } from '@/layouts/workspace-layout/use-workspace-k
 import { WorkspaceLoadingScreen } from '@/layouts/workspace-layout/WorkspaceLoadingScreen'
 import { WorkspaceMain } from '@/layouts/workspace-layout/WorkspaceMain'
 import { WorkspaceModals } from '@/layouts/workspace-layout/WorkspaceModals'
+import { botToVirtualProject, botWorkspaceId } from '@/lib/bot-workspace'
 import { startCanvasGateway } from '@/lib/canvas-gateway'
 import { useWebAuthGate } from '@/lib/web-auth-gate'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
+import { useActiveBot, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
 import {
   useActiveProject,
@@ -73,7 +75,14 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const projects = useProjects()
   const activeProject = useActiveProject()
   const activeProjectId = useActiveProjectId()
+  const activeBot = useActiveBot()
   const { selectProject, addProject } = useProjectActions()
+
+  const effectiveProject = useMemo(
+    () => (activeBot ? botToVirtualProject(activeBot) : activeProject),
+    [activeBot, activeProject]
+  )
+  const effectiveProjectId = activeBot ? botWorkspaceId(activeBot.slug) : activeProjectId
 
   useWorkspaceBoot({ navigate, activeProjectId })
 
@@ -87,6 +96,19 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const { switchTo: switchProjectFromPalette } = useProjectSwitch('CommandPalette')
 
   const ssh = useSSHWorkspace()
+  const activeBotSlug = activeBot?.slug ?? null
+
+  useEffect(() => {
+    if (ssh.activeSSHProfileId) {
+      useBotWorkspaceStore.getState().exitBotWorkspace()
+    }
+  }, [ssh.activeSSHProfileId])
+
+  useEffect(() => {
+    if (activeBotSlug) {
+      ssh.selectSSHProfile(null)
+    }
+  }, [activeBotSlug, ssh.selectSSHProfile])
 
   // The Git sheet's open state lives in `useGitSheetStore` (so the chat
   // status pill can open it); the back stack only ever closes it.
@@ -112,10 +134,17 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
   const handleSelectProject = useCallback(
     (id: string) => {
+      const wasInBot = useBotWorkspaceStore.getState().activeBotSlug !== null
+      useBotWorkspaceStore.getState().exitBotWorkspace()
       selectProject(id)
+      // Clicking back to the project that was active before entering a Bot
+      // keeps `activeProjectId` unchanged, so restore its parked tree directly.
+      if (wasInBot && id === activeProjectId) {
+        useWorkspaceStore.getState().activateProject(id)
+      }
       ssh.selectSSHProfile(null) // Leave the SSH workspace when switching to a project
     },
-    [selectProject, ssh.selectSSHProfile]
+    [activeProjectId, selectProject, ssh.selectSSHProfile]
   )
   const activeTab = useActiveTab()
   const isAgentLauncherOpen = useWorkspaceStore((s) => s.agentLauncherPaneId !== null)
@@ -133,7 +162,10 @@ export default function WorkspaceLayout(): React.JSX.Element {
   // Worktree shortcut handlers
   useWorktreeShortcuts()
 
-  useProjectRootWatch({ activeProject, activeProjectId })
+  useProjectRootWatch({
+    activeProject: effectiveProject,
+    activeProjectId: effectiveProjectId
+  })
 
   // Editor state persistence
   useEditorPersistence(activeProjectId)
@@ -223,6 +255,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
         isMobileWebShell={isMobileWebShell}
         isWorkspaceRoute={isWorkspaceRoute}
         projects={projects}
+        hasBotWorkspace={Boolean(activeBot)}
         ssh={ssh}
         setIsNewProjectModalOpen={setIsNewProjectModalOpen}
         handleCloseTerminal={terminalClose.handleCloseTerminal}
@@ -328,8 +361,8 @@ export default function WorkspaceLayout(): React.JSX.Element {
     <>
       <ShellFrame
         projects={projects}
-        activeProject={activeProject}
-        activeProjectId={activeProjectId}
+        activeProject={effectiveProject}
+        activeProjectId={effectiveProjectId}
         ssh={ssh}
         isShortcutMenuOpen={isShortcutMenuOpen}
         setIsShortcutMenuOpen={setIsShortcutMenuOpen}

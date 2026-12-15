@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-type SettingsModalView = 'project' | 'app' | null
+type SettingsModalView = 'project' | 'app' | 'bot' | null
 
 /**
  * Old App Preferences page ids still open the page that now holds their
@@ -36,6 +36,10 @@ interface SettingsModalState {
    * project. Set on open so a menu can edit a project without selecting it.
    */
   projectId: string | null
+  /** Active Bot Settings page id, or `null` for the first page. */
+  botPage: string | null
+  /** Slug of the bot the Bot Settings modal edits. */
+  botSlug: string | null
   /**
    * Open the Project Settings modal, optionally on one page and for one
    * project. Without a `projectId` it edits the active project.
@@ -43,10 +47,14 @@ interface SettingsModalState {
   openProject: (page?: string, projectId?: string) => void
   /** Open the App Preferences modal, optionally on one page. */
   openApp: (page?: string) => void
+  /** Open the full-window Bot Settings modal for `slug`, optionally on one page. */
+  openBot: (slug: string, page?: string) => void
   /** Change the active App Preferences page. */
   setAppPage: (page: string) => void
   /** Change the active Project Settings page. */
   setProjectPage: (page: string) => void
+  /** Change the active Bot Settings page. */
+  setBotPage: (page: string) => void
   /** Close whichever settings modal is open. */
   close: () => void
 }
@@ -56,13 +64,34 @@ export const useSettingsModalStore = create<SettingsModalState>((set) => ({
   appPage: null,
   projectPage: null,
   projectId: null,
+  botPage: null,
+  botSlug: null,
 
   openProject: (page?: string, projectId?: string): void => {
-    set({ view: 'project', projectPage: page ?? null, projectId: projectId || null })
+    set({
+      view: 'project',
+      projectPage: page ?? null,
+      projectId: projectId || null,
+      botSlug: null
+    })
   },
 
   openApp: (page?: string): void => {
-    set({ view: 'app', appPage: page ? resolveAppPage(page) : null, projectId: null })
+    set({
+      view: 'app',
+      appPage: page ? resolveAppPage(page) : null,
+      projectId: null,
+      botSlug: null
+    })
+  },
+
+  openBot: (slug: string, page?: string): void => {
+    set({
+      view: 'bot',
+      botSlug: slug,
+      botPage: page ?? null,
+      projectId: null
+    })
   },
 
   setAppPage: (page: string): void => {
@@ -73,8 +102,12 @@ export const useSettingsModalStore = create<SettingsModalState>((set) => ({
     set({ projectPage: page })
   },
 
+  setBotPage: (page: string): void => {
+    set({ botPage: page })
+  },
+
   close: (): void => {
-    set({ view: null, projectId: null })
+    set({ view: null, projectId: null, botSlug: null })
   }
 }))
 

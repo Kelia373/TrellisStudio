@@ -6,6 +6,7 @@ import { retainVisibleAgentChats } from '@/hooks/editor-persistence/chat-restore
 import { commitStagedProject } from '@/hooks/editor-persistence/commit'
 import { hydrateProject } from '@/hooks/editor-persistence/hydrate'
 import { persistState } from '@/hooks/editor-persistence/persist'
+import { isBotWorkspaceId } from '@/lib/bot-workspace'
 import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { flushEditorWork } from './editor-flush'
@@ -42,6 +43,7 @@ export function dropTreesOfDeletedProjects(): void {
   const { parkedTrees, dropProjectTree } = useWorkspaceStore.getState()
   const known = new Set(useProjectStore.getState().projects.map((project) => project.id))
   for (const projectId of Object.keys(parkedTrees)) {
+    if (isBotWorkspaceId(projectId)) continue
     if (!known.has(projectId)) dropProjectTree(projectId)
   }
 }

@@ -71,6 +71,10 @@ export interface ProjectListProps {
    * Projects header above the list).
    */
   railSections?: boolean
+  /** Sits at the top of the Rail scroll, directly above the Projects section. */
+  leading?: ReactNode
+  /** Optional Projects section header rendered inside the scroll container below `leading`. */
+  projectsHeader?: ReactNode
   /** Sits in the project scroll, directly under the project rows. */
   trailing?: ReactNode
   onNewProject?: () => void
@@ -116,6 +120,8 @@ export function ProjectList({
   setShowArchived,
   renderArchivedProjectContextMenu,
   railSections = false,
+  leading,
+  projectsHeader,
   trailing,
   onNewProject,
   onNewGroup,
@@ -216,9 +222,14 @@ export function ProjectList({
 
   return (
     <div
-      className={cn('flex-1 overflow-y-auto px-2 pt-0.5 pb-1', collapsed && 'scrollbar-hide')}
+      className={cn(
+        'min-h-0 flex-1 overflow-y-auto px-2 pt-0.5 pb-1',
+        collapsed && 'scrollbar-hide'
+      )}
       data-group-id="root"
     >
+      {leading}
+      {projectsHeader}
       {projects.length === 0 ? (
         collapsed ? null : (
           <div

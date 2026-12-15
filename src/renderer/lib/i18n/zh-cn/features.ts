@@ -294,5 +294,60 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   Shuffle: '随机换一个',
   Character: '造型',
   Background: '背景色',
-  'Customize bot avatar': '自定义机器人头像'
+  'Customize bot avatar': '自定义机器人头像',
+
+  // Bot workspace, context menu, new bot dialog & full-screen bot settings
+  'Copy path': '复制路径',
+  'Path copied': '路径已复制',
+  'Who is it, and what does it do? (optional)': '它是谁，负责做什么（选填）',
+  'Describe its role, tone and boundaries. Written to SOUL.md on create.':
+    '描述它的角色、语气与边界。创建后会自动写入 SOUL.md。',
+  'Could not save SOUL.md': '无法保存 SOUL.md',
+  'Model and permissions': '模型与权限',
+  'Tools and skills': '工具与技能',
+  Persona: '人格与记忆',
+  Identity: '身份信息',
+  'Bot folder': '机器人目录',
+  'Danger zone': '危险操作',
+  'Save files': '保存文件',
+  'Default agent': '默认智能体',
+  'Avatar, name, visibility and managed folder.': '头像、名称、侧边栏可见性与托管目录。',
+  'The model this bot runs on and what it may change.': '该机器人使用的模型及默认写入权限。',
+  'SOUL.md instructions, shared profile and compiled preview.':
+    'SOUL.md 指令、共享画像与编译注入预览。',
+  'Memory strategy, MEMORY.md and topic notes.': '记忆策略、MEMORY.md 与主题笔记文件。',
+  'MCP servers and skill folders this bot can reach.': '该机器人可调用的 MCP 服务器与技能目录。',
+  'External channels and integrations for this bot.': '该机器人的外部渠道与连接器集成。',
+  'How this bot appears in the sidebar and across its chats.':
+    '该机器人在侧边栏与聊天中的展示方式。',
+  'Pick a Thumbs character and soft background color.': '选择一个 Thumbs 造型和柔和背景色。',
+  'Display name shown in the Bots sidebar.': '显示在 Bots 侧边栏中的名称。',
+  'Managed automatically by the host. Switching to this bot opens this folder in the file explorer.':
+    '由宿主自动托管。切换到该机器人时，右侧文件浏览器会自动打开此目录。',
+  'Permanently remove this bot and all files inside its folder.':
+    '永久删除该机器人及其目录中的全部文件。',
+  'Choose the agent and model new chats with this bot start on.':
+    '选择以该机器人发起新聊天时默认使用的智能体与模型。',
+  'Uses the same model selector as the chat composer.': '复用聊天输入框同款模型选择器。',
+  'Default write boundary when this bot runs tools.': '该机器人运行工具时的默认写入权限边界。',
+  'What a session bound to this bot carries as standing instructions.':
+    '绑定到该机器人的会话实际携带的常驻指令。',
+  'Choose how this bot remembers facts across sessions.': '选择该机器人跨会话记忆事实的方式。',
+  'Troupe memory keeps MEMORY.md and topic files in the bot folder.':
+    'Troupe 统一记忆会在机器人目录中维护 MEMORY.md 与主题文件。',
+  'Longer notes stored under memory/<topic>.md.': '较长笔记保存在 memory/<topic>.md 中。',
+  'Choose whether this bot inherits every chat server or uses a picked subset.':
+    '选择继承聊天全部 MCP 服务器，或仅启用勾选的子集。',
+  'Skills live under skills/<name>/SKILL.md in the bot folder.':
+    '技能存放在机器人目录的 skills/<name>/SKILL.md 中。',
+  'External chat and issue-tracker bridges for this bot.': '该机器人的外部聊天与工单桥接。',
+  'Customize bot avatar and background color.': '自定义机器人头像与背景色。',
+  'Copy path or open the bot folder in your file manager.': '复制路径或在文件管理器中打开目录。',
+  'Remove this bot and all its files.': '删除该机器人及其所有文件。',
+  'Choose the agent and model this bot runs on.': '选择该机器人使用的智能体与模型。',
+  'Read only, write in project, or write in a worktree.': '只读、项目内可写或在 Worktree 中写入。',
+  'Standing instructions that define how the bot works.': '定义机器人工作方式的常驻指令。',
+  'MEMORY.md and topic files under memory/.': 'MEMORY.md 与 memory/ 下的主题文件。',
+  'MCP servers and skills under skills/.': 'MCP 服务器与 skills/ 下的技能文件。',
+  'External connectors registry status.': '外部连接器注册表状态。'
 }

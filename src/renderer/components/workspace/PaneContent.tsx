@@ -5,11 +5,13 @@ import { useShallow } from 'zustand/shallow'
 import { AgentIcon } from '@/components/agents/AgentIcon'
 import { AgentLauncher } from '@/components/agents/AgentLauncher'
 import { launcherExitTransition as exitTransitionFor } from '@/components/agents/launcher/launcher-motion'
+import { BotWorkspaceWelcome } from '@/components/bots/BotWorkspaceWelcome'
 import { TopRowStartSlot, useTopRowStartSlotVisible } from '@/components/shell/TopRowStartSlot'
 import { usePaneTopRow } from '@/components/shell/top-row-context'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMobileWebShell } from '@/hooks/use-mobile-web-shell'
 import { usePaneDnd } from '@/hooks/use-pane-dnd'
+import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { OVERFLOW_CLIP } from '@/lib/overflow-clip'
 import { cn } from '@/lib/utils'
 import { useProjectStore } from '@/stores/project-store'
@@ -100,6 +102,7 @@ export function PaneContent({
   // Inside a ProjectTreeHost that is the host's project (a hidden tree keeps showing
   // its own terminals); without one it is the active project.
   const hostProjectId = useProjectPaneContext()?.projectId
+  const hostBotSlug = botSlugFromWorkspaceId(hostProjectId)
   const isActiveProject = useIsPaneProjectActive()
   const treeProjectId = useProjectStore((state) => hostProjectId || state.activeProjectId)
   const terminalsInPane = useTerminalStore(
@@ -635,8 +638,12 @@ export function PaneContent({
                   exit={{ opacity: 0 }}
                   transition={launcherExitTransition}
                 >
-                  {/* ADR-004.5: agent launch + plain terminal picker */}
-                  <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />
+                  {hostBotSlug ? (
+                    <BotWorkspaceWelcome botSlug={hostBotSlug} />
+                  ) : (
+                    /* ADR-004.5: agent launch + plain terminal picker */
+                    <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />
+                  )}
                 </motion.div>
               ) : null}
             </AnimatePresence>

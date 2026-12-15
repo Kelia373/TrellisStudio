@@ -1,0 +1,62 @@
+/**
+ * Right-click context menu for a Bot row in the Rail.
+ *
+ * Keeps the Rail row minimal by consolidating all secondary actions here:
+ * New chat, Bot settings, Open folder, Copy path, and destructive Delete bot.
+ */
+
+import { Copy, FolderOpen, MessageSquarePlus, Settings, Trash2 } from '@/components/icons'
+import {
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator
+} from '@/components/ui/context-menu'
+import type { BotView } from '@/lib/bots-api'
+
+const MENU_ICON = 'mr-2 size-3.5 shrink-0'
+
+export interface BotContextMenuContentProps {
+  bot: BotView
+  busy?: boolean
+  onNewChat: (bot: BotView) => void
+  onOpenSettings: (bot: BotView) => void
+  onOpenFolder: (bot: BotView) => void
+  onCopyPath: (bot: BotView) => void
+  onRequestDelete: (bot: BotView) => void
+}
+
+export function BotContextMenuContent({
+  bot,
+  busy = false,
+  onNewChat,
+  onOpenSettings,
+  onOpenFolder,
+  onCopyPath,
+  onRequestDelete
+}: BotContextMenuContentProps): React.JSX.Element {
+  return (
+    <ContextMenuContent className="w-48">
+      <ContextMenuItem disabled={busy} onSelect={() => onNewChat(bot)}>
+        <MessageSquarePlus className={MENU_ICON} />
+        New chat
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => onOpenSettings(bot)}>
+        <Settings className={MENU_ICON} />
+        Bot settings
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => onOpenFolder(bot)}>
+        <FolderOpen className={MENU_ICON} />
+        Open folder
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => onCopyPath(bot)}>
+        <Copy className={MENU_ICON} />
+        Copy path
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuItem variant="destructive" onSelect={() => onRequestDelete(bot)}>
+        <Trash2 className={MENU_ICON} />
+        Delete bot…
+      </ContextMenuItem>
+    </ContextMenuContent>
+  )
+}

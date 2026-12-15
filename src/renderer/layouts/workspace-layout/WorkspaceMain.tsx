@@ -25,6 +25,8 @@ interface WorkspaceMainProps {
   isMobileWebShell: boolean
   isWorkspaceRoute: boolean
   projects: Project[]
+  /** True while a virtual Bot workspace (`bot:<slug>`) is active in the main area. */
+  hasBotWorkspace?: boolean
   ssh: SSHWorkspaceState
   setIsNewProjectModalOpen: (open: boolean) => void
   handleCloseTerminal: (id: string, tabId: string) => boolean
@@ -38,6 +40,7 @@ export function WorkspaceMain({
   isMobileWebShell,
   isWorkspaceRoute,
   projects,
+  hasBotWorkspace = false,
   ssh,
   setIsNewProjectModalOpen,
   handleCloseTerminal,
@@ -75,7 +78,7 @@ export function WorkspaceMain({
         </Suspense>
       ) : isWorkspaceRoute && quickChat.mode !== 'closed' ? (
         <QuickChatMain view={quickChat} />
-      ) : projects.length === 0 ? (
+      ) : projects.length === 0 && !hasBotWorkspace ? (
         <div className="flex flex-1 flex-col items-center justify-center bg-background px-6">
           <motion.div
             initial={{ opacity: 0, scale: 0.9 }}

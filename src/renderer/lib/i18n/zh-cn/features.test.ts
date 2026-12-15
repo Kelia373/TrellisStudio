@@ -36,6 +36,13 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('Avatar')).toBe('头像')
     expect(translateZhCn('Shuffle')).toBe('随机换一个')
     expect(translateZhCn('Background')).toBe('背景色')
+    expect(translateZhCn('Copy path')).toBe('复制路径')
+    expect(translateZhCn('Path copied')).toBe('路径已复制')
+    expect(translateZhCn('Model and permissions')).toBe('模型与权限')
+    expect(translateZhCn('Tools and skills')).toBe('工具与技能')
+    expect(translateZhCn('Who is it, and what does it do? (optional)')).toBe(
+      '它是谁，负责做什么（选填）'
+    )
     expect(translateZhCn('Soul and memory')).toBe('灵魂与记忆')
     expect(translateZhCn('Access')).toBe('访问权限')
     expect(translateZhCn('Enabled')).toBe('已启用')
