@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   mockAddAgentChatTab,
@@ -116,9 +116,21 @@ const BOT = {
   folderPath: 'C:/data/bots/arch'
 }
 
+afterEach(() => {
+  // The bot-chat test enters a bot workspace through the mocked workspace
+  // store; reset it so the next randomized test starts in project pa.
+  wsRef.activeProjectId = 'pa'
+  wsRef.root = { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
+  useProjectStore.setState({ activeProjectId: 'pa' })
+  useQuickChatStore.setState({ view: { mode: 'closed' } })
+  useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
+})
+
 describe('openAgentChatInOwnProject', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockOpenHistorySession.mockReset()
+    mockOpenHistorySession.mockResolvedValue(undefined)
     acpRef.current.sessions = { 's-a': { projectId: 'pa' }, 's-b': { projectId: 'pb' } }
     acpRef.current.sessionIndex = []
     acpRef.current.openHistorySession = mockOpenHistorySession
@@ -128,7 +140,7 @@ describe('openAgentChatInOwnProject', () => {
       activeProjectId: 'pa',
       projects: [{ id: 'pa', name: 'PA', color: 'blue', path: '/pa' } as never]
     })
-    useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null })
+    useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null, busyKind: null })
     useQuickChatStore.setState({ view: { mode: 'closed' } })
     useAgentChatLifetimeStore.setState({ retainedByProject: {}, focusSessionByProject: {} })
   })
@@ -328,7 +340,10 @@ describe('openAgentChatPlaced', () => {
     mockOpenHistorySession.mockReset()
     mockOpenHistorySession.mockResolvedValue(undefined)
     wsRef.root = { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
+    wsRef.activeProjectId = 'pa'
     useProjectStore.setState({ activeProjectId: 'pa' })
+    useQuickChatStore.setState({ view: { mode: 'closed' } })
+    useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null, busyKind: null })
     useAgentChatLifetimeStore.setState({ retainedByProject: {}, focusSessionByProject: {} })
   })
 
