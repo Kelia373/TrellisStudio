@@ -283,6 +283,23 @@ pub(super) fn model_catalog(entry: &Value, now: f64) -> Option<Value> {
             "options": catalog_models(option),
         })
     });
+    let thought_source = entry["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| {
+            category(option) == Some("thought_level")
+                && option.get("currentValue").is_some_and(Value::is_string)
+                && option_count(option) > 0
+        });
+    let thought_option = thought_source.map(|option| {
+        json!({
+            "id": option.get("id"),
+            "name": option.get("name"),
+            "currentValue": option.get("currentValue"),
+            "options": catalog_models(option),
+        })
+    });
     let modes = entry
         .get("modes")
         .filter(|modes| modes.get("availableModes").and_then(Value::as_array).is_some_and(|m| !m.is_empty()))
@@ -302,10 +319,14 @@ pub(super) fn model_catalog(entry: &Value, now: f64) -> Option<Value> {
                 }).collect::<Vec<_>>(),
             })
         });
-    if model_option.is_none() && models.is_none() && modes.is_none() {
+    if model_option.is_none() && models.is_none() && modes.is_none() && thought_option.is_none() {
         return None;
     }
-    Some(json!({ "models": models, "modelOption": model_option, "modes": modes, "updatedAt": now }))
+    let mut saved = json!({ "models": models, "modelOption": model_option, "modes": modes, "updatedAt": now });
+    if let Some(thought) = thought_option {
+        saved["thoughtOption"] = thought;
+    }
+    Some(saved)
 }
 
 impl State {
