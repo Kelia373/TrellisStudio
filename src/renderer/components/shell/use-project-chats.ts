@@ -25,7 +25,7 @@ const CHAT_STATUS_WORD: Record<ProjectChatLiveState, string | null> = {
  * while a quick chat is open (it covers the pane tree) or on a routed page
  * such as Snapshots: no project chat is on screen then.
  */
-function useOpenChatSessionId(): string | null {
+export function useOpenChatSessionId(): string | null {
   const quickOpen = useQuickChatOpen()
   const onWorkspaceRoute = useWorkspaceRouteStore((s) => s.onWorkspaceRoute)
   const paneChat = useWorkspaceStore((s) => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { BotAvatar } from '@/components/bots/BotAvatar'
 import {
-  Bot as BotIcon,
   Chat,
   ChevronDown,
   ChevronRight,
@@ -23,8 +23,7 @@ import {
 import { useRailCollapsed } from '@/components/shell/rail/rail-density'
 import { RAIL_LABEL_FADE_CLASS } from '@/components/shell/rail/rail-motion'
 import { RailTooltip } from '@/components/shell/rail-button'
-import { RAIL_ICON_BOX_CLASS } from '@/components/shell/rail-layout'
-import { useChatLiveState } from '@/components/shell/use-project-chats'
+import { useChatLiveState, useOpenChatSessionId } from '@/components/shell/use-project-chats'
 import { RAIL_SECTION_BUTTON_CLASS } from '@/components/sidebar/rail-section-header'
 import { FIELD_FOCUS_CLASS, FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
@@ -43,7 +42,7 @@ import { ChatRowTrail } from './project-chat-row'
 
 /** A 20px icon action at the end of a row (new chat, folder, settings). */
 const ROW_ACTION_CLASS =
-  'inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.06] hover:text-foreground'
+  'inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-foreground/[0.06] hover:text-foreground'
 
 /** The text under a bot's name: how many chats it has, or that it has none. */
 function chatCountLabel(count: number): string {
@@ -52,11 +51,8 @@ function chatCountLabel(count: number): string {
 }
 
 /**
- * One of a bot's chats, as a Rail row: its icon, its title and its time.
- *
- * The row is the tree's child of the bot's row, so it keeps the nested fill
- * and the same live marks as any other chat: a running turn spins, a finished
- * one waits with a dot.
+ * One of a bot's chats, as a compact Rail child row inside the bot's vertical
+ * guide line: its icon, its title and its live status / relative time.
  */
 function BotChatRow({
   index,
@@ -64,6 +60,7 @@ function BotChatRow({
   sessionId,
   lastActivityAt,
   icon,
+  active,
   onOpen
 }: {
   index: number
@@ -72,20 +69,41 @@ function BotChatRow({
   lastActivityAt: number
   /** The row's glyph; the main chat is a house, a chat is a speech bubble. */
   icon: React.ReactNode
+  /** Whether this chat is currently open in the active workspace pane. */
+  active: boolean
   onOpen: () => void
 }): React.JSX.Element {
   const { liveState } = useChatLiveState(sessionId)
   return (
     <RailChatItem index={index}>
-      <RailChatRow nested aria-label={title} onClick={onOpen}>
+      <RailChatRow
+        open={active}
+        aria-label={title}
+        onClick={onOpen}
+        className="group/bot-chat h-7 gap-2 px-2"
+      >
         <span
           data-rail-icon-column
           aria-hidden="true"
-          className={cn(RAIL_ICON_BOX_CLASS, 'relative text-muted-foreground')}
+          className={cn(
+            'relative inline-flex size-3.5 shrink-0 items-center justify-center transition-colors duration-150 ease-out',
+            active
+              ? 'text-foreground'
+              : 'text-muted-foreground group-hover/bot-chat:text-foreground'
+          )}
         >
           {icon}
         </span>
-        <RailChatTitle>{title}</RailChatTitle>
+        <RailChatTitle
+          className={cn(
+            'transition-colors duration-150 ease-out',
+            active
+              ? 'font-medium text-foreground'
+              : 'text-muted-foreground group-hover/bot-chat:text-foreground'
+          )}
+        >
+          {title}
+        </RailChatTitle>
         <span className="flex shrink-0 items-center">
           <ChatRowTrail variant="rail" liveState={liveState} lastActivityAt={lastActivityAt} />
         </span>
@@ -95,19 +113,16 @@ function BotChatRow({
 }
 
 /**
- * One bot in the tree: its row, and under it the chats it has.
- *
- * The row is what the bot is (avatar, name, how many chats, when it last ran);
- * the chat under the row says what the conversation is. The chevron opens and
- * closes the list; clicking the row opens the bot's own page. Its three
- * actions — new chat, open the folder, settings — sit at the row's end and
- * appear on hover or focus, like every other Rail row's.
+ * One bot in the tree: a prominent parent row (32px DiceBear avatar, high-contrast
+ * semibold name, muted activity summary, right-aligned timestamp swapping to 3 hover
+ * actions) and, under it, its chats aligned along a subtle vertical guide line.
  */
 function BotTreeItem({
   bot,
   chats,
   expanded,
   busy,
+  openChatId,
   onToggle,
   onOpen,
   onNewChat,
@@ -120,6 +135,7 @@ function BotTreeItem({
   chats: { home: BotChatEntry | null; chats: BotChatEntry[] }
   expanded: boolean
   busy: boolean
+  openChatId: string | null
   onToggle: () => void
   onOpen: () => void
   onNewChat: () => void
@@ -130,6 +146,7 @@ function BotTreeItem({
 }): React.JSX.Element {
   const listId = `bot-chats-${bot.slug}`
   const total = chats.chats.length + 1
+  const chatTotal = chats.chats.length + (chats.home ? 1 : 0)
   // The bot's time is its newest chat's time: with no chat there is nothing to
   // date, and the row says so rather than showing a made-up "now".
   const newest = Math.max(
@@ -139,16 +156,16 @@ function BotTreeItem({
   const time = newest > 0 ? formatRailRelativeTime(newest) : ''
 
   return (
-    <div data-testid={`bot-item-${bot.slug}`}>
+    <div data-testid={`bot-item-${bot.slug}`} className="flex flex-col">
       <div
         className={cn(
-          'group relative flex w-full items-center gap-1 rounded-lg pr-1 transition-colors duration-150 ease-out',
-          'hover:bg-row-hover focus-within:bg-row-hover'
+          'group relative flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5',
+          'transition-colors duration-150 ease-out hover:bg-row-hover focus-within:bg-row-hover'
         )}
       >
         {/* The row's own control fills it, under its content (which lets
-            pointer events through), so the chevron and the actions are its
-            siblings and not controls inside a control. */}
+            pointer events through), so the avatar toggle and the actions are
+            siblings rather than nested controls. */}
         <button
           type="button"
           onClick={onOpen}
@@ -162,48 +179,41 @@ function BotTreeItem({
           aria-controls={expanded ? listId : undefined}
           aria-label={`${expanded ? 'Hide' : 'Show'} chats of ${bot.name}`}
           className={cn(
-            'relative inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground',
-            'transition-colors duration-150 ease-out hover:text-foreground',
+            'relative inline-flex shrink-0 cursor-pointer rounded-lg',
+            'transition-opacity duration-150 ease-out hover:opacity-90',
             FOCUS_RING_CLASS
           )}
         >
-          <ChevronRight
-            size={14}
-            aria-hidden="true"
-            className={cn(
-              'transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
-              expanded && 'rotate-90'
-            )}
-          />
-        </button>
-        <span className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-2 py-1.5">
-          <span
-            aria-hidden="true"
-            className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-muted text-2xs font-medium uppercase text-muted-foreground"
-          >
-            {bot.name.slice(0, 1) || <BotIcon size={12} />}
-          </span>
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-xs font-medium text-secondary-foreground transition-colors duration-150 ease-out group-hover:text-foreground">
-              {bot.name}
-            </span>
-            <span className="truncate text-xs leading-4 text-muted-foreground">
-              {chatCountLabel(chats.chats.length + (chats.home ? 1 : 0))}
-            </span>
-          </span>
-          {time ? (
+          <BotAvatar avatar={bot.avatar} seed={bot.slug} size="md" />
+          {!expanded ? (
             <span
-              className={cn(
-                'shrink-0 text-2xs tabular-nums text-muted-foreground',
-                RAIL_LABEL_FADE_CLASS,
-                'group-hover:invisible group-focus-within:invisible'
-              )}
+              aria-hidden="true"
+              className="absolute -right-1 -bottom-1 flex size-3.5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground"
             >
-              {time}
+              <ChevronRight size={9} />
             </span>
           ) : null}
+        </button>
+        <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="fade-end text-sm leading-4 font-semibold text-foreground">
+            {bot.name}
+          </span>
+          <span className="truncate text-xs leading-4 text-muted-foreground">
+            {chatCountLabel(chatTotal)}
+          </span>
         </span>
-        <span className="relative flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 group-focus-within:opacity-100">
+        {time ? (
+          <span
+            className={cn(
+              'pointer-events-none relative shrink-0 self-start pt-0.5 text-2xs tabular-nums text-muted-foreground',
+              RAIL_LABEL_FADE_CLASS,
+              'group-hover:invisible group-focus-within:invisible'
+            )}
+          >
+            {time}
+          </span>
+        ) : null}
+        <span className="absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 group-focus-within:opacity-100">
           <RailTooltip label={`New chat as ${bot.name}`}>
             <button
               type="button"
@@ -238,8 +248,11 @@ function BotTreeItem({
         </span>
       </div>
       {expanded ? (
-        <div id={listId}>
-          <RailChatGroup total={total}>
+        <div
+          id={listId}
+          className="mt-0.5 ml-6 border-l border-border/50 pl-2.5 animate-fade-in motion-reduce:animate-none"
+        >
+          <RailChatGroup total={total} className="pb-0.5">
             <RailChatList aria-label={`${bot.name} chats`}>
               {chats.home ? (
                 <BotChatRow
@@ -247,25 +260,28 @@ function BotTreeItem({
                   title="Main chat"
                   sessionId={chats.home.id}
                   lastActivityAt={chats.home.lastActivityAt}
-                  icon={<Home size={14} />}
+                  icon={<Home size={13} />}
+                  active={openChatId === chats.home.id}
                   onOpen={() => onOpenChat(chats.home ? chats.home.id : '')}
                 />
               ) : (
                 <RailChatItem index={0}>
                   <RailChatRow
-                    nested
                     aria-label="Start the main chat"
                     disabled={busy}
                     onClick={onStartHome}
+                    className="group/bot-chat h-7 gap-2 px-2"
                   >
                     <span
                       data-rail-icon-column
                       aria-hidden="true"
-                      className={cn(RAIL_ICON_BOX_CLASS, 'relative text-muted-foreground')}
+                      className="relative inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground"
                     >
-                      <Home size={14} />
+                      <Home size={13} />
                     </span>
-                    <RailChatTitle className="text-muted-foreground">Main chat</RailChatTitle>
+                    <RailChatTitle className="text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground">
+                      Main chat
+                    </RailChatTitle>
                   </RailChatRow>
                 </RailChatItem>
               )}
@@ -276,12 +292,13 @@ function BotTreeItem({
                   title={chatLabel(entry)}
                   sessionId={entry.id}
                   lastActivityAt={entry.lastActivityAt}
-                  icon={<Chat size={14} />}
+                  icon={<Chat size={13} />}
+                  active={openChatId === entry.id}
                   onOpen={() => onOpenChat(entry.id)}
                 />
               ))}
             </RailChatList>
-            <RailShowMore nested className="pl-9" />
+            <RailShowMore className="h-7 pl-2" />
           </RailChatGroup>
         </div>
       ) : null}
@@ -292,10 +309,12 @@ function BotTreeItem({
 /**
  * The Rail's `Bots` section: a tree of the bots, each with its own chats.
  *
- * One bot is one row — avatar, name, how many chats it has, when it last ran —
- * with a chevron that lists its chats under it: the main chat first (started on
- * the first click when it does not exist yet), then the rest newest first. The
- * row's actions start a new chat, open the bot's folder or open its page.
+ * One bot is one prominent parent row — 32px DiceBear avatar, semibold name,
+ * chat count, relative time — with its chats nested under a subtle vertical
+ * guide line: the main chat first (started on the first click when it does not
+ * exist yet), then the rest newest first. Clicking the avatar folds or expands
+ * the chat list; clicking the row opens the bot's workspace dialog; hovering
+ * reveals quick actions for new chat, folder and settings.
  *
  * A paused bot (`enabled: false`) is not offered here; the Experimental
  * settings page still lists it, where it can be turned back on. Mounted only
@@ -305,6 +324,7 @@ function BotTreeItem({
 export function BotsSection(): React.JSX.Element | null {
   const enabled = useAppSettingsStore((state) => state.settings.experimentalBot)
   const collapsed = useRailCollapsed()
+  const openChatId = useOpenChatSessionId()
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const agentConfigs = useAcpStore((state) => state.agentConfigs)
   const [bots, setBots] = useState<BotView[]>([])
@@ -434,7 +454,7 @@ export function BotsSection(): React.JSX.Element | null {
           aria-expanded={open}
           aria-controls={open ? 'bot-tree' : undefined}
           className={cn(
-            'flex min-w-0 flex-1 items-center gap-1 rounded text-left whitespace-nowrap',
+            'flex min-w-0 flex-1 items-center gap-1 rounded text-left whitespace-nowrap text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground',
             FOCUS_RING_CLASS
           )}
         >
@@ -486,7 +506,7 @@ export function BotsSection(): React.JSX.Element | null {
               setSearching(false)
             }}
             className={cn(
-              'h-6 w-full rounded border border-border bg-card px-1.5 pr-6 text-xs text-foreground placeholder:text-muted-foreground pointer-coarse:text-base',
+              'h-6 w-full rounded border border-field-border bg-card px-1.5 pr-6 text-xs text-foreground placeholder:text-muted-foreground pointer-coarse:text-base',
               FIELD_FOCUS_CLASS
             )}
           />
@@ -503,7 +523,7 @@ export function BotsSection(): React.JSX.Element | null {
         </div>
       ) : null}
       {open ? (
-        <div id="bot-tree" className="flex flex-col gap-0.5 px-1.5 pb-1">
+        <div id="bot-tree" className="flex flex-col gap-2 px-1.5 pb-2">
           {visible.length === 0 ? (
             <p className="px-2.5 pb-1 text-xs text-muted-foreground">
               {searchingNow
@@ -522,6 +542,7 @@ export function BotsSection(): React.JSX.Element | null {
                   chats={chats}
                   expanded={!folded.has(bot.slug) || searchingNow}
                   busy={busySlug === bot.slug}
+                  openChatId={openChatId}
                   onToggle={() => toggle(bot.slug)}
                   onOpen={() => setEditor({ bot, page: 'home' })}
                   onNewChat={() => void startChat(bot, false)}

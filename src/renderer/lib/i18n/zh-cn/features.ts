@@ -193,8 +193,8 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Run as bot': '以机器人身份运行',
   'No bot': '不使用机器人',
 
-  // Rail: the Bots section
-  Bots: '机器人',
+  // Rail: the Bots section (keep "Bots" in English on purpose)
+  Bots: 'Bots',
   'No bots yet.': '还没有机器人。',
   'Open folder': '打开文件夹',
   'Bot settings': '机器人设置',
@@ -286,5 +286,13 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Create bot': '创建机器人',
   'Offered in the Rail. A paused bot keeps its files.':
     '在侧边栏中显示。暂停的机器人仍保留其文件。',
-  'Add a provider in Settings → Providers first.': '先在「设置 → 提供商」中添加一个，再回来选择。'
+  'Add a provider in Settings → Providers first.': '先在「设置 → 提供商」中添加一个，再回来选择。',
+
+  // Bot avatar picker
+  Avatar: '头像',
+  'Pick a look and color': '选择造型与背景色',
+  Shuffle: '随机换一个',
+  Character: '造型',
+  Background: '背景色',
+  'Customize bot avatar': '自定义机器人头像'
 }

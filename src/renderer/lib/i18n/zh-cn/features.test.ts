@@ -3,7 +3,7 @@ import { ZH_CN_FEATURES } from './features'
 import { translateZhCn } from './index'
 
 /** Keys that stay in English on purpose: product or protocol terms. */
-const KEPT_IN_ENGLISH = new Set(['Base URL'])
+const KEPT_IN_ENGLISH = new Set(['Base URL', 'Bots'])
 
 const CJK = /[\u4e00-\u9fff]/
 
@@ -31,7 +31,11 @@ describe('Simplified Chinese for the new surfaces', () => {
   })
 
   it('translates the bot tree and the bot pages', () => {
+    expect(translateZhCn('Bots')).toBe('Bots')
     expect(translateZhCn('Main chat')).toBe('主聊天')
+    expect(translateZhCn('Avatar')).toBe('头像')
+    expect(translateZhCn('Shuffle')).toBe('随机换一个')
+    expect(translateZhCn('Background')).toBe('背景色')
     expect(translateZhCn('Soul and memory')).toBe('灵魂与记忆')
     expect(translateZhCn('Access')).toBe('访问权限')
     expect(translateZhCn('Enabled')).toBe('已启用')

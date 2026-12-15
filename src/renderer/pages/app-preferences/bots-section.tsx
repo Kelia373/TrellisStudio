@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { BotAvatar } from '@/components/bots/BotAvatar'
 import { Bot as BotIcon, Edit, Eye, Plus, Trash2 } from '@/components/icons'
 import { SettingsEmptyState } from '@/components/settings/SettingsEmptyState'
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
@@ -70,6 +71,7 @@ interface BotDraft {
   skillNames: string[]
   slug?: string
   name: string
+  avatar?: string | null
   engineKind: EngineKind
   agentId: string
   providerId: string
@@ -92,6 +94,7 @@ function draftOf(bot: BotView): BotDraft {
     skillNames: bot.skillNames,
     slug: bot.slug,
     name: bot.name,
+    avatar: bot.avatar ?? null,
     engineKind: bot.engineBinding.kind,
     agentId: bot.engineBinding.agentId ?? '',
     providerId: bot.engineBinding.providerId ?? '',
@@ -127,6 +130,7 @@ export function draftToInput(draft: BotDraft): SaveBotInput {
   return {
     slug: draft.slug,
     name: draft.name.trim(),
+    avatar: draft.avatar ?? null,
     engineBinding: {
       kind: draft.engineKind,
       agentId: draft.engineKind === 'acp' ? draft.agentId.trim() || null : null,
@@ -220,6 +224,7 @@ export function BotsSection(): React.JSX.Element {
           <SettingsCard>
             {bots.map((bot) => (
               <div key={bot.slug} className="flex items-center gap-3 py-3 pl-4 pr-2.5">
+                <BotAvatar avatar={bot.avatar} seed={bot.slug} size="md" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium leading-4 text-foreground">
                     {bot.name}
