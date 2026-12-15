@@ -30,6 +30,43 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('No API providers')).toBe('还没有自定义提供商')
   })
 
+  it('translates the bot tree and the bot pages', () => {
+    expect(translateZhCn('Main chat')).toBe('主聊天')
+    expect(translateZhCn('Soul and memory')).toBe('灵魂与记忆')
+    expect(translateZhCn('Access')).toBe('访问权限')
+    expect(translateZhCn('Enabled')).toBe('已启用')
+    expect(translateZhCn('Permission')).toBe('权限')
+    expect(translateZhCn('Not connected')).toBe('未连接')
+    expect(translateZhCn('Custom API provider')).toBe('自定义 API 提供商')
+    expect(translateZhCn('Injection preview')).toBe('注入预览')
+    expect(translateZhCn('Topic name')).toBe('主题名称')
+    expect(translateZhCn('Save skill')).toBe('保存技能')
+    expect(translateZhCn('Create bot')).toBe('创建机器人')
+    expect(translateZhCn('Offered in the Rail. A paused bot keeps its files.')).toBe(
+      '在侧边栏中显示。暂停的机器人仍保留其文件。'
+    )
+
+    // The save, create and delete toasts carry the bot's name.
+    expect(translateZhCn('Created 架构助手')).toBe('已创建 架构助手')
+    expect(translateZhCn('Saved Dev')).toBe('已保存 Dev')
+    expect(translateZhCn('Deleted Dev')).toBe('已删除 Dev')
+    expect(translateZhCn('Delete Dev? Its SOUL.md, memory and skills are removed with it.')).toBe(
+      '删除 Dev？它的 SOUL.md、记忆和技能会一并删除。'
+    )
+    expect(translateZhCn('Could not delete Dev')).toBe('无法删除 Dev')
+    // The bot page's chat tab; the word the command palette and the idle-chat
+    // setting use too.
+    expect(translateZhCn('Chats')).toBe('聊天')
+
+    // Counts are whole-string patterns, never substring rewrites.
+    expect(translateZhCn('3 chats')).toBe('3 个聊天')
+    expect(translateZhCn('12 files')).toBe('12 个文件')
+    expect(translateZhCn('840 B')).toBe('840 字节')
+    expect(translateZhCn('ACP agent · 2 memory lines · 1 skill')).toBe(
+      'ACP 智能体 · 2 条记忆 · 1 项技能'
+    )
+  })
+
   it('leaves a string it does not know alone', () => {
     const prose = 'a sentence nobody translated yet'
     expect(translateZhCn(prose)).toBe(prose)

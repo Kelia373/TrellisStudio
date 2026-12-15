@@ -24,6 +24,7 @@ fn request(name: &str) -> SaveBotRequest {
         skill_mode: SkillMode::Inherit,
         skill_names: Vec::new(),
         permission_bias: PermissionBias::WorkspaceWrite,
+        enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
     }
@@ -55,6 +56,58 @@ fn a_second_bot_with_the_same_name_is_refused() {
 
     assert_eq!(error, BotError::Exists("dev".into()));
     assert_eq!(error.code(), "BOT_EXISTS");
+}
+
+#[test]
+fn a_name_with_only_chinese_in_it_gets_a_numbered_folder() {
+    let (dir, bots) = fixture();
+
+    let first = bots.save(request("架构助手")).unwrap();
+    let second = bots.save(request("每日行业资讯")).unwrap();
+
+    // The display name is kept as written; the folder is the next free
+    // `bot-<n>`, which is a legal slug on every platform.
+    assert_eq!(first.meta.slug, "bot-1");
+    assert_eq!(first.meta.name, "架构助手");
+    assert_eq!(second.meta.slug, "bot-2");
+    assert_eq!(second.meta.name, "每日行业资讯");
+    for slug in ["bot-1", "bot-2"] {
+        let bot_dir = dir.path().join("bots").join(slug);
+        for file in ["SOUL.md", "MEMORY.md", "bot.json"] {
+            assert!(bot_dir.join(file).is_file(), "{slug}/{file} is written");
+        }
+    }
+    assert_eq!(bots.list().unwrap().len(), 2);
+}
+
+#[test]
+fn a_numbered_folder_skips_one_another_bot_already_owns() {
+    let (dir, bots) = fixture();
+    // "Bot 1" takes `bot-1` the ordinary way; the Chinese-named bot takes 2.
+    bots.save(request("Bot 1")).unwrap();
+
+    let view = bots.save(request("常规")).unwrap();
+
+    assert_eq!(view.meta.slug, "bot-2");
+    assert_eq!(view.meta.name, "常规");
+    assert!(dir.path().join("bots/bot-1/bot.json").is_file());
+    assert!(dir.path().join("bots/bot-2/bot.json").is_file());
+}
+
+#[test]
+fn a_duplicate_under_a_chinese_name_gets_a_numbered_folder() {
+    let (_dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    let copy = bots
+        .duplicate(DuplicateBotRequest {
+            slug: "dev".into(),
+            name: "开发副本".into(),
+        })
+        .unwrap();
+
+    assert_eq!(copy.meta.slug, "bot-1");
+    assert_eq!(copy.meta.name, "开发副本");
 }
 
 #[test]
@@ -379,4 +432,21 @@ fn writing_a_skill_creates_its_folder_and_reads_back() {
     assert_eq!(read.content, written.content);
     let listed = bots.skills("dev").unwrap();
     assert_eq!(listed.len(), 1);
+}
+
+#[test]
+fn a_bot_is_enabled_unless_it_says_otherwise() {
+    let (dir, bots) = fixture();
+    let view = bots.save(request("Dev")).unwrap();
+    assert!(view.meta.enabled, "a new bot is offered");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("bots/dev/bot.json")).unwrap()).unwrap();
+    assert_eq!(stored["enabled"], serde_json::json!(true));
+
+    let mut off = request("Dev");
+    off.slug = Some("dev".into());
+    off.enabled = false;
+    let updated = bots.save(off).unwrap();
+    assert!(!updated.meta.enabled);
+    assert!(!bots.get("dev").unwrap().meta.enabled, "the choice persists");
 }

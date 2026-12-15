@@ -3,6 +3,8 @@ use crate::acp::session_persistence::PersistedSessionStatus;
 
 fn entry(id: &str, project: Option<&str>, last_activity_at: u64) -> SessionIndexEntry {
     SessionIndexEntry {
+        bot_slug: None,
+        bot_home: None,
         storage_key: format!("key-{id}"),
         session_id: id.to_string(),
         stable_agent_namespace: None,

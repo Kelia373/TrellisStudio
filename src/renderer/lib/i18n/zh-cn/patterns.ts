@@ -357,5 +357,55 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^(\d+) bots$/,
     replace: (_, n) => `${n} 个机器人`
+  },
+  // A bot's one-line summary: engine, memory lines, skills.
+  {
+    regex:
+      /^(ACP agent|OpenCode API) · (\d+) (?:memory lines?|memory line) · (\d+) (?:skills?|skill)$/,
+    replace: (_, engine, lines, skills) =>
+      `${engine === 'OpenCode API' ? 'OpenCode API' : 'ACP 智能体'} · ${lines} 条记忆 · ${skills} 项技能`
+  },
+  // The Experimental panel's delete confirm and failure toast
+  {
+    regex: /^Delete (.+)\? Its SOUL\.md, memory and skills are removed with it\.$/,
+    replace: (_, name) => `删除 ${name}？它的 SOUL.md、记忆和技能会一并删除。`
+  },
+  {
+    regex: /^Could not delete (.+)$/,
+    replace: (_, name) => `无法删除 ${name}`
+  },
+  // A bot's create, save and delete toasts
+  {
+    regex: /^Created (.+)$/,
+    replace: (_, name) => `已创建 ${name}`
+  },
+  {
+    regex: /^Saved (.+)$/,
+    replace: (_, name) => `已保存 ${name}`
+  },
+  {
+    regex: /^Deleted (.+)$/,
+    replace: (_, name) => `已删除 ${name}`
+  },
+  // A bot's chats, files and their sizes
+  {
+    regex: /^(\d+) chats$/,
+    replace: (_, n) => `${n} 个聊天`
+  },
+  {
+    regex: /^(\d+) files$/,
+    replace: (_, n) => `${n} 个文件`
+  },
+  {
+    regex: /^(\d+) lines$/,
+    replace: (_, n) => `${n} 行`
+  },
+  {
+    regex: /^(\d+) MCP servers$/,
+    replace: (_, n) => `${n} 个 MCP 服务器`
+  },
+  {
+    regex: /^(\d+) B$/,
+    replace: (_, n) => `${n} 字节`
   }
 ]

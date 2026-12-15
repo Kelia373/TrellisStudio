@@ -19,6 +19,7 @@ fn meta() -> BotMeta {
         skill_mode: Default::default(),
         skill_names: Vec::new(),
         permission_bias: Default::default(),
+        enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
     }

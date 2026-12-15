@@ -46,7 +46,15 @@ import type {
   WorktreeProgressEvent
 } from '@shared/types/worktree.types'
 import type { ApiProviderView, ChannelReadiness, SaveApiProviderInput } from './api-providers'
-import type { BotFile, BotView, InjectionPreview, SaveBotInput } from './bots-api'
+import type {
+  BotFile,
+  BotMemoryTopic,
+  BotSkillEntry,
+  BotSkillFile,
+  BotView,
+  InjectionPreview,
+  SaveBotInput
+} from './bots-api'
 import {
   bodyToResult,
   getJson,
@@ -694,6 +702,20 @@ export const webServerBots = {
   },
   openFolder(slug: string): Promise<IpcResult<string>> {
     return postJson<string>(`/bots/${encodeURIComponent(slug)}/open-folder`, {})
+  },
+  memoryTopics(slug: string): Promise<IpcResult<BotMemoryTopic[]>> {
+    return getJson<BotMemoryTopic[]>(`/bots/${encodeURIComponent(slug)}/memory`)
+  },
+  skills(slug: string): Promise<IpcResult<BotSkillEntry[]>> {
+    return getJson<BotSkillEntry[]>(`/bots/${encodeURIComponent(slug)}/skills`)
+  },
+  readSkill(slug: string, name: string): Promise<IpcResult<BotSkillFile>> {
+    return getJson<BotSkillFile>(
+      `/bots/${encodeURIComponent(slug)}/skill?name=${encodeURIComponent(name)}`
+    )
+  },
+  writeSkill(slug: string, name: string, content: string): Promise<IpcResult<BotSkillFile>> {
+    return postJson<BotSkillFile>(`/bots/${encodeURIComponent(slug)}/skill`, { name, content })
   },
   preview(slug: string): Promise<IpcResult<InjectionPreview>> {
     return getJson<InjectionPreview>(`/bots/${encodeURIComponent(slug)}/preview`)

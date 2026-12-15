@@ -753,6 +753,8 @@ export interface AcpState {
        * creation; an edit afterwards applies to the next chat, not this one.
        */
       botSlug?: string
+      /** This chat is the bot's home chat (its tree's first row). */
+      botHome?: boolean
     }
   ) => Promise<SessionId>
   closeSession: (sessionId: SessionId) => Promise<void>
@@ -801,7 +803,12 @@ export interface AcpState {
     cwd: string,
     mcpServers: McpServer[] | undefined,
     projectId: string,
-    opts?: { worktreePath?: string; worktreeBranch?: string; botSlug?: string }
+    opts?: {
+      worktreePath?: string
+      worktreeBranch?: string
+      botSlug?: string
+      botHome?: boolean
+    }
   ) => Promise<SessionId>
   /**
    * Start a quick chat. No project env is applied. The host creates the folder

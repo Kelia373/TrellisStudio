@@ -159,6 +159,7 @@ pub(super) async fn run_command_loop(
                 quick_chat_id,
                 started_by,
                 bot,
+                bot_home,
                 instructions_in_config,
                 reply,
             } => {
@@ -232,6 +233,8 @@ pub(super) async fn run_command_loop(
                                         if crate::worktree::take_launch_created(path, branch)
                                 );
                             let registration = SessionRegistration {
+                                bot_slug: bot.as_ref().map(|package| package.slug.clone()),
+                                bot_home: bot.as_ref().map(|_| bot_home),
                                 session_id: session_id.0.clone(),
                                 stable_agent_namespace,
                                 runtime_agent_id: Some(runtime_agent_id),

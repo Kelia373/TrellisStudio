@@ -60,6 +60,20 @@ impl BotSlug {
         Self::parse(slug.trim_end_matches('-'))
     }
 
+    /// A slug for a display name that has nothing ASCII in it (Chinese, for
+    /// example): the lowest `bot-<n>` no bot has taken yet. The display name is
+    /// kept as written; only the folder is numbered, and the number is why this
+    /// can never collide with the next such bot.
+    pub fn free_numbered(taken: impl Fn(&Self) -> bool) -> Result<Self, super::BotError> {
+        for number in 1..=9_999u32 {
+            let slug = Self::parse(&format!("bot-{number}"))?;
+            if !taken(&slug) {
+                return Ok(slug);
+            }
+        }
+        Err(super::BotError::InvalidSlug("bot".to_string()))
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

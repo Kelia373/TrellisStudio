@@ -476,6 +476,8 @@ impl SessionPersistence {
             && registration.worktree_path.is_some()
             && launch_branch.is_some();
         let metadata = SessionMetadata {
+            bot_slug: registration.bot_slug.clone(),
+            bot_home: registration.bot_home,
             schema_version: SESSION_SCHEMA_VERSION,
             storage_key,
             session_id: registration.session_id.clone(),
@@ -590,6 +592,8 @@ impl SessionPersistence {
             .as_ref()
             .map(|_| TitleSource::AgentSupplied);
         let metadata = SessionMetadata {
+            bot_slug: registration.bot_slug.clone(),
+            bot_home: registration.bot_home,
             schema_version: SESSION_SCHEMA_VERSION,
             storage_key,
             session_id: session_id.to_string(),
@@ -668,6 +672,8 @@ impl SessionPersistence {
         }
         let storage_key = Uuid::new_v4().to_string();
         let metadata = SessionMetadata {
+            bot_slug: registration.bot_slug.clone(),
+            bot_home: registration.bot_home,
             schema_version: SESSION_SCHEMA_VERSION,
             storage_key,
             session_id: registration.session_id.clone(),

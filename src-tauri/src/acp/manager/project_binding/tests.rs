@@ -46,6 +46,8 @@ async fn manager_with_sessions(
     for (session_id, project_id) in sessions {
         persistence
             .register_session(SessionRegistration {
+                bot_slug: None,
+                bot_home: None,
                 session_id: (*session_id).to_string(),
                 project_id: Some((*project_id).to_string()),
                 cwd: cwd.clone(),

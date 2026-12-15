@@ -40,6 +40,9 @@ pub(super) struct CreateSessionPayload {
     /// next chat, not this one.
     #[serde(default)]
     bot_slug: Option<String>,
+    /// This chat is the bot's home chat (the first row of its tree).
+    #[serde(default)]
+    bot_home: bool,
 }
 
 /// The project id a new session is stamped with: the explicit registered id,
@@ -251,6 +254,7 @@ pub(super) async fn handle_create_session(
                 command_id,
                 quick_chat_id: prepared_quick.as_ref().map(|(chat_id, _)| chat_id.clone()),
                 bot,
+                bot_home: parsed.bot_home,
                 ..Default::default()
             },
         )

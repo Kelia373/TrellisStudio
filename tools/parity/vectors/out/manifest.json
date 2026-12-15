@@ -164,7 +164,7 @@
     "git-routes": {
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
-        "src/renderer/lib/web-server-api.ts": "4065e0dc90d6346a2b59cd73a8addd2e4c8429d1",
+        "src/renderer/lib/web-server-api.ts": "1c5d4c52a7a596b7dffa00b17f9c50ae40492989",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [
@@ -195,7 +195,7 @@
     },
     "settings-routes": {
       "sources": {
-        "src/renderer/lib/acp-transport/ws-transport.ts": "b3e36d97801b6c463b2af7490c29d1d4e0db46a5",
+        "src/renderer/lib/acp-transport/ws-transport.ts": "0700707147406fde96abc76dd2a8c32ddebd9303",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [

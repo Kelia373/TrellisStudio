@@ -65,6 +65,19 @@ fn a_name_with_no_letters_or_digits_is_refused() {
 }
 
 #[test]
+fn a_numbered_fallback_slug_is_the_lowest_free_one() {
+    let first = BotSlug::free_numbered(|_| false).unwrap();
+    assert_eq!(first.as_str(), "bot-1");
+
+    let skipping_one = BotSlug::free_numbered(|slug| slug.as_str() == "bot-1").unwrap();
+    assert_eq!(skipping_one.as_str(), "bot-2");
+
+    let skipping_two =
+        BotSlug::free_numbered(|slug| matches!(slug.as_str(), "bot-1" | "bot-2")).unwrap();
+    assert_eq!(skipping_two.as_str(), "bot-3");
+}
+
+#[test]
 fn a_very_long_name_is_cut_to_a_valid_slug() {
     let slug = BotSlug::from_name(&"x".repeat(200)).unwrap();
     assert_eq!(slug.as_str().len(), BotSlug::MAX_LEN);

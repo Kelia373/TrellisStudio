@@ -1233,6 +1233,8 @@ fn ephemeral_driver_state(session_id: &str, cwd: &std::path::Path) -> Arc<Mutex<
         guard.note_promotable_registration(
             session_id.to_string(),
             SessionRegistration {
+                bot_slug: None,
+                bot_home: None,
                 session_id: session_id.to_string(),
                 stable_agent_namespace: Some("config:test".to_string()),
                 runtime_agent_id: Some("runtime-1".to_string()),
@@ -1329,6 +1331,8 @@ async fn promote_session_durable_session_is_idempotent_ok() {
     // A durable session: registered at create, never marked ephemeral.
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-durable".to_string(),
             cwd: cwd.clone(),
             ..Default::default()
@@ -1380,6 +1384,8 @@ async fn promote_session_persistence_failure_keeps_ephemeral() {
         guard.note_promotable_registration(
             "sess-warm".to_string(),
             SessionRegistration {
+                bot_slug: None,
+                bot_home: None,
                 session_id: "sess-warm".to_string(),
                 cwd: root.join("does-not-exist"),
                 ..Default::default()
@@ -1466,6 +1472,8 @@ async fn close_of_ephemeral_session_skips_finalize_without_error() {
     // Durable close: a registered session finalizes cleanly…
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-durable".to_string(),
             cwd: cwd.clone(),
             ..Default::default()
@@ -1502,6 +1510,8 @@ async fn promote_converge_after_close_finalizes_record_closed() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-race".to_string(),
             cwd: cwd.clone(),
             ..Default::default()
@@ -1542,6 +1552,8 @@ async fn teardown_finalize_writer_stopped_is_not_a_persistence_failure() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-stop".to_string(),
             cwd: cwd.clone(),
             ..Default::default()
@@ -1651,6 +1663,8 @@ async fn protected_title_forwards_opencode_markers_without_title() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-1".to_string(),
             cwd,
             ..Default::default()
@@ -2097,6 +2111,8 @@ async fn record_agent_switch_rejects_blank_identity_fields_before_write() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-validate".to_string(),
             cwd,
             ..Default::default()
@@ -2160,6 +2176,8 @@ async fn record_agent_switch_shares_one_seq_with_the_live_event() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-coll".to_string(),
             cwd,
             ..Default::default()
@@ -2249,6 +2267,8 @@ async fn record_agent_switch_reaches_other_sinks_once_and_stays_one_durable_reco
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-fan".to_string(),
             cwd,
             ..Default::default()
@@ -2338,6 +2358,8 @@ async fn record_agent_switch_writer_gone_surfaces_distinguishable_error() {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: "sess-recovered".to_string(),
             cwd,
             ..Default::default()
@@ -3632,6 +3654,8 @@ async fn delete_of_a_reopened_quick_chat_stops_the_live_agent() {
     persistence
         .register_quick_session(
             crate::acp::session_persistence::SessionRegistration {
+                bot_slug: None,
+                bot_home: None,
                 session_id: session_id.to_string(),
                 stable_agent_namespace: Some("config:test".to_string()),
                 runtime_agent_id: Some("created-agent".to_string()),

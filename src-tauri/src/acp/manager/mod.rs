@@ -224,6 +224,9 @@ pub struct SessionCreationContext {
     /// The bot this session runs as: its compiled standing instructions and
     /// where its memory lives. `None` for an unbound chat.
     pub bot: Option<crate::bots::SessionPackage>,
+    /// True when this session is that bot's home chat, the row its tree lists
+    /// first. Meaningless without `bot`.
+    pub bot_home: bool,
 }
 
 /// Where an orchestrated child session renders: every id the child's route
@@ -269,6 +272,8 @@ enum AcpCommand {
         started_by: Option<String>,
         /// The bot this session runs as, if any.
         bot: Option<crate::bots::SessionPackage>,
+        /// The session is that bot's home chat.
+        bot_home: bool,
         /// The bot's instructions arrived in the process's managed
         /// AGENTS.md, so they must not also be sent ahead of the first turn.
         instructions_in_config: bool,
@@ -1612,6 +1617,7 @@ impl AcpManager {
                 quick_chat_id: context.quick_chat_id,
                 started_by: context.started_by,
                 bot: context.bot,
+                bot_home: context.bot_home,
                 instructions_in_config,
                 reply,
             })

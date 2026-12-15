@@ -18,6 +18,8 @@ async fn chat_with_one_prompt(root: &Path) -> Arc<SessionPersistence> {
         .unwrap();
     persistence
         .register_session(SessionRegistration {
+            bot_slug: None,
+            bot_home: None,
             session_id: SESSION.to_string(),
             project_id: Some("p1".to_string()),
             cwd,

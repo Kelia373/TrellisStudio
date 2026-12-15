@@ -111,6 +111,9 @@ pub struct BotMeta {
     pub skill_names: Vec<String>,
     #[serde(default)]
     pub permission_bias: PermissionBias,
+    /// Whether the bot is offered in the Rail and its lists. Defaults to on.
+    #[serde(default = "yes")]
+    pub enabled: bool,
     /// Flags passed to the bot's engine when it starts (one per entry, never
     /// re-split), for CLIs that take options the host does not model.
     #[serde(default)]
@@ -172,6 +175,8 @@ pub struct SaveBotRequest {
     pub extra_args: Vec<String>,
     #[serde(default)]
     pub default_working_dir: Option<String>,
+    #[serde(default = "yes")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -212,6 +217,7 @@ impl From<SaveBotRequest> for BotMeta {
             permission_bias: request.permission_bias,
             extra_args: request.extra_args,
             default_working_dir: request.default_working_dir,
+            enabled: request.enabled,
         }
     }
 }

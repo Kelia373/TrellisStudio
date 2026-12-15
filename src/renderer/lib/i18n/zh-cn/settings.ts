@@ -289,7 +289,7 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'How long to wait for an agent to start.': '等待智能体启动的最长时间。',
   'Open a saved chat': '打开已保存对话超时',
   'How long to wait to open a saved chat.': '等待加载已保存历史对话的最长时间。',
-  Chats: '对话',
+  Chats: '聊天',
   Warm: '已预热',
   'Warming…': '正在预热…',
   Available: '可用',
