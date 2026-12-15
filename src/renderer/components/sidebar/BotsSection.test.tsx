@@ -27,7 +27,7 @@ const { api, store, workspace, rail } = vi.hoisted(() => ({
     ] as { id: string; name: string; templateId?: string; command?: string }[]
   },
   workspace: { addAgentChatTab: vi.fn() },
-  rail: { collapsed: false }
+  rail: { collapsed: false, openChatId: null as string | null }
 }))
 
 vi.mock('@/lib/bots-api', async () => {
@@ -47,7 +47,8 @@ vi.mock('@/components/shell/rail/rail-density', () => ({
 }))
 // The tree's rows are not about turns in flight: the row's time is enough.
 vi.mock('@/components/shell/use-project-chats', () => ({
-  useChatLiveState: () => ({ liveState: 'idle', statusWord: null, signals: {} })
+  useChatLiveState: () => ({ liveState: 'idle', statusWord: null, signals: {} }),
+  useOpenChatSessionId: () => rail.openChatId
 }))
 vi.mock('@/lib/tauri-dialog', () => ({ confirm: vi.fn(async () => true) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
@@ -123,6 +124,7 @@ describe('BotsSection', () => {
     useAppSettingsStore.getState().updateSetting('experimentalBot', false)
     act(() => useSettingsModalStore.getState().close())
     rail.collapsed = false
+    rail.openChatId = null
   })
 
   it('renders nothing while the bot experiment is off', () => {
@@ -317,5 +319,25 @@ describe('BotsSection', () => {
 
     useSettingsModalStore.getState().close()
     await waitFor(() => expect(api.listBots).toHaveBeenCalledTimes(2))
+  })
+
+  it('renders a DiceBear avatar on the bot row and marks the active chat row open', async () => {
+    indexWithChats()
+    rail.openChatId = 's-2'
+
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+
+    expect(await screen.findByText('Fix the build')).toBeTruthy()
+    expect(screen.getByTestId('bot-avatar').getAttribute('data-avatar-seed')).toBe('dev')
+    expect(screen.getByRole('button', { name: 'Fix the build' }).getAttribute('aria-current')).toBe(
+      'true'
+    )
+    expect(
+      screen.getByRole('button', { name: 'Main chat' }).getAttribute('aria-current')
+    ).toBeNull()
   })
 })

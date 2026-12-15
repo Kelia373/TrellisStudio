@@ -273,6 +273,22 @@ describe('a new bot', () => {
       engineBinding: { kind: 'acp' },
       memoryMode: 'trellis'
     })
+    expect(api.saveBot.mock.calls[0][0].avatar).toMatch(/^thumbs:[^:]+:[0-9a-f]{6}$/)
+    expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('saves an updated DiceBear avatar immediately when customized on an existing bot', async () => {
+    const onSaved = vi.fn()
+    show({ onSaved })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Customize bot avatar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Background Mint' }))
+
+    await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
+    expect(api.saveBot.mock.calls[0][0]).toMatchObject({
+      slug: 'dev',
+      avatar: 'thumbs:dev:d3ede1'
+    })
     expect(onSaved).toHaveBeenCalled()
   })
 })

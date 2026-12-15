@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { BotAvatarPicker } from '@/components/bots/BotAvatarPicker'
 import {
   Bot as BotIcon,
   Brain,
@@ -34,6 +35,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { type ApiProviderView, listApiProviders } from '@/lib/api-providers'
+import { defaultBotAvatar, encodeBotAvatar, randomAvatarSeed } from '@/lib/bot-avatar'
 import { chatLabel, chatsOfBot } from '@/lib/bot-chats'
 import {
   BOT_FILE_TARGETS,
@@ -81,6 +83,7 @@ const SECTION_TITLE: Record<Section, string> = {
 /** The manifest the dialog edits, whether the bot exists yet or not. */
 interface Draft {
   name: string
+  avatar: string | null
   engineKind: 'acp' | 'opencode-api'
   agentId: string
   providerId: string
@@ -100,6 +103,7 @@ interface Draft {
 function draftOf(bot: BotView | null): Draft {
   return {
     name: bot?.name ?? '',
+    avatar: bot ? (bot.avatar ?? null) : encodeBotAvatar(defaultBotAvatar(randomAvatarSeed())),
     engineKind: bot?.engineBinding.kind ?? 'acp',
     agentId: bot?.engineBinding.agentId ?? '',
     providerId: bot?.engineBinding.providerId ?? '',
@@ -130,7 +134,7 @@ function manifestOf(draft: Draft, bot: BotView | null): SaveBotInput {
   return {
     slug: bot?.slug,
     name: draft.name.trim(),
-    avatar: bot?.avatar ?? null,
+    avatar: draft.avatar ?? bot?.avatar ?? null,
     engineBinding: {
       kind: draft.engineKind,
       agentId: draft.engineKind === 'acp' ? draft.agentId.trim() || null : null,
@@ -383,6 +387,21 @@ export function BotWorkspaceDialog({
     onSaved()
   }
 
+  const updateAvatar = async (next: string): Promise<void> => {
+    const previous = draft.avatar
+    update({ avatar: next })
+    if (!bot) return
+    setBusy(true)
+    const outcome = await saveBot({ ...manifestOf({ ...draft, avatar: next }, bot) })
+    setBusy(false)
+    if (!outcome.ok) {
+      update({ avatar: previous })
+      toast.error('Could not save the bot', { description: outcome.message })
+      return
+    }
+    onSaved()
+  }
+
   const remove = async (): Promise<void> => {
     if (!bot) return
     const confirmed = await confirm(
@@ -498,15 +517,16 @@ export function BotWorkspaceDialog({
   ]
 
   const avatarCard = (
-    <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-3 py-2.5">
-      <span
-        aria-hidden="true"
-        className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-sm font-medium uppercase text-muted-foreground"
-      >
-        {title.slice(0, 1) || <BotIcon size={14} />}
-      </span>
+    <div className="flex items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-3">
+      <BotAvatarPicker
+        value={draft.avatar}
+        fallbackSeed={bot?.slug || draft.name.trim() || 'bot'}
+        size="lg"
+        disabled={busy}
+        onChange={(encoded) => void updateAvatar(encoded)}
+      />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium text-foreground">{title}</div>
+        <div className="truncate text-sm font-semibold text-foreground">{title}</div>
         <div className="fade-end truncate text-xs text-muted-foreground">
           {bot ? botSummary(bot) : 'A bot keeps its own instructions, memory and skills.'}
         </div>
