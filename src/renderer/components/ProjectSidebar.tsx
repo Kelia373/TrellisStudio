@@ -322,23 +322,8 @@ export function ProjectSidebar({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {/* Header with inline + button. Collapsed Rail: a divider at its y. In
-          the list's 8px inset like the Groups and Quick chats headers, so its
-          label, its + and its collapsed divider line up with theirs. */}
-      {!railSections && (
-        <div className="px-2">
-          <RailSectionHeader label="Projects">
-            <AddProjectMenu
-              onNewProject={onNewProject}
-              onNewGroup={() => setNewGroupModal({})}
-              onImportChats={onImportChats}
-              buttonClassName={RAIL_SECTION_BUTTON_CLASS}
-            />
-          </RailSectionHeader>
-        </div>
-      )}
-
-      {/* Project List */}
+      {/* Bots + Projects + Quick chats share one scrollable Rail viewport so
+          growing lists scroll cleanly without ever colliding with the footer. */}
       <ProjectList
         projects={projects}
         activeProjectId={activeProjectId}
@@ -378,6 +363,19 @@ export function ProjectSidebar({
         onNewGroup={() => setNewGroupModal({})}
         onImportChats={onImportChats}
         renderProjectContent={renderProjectContent}
+        leading={<BotsSection />}
+        projectsHeader={
+          !railSections ? (
+            <RailSectionHeader label="Projects">
+              <AddProjectMenu
+                onNewProject={onNewProject}
+                onNewGroup={() => setNewGroupModal({})}
+                onImportChats={onImportChats}
+                buttonClassName={RAIL_SECTION_BUTTON_CLASS}
+              />
+            </RailSectionHeader>
+          ) : undefined
+        }
         trailing={<QuickChatsGroup />}
       />
 
@@ -393,8 +391,6 @@ export function ProjectSidebar({
       )}
 
       <OlderChatsGroup />
-
-      <BotsSection />
 
       {/* Group Delete Confirmation Dialog */}
       <ConfirmDialog

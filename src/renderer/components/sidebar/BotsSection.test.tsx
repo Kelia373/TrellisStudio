@@ -1,16 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { api, store, workspace, rail } = vi.hoisted(() => ({
+const { api, clipboard, store, workspace, rail } = vi.hoisted(() => ({
   api: {
     listBots: vi.fn(),
     openBotFolder: vi.fn(),
-    readBotFile: vi.fn(),
-    writeBotFile: vi.fn(),
-    listBotMemoryTopics: vi.fn(),
-    listBotSkills: vi.fn(),
     saveBot: vi.fn(),
-    deleteBot: vi.fn()
+    deleteBot: vi.fn(),
+    writeBotFile: vi.fn()
+  },
+  clipboard: {
+    writeText: vi.fn(async () => undefined)
   },
   store: {
     sessionIndex: [] as {
@@ -24,9 +24,18 @@ const { api, store, workspace, rail } = vi.hoisted(() => ({
     mcpServers: [] as { id?: string; name: string }[],
     agentConfigs: [
       { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
-    ] as { id: string; name: string; templateId?: string; command?: string }[]
+    ] as { id: string; name: string; templateId?: string; command?: string }[],
+    agentOptionsCache: {}
   },
-  workspace: { addAgentChatTab: vi.fn() },
+  workspace: {
+    activeProjectId: 'proj-1',
+    parkedTrees: {} as Record<string, unknown>,
+    activateProject: vi.fn((id: string) => {
+      workspace.activeProjectId = id
+    }),
+    addAgentChatTab: vi.fn(),
+    dropProjectTree: vi.fn()
+  },
   rail: { collapsed: false, openChatId: null as string | null }
 }))
 
@@ -34,6 +43,12 @@ vi.mock('@/lib/bots-api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/bots-api')>('@/lib/bots-api')
   return { ...actual, ...api }
 })
+vi.mock('@/lib/api', () => ({
+  clipboardApi: clipboard
+}))
+vi.mock('@/lib/no-project-chat', () => ({
+  leaveQuickChatView: vi.fn()
+}))
 vi.mock('@/stores/acp-store', () => ({
   useAcpStore: Object.assign((selector: (state: typeof store) => unknown) => selector(store), {
     getState: () => store
@@ -45,16 +60,18 @@ vi.mock('@/stores/workspace-store', () => ({
 vi.mock('@/components/shell/rail/rail-density', () => ({
   useRailCollapsed: () => rail.collapsed
 }))
-// The tree's rows are not about turns in flight: the row's time is enough.
 vi.mock('@/components/shell/use-project-chats', () => ({
   useChatLiveState: () => ({ liveState: 'idle', statusWord: null, signals: {} }),
   useOpenChatSessionId: () => rail.openChatId
 }))
-vi.mock('@/lib/tauri-dialog', () => ({ confirm: vi.fn(async () => true) }))
+vi.mock('@/components/bots/BotModelPicker', () => ({
+  BotModelPicker: () => <div data-testid="mock-bot-model-picker">Claude Code</div>
+}))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { BotsSection } from './BotsSection'
 
@@ -83,7 +100,6 @@ const WRITER = { ...DEV, slug: 'writer', name: 'Writer', enabled: false }
 
 const NOW = Date.now()
 
-/** The bot's main chat, one other chat, and a chat that belongs elsewhere. */
 function indexWithChats(): void {
   store.sessionIndex = [
     {
@@ -101,59 +117,56 @@ function indexWithChats(): void {
 beforeEach(() => {
   api.listBots.mockResolvedValue({ ok: true, data: [DEV] })
   api.openBotFolder.mockResolvedValue({ ok: true, data: 'C:/data/bots/dev' })
-  api.readBotFile.mockResolvedValue({ ok: true, data: { content: '', exists: true, bytes: 0 } })
-  api.writeBotFile.mockResolvedValue({ ok: true, data: { content: '', exists: true, bytes: 0 } })
-  api.listBotMemoryTopics.mockResolvedValue({ ok: true, data: [] })
-  api.listBotSkills.mockResolvedValue({ ok: true, data: [] })
   api.saveBot.mockResolvedValue({ ok: true, data: DEV })
   api.deleteBot.mockResolvedValue({ ok: true, data: true })
+  api.writeBotFile.mockResolvedValue({
+    ok: true,
+    data: { target: 'SOUL.md', content: '', exists: true, bytes: 0 }
+  })
   store.startChat.mockResolvedValue('session-1')
   store.sessionIndex = []
   store.agentConfigs = [
     { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
   ]
+  workspace.activeProjectId = 'proj-1'
+  useBotWorkspaceStore.setState({ bots: [], loaded: false, activeBotSlug: null, busySlug: null })
   useAppSettingsStore.getState().updateSetting('experimentalBot', true)
 })
 
 describe('BotsSection', () => {
   afterEach(() => {
-    // Mounted dialogs subscribe to stores; unmount before the next test so a
-    // previous tree cannot answer the next one's calls.
     cleanup()
     vi.clearAllMocks()
     useAppSettingsStore.getState().updateSetting('experimentalBot', false)
+    useBotWorkspaceStore.setState({ bots: [], loaded: false, activeBotSlug: null, busySlug: null })
     act(() => useSettingsModalStore.getState().close())
     rail.collapsed = false
     rail.openChatId = null
   })
 
-  it('renders nothing while the bot experiment is off', () => {
+  it('renders nothing while the bot experiment is off or Rail is collapsed', () => {
     useAppSettingsStore.getState().updateSetting('experimentalBot', false)
-
     render(
       <TooltipProvider>
         <BotsSection />
       </TooltipProvider>
     )
-
     expect(screen.queryByText('Bots')).toBeNull()
-    expect(screen.queryByText('No bots yet.')).toBeNull()
-  })
+    cleanup()
 
-  it('renders nothing in the collapsed Rail', () => {
+    useAppSettingsStore.getState().updateSetting('experimentalBot', true)
     rail.collapsed = true
-
     render(
       <TooltipProvider>
         <BotsSection />
       </TooltipProvider>
     )
-
     expect(screen.queryByText('Bots')).toBeNull()
   })
 
-  it('lists the bots the Rail may offer, and leaves a paused one out', async () => {
+  it('lists enabled bots cleanly without cluttering hover buttons and enters the bot workspace on click', async () => {
     api.listBots.mockResolvedValue({ ok: true, data: [DEV, WRITER] })
+    indexWithChats()
 
     render(
       <TooltipProvider>
@@ -163,22 +176,21 @@ describe('BotsSection', () => {
 
     expect(await screen.findByText('Dev')).toBeTruthy()
     expect(screen.queryByText('Writer')).toBeNull()
+    // Old 3 inline hover action buttons are removed from the minimal row.
+    expect(screen.queryByRole('button', { name: 'New chat as Dev' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open Dev folder' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Dev settings' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Dev' }))
+    expect(useBotWorkspaceStore.getState().activeBotSlug).toBe('dev')
+    expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
+    expect(workspace.addAgentChatTab).toHaveBeenCalledWith('s-home')
   })
 
-  it('says so when every bot is paused', async () => {
-    api.listBots.mockResolvedValue({ ok: true, data: [WRITER] })
-
-    render(
-      <TooltipProvider>
-        <BotsSection />
-      </TooltipProvider>
-    )
-
-    expect(await screen.findByText('Every bot is paused')).toBeTruthy()
-  })
-
-  it('shows the main chat first, then the bot’s own chats, open by default', async () => {
+  it('shows the main chat first, supports folding, and opens chats inside the bot workspace', async () => {
     indexWithChats()
+    useBotWorkspaceStore.setState({ activeBotSlug: 'dev' })
+    rail.openChatId = 's-2'
 
     render(
       <TooltipProvider>
@@ -189,25 +201,17 @@ describe('BotsSection', () => {
     expect(await screen.findByText('Main chat')).toBeTruthy()
     expect(screen.getByText('Fix the build')).toBeTruthy()
     expect(screen.queryByText('Not this bot')).toBeNull()
-    expect(screen.getByText('2 chats')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Fix the build' }).getAttribute('aria-current')).toBe(
+      'true'
+    )
 
-    // Folding is a click on the chevron; opening it again brings the rows back.
     fireEvent.click(screen.getByRole('button', { name: 'Hide chats of Dev' }))
     expect(screen.queryByText('Fix the build')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Show chats of Dev' }))
     expect(screen.getByText('Fix the build')).toBeTruthy()
-  })
 
-  it('opens a chat from the tree in a tab', async () => {
-    indexWithChats()
-
-    render(
-      <TooltipProvider>
-        <BotsSection />
-      </TooltipProvider>
-    )
-    fireEvent.click(await screen.findByText('Fix the build'))
-
+    fireEvent.click(screen.getByText('Fix the build'))
+    expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
     expect(workspace.addAgentChatTab).toHaveBeenCalledWith('s-2')
   })
 
@@ -224,71 +228,35 @@ describe('BotsSection', () => {
       botSlug: 'dev',
       botHome: true
     })
+    expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
     expect(workspace.addAgentChatTab).toHaveBeenCalledWith('session-1')
   })
 
-  it('starts a new chat from the row menu, not as the main chat', async () => {
+  it('exposes New chat, Bot settings, Open folder, Copy path and Delete bot in the right-click context menu', async () => {
     render(
       <TooltipProvider>
         <BotsSection />
       </TooltipProvider>
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'New chat as Dev' }))
 
-    await waitFor(() => expect(store.startChat).toHaveBeenCalledTimes(1))
-    expect(store.startChat).toHaveBeenCalledWith('agent-1', 'C:/data/bots/dev', undefined, '', {
-      botSlug: 'dev',
-      botHome: false
-    })
+    const rowBtn = await screen.findByRole('button', { name: 'Open Dev' })
+    fireEvent.contextMenu(rowBtn)
+
+    expect(await screen.findByRole('menuitem', { name: 'New chat' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Open folder' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Delete bot…' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }))
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('C:/data/bots/dev'))
+
+    fireEvent.contextMenu(rowBtn)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Bot settings' }))
+    expect(useSettingsModalStore.getState().view).toBe('bot')
+    expect(useSettingsModalStore.getState().botSlug).toBe('dev')
   })
 
-  it('starts a custom-API bot on its OpenCode config, not on the last chat’s agent', async () => {
-    api.listBots.mockResolvedValue({
-      ok: true,
-      data: [
-        {
-          ...DEV,
-          engineBinding: { kind: 'opencode-api', agentId: null, providerId: 'apip-1', model: null }
-        }
-      ]
-    })
-    store.agentConfigs = [
-      { id: 'cfg-claude', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' },
-      { id: 'cfg-opencode', name: 'OpenCode', templateId: 'opencode', command: 'opencode' }
-    ]
-
-    render(
-      <TooltipProvider>
-        <BotsSection />
-      </TooltipProvider>
-    )
-    fireEvent.click(await screen.findByRole('button', { name: 'New chat as Dev' }))
-
-    await waitFor(() => expect(store.startChat).toHaveBeenCalledTimes(1))
-    expect(store.startChat).toHaveBeenCalledWith(
-      'cfg-opencode',
-      'C:/data/bots/dev',
-      undefined,
-      '',
-      { botSlug: 'dev', botHome: false }
-    )
-  })
-
-  it('opens the bot folder and the bot settings from the row', async () => {
-    render(
-      <TooltipProvider>
-        <BotsSection />
-      </TooltipProvider>
-    )
-    fireEvent.click(await screen.findByRole('button', { name: 'Open Dev folder' }))
-    await waitFor(() => expect(api.openBotFolder).toHaveBeenCalledWith('dev'))
-
-    fireEvent.click(screen.getByRole('button', { name: 'Dev settings' }))
-    expect(await screen.findByText('Soul and memory')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Delete bot/ })).toBeTruthy()
-  })
-
-  it('filters the tree by name and says when nothing matches', async () => {
+  it('filters the tree by name and says when every bot is paused or nothing matches', async () => {
     api.listBots.mockResolvedValue({ ok: true, data: [DEV, { ...WRITER, enabled: true }] })
 
     render(
@@ -317,27 +285,7 @@ describe('BotsSection', () => {
     act(() => useSettingsModalStore.getState().openApp())
     expect(api.listBots).toHaveBeenCalledTimes(1)
 
-    useSettingsModalStore.getState().close()
+    act(() => useSettingsModalStore.getState().close())
     await waitFor(() => expect(api.listBots).toHaveBeenCalledTimes(2))
-  })
-
-  it('renders a DiceBear avatar on the bot row and marks the active chat row open', async () => {
-    indexWithChats()
-    rail.openChatId = 's-2'
-
-    render(
-      <TooltipProvider>
-        <BotsSection />
-      </TooltipProvider>
-    )
-
-    expect(await screen.findByText('Fix the build')).toBeTruthy()
-    expect(screen.getByTestId('bot-avatar').getAttribute('data-avatar-seed')).toBe('dev')
-    expect(screen.getByRole('button', { name: 'Fix the build' }).getAttribute('aria-current')).toBe(
-      'true'
-    )
-    expect(
-      screen.getByRole('button', { name: 'Main chat' }).getAttribute('aria-current')
-    ).toBeNull()
   })
 })

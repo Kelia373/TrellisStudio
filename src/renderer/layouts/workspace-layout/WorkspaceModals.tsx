@@ -37,6 +37,9 @@ const ProjectSettingsModal = lazy(() =>
 const AppPreferencesModal = lazy(() =>
   import('@/pages/AppPreferences').then((m) => ({ default: m.AppPreferencesModal }))
 )
+const BotSettingsModal = lazy(() =>
+  import('@/pages/BotSettings').then((m) => ({ default: m.BotSettingsModal }))
+)
 const ReportBugDialog = lazy(() =>
   import('@/components/bug-report/ReportBugDialog').then((m) => ({ default: m.ReportBugDialog }))
 )
@@ -207,6 +210,12 @@ export function WorkspaceModals({
       {settingsModalView === 'app' && (
         <Suspense fallback={null}>
           <AppPreferencesModal />
+        </Suspense>
+      )}
+
+      {settingsModalView === 'bot' && (
+        <Suspense fallback={null}>
+          <BotSettingsModal />
         </Suspense>
       )}
 

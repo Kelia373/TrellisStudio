@@ -116,7 +116,7 @@ export function ShellFrame({
   // row (expand-Rail toggle, drag region, window controls) and its title.
   const mode: TopRowMode = ssh.workspaceOpen
     ? 'ssh'
-    : projects.length === 0 || !isWorkspaceRoutePath(pathname) || quickChatOpen
+    : (!activeProject && projects.length === 0) || !isWorkspaceRoutePath(pathname) || quickChatOpen
       ? 'fallback'
       : 'panes'
   const quickChatTitle = useQuickChatTitle()
