@@ -282,5 +282,9 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   '0 lines': '0 行',
   '1 MCP server': '1 个 MCP 服务器',
   'Every bot is paused': '所有机器人都已暂停',
-  'Could not save the page': '无法保存该页面'
+  'Could not save the page': '无法保存该页面',
+  'Create bot': '创建机器人',
+  'Offered in the Rail. A paused bot keeps its files.':
+    '在侧边栏中显示。暂停的机器人仍保留其文件。',
+  'Add a provider in Settings → Providers first.': '先在「设置 → 提供商」中添加一个，再回来选择。'
 }

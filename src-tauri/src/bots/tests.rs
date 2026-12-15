@@ -59,6 +59,58 @@ fn a_second_bot_with_the_same_name_is_refused() {
 }
 
 #[test]
+fn a_name_with_only_chinese_in_it_gets_a_numbered_folder() {
+    let (dir, bots) = fixture();
+
+    let first = bots.save(request("架构助手")).unwrap();
+    let second = bots.save(request("每日行业资讯")).unwrap();
+
+    // The display name is kept as written; the folder is the next free
+    // `bot-<n>`, which is a legal slug on every platform.
+    assert_eq!(first.meta.slug, "bot-1");
+    assert_eq!(first.meta.name, "架构助手");
+    assert_eq!(second.meta.slug, "bot-2");
+    assert_eq!(second.meta.name, "每日行业资讯");
+    for slug in ["bot-1", "bot-2"] {
+        let bot_dir = dir.path().join("bots").join(slug);
+        for file in ["SOUL.md", "MEMORY.md", "bot.json"] {
+            assert!(bot_dir.join(file).is_file(), "{slug}/{file} is written");
+        }
+    }
+    assert_eq!(bots.list().unwrap().len(), 2);
+}
+
+#[test]
+fn a_numbered_folder_skips_one_another_bot_already_owns() {
+    let (dir, bots) = fixture();
+    // "Bot 1" takes `bot-1` the ordinary way; the Chinese-named bot takes 2.
+    bots.save(request("Bot 1")).unwrap();
+
+    let view = bots.save(request("常规")).unwrap();
+
+    assert_eq!(view.meta.slug, "bot-2");
+    assert_eq!(view.meta.name, "常规");
+    assert!(dir.path().join("bots/bot-1/bot.json").is_file());
+    assert!(dir.path().join("bots/bot-2/bot.json").is_file());
+}
+
+#[test]
+fn a_duplicate_under_a_chinese_name_gets_a_numbered_folder() {
+    let (_dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+
+    let copy = bots
+        .duplicate(DuplicateBotRequest {
+            slug: "dev".into(),
+            name: "开发副本".into(),
+        })
+        .unwrap();
+
+    assert_eq!(copy.meta.slug, "bot-1");
+    assert_eq!(copy.meta.name, "开发副本");
+}
+
+#[test]
 fn an_update_rewrites_the_manifest_and_leaves_the_users_files_alone() {
     let (dir, bots) = fixture();
     let created = bots.save(request("Dev")).unwrap();

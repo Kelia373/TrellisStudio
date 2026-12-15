@@ -1053,11 +1053,6 @@ export function BotWorkspaceDialog({
           disabled={!bot}
         />
       </div>
-      <div className="text-xs text-muted-foreground">
-        {topics.length === 0
-          ? 'No topic files yet.'
-          : topics.map((topic) => `memory/${topic.name}.md`).join(', ')}
-      </div>
       <div className="space-y-2 rounded-md border border-border p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-foreground">Topic files</span>

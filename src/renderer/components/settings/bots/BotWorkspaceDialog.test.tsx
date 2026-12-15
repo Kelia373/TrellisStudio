@@ -319,7 +319,10 @@ describe('the bot’s choices, files and preview', () => {
     show({ initialPage: 'settings' })
     fireEvent.click(await screen.findByText('Memory'))
 
-    fireEvent.click(await screen.findByText('decisions'))
+    // The list is the only place the topic name is drawn: the old read-only
+    // line above the editor is gone.
+    expect(await screen.findAllByText('decisions')).toHaveLength(1)
+    fireEvent.click(screen.getByText('decisions'))
     const body = (await screen.findByLabelText('Topic file')) as HTMLTextAreaElement
     expect(body.value).toBe('one decision')
 

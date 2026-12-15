@@ -41,6 +41,19 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('Injection preview')).toBe('注入预览')
     expect(translateZhCn('Topic name')).toBe('主题名称')
     expect(translateZhCn('Save skill')).toBe('保存技能')
+    expect(translateZhCn('Create bot')).toBe('创建机器人')
+    expect(translateZhCn('Offered in the Rail. A paused bot keeps its files.')).toBe(
+      '在侧边栏中显示。暂停的机器人仍保留其文件。'
+    )
+
+    // The save, create and delete toasts carry the bot's name.
+    expect(translateZhCn('Created 架构助手')).toBe('已创建 架构助手')
+    expect(translateZhCn('Saved Dev')).toBe('已保存 Dev')
+    expect(translateZhCn('Deleted Dev')).toBe('已删除 Dev')
+    expect(translateZhCn('Delete Dev? Its SOUL.md, memory and skills are removed with it.')).toBe(
+      '删除 Dev？它的 SOUL.md、记忆和技能会一并删除。'
+    )
+    expect(translateZhCn('Could not delete Dev')).toBe('无法删除 Dev')
     // The bot page's chat tab; the word the command palette and the idle-chat
     // setting use too.
     expect(translateZhCn('Chats')).toBe('聊天')
