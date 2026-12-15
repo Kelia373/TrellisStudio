@@ -17,12 +17,15 @@
 //! delivery layer's job. This module only answers "what does this bot consist
 //! of", which is what the panel, the preview and the delivery all read.
 
+mod allow;
 mod files;
 mod instructions;
 pub mod memory;
 mod slug;
 mod types;
 
+#[cfg(test)]
+mod allow_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
@@ -38,6 +41,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use allow::is_within_a_bot_dir;
 pub use files::{BotFile, FileTarget, MemoryTopic, SkillEntry, SkillFile};
 pub use instructions::{InjectionPreview, PreviewSource, SkillRef};
 pub use slug::BotSlug;
@@ -164,6 +168,12 @@ impl Bots {
         Self {
             root: app_data.join(BOTS_DIR),
         }
+    }
+
+    /// The directory that holds the bot folders (`<app_data>/bots`).
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Every bot, by name. A directory without a readable `bot.json` is left

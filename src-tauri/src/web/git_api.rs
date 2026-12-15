@@ -180,6 +180,23 @@ pub(crate) fn ensure_within_project_boundary<T>(
     }
 }
 
+/// The file-browser boundary (`/fs/*`): a resolved path passes when it is
+/// inside any registered project root, or inside one of the bots' own folders
+/// under `bots_root` (`<app_data>/bots`, when the host has a data dir). The
+/// bots are not registered projects, so without the second arm the explorer
+/// could not look at a bot's `SOUL.md`; everything else stays refused with
+/// `OUTSIDE_PROJECT_ROOT`.
+pub(crate) fn ensure_within_project_or_bot_boundary<T>(
+    resolved: &Path,
+    registry: &crate::web::project_registry::ProjectRegistry,
+    bots_root: Option<&Path>,
+) -> Option<IpcBody<T>> {
+    if bots_root.is_some_and(|root| crate::bots::is_within_a_bot_dir(resolved, root)) {
+        return None;
+    }
+    ensure_within_project_boundary::<T>(resolved, registry)
+}
+
 /// Resolve + boundary-check the request `cwd`. On failure returns the
 /// `(StatusCode, Json<IpcBody::err>)` to send directly; on success returns the
 /// resolved `PathBuf` (which the caller passes to `spawn_blocking` as a

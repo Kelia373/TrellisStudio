@@ -69,6 +69,14 @@ fn bots(state: &AppState) -> Result<Bots, (String, &'static str)> {
     Ok(Bots::new(app_data))
 }
 
+/// The host's bots root (`<app_data>/bots`), or `None` when it has no data
+/// dir. The file browser boundary reads it to admit a bot's own folder.
+pub(crate) fn bot_root(state: &AppState) -> Option<std::path::PathBuf> {
+    let store = state.store.as_deref()?;
+    let app_data = store.path().parent()?;
+    Some(Bots::new(app_data).root().to_path_buf())
+}
+
 fn with_bots<T>(
     state: &AppState,
     work: impl FnOnce(&Bots) -> Result<T, BotError>,

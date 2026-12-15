@@ -378,10 +378,14 @@ pub(super) fn check_local_only_with_policy_and_proof<T>(
 /// Containment check for remote peers admitted via `--allow-remote-writes`.
 /// Loopback callers keep the ADR-007 breadth (any path); a non-loopback peer
 /// admitted by the opt-in is confined to the registered project roots
-/// (inside ANY registered, non-archived project). Returns `Some(IpcBody::err(...))` with
+/// (inside ANY registered, non-archived project) and to the bots' own folders
+/// (`<app_data>/bots/<slug>` — the bot a registered project was replaced by
+/// for the file browser). Returns `Some(IpcBody::err(...))` with
 /// `OUTSIDE_PROJECT_ROOT` when the remote peer targets a path outside the
 /// boundary; `None` otherwise (loopback, or remote-within-boundary).
-/// `resolved` must already be canonicalized by `resolve_request_path`.
+/// `resolved` must already be canonicalized by `resolve_request_path`; the
+/// loopback write guard (`check_local_only`) runs before this, so a remote
+/// peer without the opt-in never gets here.
 pub(super) fn ensure_remote_within_project_root<T>(
     resolved: &Path,
     peer: SocketAddr,
@@ -390,7 +394,12 @@ pub(super) fn ensure_remote_within_project_root<T>(
     if peer.ip().is_loopback() {
         return None;
     }
-    crate::web::git_api::ensure_within_project_boundary::<T>(resolved, &state.registry)
+    let bots_root = crate::web::bots_api::bot_root(state);
+    crate::web::git_api::ensure_within_project_or_bot_boundary::<T>(
+        resolved,
+        &state.registry,
+        bots_root.as_deref(),
+    )
 }
 
 /// Return the file extension (including the leading dot) or `None` for files
