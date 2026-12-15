@@ -9,6 +9,7 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
+import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
 import { botWorkspaceId } from '@/lib/bot-workspace'
@@ -18,6 +19,41 @@ import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { useAcpStore } from '@/stores/acp-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
+
+const grantedBotFolders = new Set<string>()
+
+/** Reset the granted bot folder cache between unit tests. */
+export function _resetGrantedBotFoldersForTests(): void {
+  grantedBotFolders.clear()
+}
+
+/**
+ * Grant the Tauri desktop `plugin-fs` scope for bot folder roots so the right-hand
+ * `FileExplorer` can read `<app_data>/bots/<slug>` without hitting a scope block.
+ * Non-blocking: failures log silently and stay retryable on the next entry.
+ */
+async function grantBotFolderScopes(paths: string[]): Promise<void> {
+  const fresh = [...new Set(paths)].filter((path) => path && !grantedBotFolders.has(path))
+  if (fresh.length === 0) return
+  try {
+    const grant = await filesystemApi.grantFsScope(fresh)
+    if (grant.success) {
+      for (const path of fresh) grantedBotFolders.add(path)
+    } else {
+      void logFrontendError({
+        level: 'warn',
+        source: 'BotWorkspaceStore.grantFsScope',
+        message: `Bot folder fs scope grant failed: ${grant.error ?? 'unknown error'}`
+      })
+    }
+  } catch (error) {
+    void logFrontendError({
+      level: 'warn',
+      source: 'BotWorkspaceStore.grantFsScope',
+      message: `Bot folder fs scope grant threw: ${error instanceof Error ? error.message : String(error)}`
+    })
+  }
+}
 
 interface BotWorkspaceState {
   bots: BotView[]
@@ -63,11 +99,13 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       loaded: true,
       activeBotSlug: stillExists ? currentSlug : null
     })
+    void grantBotFolderScopes(next.map((bot) => bot.folderPath))
     return next
   },
 
   enterBotWorkspace: (bot, options) => {
     leaveQuickChatView('bot-workspace')
+    void grantBotFolderScopes([bot.folderPath])
     const workspaceId = botWorkspaceId(bot.slug)
     set({ activeBotSlug: bot.slug })
     const workspace = useWorkspaceStore.getState()

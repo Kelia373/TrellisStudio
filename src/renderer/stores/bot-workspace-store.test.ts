@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const h = vi.hoisted(() => ({
+  grantFsScope: vi.fn(),
+  logFrontendError: vi.fn()
+}))
+
+vi.mock('@/lib/api', () => ({
+  filesystemApi: { grantFsScope: h.grantFsScope }
+}))
+vi.mock('@/lib/log-api', () => ({
+  logFrontendError: h.logFrontendError
+}))
 vi.mock('@/lib/no-project-chat', () => ({
   leaveQuickChatView: vi.fn()
 }))
@@ -10,7 +21,7 @@ vi.mock('sonner', () => ({
 import type { BotView } from '@/lib/bots-api'
 import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { useBotWorkspaceStore } from './bot-workspace-store'
+import { _resetGrantedBotFoldersForTests, useBotWorkspaceStore } from './bot-workspace-store'
 
 const BOT_A: BotView = {
   slug: 'arch',
@@ -41,6 +52,9 @@ const BOT_B: BotView = {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  _resetGrantedBotFoldersForTests()
+  h.grantFsScope.mockResolvedValue({ success: true, data: { granted: [], failed: [] } })
   useWorkspaceStore.setState({ activeProjectId: 'proj-1', parkedTrees: {} })
   useProjectStore.setState({ activeProjectId: 'proj-1' })
   useBotWorkspaceStore.setState({
@@ -71,5 +85,23 @@ describe('bot-workspace-store', () => {
     expect(useBotWorkspaceStore.getState().activeBotSlug).toBeNull()
     expect(useWorkspaceStore.getState().activeProjectId).toBe('proj-1')
     expect('bot:ui' in useWorkspaceStore.getState().parkedTrees).toBe(false)
+  })
+
+  it('grants Tauri fs scope for bot.folderPath when entering a bot workspace and stays non-blocking on failure', async () => {
+    useBotWorkspaceStore.getState().enterBotWorkspace(BOT_A)
+    expect(h.grantFsScope).toHaveBeenCalledWith([BOT_A.folderPath])
+
+    await Promise.resolve()
+    h.grantFsScope.mockResolvedValueOnce({ success: false, error: 'scope denied' })
+    useBotWorkspaceStore.getState().enterBotWorkspace(BOT_B)
+    expect(h.grantFsScope).toHaveBeenCalledWith([BOT_B.folderPath])
+    expect(useBotWorkspaceStore.getState().activeBotSlug).toBe('ui')
+    await Promise.resolve()
+    expect(h.logFrontendError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warn',
+        source: 'BotWorkspaceStore.grantFsScope'
+      })
+    )
   })
 })
