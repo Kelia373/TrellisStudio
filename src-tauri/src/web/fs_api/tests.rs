@@ -73,6 +73,21 @@ fn test_state_remote_writes_with_root(root: &Path) -> AppState {
     state
 }
 
+/// `AppState` for the bot-folder allowance: a data dir with `store.json`
+/// (so the host derives `<app_data>/bots`) and the remote-writes opt-in. The
+/// project root is a different temp dir, so a bot path lies outside every
+/// registered project.
+fn test_state_remote_writes_with_bots(app_data: &Path, project_root: &Path) -> AppState {
+    let mut state = test_state_remote_writes_with_root(project_root);
+    let store = crate::web::store::WebStore::open(
+        app_data.join("store.json"),
+        crate::web::store::StorePolicy::default(),
+    )
+    .expect("open store");
+    state.store = Some(Arc::new(store));
+    state
+}
+
 /// PR-S4: build an `AppState` with the project-root boundary set to
 /// `root`. This is the containment boundary for the OPERATION routes
 /// (`/git/*`, `/skills`, `/search/content` — enforced by
@@ -756,6 +771,168 @@ async fn mkdir_remote_follows_registered_projects_not_the_default() {
     let body: IpcBody<()> = body_as_json(resp.into_body()).await;
     assert_eq!(body.code.as_deref(), Some("OUTSIDE_PROJECT_ROOT"));
     assert!(!refused.exists());
+}
+
+
+/// The file browser may look at a bot's own folder: a bot directory under
+/// `<app_data>/bots/<slug>` is admitted for an opted-in remote peer even
+/// though it is not a registered project.
+#[tokio::test]
+async fn remote_writes_into_a_bot_folder_are_admitted_when_opt_in() {
+    let app_data = TempDir::new("bots-allow-app");
+    let project_root = TempDir::new("bots-allow-project");
+    let bot_dir = app_data.path().join("bots").join("dev");
+    fs::create_dir_all(bot_dir.join("memory")).expect("seed bot dir");
+    fs::write(bot_dir.join("SOUL.md"), "## Role").expect("seed soul");
+    let state = test_state_remote_writes_with_bots(app_data.path(), project_root.path());
+    let remote = SocketAddr::from(([10, 0, 0, 5], 50000));
+
+    // mkdir a nested folder inside the existing bot folder.
+    let nested = bot_dir.join("skills").join("notes");
+    let resp = post_json_from(
+        state.clone(),
+        "/fs/mkdir",
+        &serde_json::json!({ "path": nested.to_string_lossy() }),
+        remote,
+    )
+    .await;
+    let body: IpcBody<()> = body_as_json(resp.into_body()).await;
+    assert!(body.success, "bot subfolder must be admitted: {:?}", body.error);
+    assert!(nested.is_dir());
+
+    // write and rewrite a bot file.
+    let resp = post_json_from(
+        state.clone(),
+        "/fs/write",
+        &serde_json::json!({ "path": bot_dir.join("SOUL.md").to_string_lossy(), "content": "## Role\n\nBot." }),
+        remote,
+    )
+    .await;
+    let body: IpcBody<()> = body_as_json(resp.into_body()).await;
+    assert!(body.success, "bot SOUL.md must be writable: {:?}", body.error);
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("SOUL.md")).expect("read soul"),
+        "## Role\n\nBot."
+    );
+
+    // write a new memory topic.
+    let topic = bot_dir.join("memory").join("decisions.md");
+    let resp = post_json_from(
+        state,
+        "/fs/write",
+        &serde_json::json!({ "path": topic.to_string_lossy(), "content": "2026-12-15 one fact" }),
+        remote,
+    )
+    .await;
+    let body: IpcBody<()> = body_as_json(resp.into_body()).await;
+    assert!(body.success, "bot memory file must be writable: {:?}", body.error);
+    assert_eq!(
+        fs::read_to_string(&topic).expect("read topic"),
+        "2026-12-15 one fact"
+    );
+}
+
+/// The bot allowance does not bypass the loopback write guard: a remote peer
+/// without the opt-in is still refused before any path check.
+#[tokio::test]
+async fn a_bot_folder_write_from_a_remote_peer_still_needs_the_opt_in() {
+    let app_data = TempDir::new("bots-allow-nooptin-app");
+    let project_root = TempDir::new("bots-allow-nooptin-project");
+    let bot_dir = app_data.path().join("bots").join("dev");
+    fs::create_dir_all(&bot_dir).expect("seed bot dir");
+    fs::write(bot_dir.join("SOUL.md"), "## Role").expect("seed soul");
+
+    let mut state = test_state_with_root(project_root.path());
+    let store = crate::web::store::WebStore::open(
+        app_data.path().join("store.json"),
+        crate::web::store::StorePolicy::default(),
+    )
+    .expect("open store");
+    state.store = Some(Arc::new(store));
+    let remote = SocketAddr::from(([10, 0, 0, 5], 50000));
+
+    let resp = post_json_from(
+        state,
+        "/fs/write",
+        &serde_json::json!({ "path": bot_dir.join("SOUL.md").to_string_lossy(), "content": "hijacked" }),
+        remote,
+    )
+    .await;
+    let body: IpcBody<()> = body_as_json(resp.into_body()).await;
+    assert!(!body.success, "remote peer without opt-in must be refused");
+    assert_eq!(body.code.as_deref(), Some("FORBIDDEN"));
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("SOUL.md")).expect("read soul"),
+        "## Role"
+    );
+}
+
+/// Everything the bot allowance does not cover stays refused with
+/// `OUTSIDE_PROJECT_ROOT`: an ordinary folder beside the bots, the bots root
+/// itself, a slug folder that does not exist, and a path next to a bot folder.
+#[tokio::test]
+async fn remote_writes_keep_refusing_paths_outside_projects_and_bots() {
+    let app_data = TempDir::new("bots-refuse-app");
+    let project_root = TempDir::new("bots-refuse-project");
+    let bots_root = app_data.path().join("bots");
+    fs::create_dir_all(bots_root.join("dev")).expect("seed bot dir");
+    let state = test_state_remote_writes_with_bots(app_data.path(), project_root.path());
+    let remote = SocketAddr::from(([10, 0, 0, 5], 50000));
+
+    let refused = [
+        app_data.path().join("elsewhere").join("newdir"),
+        bots_root.join("USER.md"),
+        bots_root.join("newbot"),
+        bots_root.join("ghost").join("newdir"),
+        bots_root.join("dev-other").join("newdir"),
+    ];
+    for target in refused {
+        let resp = post_json_from(
+            state.clone(),
+            "/fs/mkdir",
+            &serde_json::json!({ "path": target.to_string_lossy() }),
+            remote,
+        )
+        .await;
+        let body: IpcBody<()> = body_as_json(resp.into_body()).await;
+        assert!(
+            !body.success,
+            "{} must stay refused",
+            target.display()
+        );
+        assert_eq!(
+            body.code.as_deref(),
+            Some("OUTSIDE_PROJECT_ROOT"),
+            "{} must be refused by the boundary",
+            target.display()
+        );
+        assert!(!target.exists(), "{} must not be created", target.display());
+    }
+}
+
+/// A `..` path is refused before the bot allowance is consulted, even when it
+/// starts inside a real bot folder.
+#[tokio::test]
+async fn a_bot_folder_path_with_a_parent_component_stays_a_traversal() {
+    let app_data = TempDir::new("bots-traversal-app");
+    let project_root = TempDir::new("bots-traversal-project");
+    let bot_dir = app_data.path().join("bots").join("dev");
+    fs::create_dir_all(&bot_dir).expect("seed bot dir");
+    fs::write(bot_dir.join("SOUL.md"), "## Role").expect("seed soul");
+    let state = test_state_remote_writes_with_bots(app_data.path(), project_root.path());
+    let remote = SocketAddr::from(([10, 0, 0, 5], 50000));
+
+    let traversal = bot_dir.join("..").join("..").join("store.json");
+    let resp = post_json_from(
+        state,
+        "/fs/write",
+        &serde_json::json!({ "path": traversal.to_string_lossy(), "content": "nope" }),
+        remote,
+    )
+    .await;
+    let body: IpcBody<()> = body_as_json(resp.into_body()).await;
+    assert!(!body.success);
+    assert_eq!(body.code.as_deref(), Some("PATH_TRAVERSAL"));
 }
 
 /// Remote containment: a loopback peer can still write OUTSIDE
