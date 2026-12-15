@@ -1849,7 +1849,11 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
               replaying: null,
               worktreePath: opts?.worktreePath ?? existing?.worktreePath,
               worktreeBranch: opts?.worktreeBranch ?? existing?.worktreeBranch,
-              kind: opts?.kind ?? existing?.kind
+              kind: opts?.kind ?? existing?.kind,
+              ...(opts?.botSlug || existing?.botSlug
+                ? { botSlug: opts?.botSlug ?? existing?.botSlug }
+                : {}),
+              ...(opts?.botHome || existing?.botHome ? { botHome: true } : {})
             }
           },
           messages: { ...s.messages, [sessionId]: s.messages[sessionId] ?? [] },
@@ -2241,7 +2245,12 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           }
         },
         worktreePath: failed.worktreePath,
-        worktreeBranch: failed.worktreeBranch
+        worktreeBranch: failed.worktreeBranch,
+        // Retry stays a bot chat (its slug/home/effort) even though the first
+        // create never reached the host.
+        ...(failed.botSlug ? { botSlug: failed.botSlug } : {}),
+        ...(failed.botHome ? { botHome: true } : {}),
+        ...(failed.launchBotThoughtLevel ? { botThoughtLevel: failed.launchBotThoughtLevel } : {})
       })
       void logFrontendError({
         level: 'warn',

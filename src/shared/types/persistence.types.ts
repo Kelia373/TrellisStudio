@@ -241,6 +241,13 @@ export interface PersistedModelCatalog {
     currentValue: string
     options: { value: string; name: string; description?: string | null }[]
   } | null
+  /** The agent's `thought_level` option, when it advertised one. */
+  thoughtOption?: {
+    id: string
+    name: string
+    currentValue: string
+    options: { value: string; name: string; description?: string | null }[]
+  } | null
   modes?: {
     currentModeId: string
     availableModes: { id: string; name: string; description: string | null }[]

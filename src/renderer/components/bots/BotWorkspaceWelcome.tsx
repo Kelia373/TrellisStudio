@@ -1,24 +1,25 @@
 /**
- * Dedicated welcome canvas rendered inside a Bot's isolated workspace pane
- * when it has no open tabs yet.
+ * Welcome canvas rendered inside a Bot's isolated workspace pane when it has
+ * no open tabs yet.
  *
- * Shows the bot's DiceBear Thumbs avatar, name, configured model/assets
- * summary, SOUL.md excerpt (when authored), and clean one-click entry points
- * into its main chat, a new chat, or full-screen Bot settings.
+ * Reuses the ordinary home AgentLauncher composer (no separate launch path):
+ * its hero is replaced by the bot's DiceBear Thumbs avatar, name and SOUL.md
+ * excerpt (when authored), and the composer starts on the bot's bound
+ * agent/model/thought level. Sending creates a chat as the bot in the bot's
+ * own folder; the first send becomes the bot's home chat when none exists.
  */
 
 import { useEffect, useState } from 'react'
+import { AgentLauncher } from '@/components/agents/AgentLauncher'
 import { BotAvatar } from '@/components/bots/BotAvatar'
-import { Home, MessageSquarePlus, Settings } from '@/components/icons'
-import { Button } from '@/components/ui/button'
-import { formatBotModelSummary } from '@/lib/bot-model-binding'
+import { chatsOfBot } from '@/lib/bot-chats'
 import { BOT_FILE_TARGETS, readBotFile } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
-import { useSettingsModalStore } from '@/stores/settings-modal-store'
 
 export interface BotWorkspaceWelcomeProps {
   botSlug: string
+  paneId: string
 }
 
 const DEFAULT_SOUL_PLACEHOLDERS = new Set([
@@ -52,12 +53,12 @@ export function soulExcerpt(content: string): string | null {
   return null
 }
 
-export function BotWorkspaceWelcome({ botSlug }: BotWorkspaceWelcomeProps): React.JSX.Element {
+export function BotWorkspaceWelcome({
+  botSlug,
+  paneId
+}: BotWorkspaceWelcomeProps): React.JSX.Element {
   const bot = useBotWorkspaceStore((state) => state.bots.find((item) => item.slug === botSlug))
-  const busySlug = useBotWorkspaceStore((state) => state.busySlug)
-  const startBotChat = useBotWorkspaceStore((state) => state.startBotChat)
-  const openBotSettings = useSettingsModalStore((state) => state.openBot)
-  const agentConfigs = useAcpStore((state) => state.agentConfigs)
+  const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const [excerpt, setExcerpt] = useState<string | null>(null)
 
   useEffect(() => {
@@ -81,48 +82,30 @@ export function BotWorkspaceWelcome({ botSlug }: BotWorkspaceWelcomeProps): Reac
     )
   }
 
-  const busy = busySlug === bot.slug
-  const modelSummary = formatBotModelSummary(bot.engineBinding, agentConfigs)
+  const homeExists = chatsOfBot(sessionIndex, bot.slug).home !== null
 
   return (
-    <div
-      data-testid={`bot-welcome-${bot.slug}`}
-      className="pointer-events-auto flex h-full flex-col items-center justify-center bg-background px-6"
-    >
-      <div className="flex w-full max-w-md flex-col items-center text-center">
-        <BotAvatar avatar={bot.avatar} seed={bot.slug} size="xl" className="mb-4 shadow-sm" />
-        <h1 className="text-hero font-semibold tracking-tight text-foreground">{bot.name}</h1>
-        <p className="mt-1.5 text-xs text-muted-foreground">{modelSummary}</p>
-        <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted-foreground">
-          {excerpt ?? 'A bot keeps its own instructions, memory and skills.'}
-        </p>
-
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy}
-            onClick={() => void startBotChat(bot, true)}
-          >
-            <Home size={14} />
-            Main chat
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => void startBotChat(bot, false)}
-          >
-            <MessageSquarePlus size={14} />
-            New chat
-          </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => openBotSettings(bot.slug)}>
-            <Settings size={14} />
-            Bot settings
-          </Button>
-        </div>
-      </div>
+    <div data-testid={`bot-welcome-${bot.slug}`} className="pointer-events-auto absolute inset-0">
+      <AgentLauncher
+        target={{
+          kind: 'bot',
+          paneId,
+          slug: bot.slug,
+          name: bot.name,
+          folderPath: bot.folderPath,
+          home: !homeExists,
+          binding: bot.engineBinding
+        }}
+        hero={
+          <div className="flex flex-col items-center gap-3 text-center">
+            <BotAvatar avatar={bot.avatar} seed={bot.slug} size="xl" className="shadow-sm" />
+            <h1 className="text-hero font-semibold tracking-tight text-foreground">{bot.name}</h1>
+            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+              {excerpt ?? 'A bot keeps its own instructions, memory and skills.'}
+            </p>
+          </div>
+        }
+      />
     </div>
   )
 }

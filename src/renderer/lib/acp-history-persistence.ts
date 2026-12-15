@@ -422,7 +422,9 @@ export function toPersistedSessionSummaries(
     modelId: entry.modelId,
     modelName: entry.modelName,
     continuedFrom: entry.continuedFrom,
-    startedBy: entry.startedBy
+    startedBy: entry.startedBy,
+    botSlug: entry.botSlug,
+    botHome: entry.botHome
   }))
 }
 
@@ -489,7 +491,7 @@ export function quickSessions(entries: SessionIndexEntry[]): SessionIndexEntry[]
 /** Legacy chats with no project. Quick chats are not included. */
 export function olderChats(entries: SessionIndexEntry[]): SessionIndexEntry[] {
   return entries.filter(
-    (entry) => entry.projectId === UNASSIGNED_PROJECT_ID && entry.kind !== 'quick'
+    (entry) => entry.projectId === UNASSIGNED_PROJECT_ID && entry.kind !== 'quick' && !entry.botSlug
   )
 }
 
@@ -631,6 +633,10 @@ export function fromPersistedSessionSummary(entry: PersistedSessionSummary): Ses
     modelName: entry.modelName,
     continuedFrom: entry.continuedFrom,
     startedBy: entry.startedBy,
+    // A bot chat's bot is how the tree lists it and why it is never an
+    // "older" chat: keep both across a host index read.
+    ...(entry.botSlug ? { botSlug: entry.botSlug } : {}),
+    ...(entry.botHome ? { botHome: true } : {}),
     kind: entry.kind === 'quick' ? 'quick' : undefined
   }
 }

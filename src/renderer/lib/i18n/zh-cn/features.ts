@@ -200,6 +200,25 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Bot settings': '机器人设置',
   'Choose an agent for this bot first': '请先为该机器人选择 Agent',
   'Could not start the chat': '无法开始对话',
+  'Starting the chat timed out': '开始对话超时',
+  'The agent did not answer in time. Check that it is installed and signed in, then try again.':
+    'Agent 未能及时响应。请检查它是否已安装并完成登录，然后重试。',
+  'Starting…': '正在开始…',
+  'Needs you': '需要你处理',
+  'Nothing needs you right now.': '目前没有需要你处理的事项。',
+  'Items waiting on your decision will show up here.': '等待你决定的事项会显示在这里。',
+  'Nothing closed yet.': '暂无已关闭事项。',
+  'Completed items will be listed here.': '已完成的事项会列在这里。',
+  'No automations yet.': '暂无自动化。',
+  'Scheduled and event-driven runs for this bot will appear here.':
+    '此 Bot 的定时与事件触发运行会显示在这里。',
+  'Items and automations for this bot will live here. Nothing is connected yet, so every section is empty.':
+    '此 Bot 的事项与自动化将显示在这里。目前尚未接入任何来源，因此各区块均为空。',
+  'Tools, MCP servers and connector settings for this bot live in Bot settings.':
+    '此 Bot 的工具、MCP 服务器与连接器设置位于 Bot 设置中。',
+  'Manage tools and MCP': '管理工具与 MCP',
+  "Send a message in this Bot's workspace to start its first chat.":
+    '在此 Bot 的工作区中发送一条消息即可开始它的第一个对话。',
   'Could not open the bot folder': '无法打开机器人文件夹',
 
   // A bot's tree in the Rail, and its own pages

@@ -22,6 +22,34 @@ function quickEntry(): SessionIndexEntry {
 }
 
 describe('persistSession keeps a quick chat in the list', () => {
+  it('copies a bot chat botSlug/botHome into the local index projection', () => {
+    const session = {
+      id: 's-bot',
+      agentId: 'a1',
+      title: null,
+      cwd: 'C:/data/bots/arch',
+      projectId: '__unassigned__',
+      createdAt: NOW,
+      status: 'active',
+      botSlug: 'arch',
+      botHome: true
+    } as unknown as AcpSession
+    let written: SessionIndexEntry[] = []
+    persistSession(
+      {
+        sessions: { 's-bot': session },
+        messages: { 's-bot': [] },
+        toolCalls: {},
+        sessionIndex: [],
+        configToLiveAgent: {}
+      },
+      's-bot',
+      (entries) => {
+        written = entries
+      }
+    )
+    expect(written[0]).toMatchObject({ botSlug: 'arch', botHome: true })
+  })
   it('copies kind through a local update so the chat stays in Quick chats', () => {
     const session = {
       id: 's-quick',

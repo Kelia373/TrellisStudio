@@ -27,7 +27,9 @@ import {
 import {
   clampToBounds,
   defaultShellLayoutRecord,
+  isColumnTabAllowed,
   isShellLastColumnTab,
+  resolveColumnTab,
   SHELL_LAYOUT_BOUNDS,
   SHELL_LAYOUT_VERSION,
   type ShellLastColumnTab,
@@ -39,9 +41,13 @@ import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
 
 export {
   defaultShellLayoutRecord,
+  isColumnTabAllowed,
+  resolveColumnTab,
+  SHELL_BOT_COLUMN_TABS,
   SHELL_LAST_COLUMN_TABS,
   SHELL_LAYOUT_BOUNDS,
   SHELL_LAYOUT_VERSION,
+  SHELL_PROJECT_COLUMN_TABS,
   type ShellLastColumnTab,
   type ShellLayoutRecord,
   sanitizeShellLayout
@@ -276,8 +282,11 @@ export const useShellLayoutStore = create<ShellLayoutState>((_set, get) => ({
       chatColumnWidth: clampToBounds(width, SHELL_LAYOUT_BOUNDS.chatColumnWidth)
     })),
   setLastColumnTab: (projectId, tab) => {
-    // SSH is a mode, never a last tab: anything else is ignored.
+    // SSH is a mode, never a last tab: anything else is ignored, and a view
+    // the workspace does not have (project vs bot) falls back instead of
+    // being remembered.
     if (!projectId || projectId === '__proto__' || !isShellLastColumnTab(tab)) return
+    if (!isColumnTabAllowed(tab, projectId)) return
     mutate('setLastColumnTab', (state) => ({
       lastColumnTabByProject: { ...state.lastColumnTabByProject, [projectId]: tab }
     }))
@@ -367,6 +376,11 @@ export const useChatColumnWidth = (): number =>
   useShellLayoutStore((state) => state.chatColumnWidth)
 export const useLastColumnTab = (projectId: string): ShellLastColumnTab | undefined =>
   useShellLayoutStore((state) => state.lastColumnTabByProject[projectId])
+/** The right-panel view a workspace actually shows (invalid/foreign views fall back to Explorer). */
+export const useColumnTab = (workspaceId: string): ShellLastColumnTab =>
+  useShellLayoutStore((state) =>
+    resolveColumnTab(workspaceId, state.lastColumnTabByProject[workspaceId])
+  )
 export const useWorktreePick = (projectId: string): string | undefined =>
   useShellLayoutStore((state) => state.worktreePickByProject[projectId])
 export const useProjectChatsHidden = (projectId: string): boolean =>

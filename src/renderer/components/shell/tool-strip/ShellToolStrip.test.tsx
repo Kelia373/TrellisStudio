@@ -105,19 +105,60 @@ describe('ShellToolStrip', () => {
     expect(strip()).not.toHaveClass('pt-[50px]')
   })
 
-  it('shows Explorer, Changes, GitHub, Notes on top and Terminal, Browser, Remote access pinned', () => {
+  it('shows Explorer, Notes, Changes, GitHub on top and Terminal, Browser, Remote access pinned', () => {
     renderStrip()
     const [top, bottom] = within(strip()).getAllByRole('group')
     expect(
       within(top)
         .getAllByRole('button')
         .map((b) => b.getAttribute('aria-label'))
-    ).toEqual(['Explorer', 'Changes', 'GitHub', 'Notes'])
+    ).toEqual(['Explorer', 'Notes', 'Changes', 'GitHub'])
     expect(
       within(bottom)
         .getAllByRole('button')
         .map((b) => b.textContent || b.getAttribute('aria-label'))
     ).toEqual(['New terminal', 'New browser tab', 'Remote terminal access'])
+  })
+
+  it('shows the Bot views in order, hides Git and GitHub, and remembers the bot view', () => {
+    const botProject = {
+      id: 'bot:arch',
+      name: '架构Bot',
+      path: 'C:/data/bots/arch',
+      isGitRepo: false
+    } as Project
+    useShellLayoutStore.setState({ sidePanelVisible: true })
+    renderStrip({ activeProject: botProject })
+    const [top] = within(strip()).getAllByRole('group')
+    expect(
+      within(top)
+        .getAllByRole('button')
+        .map((b) => b.getAttribute('aria-label'))
+    ).toEqual(['Explorer', 'Notes', 'Home', 'Connectors', 'Chats'])
+    expect(within(strip()).queryByRole('button', { name: 'Changes' })).toBeNull()
+    expect(within(strip()).queryByRole('button', { name: 'GitHub' })).toBeNull()
+    expect(button('Explorer')).toHaveClass('keycap')
+
+    fireEvent.click(button('Chats'))
+    expect(layout().lastColumnTabByProject).toEqual({ 'bot:arch': 'chats' })
+    expect(button('Chats')).toHaveClass('keycap')
+    expect(button('Explorer')).not.toHaveClass('keycap')
+  })
+
+  it('falls back to Explorer when a remembered view is not in the active workspace', () => {
+    const botProject = {
+      id: 'bot:arch',
+      name: '架构Bot',
+      path: 'C:/data/bots/arch',
+      isGitRepo: false
+    } as Project
+    useShellLayoutStore.setState({
+      sidePanelVisible: true,
+      lastColumnTabByProject: { 'bot:arch': 'github' }
+    })
+    renderStrip({ activeProject: botProject })
+    expect(button('Explorer')).toHaveClass('keycap')
+    expect(within(strip()).queryByRole('button', { name: 'GitHub' })).toBeNull()
   })
 
   it('opens the right panel on a view and raises its button; the same click closes it', () => {

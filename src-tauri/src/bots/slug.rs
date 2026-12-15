@@ -74,6 +74,45 @@ impl BotSlug {
         Err(super::BotError::InvalidSlug("bot".to_string()))
     }
 
+    /// A slug for a NEW bot called `name`: the slug [`from_name`] derives when
+    /// it is free, otherwise `<base>-2`, `<base>-3`, ... (kept inside
+    /// [`Self::MAX_LEN`]). Two bots called `架构Bot` and `开发Bot` both strip
+    /// to `bot`; the second one lands on `bot-2` instead of failing the
+    /// create. A name with nothing ASCII in it starts at `bot-1` through
+    /// [`Self::free_numbered`].
+    ///
+    /// [`from_name`]: Self::from_name
+    pub fn unique_from_name(
+        name: &str,
+        taken: impl Fn(&Self) -> bool,
+    ) -> Result<Self, super::BotError> {
+        let Ok(base) = Self::from_name(name) else {
+            return Self::free_numbered(taken);
+        };
+        if !taken(&base) {
+            return Ok(base);
+        }
+        let base_text = base.0.clone();
+        for number in 2..=9_999u32 {
+            let suffix = format!("-{number}");
+            let room = Self::MAX_LEN.saturating_sub(suffix.len());
+            let head = base_text
+                .chars()
+                .take(room)
+                .collect::<String>()
+                .trim_end_matches('-')
+                .to_string();
+            if head.is_empty() {
+                break;
+            }
+            let candidate = Self::parse(&format!("{head}{suffix}"))?;
+            if !taken(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        Err(super::BotError::Exists(base_text))
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

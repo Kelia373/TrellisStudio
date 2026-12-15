@@ -4,7 +4,7 @@ import { BotAvatar } from '@/components/bots/BotAvatar'
 import { BotContextMenuContent } from '@/components/bots/BotContextMenu'
 import { CreateBotDialog } from '@/components/bots/CreateBotDialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Chat, ChevronDown, ChevronRight, Home, Plus, Search, X } from '@/components/icons'
+import { Chat, ChevronDown, ChevronRight, Home, Loader2, Plus, Search, X } from '@/components/icons'
 import {
   RailChatGroup,
   RailChatItem,
@@ -28,7 +28,7 @@ import { formatRailRelativeTime } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
-import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { useActiveBotSlug, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { ChatRowTrail } from './project-chat-row'
 
@@ -195,8 +195,11 @@ function BotTreeItem({
               <span className="fade-end text-sm leading-5 font-semibold text-foreground">
                 {bot.name}
               </span>
-              <span className="truncate text-xs leading-4 text-muted-foreground">
-                {chatCountLabel(chatTotal)}
+              <span className="flex items-center gap-1 truncate text-xs leading-4 text-muted-foreground">
+                {busy ? (
+                  <Loader2 size={10} className="shrink-0 animate-spin" aria-hidden="true" />
+                ) : null}
+                {busy ? 'Starting…' : chatCountLabel(chatTotal)}
               </span>
             </span>
             <span className="relative flex shrink-0 items-center gap-1">
@@ -266,6 +269,7 @@ function BotTreeItem({
                   <RailChatRow
                     aria-label="Start the main chat"
                     disabled={busy}
+                    aria-busy={busy || undefined}
                     onClick={onStartHome}
                     className="group/bot-chat h-7 gap-2 px-2"
                   >
@@ -274,7 +278,7 @@ function BotTreeItem({
                       aria-hidden="true"
                       className="relative inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground"
                     >
-                      <Home size={13} />
+                      {busy ? <Loader2 size={13} className="animate-spin" /> : <Home size={13} />}
                     </span>
                     <RailChatTitle className="text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground">
                       Main chat
@@ -313,13 +317,14 @@ export function BotsSection(): React.JSX.Element | null {
   const openChatId = useOpenChatSessionId()
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const bots = useBotWorkspaceStore((state) => state.bots)
-  const activeBotSlug = useBotWorkspaceStore((state) => state.activeBotSlug)
+  const activeBotSlug = useActiveBotSlug()
   const busySlug = useBotWorkspaceStore((state) => state.busySlug)
   const refreshBots = useBotWorkspaceStore((state) => state.refreshBots)
   const setBots = useBotWorkspaceStore((state) => state.setBots)
   const enterBotWorkspace = useBotWorkspaceStore((state) => state.enterBotWorkspace)
   const startBotChat = useBotWorkspaceStore((state) => state.startBotChat)
   const openBotChat = useBotWorkspaceStore((state) => state.openBotChat)
+  const openMainChat = useBotWorkspaceStore((state) => state.openMainChat)
   const removeBotWorkspace = useBotWorkspaceStore((state) => state.removeBotWorkspace)
   const openBotSettings = useSettingsModalStore((state) => state.openBot)
 
@@ -512,7 +517,7 @@ export function BotsSection(): React.JSX.Element | null {
                   onCopyPath={() => void handleCopyPath(bot)}
                   onRequestDelete={() => setDeleteTarget(bot)}
                   onOpenChat={(sessionId) => openBotChat(bot, sessionId)}
-                  onStartHome={() => void startBotChat(bot, true)}
+                  onStartHome={() => void openMainChat(bot)}
                 />
               )
             })

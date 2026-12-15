@@ -388,6 +388,10 @@ export const PersistedSessionStatusValues = ['active', 'closed', 'error'] as con
 
 /** One entry of `list_persisted_sessions`. */
 export type PersistedSessionSummary = {
+  /** True for a bot's home chat: the row its tree lists first. */
+  botHome?: boolean
+  /** The bot this chat runs as, when it was created from one. */
+  botSlug?: string
   /** The session this one continues after an in-chat agent switch. */
   continuedFrom?: string
   createdAt: number

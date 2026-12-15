@@ -28,7 +28,13 @@ describe('no-project-chat', () => {
       sessionIndex: [
         mockSessionIndexEntry({ id: 'q', projectId: '__unassigned__', kind: 'quick' }),
         mockSessionIndexEntry({ id: 'old', projectId: '__unassigned__' }),
-        mockSessionIndexEntry({ id: 'p', projectId: 'p1' })
+        mockSessionIndexEntry({ id: 'p', projectId: 'p1' }),
+        mockSessionIndexEntry({
+          id: 'bot',
+          projectId: '__unassigned__',
+          botSlug: 'arch',
+          botHome: true
+        })
       ]
     })
   })
@@ -39,6 +45,13 @@ describe('no-project-chat', () => {
     expect(noProjectChatKind(state, 'old')).toBe('older')
     expect(noProjectChatKind(state, 'p')).toBeNull()
     expect(noProjectChatKind(state, 'unknown')).toBeNull()
+  })
+
+  it('never classifies a bot chat as quick or older', () => {
+    const state = useAcpStore.getState()
+    expect(noProjectChatKind(state, 'bot')).toBeNull()
+    expect(openNoProjectChat('bot', 'test')).toBe(false)
+    expect(useQuickChatStore.getState().view).toEqual({ mode: 'closed' })
   })
 
   it('shows a quick chat on its chat route and an older chat read-only', () => {

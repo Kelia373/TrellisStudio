@@ -1,7 +1,7 @@
 import { PersistenceKeys } from '@shared/types/persistence.types'
 import type { Editor } from '@tiptap/core'
 import { useIsPresent, useReducedMotion } from 'framer-motion'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useSelectedAgentUpdate } from '@/components/agents/launcher/AgentUpdateCta'
 import {
@@ -133,6 +133,8 @@ import {
 } from '@/lib/agents/supported-acp-agents'
 import { dialogApi, persistenceApi } from '@/lib/api'
 import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
+import { agentForBot } from '@/lib/bot-agent'
+import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { type BotView, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { logFrontendError } from '@/lib/log-api'
@@ -166,6 +168,8 @@ import { findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 interface AgentLauncherProps {
   target: LauncherTarget
   className?: string
+  /** Custom hero content (a Bot workspace shows the bot's avatar, name and SOUL). */
+  hero?: ReactNode
 }
 
 /**
@@ -175,16 +179,31 @@ interface AgentLauncherProps {
  * live ChatInputBar card, and when dismissed without a launch it fades in
  * place. No session exists until Send.
  */
-export function AgentLauncher({ target, className }: AgentLauncherProps): React.JSX.Element {
+export function AgentLauncher({ target, className, hero }: AgentLauncherProps): React.JSX.Element {
   // Project, folder, pane and chat surface of this launcher, resolved once.
   const place = useLauncherPlace(target)
   const { paneId } = place
+  const botLauncher = place.bot
   const [prompt, setPrompt] = useState('')
   /** The bot this launch runs as; empty means a plain chat. */
   const [botSlug, setBotSlug] = useState('')
   const [bots, setBots] = useState<BotView[]>([])
   const botExperiment = useAppSettingsStore((state) => state.settings.experimentalBot)
-  const [selectedConfigId, setSelectedConfigId] = useState(() => cachedLastSelectedAgentId() ?? '')
+  const [selectedConfigId, setSelectedConfigId] = useState(() => {
+    // A Bot workspace launcher starts on the bot's bound agent.
+    if (target.kind === 'bot') {
+      return (
+        agentForBot(
+          target.binding,
+          useAcpStore.getState().agentConfigs,
+          cachedLastSelectedAgentId()
+        ) ??
+        cachedLastSelectedAgentId() ??
+        ''
+      )
+    }
+    return cachedLastSelectedAgentId() ?? ''
+  })
   /**
    * Issue #907 (F1): the configId of the last EXPLICIT user pick
    * (`handleSelectAgent`), vs a restore/default at mount. Only an explicit
@@ -202,6 +221,10 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   const [pendingOptions, setPendingOptions] = useState<PendingLauncherOptions>(
     emptyPendingLauncherOptions
   )
+  // Bot workspace: once the user picks an agent or option here, the bot's
+  // saved binding stops re-seeding the composer.
+  const botUserPickedAgentRef = useRef(false)
+  const botUserPickedOptionsRef = useRef(false)
   const launchInFlightRef = useRef(false)
   // Which launch owns the in-flight flag: a launch releases it only while it
   // is still the latest, so an earlier launch finishing late cannot clear a
@@ -330,8 +353,9 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   })
   const [worktreeCreating, setWorktreeCreating] = useState(false)
 
+  const botLauncherSlug = botLauncher?.slug
   useEffect(() => {
-    if (!botExperiment) {
+    if (!botExperiment || botLauncherSlug) {
       setBots([])
       setBotSlug('')
       return
@@ -343,7 +367,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
     return () => {
       alive = false
     }
-  }, [botExperiment])
+  }, [botExperiment, botLauncherSlug])
   // New chat inside the exit window restores this exiting instance. When its
   // last launch already handed off to a chat tab, that launch can still hold
   // the in-flight flag (a claimed warm session holds it until the first turn
@@ -533,8 +557,12 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   const selectedConfig = selectedEntry?.config ?? null
   const selectedInstall = selectedEntry?.install ?? null
   const activeConfigId = selectedConfig?.id ?? ''
+  // A bot workspace launcher never uses the warm pool/prepared sessions: a
+  // warm session carries no bot instructions.
   const preparedKey =
-    activeConfigId && projectRoot ? prepareChatKey(activeConfigId, projectRoot, undefined) : null
+    !place.bot && activeConfigId && projectRoot
+      ? prepareChatKey(activeConfigId, projectRoot, undefined)
+      : null
   const preparedSessionId = useAcpStore((s) =>
     preparedKey ? (s.preparedSessions[preparedKey] ?? null) : null
   )
@@ -678,7 +706,11 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   // deleted by the empty-value branch — a sent launch never lingers. Restored
   // text is taken as-is: skill/file tokens it may carry are validated at
   // launch (buildPromptParts toasts on a missing path), matching the chat.
-  const launchDraftKey = activeProjectId ? PersistenceKeys.lastLaunchDraft(activeProjectId) : null
+  const launchDraftKey = place.bot
+    ? PersistenceKeys.lastLaunchDraft(`bot:${place.bot.slug}`)
+    : activeProjectId
+      ? PersistenceKeys.lastLaunchDraft(activeProjectId)
+      : null
   const launchDraftHydratedRef = useRef(false)
   const launchDraftValueRef = useRef(prompt)
   launchDraftValueRef.current = prompt
@@ -772,7 +804,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
       }
       const modelConfigId = modelSource === 'config' ? (modelOption?.id ?? null) : null
       const remember = (): void => {
-        if (!activeConfigId) return
+        if (!activeConfigId || botLauncher) return
         persistComposerOptions(activeConfigId, {
           modelId: valueId,
           ...(modelConfigId ? { configValues: { [modelConfigId]: valueId } } : {}),
@@ -789,6 +821,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
             valueId
           )
         if (seq !== modelPickSeqRef.current || activeConfigIdRef.current !== activeConfigId) return
+        if (botLauncher) botUserPickedOptionsRef.current = true
         setPendingOptions((prev) =>
           pendingWithModel(prev, valueId, restore, modelConfigId, effectiveConfigOptions)
         )
@@ -806,7 +839,14 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
       // new chat.
       remember()
     },
-    [modelOption, modelSource, preparedSessionId, activeConfigId, effectiveConfigOptions]
+    [
+      modelOption,
+      modelSource,
+      preparedSessionId,
+      activeConfigId,
+      effectiveConfigOptions,
+      botLauncher
+    ]
   )
 
   const handleSetConfig = useCallback(
@@ -818,7 +858,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
       const stored = typeof valueId === 'boolean' ? (valueId ? 'true' : 'false') : valueId
       // A value belongs to the model on screen: that model brings it back.
       const remember = (): void => {
-        if (!activeConfigId) return
+        if (!activeConfigId || botLauncher) return
         const shownModel =
           typeof modelOption?.currentValue === 'string' ? modelOption.currentValue : null
         persistComposerOptions(activeConfigId, {
@@ -827,6 +867,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
         })
       }
       if (!preparedSessionId) {
+        if (botLauncher) botUserPickedOptionsRef.current = true
         setPendingOptions((prev) => ({
           ...prev,
           configValues: { ...prev.configValues, [configId]: stored }
@@ -848,15 +889,17 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
       modelOption,
       modelSource,
       handleSetModel,
-      effectiveConfigOptions
+      effectiveConfigOptions,
+      botLauncher
     ]
   )
 
   const handleSetMode = useCallback(
     async (modeId: string) => {
       if (!preparedSessionId) {
+        if (botLauncher) botUserPickedOptionsRef.current = true
         setPendingOptions((prev) => ({ ...prev, modeId }))
-        if (activeConfigId) {
+        if (activeConfigId && !botLauncher) {
           persistComposerOptions(activeConfigId, { modeId })
         }
         return
@@ -868,7 +911,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
         throw err
       }
     },
-    [preparedSessionId, activeConfigId]
+    [preparedSessionId, activeConfigId, botLauncher]
   )
 
   // Mention-menu wiring (was in `useComposerTextarea`, now inlined — the
@@ -915,6 +958,35 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   })
   const mentionMenuOpen = mentions.menuOpen && !composerLocked && !slashOpen
 
+  // Bot workspace launcher: keep the agent on the bot's bound config until the
+  // user explicitly picks another agent in this composer (e.g. once configs
+  // finish loading on a cold start).
+  useEffect(() => {
+    if (!botLauncher || botUserPickedAgentRef.current) return
+    const next = agentForBot(botLauncher.binding, acpConfigs, cachedLastSelectedAgentId())
+    if (next && next !== selectedConfigId) setSelectedConfigId(next)
+  }, [botLauncher, selectedConfigId, acpConfigs])
+
+  // Bot workspace launcher: seed the composer from the bot's saved binding
+  // (model + reasoning effort) until the user picks something, and re-run when
+  // the cached options fill in so a cold cache still paints the saved effort.
+  useEffect(() => {
+    if (!botLauncher || botUserPickedOptionsRef.current) return
+    const pending = pendingOptionsForBinding(botLauncher.binding, baseConfigOptions)
+    const next: PendingLauncherOptions = {
+      ...(pending.modelId ? { modelId: pending.modelId } : {}),
+      configValues: pending.configValues
+    }
+    setPendingOptions((prev) => {
+      const same =
+        prev.modelId === next.modelId &&
+        prev.modeId === undefined &&
+        Object.keys(prev.configValues).length === Object.keys(next.configValues).length &&
+        Object.entries(next.configValues).every(([id, value]) => prev.configValues[id] === value)
+      return same ? prev : next
+    })
+  }, [botLauncher, baseConfigOptions])
+
   // Restore persisted composer selections for the current agent on mount and
   // on agent change. Seeds `pendingOptions` (the model, then that model's
   // values, then the mode) + `isolationMode`/`baseBranch` (worktree) so the
@@ -927,6 +999,9 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run on agent change only; options/branches are read at run time, re-running on every options change would re-seed and fight user edits.
   useEffect(() => {
     if (!activeConfigId) return
+    // A bot workspace launcher is seeded from the bot binding above, never
+    // from this device's generic last-picked composer record.
+    if (botLauncher) return
     let cancelled = false
     void (async () => {
       try {
@@ -985,6 +1060,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
 
   // Restore the last-selected agent on mount if no agent is selected yet.
   useEffect(() => {
+    if (botLauncher) return
     if (selectedConfigId || supportedAgents.length === 0) return
     let cancelled = false
     // Issue #840: on web the fallback default must be a CONFIGURED agent —
@@ -1042,7 +1118,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
     return () => {
       cancelled = true
     }
-  }, [acpConfigs, selectedConfigId, supportedAgents])
+  }, [acpConfigs, selectedConfigId, supportedAgents, botLauncher])
 
   // Persist worktree isolation mode + base branch changes for the current
   // agent so the next chat starts with the same worktree preference. Only
@@ -1236,6 +1312,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
       // re-picking the just-restored unconfigured agent is also an explicit
       // expression of intent and must unlock persist+prewarm.
       setUserPickedConfigId(entry.configId)
+      if (botLauncher) botUserPickedAgentRef.current = true
       // No-op when re-selecting the same agent — avoids resetting
       // worktree/pending state and overwriting the persisted record.
       if (entry.configId === selectedConfigId) {
@@ -1252,10 +1329,10 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
       workspace.resetWorkspace()
       setBaseBranch(null)
       setSelectedConfigId(entry.configId)
-      rememberLastSelectedAgent(entry.configId)
+      if (!botLauncher) rememberLastSelectedAgent(entry.configId)
       deferEditorFocusRef.current = true
     },
-    [selectedConfigId, factoryKeyAuth, workspace.resetWorkspace]
+    [selectedConfigId, factoryKeyAuth, workspace.resetWorkspace, botLauncher]
   )
 
   // Focus the composer when the selector popover finishes closing, but only
@@ -1283,7 +1360,8 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
         modelId: pick.modelId,
         configValues: { ...pick.values, ...configValues }
       })
-      if (configId) {
+      if (botLauncher) botUserPickedOptionsRef.current = true
+      if (configId && !botLauncher) {
         persistComposerOptions(configId, {
           modelId: pick.modelId,
           configValues,
@@ -1295,7 +1373,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
         })
       }
     },
-    [handleSelectAgent]
+    [handleSelectAgent, botLauncher]
   )
 
   // If prepare finishes while the launcher is still open, flush queued selections.
@@ -1321,7 +1399,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   }, [preparedSessionId, pendingOptions])
 
   const launch = useCallback(async () => {
-    if (!activeProjectId || place.launchCwd === null) {
+    if ((!activeProjectId && !place.bot) || place.launchCwd === null) {
       toast.error('No active project')
       return
     }
@@ -1436,32 +1514,36 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
       if (needsSave) {
         await saveAgentConfig(configSnapshot)
       }
-      rememberLastSelectedAgent(configSnapshot.id)
-      // Persist only the user's PICKED values (the not-yet-flushed pending
-      // queue), never the displayed snapshot: picks that already flushed to
-      // a warm session were persisted at pick time, and persisting
-      // untouched agent defaults would pin them as "last picks" forever,
-      // masking any future agent-side default change.
-      persistComposerOptions(configSnapshot.id, {
-        modelId: pendingOptions.modelId,
-        modeId: pendingOptions.modeId,
-        configValues:
-          Object.keys(pendingOptions.configValues).length > 0
-            ? pendingOptions.configValues
-            : undefined,
-        ...modelValuesPatch(
-          launchSnapshot.modelId,
-          pendingOptions.configValues,
-          configOptionsSnapshot
-        ),
-        // A quick chat has no workspace pick: it keeps the project's.
-        ...(place.quick
-          ? {}
-          : {
-              isolationMode: persistedIsolationMode(isolationMode),
-              baseBranch: isolationMode === 'worktree' ? baseBranch : null
-            })
-      })
+      // A bot chat's model/effort come from the bot binding; do not overwrite
+      // this device's generic last-picked agent/composer record with them.
+      if (!place.bot) {
+        rememberLastSelectedAgent(configSnapshot.id)
+        // Persist only the user's PICKED values (the not-yet-flushed pending
+        // queue), never the displayed snapshot: picks that already flushed to
+        // a warm session were persisted at pick time, and persisting
+        // untouched agent defaults would pin them as "last picks" forever,
+        // masking any future agent-side default change.
+        persistComposerOptions(configSnapshot.id, {
+          modelId: pendingOptions.modelId,
+          modeId: pendingOptions.modeId,
+          configValues:
+            Object.keys(pendingOptions.configValues).length > 0
+              ? pendingOptions.configValues
+              : undefined,
+          ...modelValuesPatch(
+            launchSnapshot.modelId,
+            pendingOptions.configValues,
+            configOptionsSnapshot
+          ),
+          // A quick chat has no workspace pick: it keeps the project's.
+          ...(place.quick
+            ? {}
+            : {
+                isolationMode: persistedIsolationMode(isolationMode),
+                baseBranch: isolationMode === 'worktree' ? baseBranch : null
+              })
+        })
+      }
       const blocks = textWithAttachmentBlocks(wireWithCommand, attachmentsSnapshot)
       // File-mention `resource_link` blocks append to the wire only — the
       // display keeps the raw token text so the timeline renders inline
@@ -1491,8 +1573,9 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
 
     // Open the chat immediately; worktree prepare + ACP spawn/session/send
     // continue in the chat view.
+    const launchBotSlug = place.bot?.slug ?? (botSlug || undefined)
     const claimedId =
-      !botSlug && preparedKeySnapshot != null && isolationMode === 'current'
+      !launchBotSlug && preparedKeySnapshot != null && isolationMode === 'current'
         ? useAcpStore.getState().claimPreparedChat(preparedKeySnapshot, projectIdSnapshot)
         : null
 
@@ -1529,7 +1612,11 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
             })
           }
         },
-        ...(botSlug ? { botSlug } : {}),
+        ...(launchBotSlug ? { botSlug: launchBotSlug } : {}),
+        ...(place.bot?.home ? { botHome: true } : {}),
+        ...(place.bot?.binding.thoughtLevel
+          ? { botThoughtLevel: place.bot.binding.thoughtLevel }
+          : {}),
         beforeStart: async () => {
           const { wireBlocks, pendingPayload } = await prepareFirstTurn()
           return { blocks: wireBlocks, pending: pendingPayload }
@@ -1608,7 +1695,8 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
     canUseWorktree,
     baseBranch,
     existingWorktreeId,
-    botSlug
+    botSlug,
+    place.bot
   ])
 
   const handleKeyDown = useCallback(
@@ -1711,7 +1799,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
   // card on the phone.
   // A quick chat has none: it runs in a folder the host owns.
   const contextStrip = (className?: string): React.JSX.Element | null =>
-    place.quick ? null : (
+    place.quick || place.bot ? null : (
       <LauncherContextStrip
         workspace={workspace}
         worktrees={activeProject?.worktrees ?? EMPTY_WORKTREES}
@@ -1785,7 +1873,9 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
               reducedMotion={reducedMotion}
               projectLabel={projectLabel}
               quick={place.quick}
-            />
+            >
+              {hero}
+            </ChatStartHero>
           </div>
         ) : (
           <div className={CHAT_START_TOP_CLASS}>
@@ -1794,7 +1884,9 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
               reducedMotion={reducedMotion}
               projectLabel={projectLabel}
               quick={place.quick}
-            />
+            >
+              {hero}
+            </ChatStartHero>
           </div>
         )}
 
@@ -1995,7 +2087,7 @@ export function AgentLauncher({ target, className }: AgentLauncherProps): React.
                   start={
                     <>
                       {contextStrip('pl-0 pt-0')}
-                      {botExperiment && bots.length > 0 ? (
+                      {botExperiment && !place.bot && bots.length > 0 ? (
                         <Select
                           value={botSlug || NO_BOT}
                           onValueChange={(value) => setBotSlug(value === NO_BOT ? '' : value)}

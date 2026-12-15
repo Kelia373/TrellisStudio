@@ -34,6 +34,7 @@ import { WorkspaceLoadingScreen } from '@/layouts/workspace-layout/WorkspaceLoad
 import { WorkspaceMain } from '@/layouts/workspace-layout/WorkspaceMain'
 import { WorkspaceModals } from '@/layouts/workspace-layout/WorkspaceModals'
 import { botToVirtualProject, botWorkspaceId } from '@/lib/bot-workspace'
+import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startCanvasGateway } from '@/lib/canvas-gateway'
 import { useWebAuthGate } from '@/lib/web-auth-gate'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
@@ -134,12 +135,16 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
   const handleSelectProject = useCallback(
     (id: string) => {
-      const wasInBot = useBotWorkspaceStore.getState().activeBotSlug !== null
-      useBotWorkspaceStore.getState().exitBotWorkspace()
+      // Leaving a bot workspace restores the project tree it was entered from.
+      const leftBot = leaveBotWorkspace()
       selectProject(id)
       // Clicking back to the project that was active before entering a Bot
       // keeps `activeProjectId` unchanged, so restore its parked tree directly.
-      if (wasInBot && id === activeProjectId) {
+      if (
+        leftBot &&
+        id === activeProjectId &&
+        useWorkspaceStore.getState().activeProjectId !== id
+      ) {
         useWorkspaceStore.getState().activateProject(id)
       }
       ssh.selectSSHProfile(null) // Leave the SSH workspace when switching to a project
@@ -218,7 +223,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
     activeTab,
     activeProjectId,
     projects,
-    selectProject,
+    selectProject: handleSelectProject,
     isWorkspaceRoute,
     isAgentLauncherOpen,
     closeActiveTab,
@@ -272,7 +277,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
       projects={projects}
       activeProjectId={activeProjectId}
       addProject={addProject}
-      selectProject={selectProject}
+      selectProject={handleSelectProject}
       switchProjectFromPalette={switchProjectFromPalette}
       isNewProjectModalOpen={isNewProjectModalOpen}
       setIsNewProjectModalOpen={setIsNewProjectModalOpen}

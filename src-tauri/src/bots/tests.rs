@@ -48,14 +48,49 @@ fn a_new_bot_gets_its_directory_a_soul_a_memory_and_a_manifest() {
 }
 
 #[test]
-fn a_second_bot_with_the_same_name_is_refused() {
-    let (_dir, bots) = fixture();
+fn a_second_bot_with_the_same_name_gets_the_next_number() {
+    let (dir, bots) = fixture();
     bots.save(request("Dev")).unwrap();
 
-    let error = bots.save(request("dev")).unwrap_err();
+    let second = bots.save(request("dev")).unwrap();
 
-    assert_eq!(error, BotError::Exists("dev".into()));
-    assert_eq!(error.code(), "BOT_EXISTS");
+    assert_eq!(second.meta.slug, "dev-2");
+    assert_eq!(second.meta.name, "dev");
+    assert!(dir.path().join("bots/dev/bot.json").is_file());
+    assert!(dir.path().join("bots/dev-2/bot.json").is_file());
+}
+
+#[test]
+fn chinese_suffixed_bot_names_do_not_collide_on_the_stripped_slug() {
+    let (_dir, bots) = fixture();
+
+    // All three strip to the ASCII part "bot"; each later create takes the
+    // next numbered folder and keeps its own display name.
+    let first = bots.save(request("架构Bot")).unwrap();
+    let second = bots.save(request("开发Bot")).unwrap();
+    let third = bots.save(request("测试Bot")).unwrap();
+
+    assert_eq!(first.meta.slug, "bot");
+    assert_eq!(first.meta.name, "架构Bot");
+    assert_eq!(second.meta.slug, "bot-2");
+    assert_eq!(second.meta.name, "开发Bot");
+    assert_eq!(third.meta.slug, "bot-3");
+    assert_eq!(third.meta.name, "测试Bot");
+    assert_eq!(bots.list().unwrap().len(), 3);
+}
+
+#[test]
+fn a_numbered_suffix_is_cut_to_the_slug_limit() {
+    let (_dir, bots) = fixture();
+    let long = "x".repeat(64);
+
+    let first = bots.save(request(&long)).unwrap();
+    let second = bots.save(request(&long)).unwrap();
+
+    assert_eq!(first.meta.slug, long);
+    assert_eq!(second.meta.slug.len(), 64);
+    assert!(second.meta.slug.ends_with("-2"), "{}", second.meta.slug);
+    assert_eq!(second.meta.name, long);
 }
 
 #[test]
@@ -337,6 +372,7 @@ fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
         agent_id: None,
         provider_id: Some("apip-1".into()),
         model: Some("gpt-5".into()),
+        thought_level: Some("high".into()),
     };
     body.mcp_server_ids = vec!["docs".into()];
     let view = bots.save(body).unwrap();
@@ -344,6 +380,7 @@ fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
     let wire = serde_json::to_value(&view).unwrap();
 
     assert_eq!(wire["engineBinding"]["kind"], serde_json::json!("opencode-api"));
+    assert_eq!(wire["engineBinding"]["thoughtLevel"], serde_json::json!("high"));
     assert_eq!(wire["mcpMode"], serde_json::json!("inherit"));
     assert_eq!(wire["permissionBias"], serde_json::json!("workspace-write"));
     assert_eq!(wire["includeUserMd"], serde_json::json!(true));

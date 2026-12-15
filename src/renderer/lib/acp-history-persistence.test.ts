@@ -70,6 +70,7 @@ import {
   markSessionPayloadPinned,
   maxPayloadSeq,
   normalizeCwdForScope,
+  olderChats,
   PERSISTED_TOOL_CALL_BYTE_BUDGET,
   PERSISTED_TOOL_CALLS_LIMIT,
   payloadSeqFloor,
@@ -681,6 +682,42 @@ describe('provider routing', () => {
 
     // Round-trip back to the wire shape keeps the fields.
     expect(toPersistedSessionSummaries([web])[0]).toEqual(expect.objectContaining(hostFields))
+  })
+
+  it('carries a bot chat botSlug/botHome through both readers and never lists it as older', async () => {
+    const botFields = { botSlug: 'arch', botHome: true }
+    mockHistoryApi.list.mockResolvedValueOnce({
+      sessions: [entry('bot-1', { projectId: '__unassigned__', ...botFields })],
+      legacyImportComplete: true
+    })
+    const [desktop] = await loadSessionIndex()
+    expect(desktop.botSlug).toBe('arch')
+    expect(desktop.botHome).toBe(true)
+
+    const web = fromPersistedSessionSummary({
+      storageKey: 'opaque',
+      sessionId: 'bot-1',
+      stableAgentNamespace: null,
+      runtimeAgentId: undefined,
+      projectId: '__unassigned__',
+      cwd: '/project',
+      title: 'Bot chat',
+      createdAt: 1,
+      lastActivityAt: 2,
+      status: 'closed',
+      messageCount: 0,
+      toolCount: 0,
+      lastSeq: 0,
+      resumeEligible: false,
+      ...botFields
+    })
+    expect(web.botSlug).toBe('arch')
+    expect(web.botHome).toBe(true)
+    // An unassigned bot chat belongs to its bot tree, never to Older chats.
+    expect(olderChats([web])).toEqual([])
+    expect(toPersistedSessionSummaries([web])[0]).toEqual(
+      expect.objectContaining({ botSlug: 'arch', botHome: true })
+    )
   })
 
   it('leaves the model absent on both readers when the host recorded none', async () => {

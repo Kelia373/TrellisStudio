@@ -26,7 +26,8 @@ const {
     }
   },
   wsRef: {
-    root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null } as FakePane
+    root: { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null } as FakePane,
+    activeProjectId: 'pa'
   }
 }))
 
@@ -70,9 +71,14 @@ vi.mock('@/stores/workspace-store', () => ({
   useWorkspaceStore: {
     getState: () => ({
       root: wsRef.root,
+      activeProjectId: wsRef.activeProjectId,
+      activateProject: (id: string) => {
+        wsRef.activeProjectId = id
+      },
       addAgentChatTab: mockAddAgentChatTab,
       moveTabToPane: mockMoveTabToPane,
-      moveTabToNewSplit: mockMoveTabToNewSplit
+      moveTabToNewSplit: mockMoveTabToNewSplit,
+      dropProjectTree: vi.fn()
     })
   }
 }))
@@ -84,17 +90,45 @@ import { logFrontendError } from '@/lib/log-api'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { getTabFocusedSessionId, setTabFocusedSessionId } from '@/lib/web-tab-session'
 import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
 import { openAgentChatInOwnProject, openAgentChatPlaced } from './open-agent-chat'
+
+const BOT = {
+  slug: 'arch',
+  name: '架构Bot',
+  avatar: null,
+  engineBinding: { kind: 'acp' as const, agentId: 'agent-1', providerId: null, model: null },
+  memoryMode: 'trellis' as const,
+  includeUserMd: true,
+  mcpMode: 'inherit' as const,
+  mcpServerIds: [],
+  skillMode: 'inherit' as const,
+  skillNames: [],
+  permissionBias: 'workspace-write' as const,
+  enabled: true,
+  extraArgs: [],
+  defaultWorkingDir: null,
+  soulBytes: 0,
+  memoryLines: 0,
+  skills: [],
+  folderPath: 'C:/data/bots/arch'
+}
 
 describe('openAgentChatInOwnProject', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     acpRef.current.sessions = { 's-a': { projectId: 'pa' }, 's-b': { projectId: 'pb' } }
     acpRef.current.sessionIndex = []
+    acpRef.current.openHistorySession = mockOpenHistorySession
     wsRef.root = { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
-    useProjectStore.setState({ activeProjectId: 'pa' })
+    wsRef.activeProjectId = 'pa'
+    useProjectStore.setState({
+      activeProjectId: 'pa',
+      projects: [{ id: 'pa', name: 'PA', color: 'blue', path: '/pa' } as never]
+    })
+    useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null })
     useQuickChatStore.setState({ view: { mode: 'closed' } })
     useAgentChatLifetimeStore.setState({ retainedByProject: {}, focusSessionByProject: {} })
   })
@@ -143,6 +177,33 @@ describe('openAgentChatInOwnProject', () => {
     expect(openAgentChatInOwnProject('s-a', 'test')).toBe('opened')
     expect(useQuickChatStore.getState().view).toEqual({ mode: 'closed' })
     expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-a')
+  })
+
+  it('leaves a bot workspace and opens a project chat in the project tree', () => {
+    wsRef.activeProjectId = 'bot:arch'
+    expect(openAgentChatInOwnProject('s-a', 'test')).toBe('opened')
+    expect(wsRef.activeProjectId).toBe('pa')
+    expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-a')
+  })
+
+  it('opens a bot chat in its bot workspace rather than the active project tree', () => {
+    acpRef.current.sessionIndex = [
+      { id: 's-bot', projectId: '__unassigned__', botSlug: 'arch' } as never
+    ]
+    expect(openAgentChatInOwnProject('s-bot', 'test')).toBe('opened')
+    expect(wsRef.activeProjectId).toBe('bot:arch')
+    expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-bot')
+    expect(mockOpenHistorySession).toHaveBeenCalledWith('s-bot')
+  })
+
+  it('rejects placing a bot chat into a project pane', () => {
+    acpRef.current.sessionIndex = [
+      { id: 's-bot', projectId: '__unassigned__', botSlug: 'arch' } as never
+    ]
+    expect(openAgentChatInOwnProject('s-bot', 'test', { paneId: 'pane-1', zone: 'center' })).toBe(
+      'rejected'
+    )
+    expect(mockAddAgentChatTab).not.toHaveBeenCalled()
   })
 
   it('switches to the owning project instead of adding the tab here', () => {

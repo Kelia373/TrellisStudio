@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useActiveWorkingCopy } from '@/hooks/use-active-working-copy'
 import { reportUnresolvedWorkingCopy } from '@/lib/active-working-copy'
 import { filesystemApi } from '@/lib/api'
+import { isBotWorkspaceId } from '@/lib/bot-workspace'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import type { Project } from '@/types/project'
 
@@ -24,7 +25,9 @@ export function useProjectRootWatch({
   activeProject,
   activeProjectId
 }: UseProjectRootWatchOptions): void {
-  const wc = useActiveWorkingCopy()
+  const workingCopy = useActiveWorkingCopy()
+  // A Bot workspace is its own root (the bot folder), never a project worktree.
+  const wc = isBotWorkspaceId(activeProjectId) ? null : workingCopy
   const projectPath = activeProject?.path
   const wcState = wc?.state
   const wcKey = wc?.key

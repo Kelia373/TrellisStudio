@@ -639,7 +639,7 @@ export function PaneContent({
                   transition={launcherExitTransition}
                 >
                   {hostBotSlug ? (
-                    <BotWorkspaceWelcome botSlug={hostBotSlug} />
+                    <BotWorkspaceWelcome botSlug={hostBotSlug} paneId={pane.id} />
                   ) : (
                     /* ADR-004.5: agent launch + plain terminal picker */
                     <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />

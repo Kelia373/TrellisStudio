@@ -1,5 +1,7 @@
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
 import { useMemo } from 'react'
+import { botWorkspaceId } from '@/lib/bot-workspace'
+import type { EngineBinding } from '@/lib/bots-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { getDefaultCwdForProject, getProjectRootPath } from '@/lib/worktree-context'
 import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
@@ -9,12 +11,26 @@ import { useWorkspaceStore } from '@/stores/workspace-store'
 import type { Project } from '@/types/project'
 import type { LaunchSurface } from './launch-chat'
 
+/** The bot whose workspace hosts the launcher, with its persisted binding. */
+export interface LauncherTargetBot {
+  slug: string
+  name: string
+  folderPath: string
+  /** True when the bot has no home chat yet, so this first send becomes it. */
+  home: boolean
+  binding: EngineBinding
+}
+
 /**
  * Where an agent launcher sits and what its chat belongs to: a pane of the
- * active project (empty pane or the New chat overlay), or the quick chat view
- * (a quick chat has no project; the host owns its folder).
+ * active project (empty pane or the New chat overlay), the quick chat view
+ * (a quick chat has no project; the host owns its folder), or a Bot workspace
+ * pane (the chat runs as that bot, in the bot's own folder).
  */
-export type LauncherTarget = { kind: 'pane'; paneId: string } | { kind: 'quick' }
+export type LauncherTarget =
+  | { kind: 'pane'; paneId: string }
+  | { kind: 'quick' }
+  | ({ kind: 'bot'; paneId: string } & LauncherTargetBot)
 
 export const QUICK_LAUNCHER_TARGET: LauncherTarget = { kind: 'quick' }
 
@@ -39,6 +55,8 @@ export interface LauncherPlace {
   launchCwd: string | null
   /** A quick chat: no project, no workspace chip, the hero names no folder. */
   quick: boolean
+  /** Present when the launcher is the welcome surface of a Bot workspace. */
+  bot?: LauncherTargetBot
   /**
    * The cwd and project the agent process runs under (its reuse key): sign-in
    * reads the live agent's auth methods there.
@@ -53,7 +71,7 @@ export interface LauncherPlace {
   /**
    * Warm the picked agent so Send pays less: a pane retargets the warm pool
    * (a prepared session), a quick chat starts the agent process only.
-   * `null` when nothing can be warmed (no active project).
+   * `null` when nothing can be warmed (no active project or a bot chat).
    */
   warm: ((configId: string) => void) | null
 }
@@ -62,15 +80,25 @@ export interface LauncherPlace {
 export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const activeProject = useActiveProject() ?? null
-  const paneId = target.kind === 'pane' ? target.paneId : undefined
+  const paneId = target.kind === 'pane' || target.kind === 'bot' ? target.paneId : undefined
+  const bot = target.kind === 'bot' ? target : null
+  const botSlug = bot?.slug
+  const botName = bot?.name
+  const botFolderPath = bot?.folderPath
+  const botHome = bot?.home
+  const botBinding = bot?.binding
   // The folders are read per render: a project's path can change while the
   // launcher is shown, and a project picked before it is listed has none yet.
   // The rest (and the callbacks effects depend on) stays stable while the
   // pane, the project and its folders do.
   const projectRoot =
-    paneId !== undefined && activeProjectId ? getDefaultCwdForProject(activeProjectId) : undefined
+    paneId !== undefined && !bot && activeProjectId
+      ? getDefaultCwdForProject(activeProjectId)
+      : undefined
   const skillsRoot =
-    paneId !== undefined && activeProjectId ? getProjectRootPath(activeProjectId) : undefined
+    paneId !== undefined && !bot && activeProjectId
+      ? getProjectRootPath(activeProjectId)
+      : undefined
   const place = useMemo((): Omit<LauncherPlace, 'project'> => {
     if (paneId === undefined) {
       return {
@@ -90,6 +118,32 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
           store.setSelectedAgentConfigId(configId)
           void store.prewarmAgent(configId, QUICK_CHAT_AGENT_CWD)
         }
+      }
+    }
+    if (botSlug && botName !== undefined && botFolderPath !== undefined && botBinding) {
+      // A bot chat runs as the bot in its own managed folder: no project
+      // belongs to it, no warm pool (a warm session carries no bot), and the
+      // host stamps `botSlug` when the session is created.
+      return {
+        key: `bot:${botSlug}:${paneId}`,
+        paneId,
+        projectId: '',
+        projectRoot: botFolderPath,
+        skillsRoot: botFolderPath,
+        launchCwd: botFolderPath,
+        quick: false,
+        bot: {
+          slug: botSlug,
+          name: botName,
+          folderPath: botFolderPath,
+          home: botHome === true,
+          binding: botBinding
+        },
+        agentScope: { cwd: botFolderPath, projectId: null },
+        surface: { kind: 'pane', paneId },
+        chatHostSelector: '[data-pane-content]',
+        dismiss: () => useWorkspaceStore.getState().hideAgentLauncher(),
+        warm: null
       }
     }
     return {
@@ -117,6 +171,29 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
             }
           : null
     }
-  }, [paneId, activeProjectId, projectRoot, skillsRoot])
-  return { ...place, project: paneId === undefined ? null : activeProject }
+  }, [
+    paneId,
+    activeProjectId,
+    projectRoot,
+    skillsRoot,
+    botSlug,
+    botName,
+    botFolderPath,
+    botHome,
+    botBinding
+  ])
+  const botProject = useMemo((): Project | null => {
+    if (!botSlug || botName === undefined || botFolderPath === undefined) return null
+    return {
+      id: botWorkspaceId(botSlug),
+      name: botName,
+      path: botFolderPath,
+      color: 'blue',
+      isGitRepo: false
+    }
+  }, [botSlug, botName, botFolderPath])
+  return {
+    ...place,
+    project: paneId === undefined ? null : botProject ? botProject : activeProject
+  }
 }

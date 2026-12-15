@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   engineBindingToSelection,
   formatBotModelSummary,
+  pendingOptionsForBinding,
   selectionToEngineBinding
 } from './bot-model-binding'
 
@@ -50,6 +51,71 @@ describe('bot-model-binding', () => {
       providerId: 'apip-relay',
       model: 'o3-mini'
     })
+  })
+
+  it('keeps the chosen reasoning effort on bindings and projects it back', () => {
+    const acp = selectionToEngineBinding(
+      { configId: 'cfg-claude', modelId: 'claude-sonnet-4', thoughtLevel: 'high' },
+      AGENTS,
+      PROVIDERS
+    )
+    expect(acp).toEqual({
+      kind: 'acp',
+      agentId: 'cfg-claude',
+      providerId: null,
+      model: 'claude-sonnet-4',
+      thoughtLevel: 'high'
+    })
+    expect(engineBindingToSelection(acp, AGENTS)).toEqual({
+      configId: 'cfg-claude',
+      modelId: 'claude-sonnet-4',
+      thoughtLevel: 'high'
+    })
+
+    const custom = selectionToEngineBinding(
+      { configId: 'cfg-opencode', modelId: 'apip-relay/gpt-5', thoughtLevel: 'max' },
+      AGENTS,
+      PROVIDERS
+    )
+    expect(custom).toEqual({
+      kind: 'opencode-api',
+      agentId: null,
+      providerId: 'apip-relay',
+      model: 'gpt-5',
+      thoughtLevel: 'max'
+    })
+    expect(engineBindingToSelection(custom, AGENTS)).toEqual({
+      configId: 'cfg-opencode',
+      modelId: 'gpt-5',
+      thoughtLevel: 'max'
+    })
+  })
+
+  it('translates a binding into pending options scoped to the advertised thought_level option', () => {
+    const options = [
+      {
+        id: 'thinking',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'low',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' }
+        ]
+      }
+    ]
+    expect(
+      pendingOptionsForBinding({ kind: 'acp', model: 'sonnet-4', thoughtLevel: 'high' }, options)
+    ).toEqual({ modelId: 'sonnet-4', configValues: { thinking: 'high' } })
+    // A value this agent does not offer is dropped instead of failing the chat.
+    expect(
+      pendingOptionsForBinding({ kind: 'acp', model: 'sonnet-4', thoughtLevel: 'max' }, options)
+    ).toEqual({ modelId: 'sonnet-4', configValues: {} })
+    // No options advertised yet (cold cache): keep the model, defer the effort.
+    expect(
+      pendingOptionsForBinding({ kind: 'acp', model: 'sonnet-4', thoughtLevel: 'high' }, [])
+    ).toEqual({ modelId: 'sonnet-4', configValues: {} })
   })
 
   it('projects persisted EngineBindings back into selector state and readable summaries', () => {

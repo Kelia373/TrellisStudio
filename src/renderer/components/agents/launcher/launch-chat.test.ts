@@ -108,6 +108,38 @@ describe('launchChat', () => {
     })
   })
 
+  it('forwards the bot slug, home flag and reasoning effort to the session finalize', async () => {
+    seams.finalizeChatLaunch.mockResolvedValue('chat-bot')
+    const { started } = launchChat({
+      configId: 'claude',
+      projectId: '',
+      surface: { kind: 'pane' },
+      checkout: { launchCwd: 'C:/data/bots/arch' },
+      botSlug: 'arch',
+      botHome: true,
+      botThoughtLevel: 'high'
+    })
+
+    await expect(started).resolves.toBe('chat-bot')
+    expect(seams.createLaunchPlaceholder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botSlug: 'arch',
+        botHome: true,
+        botThoughtLevel: 'high'
+      })
+    )
+    expect(seams.finalizeChatLaunch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        configId: 'claude',
+        cwd: 'C:/data/bots/arch',
+        projectId: '',
+        botSlug: 'arch',
+        botHome: true,
+        botThoughtLevel: 'high'
+      })
+    )
+  })
+
   it('logs where a launch opened', () => {
     seams.finalizeChatLaunch.mockResolvedValue('chat-1')
     launchChat({

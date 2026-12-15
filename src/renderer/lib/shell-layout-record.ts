@@ -5,6 +5,8 @@
  * it without importing each other.
  */
 
+import { isBotWorkspaceId } from '@/lib/bot-workspace'
+
 /**
  * Version 2 replaced `graphHeight` (the docked Graph is gone) with
  * `gitHistoryDetailWidth`. The sanitizer drops unknown fields, so a version 1
@@ -18,11 +20,27 @@
 export const SHELL_LAYOUT_VERSION = 3
 
 /**
- * Views the right panel remembers per project. SSH is a mode, never a last view.
- * `notes` joined after v3 shipped: an older build drops it on read (unknown
- * tabs are skipped), so no version bump.
+ * Views the right panel remembers per workspace. SSH is a mode, never a last
+ * view.
+ *
+ * Project view (in strip order): Explorer, Notes, Changes (Git), GitHub.
+ * Bot view: Explorer (the bot's folder), Notes, Home, Connectors, Chats —
+ * never Git/GitHub. `home`, `connectors` and `chats` are bot-only; a project
+ * row carrying one of them (or a bot row carrying changes/github) is dropped
+ * on read and resolves to Explorer. `notes` joined after v3 shipped: an older
+ * build drops it on read (unknown tabs are skipped), so no version bump.
  */
-export const SHELL_LAST_COLUMN_TABS = ['explorer', 'changes', 'github', 'notes'] as const
+export const SHELL_PROJECT_COLUMN_TABS = ['explorer', 'notes', 'changes', 'github'] as const
+export const SHELL_BOT_COLUMN_TABS = ['explorer', 'notes', 'home', 'connectors', 'chats'] as const
+export const SHELL_LAST_COLUMN_TABS = [
+  'explorer',
+  'notes',
+  'changes',
+  'github',
+  'home',
+  'connectors',
+  'chats'
+] as const
 export type ShellLastColumnTab = (typeof SHELL_LAST_COLUMN_TABS)[number]
 
 export interface ShellLayoutBounds {
@@ -86,6 +104,21 @@ export function isShellLastColumnTab(value: unknown): value is ShellLastColumnTa
   return typeof value === 'string' && (SHELL_LAST_COLUMN_TABS as readonly string[]).includes(value)
 }
 
+/** Whether `tab` is one of the right-panel views the workspace may show. */
+export function isColumnTabAllowed(tab: ShellLastColumnTab, workspaceId: string): boolean {
+  return isBotWorkspaceId(workspaceId)
+    ? (SHELL_BOT_COLUMN_TABS as readonly string[]).includes(tab)
+    : (SHELL_PROJECT_COLUMN_TABS as readonly string[]).includes(tab)
+}
+
+/** The tab a workspace actually shows: an invalid remembered view falls back to Explorer. */
+export function resolveColumnTab(
+  workspaceId: string,
+  tab: ShellLastColumnTab | undefined
+): ShellLastColumnTab {
+  return tab && isColumnTabAllowed(tab, workspaceId) ? tab : 'explorer'
+}
+
 function booleanOr(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback
 }
@@ -116,6 +149,20 @@ function sanitizeMap<T extends string | true>(
   return out
 }
 
+function sanitizeLastColumnTabs(value: unknown): Record<string, ShellLastColumnTab> {
+  const out: Record<string, ShellLastColumnTab> = {}
+  if (!isRecordObject(value)) return out
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === '' || key === '__proto__') continue
+    if (!isShellLastColumnTab(entry)) continue
+    // Bot-only views never belong to a project row (and vice versa): drop so
+    // the workspace resolves to Explorer instead of showing an empty panel.
+    if (!isColumnTabAllowed(entry, key)) continue
+    out[key] = entry
+  }
+  return out
+}
+
 /**
  * Builds a valid record from untrusted persisted data: every number is
  * clamped, bad map entries are dropped, unknown fields are ignored, and
@@ -137,7 +184,7 @@ export function sanitizeShellLayout(raw: unknown): ShellLayoutRecord {
       SHELL_LAYOUT_BOUNDS.gitHistoryDetailWidth
     ),
     chatColumnWidth: clampToBounds(raw.chatColumnWidth, SHELL_LAYOUT_BOUNDS.chatColumnWidth),
-    lastColumnTabByProject: sanitizeMap(raw.lastColumnTabByProject, isShellLastColumnTab),
+    lastColumnTabByProject: sanitizeLastColumnTabs(raw.lastColumnTabByProject),
     worktreePickByProject: sanitizeMap(raw.worktreePickByProject, isNonEmptyString),
     chatsHiddenByProject: sanitizeMap(raw.chatsHiddenByProject, isTrue)
   }

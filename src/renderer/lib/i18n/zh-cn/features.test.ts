@@ -33,6 +33,15 @@ describe('Simplified Chinese for the new surfaces', () => {
   it('translates the bot tree and the bot pages', () => {
     expect(translateZhCn('Bots')).toBe('Bots')
     expect(translateZhCn('Main chat')).toBe('主聊天')
+    expect(translateZhCn('Starting the chat timed out')).toBe('开始对话超时')
+    expect(translateZhCn('Starting…')).toBe('正在开始…')
+    expect(translateZhCn('Needs you')).toBe('需要你处理')
+    expect(translateZhCn('Nothing needs you right now.')).toBe('目前没有需要你处理的事项。')
+    expect(translateZhCn('No automations yet.')).toBe('暂无自动化。')
+    expect(translateZhCn('Manage tools and MCP')).toBe('管理工具与 MCP')
+    expect(translateZhCn('Scheduled and event-driven runs for this bot will appear here.')).toBe(
+      '此 Bot 的定时与事件触发运行会显示在这里。'
+    )
     expect(translateZhCn('Avatar')).toBe('头像')
     expect(translateZhCn('Shuffle')).toBe('随机换一个')
     expect(translateZhCn('Background')).toBe('背景色')

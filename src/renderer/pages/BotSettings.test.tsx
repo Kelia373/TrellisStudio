@@ -109,7 +109,6 @@ beforeEach(() => {
   useBotWorkspaceStore.setState({
     bots: [DEV_BOT],
     loaded: true,
-    activeBotSlug: 'dev',
     busySlug: null
   })
   act(() => useSettingsModalStore.getState().openBot('dev', 'general'))
@@ -119,7 +118,7 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
   act(() => useSettingsModalStore.getState().close())
-  useBotWorkspaceStore.setState({ bots: [], loaded: false, activeBotSlug: null, busySlug: null })
+  useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null })
 })
 
 describe('BotSettingsModal (full-window)', () => {

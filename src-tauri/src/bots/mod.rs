@@ -228,13 +228,9 @@ impl Bots {
         let slug = if update {
             BotSlug::parse(request.slug.as_deref().unwrap_or_default().trim())?
         } else {
-            match BotSlug::from_name(&name) {
-                Ok(slug) => slug,
-                // A name with no ASCII letters or digits in it (Chinese, say)
-                // keeps its display name; the folder gets the next free
-                // `bot-<n>` instead of failing the create.
-                Err(_) => BotSlug::free_numbered(|slug| self.dir(slug).exists())?,
-            }
+            // A new bot picks the next free folder: the slug the name derives,
+            // or its numbered sibling when another bot already owns it.
+            BotSlug::unique_from_name(&name, |slug| self.dir(slug).exists())?
         };
         let dir = self.dir(&slug);
         if update && !dir.is_dir() {

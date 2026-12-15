@@ -84,3 +84,36 @@ fn a_very_long_name_is_cut_to_a_valid_slug() {
     let trailing = BotSlug::from_name(&format!("{} tail", "y".repeat(62))).unwrap();
     assert!(!trailing.as_str().ends_with('-'), "{trailing}");
 }
+
+#[test]
+fn a_taken_derived_slug_moves_to_its_next_number() {
+    let mut taken: Vec<String> = Vec::new();
+    let mut next = |name: &str| {
+        let slug = BotSlug::unique_from_name(name, |candidate| {
+            taken.iter().any(|entry| entry == candidate.as_str())
+        })
+        .unwrap();
+        taken.push(slug.as_str().to_string());
+        slug
+    };
+
+    assert_eq!(next("Release Notes").as_str(), "release-notes");
+    assert_eq!(next("Release Notes").as_str(), "release-notes-2");
+    assert_eq!(next("release notes").as_str(), "release-notes-3");
+}
+
+#[test]
+fn unique_from_name_falls_back_to_the_numbered_folder_for_a_chinese_only_name() {
+    let first = BotSlug::unique_from_name("架构助手", |_| false).unwrap();
+    assert_eq!(first.as_str(), "bot-1");
+    let skipping = BotSlug::unique_from_name("架构助手", |slug| slug.as_str() == "bot-1").unwrap();
+    assert_eq!(skipping.as_str(), "bot-2");
+}
+
+#[test]
+fn a_numbered_sibling_never_exceeds_the_slug_limit() {
+    let base = "x".repeat(BotSlug::MAX_LEN);
+    let second = BotSlug::unique_from_name(&base, |slug| slug.as_str() == base).unwrap();
+    assert_eq!(second.as_str().len(), BotSlug::MAX_LEN);
+    assert!(second.as_str().ends_with("-2"), "{second}");
+}

@@ -14,6 +14,10 @@ import {
   type ModelCatalog
 } from '@/components/chat/agent-model-selector/selector-model'
 import type { SelectorSource } from '@/components/chat/agent-model-selector/selector-source'
+import {
+  flattenConfigOptionValues,
+  THOUGHT_LEVEL_CATEGORY
+} from '@/components/chat/chat-input-bar-config'
 import { useResolvedSupportedAcpAgents } from '@/hooks/use-resolved-supported-acp-agents'
 import type { SessionConfigOption } from '@/lib/acp-api'
 import { canonicalAgentDisplayName } from '@/lib/agents/acp-registry'
@@ -138,9 +142,29 @@ export function BotModelPicker({
     [cachedCatalog, selection.modelId]
   )
 
+  // The reasoning-effort option the agent advertises (its `thought_level`
+  // category), showing the bot's stored pick when the agent still offers it.
+  const thoughtOption = useMemo<SessionConfigOption | null>(() => {
+    const advertised =
+      cachedEntry?.configOptions?.find((option) => option.category === THOUGHT_LEVEL_CATEGORY) ??
+      null
+    if (!advertised) return null
+    const stored = selection.thoughtLevel?.trim()
+    const offered = flattenConfigOptionValues(advertised).map((entry) => entry.value)
+    const currentValue =
+      stored && offered.includes(stored)
+        ? stored
+        : typeof advertised.currentValue === 'string'
+          ? advertised.currentValue
+          : advertised.currentValue
+    return { ...advertised, currentValue }
+  }, [cachedEntry, selection.thoughtLevel])
+
   const emitPick = useCallback(
-    (configId: string | null, modelId: string | null): void => {
-      onChange(selectionToEngineBinding({ configId, modelId }, agentConfigs, providers))
+    (configId: string | null, modelId: string | null, thoughtLevel: string | null): void => {
+      onChange(
+        selectionToEngineBinding({ configId, modelId, thoughtLevel }, agentConfigs, providers)
+      )
     },
     [agentConfigs, onChange, providers]
   )
@@ -161,14 +185,29 @@ export function BotModelPicker({
       install: noop,
       workspace: { cwd, projectId: '' },
       liveCatalog: cachedCatalog,
-      pickCurrentModel: (_catalog, modelId) => emitPick(effectiveConfigId, modelId),
-      pickOtherModel: (configId, pick) => emitPick(configId, pick.modelId),
+      pickCurrentModel: (_catalog, modelId) =>
+        emitPick(effectiveConfigId, modelId, selection.thoughtLevel ?? null),
+      pickOtherModel: (configId, pick) =>
+        emitPick(
+          configId,
+          pick.modelId,
+          configId === effectiveConfigId ? (selection.thoughtLevel ?? null) : null
+        ),
       cancelThenSwitch: async () => {},
-      selectAgent: (tab) => emitPick(tab.configId, null),
+      selectAgent: (tab) => emitPick(tab.configId, null, null),
       modelStatus: null,
       updateAgentIds: null
     }
-  }, [pickerId, agentConfigs, supportedAgents, effectiveConfigId, cwd, cachedCatalog, emitPick])
+  }, [
+    pickerId,
+    agentConfigs,
+    supportedAgents,
+    effectiveConfigId,
+    cwd,
+    cachedCatalog,
+    emitPick,
+    selection.thoughtLevel
+  ])
 
   const agentName = currentConfig
     ? canonicalAgentDisplayName(currentConfig.id, currentConfig.name)
@@ -193,15 +232,24 @@ export function BotModelPicker({
         busy={false}
         modelOption={modelOption}
         modelSource={modelSource}
-        thoughtLevel={null}
+        thoughtLevel={thoughtOption}
         fastMode={null}
         agentTemplateId={currentConfig?.templateId ?? currentEntry?.agent.id ?? null}
         agentIcon={currentConfig?.icon ?? null}
         genericOptions={[]}
-        onSetConfig={(_configId, valueId) => {
-          if (typeof valueId === 'string') emitPick(effectiveConfigId, valueId)
+        onSetConfig={(configId, valueId) => {
+          if (typeof valueId !== 'string') return
+          if (thoughtOption && configId === thoughtOption.id) {
+            emitPick(effectiveConfigId, selection.modelId, valueId)
+            return
+          }
+          if (modelOption && configId === modelOption.id) {
+            emitPick(effectiveConfigId, valueId, selection.thoughtLevel ?? null)
+          }
         }}
-        onSetModel={(modelId) => emitPick(effectiveConfigId, modelId)}
+        onSetModel={(modelId) =>
+          emitPick(effectiveConfigId, modelId, selection.thoughtLevel ?? null)
+        }
       />
     </div>
   )

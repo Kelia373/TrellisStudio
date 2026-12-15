@@ -26,6 +26,8 @@ export interface EngineBinding {
   agentId?: string | null
   providerId?: string | null
   model?: string | null
+  /** Reasoning effort (`thought_level` config value, e.g. `high`) a chat starts on. */
+  thoughtLevel?: string | null
 }
 
 export type MemoryMode = 'trellis' | 'native' | 'off'

@@ -1,6 +1,10 @@
 import { lazy, Suspense } from 'react'
+import { BotChatsPanel } from '@/components/bots/BotChatsPanel'
+import { BotConnectorsPanel } from '@/components/bots/BotConnectorsPanel'
+import { BotHomePanel } from '@/components/bots/BotHomePanel'
 import { ShellSkeleton } from '@/layouts/workspace-layout/ShellSkeleton'
-import { useLastColumnTab } from '@/stores/shell-layout-store'
+import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
+import { useColumnTab } from '@/stores/shell-layout-store'
 import type { Project } from '@/types/project'
 import { ChangesPanel } from './ChangesPanel'
 import { SidePanelHeader } from './SidePanelHeader'
@@ -32,8 +36,11 @@ interface SidePanelColumnProps {
  */
 export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.JSX.Element {
   const projectId = activeProject.id
+  const botSlug = botSlugFromWorkspaceId(projectId)
   const { cwd } = useColumnWorkingCopy(activeProject)
-  const selected = useLastColumnTab(projectId) ?? 'explorer'
+  // A view that does not exist in this workspace (Git/GitHub in a bot, or a
+  // bot-only view in a project) resolves to Explorer instead of a blank panel.
+  const selected = useColumnTab(projectId)
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col" data-view={selected}>
@@ -42,8 +49,8 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
           <FileExplorer />
         </Suspense>
       )}
-      {selected === 'changes' && <ChangesPanel cwd={cwd} isVisible />}
-      {selected === 'github' && (
+      {selected === 'changes' && !botSlug && <ChangesPanel cwd={cwd} isVisible />}
+      {selected === 'github' && !botSlug && (
         <>
           <SidePanelHeader title="GitHub" />
           <Suspense fallback={<ShellSkeleton />}>
@@ -56,6 +63,9 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
           <NotesPanel projectId={projectId} />
         </Suspense>
       )}
+      {selected === 'home' && botSlug && <BotHomePanel botSlug={botSlug} />}
+      {selected === 'connectors' && botSlug && <BotConnectorsPanel botSlug={botSlug} />}
+      {selected === 'chats' && botSlug && <BotChatsPanel botSlug={botSlug} />}
     </div>
   )
 }

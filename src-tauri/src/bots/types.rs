@@ -35,6 +35,10 @@ pub struct EngineBinding {
     /// The model the provider should run, when it serves several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The reasoning effort (`thought_level` config value, e.g. `high`) a chat
+    /// with this bot starts on. Optional: older manifests load as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level: Option<String>,
 }
 
 /// Who owns the bot's memory.

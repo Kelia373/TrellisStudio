@@ -1,6 +1,7 @@
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
 import { toast } from 'sonner'
 import { UNTITLED_HOST_TITLE } from '@/lib/acp-history-persistence'
+import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { focusComposerWhenReady } from '@/lib/focus-composer'
 import { logFrontendError } from '@/lib/log-api'
 import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
@@ -28,6 +29,8 @@ export function noProjectChatKind(
 ): NoProjectChat | null {
   const session = state.sessions[sessionId]
   const entry = state.sessionIndex.find((item) => item.id === sessionId)
+  // A bot chat belongs to its bot workspace, never to the quick / older views.
+  if (session?.botSlug || entry?.botSlug) return null
   if ((session?.kind ?? entry?.kind) === 'quick') return 'quick'
   const projectId = session?.projectId || entry?.projectId
   return projectId === UNASSIGNED_PROJECT_ID ? 'older' : null
@@ -35,6 +38,9 @@ export function noProjectChatKind(
 
 /** Show a no-project chat in the quick view and put it on the `#/c/<id>` route. */
 export function showNoProjectChat(sessionId: string, kind: NoProjectChat, source: string): void {
+  // A quick / older chat covers the pane tree: leave a bot workspace first so
+  // the Rail highlight returns to the project view.
+  leaveBotWorkspace()
   const store = useQuickChatStore.getState()
   if (kind === 'older') store.openOlderChat(sessionId)
   else store.openChat(sessionId)

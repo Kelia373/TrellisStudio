@@ -1,9 +1,11 @@
 /**
- * Shared client store for the Bots list and active virtual Bot workspace.
+ * Shared client store for the Bots list and the virtual Bot workspaces.
  *
- * Keeps `BotsSection`, `WorkspaceLayout`, `BotWorkspaceWelcome`, `CreateBotDialog`,
- * and `BotSettingsModal` synchronized without duplicating fetches or polluting
- * `project-store.projects`.
+ * The workspace actually on screen is `workspace-store.activeProjectId`:
+ * `bot:<slug>` for a bot, a project id for a project. The active bot is
+ * derived from it (`useActiveBotSlug`), so the Rail highlight and the pane tree
+ * can never disagree. This store owns the bot list, the chat launch sequence
+ * (main chat or new chat) and entering / leaving a bot workspace.
  */
 
 import { toast } from 'sonner'
@@ -12,13 +14,25 @@ import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
-import { botWorkspaceId } from '@/lib/bot-workspace'
+import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
+import { botSlugFromWorkspaceId, botWorkspaceId, isBotWorkspaceId } from '@/lib/bot-workspace'
+import { leaveBotWorkspace, rememberBotReturnProject } from '@/lib/bot-workspace-exit'
 import { type BotView, listBots } from '@/lib/bots-api'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
+import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
 import { useAcpStore } from '@/stores/acp-store'
-import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
+
+/** How long a bot chat may wait for its session before the UI gives up waiting. */
+export const BOT_CHAT_START_TIMEOUT_MS = 30_000
+
+class BotChatStartTimeout extends Error {
+  constructor() {
+    super('The agent did not answer in time')
+    this.name = 'BotChatStartTimeout'
+  }
+}
 
 const grantedBotFolders = new Set<string>()
 
@@ -55,19 +69,37 @@ async function grantBotFolderScopes(paths: string[]): Promise<void> {
   }
 }
 
+/** Load a chat's transcript when it is not live yet; live chats return at once. */
+function ensureHistoryLoaded(sessionId: string): void {
+  const report = (error: unknown): void => {
+    void logFrontendError({
+      level: 'warn',
+      source: 'BotWorkspaceStore.openChat',
+      message: `Could not open bot chat ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+    })
+    toast.error('Could not open that chat. Try again.')
+  }
+  try {
+    void useAcpStore.getState().openHistorySession(sessionId).catch(report)
+  } catch (error) {
+    // A synchronous throw must not leave the chat unopened or crash the click.
+    report(error)
+  }
+}
+
 interface BotWorkspaceState {
   bots: BotView[]
   loaded: boolean
-  /** Active virtual bot workspace (`null` when viewing a regular Project or SSH). */
-  activeBotSlug: string | null
   /** Slug currently starting a chat (disables duplicate rapid clicks). */
   busySlug: string | null
+  /** Which chat the busy bot is starting: its main chat or a new chat. */
+  busyKind: 'home' | 'new' | null
 
   setBots: (bots: BotView[]) => void
   refreshBots: () => Promise<BotView[]>
   /** Enter `bot:<slug>`'s isolated workspace tree, preserving any previous project tree. */
   enterBotWorkspace: (bot: BotView, options?: { openMainChat?: boolean }) => void
-  /** Leave any active bot workspace (called when selecting a Project or SSH). */
+  /** Leave any active bot workspace, restoring the project tree it was entered from. */
   exitBotWorkspace: () => void
   /** Drop a deleted bot's parked tree and leave it if it was active. */
   removeBotWorkspace: (slug: string) => void
@@ -75,13 +107,18 @@ interface BotWorkspaceState {
   startBotChat: (bot: BotView, home: boolean) => Promise<string | null>
   /** Open an existing chat session inside `bot`'s isolated workspace tree. */
   openBotChat: (bot: BotView, sessionId: string) => void
+  /**
+   * Open the bot's main chat: the existing home chat when there is one, a
+   * freshly started home chat otherwise.
+   */
+  openMainChat: (bot: BotView) => Promise<string | null>
 }
 
 export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
   bots: [],
   loaded: false,
-  activeBotSlug: null,
   busySlug: null,
+  busyKind: null,
 
   setBots: (bots) => set({ bots, loaded: true }),
 
@@ -92,13 +129,13 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       return get().bots
     }
     const next = outcome.data ?? []
-    const currentSlug = get().activeBotSlug
-    const stillExists = currentSlug ? next.some((bot) => bot.slug === currentSlug) : false
-    set({
-      bots: next,
-      loaded: true,
-      activeBotSlug: stillExists ? currentSlug : null
-    })
+    set({ bots: next, loaded: true })
+    const activeSlug = botSlugFromWorkspaceId(useWorkspaceStore.getState().activeProjectId)
+    if (activeSlug && !next.some((bot) => bot.slug === activeSlug)) {
+      // The bot whose workspace is on screen was deleted elsewhere.
+      leaveBotWorkspace()
+      useWorkspaceStore.getState().dropProjectTree(botWorkspaceId(activeSlug))
+    }
     void grantBotFolderScopes(next.map((bot) => bot.folderPath))
     return next
   },
@@ -107,43 +144,42 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     leaveQuickChatView('bot-workspace')
     void grantBotFolderScopes([bot.folderPath])
     const workspaceId = botWorkspaceId(bot.slug)
-    set({ activeBotSlug: bot.slug })
     const workspace = useWorkspaceStore.getState()
     if (workspace.activeProjectId !== workspaceId) {
+      rememberBotReturnProject(workspace.activeProjectId)
       workspace.activateProject(workspaceId)
+      // The previous route may still name a project chat; leaving it on screen
+      // would let the chat route re-delegate that project chat into this tree.
+      navigateToWorkspaceRoot()
     }
     if (options?.openMainChat) {
       const { home } = chatsOfBot(useAcpStore.getState().sessionIndex, bot.slug)
-      if (home) {
-        useWorkspaceStore.getState().addAgentChatTab(home.id)
-      }
+      if (home) get().openBotChat(bot, home.id)
     }
   },
 
   exitBotWorkspace: () => {
-    if (get().activeBotSlug === null) return
-    set({ activeBotSlug: null })
+    leaveBotWorkspace()
   },
 
   removeBotWorkspace: (slug) => {
     const workspaceId = botWorkspaceId(slug)
-    const wasActive = get().activeBotSlug === slug
-    set((state) => ({
-      bots: state.bots.filter((bot) => bot.slug !== slug),
-      activeBotSlug: wasActive ? null : state.activeBotSlug
-    }))
+    set((state) => ({ bots: state.bots.filter((bot) => bot.slug !== slug) }))
     const workspace = useWorkspaceStore.getState()
-    if (wasActive) {
-      const fallbackProjectId = useProjectStore.getState().activeProjectId
-      if (fallbackProjectId) {
-        workspace.activateProject(fallbackProjectId)
-      }
-    }
-    workspace.dropProjectTree(workspaceId)
+    if (workspace.activeProjectId === workspaceId) leaveBotWorkspace()
+    useWorkspaceStore.getState().dropProjectTree(workspaceId)
   },
 
   startBotChat: async (bot, home) => {
     const acp = useAcpStore.getState()
+    if (home) {
+      const existingHome = chatsOfBot(acp.sessionIndex, bot.slug).home
+      if (existingHome) {
+        get().openBotChat(bot, existingHome.id)
+        return existingHome.id
+      }
+    }
+    if (get().busySlug === bot.slug) return null
     const agentConfigId = agentForBot(
       bot.engineBinding,
       acp.agentConfigs,
@@ -154,15 +190,65 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       return null
     }
     get().enterBotWorkspace(bot)
-    set({ busySlug: bot.slug })
+    set({ busySlug: bot.slug, busyKind: home ? 'home' : 'new' })
+
+    const applyBindingAndOpen = async (sessionId: string): Promise<void> => {
+      const live = useAcpStore.getState()
+      const configOptions = live.sessions[sessionId]?.configOptions ?? []
+      const pending = pendingOptionsForBinding(bot.engineBinding, configOptions)
+      try {
+        await live.applyPendingLauncherOptions(sessionId, pending)
+      } catch (error) {
+        void logFrontendError({
+          level: 'warn',
+          source: 'BotWorkspaceStore.applyBotBinding',
+          message: `Could not apply the bot binding to ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+        })
+      }
+      if (useWorkspaceStore.getState().activeProjectId === botWorkspaceId(bot.slug)) {
+        useWorkspaceStore.getState().addAgentChatTab(sessionId)
+        navigateToChatSession(sessionId)
+      }
+      ensureHistoryLoaded(sessionId)
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const started = acp.startChat(agentConfigId, bot.folderPath, undefined, '', {
+      botSlug: bot.slug,
+      botHome: home
+    })
+    // Late results of a timed-out start still open their chat rather than
+    // leaving an orphaned session nobody can reach.
+    const onLateStart = (): void => {
+      void started
+        .then(async (sessionId) => {
+          await applyBindingAndOpen(sessionId)
+        })
+        .catch(() => {})
+    }
     try {
-      const sessionId = await acp.startChat(agentConfigId, bot.folderPath, undefined, '', {
-        botSlug: bot.slug,
-        botHome: home
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new BotChatStartTimeout()), BOT_CHAT_START_TIMEOUT_MS)
       })
-      useWorkspaceStore.getState().addAgentChatTab(sessionId)
+      const sessionId = await Promise.race([started, timeout])
+      if (timer) clearTimeout(timer)
+      await applyBindingAndOpen(sessionId)
       return sessionId
     } catch (error) {
+      if (timer) clearTimeout(timer)
+      if (error instanceof BotChatStartTimeout) {
+        void logFrontendError({
+          level: 'warn',
+          source: 'BotWorkspaceStore.startBotChat',
+          message: `Starting a chat as ${bot.slug} timed out after ${BOT_CHAT_START_TIMEOUT_MS}ms`
+        })
+        toast.error('Starting the chat timed out', {
+          description:
+            'The agent did not answer in time. Check that it is installed and signed in, then try again.'
+        })
+        onLateStart()
+        return null
+      }
       void logFrontendError({
         level: 'error',
         source: 'BotWorkspaceStore.startBotChat',
@@ -173,22 +259,48 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       })
       return null
     } finally {
-      set({ busySlug: null })
+      if (get().busySlug === bot.slug) set({ busySlug: null, busyKind: null })
     }
   },
 
   openBotChat: (bot, sessionId) => {
-    get().enterBotWorkspace(bot)
+    const workspaceId = botWorkspaceId(bot.slug)
+    if (useWorkspaceStore.getState().activeProjectId !== workspaceId) {
+      get().enterBotWorkspace(bot)
+    }
     useWorkspaceStore.getState().addAgentChatTab(sessionId)
+    ensureHistoryLoaded(sessionId)
+  },
+
+  openMainChat: async (bot) => {
+    const { home } = chatsOfBot(useAcpStore.getState().sessionIndex, bot.slug)
+    if (home) {
+      get().openBotChat(bot, home.id)
+      return home.id
+    }
+    return get().startBotChat(bot, true)
   }
 }))
 
-export function useActiveBotSlug(): string | null {
-  return useBotWorkspaceStore((state) => state.activeBotSlug)
+/** Whether `id` is the virtual workspace id of a bot. */
+export function isBotWorkspace(id: string | null | undefined): boolean {
+  return isBotWorkspaceId(id)
 }
 
+/** Slug of the bot whose workspace is on screen, or null for a project view. */
+export function useActiveBotSlug(): string | null {
+  return useWorkspaceStore((state) => botSlugFromWorkspaceId(state.activeProjectId))
+}
+
+/** The bot whose workspace is on screen; undefined for a project view. */
 export function useActiveBot(): BotView | undefined {
+  const slug = useActiveBotSlug()
   return useBotWorkspaceStore((state) =>
-    state.activeBotSlug ? state.bots.find((bot) => bot.slug === state.activeBotSlug) : undefined
+    slug ? state.bots.find((bot) => bot.slug === slug) : undefined
   )
+}
+
+/** Non-react read of the on-screen bot slug. */
+export function activeBotSlugNow(): string | null {
+  return botSlugFromWorkspaceId(useWorkspaceStore.getState().activeProjectId)
 }

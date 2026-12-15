@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useShallow } from 'zustand/shallow'
 import { activeChatSessionIds } from '@/hooks/use-shell-unread-tracker'
+import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { logFrontendError } from '@/lib/log-api'
 import {
   type NoteSourceState,
@@ -129,7 +130,21 @@ export function useActiveNotesChat(projectId: string): string | null {
       return [tab.sessionId, ...ids.filter((id) => id !== tab.sessionId)]
     })
   )
+  const botSlug = botSlugFromWorkspaceId(projectId)
   return useAcpStore(
-    (s) => candidates.find((id) => s.sessions[id]?.projectId === projectId) ?? null
+    (s) =>
+      candidates.find((id) => {
+        const session = s.sessions[id]
+        if (!session) return false
+        // A bot workspace id (bot:<slug>) follows that bot's chats; the
+        // bot's sessions are host-stamped with botSlug, not the workspace id.
+        if (botSlug) {
+          return (
+            session.botSlug === botSlug ||
+            s.sessionIndex.some((entry) => entry.id === id && entry.botSlug === botSlug)
+          )
+        }
+        return session.projectId === projectId
+      }) ?? null
   )
 }

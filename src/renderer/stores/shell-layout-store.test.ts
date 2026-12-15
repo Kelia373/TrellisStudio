@@ -4,6 +4,7 @@ import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
 import {
   defaultShellLayoutRecord,
   resetShellLayoutStoreForTests,
+  resolveColumnTab,
   SHELL_LAYOUT_BOUNDS,
   sanitizeShellLayout,
   useShellLayoutStore
@@ -132,6 +133,19 @@ describe('shell-layout-store', () => {
       })
       expect(record.version).toBe(3)
       expect(record.lastColumnTabByProject).toEqual({ a: 'notes', b: 'github' })
+    })
+
+    it('keeps bot-only views for bot workspaces and project views for projects', () => {
+      const record = sanitizeShellLayout({
+        version: 3,
+        lastColumnTabByProject: {
+          'bot:arch': 'chats',
+          'bot:ui': 'changes',
+          p1: 'home',
+          p2: 'explorer'
+        }
+      })
+      expect(record.lastColumnTabByProject).toEqual({ 'bot:arch': 'chats', p2: 'explorer' })
     })
 
     it('returns defaults for non-object input', () => {
@@ -359,7 +373,28 @@ describe('shell-layout-store', () => {
     })
   })
 
-  describe('actions once ready', () => {
+  describe('workspace views', () => {
+    it('resolves a view not visible in the workspace to Explorer', () => {
+      expect(resolveColumnTab('p1', 'chats')).toBe('explorer')
+      expect(resolveColumnTab('p1', 'home')).toBe('explorer')
+      expect(resolveColumnTab('bot:arch', 'changes')).toBe('explorer')
+      expect(resolveColumnTab('bot:arch', 'github')).toBe('explorer')
+      expect(resolveColumnTab('bot:arch', 'chats')).toBe('chats')
+      expect(resolveColumnTab('p1', 'notes')).toBe('notes')
+      expect(resolveColumnTab('p1', undefined)).toBe('explorer')
+    })
+
+    it('refuses to remember a view the workspace does not have', () => {
+      useShellLayoutStore.setState({ status: 'ready' })
+      state().setLastColumnTab('bot:arch', 'chats')
+      state().setLastColumnTab('bot:arch', 'github')
+      state().setLastColumnTab('p1', 'home')
+      state().setLastColumnTab('p1', 'notes')
+      expect(state().lastColumnTabByProject).toEqual({ 'bot:arch': 'chats', p1: 'notes' })
+    })
+  })
+
+  describe('updates', () => {
     beforeEach(async () => {
       await hydrateWithRecord()
     })

@@ -299,6 +299,15 @@ export interface AcpSession {
    */
   kind?: 'quick'
   /**
+   * The bot this chat runs as, when it was created from one (`create_session`
+   * botSlug). Carried on the live record so the local index projection lists
+   * the chat under its bot immediately and the host interpreter never drops
+   * the route. Absent on ordinary chats.
+   */
+  botSlug?: string
+  /** True for that bot's home chat (the `botHome` launch option). */
+  botHome?: boolean
+  /**
    * Correlation id into `useWorktreeProgressStore` for the in-timeline
    * worktree-creation progress card. Set on the launch placeholder before the
    * worktree create call and carried across the placeholder→real-session
@@ -322,6 +331,8 @@ export interface AcpSession {
    * replacement: the real session record never carries this field.
    */
   launchConfigId?: string
+  /** Reasoning effort a bot-bound launch placeholder should apply on retry. */
+  launchBotThoughtLevel?: string
   /**
    * Launcher model/mode/config selections captured when a chat launch fails
    * (`finalizeChatLaunch` catch, same lifetime as `launchConfigId`). Consumed
@@ -842,6 +853,10 @@ export interface AcpState {
     worktreeProgressId?: string
     /** A chat with no project. The host owns the folder. */
     kind?: 'quick'
+    /** Bot-bound launch fields, carried so Retry stays a bot chat. */
+    botSlug?: string
+    botHome?: boolean
+    botThoughtLevel?: string
   }) => SessionId
   /** Drop a launch placeholder that will not be remapped (e.g. after fatal error). */
   discardLaunchPlaceholder: (sessionId: SessionId) => void
@@ -879,6 +894,10 @@ export interface AcpState {
     worktreeBranch?: string
     /** The bot this chat runs as; the host compiles it at creation. */
     botSlug?: string
+    /** This chat is the bot's home chat. */
+    botHome?: boolean
+    /** Reasoning effort (`thought_level` value) applied to the new session. */
+    botThoughtLevel?: string
   }) => Promise<SessionId>
   /** Apply launcher pending model/mode/config selections to a live session. */
   applyPendingLauncherOptions: (

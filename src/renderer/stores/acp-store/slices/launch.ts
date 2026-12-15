@@ -547,7 +547,10 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     worktreePath,
     worktreeBranch,
     worktreeProgressId,
-    kind
+    kind,
+    botSlug,
+    botHome,
+    botThoughtLevel
   }) => {
     const sessionId = newId('launch')
     const blocks = initialUserBlocks ?? []
@@ -586,7 +589,10 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           worktreeBranch,
           worktreeProgressId,
           launchConfigId: configId,
-          ...(kind === 'quick' ? { kind: 'quick' as const } : {})
+          ...(kind === 'quick' ? { kind: 'quick' as const } : {}),
+          ...(botSlug ? { botSlug } : {}),
+          ...(botHome ? { botHome: true } : {}),
+          ...(botThoughtLevel ? { launchBotThoughtLevel: botThoughtLevel } : {})
         }
       },
       messages: {
@@ -817,7 +823,9 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     adoptSession,
     worktreePath,
     worktreeBranch,
-    botSlug
+    botSlug,
+    botHome,
+    botThoughtLevel
   }) => {
     // Retained outside the try so a post-create failure (option application /
     // first-prompt send) still targets the real session after the merge has
@@ -837,7 +845,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         : await get().startChat(configId, cwd, mcpServers, projectId, {
             worktreePath,
             worktreeBranch,
-            ...(botSlug ? { botSlug } : {})
+            ...(botSlug ? { botSlug } : {}),
+            ...(botHome ? { botHome: true } : {})
           })
       launchedSessionId = sessionId
       // Cancellation tombstone: the failed chat was deleted from history
@@ -926,6 +935,42 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       }
 
       await get().applyPendingLauncherOptions(sessionId, pending)
+
+      // A bot's reasoning effort is saved as a raw thought_level value; the
+      // session only names the option after creation, so map it here when the
+      // launcher could not (cold options cache).
+      if (botThoughtLevel) {
+        const liveSession = get().sessions[sessionId]
+        const option = liveSession?.configOptions.find((o) => o.category === 'thought_level')
+        // A pick the launcher already applied (pending) wins over the bot's
+        // saved default; the binding only fills a cold-cache gap.
+        const chosenLive = option ? pending?.configValues?.[option.id] : undefined
+        const offered =
+          option != null &&
+          (option.type === 'boolean'
+            ? botThoughtLevel === 'true' || botThoughtLevel === 'false'
+            : flattenConfigOptionValues(option).some((entry) => entry.value === botThoughtLevel))
+        if (
+          option &&
+          !chosenLive &&
+          offered &&
+          option.currentValue !== wireConfigValue(option, botThoughtLevel)
+        ) {
+          try {
+            await get().setConfigOption(
+              sessionId,
+              option.id,
+              wireConfigValue(option, botThoughtLevel) ?? botThoughtLevel
+            )
+          } catch (err) {
+            void logFrontendError({
+              level: 'warn',
+              source: 'acp.finalizeChatLaunch.botThoughtLevel',
+              message: `Could not apply thought level ${botThoughtLevel} to ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
+            })
+          }
+        }
+      }
 
       if (blocks) {
         await runPromptTurn(

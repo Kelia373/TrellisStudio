@@ -159,6 +159,21 @@ vi.mock('@/stores/agent-chat-lifetime-store', () => ({
   useAgentChatLifetimeStore: mockUseAgentChatLifetimeStore
 }))
 
+const botRoute = vi.hoisted(() => ({
+  onScreen: false,
+  state: {
+    bots: [] as Array<{ slug: string }>,
+    openBotChat: vi.fn()
+  }
+}))
+vi.mock('@/lib/bot-workspace-exit', () => ({
+  isBotWorkspaceOnScreen: () => botRoute.onScreen,
+  leaveBotWorkspace: vi.fn()
+}))
+vi.mock('@/stores/bot-workspace-store', () => ({
+  useBotWorkspaceStore: { getState: () => botRoute.state }
+}))
+
 vi.mock('@/stores/project-store', () => ({
   useProjectStore: { getState: () => ({ activeProjectId: activeProjectRef.current }) }
 }))
@@ -259,6 +274,9 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
     vi.mocked(logFrontendError).mockClear()
     mockOpeningHistoryIds.current = {}
     mockRouteClosedChats.current = new Set<string>()
+    botRoute.onScreen = false
+    botRoute.state.bots = []
+    botRoute.state.openBotChat.mockReset()
     workspaceRootRef.current = { type: 'leaf', id: 'pane-a', tabs: [], activeTabId: null }
   })
 
@@ -673,6 +691,24 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
   })
 
   describe('route of a chat owned by another project', () => {
+    it('opens a bot chat route in its bot workspace instead of a project tree', () => {
+      botRoute.state.bots = [{ slug: 'arch' }]
+      acpIndexRef.current = [{ id: 's-bot', projectId: '__unassigned__', botSlug: 'arch' } as never]
+      mockOpenHistorySession.mockResolvedValue(undefined)
+      renderChatRoute('/c/s-bot')
+      expect(botRoute.state.openBotChat).toHaveBeenCalledWith({ slug: 'arch' }, 's-bot')
+      expect(mockAddAgentChatTab).not.toHaveBeenCalled()
+      expect(mockOpenInOwnProject).not.toHaveBeenCalled()
+    })
+
+    it('delegates a project chat route while a bot workspace is on screen', () => {
+      botRoute.onScreen = true
+      acpStateRef.current = { 's-a': { status: 'active', projectId: 'p1' } }
+      renderChatRoute('/c/s-a')
+      expect(mockOpenInOwnProject).toHaveBeenCalledWith('s-a', 'ChatRoute')
+      expect(mockAddAgentChatTab).not.toHaveBeenCalled()
+    })
+
     it('opens a live chat in its own project instead of inserting the tab here', () => {
       acpStateRef.current = { 's-a': { status: 'active', projectId: 'p2' } }
       renderChatRoute('/c/s-a')

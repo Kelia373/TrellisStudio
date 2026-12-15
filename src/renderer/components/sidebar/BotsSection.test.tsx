@@ -25,7 +25,10 @@ const { api, clipboard, store, workspace, rail } = vi.hoisted(() => ({
     agentConfigs: [
       { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
     ] as { id: string; name: string; templateId?: string; command?: string }[],
-    agentOptionsCache: {}
+    agentOptionsCache: {},
+    sessions: {} as Record<string, unknown>,
+    applyPendingLauncherOptions: vi.fn(async () => undefined),
+    openHistorySession: vi.fn(async () => undefined)
   },
   workspace: {
     activeProjectId: 'proj-1',
@@ -55,7 +58,10 @@ vi.mock('@/stores/acp-store', () => ({
   })
 }))
 vi.mock('@/stores/workspace-store', () => ({
-  useWorkspaceStore: { getState: () => workspace }
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof workspace) => unknown) => selector(workspace),
+    { getState: () => workspace }
+  )
 }))
 vi.mock('@/components/shell/rail/rail-density', () => ({
   useRailCollapsed: () => rail.collapsed
@@ -129,7 +135,7 @@ beforeEach(() => {
     { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
   ]
   workspace.activeProjectId = 'proj-1'
-  useBotWorkspaceStore.setState({ bots: [], loaded: false, activeBotSlug: null, busySlug: null })
+  useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
   useAppSettingsStore.getState().updateSetting('experimentalBot', true)
 })
 
@@ -138,7 +144,7 @@ describe('BotsSection', () => {
     cleanup()
     vi.clearAllMocks()
     useAppSettingsStore.getState().updateSetting('experimentalBot', false)
-    useBotWorkspaceStore.setState({ bots: [], loaded: false, activeBotSlug: null, busySlug: null })
+    useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
     act(() => useSettingsModalStore.getState().close())
     rail.collapsed = false
     rail.openChatId = null
@@ -182,14 +188,14 @@ describe('BotsSection', () => {
     expect(screen.queryByRole('button', { name: 'Dev settings' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Dev' }))
-    expect(useBotWorkspaceStore.getState().activeBotSlug).toBe('dev')
+    expect(workspace.activeProjectId).toBe('bot:dev')
     expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
     expect(workspace.addAgentChatTab).toHaveBeenCalledWith('s-home')
   })
 
   it('shows the main chat first, supports folding, and opens chats inside the bot workspace', async () => {
     indexWithChats()
-    useBotWorkspaceStore.setState({ activeBotSlug: 'dev' })
+    workspace.activeProjectId = 'bot:dev'
     rail.openChatId = 's-2'
 
     render(
@@ -211,7 +217,6 @@ describe('BotsSection', () => {
     expect(screen.getByText('Fix the build')).toBeTruthy()
 
     fireEvent.click(screen.getByText('Fix the build'))
-    expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
     expect(workspace.addAgentChatTab).toHaveBeenCalledWith('s-2')
   })
 
@@ -230,6 +235,27 @@ describe('BotsSection', () => {
     })
     expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
     expect(workspace.addAgentChatTab).toHaveBeenCalledWith('session-1')
+  })
+
+  it('shows immediate busy feedback while the main chat is starting, then releases it', async () => {
+    let resolveStart!: (id: string) => void
+    store.startChat.mockReturnValue(
+      new Promise<string>((resolve) => {
+        resolveStart = resolve
+      })
+    )
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Start the main chat' }))
+    await waitFor(() => expect(screen.getByText('Starting…')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Start the main chat' })).toBeDisabled()
+
+    resolveStart('session-busy')
+    await waitFor(() => expect(screen.queryByText('Starting…')).toBeNull())
+    expect(workspace.addAgentChatTab).toHaveBeenCalledWith('session-busy')
   })
 
   it('exposes New chat, Bot settings, Open folder, Copy path and Delete bot in the right-click context menu', async () => {

@@ -164,6 +164,24 @@ describe('useProjectRootWatch', () => {
     expect(reconcile).toHaveBeenCalledTimes(1)
   })
 
+  it('roots a bot workspace at the bot folder and ignores a project worktree pick', async () => {
+    setPick('a', WT_A)
+    const botProject = proj('bot:arch', '/bots/arch')
+    renderHook(() =>
+      useProjectRootWatch({
+        activeProject: { ...botProject, name: '架构Bot', isGitRepo: false },
+        activeProjectId: 'bot:arch'
+      })
+    )
+    await flush()
+    expect(fs.watchDirectory).toHaveBeenCalledWith('/bots/arch')
+    expect(explorer()).toMatchObject({
+      scopeRoot: '/bots/arch',
+      rootPath: '/bots/arch',
+      worktreeRoot: null
+    })
+  })
+
   it('on a project switch sets the scope root, then the override, and releases the old watch', async () => {
     setPick('a', WT_A)
     mountReactive()

@@ -69,6 +69,10 @@ export interface ChatLaunchRequest {
    * creation, so an edit afterwards applies to the next chat.
    */
   botSlug?: string
+  /** This chat is the bot's home chat (its tree's first row). */
+  botHome?: boolean
+  /** Reasoning effort (`thought_level` value) to apply once the session exists. */
+  botThoughtLevel?: string
   /** The chat is open on the placeholder (runs synchronously inside {@link launchChat}). */
   onOpened?: (placeholderId: SessionId) => void
   onWorktreeCreating?: (creating: boolean) => void
@@ -188,7 +192,11 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
     projectId,
     worktreeProgressId: progressId,
     // `finalizeChatLaunch` starts a quick placeholder with `startQuickChat`.
-    ...(surface.kind === 'quick' ? { kind: 'quick' as const } : {})
+    ...(surface.kind === 'quick' ? { kind: 'quick' as const } : {}),
+    // Keep the bot identity on a failed placeholder so Retry stays a bot chat.
+    ...(request.botSlug ? { botSlug: request.botSlug } : {}),
+    ...(request.botHome ? { botHome: true } : {}),
+    ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {})
   })
   ops.open(placeholderId)
   request.onOpened?.(placeholderId)
@@ -248,7 +256,9 @@ export function launchChat(request: ChatLaunchRequest): ChatLaunch {
       },
       worktreePath: checkout.worktreePath,
       worktreeBranch: firstTurn.worktreeBranch ?? checkout.worktreeBranch,
-      ...(request.botSlug ? { botSlug: request.botSlug } : {})
+      ...(request.botSlug ? { botSlug: request.botSlug } : {}),
+      ...(request.botHome ? { botHome: true } : {}),
+      ...(request.botThoughtLevel ? { botThoughtLevel: request.botThoughtLevel } : {})
     })
   })().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : String(err)

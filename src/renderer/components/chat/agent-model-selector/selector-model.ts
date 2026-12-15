@@ -209,16 +209,21 @@ export function catalogFromSessionState(
   return null
 }
 
-/** The session options a saved model list stands for: its models and its model option. */
+/** The session options a saved model list stands for: its models, model and effort option. */
 export function optionsFromPersisted(saved: PersistedModelCatalog): {
   models: SessionModelState | null
   configOptions: SessionConfigOption[]
 } {
+  const configOptions: SessionConfigOption[] = []
+  if (saved.modelOption) {
+    configOptions.push({ ...saved.modelOption, category: 'model', type: 'select' })
+  }
+  if (saved.thoughtOption) {
+    configOptions.push({ ...saved.thoughtOption, category: 'thought_level', type: 'select' })
+  }
   return {
     models: saved.models,
-    configOptions: saved.modelOption
-      ? [{ ...saved.modelOption, category: 'model', type: 'select' }]
-      : []
+    configOptions
   }
 }
 
