@@ -223,3 +223,62 @@ async fn read_skill_not_found_returns_error() {
     );
     assert_eq!(body.code.as_deref(), Some("SKILL_NOT_FOUND"));
 }
+
+#[tokio::test]
+async fn bot_skills_route_resolves_private_skills_and_isolated_subset() {
+    let root = tempfile::tempdir().unwrap();
+    let app_data = root.path().join("app");
+    std::fs::create_dir_all(&app_data).unwrap();
+    let store = Arc::new(
+        crate::web::store::WebStore::open(
+            app_data.join("store.json"),
+            crate::web::store::StorePolicy::default(),
+        )
+        .unwrap(),
+    );
+    let bots = crate::bots::Bots::new(&app_data);
+    let request: crate::bots::SaveBotRequest = serde_json::from_value(serde_json::json!({
+        "name": "Dev",
+        "skillMode": "isolated",
+        "skillNames": []
+    }))
+    .unwrap();
+    let view = bots.save(request).unwrap();
+    let skill_dir = std::path::Path::new(&view.folder_path)
+        .join("skills")
+        .join("private-one");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: private-one\ndescription: Private only\n---\n\nbody\n",
+    )
+    .unwrap();
+
+    let mut state = test_state_with_project(root.path());
+    state.store = Some(store);
+    let resp = get_request(state, "/skills?botSlug=dev").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: IpcBody<Vec<AgentSkillSummary>> = body_as_json(resp.into_body()).await;
+    assert!(body.success, "bot skills should resolve: {:?}", body.error);
+    let data = body.data.expect("data");
+    assert_eq!(data.len(), 1, "{data:?}");
+    assert_eq!(data[0].name, "private-one");
+    assert_eq!(data[0].scope, "bot");
+    assert!(std::path::Path::new(&data[0].path)
+        .ends_with("skills/private-one/SKILL.md"));
+
+    let second_store = Arc::new(
+        crate::web::store::WebStore::open(
+            app_data.join("store.json"),
+            crate::web::store::StorePolicy::default(),
+        )
+        .unwrap(),
+    );
+    let mut unknown_state = test_state_with_project(root.path());
+    unknown_state.store = Some(second_store);
+    let unknown = get_request(unknown_state, "/skills?botSlug=ghost").await;
+    let unknown_body: IpcBody<Vec<AgentSkillSummary>> =
+        body_as_json(unknown.into_body()).await;
+    assert!(!unknown_body.success);
+    assert_eq!(unknown_body.code.as_deref(), Some("BOT_NOT_FOUND"));
+}

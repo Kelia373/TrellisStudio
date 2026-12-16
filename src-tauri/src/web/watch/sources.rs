@@ -99,6 +99,56 @@ pub fn agents_state(acp: &AcpManager) -> Value {
     serde_json::to_value(acp.list_agent_summaries()).unwrap_or_else(|_| json!([]))
 }
 
+/// Full state of the `bots` watch: the slugs the host currently has.
+#[must_use]
+pub fn bots_state(store: Option<&WebStore>) -> Value {
+    let slugs: Vec<String> = store
+        .and_then(|store| store.path().parent())
+        .map(crate::bots::Bots::new)
+        .and_then(|bots| bots.list().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|bot| bot.meta.slug)
+        .collect();
+    json!({ "slugs": slugs })
+}
+
+fn publish_bot_delta(
+    relay: &WsRelaySink,
+    event: &str,
+    slug: Option<&str>,
+    target: Option<&str>,
+) {
+    relay.watches().publish(WatchKind::Bots, "", || {
+        let mut delta = json!({ "event": event });
+        if let Some(slug) = slug {
+            delta["slug"] = json!(slug);
+        }
+        if let Some(target) = target {
+            delta["target"] = json!(target);
+        }
+        delta
+    });
+}
+
+/// The bot list changed (create, update, pause/resume, duplicate, delete): tell
+/// every `bots` watcher to refetch it. The lightweight delta names the slug
+/// when the change concerns one bot.
+pub fn publish_bots_changed(relay: &WsRelaySink, slug: Option<&str>) {
+    publish_bot_delta(relay, "bots_changed", slug, None);
+}
+
+/// A bot-owned file was rewritten (an editor save or `bot_memory_save/forget`):
+/// tell every `bots` watcher so the visible list and editors refresh.
+pub fn publish_bot_file_changed(relay: &WsRelaySink, slug: &str, target: &str) {
+    publish_bot_delta(
+        relay,
+        "bot_file_changed",
+        (!slug.is_empty()).then_some(slug),
+        Some(target),
+    );
+}
+
 /// The registry changed: send every `projects` subscriber the new state. The
 /// state is read under the hub lock, so the last publish always carries the
 /// final registry.

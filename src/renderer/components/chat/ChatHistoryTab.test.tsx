@@ -229,7 +229,7 @@ describe('ChatHistoryTab scoping', () => {
     mockOpen.mockResolvedValue(undefined)
     render(<ChatHistoryTab />)
     fireEvent.click(screen.getByText('q1'))
-    expect(mockOpen).toHaveBeenCalledWith('q1')
+    expect(mockOpen).toHaveBeenCalledWith('q1', { deferAgent: true })
     expect(mockAddTab).not.toHaveBeenCalled()
     expect(useQuickChatStore.getState().view).toEqual({ mode: 'chat', sessionId: 'q1' })
     useQuickChatStore.setState({ view: { mode: 'closed' } })
@@ -240,7 +240,7 @@ describe('ChatHistoryTab scoping', () => {
     mockOpen.mockResolvedValue(undefined)
     render(<ChatHistoryTab />)
     fireEvent.click(screen.getByText('s1'))
-    expect(mockOpen).toHaveBeenCalledWith('s1')
+    expect(mockOpen).toHaveBeenCalledWith('s1', { deferAgent: true })
   })
 
   it('opens the local tab immediately after synchronously starting restore', () => {
@@ -257,7 +257,7 @@ describe('ChatHistoryTab scoping', () => {
     render(<ChatHistoryTab />)
     fireEvent.click(screen.getByText('s1'))
     // Tab added while the open is still pending.
-    expect(mockOpen).toHaveBeenCalledWith('s1')
+    expect(mockOpen).toHaveBeenCalledWith('s1', { deferAgent: true })
     expect(mockAddTab).toHaveBeenCalledWith('s1')
     expect(mockOpen.mock.invocationCallOrder[0]).toBeLessThan(
       mockAddTab.mock.invocationCallOrder[0]

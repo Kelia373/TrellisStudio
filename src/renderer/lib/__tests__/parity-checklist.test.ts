@@ -2212,7 +2212,8 @@ describe('Host-owned chat activity parity (chat list status on every surface)', 
   })
 
   it('the protocol declares the watch and its payloads', () => {
-    expect(protocol).toMatch(/'chat_activity'\n\] as const/)
+    expect(protocol).toMatch(/'chat_activity'[\s\S]*\] as const/)
+    expect(protocol).toMatch(/'bots'\n\] as const/)
     expect(protocol).toMatch(/type ChatActivityRecord = \{/)
     expect(protocol).toMatch(/type ChatActivityWatchState = \{/)
   })

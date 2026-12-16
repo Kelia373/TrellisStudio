@@ -33,11 +33,11 @@ import { useWorkspaceKeyboard } from '@/layouts/workspace-layout/use-workspace-k
 import { WorkspaceLoadingScreen } from '@/layouts/workspace-layout/WorkspaceLoadingScreen'
 import { WorkspaceMain } from '@/layouts/workspace-layout/WorkspaceMain'
 import { WorkspaceModals } from '@/layouts/workspace-layout/WorkspaceModals'
-import { botToVirtualProject, botWorkspaceId } from '@/lib/bot-workspace'
 import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startCanvasGateway } from '@/lib/canvas-gateway'
 import { useWebAuthGate } from '@/lib/web-auth-gate'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
+import { botToVirtualProject, workspaceTargetId } from '@/lib/workspace-target'
 import { useActiveBot, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
 import {
@@ -79,11 +79,18 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const activeBot = useActiveBot()
   const { selectProject, addProject } = useProjectActions()
 
+  const workspaceTarget = useMemo(
+    () =>
+      activeBot
+        ? ({ kind: 'bot', slug: activeBot.slug } as const)
+        : ({ kind: 'project', projectId: activeProjectId } as const),
+    [activeBot, activeProjectId]
+  )
   const effectiveProject = useMemo(
     () => (activeBot ? botToVirtualProject(activeBot) : activeProject),
     [activeBot, activeProject]
   )
-  const effectiveProjectId = activeBot ? botWorkspaceId(activeBot.slug) : activeProjectId
+  const effectiveProjectId = workspaceTargetId(workspaceTarget)
 
   useWorkspaceBoot({ navigate, activeProjectId })
 

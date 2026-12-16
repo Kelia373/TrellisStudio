@@ -333,6 +333,40 @@
       "required": ["revision", "commands"],
       "type": "object"
     },
+    "BotsWatchDelta": {
+      "description": "A `bots` delta: a bot list change or a bot-owned file edit (`slug` names\nthe bot and `target` the file for a file change, when known).",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/BotsWatchEvent"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": ["event"],
+      "type": "object"
+    },
+    "BotsWatchEvent": {
+      "description": "The lightweight notification a `bots` delta carries.",
+      "enum": ["bots_changed", "bot_file_changed"],
+      "type": "string"
+    },
+    "BotsWatchState": {
+      "description": "`bots` watch state: the slugs currently known to the host.",
+      "properties": {
+        "slugs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["slugs"],
+      "type": "object"
+    },
     "CanvasLeaseLostReason": {
       "description": "Why a renderer lost its canvas mount.",
       "enum": ["takenOver", "evicted"],
@@ -2896,7 +2930,7 @@
       "description": "A watch frame: exactly one of the full state and a delta."
     },
     "WsWatchName": {
-      "description": "A watch a connection can hold. `projects`, `chat_history`, `agents`,\n`chat_activity` and `ssh` have the empty scope; `fs` and `terminals`\nare scoped to a project id, `store` to a store key,\n`browser_screencast` to a tab id. Only a `host_local` connection may\nwatch `ssh`.",
+      "description": "A watch a connection can hold. `projects`, `chat_history`, `agents`,\n`chat_activity`, `bots` and `ssh` have the empty scope; `fs` and\n`terminals` are scoped to a project id, `store` to a store key,\n`browser_screencast` to a tab id. Only a `host_local` connection may\nwatch `ssh`.",
       "enum": [
         "projects",
         "chat_history",
@@ -2906,7 +2940,8 @@
         "terminals",
         "ssh",
         "browser_screencast",
-        "chat_activity"
+        "chat_activity",
+        "bots"
       ],
       "type": "string"
     },

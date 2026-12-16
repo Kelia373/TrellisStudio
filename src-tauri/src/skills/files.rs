@@ -122,6 +122,23 @@ fn index_skills_dir(dir: &Path, seen: &mut HashSet<String>, out: &mut Vec<SkillF
     }
 }
 
+/// Index entries for an already-resolved effective skill list, keeping the
+/// first entry per case-insensitive name.
+#[must_use]
+pub fn skill_file_entries(skills: &[AgentSkillSummary]) -> Vec<SkillFileEntry> {
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for skill in skills {
+        if seen.insert(skill.name.to_lowercase()) {
+            entries.push(SkillFileEntry {
+                name: skill.name.clone(),
+                path: skill.path.clone(),
+            });
+        }
+    }
+    entries
+}
+
 /// Index every skill `SKILL.md` visible from `project_root`.
 ///
 /// `termul_skills` is Troupe's own skill list for the same root. `home` and
@@ -144,7 +161,7 @@ pub fn list_skill_files_with_roots(
         }
     }
     if let Some(home) = home {
-        roots.push(home.join(".agents").join("skills"));
+        roots.push(home.join(".agents/skills"));
     }
     if let Some(config) = config_home {
         roots.extend(CONFIG_SKILL_DIRS.iter().map(|rel| config.join(rel)));
@@ -153,16 +170,11 @@ pub fn list_skill_files_with_roots(
         roots.extend(HOME_HARNESS_SKILL_DIRS.iter().map(|rel| home.join(rel)));
     }
 
-    let mut seen = HashSet::new();
-    let mut entries = Vec::new();
-    for skill in termul_skills {
-        if seen.insert(skill.name.to_lowercase()) {
-            entries.push(SkillFileEntry {
-                name: skill.name.clone(),
-                path: skill.path.clone(),
-            });
-        }
-    }
+    let mut entries = skill_file_entries(termul_skills);
+    let mut seen: HashSet<String> = entries
+        .iter()
+        .map(|entry| entry.name.to_lowercase())
+        .collect();
     for root in &roots {
         index_skills_dir(root, &mut seen, &mut entries);
     }

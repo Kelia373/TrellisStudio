@@ -15,7 +15,7 @@ interface ChatRehydrateInput {
   session: AcpSession | null | undefined
   isVisible: boolean
   hasHistoryEntry: boolean
-  openHistorySession: (id: SessionId) => Promise<void>
+  openHistorySession: (id: SessionId, options?: { deferAgent?: boolean }) => Promise<void>
 }
 
 interface ChatRehydrate {
@@ -63,7 +63,7 @@ export function useChatRehydrate({
     if (attemptedReopenRef.current === sessionId) return
     attemptedReopenRef.current = sessionId
     let cancelled = false
-    openHistorySession(sessionId).then(
+    openHistorySession(sessionId, { deferAgent: true }).then(
       () => {
         if (cancelled) return
         const state = useAcpStore.getState()

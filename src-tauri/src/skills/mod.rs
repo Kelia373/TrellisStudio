@@ -242,6 +242,184 @@ pub fn list_agent_skills(project_root: Option<&str>) -> Result<Vec<AgentSkillSum
     )
 }
 
+/// Scan a bot's private `skills/<folder>/SKILL.md` packages.
+///
+/// Bot private skills keep their folder as the fallback name and are not
+/// constrained by the stricter shared-skill name validation: existing bot
+/// folders and frontmatter are surfaced as-is, and the effective resolver
+/// de-duplicates by name. Later inserts win (folder order is filesystem order;
+/// a duplicate frontmatter name picks the later folder).
+fn scan_bot_private_skills(
+    bot_dir: &Path,
+    out: &mut HashMap<String, AgentSkillSummary>,
+) -> Result<(), String> {
+    let dir = bot_dir.join("skills");
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            log::warn!("failed to read bot skills directory {}: {error}", dir.display());
+            return Ok(());
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                log::warn!("failed to read a bot skills directory entry: {error}");
+                continue;
+            }
+        };
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let folder = entry.file_name().to_string_lossy().to_string();
+        let skill_md = entry.path().join("SKILL.md");
+        let Ok(raw) = fs::read_to_string(&skill_md) else {
+            continue;
+        };
+        let (frontmatter, body) = match parse_skill_md(&raw) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                log::warn!("failed to parse {}: {error}", skill_md.display());
+                continue;
+            }
+        };
+        let name = frontmatter
+            .get("name")
+            .cloned()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(folder);
+        let description = frontmatter
+            .get("description")
+            .cloned()
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                body.lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty() && !line.starts_with('#'))
+                    .map(|line| {
+                        let mut text = line.to_string();
+                        if text.len() > 160 {
+                            text.truncate(157);
+                            text.push_str("...");
+                        }
+                        text
+                    })
+            })
+            .unwrap_or_default();
+        let path = skill_md.to_string_lossy().to_string();
+        out.insert(
+            name.clone(),
+            AgentSkillSummary {
+                name,
+                description,
+                scope: "bot".to_string(),
+                path,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// The single effective skill list for a bot, with injected global roots so
+/// tests can run without touching the process-wide `HOME`.
+///
+/// Precedence is Bot private → mounted project repo → global shared. Project
+/// skills override same-named global skills (as in [`discover_skills`]), and a
+/// bot's private skill overrides any same-named shared skill. `inherit` keeps
+/// every shared skill; `isolated` keeps only shared skills named in
+/// `skill_names` (private skills are always the bot's own and stay listed).
+pub fn resolve_bot_skills_with_roots(
+    bot_dir: &Path,
+    skill_mode: crate::bots::SkillMode,
+    skill_names: &[String],
+    agents_skills: &Path,
+    claude_home: Option<&Path>,
+    project_root: Option<&str>,
+) -> Result<Vec<AgentSkillSummary>, String> {
+    let shared = discover_skills(agents_skills, claude_home, project_root)?;
+    let selected: std::collections::HashSet<&str> = skill_names
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut by_name: HashMap<String, AgentSkillSummary> = HashMap::new();
+    for (name, skill) in shared {
+        let keep = match skill_mode {
+            crate::bots::SkillMode::Inherit => true,
+            crate::bots::SkillMode::Isolated => selected.contains(name.as_str()),
+        };
+        if keep {
+            by_name.insert(name, skill);
+        }
+    }
+    let mut private = HashMap::new();
+    scan_bot_private_skills(bot_dir, &mut private)?;
+    for (name, skill) in private {
+        by_name.insert(name, skill);
+    }
+    let mut skills: Vec<AgentSkillSummary> = by_name.into_values().collect();
+    skills.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(skills)
+}
+
+/// Resolve the effective skills for a bot using the real user home.
+pub fn resolve_bot_skills(
+    bot_dir: &Path,
+    skill_mode: crate::bots::SkillMode,
+    skill_names: &[String],
+    project_root: Option<&str>,
+) -> Result<Vec<AgentSkillSummary>, String> {
+    let home = user_home()?;
+    resolve_bot_skills_with_roots(
+        bot_dir,
+        skill_mode,
+        skill_names,
+        &home.join(".agents").join("skills"),
+        Some(&home.join(".claude")),
+        project_root,
+    )
+}
+
+/// Read one skill from an already-resolved effective list. Used by transports
+/// that resolved through a bot manifest, so a bot-private skill is readable
+/// without scanning the user's global directories again.
+pub fn read_resolved_skill(
+    skills: &[AgentSkillSummary],
+    name: &str,
+) -> Result<AgentSkillContent, String> {
+    let summary = skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .cloned()
+        .ok_or_else(|| {
+            log::warn!("agent skill '{name}' could not be resolved");
+            format!("skill '{name}' not found")
+        })?;
+    let path = PathBuf::from(&summary.path);
+    let raw = fs::read_to_string(&path).map_err(|error| {
+        log::warn!("failed to read skill '{}': {error}", path.display());
+        format!("read {}: {error}", path.display())
+    })?;
+    let (frontmatter, body) = parse_skill_md(&raw)?;
+    let skill_name = frontmatter
+        .get("name")
+        .cloned()
+        .filter(|skill_name| !skill_name.is_empty())
+        .unwrap_or_else(|| name.to_string());
+    let description = frontmatter.get("description").cloned().unwrap_or_default();
+    Ok(AgentSkillContent {
+        name: skill_name,
+        description,
+        scope: summary.scope,
+        body,
+        path: summary.path,
+    })
+}
+
 /// Reject a relative project root before any scan. A relative path would scan
 /// the process CWD (undefined for a Tauri command). The renderer always passes
 /// an absolute `session.cwd`.
@@ -691,4 +869,9 @@ pub fn read_agent_skill(
 }
 
 #[cfg(test)]
+#[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "resolve_tests.rs"]
+mod resolve_tests;

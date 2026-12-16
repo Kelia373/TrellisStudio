@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useActiveWorkingCopy } from '@/hooks/use-active-working-copy'
 import { reportUnresolvedWorkingCopy } from '@/lib/active-working-copy'
 import { filesystemApi } from '@/lib/api'
-import { isBotWorkspaceId } from '@/lib/bot-workspace'
+import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
 import type { Project } from '@/types/project'
 
@@ -26,9 +26,12 @@ export function useProjectRootWatch({
   activeProjectId
 }: UseProjectRootWatchOptions): void {
   const workingCopy = useActiveWorkingCopy()
+  const capabilities = resolveWorkspaceCapabilities(parseWorkspaceTarget(activeProjectId), {
+    project: activeProject
+  })
   // A Bot workspace is its own root (the bot folder), never a project worktree.
-  const wc = isBotWorkspaceId(activeProjectId) ? null : workingCopy
-  const projectPath = activeProject?.path
+  const wc = capabilities.persistEditorState ? workingCopy : null
+  const projectPath = capabilities.fileExplorerRoot
   const wcState = wc?.state
   const wcKey = wc?.key
   const wcKind = wc?.state === 'resolved' ? wc.kind : null

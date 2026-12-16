@@ -98,6 +98,9 @@ pub fn protocol_schema() -> Value {
     add::<ws::WatchResyncDelta>(g);
     add::<ws::ChatHistoryWatchDelta>(g);
     add::<ws::AgentsWatchDelta>(g);
+    add::<ws::BotsWatchEvent>(g);
+    add::<ws::BotsWatchState>(g);
+    add::<ws::BotsWatchDelta>(g);
     add::<ws::ChatActivityWatchState>(g);
     add::<ws::ChatActivityWatchDelta>(g);
     add::<ws::FsWatchState>(g);

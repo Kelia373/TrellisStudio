@@ -22,8 +22,8 @@ import { useColumnWorkingCopy } from '@/components/shell/use-column-working-copy
 import { useShortcutLabel } from '@/components/shell/use-shortcut-label'
 import { CountBadge, NeutralCountBadge } from '@/components/ui/count-badge'
 import { useUpdatePanelVisibility } from '@/hooks/use-app-settings'
-import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { isTauriContext } from '@/lib/tauri-runtime'
+import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
 import { useFileExplorerVisible } from '@/stores/file-explorer-store'
 import { selectChangedFileCount, useGitStatusStore } from '@/stores/git-status-store'
 import { useQuickChatOpen } from '@/stores/quick-chat-store'
@@ -90,28 +90,33 @@ export function ShellToolStrip({
   const platform = useTopRowPlatform()
   const dragRegion = platform.dragRegions ? true : undefined
   const projectId = activeProject?.id ?? ''
-  const botSlug = botSlugFromWorkspaceId(projectId)
-  const isBotView = botSlug !== null
-  const views = isBotView ? BOT_VIEWS : PROJECT_VIEWS
+  const target = parseWorkspaceTarget(projectId)
+  const capabilities = resolveWorkspaceCapabilities(target, { project: activeProject })
+  const views = (capabilities.persistEditorState ? PROJECT_VIEWS : BOT_VIEWS).filter((view) =>
+    capabilities.sideViews.includes(view.id)
+  )
   const panelVisible = useFileExplorerVisible()
   const updatePanelVisibility = useUpdatePanelVisibility()
   const selected = useColumnTab(projectId)
   const { cwd } = useColumnWorkingCopy(activeProject)
-  const changedCount = useGitStatusStore(selectChangedFileCount(cwd))
+  const changedCount = useGitStatusStore(
+    selectChangedFileCount(capabilities.persistEditorState ? cwd : '')
+  )
   const terminalShortcut = useShortcutLabel('worktreeOpenTerminal')
   const browserShortcut = useShortcutLabel('newBrowserTab')
   const notesCount = useThreadNotes(useActiveNotesChat(projectId)).length
 
   // The Changes count needs the working copy tracked even while the panel is hidden.
-  const trackedPath = activeProject?.isGitRepo === false || sshOpen ? '' : cwd
+  const trackedPath =
+    !capabilities.persistEditorState || activeProject?.isGitRepo === false || sshOpen ? '' : cwd
   useEffect(() => {
     if (trackedPath) void useGitStatusStore.getState().refreshWorkingCopy(trackedPath)
   }, [trackedPath])
 
-  const hasProject = Boolean(activeProject?.path)
+  const hasRoot = Boolean(capabilities.cwd)
   // In SSH mode only Explorer works: it shows the remote file browser.
   const viewEnabled = (view: ShellLastColumnTab): boolean =>
-    sshOpen ? view === 'explorer' : hasProject && views.some((entry) => entry.id === view)
+    sshOpen ? view === 'explorer' : hasRoot && capabilities.sideViews.includes(view)
   const viewOpen = (view: ShellLastColumnTab): boolean =>
     panelVisible && (sshOpen ? view === 'explorer' : selected === view)
 
@@ -129,7 +134,8 @@ export function ShellToolStrip({
     logShellEvent(`right panel ${hide ? 'hidden' : `shows ${view}`} via strip`)
   }
 
-  const tabsEnabled = hasProject && !sshOpen
+  const tabsEnabled = capabilities.canOpenTerminal && !sshOpen
+  const browserEnabled = capabilities.canOpenBrowser && !sshOpen
 
   return (
     <ToolStrip
@@ -190,7 +196,7 @@ export function ShellToolStrip({
           <ToolStrip.Button
             label="New browser tab"
             shortcut={browserShortcut}
-            disabled={!tabsEnabled}
+            disabled={!browserEnabled}
             onClick={() => {
               logShellEvent('strip opens a browser tab')
               onNewBrowserTab()

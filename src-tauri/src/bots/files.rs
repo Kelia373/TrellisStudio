@@ -9,10 +9,34 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
+use parking_lot::Mutex;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::{BotError, MAX_FILE_BYTES, MEMORY_MD, SOUL_MD, USER_MD};
+
+/// Revision returned when the addressed file does not exist yet.
+pub const ABSENT_REVISION: &str = "absent";
+/// Serializes a bot-file check + write with the memory tools' writes, so two
+/// writers cannot both pass the same optimistic-lock check.
+static FILE_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+/// Lower-case hex SHA-256 of a file's bytes, or [`ABSENT_REVISION`] when the
+/// file is missing. Used as the optimistic-lock fingerprint on bot files.
+fn revision_of(bytes: Option<&[u8]>) -> String {
+    let Some(bytes) = bytes else {
+        return ABSENT_REVISION.to_string();
+    };
+    use std::fmt::Write as _;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
 
 /// Topic names are one path component: lowercase, digits, `_` and `-`.
 const MAX_TOPIC_LEN: usize = 64;
@@ -90,6 +114,9 @@ pub struct BotFile {
     pub content: String,
     pub exists: bool,
     pub bytes: usize,
+    /// Version fingerprint of the bytes on disk (`absent` when missing), for
+    /// optimistic-lock writes (`expectedRevision`).
+    pub revision: String,
 }
 
 /// `root` joined with `relative`, refused unless every component is a plain
@@ -123,6 +150,7 @@ pub(super) fn read(root: &Path, target: &FileTarget) -> Result<BotFile, BotError
                 bytes: bytes.len(),
                 exists: true,
                 content,
+                revision: revision_of(Some(&bytes)),
             })
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BotFile {
@@ -130,6 +158,7 @@ pub(super) fn read(root: &Path, target: &FileTarget) -> Result<BotFile, BotError
             content: String::new(),
             exists: false,
             bytes: 0,
+            revision: ABSENT_REVISION.to_string(),
         }),
         Err(error) => Err(BotError::Io(error.to_string())),
     }
@@ -137,10 +166,37 @@ pub(super) fn read(root: &Path, target: &FileTarget) -> Result<BotFile, BotError
 
 /// Write `content` to `target` under `root`, atomically, creating its folder.
 pub(super) fn write(root: &Path, target: &FileTarget, content: &str) -> Result<BotFile, BotError> {
+    write_checked(root, target, content, None)
+}
+
+/// Optimistic-lock write: when `expected_revision` is given, the bytes on
+/// disk must still hash to it (or the file must still be absent) or the write
+/// is refused with [`BotError::Conflict`] without touching the file. The
+/// check and write run under one lock shared by every bot-file write.
+pub(super) fn write_checked(
+    root: &Path,
+    target: &FileTarget,
+    content: &str,
+    expected_revision: Option<&str>,
+) -> Result<BotFile, BotError> {
     if content.len() > MAX_FILE_BYTES {
         return Err(BotError::TooLarge);
     }
     let path = contained(root, &target.relative())?;
+    let _guard = FILE_WRITE_LOCK.lock();
+    if let Some(expected) = expected_revision {
+        let current = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(BotError::Io(error.to_string())),
+        };
+        let current_revision = revision_of(current.as_deref());
+        if expected.trim() != current_revision {
+            return Err(BotError::Conflict(
+                "the file changed since it was read; reload it and try again".to_string(),
+            ));
+        }
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| BotError::Io(error.to_string()))?;
     }
@@ -151,6 +207,7 @@ pub(super) fn write(root: &Path, target: &FileTarget, content: &str) -> Result<B
         content: content.to_string(),
         exists: true,
         bytes: content.len(),
+        revision: revision_of(Some(content.as_bytes())),
     })
 }
 

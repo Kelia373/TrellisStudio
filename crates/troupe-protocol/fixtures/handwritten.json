@@ -1536,6 +1536,45 @@
     }
   },
   {
+    "file": "ws-watch.json",
+    "name": "bots.state",
+    "_handwritten": true,
+    "source": "src-tauri/src/web/watch/sources.rs bots_state",
+    "frame": {
+      "type": "watch",
+      "watch": "bots",
+      "scope": "",
+      "revision": {
+        "hostEpoch": "b1c572ea-d855-41f1-99b8-bf68415f970d",
+        "n": 1
+      },
+      "reset": true,
+      "state": {
+        "slugs": ["dev", "writer"]
+      }
+    }
+  },
+  {
+    "file": "ws-watch.json",
+    "name": "bots.delta",
+    "_handwritten": true,
+    "source": "src-tauri/src/web/watch/sources.rs publish_bots_changed",
+    "frame": {
+      "type": "watch",
+      "watch": "bots",
+      "scope": "",
+      "revision": {
+        "hostEpoch": "b1c572ea-d855-41f1-99b8-bf68415f970d",
+        "n": 2
+      },
+      "delta": {
+        "event": "bot_file_changed",
+        "slug": "dev",
+        "target": "MEMORY.md"
+      }
+    }
+  },
+  {
     "file": "terminal-control-frame.json",
     "name": "routes.changed",
     "_handwritten": true,

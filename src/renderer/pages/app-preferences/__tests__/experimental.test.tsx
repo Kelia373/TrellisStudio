@@ -14,7 +14,6 @@ vi.mock('@/lib/bots-api', async () => {
   return { ...actual, listBots: vi.fn(async () => ({ ok: true, data: [] })) }
 })
 
-import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { ExperimentalSection, TRY_RUNE_URL } from '../experimental-section'
 
 const originalFetch = globalThis.fetch
@@ -62,8 +61,7 @@ describe('ExperimentalSection', () => {
     const fetchMock = mockHealth({ status: 'ok', runeClient: false })
     renderSection()
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    // The feature flags are always offered; only the client row is absent.
-    expect(await screen.findByText('Features')).toBeTruthy()
+    expect(screen.queryByText('Clients')).toBeNull()
     expect(screen.queryByText('Try the Rune client')).toBeNull()
   })
 
@@ -94,21 +92,17 @@ describe('ExperimentalSection', () => {
   it('shows no provider panel on the experimental page', async () => {
     mockHealth({ status: 'ok', runeClient: false })
     renderSection()
-    expect(await screen.findByText('Features')).toBeTruthy()
-    // Providers are a supported setting now, not an experiment: the sheet
-    // never appears here.
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
     expect(screen.queryByText('No API providers')).toBeNull()
     expect(document.getElementById('experimental-api-via-opencode')).toBeNull()
   })
 
-  it('shows the bot panel only when the bot experiment is on', async () => {
+  it('does not offer the retired bot experiment switch or legacy panel', async () => {
     mockHealth({ status: 'ok', runeClient: false })
     renderSection()
-    expect(await screen.findByText('Features')).toBeTruthy()
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
+    expect(screen.queryByText('Features')).toBeNull()
+    expect(document.getElementById('experimental-bot')).toBeNull()
     expect(screen.queryByText('No bots yet')).toBeNull()
-
-    useAppSettingsStore.getState().updateSetting('experimentalBot', true)
-    expect(await screen.findByText('No bots yet')).toBeTruthy()
-    useAppSettingsStore.getState().updateSetting('experimentalBot', false)
   })
 })

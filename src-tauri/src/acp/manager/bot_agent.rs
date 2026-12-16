@@ -105,19 +105,19 @@ impl AcpManager {
         })?;
 
         // A background task runs with no MCP server of its own; a chat on an
-        // isolated list gets exactly the bot's selection.
-        let mcp = if background || bot.mcp_mode != crate::bots::McpMode::Isolated {
+        // isolated list gets exactly the bot's selection (an empty selection
+        // writes an explicit empty mcp map: zero external servers).
+        let mcp = if background {
             None
         } else {
-            Some(opencode_overlay::mcp_config(
-                &selected_servers(store.as_ref(), &bot.mcp_server_ids),
-                &|owner, name| {
+            selected_servers(store.as_ref(), bot.mcp_mode, &bot.mcp_server_ids).map(|servers| {
+                opencode_overlay::mcp_config(&servers, &|owner, name| {
                     // The same resolution the probe uses: the vault under the
                     // server id (or its name), then `mcp:global`, then the host
                     // environment.
                     crate::acp::mcp_probe::vars::lookup(&SecretService::global(), owner, name)
-                },
-            ))
+                })
+            })
         };
         let options = ChannelOptions { disable_mcp: background };
         let overlay = OpenCodeOverlay::create_for_bot(
@@ -150,6 +150,7 @@ impl AcpManager {
         self.bot_overlays.lock().insert(
             outcome.agent_id.clone(),
             BotEntry {
+                slug: bot.slug.clone(),
                 key,
                 _overlay: overlay,
             },
@@ -162,39 +163,58 @@ impl AcpManager {
     pub(super) fn forget_bot_overlay(&self, agent_id: &AgentId) {
         self.bot_overlays.lock().remove(agent_id);
     }
+
+    /// Stop every live OpenCode runtime owned by `slug` and drop its overlay
+    /// guard, so the next chat starts from the updated manifest. Also prunes
+    /// overlay entries whose process already died, so a cached overlay can
+    /// never survive a bot edit or delete. Idempotent.
+    pub async fn stop_bot_runtime(&self, slug: &str) {
+        let agents: Vec<AgentId> = {
+            let overlays = self.bot_overlays.lock();
+            overlays
+                .iter()
+                .filter(|(_, entry)| entry.slug == slug)
+                .map(|(agent, _)| agent.clone())
+                .collect()
+        };
+        let count = agents.len();
+        for agent in agents {
+            if let Err(error) = self.kill(&agent).await {
+                log::warn!(
+                    "[bots] could not stop the old runtime for {slug} (agent {}): {error}",
+                    agent.0
+                );
+            }
+        }
+        self.bot_overlays.lock().retain(|_, entry| entry.slug != slug);
+        if count > 0 {
+            log::info!("[bots] stopped {count} old OpenCode runtime(s) for {slug}");
+        }
+    }
 }
 
-/// One live bot process: the reuse key it was started for, and the overlay
-/// whose guard owns its temporary config directory.
+/// One live bot process: the slug it belongs to, the reuse key it was started
+/// for, and the overlay whose guard owns its temporary config directory.
 pub(super) struct BotEntry {
+    pub(super) slug: String,
     pub(super) key: String,
     /// Held, never read: its Drop removes the generated directory when the
     /// process goes away.
     pub(super) _overlay: OpenCodeOverlay,
 }
 
-/// The host's MCP entries the bot selected, in the stored shape the registry
-/// keeps. An unknown id is skipped: a deleted server must not fail a chat.
-pub(super) fn selected_servers(store: &crate::web::store::WebStore, ids: &[String]) -> Vec<serde_json::Value> {
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    let Ok(Some(value)) = store.peek(crate::web::mcp_registry::STORE_KEY) else {
-        return Vec::new();
-    };
-    let Some(entries) = value.get("data").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
-    entries
-        .iter()
-        .filter(|server| {
-            server
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|id| ids.iter().any(|wanted| wanted == id))
-        })
-        .cloned()
-        .collect()
+/// The host's stored MCP entries selected through the bot's posture. `inherit`
+/// returns `None`; `isolated` returns `Some(selected)`, where an empty selection
+/// is an explicit zero-server list. An unknown id is skipped.
+pub(super) fn selected_servers(
+    store: &crate::web::store::WebStore,
+    mode: crate::bots::McpMode,
+    ids: &[String],
+) -> Option<Vec<serde_json::Value>> {
+    let value = store.peek(crate::web::mcp_registry::STORE_KEY).ok().flatten()?;
+    let entries = value.get("data")?.as_array()?;
+    crate::bots::mcp::select_stored_entries(mode, ids, entries)
+        .map(|selected| selected.into_iter().cloned().collect())
 }
 
 /// The live agent started for `key`, if any: the entry must carry the key and

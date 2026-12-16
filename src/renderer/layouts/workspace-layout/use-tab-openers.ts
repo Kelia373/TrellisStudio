@@ -7,13 +7,17 @@ import { WORKTREE_EVENTS } from '@/hooks/use-worktree-shortcuts'
 import { getActiveWorkingCopy, reportUnresolvedWorkingCopy } from '@/lib/active-working-copy'
 import { launchAgentInPane } from '@/lib/agent-launch'
 import { BUILT_IN_AGENTS } from '@/lib/agents/agent-registry'
-import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { newUserBrowserTabId } from '@/lib/browser-api'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { openProjectCanvas } from '@/lib/open-project-canvas'
 import { committedPaneProject } from '@/lib/pane-target'
 import { openTerminalFromProfile, spawnTerminalInPane } from '@/lib/terminal-spawn'
+import {
+  parseWorkspaceTarget,
+  resolveWorkspaceCapabilities,
+  workspaceTargetId
+} from '@/lib/workspace-target'
 import { getDefaultCwdForProject } from '@/lib/worktree-context'
 import { useDefaultShell } from '@/stores/app-settings-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
@@ -65,6 +69,11 @@ export function useTabOpeners({
   closeGitSheet
 }: UseTabOpenersOptions) {
   const appDefaultShell = useDefaultShell()
+  const workspaceTarget = parseWorkspaceTarget(activeProjectId)
+  const capabilities = resolveWorkspaceCapabilities(workspaceTarget, {
+    project: activeProject
+  })
+  const workspaceTargetKey = workspaceTargetId(workspaceTarget)
 
   // The palette command resolves the project's `.figcraft` document (first
   // one in the project root, via the pure pickCanvasDoc helper) and opens it
@@ -84,14 +93,13 @@ export function useTabOpeners({
   }, [activeProjectId, activeProject?.path, setIsCommandPaletteOpen])
 
   // Terminal creation callbacks - defined before keyboard shortcut useEffect
-  const botWorkspace = botSlugFromWorkspaceId(activeProjectId) !== null
   const handleCreateTerminalInPane = useCallback(
     async (paneId: string, shellName?: string, explicitCwd?: string) => {
       const cwd =
         explicitCwd ??
-        (botWorkspace
-          ? (activeProject?.path ?? null)
-          : resolveWorkingCopyCwd(activeProjectId, 'Opening a terminal'))
+        (capabilities.persistEditorState
+          ? resolveWorkingCopyCwd(activeProjectId, 'Opening a terminal')
+          : capabilities.cwd)
       if (!cwd) return
 
       const result = await spawnTerminalInPane(paneId, activeProjectId, cwd, {
@@ -105,10 +113,10 @@ export function useTabOpeners({
     [
       activeProject?.defaultShell,
       activeProject?.envVars,
-      activeProject?.path,
       activeProjectId,
       appDefaultShell,
-      botWorkspace
+      capabilities.cwd,
+      capabilities.persistEditorState
     ]
   )
 
@@ -119,7 +127,10 @@ export function useTabOpeners({
     const paneId = useWorkspaceStore.getState().activePaneId
     if (!paneId || !activeProjectId) return
     leaveQuickChatView(SOURCE)
-    const cwd = getDefaultCwdForProject(activeProjectId)
+    const cwd = capabilities.persistEditorState
+      ? getDefaultCwdForProject(activeProjectId)
+      : capabilities.cwd
+    if (!cwd) return
     const result = await launchAgentInPane(
       paneId,
       activeProjectId,
@@ -133,7 +144,7 @@ export function useTabOpeners({
     if (!result.success) {
       toast.error(result.error || 'Failed to launch agent')
     }
-  }, [activeProjectId, activeProject?.envVars])
+  }, [activeProjectId, activeProject?.envVars, capabilities.cwd, capabilities.persistEditorState])
 
   const handleAddTerminal = useCallback(
     (paneId: string | undefined, shell?: ShellInfo) => {
@@ -142,7 +153,7 @@ export function useTabOpeners({
       // During a slow project switch the visible pane still belongs to the
       // previous project: a terminal spawned for the selected project would
       // land in a pane that filters it out. Wait for the switch instead.
-      if (committedPaneProject(targetPaneId) !== activeProjectId) {
+      if (committedPaneProject(targetPaneId) !== workspaceTargetKey) {
         void logFrontendError({
           level: 'info',
           source: SOURCE,
@@ -158,15 +169,19 @@ export function useTabOpeners({
         handleCreateTerminalInPane(targetPaneId)
       }
     },
-    [handleCreateTerminalInPane, activeProjectId]
+    [handleCreateTerminalInPane, workspaceTargetKey, activeProjectId]
   )
 
   const handleOpenTerminalProfile = useCallback(
     async (profile: TerminalProfile) => {
       if (!activeProjectId) return
       leaveQuickChatView(SOURCE)
-      const cwd = profile.cwd || resolveWorkingCopyCwd(activeProjectId, 'Opening a terminal')
-      if (cwd === null) return
+      const cwd =
+        profile.cwd ||
+        (capabilities.persistEditorState
+          ? resolveWorkingCopyCwd(activeProjectId, 'Opening a terminal')
+          : capabilities.cwd)
+      if (!cwd) return
       const outcome = await openTerminalFromProfile(activeProjectId, profile, {
         cwd,
         shell: activeProject?.defaultShell || appDefaultShell || undefined
@@ -179,7 +194,13 @@ export function useTabOpeners({
         toast.error(`Could not open ${profile.name}`, { description: outcome.error })
       }
     },
-    [activeProjectId, activeProject?.defaultShell, appDefaultShell]
+    [
+      activeProjectId,
+      activeProject?.defaultShell,
+      appDefaultShell,
+      capabilities.cwd,
+      capabilities.persistEditorState
+    ]
   )
 
   const handleNewBrowserTab = useCallback((paneId?: string) => {

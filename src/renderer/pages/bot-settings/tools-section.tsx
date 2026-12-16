@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import type { BotSkillEntry, McpMode, SkillMode } from '@/lib/bots-api'
+import type { AgentSkillSummary } from '@/lib/skills-api'
 import { cn } from '@/lib/utils'
 
 export interface BotToolsSectionProps {
@@ -22,6 +23,8 @@ export interface BotToolsSectionProps {
   availableMcpServers: readonly { id?: string; name: string }[]
   skillMode: SkillMode
   skillNames: string[]
+  sharedSkills: readonly AgentSkillSummary[]
+  sharedSkillsLoading: boolean
   skills: BotSkillEntry[]
   skillName: string
   skillBody: string
@@ -44,6 +47,8 @@ export function BotToolsSection({
   availableMcpServers,
   skillMode,
   skillNames,
+  sharedSkills,
+  sharedSkillsLoading,
   skills,
   skillName,
   skillBody,
@@ -120,8 +125,8 @@ export function BotToolsSection({
       </SettingsGroup>
 
       <SettingsGroup
-        title="Skill files"
-        description="Skills live under skills/<name>/SKILL.md in the bot folder."
+        title="Skills"
+        description="Shared skills come from the host pool (the mounted project overrides global). Private skills live under skills/<name>/SKILL.md in the bot folder."
         actions={
           <div className="flex items-center gap-1.5">
             <Button
@@ -140,7 +145,7 @@ export function BotToolsSection({
         }
       >
         <SettingsCard>
-          <SettingsRow htmlFor="bot-settings-skill-mode" label="Skills">
+          <SettingsRow htmlFor="bot-settings-skill-mode" label="Shared skills">
             <Select
               value={skillMode}
               onValueChange={(next) => onSkillModeChange(next as SkillMode)}
@@ -155,6 +160,50 @@ export function BotToolsSection({
               </SelectContent>
             </Select>
           </SettingsRow>
+          <div className="space-y-1.5 border-t border-border p-4">
+            <div className="text-xs font-medium text-foreground">Shared pool</div>
+            {sharedSkillsLoading ? (
+              <p className="text-xs text-muted-foreground">Loading shared skills...</p>
+            ) : sharedSkills.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No shared skills were found for this host or mounted project.
+              </p>
+            ) : (
+              sharedSkills.map((skill) => (
+                <label
+                  key={`${skill.scope}:${skill.name}`}
+                  className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={`Use shared ${skill.name}`}
+                    className="accent-primary"
+                    checked={skillNames.includes(skill.name)}
+                    disabled={skillMode !== 'isolated' || busy}
+                    onChange={(event) =>
+                      onSkillNamesChange(
+                        event.target.checked
+                          ? [...skillNames, skill.name]
+                          : skillNames.filter((kept) => kept !== skill.name)
+                      )
+                    }
+                  />
+                  <span className="min-w-0 flex-1 truncate font-mono">{skill.name}</span>
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+                    {skill.scope}
+                  </span>
+                  <span className="max-w-40 shrink-0 truncate text-muted-foreground">
+                    {skill.description}
+                  </span>
+                </label>
+              ))
+            )}
+            <p className="pt-1 text-xs leading-relaxed text-muted-foreground">
+              External CLI agents (Claude Code, Codex, OpenCode and others) may still scan their own
+              home skill folders themselves. Troupe can only control the skills it resolves and
+              injects here.
+            </p>
+          </div>
           <div className="space-y-3 p-4">
             {skills.length === 0 ? (
               <p className="text-xs text-muted-foreground">
@@ -164,20 +213,6 @@ export function BotToolsSection({
               <div className="space-y-1">
                 {skills.map((skill) => (
                   <div key={skill.name} className="flex items-center gap-2 text-xs text-foreground">
-                    <input
-                      type="checkbox"
-                      aria-label={`Use ${skill.name}`}
-                      className="accent-primary"
-                      checked={skillNames.includes(skill.name)}
-                      disabled={skillMode !== 'isolated' || busy}
-                      onChange={(event) =>
-                        onSkillNamesChange(
-                          event.target.checked
-                            ? [...skillNames, skill.name]
-                            : skillNames.filter((kept) => kept !== skill.name)
-                        )
-                      }
-                    />
                     <button
                       type="button"
                       className={cn(

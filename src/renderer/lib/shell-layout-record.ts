@@ -5,7 +5,14 @@
  * it without importing each other.
  */
 
-import { isBotWorkspaceId } from '@/lib/bot-workspace'
+import {
+  BOT_SIDE_VIEWS,
+  PROJECT_SIDE_VIEWS,
+  parseWorkspaceTarget,
+  resolveWorkspaceCapabilities,
+  WORKSPACE_SIDE_VIEWS,
+  type WorkspaceSideView
+} from '@/lib/workspace-target'
 
 /**
  * Version 2 replaced `graphHeight` (the docked Graph is gone) with
@@ -30,18 +37,10 @@ export const SHELL_LAYOUT_VERSION = 3
  * on read and resolves to Explorer. `notes` joined after v3 shipped: an older
  * build drops it on read (unknown tabs are skipped), so no version bump.
  */
-export const SHELL_PROJECT_COLUMN_TABS = ['explorer', 'notes', 'changes', 'github'] as const
-export const SHELL_BOT_COLUMN_TABS = ['explorer', 'notes', 'home', 'connectors', 'chats'] as const
-export const SHELL_LAST_COLUMN_TABS = [
-  'explorer',
-  'notes',
-  'changes',
-  'github',
-  'home',
-  'connectors',
-  'chats'
-] as const
-export type ShellLastColumnTab = (typeof SHELL_LAST_COLUMN_TABS)[number]
+export const SHELL_PROJECT_COLUMN_TABS = PROJECT_SIDE_VIEWS
+export const SHELL_BOT_COLUMN_TABS = BOT_SIDE_VIEWS
+export const SHELL_LAST_COLUMN_TABS = WORKSPACE_SIDE_VIEWS
+export type ShellLastColumnTab = WorkspaceSideView
 
 export interface ShellLayoutBounds {
   min: number
@@ -106,9 +105,8 @@ export function isShellLastColumnTab(value: unknown): value is ShellLastColumnTa
 
 /** Whether `tab` is one of the right-panel views the workspace may show. */
 export function isColumnTabAllowed(tab: ShellLastColumnTab, workspaceId: string): boolean {
-  return isBotWorkspaceId(workspaceId)
-    ? (SHELL_BOT_COLUMN_TABS as readonly string[]).includes(tab)
-    : (SHELL_PROJECT_COLUMN_TABS as readonly string[]).includes(tab)
+  const capabilities = resolveWorkspaceCapabilities(parseWorkspaceTarget(workspaceId))
+  return capabilities.sideViews.includes(tab)
 }
 
 /** The tab a workspace actually shows: an invalid remembered view falls back to Explorer. */

@@ -651,7 +651,12 @@ impl HostPlanServer {
             let input = req.bot_input.unwrap_or(serde_json::Value::Null);
             let today = chrono::Local::now().format("%Y-%m-%d").to_string();
             return match crate::acp::host_mcp::bot_tools::memory_reply(bot, &tool, input, &today) {
-                Ok(value) => FrameReply::ok_with(value),
+                Ok(value) => {
+                    if let Some(relay) = self.sinks.iter().find_map(|sink| sink.as_ws_relay()) {
+                        crate::web::watch::publish_bot_file_changed(relay, &bot.slug, "MEMORY.md");
+                    }
+                    FrameReply::ok_with(value)
+                }
                 Err(error) => FrameReply::err(error),
             };
         }

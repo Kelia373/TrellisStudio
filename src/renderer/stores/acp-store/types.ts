@@ -212,6 +212,12 @@ export interface OpenHistoryOptions {
   mcpServers?: McpServer[]
   /** Skip adopting the process that already owns this session. */
   forceNewAgent?: boolean
+  /**
+   * Local-history-only open for a closed (reaped / not running) chat: install
+   * the persisted transcript immediately and leave agent spawn/resume until the
+   * user sends, manually wakes the chat, or switches to live mode.
+   */
+  deferAgent?: boolean
 }
 
 /** A session's background commands as the agent that reported them listed them. */
@@ -230,6 +236,8 @@ export interface AcpSession {
    */
   projectId: string
   status: SessionStatus
+  /** Closed history was rendered locally; agent wake is deferred until send. */
+  deferredWake?: boolean
   title: string | null
   /**
    * Live OpenCode compaction / retry line. Ephemeral: a finished prompt

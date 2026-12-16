@@ -14,10 +14,10 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
-import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { committedPaneProject, useWorkspaceSettled } from '@/lib/pane-target'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
+import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
 import { useDefaultShell } from '@/stores/app-settings-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useActiveProject } from '@/stores/project-store'
@@ -56,10 +56,18 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
   const project = useActiveProject()
   const settled = useWorkspaceSettled()
   const workspaceId = useWorkspaceStore((s) => s.activeProjectId)
-  const botSlug = botSlugFromWorkspaceId(workspaceId)
+  const target = parseWorkspaceTarget(workspaceId)
+  // Before the first tree commit (empty workspace id) the target belongs to
+  // the selected project; resolve capabilities against that record.
+  const effectiveTarget =
+    target.kind === 'project' && target.projectId === '' && project
+      ? ({ kind: 'project', projectId: project.id } as const)
+      : target
+  const botSlug = effectiveTarget.kind === 'bot' ? effectiveTarget.slug : null
   const bots = useBotWorkspaceStore((s) => s.bots)
   const openBotDraft = useBotWorkspaceStore((s) => s.openBotDraft)
   const bot = botSlug ? (bots.find((entry) => entry.slug === botSlug) ?? null) : null
+  const capabilities = resolveWorkspaceCapabilities(effectiveTarget, { project, bot })
   const appShell = useDefaultShell()
   const { loading, failed, sortedShells, defaultShell, load } = useAvailableShells(
     project?.defaultShell || appShell,
@@ -72,8 +80,9 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
   const terminalShortcut = useShortcutLabel('worktreeOpenTerminal')
   const browserShortcut = useShortcutLabel('newBrowserTab')
   const canBrowse = isTauriContext()
-  const canOpenTab = Boolean(actions) && settled
-  const canOpenChat = botSlug ? Boolean(bot?.folderPath) : Boolean(project?.path) && settled
+  const canOpenTab = Boolean(actions) && settled && capabilities.canOpenTerminal
+  const canBrowseTab = Boolean(actions) && settled && capabilities.canOpenBrowser
+  const canOpenChat = settled && Boolean(capabilities.cwd)
 
   return (
     <DropdownMenu
@@ -102,8 +111,11 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
           onSelect={() => {
             const projectId = targetProject(paneId, 'chat')
             if (!projectId) return
-            const slug = botSlugFromWorkspaceId(projectId)
-            const targetBot = slug ? bots.find((entry) => entry.slug === slug) : null
+            const target = parseWorkspaceTarget(projectId)
+            const targetBot =
+              target.kind === 'bot'
+                ? (bots.find((entry) => entry.slug === target.slug) ?? null)
+                : null
             if (targetBot) {
               logShellEvent(`new tab menu opens a bot draft in pane ${paneId}`)
               openBotDraft(targetBot, paneId)
@@ -182,7 +194,7 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
 
         {canBrowse && (
           <DropdownMenuItem
-            disabled={!canOpenTab}
+            disabled={!canBrowseTab}
             onSelect={() => {
               if (!targetProject(paneId, 'browser tab')) return
               logShellEvent(`new tab menu opens a browser tab in pane ${paneId}`)

@@ -321,7 +321,7 @@ export function useChatHistoryEntries({
           })
         } else if (openNoProjectChat(entry.id, 'chat-history')) {
           // A quick or older chat opens in the quick view, not in this pane.
-          void openHistorySession(entry.id).catch(() => {
+          void openHistorySession(entry.id, { deferAgent: true }).catch(() => {
             toast.error('Could not reconnect. Try again.')
           })
         } else {
@@ -329,7 +329,7 @@ export function useChatHistoryEntries({
           // first render cannot miss the branded preload. Reconnect continues
           // in the background after the local transcript becomes usable.
           leaveQuickChatView('chat-history')
-          const opening = openHistorySession(entry.id)
+          const opening = openHistorySession(entry.id, { deferAgent: true })
           addAgentChatTab(entry.id)
           void opening.catch(() => {
             toast.error('Could not reconnect. Try again.')

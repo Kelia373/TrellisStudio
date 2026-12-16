@@ -140,6 +140,31 @@ pub struct AgentsWatchDelta {
     pub payload: Value,
 }
 
+wire_enum! {
+    /// The lightweight notification a `bots` delta carries.
+    pub enum BotsWatchEvent {
+        BotsChanged = "bots_changed",
+        BotFileChanged = "bot_file_changed",
+    }
+}
+
+/// `bots` watch state: the slugs currently known to the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BotsWatchState {
+    pub slugs: Vec<String>,
+}
+
+/// A `bots` delta: a bot list change or a bot-owned file edit (`slug` names
+/// the bot and `target` the file for a file change, when known).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BotsWatchDelta {
+    pub event: BotsWatchEvent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
 /// The newest turn end the host saw for a chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

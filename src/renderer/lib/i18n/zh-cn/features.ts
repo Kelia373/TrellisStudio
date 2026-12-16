@@ -202,6 +202,7 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'The mode a new chat with this bot starts in.': '此 Bot 的新对话起始模式。',
   'Pause bot': '暂停机器人',
   'Resume bot': '恢复机器人',
+  'The file was updated on disk. Refresh it before saving again.': '文件已被更新，请刷新后再保存',
   'Could not pause the bot': '无法暂停机器人',
   'Could not resume the bot': '无法恢复机器人',
   Bots: 'Bots',

@@ -14,6 +14,8 @@ use std::net::SocketAddr;
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, Path as RoutePath, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
@@ -38,6 +40,9 @@ pub struct BotFileQuery {
 pub struct WriteBotFileRequest {
     pub target: String,
     pub content: String,
+    /// The `revision` the caller read; a mismatch answers 409 BOT_FILE_CONFLICT.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 /// The preview body.
@@ -53,7 +58,7 @@ fn refused<T>((detail, code): (String, &'static str)) -> Json<IpcBody<T>> {
 }
 
 /// The bot service for this host, or the missing-store code.
-fn bots(state: &AppState) -> Result<Bots, (String, &'static str)> {
+pub(crate) fn bots(state: &AppState) -> Result<Bots, (String, &'static str)> {
     let Some(store) = state.store.as_deref() else {
         return Err((
             "This host has no data directory for bots".to_string(),
@@ -85,6 +90,8 @@ fn with_bots<T>(
     work(&bots).map_err(|error| (error.detail(), error.code()))
 }
 
+
+
 /// `GET /bots` → every bot, with its file state.
 pub async fn list(State(state): State<AppState>) -> Json<IpcBody<Vec<BotView>>> {
     match with_bots(&state, Bots::list) {
@@ -114,8 +121,23 @@ pub async fn save(
             return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT"));
         }
     };
+    let previous = request
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .and_then(|slug| with_bots(&state, |bots| bots.get(slug)).ok());
     match with_bots(&state, |bots| bots.save(request)) {
-        Ok(view) => Json(IpcBody::ok(view)),
+        Ok(view) => {
+            if previous
+                .as_ref()
+                .is_some_and(|before| crate::bots::runtime_identity_changed(before, &view))
+            {
+                state.acp.stop_bot_runtime(&view.meta.slug).await;
+            }
+            crate::web::watch::publish_bots_changed(state.relay.as_ref(), Some(&view.meta.slug));
+            Json(IpcBody::ok(view))
+        }
         Err(error) => refused(error),
     }
 }
@@ -139,7 +161,28 @@ pub async fn delete(
         Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
     };
     match with_bots(&state, |bots| bots.delete(&request.slug)) {
-        Ok(removed) => Json(IpcBody::ok(removed)),
+        Ok(removed) => {
+            if removed {
+                state.acp.stop_bot_runtime(&request.slug).await;
+                if let Some(persistence) = state.acp.persistence() {
+                    match persistence.clear_bot_slug(&request.slug).await {
+                        Ok(changed) if !changed.is_empty() => {
+                            crate::web::watch::publish_chat_history(&state.relay, &[]);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                slug = %request.slug,
+                                "bot delete could not unbind persisted sessions"
+                            );
+                        }
+                    }
+                }
+                crate::web::watch::publish_bots_changed(state.relay.as_ref(), Some(&request.slug));
+            }
+            Json(IpcBody::ok(removed))
+        }
         Err(error) => refused(error),
     }
 }
@@ -163,7 +206,10 @@ pub async fn duplicate(
         Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
     };
     match with_bots(&state, |bots| bots.duplicate(request)) {
-        Ok(view) => Json(IpcBody::ok(view)),
+        Ok(view) => {
+            crate::web::watch::publish_bots_changed(state.relay.as_ref(), Some(&view.meta.slug));
+            Json(IpcBody::ok(view))
+        }
         Err(error) => refused(error),
     }
 }
@@ -187,24 +233,50 @@ pub async fn write_file(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     RoutePath(slug): RoutePath<String>,
     body: Bytes,
-) -> Json<IpcBody<BotFile>> {
+) -> Response {
     if let Some(forbidden) = check_local_only::<BotFile>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
         "/bots/:slug/file",
     ) {
-        return Json(forbidden);
+        return (StatusCode::OK, Json(forbidden)).into_response();
     }
     let request: WriteBotFileRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
-        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+        Err(_) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<BotFile>::err(
+                    "Malformed bot request",
+                    "BOT_INVALID_INPUT",
+                )),
+            )
+                .into_response()
+        }
     };
     match with_bots(&state, |bots| {
-        bots.write_file(&slug, &request.target, &request.content)
+        bots.write_file_checked(
+            &slug,
+            &request.target,
+            &request.content,
+            request.expected_revision.as_deref(),
+        )
     }) {
-        Ok(file) => Json(IpcBody::ok(file)),
-        Err(error) => refused(error),
+        Ok(file) => {
+            crate::web::watch::publish_bot_file_changed(
+                state.relay.as_ref(),
+                &slug,
+                &request.target,
+            );
+            (StatusCode::OK, Json(IpcBody::ok(file))).into_response()
+        }
+        Err((detail, "BOT_FILE_CONFLICT")) => (
+            StatusCode::CONFLICT,
+            Json(IpcBody::<BotFile>::err(detail, "BOT_FILE_CONFLICT")),
+        )
+            .into_response(),
+        Err(error) => (StatusCode::OK, refused::<BotFile>(error)).into_response(),
     }
 }
 
@@ -241,17 +313,30 @@ pub async fn write_profile(
         Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
     };
     match with_bots(&state, |bots| bots.write_user_md(&request.content)) {
-        Ok(file) => Json(IpcBody::ok(file)),
+        Ok(file) => {
+            crate::web::watch::publish_bot_file_changed(state.relay.as_ref(), "", "USER.md");
+            Json(IpcBody::ok(file))
+        }
         Err(error) => refused(error),
     }
 }
 
-/// `GET /bots/:slug/preview` → the compiled standing instructions.
+/// `GET /bots/:slug/preview?projectRoot=` — the compiled standing instructions.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewBotQuery {
+    #[serde(default)]
+    pub project_root: Option<String>,
+}
+
 pub async fn preview(
     State(state): State<AppState>,
     RoutePath(slug): RoutePath<String>,
+    Query(query): Query<PreviewBotQuery>,
 ) -> Json<IpcBody<InjectionPreview>> {
-    match with_bots(&state, |bots| bots.preview(&slug)) {
+    match with_bots(&state, |bots| {
+        bots.preview_with_project(&slug, query.project_root.as_deref())
+    }) {
         Ok(preview) => Json(IpcBody::ok(preview)),
         Err(error) => refused(error),
     }

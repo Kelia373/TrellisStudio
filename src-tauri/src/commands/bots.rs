@@ -28,31 +28,73 @@ pub async fn bots_list(
 #[tauri::command]
 pub async fn bots_save(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    acp_manager: tauri::State<'_, std::sync::Arc<crate::acp::AcpManager>>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: SaveBotRequest,
 ) -> Result<BotView, String> {
-    bots(&data).save(request).map_err(|error| error.to_string())
+    let service = bots(&data);
+    let previous = request
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .and_then(|slug| service.get(slug).ok());
+    let saved = service.save(request).map_err(|error| error.to_string())?;
+    if previous
+        .as_ref()
+        .is_some_and(|before| crate::bots::runtime_identity_changed(before, &saved))
+    {
+        acp_manager.stop_bot_runtime(&saved.meta.slug).await;
+    }
+    crate::web::watch::publish_bots_changed(relay.as_ref(), Some(&saved.meta.slug));
+    Ok(saved)
 }
 
 /// Remove a bot and its directory.
 #[tauri::command]
 pub async fn bots_delete(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    acp_manager: tauri::State<'_, std::sync::Arc<crate::acp::AcpManager>>,
+    history: tauri::State<'_, crate::commands::HostHistoryStore>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: DeleteBotRequest,
 ) -> Result<bool, String> {
-    bots(&data)
+    let removed = bots(&data)
         .delete(&request.slug)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if removed {
+        acp_manager.stop_bot_runtime(&request.slug).await;
+        if let Some(persistence) = history.0.as_ref() {
+            match persistence.clear_bot_slug(&request.slug).await {
+                Ok(changed) if !changed.is_empty() => {
+                    crate::web::watch::publish_chat_history(&relay, &[]);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!(
+                        "[bots] delete could not unbind persisted sessions for {}: {error}",
+                        request.slug
+                    );
+                }
+            }
+        }
+        crate::web::watch::publish_bots_changed(relay.as_ref(), Some(&request.slug));
+    }
+    Ok(removed)
 }
 
 /// Copy a bot into a new one.
 #[tauri::command]
 pub async fn bots_duplicate(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: DuplicateBotRequest,
 ) -> Result<BotView, String> {
-    bots(&data)
+    let view = bots(&data)
         .duplicate(request)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    crate::web::watch::publish_bots_changed(relay.as_ref(), Some(&view.meta.slug));
+    Ok(view)
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,23 +123,39 @@ pub struct WriteBotFileRequest {
     pub slug: String,
     pub target: String,
     pub content: String,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 /// Write one of a bot's files (or the shared profile, with an empty slug).
 #[tauri::command]
 pub async fn bots_file_write(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: WriteBotFileRequest,
 ) -> Result<BotFile, String> {
-    bots(&data)
-        .write_file(&request.slug, &request.target, &request.content)
-        .map_err(|error| error.to_string())
+    let written = bots(&data)
+        .write_file_checked(
+            &request.slug,
+            &request.target,
+            &request.content,
+            request.expected_revision.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
+    crate::web::watch::publish_bot_file_changed(
+        relay.as_ref(),
+        &request.slug,
+        &request.target,
+    );
+    Ok(written)
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewBotRequest {
     pub slug: String,
+    #[serde(default)]
+    pub project_root: Option<String>,
 }
 
 /// What a session bound to this bot would carry as standing instructions.
@@ -107,7 +165,7 @@ pub async fn bots_preview(
     request: PreviewBotRequest,
 ) -> Result<InjectionPreview, String> {
     bots(&data)
-        .preview(&request.slug)
+        .preview_with_project(&request.slug, request.project_root.as_deref())
         .map_err(|error| error.to_string())
 }
 

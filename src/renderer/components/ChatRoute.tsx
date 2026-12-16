@@ -219,7 +219,7 @@ export function ChatRoute(): null {
       // A closed chat still needs its session loaded; the owner project's
       // commit only puts the tab on screen.
       if (!existing || existing.status === 'closed') {
-        void openHistorySession(sessionId).catch((error: unknown) => {
+        void openHistorySession(sessionId, { deferAgent: true }).catch((error: unknown) => {
           void logFrontendError({
             level: 'warn',
             source: 'ChatRoute',
@@ -249,7 +249,7 @@ export function ChatRoute(): null {
       if (cancelled) return
       attempt++
       try {
-        await openHistorySession(sessionId)
+        await openHistorySession(sessionId, { deferAgent: true })
         // The opened record may only now reveal the owner (index not loaded
         // before the open). The URL may have left the route while it loaded.
         if (!cancelled && isChatRouteCurrent(sessionId) && !openRouteInOwnerProject(sessionId)) {

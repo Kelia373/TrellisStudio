@@ -162,7 +162,7 @@ export function AgentChatPanel({
   useEffect(() => {
     if (sessionProjectId) void hydrateGithubChatLinks(sessionProjectId)
   }, [sessionProjectId])
-  const { skills: availableSkills } = useAgentSkills(skillsProjectRoot)
+  const { skills: availableSkills } = useAgentSkills(skillsProjectRoot, session?.botSlug)
   const switching = session?.switching ?? null
   const switchToConfigId = switching?.toConfigId ?? null
   const switchPreparedSessionId = useAcpStore((s) =>
@@ -971,6 +971,22 @@ export function AgentChatPanel({
           Resuming chat…
         </div>
       )}
+      {isClosed && session.deferredWake && !isOpeningHistory && !isLaunchingSession && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`flex items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground ${STATUS_RAIL_GUTTER_X}`}
+        >
+          <span>History loaded from disk. Send a message or wake the agent to continue.</span>
+          <button
+            type="button"
+            onClick={resumeStoppedChat}
+            className="shrink-0 rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-foreground/[0.04]"
+          >
+            Wake agent
+          </button>
+        </div>
+      )}
       {isClosed &&
         !isOpeningHistory &&
         !isLaunchingSession &&
@@ -1025,7 +1041,7 @@ export function AgentChatPanel({
         reduced={reducedMotion}
         hero={<ChatEmptyState sessionId={session.id} />}
       >
-        <SkillFilesProvider projectRoot={skillsProjectRoot}>
+        <SkillFilesProvider projectRoot={skillsProjectRoot} botSlug={session?.botSlug}>
           <ChatTimelineView
             sessionId={session.id}
             isVisible={isVisible}

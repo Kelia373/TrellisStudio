@@ -465,24 +465,31 @@ export const webServerShell = {
  * data, throwing on `!res.success` so the renderer facade (`skills-api.ts`)
  * can branch `isTauriContext()` between `invoke(...)` and these HTTP impls.
  */
+function skillsQuery(projectRoot?: string, botSlug?: string): string {
+  const params = new URLSearchParams()
+  if (projectRoot) params.set('projectRoot', projectRoot)
+  if (botSlug) params.set('botSlug', botSlug)
+  const query = params.toString()
+  return query ? `?${query}` : ''
+}
+
 export const webServerSkills = {
-  async list(projectRoot?: string): Promise<AgentSkillSummary[]> {
-    const params = projectRoot ? `?projectRoot=${encodeURIComponent(projectRoot)}` : ''
-    const res = await getJson<AgentSkillSummary[]>(`/skills${params}`)
+  async list(projectRoot?: string, botSlug?: string): Promise<AgentSkillSummary[]> {
+    const res = await getJson<AgentSkillSummary[]>(`/skills${skillsQuery(projectRoot, botSlug)}`)
     if (!res.success) throw new Error(res.error)
     return res.data
   },
 
-  async read(name: string, projectRoot?: string): Promise<AgentSkillContent> {
-    const params = projectRoot ? `?projectRoot=${encodeURIComponent(projectRoot)}` : ''
-    const res = await getJson<AgentSkillContent>(`/skills/${encodeURIComponent(name)}${params}`)
+  async read(name: string, projectRoot?: string, botSlug?: string): Promise<AgentSkillContent> {
+    const res = await getJson<AgentSkillContent>(
+      `/skills/${encodeURIComponent(name)}${skillsQuery(projectRoot, botSlug)}`
+    )
     if (!res.success) throw new Error(res.error)
     return res.data
   },
 
-  async files(projectRoot?: string): Promise<SkillFileEntry[]> {
-    const params = projectRoot ? `?projectRoot=${encodeURIComponent(projectRoot)}` : ''
-    const res = await getJson<SkillFileEntry[]>(`/skills-index${params}`)
+  async files(projectRoot?: string, botSlug?: string): Promise<SkillFileEntry[]> {
+    const res = await getJson<SkillFileEntry[]>(`/skills-index${skillsQuery(projectRoot, botSlug)}`)
     if (!res.success) throw new Error(res.error)
     return res.data
   }
@@ -694,11 +701,20 @@ export const webServerBots = {
       `/bots/${encodeURIComponent(slug)}/file?target=${encodeURIComponent(target)}`
     )
   },
-  writeFile(slug: string, target: string, content: string): Promise<IpcResult<BotFile>> {
+  writeFile(
+    slug: string,
+    target: string,
+    content: string,
+    expectedRevision?: string
+  ): Promise<IpcResult<BotFile>> {
     if (target === 'USER.md') {
       return postJson<BotFile>('/bots/profile', { content })
     }
-    return postJson<BotFile>(`/bots/${encodeURIComponent(slug)}/file`, { target, content })
+    return postJson<BotFile>(`/bots/${encodeURIComponent(slug)}/file`, {
+      target,
+      content,
+      ...(expectedRevision !== undefined ? { expectedRevision } : {})
+    })
   },
   openFolder(slug: string): Promise<IpcResult<string>> {
     return postJson<string>(`/bots/${encodeURIComponent(slug)}/open-folder`, {})
@@ -717,8 +733,9 @@ export const webServerBots = {
   writeSkill(slug: string, name: string, content: string): Promise<IpcResult<BotSkillFile>> {
     return postJson<BotSkillFile>(`/bots/${encodeURIComponent(slug)}/skill`, { name, content })
   },
-  preview(slug: string): Promise<IpcResult<InjectionPreview>> {
-    return getJson<InjectionPreview>(`/bots/${encodeURIComponent(slug)}/preview`)
+  preview(slug: string, projectRoot?: string): Promise<IpcResult<InjectionPreview>> {
+    const query = projectRoot ? `?projectRoot=${encodeURIComponent(projectRoot)}` : ''
+    return getJson<InjectionPreview>(`/bots/${encodeURIComponent(slug)}/preview${query}`)
   }
 }
 

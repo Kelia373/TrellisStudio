@@ -80,6 +80,8 @@ export interface BotFile {
   content: string
   exists: boolean
   bytes: number
+  /** SHA-256 fingerprint of the bytes on disk (`absent` when missing). */
+  revision?: string
 }
 
 export interface SkillRef {
@@ -125,6 +127,15 @@ export interface BotOutcome<T> {
   data?: T
   /** A value-free reason, for a toast. */
   message?: string
+  /** Stable host error code when known (e.g. `BOT_FILE_CONFLICT`). */
+  code?: string
+}
+
+/** Stable code for an optimistic-lock conflict on a bot file save. */
+export const BOT_FILE_CONFLICT_CODE = 'BOT_FILE_CONFLICT'
+
+function outcomeFailure(result: { error?: string; code?: string }): BotOutcome<never> {
+  return { ok: false, message: result.error || result.code, code: result.code }
 }
 
 /** The files a client may address. `USER.md` is the shared profile. */
@@ -174,12 +185,16 @@ async function run<T>(source: string, work: () => Promise<BotOutcome<T>>): Promi
   try {
     return await work()
   } catch (error) {
+    const message = String(error)
+    const prefixed = message.match(/^([A-Z][A-Z0-9_]*):\s*(.*)$/)
     void logFrontendError({
       level: 'error',
       source: `bots.${source}`,
-      message: `Bot request failed (${String(error)})`
+      message: `Bot request failed (${message})`
     })
-    return { ok: false, message: String(error) }
+    return prefixed
+      ? { ok: false, message: prefixed[2], code: prefixed[1] }
+      : { ok: false, message }
   }
 }
 
@@ -191,7 +206,7 @@ export function listBots(): Promise<BotOutcome<BotView[]>> {
       return { ok: true, data: bots }
     }
     const result = await webServerBots.list()
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data ?? [] }
   })
 }
@@ -204,7 +219,7 @@ export function saveBot(input: SaveBotInput): Promise<BotOutcome<BotView>> {
       return { ok: true, data: saved }
     }
     const result = await webServerBots.save(input)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data as BotView }
   })
 }
@@ -217,7 +232,7 @@ export function deleteBot(slug: string): Promise<BotOutcome<boolean>> {
       return { ok: true, data: removed }
     }
     const result = await webServerBots.remove(slug)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data ?? false }
   })
 }
@@ -230,7 +245,7 @@ export function duplicateBot(slug: string, name: string): Promise<BotOutcome<Bot
       return { ok: true, data: copy }
     }
     const result = await webServerBots.duplicate(slug, name)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data as BotView }
   })
 }
@@ -243,7 +258,7 @@ export function readBotFile(slug: string, target: string): Promise<BotOutcome<Bo
       return { ok: true, data: file }
     }
     const result = await webServerBots.readFile(slug, target)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data as BotFile }
   })
 }
@@ -252,17 +267,23 @@ export function readBotFile(slug: string, target: string): Promise<BotOutcome<Bo
 export function writeBotFile(
   slug: string,
   target: string,
-  content: string
+  content: string,
+  expectedRevision?: string
 ): Promise<BotOutcome<BotFile>> {
   return run('write', async () => {
     if (isTauriContext()) {
       const file = await invoke<BotFile>('bots_file_write', {
-        request: { slug, target, content }
+        request: {
+          slug,
+          target,
+          content,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {})
+        }
       })
       return { ok: true, data: file }
     }
-    const result = await webServerBots.writeFile(slug, target, content)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    const result = await webServerBots.writeFile(slug, target, content, expectedRevision)
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data as BotFile }
   })
 }
@@ -275,7 +296,7 @@ export function openBotFolder(slug: string): Promise<BotOutcome<string>> {
       return { ok: true, data: folder }
     }
     const result = await webServerBots.openFolder(slug)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data ?? '' }
   })
 }
@@ -288,7 +309,7 @@ export function listBotMemoryTopics(slug: string): Promise<BotOutcome<BotMemoryT
       return { ok: true, data: topics }
     }
     const result = await webServerBots.memoryTopics(slug)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data ?? [] }
   })
 }
@@ -301,7 +322,7 @@ export function listBotSkills(slug: string): Promise<BotOutcome<BotSkillEntry[]>
       return { ok: true, data: skills }
     }
     const result = await webServerBots.skills(slug)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data ?? [] }
   })
 }
@@ -314,7 +335,7 @@ export function readBotSkill(slug: string, name: string): Promise<BotOutcome<Bot
       return { ok: true, data: file }
     }
     const result = await webServerBots.readSkill(slug, name)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data }
   })
 }
@@ -333,20 +354,25 @@ export function writeBotSkill(
       return { ok: true, data: file }
     }
     const result = await webServerBots.writeSkill(slug, name, content)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data }
   })
 }
 
 /** What a session bound to this bot would carry as standing instructions. */
-export function previewBot(slug: string): Promise<BotOutcome<InjectionPreview>> {
+export function previewBot(
+  slug: string,
+  projectRoot?: string
+): Promise<BotOutcome<InjectionPreview>> {
   return run('preview', async () => {
     if (isTauriContext()) {
-      const preview = await invoke<InjectionPreview>('bots_preview', { request: { slug } })
+      const preview = await invoke<InjectionPreview>('bots_preview', {
+        request: { slug, ...(projectRoot ? { projectRoot } : {}) }
+      })
       return { ok: true, data: preview }
     }
-    const result = await webServerBots.preview(slug)
-    if (!result.success) return { ok: false, message: result.error || result.code }
+    const result = await webServerBots.preview(slug, projectRoot)
+    if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data as InjectionPreview }
   })
 }

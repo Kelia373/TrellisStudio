@@ -68,6 +68,8 @@ pub enum WatchKind {
     Ssh,
     /// One browser tab's screencast frames (scope = tab id).
     BrowserScreencast,
+    /// Bot list / bot-file change notifications (host-wide, empty scope).
+    Bots,
 }
 
 impl WatchKind {
@@ -84,6 +86,7 @@ impl WatchKind {
             Self::ChatActivity => "chat_activity",
             Self::Ssh => "ssh",
             Self::BrowserScreencast => "browser_screencast",
+            Self::Bots => "bots",
         }
     }
 
@@ -100,6 +103,7 @@ impl WatchKind {
             "chat_activity" => Some(Self::ChatActivity),
             "ssh" => Some(Self::Ssh),
             "browser_screencast" => Some(Self::BrowserScreencast),
+            "bots" => Some(Self::Bots),
             _ => None,
         }
     }
@@ -110,9 +114,12 @@ impl WatchKind {
     #[must_use]
     pub fn accepts_scope(self, scope: &str) -> bool {
         match self {
-            Self::Projects | Self::ChatHistory | Self::Agents | Self::ChatActivity | Self::Ssh => {
-                scope.is_empty()
-            }
+            Self::Projects
+            | Self::ChatHistory
+            | Self::Agents
+            | Self::ChatActivity
+            | Self::Ssh
+            | Self::Bots => scope.is_empty(),
             Self::Fs | Self::Store | Self::Terminals | Self::BrowserScreencast => {
                 !scope.trim().is_empty() && scope.len() <= MAX_SCOPE_BYTES
             }

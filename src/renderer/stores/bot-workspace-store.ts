@@ -14,14 +14,15 @@ import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
+import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
-import { botSlugFromWorkspaceId, botWorkspaceId, isBotWorkspaceId } from '@/lib/bot-workspace'
 import { leaveBotWorkspace, rememberBotReturnProject } from '@/lib/bot-workspace-exit'
 import { type BotView, listBots, saveBot, saveInputFromBot } from '@/lib/bots-api'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
+import { botWorkspaceId, parseWorkspaceTarget, workspaceTargetId } from '@/lib/workspace-target'
 import { useAcpStore } from '@/stores/acp-store'
 import { findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 
@@ -81,7 +82,7 @@ function ensureHistoryLoaded(sessionId: string): void {
     toast.error('Could not open that chat. Try again.')
   }
   try {
-    void useAcpStore.getState().openHistorySession(sessionId).catch(report)
+    void useAcpStore.getState().openHistorySession(sessionId, { deferAgent: true }).catch(report)
   } catch (error) {
     // A synchronous throw must not leave the chat unopened or crash the click.
     report(error)
@@ -148,11 +149,11 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     }
     const next = outcome.data ?? []
     set({ bots: next, loaded: true })
-    const activeSlug = botSlugFromWorkspaceId(useWorkspaceStore.getState().activeProjectId)
-    if (activeSlug && !next.some((bot) => bot.slug === activeSlug)) {
+    const activeTarget = parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId)
+    if (activeTarget.kind === 'bot' && !next.some((bot) => bot.slug === activeTarget.slug)) {
       // The bot whose workspace is on screen was deleted elsewhere.
       leaveBotWorkspace()
-      useWorkspaceStore.getState().dropProjectTree(botWorkspaceId(activeSlug))
+      useWorkspaceStore.getState().dropProjectTree(workspaceTargetId(activeTarget))
     }
     void grantBotFolderScopes(next.map((bot) => bot.folderPath))
     return next
@@ -210,6 +211,33 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     const workspace = useWorkspaceStore.getState()
     if (workspace.activeProjectId === workspaceId) leaveBotWorkspace()
     useWorkspaceStore.getState().dropProjectTree(workspaceId)
+    pruneBotDerivedConfigs(slug)
+    // Unbind the deleted bot from local history so no ghost chat keeps a
+    // `botSlug` pointing at a bot that no longer exists.
+    const unbind = <T extends { botSlug?: string; botHome?: boolean }>(item: T): T => {
+      if (item.botSlug !== slug) return item
+      const { botSlug: _slug, botHome: _home, ...rest } = item
+      return rest as T
+    }
+    const patch = (state: {
+      sessions?: Record<string, { botSlug?: string; botHome?: boolean }>
+      sessionIndex?: Array<{ botSlug?: string; botHome?: boolean }>
+    }) => ({
+      sessions: Object.fromEntries(
+        Object.entries(state.sessions ?? {}).map(([id, session]) => [id, unbind(session)])
+      ),
+      sessionIndex: (state.sessionIndex ?? []).map((entry) => unbind(entry))
+    })
+    const acp = useAcpStore as unknown as {
+      setState?: (update: typeof patch) => void
+      getState?: () => Parameters<typeof patch>[0]
+    }
+    if (typeof acp.setState === 'function') {
+      acp.setState((state) => patch(state) as never)
+    } else {
+      const state = acp.getState?.()
+      if (state) Object.assign(state, patch(state))
+    }
   },
 
   startBotChat: async (bot, home) => {
@@ -346,12 +374,15 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
 
 /** Whether `id` is the virtual workspace id of a bot. */
 export function isBotWorkspace(id: string | null | undefined): boolean {
-  return isBotWorkspaceId(id)
+  return parseWorkspaceTarget(id).kind === 'bot'
 }
 
 /** Slug of the bot whose workspace is on screen, or null for a project view. */
 export function useActiveBotSlug(): string | null {
-  return useWorkspaceStore((state) => botSlugFromWorkspaceId(state.activeProjectId))
+  return useWorkspaceStore((state) => {
+    const target = parseWorkspaceTarget(state.activeProjectId)
+    return target.kind === 'bot' ? target.slug : null
+  })
 }
 
 /** The bot whose workspace is on screen; undefined for a project view. */
@@ -364,5 +395,6 @@ export function useActiveBot(): BotView | undefined {
 
 /** Non-react read of the on-screen bot slug. */
 export function activeBotSlugNow(): string | null {
-  return botSlugFromWorkspaceId(useWorkspaceStore.getState().activeProjectId)
+  const target = parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId)
+  return target.kind === 'bot' ? target.slug : null
 }

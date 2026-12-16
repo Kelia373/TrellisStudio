@@ -55,7 +55,29 @@ pub(crate) fn usable_mcp_servers(
 }
 
 /// A server's display name, for the warning a skip writes. Never a value.
-fn server_name_or_transport(server: &McpServer) -> String {
+/// Apply a bot's MCP posture to the client's wire server list. The
+/// shared pure policy in `bots::mcp` maps stored ids to wire names; `inherit`
+/// returns the input unchanged, while `isolated` keeps only selected servers
+/// (an empty selection yields zero external MCP servers).
+pub(super) fn filter_bot_mcp_servers(
+    bot: Option<&crate::bots::SessionPackage>,
+    servers: Vec<McpServer>,
+    stored_entries: &[Value],
+) -> Vec<McpServer> {
+    let Some(bot) = bot else {
+        return servers;
+    };
+    match crate::bots::mcp::allowed_wire_names(bot.mcp_mode, &bot.mcp_server_ids, stored_entries)
+    {
+        None => servers,
+        Some(allowed) => servers
+            .into_iter()
+            .filter(|server| allowed.contains(&server_name_or_transport(server)))
+            .collect(),
+    }
+}
+
+pub(super) fn server_name_or_transport(server: &McpServer) -> String {
     match server {
         McpServer::Http(http) => http.name.clone(),
         McpServer::Sse(sse) => sse.name.clone(),
@@ -935,6 +957,10 @@ pub(super) fn factory_config_option_result(
 #[cfg(test)]
 #[path = "bot_delivery_tests.rs"]
 mod bot_delivery_tests;
+
+#[cfg(test)]
+#[path = "bot_mcp_filter_tests.rs"]
+mod bot_mcp_filter_tests;
 #[cfg(test)]
 #[path = "gates_tests.rs"]
 mod gates_tests;

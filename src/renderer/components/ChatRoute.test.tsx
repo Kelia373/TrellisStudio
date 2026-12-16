@@ -300,7 +300,7 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
     mockOpenHistorySession.mockResolvedValue(undefined)
     renderChatRoute('/c/s-restored')
     await vi.waitFor(() => {
-      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-restored')
+      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-restored', { deferAgent: true })
       expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-restored')
     })
   })
@@ -523,7 +523,7 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
     // mark alone must not suppress the FIRST run) and the tab is re-added;
     // the successful re-open then clears the stale mark.
     await vi.waitFor(() => {
-      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-b')
+      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-b', { deferAgent: true })
     })
     await vi.waitFor(() => {
       expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-b')
@@ -723,7 +723,7 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
       mockOpenHistorySession.mockResolvedValue(undefined)
       renderChatRoute('/c/s-a')
       expect(mockOpenInOwnProject).toHaveBeenCalledWith('s-a', 'ChatRoute')
-      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a')
+      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a', { deferAgent: true })
       expect(mockAddAgentChatTab).not.toHaveBeenCalled()
     })
 
@@ -733,7 +733,7 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
       })
       renderChatRoute('/c/s-a')
       await vi.waitFor(() => expect(mockOpenInOwnProject).toHaveBeenCalledWith('s-a', 'ChatRoute'))
-      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a')
+      expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a', { deferAgent: true })
       expect(mockAddAgentChatTab).not.toHaveBeenCalled()
     })
 
@@ -796,7 +796,7 @@ describe('ChatRoute tab activation (multi-project perf)', () => {
           return task
         })
         renderChatRoute('/c/s-a')
-        expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a')
+        expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a', { deferAgent: true })
 
         // The user picks project p2 while the chat still loads.
         activeProjectRef.current = 'p2'

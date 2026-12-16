@@ -13,7 +13,6 @@ import {
 } from '@/components/chat/agent-model-selector/use-agent-switch'
 import { newChatKind } from '@/components/shell/open-new-chat'
 import type { SessionId } from '@/lib/acp-api'
-import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { focusComposerWhenReady } from '@/lib/focus-composer'
 import { logFrontendError } from '@/lib/log-api'
 import {
@@ -24,6 +23,7 @@ import {
 } from '@/lib/no-project-chat'
 import { committedPaneProject } from '@/lib/pane-target'
 import { whenProjectSwitchSettled } from '@/lib/project-switch/status-store'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import {
   type AgentOptionsCacheEntry,
   ChatLaunchCancelledError,
@@ -206,9 +206,9 @@ export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewC
     request.projectId !== undefined
       ? request.projectId
       : useWorkspaceStore.getState().activeProjectId
-  const botSlug = botSlugFromWorkspaceId(targetWorkspaceId)
-  if (botSlug) {
-    const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === botSlug)
+  const target = parseWorkspaceTarget(targetWorkspaceId)
+  if (target.kind === 'bot') {
+    const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === target.slug)
     if (bot) {
       leaveQuickChatView(SOURCE)
       useBotWorkspaceStore.getState().openBotDraft(bot, request.paneId ?? undefined)

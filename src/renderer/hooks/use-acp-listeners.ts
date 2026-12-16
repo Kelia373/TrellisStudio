@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { startBotWatchSync } from '@/lib/bot-watch-sync'
 import { initAcpEventListeners } from '@/stores/acp-store'
 
 /**
@@ -9,7 +10,9 @@ import { initAcpEventListeners } from '@/stores/acp-store'
 export function useAcpListeners(): void {
   useEffect(() => {
     const teardown = initAcpEventListeners()
+    const stopBotsWatch = startBotWatchSync()
     return () => {
+      stopBotsWatch()
       teardown()
     }
   }, [])

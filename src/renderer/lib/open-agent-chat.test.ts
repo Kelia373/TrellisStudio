@@ -205,7 +205,7 @@ describe('openAgentChatInOwnProject', () => {
     expect(openAgentChatInOwnProject('s-bot', 'test')).toBe('opened')
     expect(wsRef.activeProjectId).toBe('bot:arch')
     expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-bot')
-    expect(mockOpenHistorySession).toHaveBeenCalledWith('s-bot')
+    expect(mockOpenHistorySession).toHaveBeenCalledWith('s-bot', { deferAgent: true })
   })
 
   it('rejects placing a bot chat into a project pane', () => {
@@ -350,7 +350,7 @@ describe('openAgentChatPlaced', () => {
   it('places the chat and starts loading its session when opened', () => {
     expect(openAgentChatPlaced('s-a', 'test', { paneId: 'pane-1', zone: 'center' })).toBe('opened')
     expect(mockAddAgentChatTab).toHaveBeenCalledWith('s-a', 'pane-1')
-    expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a')
+    expect(mockOpenHistorySession).toHaveBeenCalledWith('s-a', { deferAgent: true })
     expect(mockToastError).not.toHaveBeenCalled()
   })
 

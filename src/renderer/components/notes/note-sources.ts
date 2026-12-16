@@ -2,13 +2,13 @@ import { useEffect, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useShallow } from 'zustand/shallow'
 import { activeChatSessionIds } from '@/hooks/use-shell-unread-tracker'
-import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { logFrontendError } from '@/lib/log-api'
 import {
   type NoteSourceState,
   resolveNoteSource,
   type ThreadNote
 } from '@/lib/thread-notes/note-model'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { type ChatMessage, type LoadOlderResult, useAcpStore } from '@/stores/acp-store'
 import { isHistoryHeadLoaded } from '@/stores/acp-store/history-head'
 import { useThreadNotesStore } from '@/stores/thread-notes-store'
@@ -130,7 +130,8 @@ export function useActiveNotesChat(projectId: string): string | null {
       return [tab.sessionId, ...ids.filter((id) => id !== tab.sessionId)]
     })
   )
-  const botSlug = botSlugFromWorkspaceId(projectId)
+  const target = parseWorkspaceTarget(projectId)
+  const botSlug = target.kind === 'bot' ? target.slug : null
   return useAcpStore(
     (s) =>
       candidates.find((id) => {

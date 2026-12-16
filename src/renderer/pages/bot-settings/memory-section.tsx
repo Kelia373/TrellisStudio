@@ -1,28 +1,18 @@
 import { SettingsCard, SettingsGroup } from '@/components/settings/SettingsGroup'
 import { SettingsSection } from '@/components/settings/SettingsLayout'
-import { SettingsRow } from '@/components/settings/SettingsRow'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue
-} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { type BotMemoryTopic, MEMORY_MODE_LABEL, type MemoryMode } from '@/lib/bots-api'
+import type { BotMemoryTopic } from '@/lib/bots-api'
 import { cn } from '@/lib/utils'
 
 export interface BotMemorySectionProps {
-  memoryMode: MemoryMode
   memory: string
   topics: BotMemoryTopic[]
   topicName: string
   topicBody: string
   busy: boolean
-  onMemoryModeChange: (next: MemoryMode) => void
   onMemoryChange: (next: string) => void
   onSaveMemory: () => void
   onOpenTopic: (name: string) => void
@@ -33,13 +23,11 @@ export interface BotMemorySectionProps {
 }
 
 export function BotMemorySection({
-  memoryMode,
   memory,
   topics,
   topicName,
   topicBody,
   busy,
-  onMemoryModeChange,
   onMemoryChange,
   onSaveMemory,
   onOpenTopic,
@@ -52,31 +40,9 @@ export function BotMemorySection({
     <SettingsSection id="memory">
       <SettingsGroup
         title="Memory"
-        description="Choose how this bot remembers facts across sessions."
+        description="Troupe memory is always on: it keeps MEMORY.md and topic files in the bot folder."
       >
         <SettingsCard>
-          <SettingsRow
-            htmlFor="bot-settings-memory-mode"
-            label="Memory"
-            description="Troupe memory keeps MEMORY.md and topic files in the bot folder."
-          >
-            <Select
-              value={memoryMode}
-              onValueChange={(next) => onMemoryModeChange(next as MemoryMode)}
-              disabled={busy}
-            >
-              <SelectTrigger id="bot-settings-memory-mode" className="h-9 w-56">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(MEMORY_MODE_LABEL) as MemoryMode[]).map((mode) => (
-                  <SelectItem key={mode} value={mode}>
-                    {MEMORY_MODE_LABEL[mode]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </SettingsRow>
           <div className="space-y-2 p-4">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor="bot-settings-memory-md" className="text-xs font-mono">

@@ -79,7 +79,7 @@ describe('OlderChatsGroup', () => {
       sessionId: 'old',
       readOnly: true
     })
-    expect(openHistory).toHaveBeenCalledWith('old')
+    expect(openHistory).toHaveBeenCalledWith('old', { deferAgent: true })
   })
 
   it('confirms delete of the record and does not mention the folder being deleted', async () => {

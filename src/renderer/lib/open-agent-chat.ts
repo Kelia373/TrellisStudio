@@ -1,10 +1,10 @@
 import { toast } from 'sonner'
-import { botWorkspaceId } from '@/lib/bot-workspace'
 import { isBotWorkspaceOnScreen, leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView, noProjectChatKind, showNoProjectChat } from '@/lib/no-project-chat'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { releaseFocusNotOfProject } from '@/lib/release-stale-focus'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { sessionProjectId, useAcpStore } from '@/stores/acp-store'
 import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
@@ -103,8 +103,8 @@ export function openAgentChatInOwnProject(
       return 'opened'
     }
     if (bot) {
-      const activeWorkspace = useWorkspaceStore.getState().activeProjectId
-      const inThisBot = activeWorkspace === botWorkspaceId(bot.slug)
+      const activeTarget = parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId)
+      const inThisBot = activeTarget.kind === 'bot' && activeTarget.slug === bot.slug
       if (placement) {
         if (!inThisBot) {
           void logFrontendError({
@@ -235,7 +235,7 @@ export function openAgentChatPlaced(
       toast.error('Could not open that chat. Try again.')
     }
     try {
-      void useAcpStore.getState().openHistorySession(sessionId).catch(fail)
+      void useAcpStore.getState().openHistorySession(sessionId, { deferAgent: true }).catch(fail)
     } catch (error) {
       fail(error)
     }

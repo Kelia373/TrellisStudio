@@ -102,6 +102,6 @@ describe('CommandPalette Quick chats group', () => {
     fireEvent.click(within(quickGroup() as HTMLElement).getByRole('option'))
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(useQuickChatStore.getState().view).toEqual({ mode: 'chat', sessionId: 'q-new' })
-    expect(openHistory).toHaveBeenCalledWith('q-new')
+    expect(openHistory).toHaveBeenCalledWith('q-new', { deferAgent: true })
   })
 })

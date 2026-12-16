@@ -20,6 +20,7 @@
 mod allow;
 mod files;
 mod instructions;
+pub mod mcp;
 pub mod memory;
 mod slug;
 mod types;
@@ -28,6 +29,8 @@ mod types;
 mod allow_tests;
 #[cfg(test)]
 mod files_tests;
+#[cfg(test)]
+mod legacy_tests;
 #[cfg(test)]
 mod instructions_tests;
 #[cfg(test)]
@@ -104,6 +107,11 @@ pub enum BotError {
     FileNotAllowed(String),
     /// The file is larger than [`MAX_FILE_BYTES`].
     TooLarge,
+    /// A file write carried an expected revision that no longer matches disk.
+    Conflict(String),
+    /// Resolving the bot's effective skill list failed (for example a
+    /// relative project root or an unreadable home directory).
+    Skills(String),
     Io(String),
 }
 
@@ -118,6 +126,8 @@ impl BotError {
             Self::InvalidInput(_) => "BOT_INVALID_INPUT",
             Self::FileNotAllowed(_) => "BOT_FILE_NOT_ALLOWED",
             Self::TooLarge => "BOT_FILE_TOO_LARGE",
+            Self::Conflict(_) => "BOT_FILE_CONFLICT",
+            Self::Skills(_) => "BOT_SKILLS_FAILED",
             Self::Io(_) => "BOT_IO_FAILED",
         }
     }
@@ -134,7 +144,7 @@ impl BotError {
             Self::InvalidInput(detail) => detail.clone(),
             Self::FileNotAllowed(target) => format!("{target} is not a file a bot has"),
             Self::TooLarge => format!("a bot file may hold at most {MAX_FILE_BYTES} bytes"),
-            Self::Io(detail) => detail.clone(),
+            Self::Conflict(detail) | Self::Skills(detail) | Self::Io(detail) => detail.clone(),
         }
     }
 }
@@ -331,17 +341,30 @@ impl Bots {
 
     /// Write one of a bot's files, atomically. `USER.md` ignores `slug`.
     pub fn write_file(&self, slug: &str, target: &str, content: &str) -> Result<BotFile, BotError> {
+        self.write_file_checked(slug, target, content, None)
+    }
+
+    /// Write one of a bot's files only when `expected_revision` is still the
+    /// current revision fingerprint (`None` keeps the old unconditional write).
+    /// A mismatch is [`BotError::Conflict`] and leaves the file unchanged.
+    pub fn write_file_checked(
+        &self,
+        slug: &str,
+        target: &str,
+        content: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<BotFile, BotError> {
         let target = FileTarget::parse(target)?;
         if target.is_global() {
             fs::create_dir_all(&self.root)?;
-            return files::write(&self.root, &target, content);
+            return files::write_checked(&self.root, &target, content, expected_revision);
         }
         let slug = BotSlug::parse(slug.trim())?;
         let dir = self.dir(&slug);
         if !dir.is_dir() {
             return Err(BotError::NotFound(slug.to_string()));
         }
-        let written = files::write(&dir, &target, content)?;
+        let written = files::write_checked(&dir, &target, content, expected_revision)?;
         log::info!(
             "[bots] wrote {} ({} bytes) for {slug}",
             written.target,
@@ -362,11 +385,41 @@ impl Bots {
 
     /// What a session bound to this bot would carry as standing instructions.
     pub fn preview(&self, slug: &str) -> Result<InjectionPreview, BotError> {
+        self.preview_with_project(slug, None)
+    }
+
+    /// Preview with the mounted project whose skills take part in the bot's
+    /// effective skill index.
+    pub fn preview_with_project(
+        &self,
+        slug: &str,
+        project_root: Option<&str>,
+    ) -> Result<InjectionPreview, BotError> {
         let slug = BotSlug::parse(slug.trim())?;
         let dir = self.dir(&slug);
         let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
         let user_md = files::read(&self.root, &FileTarget::User)?.content;
-        instructions::compile(&dir, &meta, Some(&user_md))
+        instructions::compile(&dir, &meta, Some(&user_md), project_root)
+    }
+
+    /// The bot's effective skills: private skills plus the shared pool the bot
+    /// selects (`inherit` = all, `isolated` = the checked subset), with the
+    /// mounted project overriding same-named global skills.
+    pub fn effective_skills(
+        &self,
+        slug: &str,
+        project_root: Option<&str>,
+    ) -> Result<Vec<crate::skills::AgentSkillSummary>, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
+        crate::skills::resolve_bot_skills(
+            &dir,
+            meta.skill_mode,
+            &meta.skill_names,
+            project_root,
+        )
+        .map_err(BotError::Skills)
     }
 
     /// The package a session bound to this bot runs with.
@@ -412,12 +465,32 @@ impl Bots {
         Ok(written)
     }
 
+    /// The folder a chat with this bot starts in when the caller names none,
+    /// or the bot's own folder when the manifest names none.
+    pub fn default_working_dir(&self, slug: &str) -> Result<String, BotError> {
+        let slug = BotSlug::parse(slug.trim())?;
+        let dir = self.dir(&slug);
+        let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
+        Ok(meta
+            .default_working_dir
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| dir.display().to_string()))
+    }
+
     pub fn session_package(&self, slug: &str) -> Result<SessionPackage, BotError> {
+        self.session_package_with_project(slug, None)
+    }
+
+    pub fn session_package_with_project(
+        &self,
+        slug: &str,
+        project_root: Option<&str>,
+    ) -> Result<SessionPackage, BotError> {
         let slug = BotSlug::parse(slug.trim())?;
         let dir = self.dir(&slug);
         let meta = read_meta(&dir).ok_or_else(|| BotError::NotFound(slug.to_string()))?;
         let user_md = files::read(&self.root, &FileTarget::User)?.content;
-        let preview = instructions::compile(&dir, &meta, Some(&user_md))?;
+        let preview = instructions::compile(&dir, &meta, Some(&user_md), project_root)?;
         Ok(SessionPackage {
             slug: slug.to_string(),
             name: meta.name.clone(),
@@ -435,6 +508,19 @@ impl Bots {
     fn dir(&self, slug: &BotSlug) -> PathBuf {
         self.root.join(slug.as_str())
     }
+}
+
+/// Whether saving a bot changed the identity of its OpenCode runtime: the
+/// engine binding (provider/model/thought level), the MCP posture/list, or the
+/// extra CLI flags. Only these changes require stopping the old live process.
+#[must_use]
+pub fn runtime_identity_changed(before: &BotView, after: &BotView) -> bool {
+    let left = &before.meta;
+    let right = &after.meta;
+    left.engine_binding != right.engine_binding
+        || left.mcp_mode != right.mcp_mode
+        || left.mcp_server_ids != right.mcp_server_ids
+        || left.extra_args != right.extra_args
 }
 
 /// `bot.json` of one bot, or `None` when it is missing or unreadable.

@@ -1767,5 +1767,39 @@ describe('acp-store', () => {
       await useAcpStore.getState().openHistorySession('s-open')
       expect(useAcpStore.getState().sessions['s-open'].title).toBe('z [DURATION:15]')
     })
+
+    it('deferred history open renders persisted messages without invoking the agent', async () => {
+      const { loadSessionPayload } = await import('@/lib/acp-history-persistence')
+      ;(loadSessionPayload as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        metadata: {
+          id: 's-lazy',
+          agentId: 'agent-sleeping',
+          agentConfigId: 'cfg-dev',
+          title: 'Reaped chat',
+          cwd: '/work',
+          projectId: 'p1',
+          createdAt: 1,
+          lastActivityAt: 2,
+          messageCount: 1,
+          status: 'closed'
+        },
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            blocks: [{ type: 'text', text: 'old message' }],
+            streaming: false,
+            timestamp: 1
+          }
+        ]
+      })
+      await useAcpStore.getState().openHistorySession('s-lazy', { deferAgent: true })
+      const state = useAcpStore.getState()
+      expect(state.messages['s-lazy']).toHaveLength(1)
+      expect(state.sessions['s-lazy'].status).toBe('closed')
+      expect(state.sessions['s-lazy'].deferredWake).toBe(true)
+      expect(invoke).not.toHaveBeenCalled()
+      expect(state.openingHistoryIds['s-lazy']).toBeUndefined()
+    })
   })
 })

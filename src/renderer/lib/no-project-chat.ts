@@ -109,7 +109,7 @@ export function openNoProjectHistoryChat(
   showNoProjectChat(sessionId, kind, source)
   void useAcpStore
     .getState()
-    .openHistorySession(sessionId)
+    .openHistorySession(sessionId, { deferAgent: true })
     .catch((error: unknown) => {
       void logFrontendError({
         level: 'warn',

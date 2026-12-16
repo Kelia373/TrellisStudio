@@ -3,7 +3,7 @@ import { BotChatsPanel } from '@/components/bots/BotChatsPanel'
 import { BotConnectorsPanel } from '@/components/bots/BotConnectorsPanel'
 import { BotHomePanel } from '@/components/bots/BotHomePanel'
 import { ShellSkeleton } from '@/layouts/workspace-layout/ShellSkeleton'
-import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
+import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
 import { useColumnTab } from '@/stores/shell-layout-store'
 import type { Project } from '@/types/project'
 import { ChangesPanel } from './ChangesPanel'
@@ -36,7 +36,9 @@ interface SidePanelColumnProps {
  */
 export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.JSX.Element {
   const projectId = activeProject.id
-  const botSlug = botSlugFromWorkspaceId(projectId)
+  const target = parseWorkspaceTarget(projectId)
+  const botSlug = target.kind === 'bot' ? target.slug : null
+  const capabilities = resolveWorkspaceCapabilities(target, { project: activeProject })
   const { cwd } = useColumnWorkingCopy(activeProject)
   // A view that does not exist in this workspace (Git/GitHub in a bot, or a
   // bot-only view in a project) resolves to Explorer instead of a blank panel.
@@ -49,8 +51,10 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
           <FileExplorer />
         </Suspense>
       )}
-      {selected === 'changes' && !botSlug && <ChangesPanel cwd={cwd} isVisible />}
-      {selected === 'github' && !botSlug && (
+      {selected === 'changes' && capabilities.sideViews.includes('changes') && (
+        <ChangesPanel cwd={cwd} isVisible />
+      )}
+      {selected === 'github' && capabilities.sideViews.includes('github') && (
         <>
           <SidePanelHeader title="GitHub" />
           <Suspense fallback={<ShellSkeleton />}>
@@ -63,9 +67,15 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
           <NotesPanel projectId={projectId} />
         </Suspense>
       )}
-      {selected === 'home' && botSlug && <BotHomePanel botSlug={botSlug} />}
-      {selected === 'connectors' && botSlug && <BotConnectorsPanel botSlug={botSlug} />}
-      {selected === 'chats' && botSlug && <BotChatsPanel botSlug={botSlug} />}
+      {selected === 'home' && botSlug && capabilities.sideViews.includes('home') && (
+        <BotHomePanel botSlug={botSlug} />
+      )}
+      {selected === 'connectors' && botSlug && capabilities.sideViews.includes('connectors') && (
+        <BotConnectorsPanel botSlug={botSlug} />
+      )}
+      {selected === 'chats' && botSlug && capabilities.sideViews.includes('chats') && (
+        <BotChatsPanel botSlug={botSlug} />
+      )}
     </div>
   )
 }
