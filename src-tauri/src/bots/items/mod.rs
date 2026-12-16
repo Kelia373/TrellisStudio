@@ -10,6 +10,7 @@ mod store;
 mod types;
 
 pub use store::{BotItems, DB_FILE_NAME};
+pub(crate) use store::{open_shared_db, open_shared_in_memory};
 pub use types::{
     AnswerRequest, BotItem, BotItemDetail, BotItemEvent, CreateItemRequest, ItemAsk,
     ItemAuthorKind, ItemError, ItemEventKind, ItemLink, ItemStatus, SetStatusRequest,

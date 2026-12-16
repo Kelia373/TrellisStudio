@@ -1255,6 +1255,91 @@ impl SessionPersistence {
         Ok(changed)
     }
 
+    /// Mark every task session linked to `item:<item_id>` for `slug` as
+    /// archived at `now_ms` (read-only replay). Returns the affected session
+    /// ids; a second call is an empty success.
+    pub async fn archive_task_sessions(
+        &self,
+        slug: &str,
+        item_id: &str,
+        now_ms: u64,
+    ) -> Result<Vec<String>> {
+        let registration = self.inner.registration_lock.lock().await;
+        let ref_id = format!("item:{item_id}");
+        let targets: Vec<(String, Arc<Mutex<SessionMetadata>>)> = {
+            let catalog = self.inner.catalog.lock();
+            catalog
+                .iter()
+                .filter(|(_, entry)| {
+                    let metadata = entry.lock();
+                    metadata.bot_session_kind
+                        == Some(crate::acp::session_persistence::BotSessionKind::Task)
+                        && metadata.ref_id.as_deref() == Some(ref_id.as_str())
+                        && metadata.archived_at.is_none()
+                })
+                .map(|(session_id, entry)| (session_id.clone(), Arc::clone(entry)))
+                .collect()
+        };
+        let mut changed = Vec::new();
+        for (session_id, entry) in targets {
+            let previous = {
+                let mut metadata = entry.lock();
+                if metadata.bot_session_kind
+                    != Some(crate::acp::session_persistence::BotSessionKind::Task)
+                    || metadata.ref_id.as_deref() != Some(ref_id.as_str())
+                    || metadata.archived_at.is_some()
+                {
+                    continue;
+                }
+                let previous = metadata.archived_at;
+                metadata.archived_at = Some(now_ms);
+                previous
+            };
+            let write_error = match self.runtime(&session_id) {
+                Ok(runtime) => {
+                    if self
+                        .send_command(&runtime, &session_id, WriterCommand::PersistMetadata)
+                        .is_err()
+                    {
+                        self.persist_mark_inline(&session_id, &entry)
+                    } else {
+                        let (tx, rx) = oneshot::channel();
+                        if self
+                            .send_command(&runtime, &session_id, WriterCommand::Flush(tx))
+                            .is_err()
+                        {
+                            self.persist_mark_inline(&session_id, &entry)
+                        } else {
+                            match rx.await {
+                                Ok(Ok(())) => None,
+                                Ok(Err(_)) | Err(_) => {
+                                    self.persist_mark_inline(&session_id, &entry)
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => self.persist_mark_inline(&session_id, &entry),
+            };
+            if let Some(error) = write_error {
+                let mut metadata = entry.lock();
+                metadata.archived_at = previous;
+                return Err(error);
+            }
+            changed.push(session_id);
+        }
+        drop(registration);
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        self.persist_index().await?;
+        log::info!(
+            "[acp-history] archived {} task session(s) for {slug} item {item_id}",
+            changed.len()
+        );
+        Ok(changed)
+    }
+
     /// Stamp `session_id`'s metadata + index entry as the continuation of
     /// `continued_from` — set on the NEW session an in-chat agent switch
     /// creates (the `agent_switch` marker's `newSessionId`). The marker on

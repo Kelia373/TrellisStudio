@@ -8,11 +8,13 @@
 import type { Automation, AutomationRun } from '@shared/types/automation.types'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { ChatMessage } from '@/components/chat/ChatMessage'
 import { AlertTriangle, CircleCheck, ListChecks, Zap } from '@/components/icons'
 import { SidePanelHeader } from '@/components/shell/SidePanelHeader'
 import { Button } from '@/components/ui/button'
 import { PANEL_FIELD_CLASS } from '@/components/ui/panel-styles'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
+import { loadSessionPayload } from '@/lib/acp-history-persistence'
 import {
   createBotAutomation,
   listAutomationRuns,
@@ -30,7 +32,9 @@ import {
   doneBotItem,
   getBotItem
 } from '@/lib/bot-items-api'
+import { type BotMail, getBotMailThread, listBotMail } from '@/lib/bot-mail-api'
 import { cn } from '@/lib/utils'
+import type { ChatMessage as ChatMessageType } from '@/stores/acp-store'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 
@@ -45,6 +49,10 @@ export interface BotHomeItem {
   doneMeans?: string
   closedAt?: number | null
   events?: readonly BotHomeEvent[]
+  /** Peer mail messages linked to this item. */
+  mails?: readonly BotMail[]
+  /** Linked task session id (`item:<id>` ref) for read-only replay. */
+  taskSessionId?: string | null
 }
 
 export interface BotHomeEvent {
@@ -73,6 +81,10 @@ export interface BotHomeAutomationRun {
   detail?: string | null
   finishedAt?: number | null
 }
+
+export type BotHomeReplay =
+  | { kind: 'mail'; title: string; mails: readonly BotMail[] }
+  | { kind: 'session'; title: string; messages: readonly ChatMessageType[] }
 
 /** What the presentational Home panel renders. */
 export interface BotHomePanelData {
@@ -168,6 +180,117 @@ function eventLine(event: BotHomeEvent): string {
   return `${label}: ${event.body}`
 }
 
+function ItemLinks({
+  item,
+  onOpenMailThread,
+  onOpenTaskSession
+}: {
+  item: BotHomeItem
+  onOpenMailThread?: (mail: BotMail) => void
+  onOpenTaskSession?: (sessionId: string) => void
+}): React.JSX.Element | null {
+  const mails = item.mails ?? []
+  if (mails.length === 0 && !item.taskSessionId) return null
+  return (
+    <div
+      data-testid={`bot-home-item-collab-${item.id}`}
+      className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2"
+    >
+      {mails.map((mail) => (
+        <button
+          key={mail.id}
+          type="button"
+          data-testid={`bot-home-mail-capsule-${mail.id}`}
+          onClick={() => onOpenMailThread?.(mail)}
+          className="inline-flex max-w-full items-center gap-1 rounded-full border-[0.5px] border-border bg-background px-2 py-0.5 text-left text-2xs text-secondary-foreground transition-colors hover:bg-foreground/[0.04]"
+        >
+          <span className="truncate">
+            {mail.fromBotSlug} → {mail.toBotSlug}: {mail.subject}
+          </span>
+          <span
+            className={
+              mail.msgType === 'nack'
+                ? 'shrink-0 font-medium text-destructive'
+                : 'shrink-0 text-muted-foreground'
+            }
+          >
+            {mail.msgType}
+          </span>
+        </button>
+      ))}
+      {item.taskSessionId ? (
+        <button
+          type="button"
+          data-testid={`bot-home-task-session-${item.id}`}
+          onClick={() => onOpenTaskSession?.(item.taskSessionId ?? '')}
+          className="inline-flex items-center gap-1 rounded-full border-[0.5px] border-border bg-background px-2 py-0.5 text-2xs text-secondary-foreground transition-colors hover:bg-foreground/[0.04]"
+        >
+          Task session
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+function mailToChatMessage(mail: BotMail, index: number): ChatMessageType {
+  const text = `${mail.fromBotSlug} → ${mail.toBotSlug} · ${mail.msgType} · ${mail.subject}\n\n${mail.body}`
+  return {
+    id: `peer-mail-${mail.id}`,
+    role: 'agent',
+    blocks: [{ type: 'text', text }],
+    streaming: false,
+    timestamp: mail.createdAt,
+    seq: index + 1
+  }
+}
+
+function ReplayDrawer({
+  replay,
+  onClose
+}: {
+  replay: BotHomeReplay
+  onClose: () => void
+}): React.JSX.Element {
+  const messages =
+    replay.kind === 'mail'
+      ? replay.mails.map((mail, index) => ({
+          key: mail.id,
+          message: mailToChatMessage(mail, index)
+        }))
+      : replay.messages.map((message) => ({ key: message.id, message }))
+  return (
+    <aside
+      data-testid="bot-home-replay"
+      role="dialog"
+      aria-label="Read-only replay"
+      className="absolute inset-y-0 right-0 z-30 flex w-[min(24rem,100%)] flex-col border-l border-border bg-card shadow-xl"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <div className="flex min-w-0 flex-col">
+          <span className="truncate text-xs font-medium text-foreground">{replay.title}</span>
+          <span className="text-2xs text-muted-foreground">Read-only replay</span>
+        </div>
+        <Button size="xs" variant="ghost" aria-label="Close replay" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2">
+        {messages.length === 0 ? (
+          <p className="m-auto max-w-[16rem] text-center text-xs text-muted-foreground">
+            No replay messages yet.
+          </p>
+        ) : (
+          messages.map(({ key, message }) => (
+            <div key={key} data-testid={`bot-home-replay-message-${key}`}>
+              <ChatMessage message={message} showHeader={false} animateEnter={false} />
+            </div>
+          ))
+        )}
+      </div>
+    </aside>
+  )
+}
+
 function HomeSection({
   id,
   title,
@@ -218,6 +341,10 @@ export interface BotHomePanelViewProps {
   onToggleAutomation?: (automation: BotHomeAutomation) => void
   onRunAutomation?: (automation: BotHomeAutomation) => void
   onCreateAutomation?: (name: string) => void
+  onOpenMailThread?: (mail: BotMail) => void
+  onOpenTaskSession?: (sessionId: string) => void
+  replay?: BotHomeReplay | null
+  onCloseReplay?: () => void
   busy?: boolean
 }
 
@@ -230,6 +357,8 @@ interface ItemCardProps {
   onDone?: BotHomePanelViewProps['onDone']
   onCancel?: BotHomePanelViewProps['onCancel']
   onExpand?: BotHomePanelViewProps['onExpand']
+  onOpenMailThread?: BotHomePanelViewProps['onOpenMailThread']
+  onOpenTaskSession?: BotHomePanelViewProps['onOpenTaskSession']
 }
 
 function ItemCard({
@@ -240,7 +369,9 @@ function ItemCard({
   onComment,
   onDone,
   onCancel,
-  onExpand
+  onExpand,
+  onOpenMailThread,
+  onOpenTaskSession
 }: ItemCardProps): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const [comment, setComment] = useState('')
@@ -300,6 +431,11 @@ function ItemCard({
             Reply
           </Button>
         </form>
+        <ItemLinks
+          item={item}
+          onOpenMailThread={onOpenMailThread}
+          onOpenTaskSession={onOpenTaskSession}
+        />
       </div>
     )
   }
@@ -379,6 +515,11 @@ function ItemCard({
             </Button>
           </div>
         ) : null}
+        <ItemLinks
+          item={item}
+          onOpenMailThread={onOpenMailThread}
+          onOpenTaskSession={onOpenTaskSession}
+        />
       </div>
     </details>
   )
@@ -395,10 +536,34 @@ export function BotHomePanelView({
   onToggleAutomation,
   onRunAutomation,
   onCreateAutomation,
+  onOpenMailThread,
+  onOpenTaskSession,
+  replay,
+  onCloseReplay,
   busy,
   botName
 }: BotHomePanelViewProps & { botName?: string }): React.JSX.Element {
   const [newName, setNewName] = useState('New automation')
+  const [fallbackReplay, setFallbackReplay] = useState<BotHomeReplay | null>(null)
+  const activeReplay = replay ?? fallbackReplay
+  const openMail = (mail: BotMail): void => {
+    if (onOpenMailThread) {
+      onOpenMailThread(mail)
+      return
+    }
+    setFallbackReplay({ kind: 'mail', title: mail.subject, mails: [mail] })
+  }
+  const openTask = (sessionId: string): void => {
+    if (onOpenTaskSession) {
+      onOpenTaskSession(sessionId)
+      return
+    }
+    setFallbackReplay({ kind: 'session', title: 'Task session', messages: [] })
+  }
+  const closeReplay = (): void => {
+    if (onCloseReplay) onCloseReplay()
+    else setFallbackReplay(null)
+  }
   const automationRuns = data.automationRuns ?? []
   const highlightedRuns = automationRuns.filter(
     (run) => run.status !== 'succeeded' && run.status !== 'skipped'
@@ -407,7 +572,7 @@ export function BotHomePanelView({
     (run) => run.status === 'succeeded' || run.status === 'skipped'
   )
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="bot-home-panel">
+    <div className="relative flex h-full min-h-0 flex-col" data-testid="bot-home-panel">
       <SidePanelHeader title="Home" />
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         <HomeSection
@@ -422,7 +587,15 @@ export function BotHomePanelView({
           }
         >
           {data.needsYou.map((item) => (
-            <ItemCard key={item.id} item={item} needsYou busy={busy} onAnswer={onAnswer} />
+            <ItemCard
+              key={item.id}
+              item={item}
+              needsYou
+              busy={busy}
+              onAnswer={onAnswer}
+              onOpenMailThread={openMail}
+              onOpenTaskSession={openTask}
+            />
           ))}
         </HomeSection>
         <HomeSection
@@ -443,6 +616,8 @@ export function BotHomePanelView({
               onDone={onDone}
               onCancel={onCancel}
               onExpand={onExpand}
+              onOpenMailThread={openMail}
+              onOpenTaskSession={openTask}
             />
           ))}
         </HomeSection>
@@ -456,7 +631,14 @@ export function BotHomePanelView({
           }
         >
           {data.closed.map((item) => (
-            <ItemCard key={item.id} item={item} busy={busy} onExpand={onExpand} />
+            <ItemCard
+              key={item.id}
+              item={item}
+              busy={busy}
+              onExpand={onExpand}
+              onOpenMailThread={openMail}
+              onOpenTaskSession={openTask}
+            />
           ))}
         </HomeSection>
         <HomeSection
@@ -557,11 +739,17 @@ export function BotHomePanelView({
           ) : null}
         </HomeSection>
       </div>
+      {activeReplay ? <ReplayDrawer replay={activeReplay} onClose={closeReplay} /> : null}
     </div>
   )
 }
 
-function toViewItem(item: BotItem, events?: readonly BotHomeEvent[]): BotHomeItem {
+function toViewItem(
+  item: BotItem,
+  events?: readonly BotHomeEvent[],
+  mails?: readonly BotMail[],
+  taskSessionId?: string | null
+): BotHomeItem {
   return {
     id: item.id,
     title: item.title,
@@ -572,7 +760,9 @@ function toViewItem(item: BotItem, events?: readonly BotHomeEvent[]): BotHomeIte
     pendingAsk: askFor(item),
     doneMeans: item.doneMeans,
     closedAt: item.closedAt ?? null,
-    events
+    events,
+    mails,
+    taskSessionId
   }
 }
 
@@ -600,8 +790,34 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const [automations, setAutomations] = useState<Automation[]>([])
   const [recentRuns, setRecentRuns] = useState<RecentAutomationRun[]>([])
+  const [mails, setMails] = useState<BotMail[]>([])
+  const [replay, setReplay] = useState<BotHomeReplay | null>(null)
   const [eventsById, setEventsById] = useState<Record<string, BotHomeEvent[]>>({})
   const [busy, setBusy] = useState(false)
+
+  const loadMails = useCallback(async () => {
+    const result = await listBotMail(botSlug)
+    if (result.ok && result.data) setMails(result.data)
+  }, [botSlug])
+
+  const openMailThread = useCallback(
+    async (mail: BotMail) => {
+      const result = await getBotMailThread(botSlug, mail.threadId)
+      const thread = result.ok ? result.data : undefined
+      setReplay({ kind: 'mail', title: mail.subject, mails: thread?.messages ?? [mail] })
+    },
+    [botSlug]
+  )
+
+  const openTaskSession = useCallback(async (sessionId: string) => {
+    setReplay({ kind: 'session', title: 'Task session', messages: [] })
+    try {
+      const payload = await loadSessionPayload(sessionId)
+      setReplay({ kind: 'session', title: 'Task session', messages: payload?.messages ?? [] })
+    } catch {
+      setReplay({ kind: 'session', title: 'Task session', messages: [] })
+    }
+  }, [])
 
   const loadAutomations = useCallback(async () => {
     const result = await listBotAutomations(botSlug)
@@ -642,6 +858,11 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
   }, [botSlug, refresh])
 
   useEffect(() => {
+    void items
+    void loadMails()
+  }, [loadMails, items])
+
+  useEffect(() => {
     void loadAutomations()
     return onAutomationChanged(() => {
       void refresh(botSlug, true)
@@ -678,7 +899,26 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
 
   const data = useMemo<BotHomePanelData>(() => {
     const list = items ?? []
-    const view = (item: BotItem): BotHomeItem => toViewItem(item, eventsById[item.id])
+    const mailsByItem = new Map<string, BotMail[]>()
+    for (const mail of mails) {
+      if (!mail.itemId) continue
+      const bucket = mailsByItem.get(mail.itemId) ?? []
+      bucket.push(mail)
+      mailsByItem.set(mail.itemId, bucket)
+    }
+    const taskByItem = new Map<string, string>()
+    for (const entry of sessionIndex as readonly SessionIndexEntry[]) {
+      if (entry.botSlug !== botSlug || entry.botSessionKind !== 'task') continue
+      if (!entry.refId?.startsWith('item:')) continue
+      taskByItem.set(entry.refId.slice(5), entry.id)
+    }
+    const view = (item: BotItem): BotHomeItem =>
+      toViewItem(
+        item,
+        eventsById[item.id],
+        mailsByItem.get(item.id),
+        taskByItem.get(item.id) ?? null
+      )
     const runsById = new Map<string, BotHomeAutomationRun>()
     for (const entry of sessionIndex as readonly SessionIndexEntry[]) {
       if (entry.botSlug !== botSlug || entry.botSessionKind !== 'automation') continue
@@ -726,12 +966,16 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
       })),
       automationRuns
     }
-  }, [items, eventsById, automations, recentRuns, sessionIndex, botSlug])
+  }, [items, eventsById, automations, recentRuns, sessionIndex, botSlug, mails])
 
   return (
     <BotHomePanelView
       data={data}
       busy={busy}
+      replay={replay}
+      onCloseReplay={() => setReplay(null)}
+      onOpenMailThread={(mail) => void openMailThread(mail)}
+      onOpenTaskSession={(sessionId) => void openTaskSession(sessionId)}
       onAnswer={(item, input) => void run(() => answerBotItem(botSlug, item.id, input))}
       onComment={(item, body) => void run(() => commentBotItem(botSlug, item.id, body))}
       onDone={(item) => void run(() => doneBotItem(botSlug, item.id))}

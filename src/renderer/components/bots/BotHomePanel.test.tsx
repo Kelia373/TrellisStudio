@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { itemApi, automationApi } = vi.hoisted(() => ({
+const { itemApi, automationApi, mailApi } = vi.hoisted(() => ({
   itemApi: {
     answerBotItem: vi.fn(async () => ({ ok: true, data: {} })),
     cancelBotItem: vi.fn(async () => ({ ok: true, data: {} })),
@@ -42,6 +42,13 @@ const { itemApi, automationApi } = vi.hoisted(() => ({
     onAutomationChanged: vi.fn(() => () => {}),
     runAutomationNow: vi.fn(async () => ({ success: true, data: { id: 'run-1' } })),
     setAutomationEnabled: vi.fn(async () => ({ success: true, data: undefined }))
+  },
+  mailApi: {
+    listBotMail: vi.fn(async () => ({ ok: true, data: [] })),
+    getBotMailThread: vi.fn(async () => ({
+      ok: true,
+      data: { threadId: 'thread-1', messages: [] }
+    }))
   }
 }))
 
@@ -54,6 +61,10 @@ vi.mock('@/lib/automation-api', async () => {
     await vi.importActual<typeof import('@/lib/automation-api')>('@/lib/automation-api')
   return { ...actual, ...automationApi }
 })
+vi.mock('@/lib/bot-mail-api', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/bot-mail-api')>('@/lib/bot-mail-api')
+  return { ...actual, ...mailApi }
+})
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 import { BotHomePanel, type BotHomePanelData, BotHomePanelView } from './BotHomePanel'
@@ -62,6 +73,11 @@ beforeEach(() => {
   itemApi.listBotItems.mockResolvedValue({ ok: true, data: [] })
   automationApi.listBotAutomations.mockResolvedValue({ success: true, data: [] })
   automationApi.listAutomationRuns.mockResolvedValue({ success: true, data: [] })
+  mailApi.listBotMail.mockResolvedValue({ ok: true, data: [] })
+  mailApi.getBotMailThread.mockResolvedValue({
+    ok: true,
+    data: { threadId: 'thread-1', messages: [] }
+  })
 })
 
 afterEach(() => {
@@ -331,5 +347,89 @@ describe('BotHomePanel', () => {
     const run = await screen.findByTestId('bot-home-run-run-1')
     expect(run).toHaveAttribute('data-status', 'needs_you')
     expect(run).toHaveAttribute('data-attention', 'true')
+  })
+
+  it('renders peer mail capsules and opens read-only replay', () => {
+    const data: BotHomePanelData = {
+      needsYou: [],
+      active: [
+        {
+          id: 'active-1',
+          title: 'Review build',
+          status: 'in_progress',
+          mails: [
+            {
+              id: 'mail-1',
+              threadId: 'thread-1',
+              itemId: 'active-1',
+              fromBotSlug: 'arch',
+              toBotSlug: 'writer',
+              msgType: 'handoff',
+              subject: 'Review build',
+              body: 'Please review the diff.',
+              hopCount: 1,
+              status: 'delivered',
+              createdAt: 1,
+              updatedAt: 1,
+              diffOnly: false
+            }
+          ],
+          taskSessionId: 'task-session-1'
+        }
+      ],
+      closed: [],
+      automations: []
+    }
+    const onOpenMailThread = vi.fn()
+    const onOpenTaskSession = vi.fn()
+    render(
+      <BotHomePanelView
+        data={data}
+        onOpenMailThread={onOpenMailThread}
+        onOpenTaskSession={onOpenTaskSession}
+      />
+    )
+    const capsule = screen.getByTestId('bot-home-mail-capsule-mail-1')
+    expect(capsule).toHaveTextContent('arch → writer: Review build')
+    fireEvent.click(capsule)
+    expect(onOpenMailThread).toHaveBeenCalledWith(data.active[0].mails?.[0])
+    fireEvent.click(screen.getByTestId('bot-home-task-session-active-1'))
+    expect(onOpenTaskSession).toHaveBeenCalledWith('task-session-1')
+  })
+
+  it('shows a read-only replay drawer for a peer mail capsule', () => {
+    const data: BotHomePanelData = {
+      needsYou: [],
+      active: [
+        {
+          id: 'active-1',
+          title: 'Review build',
+          status: 'in_progress',
+          mails: [
+            {
+              id: 'mail-1',
+              threadId: 'thread-1',
+              itemId: 'active-1',
+              fromBotSlug: 'arch',
+              toBotSlug: 'writer',
+              msgType: 'handoff',
+              subject: 'Review build',
+              body: 'Please review the diff.',
+              hopCount: 1,
+              status: 'delivered',
+              createdAt: 1,
+              updatedAt: 1,
+              diffOnly: false
+            }
+          ]
+        }
+      ],
+      closed: [],
+      automations: []
+    }
+    render(<BotHomePanelView data={data} />)
+    fireEvent.click(screen.getByTestId('bot-home-mail-capsule-mail-1'))
+    expect(screen.getByTestId('bot-home-replay')).toBeInTheDocument()
+    expect(screen.getByText(/Please review the diff\./)).toBeInTheDocument()
   })
 })

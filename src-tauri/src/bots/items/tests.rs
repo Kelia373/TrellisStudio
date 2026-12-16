@@ -59,7 +59,7 @@ fn schema_upgrades_cleanly_and_reopens() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     assert_eq!(reopened.list("arch", None).unwrap().len(), 1);
     let db = rusqlite::Connection::open(&path).unwrap();
     let mut stmt = db.prepare("PRAGMA table_info(bot_item)").unwrap();
@@ -71,6 +71,38 @@ fn schema_upgrades_cleanly_and_reopens() {
     for reserved in ["group_id", "parent_item_id", "locked_bot_slug"] {
         assert!(columns.iter().any(|column| column == reserved), "missing {reserved}");
     }
+    let mut mail_columns = db.prepare("PRAGMA table_info(bot_mail)").unwrap();
+    let mail_names: Vec<String> = mail_columns
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect();
+    for column in [
+        "id",
+        "thread_id",
+        "item_id",
+        "from_bot_slug",
+        "to_bot_slug",
+        "msg_type",
+        "subject",
+        "body",
+        "reply_to_id",
+        "hop_count",
+        "status",
+        "session_id",
+        "created_at",
+        "updated_at",
+    ] {
+        assert!(mail_names.iter().any(|name| name == column), "missing bot_mail.{column}");
+    }
+    let queue_exists: String = db
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='bot_dispatch_queue'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(queue_exists, "bot_dispatch_queue");
 }
 
 #[test]

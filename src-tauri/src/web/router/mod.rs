@@ -307,6 +307,18 @@ pub fn router(
             "/bots/{slug}/items/{id}/cancel",
             post(crate::web::bot_items_api::cancel),
         )
+        .route(
+            "/bots/{slug}/mail",
+            get(crate::web::bot_mail_api::list),
+        )
+        .route(
+            "/bots/{slug}/mail/threads/{thread_id}",
+            get(crate::web::bot_mail_api::thread),
+        )
+        .route(
+            "/bots/{slug}/mail/{id}",
+            get(crate::web::bot_mail_api::get_one),
+        )
         // Secret vault writes and the configured/not-configured check. Names
         // and booleans only — a value never crosses this route.
         .route("/secrets/configured", post(secrets_api::configured))
@@ -727,6 +739,18 @@ pub fn router_with_static(
         .route(
             "/bots/{slug}/items/{id}/cancel",
             post(crate::web::bot_items_api::cancel),
+        )
+        .route(
+            "/bots/{slug}/mail",
+            get(crate::web::bot_mail_api::list),
+        )
+        .route(
+            "/bots/{slug}/mail/threads/{thread_id}",
+            get(crate::web::bot_mail_api::thread),
+        )
+        .route(
+            "/bots/{slug}/mail/{id}",
+            get(crate::web::bot_mail_api::get_one),
         )
         .route("/fs/mkdir", post(fs_api::mkdir))
         .route("/fs/write", post(fs_api::write))

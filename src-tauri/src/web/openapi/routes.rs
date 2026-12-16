@@ -528,6 +528,13 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/bots/{slug}/items/{id}/cancel", Tag::Host, "Cancel a bot item")
         .json::<crate::web::bot_items_api::CancelRequest>()
         .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::get("/bots/{slug}/mail", Tag::Host, "List a bot peer mail")
+        .query::<crate::web::bot_mail_api::MailListQuery>()
+        .ipc::<Vec<crate::bots::mail::BotMail>>(),
+    ApiRoute::get("/bots/{slug}/mail/threads/{thread_id}", Tag::Host, "One peer mail thread")
+        .ipc::<crate::bots::mail::BotMailThread>(),
+    ApiRoute::get("/bots/{slug}/mail/{id}", Tag::Host, "One peer mail message")
+        .ipc::<crate::bots::mail::BotMail>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
         .ipc::<OAuthStartResponse>(),
