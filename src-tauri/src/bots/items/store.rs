@@ -78,6 +78,54 @@ CREATE TABLE bot_dispatch_queue (
 );
 CREATE INDEX idx_bot_dispatch_queue_pending
     ON bot_dispatch_queue(status, priority, created_at);
+"#, r#"
+ALTER TABLE bot_item ADD COLUMN worktree_path TEXT;
+ALTER TABLE bot_item ADD COLUMN worktree_branch TEXT;
+CREATE TABLE bot_group (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    project_ids_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE bot_group_member (
+    group_id TEXT NOT NULL REFERENCES bot_group(id) ON DELETE CASCADE,
+    bot_slug TEXT NOT NULL,
+    joined_at INTEGER NOT NULL,
+    last_seen_message_id TEXT,
+    PRIMARY KEY (group_id, bot_slug)
+);
+CREATE TABLE bot_group_message (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES bot_group(id) ON DELETE CASCADE,
+    sender_kind TEXT NOT NULL,
+    sender_slug TEXT,
+    body TEXT NOT NULL,
+    mentions_json TEXT NOT NULL DEFAULT '[]',
+    item_id TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_bot_group_message_group ON bot_group_message(group_id, created_at);
+CREATE TABLE bot_dispatch_queue_v3 (
+    id TEXT PRIMARY KEY,
+    mail_id TEXT NOT NULL,
+    target_bot_slug TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'mail',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+INSERT INTO bot_dispatch_queue_v3 (id, mail_id, target_bot_slug, priority, status, kind, created_at, updated_at)
+    SELECT id, mail_id, target_bot_slug, priority, status, 'mail', created_at, updated_at
+    FROM bot_dispatch_queue;
+DROP TABLE bot_dispatch_queue;
+ALTER TABLE bot_dispatch_queue_v3 RENAME TO bot_dispatch_queue;
+CREATE INDEX idx_bot_dispatch_queue_pending
+    ON bot_dispatch_queue(status, priority, created_at);
+CREATE INDEX idx_bot_group_message_item ON bot_group_message(item_id);
 "#];
 
 /// Open (or create) the shared `bot_items.sqlite` database, configuring WAL
@@ -91,6 +139,7 @@ pub(crate) fn open_shared_db(app_data: &Path) -> Result<Connection, ItemError> {
     }
     let db = Connection::open(&path)?;
     db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "foreign_keys", "ON")?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     migrate(&db)?;
     Ok(db)
@@ -100,6 +149,7 @@ pub(crate) fn open_shared_db(app_data: &Path) -> Result<Connection, ItemError> {
 /// the mail and dispatch modules.
 pub(crate) fn open_shared_in_memory() -> Result<Connection, ItemError> {
     let db = Connection::open_in_memory()?;
+    db.pragma_update(None, "foreign_keys", "ON")?;
     migrate(&db)?;
     Ok(db)
 }
@@ -191,13 +241,26 @@ impl BotItems {
             .map(serde_json::to_string)
             .transpose()?;
         let links_json = serde_json::to_string(&request.links)?;
+        let group_id = request
+            .group_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let worktree_path = request
+            .worktree_path
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let worktree_branch = request
+            .worktree_branch
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
 
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO bot_item (id, bot_slug, title, done_means, description, status,
-                waiting_note, pending_ask_json, links_json, created_at, updated_at, closed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
+                waiting_note, pending_ask_json, links_json, group_id, worktree_path,
+                worktree_branch, created_at, updated_at, closed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14)",
             params![
                 id,
                 slug,
@@ -208,6 +271,9 @@ impl BotItems {
                 waiting_note,
                 pending_json,
                 links_json,
+                group_id,
+                worktree_path,
+                worktree_branch,
                 now_ms,
                 closed_at,
             ],
@@ -257,6 +323,33 @@ impl BotItems {
             None => stmt.query_map(params![slug], read_item)?,
         };
         rows.map(|row| row?).collect()
+    }
+
+    /// All items belonging to a collaboration group across every bot.
+    pub fn list_by_group(&self, group_id: &str) -> Result<Vec<BotItem>, ItemError> {
+        let group_id = group_id.trim();
+        if group_id.is_empty() {
+            return Err(ItemError::InvalidInput(
+                "a group id cannot be empty".to_string(),
+            ));
+        }
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM bot_item WHERE group_id = ?1
+             ORDER BY (closed_at IS NOT NULL), updated_at DESC, id",
+        )?;
+        let rows = stmt.query_map(params![group_id], read_item)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// One item by id for any owner bot (group aggregation bridge).
+    pub fn find_item_for_group(
+        &self,
+        group_id: &str,
+        id: &str,
+    ) -> Result<Option<BotItem>, ItemError> {
+        let item = self.find_item(id)?;
+        Ok(item.filter(|item| item.group_id.as_deref() == Some(group_id)))
     }
 
     /// Find one item by id without naming its owner bot. Used by peer mail
@@ -324,6 +417,18 @@ impl BotItems {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let group_id = request
+            .group_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let worktree_path = request
+            .worktree_path
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let worktree_branch = request
+            .worktree_branch
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let closed_at = status.is_closed().then_some(now_ms);
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
@@ -336,21 +441,39 @@ impl BotItems {
             )));
         }
         if current.status == status && request.pending_ask.is_none() {
-            // Idempotent status write still refreshes waiting note.
+            // Idempotent status write still refreshes waiting note and optional binding.
             tx.execute(
-                "UPDATE bot_item SET waiting_note = ?1, updated_at = ?2 WHERE id = ?3",
-                params![waiting_note, now_ms, id],
+                "UPDATE bot_item SET waiting_note = ?1, updated_at = ?2,
+                    group_id = COALESCE(?3, group_id),
+                    worktree_path = COALESCE(?4, worktree_path),
+                    worktree_branch = COALESCE(?5, worktree_branch)
+                 WHERE id = ?6",
+                params![
+                    waiting_note,
+                    now_ms,
+                    group_id,
+                    worktree_path,
+                    worktree_branch,
+                    id
+                ],
             )?;
         } else {
             tx.execute(
                 "UPDATE bot_item SET status = ?1, waiting_note = ?2, pending_ask_json = ?3,
-                    closed_at = ?4, updated_at = ?5 WHERE id = ?6",
+                    closed_at = ?4, updated_at = ?5,
+                    group_id = COALESCE(?6, group_id),
+                    worktree_path = COALESCE(?7, worktree_path),
+                    worktree_branch = COALESCE(?8, worktree_branch)
+                 WHERE id = ?9",
                 params![
                     status.as_str(),
                     waiting_note,
                     pending_json,
                     closed_at,
                     now_ms,
+                    group_id,
+                    worktree_path,
+                    worktree_branch,
                     id
                 ],
             )?;
@@ -371,6 +494,51 @@ impl BotItems {
         drop(conn);
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
+    }
+
+    /// Bind (or clear) the managed worktree attached to an open item.
+    pub fn bind_worktree(
+        &self,
+        slug: &str,
+        id: &str,
+        worktree_path: Option<&str>,
+        worktree_branch: Option<&str>,
+        now_ms: i64,
+    ) -> Result<crate::bots::items::BotItemDetail, ItemError> {
+        let slug = self.ensure_bot(slug)?;
+        let path = worktree_path
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let branch = worktree_branch
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Some(path) = path.as_deref() {
+            if path.chars().count() > 4000 {
+                return Err(ItemError::InvalidInput(
+                    "worktree_path is too long".to_string(),
+                ));
+            }
+        }
+        let conn = self.conn()?;
+        let existing = live_item(&conn, &slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        if existing.status.is_closed() {
+            return Err(ItemError::Closed(format!(
+                "item {id} is closed ({})",
+                existing.status.as_str()
+            )));
+        }
+        conn.execute(
+            "UPDATE bot_item SET worktree_path = ?1, worktree_branch = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![path, branch, now_ms, id],
+        )?;
+        let detail = self
+            .get(&slug, id)?
+            .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))?;
+        Ok(detail)
     }
 
     /// Append a comment event.
@@ -530,6 +698,7 @@ impl BotItems {
         item.closed_at = Some(now_ms);
         item.updated_at = now_ms;
         journal::archive_done(&self.bots_root, &slug, &item, now_ms)?;
+        crate::bots::worktree_lifecycle::cleanup_after_item_close(&item);
         crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
@@ -572,6 +741,7 @@ impl BotItems {
         insert_event(&tx, id, author, ItemEventKind::Status, &body, now_ms)?;
         tx.commit()?;
         drop(conn);
+        crate::bots::worktree_lifecycle::cleanup_after_item_close(&current);
         crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
@@ -778,6 +948,8 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<Result<BotItem, ItemError>> {
     let group_id: Option<String> = row.get("group_id")?;
     let parent_item_id: Option<i64> = row.get("parent_item_id")?;
     let locked_bot_slug: Option<String> = row.get("locked_bot_slug")?;
+    let worktree_path: Option<String> = row.get("worktree_path")?;
+    let worktree_branch: Option<String> = row.get("worktree_branch")?;
     Ok((|| {
         let status = ItemStatus::parse(&status)?;
         let pending_ask = pending_ask_json
@@ -800,6 +972,8 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<Result<BotItem, ItemError>> {
             group_id,
             parent_item_id,
             locked_bot_slug,
+            worktree_path,
+            worktree_branch,
         })
     })())
 }

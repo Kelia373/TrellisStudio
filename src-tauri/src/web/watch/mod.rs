@@ -19,7 +19,7 @@ pub use hub::{
 pub use sources::{
     agents_state, attach_terminal_set_observer, bots_state, chat_activity_state,
     chat_history_state, fs_state, projects_state, publish_agent_event,
-    publish_bot_file_changed, publish_bot_items_changed, publish_bots_changed, publish_chat_activity, publish_chat_history,
+    publish_bot_file_changed, publish_bot_group_changed, publish_bot_groups_changed, publish_bot_items_changed, publish_bots_changed, publish_chat_activity, publish_chat_history,
     publish_projects, publish_store, publish_terminals, publish_worktree_branch_renamed,
     store_state, terminals_state, AGENT_ROSTER_EVENTS, AGENT_TRANSIENT_EVENTS,
 };

@@ -2547,6 +2547,13 @@ pub fn run() {
             commands::bot_mail::bots_mail_list,
             commands::bot_mail::bots_mail_get,
             commands::bot_mail::bots_mail_thread,
+            commands::bot_groups::bots_groups_list,
+            commands::bot_groups::bots_groups_get,
+            commands::bot_groups::bots_groups_create,
+            commands::bot_groups::bots_groups_update,
+            commands::bot_groups::bots_groups_delete,
+            commands::bot_groups::bots_groups_send,
+            commands::bot_groups::bots_groups_items,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,

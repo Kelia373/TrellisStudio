@@ -43,7 +43,7 @@ export function dropTreesOfDeletedProjects(): void {
   const { parkedTrees, dropProjectTree } = useWorkspaceStore.getState()
   const known = new Set(useProjectStore.getState().projects.map((project) => project.id))
   for (const projectId of Object.keys(parkedTrees)) {
-    if (parseWorkspaceTarget(projectId).kind === 'bot') continue
+    if (parseWorkspaceTarget(projectId).kind !== 'project') continue
     if (!known.has(projectId)) dropProjectTree(projectId)
   }
 }

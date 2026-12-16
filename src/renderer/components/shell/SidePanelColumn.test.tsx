@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as appSettingsHooks from '@/hooks/use-app-settings'
 import type { TopRowPlatform, TopRowRoles } from '@/lib/top-row'
+import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import { useProjectStore } from '@/stores/project-store'
 import { resetShellLayoutStoreForTests, useShellLayoutStore } from '@/stores/shell-layout-store'
 import type { Project } from '@/types/project'
 import { SidePanelColumn } from './SidePanelColumn'
@@ -25,6 +27,12 @@ vi.mock('./ChangesPanel', () => ({
 vi.mock('@/components/bots/BotHomePanel', () => ({
   BotHomePanel: ({ botSlug }: { botSlug: string }) => (
     <div data-testid="bot-home-panel" data-bot={botSlug} />
+  )
+}))
+
+vi.mock('@/components/bots/GroupHomePanel', () => ({
+  GroupHomePanel: ({ groupId }: { groupId: string }) => (
+    <div data-testid="group-home-panel" data-group={groupId} />
   )
 }))
 
@@ -128,6 +136,54 @@ describe('SidePanelColumn', () => {
     })
     render(<SidePanelColumn activeProject={botProject} />)
     expect(await screen.findByTestId('bot-chats-panel')).toHaveAttribute('data-bot', 'arch')
+  })
+
+  it('renders group Home and a mounted project repo switcher in Explorer', async () => {
+    const group = {
+      id: 'g1',
+      slug: 'crew',
+      name: 'Review crew',
+      description: '',
+      projectIds: ['p1'],
+      createdAt: 1,
+      updatedAt: 2,
+      members: []
+    }
+    useProjectStore.setState({ projects: [makeProject()], activeProjectId: 'p1' })
+    useBotGroupsStore.setState({
+      groups: [group],
+      homesByGroup: { g1: { group, items: [], messages: [] } }
+    })
+    useShellLayoutStore.setState({ lastColumnTabByProject: { 'group:g1': 'home' } })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'group:g1',
+          name: 'Review crew',
+          path: '/repo',
+          isGitRepo: true
+        })}
+      />
+    )
+    expect(await screen.findByTestId('group-home-panel')).toHaveAttribute('data-group', 'g1')
+    cleanup()
+
+    useShellLayoutStore.setState({ lastColumnTabByProject: { 'group:g1': 'explorer' } })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'group:g1',
+          name: 'Review crew',
+          path: '/repo',
+          isGitRepo: true
+        })}
+      />
+    )
+    expect(await screen.findByTestId('group-project-switcher')).toBeInTheDocument()
+    expect(screen.getByLabelText('Mounted project repository')).toHaveValue('p1')
+    expect(screen.getByTestId('file-explorer')).toBeInTheDocument()
+    useBotGroupsStore.setState({ groups: [], homesByGroup: {} })
+    useProjectStore.setState({ projects: [], activeProjectId: '' })
   })
 
   it('falls back to Explorer when a remembered view is not visible in the workspace', async () => {

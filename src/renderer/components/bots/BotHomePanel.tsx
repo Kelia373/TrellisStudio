@@ -53,6 +53,11 @@ export interface BotHomeItem {
   mails?: readonly BotMail[]
   /** Linked task session id (`item:<id>` ref) for read-only replay. */
   taskSessionId?: string | null
+  /** Owning bot slug when items are aggregated across a group. */
+  botSlug?: string
+  /** Managed worktree bound to this item while it is open. */
+  worktreePath?: string | null
+  worktreeBranch?: string | null
 }
 
 export interface BotHomeEvent {
@@ -346,6 +351,8 @@ export interface BotHomePanelViewProps {
   replay?: BotHomeReplay | null
   onCloseReplay?: () => void
   busy?: boolean
+  /** Group aggregate Home hides the single-bot automations sections. */
+  showAutomations?: boolean
 }
 
 interface ItemCardProps {
@@ -359,6 +366,27 @@ interface ItemCardProps {
   onExpand?: BotHomePanelViewProps['onExpand']
   onOpenMailThread?: BotHomePanelViewProps['onOpenMailThread']
   onOpenTaskSession?: BotHomePanelViewProps['onOpenTaskSession']
+}
+
+function worktreeStatusLabel(item: BotHomeItem): string | null {
+  if (!item.worktreePath) return null
+  const label = item.worktreeBranch
+    ? `${item.worktreeBranch} · ${item.worktreePath}`
+    : item.worktreePath
+  return `Worktree: ${label}`
+}
+
+function WorktreeStatus({ item }: { item: BotHomeItem }): React.JSX.Element | null {
+  const label = worktreeStatusLabel(item)
+  if (!label) return null
+  return (
+    <span
+      data-testid={`bot-home-item-worktree-${item.id}`}
+      className="truncate text-2xs text-muted-foreground"
+    >
+      {label}
+    </span>
+  )
 }
 
 function ItemCard({
@@ -394,6 +422,7 @@ function ItemCard({
           {item.waitingNote ? (
             <span className="text-2xs text-muted-foreground">{item.waitingNote}</span>
           ) : null}
+          <WorktreeStatus item={item} />
         </div>
         {ask?.options?.length ? (
           <div className="flex flex-wrap gap-1.5">
@@ -473,6 +502,7 @@ function ItemCard({
         {item.waitingNote ? (
           <p className="text-2xs text-muted-foreground">{item.waitingNote}</p>
         ) : null}
+        <WorktreeStatus item={item} />
         {item.events?.length ? (
           <ul className="flex flex-col gap-1 border-l border-border pl-2">
             {item.events.map((event) => (
@@ -541,7 +571,8 @@ export function BotHomePanelView({
   replay,
   onCloseReplay,
   busy,
-  botName
+  botName,
+  showAutomations = true
 }: BotHomePanelViewProps & { botName?: string }): React.JSX.Element {
   const [newName, setNewName] = useState('New automation')
   const [fallbackReplay, setFallbackReplay] = useState<BotHomeReplay | null>(null)
@@ -641,103 +672,109 @@ export function BotHomePanelView({
             />
           ))}
         </HomeSection>
-        <HomeSection
-          id="automations"
-          title="Automations"
-          icon={<Zap size={13} aria-hidden />}
-          emptyTitle={data.automations.length === 0 ? 'No automations yet.' : undefined}
-          emptyDetail={
-            data.automations.length === 0
-              ? `Scheduled and event-driven runs for${botName ? ` ${botName}` : ' this bot'} will appear here.`
-              : undefined
-          }
-        >
-          {data.automations.map((automation) => (
-            <div
-              key={automation.id}
-              data-testid={`bot-home-automation-${automation.id}`}
-              className="flex items-start justify-between gap-2 rounded-md border-[0.5px] border-border bg-background/50 p-2"
+        {showAutomations ? (
+          <>
+            <HomeSection
+              id="automations"
+              title="Automations"
+              icon={<Zap size={13} aria-hidden />}
+              emptyTitle={data.automations.length === 0 ? 'No automations yet.' : undefined}
+              emptyDetail={
+                data.automations.length === 0
+                  ? `Scheduled and event-driven runs for${botName ? ` ${botName}` : ' this bot'} will appear here.`
+                  : undefined
+              }
             >
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-xs font-medium text-foreground">
-                  {automation.name}
-                </span>
-                {automation.schedule || automation.detail ? (
-                  <span className="text-2xs text-muted-foreground">
-                    {automation.schedule ?? automation.detail}
-                  </span>
-                ) : null}
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  aria-label={`${automation.enabled ? 'Pause' : 'Resume'} ${automation.name}`}
-                  onClick={() => onToggleAutomation?.(automation)}
+              {data.automations.map((automation) => (
+                <div
+                  key={automation.id}
+                  data-testid={`bot-home-automation-${automation.id}`}
+                  className="flex items-start justify-between gap-2 rounded-md border-[0.5px] border-border bg-background/50 p-2"
                 >
-                  {automation.enabled ? 'Pause' : 'Resume'}
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-xs font-medium text-foreground">
+                      {automation.name}
+                    </span>
+                    {automation.schedule || automation.detail ? (
+                      <span className="text-2xs text-muted-foreground">
+                        {automation.schedule ?? automation.detail}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label={`${automation.enabled ? 'Pause' : 'Resume'} ${automation.name}`}
+                      onClick={() => onToggleAutomation?.(automation)}
+                    >
+                      {automation.enabled ? 'Pause' : 'Resume'}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      aria-label={`Run ${automation.name}`}
+                      onClick={() => onRunAutomation?.(automation)}
+                    >
+                      Run
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const name = newName.trim()
+                  if (!name) return
+                  onCreateAutomation?.(name)
+                }}
+              >
+                <input
+                  aria-label="New automation name"
+                  value={newName}
+                  onChange={(event) => setNewName(event.target.value)}
+                  className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
+                />
+                <Button size="xs" variant="secondary" type="submit" disabled={!newName.trim()}>
+                  New automation
                 </Button>
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  aria-label={`Run ${automation.name}`}
-                  onClick={() => onRunAutomation?.(automation)}
-                >
-                  Run
-                </Button>
-              </div>
-            </div>
-          ))}
-          <form
-            className="flex items-center gap-1.5"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const name = newName.trim()
-              if (!name) return
-              onCreateAutomation?.(name)
-            }}
-          >
-            <input
-              aria-label="New automation name"
-              value={newName}
-              onChange={(event) => setNewName(event.target.value)}
-              className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
-            />
-            <Button size="xs" variant="secondary" type="submit" disabled={!newName.trim()}>
-              New automation
-            </Button>
-          </form>
-        </HomeSection>
-        <HomeSection
-          id="automation-runs"
-          title="Automation runs health"
-          icon={<AlertTriangle size={13} aria-hidden />}
-          emptyTitle={automationRuns.length === 0 ? 'No automation runs yet.' : undefined}
-          emptyDetail={
-            automationRuns.length === 0
-              ? 'Failures and runs that need you are highlighted here; routine successes stay collapsed.'
-              : undefined
-          }
-        >
-          {highlightedRuns.map((run) => (
-            <RunRow key={run.id} run={run} />
-          ))}
-          {routineRuns.length > 0 ? (
-            <details
-              data-testid="bot-home-run-routine"
-              className="rounded-md border-[0.5px] border-border bg-background/40 px-2.5 py-2"
+              </form>
+            </HomeSection>
+            <HomeSection
+              id="automation-runs"
+              title="Automation runs health"
+              icon={<AlertTriangle size={13} aria-hidden />}
+              emptyTitle={automationRuns.length === 0 ? 'No automation runs yet.' : undefined}
+              emptyDetail={
+                automationRuns.length === 0
+                  ? 'Failures and runs that need you are highlighted here; routine successes stay collapsed.'
+                  : undefined
+              }
             >
-              <summary className="cursor-pointer text-2xs text-muted-foreground">
-                {routineRuns.length === 1 ? '1 routine run' : `${routineRuns.length} routine runs`}
-              </summary>
-              <div className="mt-1.5 flex flex-col gap-1.5">
-                {routineRuns.map((run) => (
-                  <RunRow key={run.id} run={run} />
-                ))}
-              </div>
-            </details>
-          ) : null}
-        </HomeSection>
+              {highlightedRuns.map((run) => (
+                <RunRow key={run.id} run={run} />
+              ))}
+              {routineRuns.length > 0 ? (
+                <details
+                  data-testid="bot-home-run-routine"
+                  className="rounded-md border-[0.5px] border-border bg-background/40 px-2.5 py-2"
+                >
+                  <summary className="cursor-pointer text-2xs text-muted-foreground">
+                    {routineRuns.length === 1
+                      ? '1 routine run'
+                      : `${routineRuns.length} routine runs`}
+                  </summary>
+                  <div className="mt-1.5 flex flex-col gap-1.5">
+                    {routineRuns.map((run) => (
+                      <RunRow key={run.id} run={run} />
+                    ))}
+                  </div>
+                </details>
+              ) : null}
+            </HomeSection>
+          </>
+        ) : null}
       </div>
       {activeReplay ? <ReplayDrawer replay={activeReplay} onClose={closeReplay} /> : null}
     </div>
@@ -762,7 +799,10 @@ function toViewItem(
     closedAt: item.closedAt ?? null,
     events,
     mails,
-    taskSessionId
+    taskSessionId,
+    botSlug: item.botSlug,
+    worktreePath: item.worktreePath ?? null,
+    worktreeBranch: item.worktreeBranch ?? null
   }
 }
 

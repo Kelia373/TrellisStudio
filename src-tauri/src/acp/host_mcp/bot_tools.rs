@@ -97,7 +97,10 @@ pub fn item_definitions() -> Vec<Value> {
                     "status": { "type": "string", "enum": status_enum },
                     "waitingNote": { "type": "string" },
                     "pendingAsk": ask_schema,
-                    "links": { "type": "array", "items": link_schema }
+                    "links": { "type": "array", "items": link_schema },
+                    "groupId": { "type": "string", "description": "Optional collaborative group id; group Home aggregates items carrying this id." },
+                    "worktreePath": { "type": "string", "description": "Optional managed worktree path bound to this item." },
+                    "worktreeBranch": { "type": "string", "description": "Optional worktree branch paired with worktreePath." }
                 },
                 "required": ["title"]
             }
@@ -144,7 +147,10 @@ pub fn item_definitions() -> Vec<Value> {
                     "id": { "type": "string" },
                     "status": { "type": "string", "enum": status_enum },
                     "waitingNote": { "type": "string" },
-                    "pendingAsk": ask_schema
+                    "pendingAsk": ask_schema,
+                    "groupId": { "type": "string", "description": "Optional collaborative group id to attach the item to." },
+                    "worktreePath": { "type": "string" },
+                    "worktreeBranch": { "type": "string" }
                 },
                 "required": ["id", "status"]
             }
@@ -379,6 +385,9 @@ pub fn item_reply(
                         status,
                         waiting_note: get("waitingNote").map(str::to_string),
                         pending_ask,
+                        group_id: get("groupId").map(str::to_string),
+                        worktree_path: get("worktreePath").map(str::to_string),
+                        worktree_branch: get("worktreeBranch").map(str::to_string),
                     },
                     ItemAuthorKind::Bot,
                     now_ms,

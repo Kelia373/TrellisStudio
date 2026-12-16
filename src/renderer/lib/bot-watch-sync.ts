@@ -1,11 +1,13 @@
 /**
  * Renderer facade for the host's `bots` watch. Every carrier speaks `/ws`
- * (desktop over its IPC Channel), so one subscription keeps the bot store in
- * sync across editor saves, background memory tools and remote clients.
+ * (desktop over its IPC Channel), so one subscription keeps the bot store,
+ * item caches and collaborative groups in sync across editor saves,
+ * background memory tools and remote clients.
  */
 import type { BotsWatchDelta, BotsWatchState } from '@shared/types/web-protocol.types'
 import { type AcpTransport, getAcpTransport } from '@/lib/acp-transport'
 import { logFrontendError } from '@/lib/log-api'
+import { useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 
@@ -31,6 +33,15 @@ export function startBotWatchSync(transport: AcpTransport = getAcpTransport()): 
             useBotWorkspaceStore.getState().bots.map((bot) => bot.slug),
             true
           )
+        void useBotGroupsStore.getState().refreshAllHomes()
+        return
+      }
+      if (delta?.event === 'bot_groups_changed') {
+        void useBotGroupsStore.getState().refreshGroups()
+        return
+      }
+      if (delta?.event === 'bot_group_changed') {
+        if (delta.groupId) void useBotGroupsStore.getState().refreshHome(delta.groupId)
         return
       }
       if (delta?.event === 'bots_changed' || delta?.event === 'bot_file_changed') refresh()

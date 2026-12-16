@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import type { BotGroup } from '@/lib/bot-groups-api'
 import type { BotView } from '@/lib/bots-api'
 import type { Project } from '@/types/project'
 import {
   botWorkspaceId,
+  groupToVirtualProject,
+  groupWorkspaceId,
   parseWorkspaceTarget,
   resolveWorkspaceCapabilities,
   workspaceTargetId
@@ -90,5 +93,52 @@ describe('workspace-target', () => {
     expect(missing.canOpenTerminal).toBe(false)
     expect(missing.canOpenBrowser).toBe(false)
     expect(missing.displayName).toBe('dev')
+  })
+
+  it('parses group ids into an isolated group target', () => {
+    expect(parseWorkspaceTarget(groupWorkspaceId('g-1'))).toEqual({
+      kind: 'group',
+      groupId: 'g-1'
+    })
+    expect(workspaceTargetId({ kind: 'group', groupId: 'g-1' })).toBe('group:g-1')
+    expect(parseWorkspaceTarget('group:')).toEqual({ kind: 'project', projectId: 'group:' })
+    expect(parseWorkspaceTarget('bot:group:x')).toEqual({ kind: 'bot', slug: 'group:x' })
+  })
+
+  it('resolves group capabilities with the mounted repo root and Explorer/Home views', () => {
+    const group = {
+      id: 'g-1',
+      slug: 'crew',
+      name: 'Review crew',
+      description: '',
+      projectIds: ['p1'],
+      createdAt: 1,
+      updatedAt: 1,
+      members: []
+    } as BotGroup
+    const target = { kind: 'group', groupId: 'g-1' } as const
+    const virtualProject = groupToVirtualProject(group, project('p1', '/repo', 'Repo'))
+    expect(virtualProject.id).toBe('group:g-1')
+    expect(virtualProject.path).toBe('/repo')
+    const caps = resolveWorkspaceCapabilities(target, { group, project: virtualProject })
+    expect(caps).toMatchObject({
+      cwd: '/repo',
+      settled: true,
+      canOpenTerminal: true,
+      canOpenBrowser: true,
+      fileExplorerRoot: '/repo',
+      persistEditorState: false,
+      displayName: 'Review crew'
+    })
+    expect(caps.sideViews).toEqual(['explorer', 'home'])
+
+    const noRepo = resolveWorkspaceCapabilities(target, {
+      group,
+      project: groupToVirtualProject(group, null)
+    })
+    expect(noRepo.cwd).toBeNull()
+    expect(noRepo.fileExplorerRoot).toBeNull()
+    expect(noRepo.canOpenTerminal).toBe(false)
+    expect(noRepo.sideViews).toEqual(['explorer', 'home'])
   })
 })

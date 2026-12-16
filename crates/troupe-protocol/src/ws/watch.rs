@@ -146,6 +146,8 @@ wire_enum! {
         BotsChanged = "bots_changed",
         BotFileChanged = "bot_file_changed",
         BotItemsChanged = "bot_items_changed",
+        BotGroupsChanged = "bot_groups_changed",
+        BotGroupChanged = "bot_group_changed",
     }
 }
 
@@ -155,15 +157,19 @@ pub struct BotsWatchState {
     pub slugs: Vec<String>,
 }
 
-/// A `bots` delta: a bot list change or a bot-owned file edit (`slug` names
-/// the bot and `target` the file for a file change, when known).
+/// A `bots` delta: a bot list change, a bot-owned file edit, or a group chat
+/// / group list change (`slug` names the bot, `target` the file, and
+/// `groupId` the collaborative group, when known).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct BotsWatchDelta {
     pub event: BotsWatchEvent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// The newest turn end the host saw for a chat.

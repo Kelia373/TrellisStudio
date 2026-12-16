@@ -35,10 +35,10 @@ export function useEditorPersistence(projectId: string): void {
   // A repeat of the same pick (effect re-run) is a no-op or joins an open.
   useEffect(() => {
     if (!projectId) return
-    if (parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind === 'bot') {
-      // A project pick while a bot workspace is on screen restores the project
-      // tree it was entered from first; a pick of another project then runs
-      // through the coordinator as usual.
+    if (parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind !== 'project') {
+      // A project pick while a bot/group workspace is on screen restores the
+      // project tree it was entered from first; a pick of another project then
+      // runs through the coordinator as usual.
       const leftBot = leaveBotWorkspace()
       if (leftBot && useWorkspaceStore.getState().activeProjectId === projectId) return
     }
