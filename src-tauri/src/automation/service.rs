@@ -11,7 +11,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use super::agents::{self, AgentRegistry, KnownAgent};
-use super::engine::{Engine, EngineDeps, HttpConfig, ProjectRoots, SystemClock};
+use super::engine::{BotReadyError, Engine, EngineDeps, HttpConfig, ProjectRoots, SystemClock};
 use super::graph::{self, OpError};
 use super::mcp::{
     find_server, literal_argument, Literal, Lookup, McpFailure, McpServerEntry, ProjectMcpServers,
@@ -20,7 +20,7 @@ use super::mcp::{
 use super::model::{
     AgentTool, ApplyOpsResult, Automation, AutomationChanged, AutomationId, Issue, IssueCode,
     Layout, NamedTemplate, NodeId, NodeKind, NodeSpec, Op, Run, RunId, RunPolicy, RunTrigger,
-    Schedule, Step,
+    Schedule, Step, BOT_MAX_TURNS_LIMIT, BOT_TIMEOUT_MAX_MS,
 };
 use super::policy;
 use super::schedule;
@@ -68,6 +68,11 @@ pub enum ServiceError {
     InvalidInput(String),
     Secret(SecretError),
     Internal(String),
+    /// The automation is bound to a paused bot; background and manual starts
+    /// are refused so a paused bot is never woken.
+    BotPaused(String),
+    /// A bot-bound automation names a bot this host does not know.
+    BotNotFound(String),
 }
 
 impl ServiceError {
@@ -85,6 +90,8 @@ impl ServiceError {
             Self::Secret(SecretError::InvalidName(_) | SecretError::EmptyValue) => "invalid_input",
             Self::Secret(SecretError::Store(_) | SecretError::VerifyFailed(_))
             | Self::Internal(_) => "internal",
+            Self::BotPaused(_) => "BOT_PAUSED",
+            Self::BotNotFound(_) => "BOT_NOT_FOUND",
         }
     }
 }
@@ -105,6 +112,8 @@ impl fmt::Display for ServiceError {
             Self::InvalidInput(detail) => f.write_str(detail),
             Self::Secret(error) => write!(f, "{error}"),
             Self::Internal(detail) => f.write_str(detail),
+            Self::BotPaused(detail) => write!(f, "BOT_PAUSED: {detail}"),
+            Self::BotNotFound(detail) => write!(f, "BOT_NOT_FOUND: {detail}"),
         }
     }
 }
@@ -176,6 +185,7 @@ impl AutomationService {
             http: HttpConfig::default(),
             mcp_servers,
             mcp_client: Arc::new(RmcpClient),
+            data_dir: data_dir.to_path_buf(),
         })?;
         Ok(Self::new(engine, history))
     }
@@ -192,6 +202,32 @@ impl AutomationService {
         Ok(self.engine.store().list(Some(project_id))?)
     }
 
+    /// Automations bound to `bot_slug` across every project.
+    pub fn list_bot(&self, bot_slug: &str) -> ServiceResult<Vec<Automation>> {
+        let slug = bot_slug.trim();
+        if slug.is_empty() {
+            return Err(ServiceError::InvalidInput(
+                "bot_slug cannot be empty".to_string(),
+            ));
+        }
+        Ok(self.engine.store().list_bot(slug)?)
+    }
+
+    /// List a project's automations, optionally pinned to one bot binding.
+    pub fn list_project(
+        &self,
+        project_id: &str,
+        bot_slug: Option<&str>,
+    ) -> ServiceResult<Vec<Automation>> {
+        match bot_slug.map(str::trim).filter(|slug| !slug.is_empty()) {
+            Some(slug) => Ok(self
+                .engine
+                .store()
+                .list_filtered(Some(project_id), Some(slug))?),
+            None => self.list(project_id),
+        }
+    }
+
     pub fn get(&self, id: &AutomationId) -> ServiceResult<AutomationDetail> {
         let automation = self.load(id)?;
         let servers = self.mcp_servers(&automation);
@@ -203,14 +239,49 @@ impl AutomationService {
     }
 
     pub fn create(&self, project_id: &str, name: &str) -> ServiceResult<Automation> {
+        self.create_with_bot(project_id, name, None, None, None)
+    }
+
+    /// Create an automation, optionally bound to a bot with explicit run caps.
+    pub fn create_with_bot(
+        &self,
+        project_id: &str,
+        name: &str,
+        bot_slug: Option<&str>,
+        max_turns: Option<u32>,
+        timeout_ms: Option<u64>,
+    ) -> ServiceResult<Automation> {
         let (project_id, name) = (project_id.trim(), name.trim());
+        let bot_slug = bot_slug.map(str::trim).filter(|slug| !slug.is_empty());
         if project_id.is_empty() || name.is_empty() {
             return Err(ServiceError::InvalidInput(
                 "an automation needs a project and a name".to_string(),
             ));
         }
+        if let Some(slug) = bot_slug {
+            crate::bots::BotSlug::parse(slug).map_err(|error| {
+                ServiceError::InvalidInput(format!("bot_slug: {error}"))
+            })?;
+        }
+        if let Some(turns) = max_turns {
+            if !(1..=BOT_MAX_TURNS_LIMIT).contains(&turns) {
+                return Err(ServiceError::InvalidInput(format!(
+                    "max_turns must be 1-{BOT_MAX_TURNS_LIMIT}"
+                )));
+            }
+        }
+        if let Some(timeout) = timeout_ms {
+            if !(1..=BOT_TIMEOUT_MAX_MS).contains(&timeout) {
+                return Err(ServiceError::InvalidInput(format!(
+                    "timeout_ms must be 1-{BOT_TIMEOUT_MAX_MS}"
+                )));
+            }
+        }
         let now = self.engine.now_ms();
-        let draft = Automation::new(project_id.to_string(), name.to_string(), now);
+        let mut draft = Automation::new(project_id.to_string(), name.to_string(), now);
+        draft.bot_slug = bot_slug.map(str::to_string);
+        draft.max_turns = max_turns;
+        draft.timeout_ms = timeout_ms;
         let created = self.engine.store().create(&draft, now)?;
         log::info!(
             "[Automation] created {} in project {project_id}",
@@ -394,6 +465,15 @@ impl AutomationService {
     /// the new one is recorded `skipped`.
     pub fn run_now(&self, id: &AutomationId) -> ServiceResult<Run> {
         let automation = self.load(id)?;
+        if let Some(slug) = automation.bot_slug.as_deref() {
+            if let Err(error) = self.engine.check_bot_ready(slug) {
+                return Err(match error {
+                    BotReadyError::Paused(detail) => ServiceError::BotPaused(detail),
+                    BotReadyError::NotFound(detail) => ServiceError::BotNotFound(detail),
+                    BotReadyError::Io(detail) => ServiceError::Internal(detail),
+                });
+            }
+        }
         if automation.approved_revision != Some(automation.revision) {
             return Err(ServiceError::NotApproved);
         }

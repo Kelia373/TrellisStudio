@@ -61,7 +61,7 @@ fn migrates_once_and_reopens_with_data() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -767,6 +767,62 @@ fn set_layout_drops_keys_that_are_not_the_trigger_or_a_stored_node() {
 }
 
 #[test]
+fn schema_6_adds_bot_binding_and_run_caps_to_existing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automations.sqlite");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        for sql in &super::store::MIGRATIONS[..5] {
+            db.execute_batch(sql).unwrap();
+        }
+        db.pragma_update(None, "user_version", 5).unwrap();
+        db.execute_batch(
+            r#"INSERT INTO automation (id, project_id, name, revision, enabled, trigger_json,
+                   graph_json, isolation, layout_json, created_at, updated_at)
+               VALUES ('auto-old', 'p1', 'Old', 1, 1, '{"kind":"manual"}',
+                   '{"nodes":[],"edges":[]}', 'shared_in_root', '{}', 1, 1);"#,
+        )
+        .unwrap();
+    }
+    let store = AutomationStore::open(&path).unwrap();
+    let version: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 6);
+    let old = store
+        .get(&super::model::AutomationId::from("auto-old".to_string()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.bot_slug, None);
+    assert_eq!(old.max_turns, None);
+    assert_eq!(old.timeout_ms, None);
+    let mut bound = every_minute();
+    bound.id = "auto-bot".to_string().into();
+    bound.bot_slug = Some("arch".into());
+    bound.max_turns = Some(20);
+    bound.timeout_ms = Some(600_000);
+    store.create(&bound, NOW).unwrap();
+    assert_eq!(store.list_bot("arch").unwrap().len(), 1);
+    assert_eq!(store.list_bot("arch").unwrap()[0].timeout_ms, Some(600_000));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for table in ["automation_step", "automation_run"] {
+        let mut stmt = db
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert!(
+            columns.iter().any(|column| column == "locked_bot_slug"),
+            "{table} is missing the reserved locked_bot_slug column"
+        );
+    }
+}
+
+#[test]
 fn set_layout_of_a_missing_automation_is_not_found() {
     let store = AutomationStore::open_in_memory().unwrap();
     let missing = "nope".to_string().into();
@@ -803,3 +859,4 @@ fn save_keeps_the_stored_layout_and_prunes_the_nodes_it_removed() {
     );
     assert_eq!(store.get(&a.id).unwrap().unwrap().layout, expected);
 }
+

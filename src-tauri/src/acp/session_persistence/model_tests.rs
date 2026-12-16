@@ -77,6 +77,9 @@ async fn register(
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-1".to_string(),
             stable_agent_namespace: Some("config:one".to_string()),
             runtime_agent_id: Some("runtime-1".to_string()),
@@ -143,6 +146,9 @@ async fn ephemeral_stashed_registration_promotes_with_creation_model() {
     let stashed = SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: "session-1".to_string(),
         cwd: root.join("cwd"),
         model: Some(snapshot("m2", "Model Two")),
@@ -300,6 +306,9 @@ fn model_fields_serialize_camel_case_when_set() {
     let json = serde_json::to_value(SessionIndexEntry {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         storage_key: "k".into(),
         session_id: "s".into(),
         stable_agent_namespace: None,
@@ -341,6 +350,9 @@ async fn discovered_and_imported_sessions_have_no_model() {
     let registration = |id: &str| SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: id.to_string(),
         cwd: cwd.clone(),
         model: Some(snapshot("m1", "Model One")),
@@ -392,6 +404,9 @@ fn a_legacy_entry_without_bot_fields_still_reads() {
     let mut value = serde_json::to_value(SessionIndexEntry {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         storage_key: "key".into(),
         session_id: "s1".into(),
         stable_agent_namespace: None,
@@ -421,10 +436,16 @@ fn a_legacy_entry_without_bot_fields_still_reads() {
     .unwrap();
 
     assert!(value.get("botSlug").is_none(), "absent when unset: {value}");
+    assert!(value.get("botSessionKind").is_none());
+    assert!(value.get("refId").is_none());
+    assert!(value.get("archivedAt").is_none());
     let object = value.as_object_mut().unwrap();
     object.remove("botSlug");
     object.remove("botHome");
     let parsed: SessionIndexEntry = serde_json::from_value(value).unwrap();
     assert_eq!(parsed.bot_slug, None);
     assert_eq!(parsed.bot_home, None);
+    assert_eq!(parsed.bot_session_kind, None);
+    assert_eq!(parsed.ref_id, None);
+    assert_eq!(parsed.archived_at, None);
 }

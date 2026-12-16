@@ -407,5 +407,9 @@ export const ZH_CN_PATTERNS: readonly TranslationPattern[] = [
   {
     regex: /^(\d+) B$/,
     replace: (_, n) => `${n} 字节`
+  },
+  {
+    regex: /^(\d+) (?:needs|need) you$/,
+    replace: (_, n) => `${n} 个需要你`
   }
 ]

@@ -456,6 +456,9 @@ pub(super) async fn handle_register_discovered_session(
             crate::acp::SessionRegistration {
                 bot_slug: None,
                 bot_home: None,
+                bot_session_kind: None,
+                ref_id: None,
+                archived_at: None,
                 session_id: parsed.session_id,
                 stable_agent_namespace,
                 runtime_agent_id: Some(parsed.agent_id.0),

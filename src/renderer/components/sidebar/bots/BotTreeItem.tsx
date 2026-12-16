@@ -91,6 +91,8 @@ export interface BotTreeItemProps {
   busy: boolean
   /** Paused bots stay listed, dimmed, with every child chat folded away. */
   paused: boolean
+  /** Number of open needs_you items for the Rail subtitle badge. */
+  needsYou?: number
   openChatId: string | null
   onToggle: () => void
   onSelectBot: () => void
@@ -116,6 +118,7 @@ export function BotTreeItem({
   active,
   busy,
   paused,
+  needsYou = 0,
   openChatId,
   onToggle,
   onSelectBot,
@@ -195,6 +198,13 @@ export function BotTreeItem({
               <span className="flex items-center gap-1 truncate text-xs leading-4 text-muted-foreground">
                 {paused ? (
                   'Paused'
+                ) : needsYou > 0 ? (
+                  <span
+                    data-testid={`bot-needs-you-${bot.slug}`}
+                    className="font-medium text-orange-500 dark:text-orange-400"
+                  >
+                    {needsYou === 1 ? '1 needs you' : `${needsYou} need you`}
+                  </span>
                 ) : (
                   <>
                     {busy ? (

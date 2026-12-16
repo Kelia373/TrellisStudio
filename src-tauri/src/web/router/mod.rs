@@ -279,6 +279,34 @@ pub fn router(
             "/bots/{slug}/skill",
             get(crate::web::bots_api::read_skill).post(crate::web::bots_api::write_skill),
         )
+        .route(
+            "/bots/{slug}/items",
+            get(crate::web::bot_items_api::list).post(crate::web::bot_items_api::create),
+        )
+        .route(
+            "/bots/{slug}/items/{id}",
+            get(crate::web::bot_items_api::get_one).post(crate::web::bot_items_api::item_action),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/status",
+            post(crate::web::bot_items_api::set_status),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/comment",
+            post(crate::web::bot_items_api::comment),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/answer",
+            post(crate::web::bot_items_api::answer),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/done",
+            post(crate::web::bot_items_api::done),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/cancel",
+            post(crate::web::bot_items_api::cancel),
+        )
         // Secret vault writes and the configured/not-configured check. Names
         // and booleans only — a value never crosses this route.
         .route("/secrets/configured", post(secrets_api::configured))
@@ -671,6 +699,34 @@ pub fn router_with_static(
         .route(
             "/bots/{slug}/skill",
             get(crate::web::bots_api::read_skill).post(crate::web::bots_api::write_skill),
+        )
+        .route(
+            "/bots/{slug}/items",
+            get(crate::web::bot_items_api::list).post(crate::web::bot_items_api::create),
+        )
+        .route(
+            "/bots/{slug}/items/{id}",
+            get(crate::web::bot_items_api::get_one).post(crate::web::bot_items_api::item_action),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/status",
+            post(crate::web::bot_items_api::set_status),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/comment",
+            post(crate::web::bot_items_api::comment),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/answer",
+            post(crate::web::bot_items_api::answer),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/done",
+            post(crate::web::bot_items_api::done),
+        )
+        .route(
+            "/bots/{slug}/items/{id}/cancel",
+            post(crate::web::bot_items_api::cancel),
         )
         .route("/fs/mkdir", post(fs_api::mkdir))
         .route("/fs/write", post(fs_api::write))

@@ -5,6 +5,7 @@ import { clipboardApi } from '@/lib/api'
 import { type BotChatEntry, chatsOfBot } from '@/lib/bot-chats'
 import { type BotView, deleteBot, openBotFolder } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
+import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useActiveBotSlug, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 
@@ -58,6 +59,7 @@ export function useBotsSection(): UseBotsSectionResult {
   const openMainChat = useBotWorkspaceStore((state) => state.openMainChat)
   const setBotEnabled = useBotWorkspaceStore((state) => state.setBotEnabled)
   const removeBotWorkspace = useBotWorkspaceStore((state) => state.removeBotWorkspace)
+  const refreshAllItems = useBotItemsStore((state) => state.refreshAll)
   const openBotSettings = useSettingsModalStore((state) => state.openBot)
 
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
@@ -70,6 +72,10 @@ export function useBotsSection(): UseBotsSectionResult {
   useEffect(() => {
     void refreshBots()
   }, [refreshBots])
+
+  useEffect(() => {
+    void refreshAllItems(bots.map((bot) => bot.slug))
+  }, [bots, refreshAllItems])
 
   // Refresh the Rail whenever any Settings window closes (App Preferences or Bot Settings).
   useEffect(() => {

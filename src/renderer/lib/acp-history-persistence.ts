@@ -1,7 +1,7 @@
 /** Desktop ACP history persistence boundary. */
 
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
-import type { PersistedSessionSummary } from '@shared/types/web-protocol.types'
+import type { BotSessionKind, PersistedSessionSummary } from '@shared/types/web-protocol.types'
 import type {
   AvailableCommand,
   SessionConfigOption,
@@ -71,6 +71,12 @@ export interface SessionIndexEntry {
   botSlug?: string
   /** True for that bot's home chat, the row its tree lists first. */
   botHome?: boolean
+  /** Lifecycle category of a bot-bound session; absent means ordinary chat. */
+  botSessionKind?: BotSessionKind
+  /** Related item/group/run reference, when layered under one. */
+  refId?: string
+  /** Millisecond timestamp; when set the session is archived. */
+  archivedAt?: number
   /**
    * Issue #838: true while a prompt turn is in progress on the host (a
    * `user_prompt` without a matching `prompt_complete`). Additive: absent on
@@ -424,7 +430,10 @@ export function toPersistedSessionSummaries(
     continuedFrom: entry.continuedFrom,
     startedBy: entry.startedBy,
     botSlug: entry.botSlug,
-    botHome: entry.botHome
+    botHome: entry.botHome,
+    botSessionKind: entry.botSessionKind,
+    refId: entry.refId,
+    archivedAt: entry.archivedAt
   }))
 }
 
@@ -485,14 +494,23 @@ export function unassignedSessions(entries: SessionIndexEntry[]): SessionIndexEn
 
 /** Quick chats only. A legacy unassigned session (no `kind`) is not included. */
 export function quickSessions(entries: SessionIndexEntry[]): SessionIndexEntry[] {
-  return entries.filter((entry) => entry.kind === 'quick')
+  return entries.filter((entry) => entry.kind === 'quick' && isChatLayer(entry))
 }
 
 /** Legacy chats with no project. Quick chats are not included. */
 export function olderChats(entries: SessionIndexEntry[]): SessionIndexEntry[] {
   return entries.filter(
-    (entry) => entry.projectId === UNASSIGNED_PROJECT_ID && entry.kind !== 'quick' && !entry.botSlug
+    (entry) =>
+      entry.projectId === UNASSIGNED_PROJECT_ID &&
+      entry.kind !== 'quick' &&
+      !entry.botSlug &&
+      isChatLayer(entry)
   )
+}
+
+/** A layered bot session (`automation`, `task`, `group`) never lists as a chat. */
+export function isChatLayer(entry: Pick<SessionIndexEntry, 'botSessionKind'>): boolean {
+  return entry.botSessionKind === undefined || entry.botSessionKind === 'chat'
 }
 
 /** An entry's `key` timestamp; a missing `createdAt` reads as 0 (oldest). */
@@ -551,12 +569,14 @@ export function scopeSessionIndex(
   const worktreePathSet =
     worktreePaths.length > 0 ? new Set(worktreePaths.map(normalizeCwdForScope)) : null
   const scoped = entries.filter((entry) => {
-    if (entry.projectId !== projectId) return false
+    if (entry.projectId !== projectId || !isChatLayer(entry)) return false
     const entryCwd = normalizeCwdForScope(entry.cwd)
     if (entryCwd === normalizedCwd) return true
     return worktreePathSet?.has(entryCwd) ?? false
   })
-  return scoped.length > 0 ? scoped : entries.filter((entry) => entry.projectId === projectId)
+  return scoped.length > 0
+    ? scoped
+    : entries.filter((entry) => entry.projectId === projectId && isChatLayer(entry))
 }
 
 // Canonicalize a cwd/path for comparison: strip the Windows verbatim `\\?\`
@@ -637,6 +657,9 @@ export function fromPersistedSessionSummary(entry: PersistedSessionSummary): Ses
     // "older" chat: keep both across a host index read.
     ...(entry.botSlug ? { botSlug: entry.botSlug } : {}),
     ...(entry.botHome ? { botHome: true } : {}),
+    ...(entry.botSessionKind ? { botSessionKind: entry.botSessionKind } : {}),
+    ...(entry.refId ? { refId: entry.refId } : {}),
+    ...(entry.archivedAt !== undefined ? { archivedAt: entry.archivedAt } : {}),
     kind: entry.kind === 'quick' ? 'quick' : undefined
   }
 }

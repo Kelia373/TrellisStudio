@@ -142,6 +142,8 @@ pub struct HostPlanServer {
     automation: std::sync::OnceLock<Arc<crate::automation::service::AutomationService>>,
     /// Answers `StartChat` and `SendToChat` frames.
     worker_chats: std::sync::OnceLock<Arc<crate::acp::worker_chats::WorkerChats>>,
+    /// Test seam: overrides the host app data dir used for bot items.
+    bot_items_root: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl HostPlanServer {
@@ -180,6 +182,7 @@ impl HostPlanServer {
             exports: Arc::default(),
             automation: std::sync::OnceLock::new(),
             worker_chats: std::sync::OnceLock::new(),
+            bot_items_root: std::sync::OnceLock::new(),
         });
         let server_for_thread = Arc::clone(&server);
         let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
@@ -245,6 +248,18 @@ impl HostPlanServer {
         // will surface a 0 port and the child will fail to connect + log.)
         let _ = port_rx.recv();
         server
+    }
+
+    fn bot_items_store(&self) -> Option<crate::bots::items::BotItems> {
+        let root = self.bot_items_root.get().cloned().or_else(|| {
+            crate::web::store::global().and_then(|store| {
+                store
+                    .path()
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+            })
+        })?;
+        crate::bots::items::BotItems::open(&root).ok()
     }
 
     /// Register a session at injection time (before `session/new` is sent).
@@ -660,6 +675,32 @@ impl HostPlanServer {
                 Err(error) => FrameReply::err(error),
             };
         }
+        if req.kind == FrameKind::BotItem {
+            let Some(bot) = auth.bot.as_ref() else {
+                return FrameReply::err("this session is not bound to a bot");
+            };
+            let Some(items) = self.bot_items_store() else {
+                return FrameReply::err("the bot item store is unavailable on this host");
+            };
+            let tool = req.bot_tool.unwrap_or_default();
+            let input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            let now = chrono::Utc::now().timestamp_millis();
+            return match crate::acp::host_mcp::bot_tools::item_reply(
+                &items,
+                &bot.slug,
+                &tool,
+                input,
+                now,
+            ) {
+                Ok(value) => {
+                    if let Some(relay) = self.sinks.iter().find_map(|sink| sink.as_ws_relay()) {
+                        crate::web::watch::publish_bot_items_changed(relay, &bot.slug);
+                    }
+                    FrameReply::ok_with(value)
+                }
+                Err(error) => FrameReply::err(error),
+            };
+        }
 
         // The real session_id must be bound (post `session/new`). If not, the
         // agent called the tool before the session was created — shouldn't
@@ -817,6 +858,7 @@ impl HostPlanServer {
             // Answered above, before the session-id binding check: the memory
             // tools only need the token's bot, not a live session.
             FrameKind::BotMemory => FrameReply::ok(),
+            FrameKind::BotItem => FrameReply::err("bot item frame was not handled"),
             FrameKind::Comu => {
                 self.comu_call(
                     &real_session_id,

@@ -6,6 +6,7 @@
 import type { BotsWatchDelta, BotsWatchState } from '@shared/types/web-protocol.types'
 import { type AcpTransport, getAcpTransport } from '@/lib/acp-transport'
 import { logFrontendError } from '@/lib/log-api'
+import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 
 const SOURCE = 'bot-watch-sync'
@@ -22,6 +23,16 @@ export function startBotWatchSync(transport: AcpTransport = getAcpTransport()): 
   const stop = transport.watches?.subscribe<BotsWatchState, BotsWatchDelta>('bots', {
     onState: () => refresh(),
     onDelta: (delta) => {
+      if (delta?.event === 'bot_items_changed') {
+        const slug = delta.slug
+        if (slug) void useBotItemsStore.getState().refresh(slug, true)
+        else
+          void useBotItemsStore.getState().refreshAll(
+            useBotWorkspaceStore.getState().bots.map((bot) => bot.slug),
+            true
+          )
+        return
+      }
       if (delta?.event === 'bots_changed' || delta?.event === 'bot_file_changed') refresh()
     },
     onRefused: (error) => {

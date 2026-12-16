@@ -294,6 +294,9 @@ async fn a_turn_end_before_registration_is_read_under_the_persisted_epoch() {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: SID.to_string(),
             cwd,
             ..Default::default()

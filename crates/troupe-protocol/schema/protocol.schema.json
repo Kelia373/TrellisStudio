@@ -333,6 +333,11 @@
       "required": ["revision", "commands"],
       "type": "object"
     },
+    "BotSessionKind": {
+      "description": "Lifecycle category of a bot-bound session; absent means ordinary chat.",
+      "enum": ["chat", "group", "task", "automation"],
+      "type": "string"
+    },
     "BotsWatchDelta": {
       "description": "A `bots` delta: a bot list change or a bot-owned file edit (`slug` names\nthe bot and `target` the file for a file change, when known).",
       "properties": {
@@ -351,7 +356,7 @@
     },
     "BotsWatchEvent": {
       "description": "The lightweight notification a `bots` delta carries.",
-      "enum": ["bots_changed", "bot_file_changed"],
+      "enum": ["bots_changed", "bot_file_changed", "bot_items_changed"],
       "type": "string"
     },
     "BotsWatchState": {
@@ -865,9 +870,19 @@
     "PersistedSessionSummary": {
       "description": "One entry of `list_persisted_sessions`.",
       "properties": {
+        "archivedAt": {
+          "description": "Millisecond timestamp; when set the session is read-only archived.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "botHome": {
           "description": "True for a bot's home chat: the row its tree lists first.",
           "type": "boolean"
+        },
+        "botSessionKind": {
+          "$ref": "#/$defs/BotSessionKind",
+          "description": "Bot session lifecycle category; absent is treated as `chat`."
         },
         "botSlug": {
           "description": "The bot this chat runs as, when it was created from one.",
@@ -922,6 +937,10 @@
         },
         "quickChatId": {
           "description": "Host-minted folder id of a quick chat. The hand-written type lacks it.",
+          "type": "string"
+        },
+        "refId": {
+          "description": "Related item/group/run reference (`item:<id>`, `group:<id>`, `run:<id>`).",
           "type": "string"
         },
         "resumeEligible": {

@@ -181,6 +181,16 @@ literal!(
     QuickKind = str "quick"
 );
 
+wire_enum! {
+    /// Lifecycle category of a bot-bound session; absent means ordinary chat.
+    pub enum BotSessionKind {
+        Chat = "chat",
+        Group = "group",
+        Task = "task",
+        Automation = "automation",
+    }
+}
+
 /// One entry of `list_persisted_sessions`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +245,15 @@ pub struct PersistedSessionSummary {
     /// True for a bot's home chat: the row its tree lists first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_home: Option<bool>,
+    /// Bot session lifecycle category; absent is treated as `chat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_session_kind: Option<BotSessionKind>,
+    /// Related item/group/run reference (`item:<id>`, `group:<id>`, `run:<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    /// Millisecond timestamp; when set the session is read-only archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<QuickKind>,
 }

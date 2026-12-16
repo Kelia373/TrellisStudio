@@ -340,6 +340,7 @@ pub(super) fn build_internal_plan_stdio(
     token: &str,
     provisional_sid: &str,
     bot_memory: bool,
+    bot_items: bool,
 ) -> Vec<McpServer> {
     let exe = std::env::current_exe().unwrap_or_else(|e| {
         log::warn!("[host-mcp] current_exe() failed ({e}); falling back to PATH lookup");
@@ -359,6 +360,9 @@ pub(super) fn build_internal_plan_stdio(
             crate::acp::host_mcp::ENV_BOT_MEMORY,
             "1",
         ));
+    }
+    if bot_items {
+        env.push(EnvVariable::new(crate::acp::host_mcp::ENV_BOT_ITEMS, "1"));
     }
     let stdio = McpServerStdio::new("troupe".to_string(), exe)
         .args(vec![crate::acp::host_mcp::CHILD_ARG.to_string()])

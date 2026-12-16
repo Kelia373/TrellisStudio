@@ -62,10 +62,135 @@ pub fn definitions() -> Vec<Value> {
     ]
 }
 
-/// The two tools as the child's router takes them. The child builds this from
-/// its spawn flag, so listing them costs no round trip.
+/// The bot item tool definitions. Every array declares typed items so strict
+/// providers accept the schema.
 #[must_use]
-pub fn tool_set() -> Vec<Tool> {
+pub fn item_definitions() -> Vec<Value> {
+    let ask_schema = json!({
+        "type": "object",
+        "properties": {
+            "question": { "type": "string" },
+            "options": { "type": "array", "items": { "type": "string" } },
+            "recommended": { "type": "integer" }
+        },
+        "required": ["question"]
+    });
+    let link_schema = json!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string" },
+            "url": { "type": "string" }
+        },
+        "required": ["url"]
+    });
+    let status_enum = json!(["planned", "in_progress", "waiting", "needs_you", "done", "cancelled"]);
+    vec![
+        json!({
+            "name": "bot_item_add",
+            "description": "Create an item (task) in this bot's Home list. Use status needs_you with an ask when waiting on the owner.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "doneMeans": { "type": "string" },
+                    "description": { "type": "string" },
+                    "status": { "type": "string", "enum": status_enum },
+                    "waitingNote": { "type": "string" },
+                    "pendingAsk": ask_schema,
+                    "links": { "type": "array", "items": link_schema }
+                },
+                "required": ["title"]
+            }
+        }),
+        json!({
+            "name": "bot_item_list",
+            "description": "List this bot's items, open first then closed, newest activity first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": status_enum }
+                }
+            }
+        }),
+        json!({
+            "name": "bot_item_show",
+            "description": "Show one item with its full event stream (comments, status changes, asks and answers).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" }
+                },
+                "required": ["id"]
+            }
+        }),
+        json!({
+            "name": "bot_item_comment",
+            "description": "Append a comment to one of this bot's items.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "body": { "type": "string" }
+                },
+                "required": ["id", "body"]
+            }
+        }),
+        json!({
+            "name": "bot_item_set",
+            "description": "Change an item's status. Moving to needs_you requires pendingAsk; other statuses clear the pending ask.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "status": { "type": "string", "enum": status_enum },
+                    "waitingNote": { "type": "string" },
+                    "pendingAsk": ask_schema
+                },
+                "required": ["id", "status"]
+            }
+        }),
+        json!({
+            "name": "bot_item_done",
+            "description": "Close an item as done. This also appends a dated closing line to the bot's monthly memory journal.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" }
+                },
+                "required": ["id"]
+            }
+        }),
+        json!({
+            "name": "bot_item_cancel",
+            "description": "Cancel an open item without archiving it as done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "note": { "type": "string" }
+                },
+                "required": ["id"]
+            }
+        }),
+    ]
+}
+
+/// The tools exposed for a session with these bot flags.
+#[must_use]
+pub fn tool_set(bot_memory: bool, bot_items: bool) -> Vec<Tool> {
+    let mut defs = Vec::new();
+    if bot_memory {
+        defs.extend(definitions());
+    }
+    if bot_items {
+        defs.extend(item_definitions());
+    }
+    parse_tool_definitions(defs)
+}
+
+/// Memory-only tool set, kept for callers that predate bot item tools.
+#[must_use]
+pub fn memory_tool_set() -> Vec<Tool> {
     parse_tool_definitions(definitions())
 }
 
@@ -77,10 +202,15 @@ pub fn memory_enabled(bot: &SessionPackage) -> bool {
 
 /// Execute one memory tool call against the parent host.
 pub async fn call_tool(config: ChildConfig, name: String, arguments: Value) -> CallToolResult {
+    let item_tool = name.starts_with("bot_item_");
     let request = FrameRequest {
         token: config.token.clone(),
         session_id: config.session_id.clone(),
-        kind: FrameKind::BotMemory,
+        kind: if item_tool {
+            FrameKind::BotItem
+        } else {
+            FrameKind::BotMemory
+        },
         bot_tool: Some(name.clone()),
         bot_input: Some(arguments),
         ..FrameRequest::default()
@@ -111,6 +241,123 @@ pub async fn call_tool(config: ChildConfig, name: String, arguments: Value) -> C
                 )])
             }
         }
+    }
+}
+
+/// Answer one bot item tool call for `slug` against the host store.
+pub fn item_reply(
+    items: &crate::bots::items::BotItems,
+    slug: &str,
+    tool: &str,
+    input: Value,
+    now_ms: i64,
+) -> Result<Value, String> {
+    use crate::bots::items::{CreateItemRequest, ItemAuthorKind, ItemStatus, SetStatusRequest};
+    let get = |key: &str| input.get(key).and_then(Value::as_str);
+    let require = |key: &str| {
+        get(key)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("{tool} needs a `{key}`"))
+    };
+    let to_json = |detail: crate::bots::items::BotItemDetail| {
+        serde_json::to_value(detail).unwrap_or_else(|_| json!({}))
+    };
+    match tool {
+        "bot_item_add" => {
+            let request: CreateItemRequest = serde_json::from_value(input)
+                .map_err(|error| format!("bot_item_add input: {error}"))?;
+            let item = items
+                .create(slug, request, ItemAuthorKind::Bot, now_ms)
+                .map_err(|error| error.to_string())?;
+            Ok(serde_json::to_value(item).unwrap_or_else(|_| json!({})))
+        }
+        "bot_item_list" => {
+            let status = match get("status").map(str::trim).filter(|raw| !raw.is_empty()) {
+                Some(raw) => Some(ItemStatus::parse(raw).map_err(|error| error.to_string())?),
+                None => None,
+            };
+            let list = items
+                .list(slug, status)
+                .map_err(|error| error.to_string())?;
+            // Compact summaries only: full event streams stay in bot_item_show.
+            let summaries: Vec<Value> = list
+                .into_iter()
+                .map(|item| {
+                    json!({
+                        "id": item.id,
+                        "title": item.title,
+                        "status": item.status,
+                        "waitingNote": item.waiting_note,
+                        "updatedAt": item.updated_at,
+                    })
+                })
+                .collect();
+            Ok(Value::Array(summaries))
+        }
+        "bot_item_show" => {
+            let id = require("id")?;
+            let detail = items
+                .get(slug, &id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("no item {id}"))?;
+            Ok(to_json(detail))
+        }
+        "bot_item_comment" => {
+            let id = require("id")?;
+            let body = require("body")?;
+            let detail = items
+                .comment(slug, &id, &body, ItemAuthorKind::Bot, now_ms)
+                .map_err(|error| error.to_string())?;
+            Ok(to_json(detail))
+        }
+        "bot_item_set" => {
+            let id = require("id")?;
+            let status_raw = require("status")?;
+            let status = ItemStatus::parse(&status_raw).map_err(|error| error.to_string())?;
+            let pending_ask = match input.get("pendingAsk").filter(|value| !value.is_null()) {
+                Some(value) => Some(
+                    serde_json::from_value(value.clone())
+                        .map_err(|error| format!("bot_item_set pendingAsk: {error}"))?,
+                ),
+                None => None,
+            };
+            let detail = items
+                .set_status(
+                    slug,
+                    &id,
+                    SetStatusRequest {
+                        status,
+                        waiting_note: get("waitingNote").map(str::to_string),
+                        pending_ask,
+                    },
+                    ItemAuthorKind::Bot,
+                    now_ms,
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(to_json(detail))
+        }
+        "bot_item_done" => {
+            let id = require("id")?;
+            let detail = items
+                .done(slug, &id, ItemAuthorKind::Bot, now_ms)
+                .map_err(|error| error.to_string())?;
+            Ok(to_json(detail))
+        }
+        "bot_item_cancel" => {
+            let id = require("id")?;
+            let detail = items
+                .cancel(
+                    slug,
+                    &id,
+                    ItemAuthorKind::Bot,
+                    now_ms,
+                    get("note"),
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(to_json(detail))
+        }
+        other => Err(format!("unknown bot item tool: {other}")),
     }
 }
 
@@ -169,3 +416,4 @@ async fn exchange(config: &ChildConfig, request: FrameRequest) -> Result<FrameRe
         .map_err(|error| format!("read reply: {error}"))?;
     serde_json::from_str(&line).map_err(|error| format!("decode reply: {error}"))
 }
+

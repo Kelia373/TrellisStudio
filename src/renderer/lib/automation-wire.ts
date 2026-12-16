@@ -251,9 +251,20 @@ function layout(v: unknown, p: string): AutomationLayout {
 
 export function parseAutomation(v: unknown, p = 'automation'): Automation {
   const o = obj(v, p)
+  const bot =
+    o.bot_slug === undefined
+      ? {}
+      : { bot_slug: o.bot_slug === null ? null : str(o.bot_slug, `${p}.bot_slug`) }
+  const maxTurns =
+    o.max_turns === undefined ? {} : { max_turns: num(o.max_turns, `${p}.max_turns`) }
+  const timeout =
+    o.timeout_ms === undefined ? {} : { timeout_ms: num(o.timeout_ms, `${p}.timeout_ms`) }
   return {
     id: automationId(o.id, `${p}.id`),
     project_id: str(o.project_id, `${p}.project_id`),
+    ...bot,
+    ...maxTurns,
+    ...timeout,
     name: str(o.name, `${p}.name`),
     revision: num(o.revision, `${p}.revision`),
     approved_revision: nullable(o.approved_revision, `${p}.approved_revision`, num),

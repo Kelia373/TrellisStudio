@@ -485,6 +485,9 @@ async fn pending_ws_device_receives_no_fanout_frames() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: SESSION.to_string(),
             stable_agent_namespace: Some("config:claude".to_string()),
             runtime_agent_id: Some(AGENT.to_string()),

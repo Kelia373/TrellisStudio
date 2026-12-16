@@ -133,6 +133,9 @@ async fn persisted_session_cwd_counts_when_the_driver_reports_no_root() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "s1".to_string(),
             runtime_agent_id: Some("a1".to_string()),
             cwd: target.clone(),

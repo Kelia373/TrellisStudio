@@ -503,6 +503,31 @@ pub static ROUTES: &[ApiRoute] = &[
     ApiRoute::post("/bots/{slug}/skill", Tag::Host, "Write one of a bot's skill files")
         .json::<crate::web::bots_api::WriteSkillRequest>()
         .ipc::<crate::bots::SkillFile>(),
+    ApiRoute::get("/bots/{slug}/items", Tag::Host, "List a bot's items")
+        .query::<crate::web::bot_items_api::ItemListQuery>()
+        .ipc::<Vec<crate::bots::items::BotItem>>(),
+    ApiRoute::post("/bots/{slug}/items", Tag::Host, "Create a bot item")
+        .json::<crate::bots::items::CreateItemRequest>()
+        .ipc::<crate::bots::items::BotItem>(),
+    ApiRoute::get("/bots/{slug}/items/{id}", Tag::Host, "One bot item with its events")
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}", Tag::Host, "Apply an item action")
+        .json::<crate::web::bot_items_api::ItemActionRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/status", Tag::Host, "Change a bot item's status")
+        .json::<crate::bots::items::SetStatusRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/comment", Tag::Host, "Comment on a bot item")
+        .json::<crate::web::bot_items_api::CommentRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/answer", Tag::Host, "Answer a needs_you item")
+        .json::<crate::bots::items::AnswerRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/done", Tag::Host, "Mark a bot item done")
+        .ipc::<crate::bots::items::BotItemDetail>(),
+    ApiRoute::post("/bots/{slug}/items/{id}/cancel", Tag::Host, "Cancel a bot item")
+        .json::<crate::web::bot_items_api::CancelRequest>()
+        .ipc::<crate::bots::items::BotItemDetail>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
         .ipc::<OAuthStartResponse>(),

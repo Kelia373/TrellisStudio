@@ -42,6 +42,9 @@ fn host_entry_to_desktop_maps_renderer_shape() {
     let entry = crate::acp::SessionIndexEntry {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         storage_key: "key".to_string(),
         session_id: "s-1".to_string(),
         stable_agent_namespace: Some("config:claude".to_string()),
@@ -86,6 +89,9 @@ fn host_entry_to_desktop_maps_renderer_shape() {
     let bare = crate::acp::SessionIndexEntry {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         storage_key: "k".to_string(),
         session_id: "s-2".to_string(),
         stable_agent_namespace: Some("custom-ns".to_string()),
@@ -134,6 +140,9 @@ fn host_entry_to_desktop_model_keys_match_ws_entry_serialization() {
     let mut entry = crate::acp::SessionIndexEntry {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         storage_key: "key".to_string(),
         session_id: "s-m".to_string(),
         stable_agent_namespace: Some("config:claude".to_string()),

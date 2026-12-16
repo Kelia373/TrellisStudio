@@ -1,3 +1,5 @@
+import type { BotSessionKind } from '@shared/types/web-protocol.types'
+
 /**
  * A bot's chats, read off the session index.
  *
@@ -15,6 +17,8 @@ export interface BotChatEntry {
   title: string
   botSlug?: string
   botHome?: boolean
+  /** Lifecycle category; absent is treated as `chat`. */
+  botSessionKind?: BotSessionKind
   lastActivityAt: number
 }
 
@@ -30,7 +34,11 @@ export interface BotChats {
  * listed here.
  */
 export function chatsOfBot(entries: readonly BotChatEntry[], slug: string): BotChats {
-  const mine = entries.filter((entry) => entry.botSlug === slug)
+  const mine = entries.filter(
+    (entry) =>
+      entry.botSlug === slug &&
+      (entry.botSessionKind === undefined || entry.botSessionKind === 'chat')
+  )
   const home = mine.find((entry) => entry.botHome === true) ?? null
   const chats = mine
     .filter((entry) => entry.id !== home?.id)

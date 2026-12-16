@@ -35,6 +35,9 @@ async fn registered(root: &Path) -> (Arc<SessionPersistence>, SessionMetadata) {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-1".to_string(),
             stable_agent_namespace: Some("config:one".to_string()),
             runtime_agent_id: Some("runtime-1".to_string()),
@@ -95,6 +98,9 @@ async fn register_discovered_session_is_metadata_only_agent_supplied_and_idempot
     let registration = SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: "discovered-1".into(),
         stable_agent_namespace: Some("config:test".into()),
         runtime_agent_id: Some("agent-1".into()),
@@ -204,6 +210,9 @@ async fn register_session_strips_verbatim_cwd_prefix_on_windows() {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-verbatim".to_string(),
             stable_agent_namespace: Some("config:test".to_string()),
             runtime_agent_id: Some("runtime-1".to_string()),
@@ -284,6 +293,9 @@ async fn different_sessions_progress_independently_and_finalize_drains_prior_wri
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-2".into(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -930,6 +942,9 @@ async fn corrupt_metadata_isolated_from_other_session() {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-2".into(),
             stable_agent_namespace: None,
             runtime_agent_id: None,

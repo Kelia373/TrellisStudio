@@ -51,6 +51,9 @@ async fn env_with(install: impl FnOnce(&Arc<AcpManager>, HashSet<String>)) -> En
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: SESSION.to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,

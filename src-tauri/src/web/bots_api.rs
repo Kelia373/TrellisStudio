@@ -135,6 +135,14 @@ pub async fn save(
             {
                 state.acp.stop_bot_runtime(&view.meta.slug).await;
             }
+            if previous
+                .as_ref()
+                .is_some_and(|before| before.meta.enabled && !view.meta.enabled)
+            {
+                if let Some(service) = crate::automation::service::installed() {
+                    service.engine().cancel_bot_runs(&view.meta.slug);
+                }
+            }
             crate::web::watch::publish_bots_changed(state.relay.as_ref(), Some(&view.meta.slug));
             Json(IpcBody::ok(view))
         }
@@ -288,36 +296,56 @@ pub async fn read_profile(State(state): State<AppState>) -> Json<IpcBody<BotFile
     }
 }
 
-/// `POST /bots/profile` — body `{ "content": "..." }` → the written profile.
+/// `POST /bots/profile` — body `{ "content": "...", "expectedRevision"?: "..." }`
+/// → the written profile.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteProfileRequest {
     pub content: String,
+    /// The `revision` the caller read; a mismatch answers 409 BOT_FILE_CONFLICT.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 pub async fn write_profile(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     body: Bytes,
-) -> Json<IpcBody<BotFile>> {
+) -> Response {
     if let Some(forbidden) = check_local_only::<BotFile>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
         "/bots/profile",
     ) {
-        return Json(forbidden);
+        return (StatusCode::OK, Json(forbidden)).into_response();
     }
     let request: WriteProfileRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
-        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+        Err(_) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<BotFile>::err(
+                    "Malformed bot request",
+                    "BOT_INVALID_INPUT",
+                )),
+            )
+                .into_response()
+        }
     };
-    match with_bots(&state, |bots| bots.write_user_md(&request.content)) {
+    match with_bots(&state, |bots| {
+        bots.write_user_md_checked(&request.content, request.expected_revision.as_deref())
+    }) {
         Ok(file) => {
             crate::web::watch::publish_bot_file_changed(state.relay.as_ref(), "", "USER.md");
-            Json(IpcBody::ok(file))
+            (StatusCode::OK, Json(IpcBody::ok(file))).into_response()
         }
-        Err(error) => refused(error),
+        Err((detail, "BOT_FILE_CONFLICT")) => (
+            StatusCode::CONFLICT,
+            Json(IpcBody::<BotFile>::err(detail, "BOT_FILE_CONFLICT")),
+        )
+            .into_response(),
+        Err(error) => (StatusCode::OK, refused::<BotFile>(error)).into_response(),
     }
 }
 

@@ -28,6 +28,9 @@ async fn register(
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: session_id.to_string(),
             stable_agent_namespace: Some("config:one".to_string()),
             runtime_agent_id: Some("runtime-1".to_string()),

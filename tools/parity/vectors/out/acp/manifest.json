@@ -3,8 +3,8 @@
     "acp": {
       "sources": {
         "src/renderer/stores/acp-store/slices/transcript.ts": "edb0782f553c41ff5c7c54039ec23fbfe07dcdb8",
-        "src/renderer/stores/acp-store/helpers.ts": "e5ebf965b352f88e99843dfcd0eeaec5e93d0ee4",
-        "src/renderer/stores/acp-store/shared-state.ts": "eb8b1d44d71cc90e51824bcb3f28262f450acf9f",
+        "src/renderer/stores/acp-store/helpers.ts": "af8f62efc5cc0b4dbcda85d5e33eb26139c3a516",
+        "src/renderer/stores/acp-store/shared-state.ts": "cbdf34a526d5c4b4bf7c0365a20c5a37c0ba2f53",
         "src/renderer/stores/acp-store/rate-limit.ts": "29fce98761782e12f4d2ac499bb3788453d50124",
         "src/renderer/stores/prompt-queue-orchestration.ts": "d186f309a8c1bcb68d89f21c4cd2ebb6fd296e3d",
         "src/renderer/lib/plan-session.ts": "dfb90b25a7e8e3003da4775afec16f84293619f6",
@@ -32,10 +32,10 @@
         "src/renderer/components/chat/tool-call-summary.ts": "dd533b9f18653865f0c872a940e2a90adabb558c",
         "src/renderer/lib/agents/acp-spawn-errors.ts": "1cd433ce6db28c38bcbe6560e4f11d003004bac1",
         "src/renderer/lib/acp-api.ts": "88663a675f549930fbb942a748e1d19a429f565a",
-        "src/shared/types/web-protocol.types.ts": "a83a79830b3eedbf5a8c94026d9ea752b4139276",
+        "src/shared/types/web-protocol.types.ts": "5b2f73b4a19bde266748e9f6186bf1b80acd234c",
         "src/renderer/stores/acp-store/composer-options.ts": "a8e610b12c801232528614acbb7faf57d9766c08",
         "src/renderer/stores/acp-store/chat-tab-prune.ts": "d71996dd7ade033932cd54eab92b0db45edcae62",
-        "src/renderer/lib/acp-history-persistence.ts": "a3905aaeea938920269f7ccedaf894d52878d7ce",
+        "src/renderer/lib/acp-history-persistence.ts": "f1a259d83c4b730b3c0ab6b4c2d4e740b50c06e7",
         "src/renderer/stores/acp-store/agent-roster-watch.ts": "5e03abacf09822c32bfcd055e661c2a63dfd3bef",
         "src/renderer/stores/acp-store/browser-agent-tabs.ts": "17e0cfcad6dc3306c3d6823cc293f1f9b9c11130",
         "src/renderer/stores/acp-store/session-agent-config.ts": "5d19019e0ef31394b751fa19ac5509a460d5f46d",

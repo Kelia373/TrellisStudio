@@ -379,5 +379,46 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Standing instructions that define how the bot works.': '定义机器人工作方式的常驻指令。',
   'MEMORY.md and topic files under memory/.': 'MEMORY.md 与 memory/ 下的主题文件。',
   'MCP servers and skills under skills/.': 'MCP 服务器与 skills/ 下的技能文件。',
-  'External connectors registry status.': '外部连接器注册表状态。'
+  'External connectors registry status.': '外部连接器注册表状态。',
+
+  // PR #22 follow-ups: lazy-history notice, wake action and graduated bot settings
+  'History loaded from disk. Send a message or wake the agent to continue.':
+    '历史聊天已从磁盘加载。发送消息或唤醒智能体以继续。',
+  'Wake agent': '唤醒智能体',
+  'Troupe memory is always on: it keeps MEMORY.md and topic files in the bot folder.':
+    'Troupe 统一记忆始终开启：它会在机器人目录中维护 MEMORY.md 与主题文件。',
+  'Shared skills': '共享技能',
+  'Shared pool': '共享技能池',
+  'Shared skills come from the host pool (the mounted project overrides global). Private skills live under skills/<name>/SKILL.md in the bot folder.':
+    '共享技能来自宿主技能池（挂载项目会覆盖全局）。私有技能位于机器人目录的 skills/<name>/SKILL.md。',
+
+  // Bot Home items and automations
+  'In progress': '进行中',
+  Planned: '已计划',
+  'Nothing in progress.': '目前没有进行中的事项。',
+  'Planned and waiting items will show up here.': '已计划和等待中的事项会显示在这里。',
+  Reply: '回复',
+  Comment: '评论',
+  Done: '完成',
+  Cancel: '取消',
+  'Add a comment…': '添加评论…',
+  'Reply…': '回复…',
+  Manual: '手动',
+  Pause: '暂停',
+  Resume: '恢复',
+  Run: '运行',
+  'New automation': '新建自动化',
+  'New automation name': '新自动化名称',
+  'Could not create the automation': '无法创建自动化',
+  'Could not run the automation': '无法运行自动化',
+  'Could not update the automation': '无法更新自动化',
+  'Could not update the item': '无法更新事项',
+  'Automation runs health': '自动化运行状态',
+  'No automation runs yet.': '暂无自动化运行。',
+  'Failures and runs that need you are highlighted here; routine successes stay collapsed.':
+    '失败和需要你处理的运行会高亮显示；例行成功的运行默认折叠。',
+  '1 routine run': '1 次例行运行',
+  'Approval needed': '需要批准',
+  Allow: '允许',
+  Deny: '拒绝'
 }

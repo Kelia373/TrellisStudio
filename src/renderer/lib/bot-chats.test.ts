@@ -30,6 +30,21 @@ describe('a bot’s chats', () => {
     expect(result.chats.map((entry) => entry.id)).toEqual(['a'])
   })
 
+  it('never lets automation, task, or group sessions into the bot tree', () => {
+    const entries: BotChatEntry[] = [
+      chat('plain', 'dev', 500),
+      { ...chat('explicit-chat', 'dev', 400), botSessionKind: 'chat' },
+      { ...chat('run', 'dev', 900), botSessionKind: 'automation' },
+      { ...chat('task', 'dev', 800), botSessionKind: 'task' },
+      { ...chat('group', 'dev', 700), botSessionKind: 'group' }
+    ]
+
+    const result = chatsOfBot(entries, 'dev')
+
+    expect(result.home).toBeNull()
+    expect(result.chats.map((entry) => entry.id)).toEqual(['plain', 'explicit-chat'])
+  })
+
   it('labels an untitled chat instead of showing an empty row', () => {
     expect(chatLabel({ ...chat('x', 'dev', 1), title: '  ' })).toBe('Untitled chat')
     expect(chatLabel(chat('Release notes', 'dev', 1))).toBe('Release notes')

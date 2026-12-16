@@ -145,6 +145,7 @@ wire_enum! {
     pub enum BotsWatchEvent {
         BotsChanged = "bots_changed",
         BotFileChanged = "bot_file_changed",
+        BotItemsChanged = "bot_items_changed",
     }
 }
 

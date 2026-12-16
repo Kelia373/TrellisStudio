@@ -172,6 +172,9 @@ impl Mock {
             project_id: None,
             tools: ToolAllowlist::default(),
             mcp_servers: vec![],
+            bot: None,
+            bot_session_kind: None,
+            ref_id: None,
         }
     }
 

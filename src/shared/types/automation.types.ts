@@ -106,6 +106,12 @@ export type LastRun = { run_id: RunId; status: RunStatus; finished_at: number }
 export type Automation = {
   id: AutomationId
   project_id: string
+  /** When set, this automation runs as this bot and lists on its Home. */
+  bot_slug?: string | null
+  /** Hard cap on steps one bot run may execute (default 20). */
+  max_turns?: number
+  /** Hard cap in ms on one active execution segment (default 10 minutes). */
+  timeout_ms?: number
   name: string
   revision: number
   approved_revision: number | null

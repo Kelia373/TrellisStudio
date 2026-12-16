@@ -1,18 +1,58 @@
 /**
- * Bot workspace right-panel Home: the decoupled shell for a bot's Items +
- * Automations (the Orca "Items + Automations" home). The three sections —
- * Needs you, Closed, Automations — render their own empty state today; a
- * future items / automation engine feeds {@link BotHomePanelData} without
- * touching the layout.
+ * Bot workspace right-panel Home: the bot's live Items + Automations.
+ * Needs-you items stay pinned on top with quick options and a custom reply;
+ * active and closed items expand to their event trail, comment box and close
+ * actions; automations bound to the bot can be toggled, run and created here.
  */
 
-import { CircleCheck, ListChecks, Zap } from '@/components/icons'
+import type { Automation, AutomationRun } from '@shared/types/automation.types'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { toast } from 'sonner'
+import { AlertTriangle, CircleCheck, ListChecks, Zap } from '@/components/icons'
 import { SidePanelHeader } from '@/components/shell/SidePanelHeader'
+import { Button } from '@/components/ui/button'
+import { PANEL_FIELD_CLASS } from '@/components/ui/panel-styles'
+import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
+import {
+  createBotAutomation,
+  listAutomationRuns,
+  listBotAutomations,
+  onAutomationChanged,
+  runAutomationNow,
+  setAutomationEnabled
+} from '@/lib/automation-api'
+import {
+  answerBotItem,
+  type BotItem,
+  type BotItemAsk,
+  cancelBotItem,
+  commentBotItem,
+  doneBotItem,
+  getBotItem
+} from '@/lib/bot-items-api'
+import { cn } from '@/lib/utils'
+import { useAcpStore } from '@/stores/acp-store'
+import { useBotItemsStore } from '@/stores/bot-items-store'
 
 export interface BotHomeItem {
   id: string
   title: string
   detail?: string
+  status?: string
+  description?: string
+  waitingNote?: string | null
+  pendingAsk?: BotItemAsk | null
+  doneMeans?: string
+  closedAt?: number | null
+  events?: readonly BotHomeEvent[]
+}
+
+export interface BotHomeEvent {
+  id: string
+  authorKind: string
+  kind: string
+  body: string
+  createdAt: number
 }
 
 export interface BotHomeAutomation {
@@ -20,19 +60,112 @@ export interface BotHomeAutomation {
   name: string
   schedule?: string
   detail?: string
+  enabled?: boolean
+  approved?: boolean
 }
 
-/** What the Home panel renders. Empty until an items / automations engine is wired. */
+export type BotHomeRunStatus = AutomationRun['status'] | 'needs_you'
+
+export interface BotHomeAutomationRun {
+  id: string
+  automationName: string
+  status: BotHomeRunStatus
+  detail?: string | null
+  finishedAt?: number | null
+}
+
+/** What the presentational Home panel renders. */
 export interface BotHomePanelData {
   needsYou: readonly BotHomeItem[]
+  active: readonly BotHomeItem[]
   closed: readonly BotHomeItem[]
   automations: readonly BotHomeAutomation[]
+  /** Recent automation runs; failures and needs-you are surfaced, routine successes collapsed. */
+  automationRuns?: readonly BotHomeAutomationRun[]
 }
 
 export const EMPTY_BOT_HOME_DATA: BotHomePanelData = {
   needsYou: [],
+  active: [],
   closed: [],
-  automations: []
+  automations: [],
+  automationRuns: []
+}
+
+function runStatusLabel(status: BotHomeRunStatus): string {
+  switch (status) {
+    case 'needs_you':
+      return 'Needs you'
+    case 'failed':
+      return 'Failed'
+    case 'running':
+      return 'Running'
+    case 'cancelled':
+      return 'Cancelled'
+    case 'skipped':
+      return 'Skipped'
+    default:
+      return 'Succeeded'
+  }
+}
+
+function RunRow({ run }: { run: BotHomeAutomationRun }): React.JSX.Element {
+  const attention = run.status === 'failed' || run.status === 'needs_you'
+  return (
+    <div
+      data-testid={`bot-home-run-${run.id}`}
+      data-status={run.status}
+      data-attention={attention ? 'true' : undefined}
+      className={
+        attention
+          ? 'flex flex-col gap-0.5 rounded-md border-[0.5px] border-destructive/50 bg-destructive/5 px-2.5 py-2'
+          : 'flex flex-col gap-0.5 rounded-md border-[0.5px] border-border bg-background/50 px-2.5 py-2'
+      }
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs font-medium text-foreground">{run.automationName}</span>
+        <span
+          className={
+            attention
+              ? 'shrink-0 text-2xs font-medium text-destructive'
+              : 'shrink-0 text-2xs text-muted-foreground'
+          }
+        >
+          {runStatusLabel(run.status)}
+        </span>
+      </div>
+      {run.detail ? (
+        <span className="text-2xs leading-relaxed text-muted-foreground">{run.detail}</span>
+      ) : null}
+    </div>
+  )
+}
+
+export function triggerSummary(automation: Pick<Automation, 'trigger'>): string {
+  if (automation.trigger.kind === 'manual') return 'Manual'
+  const schedule = automation.trigger.schedule
+  if (schedule.kind === 'cron') return `${schedule.expr} (${schedule.timezone})`
+  if (schedule.kind === 'every') {
+    const minutes = Math.round(schedule.every_ms / 60_000)
+    return minutes >= 60 ? `Every ${Math.round(minutes / 60)}h` : `Every ${minutes}m`
+  }
+  return new Date(schedule.at).toLocaleString()
+}
+
+function askFor(item: BotItem): BotItemAsk | null {
+  return item.pendingAsk ?? null
+}
+
+function eventLine(event: BotHomeEvent): string {
+  const label =
+    event.kind === 'answer'
+      ? 'Answer'
+      : event.kind === 'ask'
+        ? 'Ask'
+        : event.kind === 'comment'
+          ? 'Comment'
+          : 'Status'
+  return `${label}: ${event.body}`
 }
 
 function HomeSection({
@@ -75,20 +208,208 @@ function HomeSection({
   )
 }
 
-/** Presentational Home panel: feed it data, get the three fixed sections. */
-export function BotHomePanelView({
-  data = EMPTY_BOT_HOME_DATA
-}: {
+export interface BotHomePanelViewProps {
   data?: BotHomePanelData
-}): React.JSX.Element {
+  onAnswer?: (item: BotHomeItem, input: { answer?: string; optionIndex?: number }) => void
+  onComment?: (item: BotHomeItem, body: string) => void
+  onDone?: (item: BotHomeItem) => void
+  onCancel?: (item: BotHomeItem) => void
+  onExpand?: (item: BotHomeItem) => void
+  onToggleAutomation?: (automation: BotHomeAutomation) => void
+  onRunAutomation?: (automation: BotHomeAutomation) => void
+  onCreateAutomation?: (name: string) => void
+  busy?: boolean
+}
+
+interface ItemCardProps {
+  item: BotHomeItem
+  needsYou?: boolean
+  busy?: boolean
+  onAnswer?: BotHomePanelViewProps['onAnswer']
+  onComment?: BotHomePanelViewProps['onComment']
+  onDone?: BotHomePanelViewProps['onDone']
+  onCancel?: BotHomePanelViewProps['onCancel']
+  onExpand?: BotHomePanelViewProps['onExpand']
+}
+
+function ItemCard({
+  item,
+  needsYou,
+  busy,
+  onAnswer,
+  onComment,
+  onDone,
+  onCancel,
+  onExpand
+}: ItemCardProps): React.JSX.Element {
+  const [draft, setDraft] = useState('')
+  const [comment, setComment] = useState('')
+  const ask = item.pendingAsk ?? null
+  if (needsYou) {
+    return (
+      <div
+        data-testid={`bot-home-item-${item.id}`}
+        className="flex flex-col gap-2 rounded-md border-[0.5px] border-border bg-background/60 p-2.5"
+      >
+        <div className="flex flex-col gap-0.5">
+          <span className="text-xs font-medium text-foreground">{item.title}</span>
+          {ask?.question ? (
+            <span className="text-xs leading-relaxed text-secondary-foreground">
+              {ask.question}
+            </span>
+          ) : item.description ? (
+            <span className="text-xs text-muted-foreground">{item.description}</span>
+          ) : null}
+          {item.waitingNote ? (
+            <span className="text-2xs text-muted-foreground">{item.waitingNote}</span>
+          ) : null}
+        </div>
+        {ask?.options?.length ? (
+          <div className="flex flex-wrap gap-1.5">
+            {ask.options.map((option, index) => (
+              <Button
+                key={`${item.id}-option-${index}`}
+                size="xs"
+                variant={index === ask.recommended ? 'default' : 'secondary'}
+                disabled={busy}
+                onClick={() => onAnswer?.(item, { optionIndex: index })}
+              >
+                {option}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        <form
+          className="flex items-center gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const answer = draft.trim()
+            if (!answer) return
+            onAnswer?.(item, { answer })
+            setDraft('')
+          }}
+        >
+          <input
+            aria-label={`Reply to ${item.title}`}
+            placeholder="Reply…"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
+          />
+          <Button size="xs" variant="secondary" type="submit" disabled={busy || !draft.trim()}>
+            Reply
+          </Button>
+        </form>
+      </div>
+    )
+  }
+
+  const closed = item.status === 'done' || item.status === 'cancelled'
+  return (
+    <details
+      data-testid={`bot-home-item-${item.id}`}
+      className="rounded-md border-[0.5px] border-border bg-background/50 px-2.5 py-2"
+      onToggle={(event) => {
+        if (event.currentTarget.open) onExpand?.(item)
+      }}
+    >
+      <summary className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-foreground">
+        <span className="truncate">{item.title}</span>
+        <span className="shrink-0 text-2xs font-normal text-muted-foreground">
+          {item.status === 'done'
+            ? 'Done'
+            : item.status === 'cancelled'
+              ? 'Cancelled'
+              : item.status === 'waiting'
+                ? 'Waiting'
+                : item.status === 'in_progress'
+                  ? 'In progress'
+                  : 'Planned'}
+        </span>
+      </summary>
+      <div className="mt-2 flex flex-col gap-2 text-xs">
+        {item.description ? (
+          <p className="leading-relaxed text-muted-foreground">{item.description}</p>
+        ) : null}
+        {item.doneMeans ? (
+          <p className="text-2xs text-muted-foreground">Done means: {item.doneMeans}</p>
+        ) : null}
+        {item.waitingNote ? (
+          <p className="text-2xs text-muted-foreground">{item.waitingNote}</p>
+        ) : null}
+        {item.events?.length ? (
+          <ul className="flex flex-col gap-1 border-l border-border pl-2">
+            {item.events.map((event) => (
+              <li key={event.id} className="text-2xs text-muted-foreground">
+                {eventLine(event)}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {!closed && onComment ? (
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const body = comment.trim()
+              if (!body) return
+              onComment(item, body)
+              setComment('')
+            }}
+          >
+            <input
+              aria-label={`Comment on ${item.title}`}
+              placeholder="Add a comment…"
+              value={comment}
+              onChange={(event) => setComment(event.target.value)}
+              className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
+            />
+            <Button size="xs" variant="secondary" type="submit" disabled={busy || !comment.trim()}>
+              Comment
+            </Button>
+          </form>
+        ) : null}
+        {!closed ? (
+          <div className="flex items-center gap-1.5">
+            <Button size="xs" variant="secondary" disabled={busy} onClick={() => onDone?.(item)}>
+              Done
+            </Button>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={() => onCancel?.(item)}>
+              Cancel
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </details>
+  )
+}
+
+/** Presentational Home panel: feed it data, get the four fixed sections. */
+export function BotHomePanelView({
+  data = EMPTY_BOT_HOME_DATA,
+  onAnswer,
+  onComment,
+  onDone,
+  onCancel,
+  onExpand,
+  onToggleAutomation,
+  onRunAutomation,
+  onCreateAutomation,
+  busy,
+  botName
+}: BotHomePanelViewProps & { botName?: string }): React.JSX.Element {
+  const [newName, setNewName] = useState('New automation')
+  const automationRuns = data.automationRuns ?? []
+  const highlightedRuns = automationRuns.filter(
+    (run) => run.status !== 'succeeded' && run.status !== 'skipped'
+  )
+  const routineRuns = automationRuns.filter(
+    (run) => run.status === 'succeeded' || run.status === 'skipped'
+  )
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="bot-home-panel">
       <SidePanelHeader title="Home" />
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-        <p className="px-1 text-xs leading-relaxed text-muted-foreground">
-          Items and automations for this bot will live here. Nothing is connected yet, so every
-          section is empty.
-        </p>
         <HomeSection
           id="needs-you"
           title="Needs you"
@@ -101,12 +422,28 @@ export function BotHomePanelView({
           }
         >
           {data.needsYou.map((item) => (
-            <div key={item.id} className="flex flex-col gap-0.5">
-              <span className="text-xs font-medium text-foreground">{item.title}</span>
-              {item.detail ? (
-                <span className="text-xs text-muted-foreground">{item.detail}</span>
-              ) : null}
-            </div>
+            <ItemCard key={item.id} item={item} needsYou busy={busy} onAnswer={onAnswer} />
+          ))}
+        </HomeSection>
+        <HomeSection
+          id="active"
+          title="In progress"
+          icon={<ListChecks size={13} aria-hidden />}
+          emptyTitle={data.active.length === 0 ? 'Nothing in progress.' : undefined}
+          emptyDetail={
+            data.active.length === 0 ? 'Planned and waiting items will show up here.' : undefined
+          }
+        >
+          {data.active.map((item) => (
+            <ItemCard
+              key={item.id}
+              item={item}
+              busy={busy}
+              onComment={onComment}
+              onDone={onDone}
+              onCancel={onCancel}
+              onExpand={onExpand}
+            />
           ))}
         </HomeSection>
         <HomeSection
@@ -119,12 +456,7 @@ export function BotHomePanelView({
           }
         >
           {data.closed.map((item) => (
-            <div key={item.id} className="flex flex-col gap-0.5">
-              <span className="text-xs font-medium text-foreground">{item.title}</span>
-              {item.detail ? (
-                <span className="text-xs text-muted-foreground">{item.detail}</span>
-              ) : null}
-            </div>
+            <ItemCard key={item.id} item={item} busy={busy} onExpand={onExpand} />
           ))}
         </HomeSection>
         <HomeSection
@@ -134,29 +466,305 @@ export function BotHomePanelView({
           emptyTitle={data.automations.length === 0 ? 'No automations yet.' : undefined}
           emptyDetail={
             data.automations.length === 0
-              ? 'Scheduled and event-driven runs for this bot will appear here.'
+              ? `Scheduled and event-driven runs for${botName ? ` ${botName}` : ' this bot'} will appear here.`
               : undefined
           }
         >
           {data.automations.map((automation) => (
-            <div key={automation.id} className="flex flex-col gap-0.5">
-              <span className="text-xs font-medium text-foreground">{automation.name}</span>
-              {automation.schedule || automation.detail ? (
-                <span className="text-xs text-muted-foreground">
-                  {automation.schedule ?? automation.detail}
+            <div
+              key={automation.id}
+              data-testid={`bot-home-automation-${automation.id}`}
+              className="flex items-start justify-between gap-2 rounded-md border-[0.5px] border-border bg-background/50 p-2"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-xs font-medium text-foreground">
+                  {automation.name}
                 </span>
-              ) : null}
+                {automation.schedule || automation.detail ? (
+                  <span className="text-2xs text-muted-foreground">
+                    {automation.schedule ?? automation.detail}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-label={`${automation.enabled ? 'Pause' : 'Resume'} ${automation.name}`}
+                  onClick={() => onToggleAutomation?.(automation)}
+                >
+                  {automation.enabled ? 'Pause' : 'Resume'}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  aria-label={`Run ${automation.name}`}
+                  onClick={() => onRunAutomation?.(automation)}
+                >
+                  Run
+                </Button>
+              </div>
             </div>
           ))}
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const name = newName.trim()
+              if (!name) return
+              onCreateAutomation?.(name)
+            }}
+          >
+            <input
+              aria-label="New automation name"
+              value={newName}
+              onChange={(event) => setNewName(event.target.value)}
+              className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
+            />
+            <Button size="xs" variant="secondary" type="submit" disabled={!newName.trim()}>
+              New automation
+            </Button>
+          </form>
+        </HomeSection>
+        <HomeSection
+          id="automation-runs"
+          title="Automation runs health"
+          icon={<AlertTriangle size={13} aria-hidden />}
+          emptyTitle={automationRuns.length === 0 ? 'No automation runs yet.' : undefined}
+          emptyDetail={
+            automationRuns.length === 0
+              ? 'Failures and runs that need you are highlighted here; routine successes stay collapsed.'
+              : undefined
+          }
+        >
+          {highlightedRuns.map((run) => (
+            <RunRow key={run.id} run={run} />
+          ))}
+          {routineRuns.length > 0 ? (
+            <details
+              data-testid="bot-home-run-routine"
+              className="rounded-md border-[0.5px] border-border bg-background/40 px-2.5 py-2"
+            >
+              <summary className="cursor-pointer text-2xs text-muted-foreground">
+                {routineRuns.length === 1 ? '1 routine run' : `${routineRuns.length} routine runs`}
+              </summary>
+              <div className="mt-1.5 flex flex-col gap-1.5">
+                {routineRuns.map((run) => (
+                  <RunRow key={run.id} run={run} />
+                ))}
+              </div>
+            </details>
+          ) : null}
         </HomeSection>
       </div>
     </div>
   )
 }
 
-/** Bot workspace Home panel. Kept as a wrapper so a bot-keyed data source can plug in later. */
+function toViewItem(item: BotItem, events?: readonly BotHomeEvent[]): BotHomeItem {
+  return {
+    id: item.id,
+    title: item.title,
+    detail: item.description,
+    status: item.status,
+    description: item.description,
+    waitingNote: item.waitingNote ?? null,
+    pendingAsk: askFor(item),
+    doneMeans: item.doneMeans,
+    closedAt: item.closedAt ?? null,
+    events
+  }
+}
+
+interface RecentAutomationRun {
+  id: string
+  automationName: string
+  status: AutomationRun['status']
+  detail?: string | null
+  finishedAt?: number | null
+}
+
+function itemNeedsRunApproval(item: BotItem, runId: string): boolean {
+  if (item.status !== 'needs_you' || !Array.isArray(item.links)) return false
+  return item.links.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false
+    const link = entry as Record<string, unknown>
+    return link.run_id === runId || link.runId === runId
+  })
+}
+
+/** Bot workspace Home panel wired to SQLite items and bot-bound automations. */
 export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Element {
-  // `botSlug` names the bot whose items/automations this panel will own.
-  void botSlug
-  return <BotHomePanelView />
+  const items = useBotItemsStore((state) => state.itemsBySlug[botSlug])
+  const refresh = useBotItemsStore((state) => state.refresh)
+  const sessionIndex = useAcpStore((state) => state.sessionIndex)
+  const [automations, setAutomations] = useState<Automation[]>([])
+  const [recentRuns, setRecentRuns] = useState<RecentAutomationRun[]>([])
+  const [eventsById, setEventsById] = useState<Record<string, BotHomeEvent[]>>({})
+  const [busy, setBusy] = useState(false)
+
+  const loadAutomations = useCallback(async () => {
+    const result = await listBotAutomations(botSlug)
+    if (!result.success || !result.data) return
+    const loaded = result.data
+    setAutomations(loaded)
+    const perAutomation = await Promise.all(
+      loaded.map(async (automation): Promise<RecentAutomationRun[]> => {
+        const runs = await listAutomationRuns(automation.id, 5)
+        if (runs.success && runs.data && runs.data.length > 0) {
+          return runs.data.map((run) => ({
+            id: run.id,
+            automationName: automation.name,
+            status: run.status,
+            detail: run.stop_reason ?? run.summary ?? null,
+            finishedAt: run.finished_at
+          }))
+        }
+        if (!automation.last_run) return []
+        return [
+          {
+            id: automation.last_run.run_id,
+            automationName: automation.name,
+            status: automation.last_run.status,
+            detail: null,
+            finishedAt: automation.last_run.finished_at
+          }
+        ]
+      })
+    )
+    setRecentRuns(
+      perAutomation.flat().sort((left, right) => (right.finishedAt ?? 0) - (left.finishedAt ?? 0))
+    )
+  }, [botSlug])
+
+  useEffect(() => {
+    void refresh(botSlug, true)
+  }, [botSlug, refresh])
+
+  useEffect(() => {
+    void loadAutomations()
+    return onAutomationChanged(() => {
+      void refresh(botSlug, true)
+      void loadAutomations()
+    })
+  }, [botSlug, loadAutomations, refresh])
+
+  const run = useCallback(
+    async (work: () => Promise<{ ok: boolean; message?: string }>) => {
+      setBusy(true)
+      try {
+        const outcome = await work()
+        if (!outcome.ok) toast.error(outcome.message ?? 'Could not update the item')
+        await refresh(botSlug, true)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [botSlug, refresh]
+  )
+
+  const openDetail = useCallback(
+    async (item: BotHomeItem) => {
+      const detail = await getBotItem(botSlug, item.id)
+      if (detail.ok && detail.data) {
+        setEventsById((current) => ({
+          ...current,
+          [item.id]: detail.data?.events ?? []
+        }))
+      }
+    },
+    [botSlug]
+  )
+
+  const data = useMemo<BotHomePanelData>(() => {
+    const list = items ?? []
+    const view = (item: BotItem): BotHomeItem => toViewItem(item, eventsById[item.id])
+    const runsById = new Map<string, BotHomeAutomationRun>()
+    for (const entry of sessionIndex as readonly SessionIndexEntry[]) {
+      if (entry.botSlug !== botSlug || entry.botSessionKind !== 'automation') continue
+      const runId = entry.refId ?? entry.id
+      if (runsById.has(runId)) continue
+      runsById.set(runId, {
+        id: runId,
+        automationName: entry.title,
+        status:
+          entry.status === 'error' ? 'failed' : entry.status === 'active' ? 'running' : 'succeeded',
+        detail: entry.title,
+        finishedAt: entry.lastActivityAt
+      })
+    }
+    for (const run of recentRuns) {
+      runsById.set(run.id, {
+        id: run.id,
+        automationName: run.automationName,
+        status: run.status,
+        detail: run.detail,
+        finishedAt: run.finishedAt
+      })
+    }
+    const automationRuns = [...runsById.values()].map((run) => {
+      const needsYou = list.some((item) => itemNeedsRunApproval(item, run.id))
+      return {
+        ...run,
+        status: needsYou ? ('needs_you' as const) : run.status,
+        detail: needsYou ? 'Waiting for your approval' : run.detail
+      }
+    })
+    return {
+      needsYou: list.filter((item) => item.status === 'needs_you').map(view),
+      active: list
+        .filter((item) => ['planned', 'in_progress', 'waiting'].includes(item.status))
+        .map(view),
+      closed: list.filter((item) => ['done', 'cancelled'].includes(item.status)).map(view),
+      automations: automations.map((automation) => ({
+        id: automation.id,
+        name: automation.name,
+        schedule: triggerSummary(automation),
+        detail: automation.enabled ? 'Enabled' : 'Paused',
+        enabled: automation.enabled,
+        approved: automation.approved_revision === automation.revision
+      })),
+      automationRuns
+    }
+  }, [items, eventsById, automations, recentRuns, sessionIndex, botSlug])
+
+  return (
+    <BotHomePanelView
+      data={data}
+      busy={busy}
+      onAnswer={(item, input) => void run(() => answerBotItem(botSlug, item.id, input))}
+      onComment={(item, body) => void run(() => commentBotItem(botSlug, item.id, body))}
+      onDone={(item) => void run(() => doneBotItem(botSlug, item.id))}
+      onCancel={(item) => void run(() => cancelBotItem(botSlug, item.id))}
+      onExpand={(item) => void openDetail(item)}
+      onToggleAutomation={(automation) =>
+        void run(async () => {
+          const target = automations.find((entry) => entry.id === automation.id)
+          if (!target) return { ok: true }
+          const result = await setAutomationEnabled(target.id, !target.enabled)
+          await loadAutomations()
+          return result.success
+            ? { ok: true }
+            : { ok: false, message: result.error ?? 'Could not update the automation' }
+        })
+      }
+      onRunAutomation={(automation) =>
+        void run(async () => {
+          const result = await runAutomationNow(automation.id as never)
+          return result.success
+            ? { ok: true }
+            : { ok: false, message: result.error ?? 'Could not run the automation' }
+        })
+      }
+      onCreateAutomation={(name) =>
+        void run(async () => {
+          const result = await createBotAutomation(botSlug, name)
+          await loadAutomations()
+          return result.success
+            ? { ok: true }
+            : { ok: false, message: result.error ?? 'Could not create the automation' }
+        })
+      }
+    />
+  )
 }

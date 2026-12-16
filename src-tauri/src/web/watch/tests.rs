@@ -260,9 +260,10 @@ async fn bots_delta_helpers_carry_slug_and_target() {
 
     publish_bots_changed(&relay, Some("dev"));
     publish_bot_file_changed(&relay, "dev", "MEMORY.md");
+    publish_bot_items_changed(&relay, "dev");
 
     let frames = drain(&mut rx);
-    assert_eq!(frames.len(), 2);
+    assert_eq!(frames.len(), 3);
     assert_eq!(
         frames[0].delta_value(),
         Some(&json!({ "event": "bots_changed", "slug": "dev" }))
@@ -270,6 +271,10 @@ async fn bots_delta_helpers_carry_slug_and_target() {
     assert_eq!(
         frames[1].delta_value(),
         Some(&json!({ "event": "bot_file_changed", "slug": "dev", "target": "MEMORY.md" }))
+    );
+    assert_eq!(
+        frames[2].delta_value(),
+        Some(&json!({ "event": "bot_items_changed", "slug": "dev" }))
     );
 }
 

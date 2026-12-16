@@ -112,6 +112,7 @@ fn every_host_tool_input_schema_types_its_array_items() {
         session_id: provisional,
         agent_id: "agent-1".to_string(),
             bot_memory: false,
+            bot_items: false,
     }));
 
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -148,19 +149,31 @@ fn every_host_tool_input_schema_types_its_array_items() {
 #[test]
 fn a_bot_bound_session_lists_the_memory_tools_and_a_plain_one_does_not() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    for (bot_memory, expected) in [(true, 2_usize), (false, 0)] {
+    for (bot_memory, bot_items, expected_memory, expected_items) in [
+        (true, false, 2_usize, 0_usize),
+        (false, true, 0, 7),
+        (false, false, 0, 0),
+    ] {
         let tools = runtime.block_on(list_tools(ChildConfig {
             port: 9,
             token: "tok".into(),
             session_id: "sess".into(),
             agent_id: "agent".into(),
             bot_memory,
+            bot_items,
         }));
-        let names: Vec<&str> = tools
+        let names: Vec<&str> = tools.iter().filter_map(|tool| tool["name"].as_str()).collect();
+        let memory: Vec<&str> = names
             .iter()
-            .filter_map(|tool| tool["name"].as_str())
+            .copied()
             .filter(|name| name.starts_with("bot_memory_"))
             .collect();
-        assert_eq!(names.len(), expected, "{names:?}");
+        let items: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| name.starts_with("bot_item_"))
+            .collect();
+        assert_eq!(memory.len(), expected_memory, "{memory:?}");
+        assert_eq!(items.len(), expected_items, "{items:?}");
     }
 }

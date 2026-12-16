@@ -5,7 +5,7 @@
  * No React, no stores: callers pass the index, the project and the pick.
  */
 import type { ProjectChatEntry } from '@/components/sidebar/project-chat-row'
-import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
+import { isChatLayer, type SessionIndexEntry } from '@/lib/acp-history-persistence'
 import { foldEntries, membersOf, sessionChainIndex } from '@/lib/session-chain'
 import { startedByLabeler } from '@/lib/started-by'
 import { pickedWorkingCopy, workingCopyOf } from '@/lib/working-copy'
@@ -64,7 +64,7 @@ function projectChatScope({
   const picked = pickedWorkingCopy(project, pick)
   const narrowKey = picked?.state === 'resolved' && picked.kind === 'worktree' ? picked.key : null
   const projectChats = sessionIndex.filter(
-    (e) => e.projectId === project.id && e.discovered !== true
+    (e) => e.projectId === project.id && e.discovered !== true && isChatLayer(e)
   )
   const scoped = projectChats.filter(
     (e) => narrowKey === null || workingCopyOf(e.cwd, project)?.key === narrowKey

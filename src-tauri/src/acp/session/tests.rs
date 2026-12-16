@@ -154,6 +154,9 @@ fn unmark_ephemeral_promotes_and_drops_stashed_registration() {
         SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "warm".to_string(),
             cwd: PathBuf::from("/tmp/ws"),
             ..Default::default()
@@ -203,6 +206,9 @@ fn remove_session_root_drops_stashed_registration() {
         SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "warm".to_string(),
             cwd: PathBuf::from("/tmp/ws"),
             ..Default::default()

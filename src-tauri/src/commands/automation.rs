@@ -153,6 +153,14 @@ pub async fn automation_list(project_id: String, webview: Webview) -> IpcResult<
 }
 
 #[tauri::command]
+pub async fn automation_list_bot(
+    bot_slug: String,
+    webview: Webview,
+) -> IpcResult<Vec<Automation>> {
+    call(&webview, |s| s.list_bot(&bot_slug))
+}
+
+#[tauri::command]
 pub async fn automation_get(id: String, webview: Webview) -> IpcResult<AutomationDetail> {
     call(&webview, |s| s.get(&AutomationId::from(id)))
 }
@@ -164,6 +172,20 @@ pub async fn automation_create(
     webview: Webview,
 ) -> IpcResult<Automation> {
     call(&webview, |s| s.create(&project_id, &name))
+}
+
+#[tauri::command]
+pub async fn automation_create_bound(
+    project_id: String,
+    name: String,
+    bot_slug: Option<String>,
+    max_turns: Option<u32>,
+    timeout_ms: Option<u64>,
+    webview: Webview,
+) -> IpcResult<Automation> {
+    call(&webview, |s| {
+        s.create_with_bot(&project_id, &name, bot_slug.as_deref(), max_turns, timeout_ms)
+    })
 }
 
 #[tauri::command]

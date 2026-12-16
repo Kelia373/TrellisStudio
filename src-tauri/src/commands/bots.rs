@@ -46,6 +46,14 @@ pub async fn bots_save(
     {
         acp_manager.stop_bot_runtime(&saved.meta.slug).await;
     }
+    if previous
+        .as_ref()
+        .is_some_and(|before| before.meta.enabled && !saved.meta.enabled)
+    {
+        if let Some(service) = crate::automation::service::installed() {
+            service.engine().cancel_bot_runs(&saved.meta.slug);
+        }
+    }
     crate::web::watch::publish_bots_changed(relay.as_ref(), Some(&saved.meta.slug));
     Ok(saved)
 }

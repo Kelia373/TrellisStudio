@@ -161,6 +161,9 @@ where
     let registration = SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: session_id.clone(),
         stable_agent_namespace: namespace,
         runtime_agent_id: Some(request.agent_id.0.to_string()),

@@ -20,6 +20,7 @@ fn package(dir: &std::path::Path, mode: MemoryMode) -> SessionPackage {
         mcp_mode: crate::bots::McpMode::Inherit,
         mcp_server_ids: Vec::new(),
         extra_args: Vec::new(),
+        permission_bias: Default::default(),
         default_working_dir: None,
     }
 }
@@ -107,6 +108,85 @@ fn a_malformed_call_names_what_is_missing() {
     assert!(error.contains("needs a `needle`"), "{error}");
     let error = memory_reply(&bot, "bot_memory_wipe", json!({}), "2026-12-13").unwrap_err();
     assert!(error.contains("unknown bot memory tool"), "{error}");
+}
+
+#[test]
+fn the_item_tools_operate_against_the_bot_item_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(dir.path());
+    bots.save(crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+        enabled: true,
+    })
+    .unwrap();
+    let items = crate::bots::items::BotItems::open(dir.path()).unwrap();
+    let added = super::bot_tools::item_reply(
+        &items,
+        "dev",
+        "bot_item_add",
+        json!({ "title": "Ship it", "doneMeans": "tests green" }),
+        1_000,
+    )
+    .unwrap();
+    let id = added["id"].as_str().unwrap().to_string();
+    let listed = super::bot_tools::item_reply(&items, "dev", "bot_item_list", json!({}), 1_000)
+        .unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let commented = super::bot_tools::item_reply(
+        &items,
+        "dev",
+        "bot_item_comment",
+        json!({ "id": id, "body": "Ready for review" }),
+        1_100,
+    )
+    .unwrap();
+    assert_eq!(commented["events"].as_array().unwrap().len(), 2);
+    let done = super::bot_tools::item_reply(
+        &items,
+        "dev",
+        "bot_item_done",
+        json!({ "id": id }),
+        2_000,
+    )
+    .unwrap();
+    assert_eq!(done["item"]["status"], json!("done"));
+    let listed = super::bot_tools::item_reply(&items, "dev", "bot_item_list", json!({}), 2_000)
+        .unwrap();
+    let row = &listed.as_array().unwrap()[0];
+    for field in ["id", "title", "status", "waitingNote", "updatedAt"] {
+        assert!(row.get(field).is_some(), "missing {field}");
+    }
+    for field in ["description", "doneMeans", "links", "pendingAsk", "events"] {
+        assert!(row.get(field).is_none(), "summary leaked {field}");
+    }
+    let parsed = super::bot_tools::tool_set(true, true);
+    let names: Vec<&str> = parsed.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "bot_memory_save",
+            "bot_memory_forget",
+            "bot_item_add",
+            "bot_item_list",
+            "bot_item_show",
+            "bot_item_comment",
+            "bot_item_set",
+            "bot_item_done",
+            "bot_item_cancel",
+        ]
+    );
 }
 
 #[test]

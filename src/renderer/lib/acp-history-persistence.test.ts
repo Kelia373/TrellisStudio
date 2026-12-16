@@ -684,8 +684,14 @@ describe('provider routing', () => {
     expect(toPersistedSessionSummaries([web])[0]).toEqual(expect.objectContaining(hostFields))
   })
 
-  it('carries a bot chat botSlug/botHome through both readers and never lists it as older', async () => {
-    const botFields = { botSlug: 'arch', botHome: true }
+  it('carries a bot chat layering fields through both readers and never lists it as older', async () => {
+    const botFields = {
+      botSlug: 'arch',
+      botHome: true,
+      botSessionKind: 'automation' as const,
+      refId: 'run-42',
+      archivedAt: 1234
+    }
     mockHistoryApi.list.mockResolvedValueOnce({
       sessions: [entry('bot-1', { projectId: '__unassigned__', ...botFields })],
       legacyImportComplete: true
@@ -693,6 +699,9 @@ describe('provider routing', () => {
     const [desktop] = await loadSessionIndex()
     expect(desktop.botSlug).toBe('arch')
     expect(desktop.botHome).toBe(true)
+    expect(desktop.botSessionKind).toBe('automation')
+    expect(desktop.refId).toBe('run-42')
+    expect(desktop.archivedAt).toBe(1234)
 
     const web = fromPersistedSessionSummary({
       storageKey: 'opaque',
@@ -713,11 +722,13 @@ describe('provider routing', () => {
     })
     expect(web.botSlug).toBe('arch')
     expect(web.botHome).toBe(true)
+    expect(web.botSessionKind).toBe('automation')
+    expect(web.refId).toBe('run-42')
+    expect(web.archivedAt).toBe(1234)
     // An unassigned bot chat belongs to its bot tree, never to Older chats.
     expect(olderChats([web])).toEqual([])
-    expect(toPersistedSessionSummaries([web])[0]).toEqual(
-      expect.objectContaining({ botSlug: 'arch', botHome: true })
-    )
+    expect(scopeSessionIndex([web], '__unassigned__', '/project')).toEqual([])
+    expect(toPersistedSessionSummaries([web])[0]).toEqual(expect.objectContaining(botFields))
   })
 
   it('leaves the model absent on both readers when the host recorded none', async () => {

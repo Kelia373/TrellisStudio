@@ -33,6 +33,10 @@ pub(super) enum Workdir {
 }
 
 impl Workdir {
+    pub(super) fn shared(path: PathBuf) -> Self {
+        Self::Shared(path)
+    }
+
     /// `worktree` is the run's [`worktree_name`]: `None` runs in the root.
     pub(super) async fn prepare(
         roots: &ProjectRoots,

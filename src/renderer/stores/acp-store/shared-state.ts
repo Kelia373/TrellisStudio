@@ -231,6 +231,9 @@ export function persistSession(
   const modelName = recordedModel?.modelName ?? existingEntry?.modelName
   const botSlug = session.botSlug ?? existingEntry?.botSlug
   const botHome = session.botHome ?? existingEntry?.botHome
+  const botSessionKind = session.botSessionKind ?? existingEntry?.botSessionKind
+  const refId = session.refId ?? existingEntry?.refId
+  const archivedAt = session.archivedAt ?? existingEntry?.archivedAt
   // Prefer a real title over the `Untitled Chat` placeholder (issue #1798). A
   // watching device installs the payload's placeholder into `session.title`
   // before the host derives the first-message title; a later `chat_history`
@@ -302,7 +305,10 @@ export function persistSession(
     // refetch (the host index carries them too; the existing row is the
     // fallback for sessions loaded before the record carried them).
     ...(botSlug ? { botSlug } : {}),
-    ...(botHome ? { botHome: true } : {})
+    ...(botHome ? { botHome: true } : {}),
+    ...(botSessionKind ? { botSessionKind } : {}),
+    ...(refId ? { refId } : {}),
+    ...(archivedAt !== undefined ? { archivedAt } : {})
   }
   const nextIndex = [entry, ...state.sessionIndex.filter((e) => e.id !== sessionId)]
   setIndex(nextIndex)
