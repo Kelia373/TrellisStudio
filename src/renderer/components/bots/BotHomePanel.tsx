@@ -11,6 +11,7 @@ import { toast } from 'sonner'
 import { AlertTriangle, CircleCheck, ListChecks, Zap } from '@/components/icons'
 import { SidePanelHeader } from '@/components/shell/SidePanelHeader'
 import { Button } from '@/components/ui/button'
+import { PANEL_FIELD_CLASS } from '@/components/ui/panel-styles'
 import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import {
   createBotAutomation,
@@ -29,6 +30,7 @@ import {
   doneBotItem,
   getBotItem
 } from '@/lib/bot-items-api'
+import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 
@@ -292,7 +294,7 @@ function ItemCard({
             placeholder="Reply…"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            className="h-7 min-w-0 flex-1 rounded-md border-[0.5px] border-border bg-card px-2 text-xs text-foreground outline-none"
+            className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
           />
           <Button size="xs" variant="secondary" type="submit" disabled={busy || !draft.trim()}>
             Reply
@@ -360,7 +362,7 @@ function ItemCard({
               placeholder="Add a comment…"
               value={comment}
               onChange={(event) => setComment(event.target.value)}
-              className="h-7 min-w-0 flex-1 rounded-md border-[0.5px] border-border bg-card px-2 text-xs text-foreground outline-none"
+              className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
             />
             <Button size="xs" variant="secondary" type="submit" disabled={busy || !comment.trim()}>
               Comment
@@ -517,7 +519,7 @@ export function BotHomePanelView({
               aria-label="New automation name"
               value={newName}
               onChange={(event) => setNewName(event.target.value)}
-              className="h-7 min-w-0 flex-1 rounded-md border-[0.5px] border-border bg-card px-2 text-xs text-foreground outline-none"
+              className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
             />
             <Button size="xs" variant="secondary" type="submit" disabled={!newName.trim()}>
               New automation

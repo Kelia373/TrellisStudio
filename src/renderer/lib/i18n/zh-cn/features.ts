@@ -394,6 +394,7 @@ export const ZH_CN_FEATURES: Record<string, string> = {
 
   // Bot Home items and automations
   'In progress': '进行中',
+  Planned: '已计划',
   'Nothing in progress.': '目前没有进行中的事项。',
   'Planned and waiting items will show up here.': '已计划和等待中的事项会显示在这里。',
   Reply: '回复',
@@ -412,6 +413,11 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Could not run the automation': '无法运行自动化',
   'Could not update the automation': '无法更新自动化',
   'Could not update the item': '无法更新事项',
+  'Automation runs health': '自动化运行状态',
+  'No automation runs yet.': '暂无自动化运行。',
+  'Failures and runs that need you are highlighted here; routine successes stay collapsed.':
+    '失败和需要你处理的运行会高亮显示；例行成功的运行默认折叠。',
+  '1 routine run': '1 次例行运行',
   'Approval needed': '需要批准',
   Allow: '允许',
   Deny: '拒绝'

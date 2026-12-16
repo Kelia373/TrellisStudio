@@ -266,7 +266,7 @@ pub struct SetStatusRequest {
     pub pending_ask: Option<ItemAsk>,
 }
 
-/// Body for answering a structured ask. When `option_index` is present the
+/// Body for answering a structured ask. When `optionIndex` is present the
 /// chosen option text is the answer.
 #[derive(
     Debug, Clone, Default, Deserialize, schemars::JsonSchema,
