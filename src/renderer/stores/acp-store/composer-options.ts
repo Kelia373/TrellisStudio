@@ -37,11 +37,24 @@ export const composerOptionQueues = new Map<string, Promise<void>>()
  * right after a pick sees the pick without waiting out the debounce.
  */
 const unflushedRecords = new Map<string, PersistedComposerOptions>()
+/** Last record read from or written to storage, for a synchronous first-frame placeholder. */
+const cachedComposerRecords = new Map<string, PersistedComposerOptions>()
+
+/** Synchronous last-known composer selections for a config, if any. */
+export function peekComposerOptions(configId: string): PersistedComposerOptions | null {
+  if (!configId) return null
+  const key = PersistenceKeys.lastComposerOptions(configId)
+  return unflushedRecords.get(key) ?? cachedComposerRecords.get(key) ?? null
+}
 
 async function readRecord(key: string): Promise<PersistedComposerOptions | null> {
   const unflushed = unflushedRecords.get(key)
   if (unflushed) return unflushed
   const result = await persistenceApi.read<PersistedComposerOptions>(key)
+  if (result.success && result.data) {
+    cachedComposerRecords.set(key, result.data)
+    return result.data
+  }
   return result.success ? (result.data ?? null) : null
 }
 
@@ -83,6 +96,7 @@ export function persistComposerOptions(
       merged.modelValues = modelValues
     }
     unflushedRecords.set(key, merged)
+    cachedComposerRecords.set(key, merged)
     void Promise.resolve()
       .then(() => persistenceApi.writeDebounced(key, merged))
       .catch((err: unknown) => warnPersistFailure(configId, err))
@@ -284,5 +298,6 @@ export function _resetComposerSessionsForTesting(): void {
   latestModelPick.clear()
   latestArmedPick.clear()
   unflushedRecords.clear()
+  cachedComposerRecords.clear()
   warnedOnce.clear()
 }

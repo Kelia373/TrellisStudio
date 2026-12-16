@@ -111,6 +111,12 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('1 needs you')).not.toBe('1 needs you')
   })
 
+  it('translates the launch and wake phase labels', () => {
+    expect(translateZhCn('Starting engine…')).toBe('正在启动引擎…')
+    expect(translateZhCn('Applying model…')).toBe('正在应用模型…')
+    expect(translateZhCn('Thinking…')).toBe('思考中…')
+  })
+
   it('leaves a string it does not know alone', () => {
     const prose = 'a sentence nobody translated yet'
     expect(translateZhCn(prose)).toBe(prose)

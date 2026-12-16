@@ -40,6 +40,8 @@ import {
   type LauncherModelPick,
   launchPending,
   mergeRestoredPending,
+  OPTIMISTIC_THOUGHT_LEVEL_ID,
+  optimisticLauncherDisplay,
   optionsToPending,
   overlayPendingLauncherOptions,
   type PendingLauncherOptions,
@@ -135,7 +137,7 @@ import { dialogApi, persistenceApi } from '@/lib/api'
 import { registerSessionTempFiles } from '@/lib/attachment-temp-cleanup'
 import { agentForBot } from '@/lib/bot-agent'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
-import { type BotView, listBots } from '@/lib/bots-api'
+import { type BotView, type EngineBinding, listBots } from '@/lib/bots-api'
 import type { TermulToolId } from '@/lib/composer/termul-tools'
 import { logFrontendError } from '@/lib/log-api'
 import { platform as osPlatform } from '@/lib/tauri-os'
@@ -154,9 +156,26 @@ import {
 /** Radix Select reserves the empty string: "no bot" needs a value. */
 const NO_BOT = '__no_bot__'
 
+/** The bot's bound agent for the first frame: prefer its saved id before configs load. */
+function botConfigIdForLauncher(
+  binding: EngineBinding,
+  configs:
+    | readonly { id: string; name: string; templateId?: string; command?: string }[]
+    | undefined,
+  lastSelected: string | null
+): string {
+  const bound = binding.agentId?.trim()
+  const list = configs ?? []
+  if (bound && (list.length === 0 || list.some((config) => config.id === bound))) {
+    return bound
+  }
+  return agentForBot(binding, list, lastSelected) ?? ''
+}
+
 import {
   modelValuesPatch,
   type OptionValues,
+  peekComposerOptions,
   readComposerOptions,
   savedModelValues
 } from '@/stores/acp-store/composer-options'
@@ -188,15 +207,15 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const [botSlug, setBotSlug] = useState('')
   const [bots, setBots] = useState<BotView[]>([])
   const [selectedConfigId, setSelectedConfigId] = useState(() => {
-    // A Bot workspace launcher starts on the bot's bound agent.
+    // A Bot workspace launcher starts on the bot's bound agent, synchronously.
     if (target.kind === 'bot') {
       return (
-        agentForBot(
+        botConfigIdForLauncher(
           target.binding,
           useAcpStore.getState().agentConfigs,
           cachedLastSelectedAgentId()
-        ) ??
-        cachedLastSelectedAgentId() ??
+        ) ||
+        cachedLastSelectedAgentId() ||
         ''
       )
     }
@@ -216,13 +235,22 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const [savingManualPath, setSavingManualPath] = useState(false)
   const [manualInstallOverride, setManualInstallOverride] =
     useState<SupportedAcpAgentManualInstall | null>(null)
-  const [pendingOptions, setPendingOptions] = useState<PendingLauncherOptions>(
-    emptyPendingLauncherOptions
-  )
+  const [pendingOptions, setPendingOptions] = useState<PendingLauncherOptions>(() => {
+    if (target.kind === 'bot') return emptyPendingLauncherOptions()
+    // A cached last pick paints the first frame without waiting for storage.
+    const saved = peekComposerOptions(selectedConfigId)
+    if (!saved) return emptyPendingLauncherOptions()
+    return {
+      ...(saved.modelId ? { modelId: saved.modelId } : {}),
+      ...(saved.modeId ? { modeId: saved.modeId } : {}),
+      configValues: { ...(saved.configValues ?? {}) }
+    }
+  })
   // Bot workspace: once the user picks an agent or option here, the bot's
-  // saved binding stops re-seeding the composer.
-  const botUserPickedAgentRef = useRef(false)
-  const botUserPickedOptionsRef = useRef(false)
+  // saved binding stops re-seeding the composer. Keyed by bot slug so switching
+  // bots starts from the new bot's binding on the first frame.
+  const botUserPickedAgentForRef = useRef<string | null>(null)
+  const botUserPickedOptionsForRef = useRef<string | null>(null)
   const launchInFlightRef = useRef(false)
   // Which launch owns the in-flight flag: a launch releases it only while it
   // is still the latest, so an earlier launch finishing late cannot clear a
@@ -304,6 +332,16 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   })
 
   const acpConfigs = useAcpStore((s) => s.agentConfigs)
+  // Bot mode follows the bound agent synchronously (derived, never an effect
+  // swap): the first frame and a bot switch never flash the default engine.
+  const botBoundConfigId = botLauncher
+    ? botConfigIdForLauncher(botLauncher.binding, acpConfigs, cachedLastSelectedAgentId())
+    : ''
+  const effectiveSelectedConfigId = botLauncher
+    ? botUserPickedAgentForRef.current === botLauncher.slug
+      ? selectedConfigId
+      : botBoundConfigId
+    : selectedConfigId
   const saveAgentConfig = useAcpStore((s) => s.saveAgentConfig)
   const mcpServers = useAcpStore((s) => s.mcpServers) ?? EMPTY_MCP_SERVERS
   const mcpCount = mcpServers.length
@@ -417,11 +455,13 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const targetRegistry = usingRemoteRegistry ? activeRegistry : remoteRegistry
   const selectedEntry = useMemo(
     () =>
-      (selectedConfigId ? findEntryForSavedId(supportedAgents, selectedConfigId) : undefined) ??
+      (effectiveSelectedConfigId
+        ? findEntryForSavedId(supportedAgents, effectiveSelectedConfigId)
+        : undefined) ??
       pickDefaultSupportedAgent(supportedAgents) ??
       supportedAgents[0] ??
       null,
-    [supportedAgents, selectedConfigId]
+    [supportedAgents, effectiveSelectedConfigId]
   )
   const {
     selectedUpdateAgent,
@@ -639,6 +679,37 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const baseConfigOptions = draftSession?.configOptions ?? cachedOptions?.configOptions ?? []
   const baseModels = draftSession?.models ?? cachedOptions?.models ?? null
   const baseModes = draftSession?.modes ?? cachedOptions?.modes ?? null
+  // Bot binding options are derived synchronously (never seeded by a delayed
+  // effect) so the first frame already shows the bot's model and effort.
+  const botOptionsPicked = Boolean(
+    botLauncher && botUserPickedOptionsForRef.current === botLauncher.slug
+  )
+  const botBindingPending = useMemo(() => {
+    if (!botLauncher || botOptionsPicked) return null
+    const pending = pendingOptionsForBinding(botLauncher.binding, baseConfigOptions)
+    return {
+      ...(pending.modelId ? { modelId: pending.modelId } : {}),
+      configValues: pending.configValues
+    } satisfies PendingLauncherOptions
+  }, [botLauncher, baseConfigOptions, botOptionsPicked])
+  const effectivePendingOptions = useMemo<PendingLauncherOptions>(
+    () => botBindingPending ?? pendingOptions,
+    [botBindingPending, pendingOptions]
+  )
+  const optimisticThoughtLevel =
+    (!botOptionsPicked && botLauncher ? botLauncher.binding.thoughtLevel?.trim() : undefined) ||
+    effectivePendingOptions.configValues[OPTIMISTIC_THOUGHT_LEVEL_ID]
+  const optimisticModelId = effectivePendingOptions.modelId
+  const displayBase = useMemo(
+    () =>
+      optimisticLauncherDisplay({
+        models: baseModels,
+        configOptions: baseConfigOptions,
+        modelId: optimisticModelId,
+        thoughtLevel: optimisticThoughtLevel
+      }),
+    [baseModels, baseConfigOptions, optimisticModelId, optimisticThoughtLevel]
+  )
   const {
     models: effectiveModels,
     modes: effectiveModes,
@@ -646,18 +717,20 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   } = useMemo(
     () =>
       overlayPendingLauncherOptions({
-        models: baseModels,
+        models: displayBase.models,
         modes: baseModes,
-        configOptions: baseConfigOptions,
-        pending: pendingOptions
+        configOptions: displayBase.configOptions,
+        pending: effectivePendingOptions
       }),
-    [baseModels, baseModes, baseConfigOptions, pendingOptions]
+    [displayBase, baseModes, effectivePendingOptions]
   )
   const hasCachedModels = hasModelRelevantOptionsCache(cachedOptions)
   const hasCachedOptions = Boolean(cachedOptions)
-  // Cached options are interactive immediately; never show connecting chrome on a cache hit.
-  const optionsInteractive = Boolean(draftSession || hasCachedOptions)
-  const showModelLoading = !prepareError && isPreparing && !draftSession && !hasCachedModels
+  // Cached options and optimistic pending values are interactive immediately;
+  // never show connecting chrome while the real options are still loading.
+  const optionsInteractive = Boolean(
+    draftSession || hasCachedOptions || hasPendingLauncherOptions(effectivePendingOptions)
+  )
 
   const {
     modelOption,
@@ -671,6 +744,8 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     modes: effectiveModes,
     configOptions: effectiveConfigOptions
   })
+  const showModelLoading =
+    !prepareError && isPreparing && !draftSession && !hasCachedModels && !modelOption
   const modePreviewSession = useMemo((): AcpSession | null => {
     if (draftSession) return draftSession
     if (!effectiveModes) return null
@@ -821,9 +896,15 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
             valueId
           )
         if (seq !== modelPickSeqRef.current || activeConfigIdRef.current !== activeConfigId) return
-        if (botLauncher) botUserPickedOptionsRef.current = true
-        setPendingOptions((prev) =>
-          pendingWithModel(prev, valueId, restore, modelConfigId, effectiveConfigOptions)
+        if (botLauncher) botUserPickedOptionsForRef.current = botLauncher.slug
+        setPendingOptions(
+          pendingWithModel(
+            effectivePendingOptions,
+            valueId,
+            restore,
+            modelConfigId,
+            effectiveConfigOptions
+          )
         )
         remember()
         return
@@ -845,6 +926,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
       preparedSessionId,
       activeConfigId,
       effectiveConfigOptions,
+      effectivePendingOptions,
       botLauncher
     ]
   )
@@ -867,11 +949,11 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
         })
       }
       if (!preparedSessionId) {
-        if (botLauncher) botUserPickedOptionsRef.current = true
-        setPendingOptions((prev) => ({
-          ...prev,
-          configValues: { ...prev.configValues, [configId]: stored }
-        }))
+        if (botLauncher) botUserPickedOptionsForRef.current = botLauncher.slug
+        setPendingOptions({
+          ...effectivePendingOptions,
+          configValues: { ...effectivePendingOptions.configValues, [configId]: stored }
+        })
         remember()
         return
       }
@@ -890,6 +972,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
       modelSource,
       handleSetModel,
       effectiveConfigOptions,
+      effectivePendingOptions,
       botLauncher
     ]
   )
@@ -897,8 +980,8 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   const handleSetMode = useCallback(
     async (modeId: string) => {
       if (!preparedSessionId) {
-        if (botLauncher) botUserPickedOptionsRef.current = true
-        setPendingOptions((prev) => ({ ...prev, modeId }))
+        if (botLauncher) botUserPickedOptionsForRef.current = botLauncher.slug
+        setPendingOptions({ ...effectivePendingOptions, modeId })
         if (activeConfigId && !botLauncher) {
           persistComposerOptions(activeConfigId, { modeId })
         }
@@ -911,7 +994,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
         throw err
       }
     },
-    [preparedSessionId, activeConfigId, botLauncher]
+    [preparedSessionId, activeConfigId, effectivePendingOptions, botLauncher]
   )
 
   // Mention-menu wiring (was in `useComposerTextarea`, now inlined — the
@@ -958,34 +1041,15 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   })
   const mentionMenuOpen = mentions.menuOpen && !composerLocked && !slashOpen
 
-  // Bot workspace launcher: keep the agent on the bot's bound config until the
-  // user explicitly picks another agent in this composer (e.g. once configs
-  // finish loading on a cold start).
+  // Bot workspace launcher: reset the local override when switching to another
+  // bot, so the new bot starts clean on its own binding before any pick.
+  const previousBotLauncherSlugRef = useRef<string | undefined>(botLauncherSlug)
   useEffect(() => {
-    if (!botLauncher || botUserPickedAgentRef.current) return
-    const next = agentForBot(botLauncher.binding, acpConfigs, cachedLastSelectedAgentId())
-    if (next && next !== selectedConfigId) setSelectedConfigId(next)
-  }, [botLauncher, selectedConfigId, acpConfigs])
-
-  // Bot workspace launcher: seed the composer from the bot's saved binding
-  // (model + reasoning effort) until the user picks something, and re-run when
-  // the cached options fill in so a cold cache still paints the saved effort.
-  useEffect(() => {
-    if (!botLauncher || botUserPickedOptionsRef.current) return
-    const pending = pendingOptionsForBinding(botLauncher.binding, baseConfigOptions)
-    const next: PendingLauncherOptions = {
-      ...(pending.modelId ? { modelId: pending.modelId } : {}),
-      configValues: pending.configValues
-    }
-    setPendingOptions((prev) => {
-      const same =
-        prev.modelId === next.modelId &&
-        prev.modeId === undefined &&
-        Object.keys(prev.configValues).length === Object.keys(next.configValues).length &&
-        Object.entries(next.configValues).every(([id, value]) => prev.configValues[id] === value)
-      return same ? prev : next
-    })
-  }, [botLauncher, baseConfigOptions])
+    const previous = previousBotLauncherSlugRef.current
+    previousBotLauncherSlugRef.current = botLauncherSlug
+    if (previous === botLauncherSlug) return
+    setPendingOptions(emptyPendingLauncherOptions())
+  }, [botLauncherSlug])
 
   // Restore persisted composer selections for the current agent on mount and
   // on agent change. Seeds `pendingOptions` (the model, then that model's
@@ -1312,10 +1376,10 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
       // re-picking the just-restored unconfigured agent is also an explicit
       // expression of intent and must unlock persist+prewarm.
       setUserPickedConfigId(entry.configId)
-      if (botLauncher) botUserPickedAgentRef.current = true
+      if (botLauncher) botUserPickedAgentForRef.current = botLauncher.slug
       // No-op when re-selecting the same agent — avoids resetting
       // worktree/pending state and overwriting the persisted record.
-      if (entry.configId === selectedConfigId) {
+      if (entry.configId === effectiveSelectedConfigId) {
         deferEditorFocusRef.current = true
         return
       }
@@ -1332,7 +1396,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
       if (!botLauncher) rememberLastSelectedAgent(entry.configId)
       deferEditorFocusRef.current = true
     },
-    [selectedConfigId, factoryKeyAuth, workspace.resetWorkspace, botLauncher]
+    [effectiveSelectedConfigId, factoryKeyAuth, workspace.resetWorkspace, botLauncher]
   )
 
   // Focus the composer when the selector popover finishes closing, but only
@@ -1360,7 +1424,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
         modelId: pick.modelId,
         configValues: { ...pick.values, ...configValues }
       })
-      if (botLauncher) botUserPickedOptionsRef.current = true
+      if (botLauncher) botUserPickedOptionsForRef.current = botLauncher.slug
       if (configId && !botLauncher) {
         persistComposerOptions(configId, {
           modelId: pick.modelId,
@@ -1378,9 +1442,9 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
 
   // If prepare finishes while the launcher is still open, flush queued selections.
   useEffect(() => {
-    if (!preparedSessionId || !hasPendingLauncherOptions(pendingOptions)) return
+    if (!preparedSessionId || !hasPendingLauncherOptions(effectivePendingOptions)) return
     let cancelled = false
-    const snapshot = pendingOptions
+    const snapshot = effectivePendingOptions
     void (async () => {
       try {
         await useAcpStore.getState().applyPendingLauncherOptions(preparedSessionId, snapshot)
@@ -1396,7 +1460,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     }
     // Flush once when a prepared session appears; pending is snapshotted above.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
-  }, [preparedSessionId, pendingOptions])
+  }, [preparedSessionId, effectivePendingOptions])
 
   const launch = useCallback(async () => {
     if ((!activeProjectId && !place.bot) || place.launchCwd === null) {
@@ -1434,7 +1498,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
       modes: baseModes,
       configOptions: baseConfigOptions
     }).modelId
-    const launchSnapshot = launchPending(pendingSnapshot, pendingOptions, {
+    const launchSnapshot = launchPending(pendingSnapshot, effectivePendingOptions, {
       modelId: baseModelId,
       options: configOptionsSnapshot
     })
@@ -1524,15 +1588,15 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
         // untouched agent defaults would pin them as "last picks" forever,
         // masking any future agent-side default change.
         persistComposerOptions(configSnapshot.id, {
-          modelId: pendingOptions.modelId,
-          modeId: pendingOptions.modeId,
+          modelId: effectivePendingOptions.modelId,
+          modeId: effectivePendingOptions.modeId,
           configValues:
-            Object.keys(pendingOptions.configValues).length > 0
-              ? pendingOptions.configValues
+            Object.keys(effectivePendingOptions.configValues).length > 0
+              ? effectivePendingOptions.configValues
               : undefined,
           ...modelValuesPatch(
             launchSnapshot.modelId,
-            pendingOptions.configValues,
+            effectivePendingOptions.configValues,
             configOptionsSnapshot
           ),
           // A quick chat has no workspace pick: it keeps the project's.
@@ -1681,7 +1745,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     clearAttachments,
     holdComposer,
     resetMentions,
-    pendingOptions,
+    effectivePendingOptions,
     preparedKey,
     effectiveModels,
     effectiveModes,

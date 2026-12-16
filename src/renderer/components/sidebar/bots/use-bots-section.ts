@@ -73,9 +73,20 @@ export function useBotsSection(): UseBotsSectionResult {
     void refreshBots()
   }, [refreshBots])
 
+  // Refetch item lists only when the bot set changes (the WS watch drives
+  // live item deltas); a new array with the same slugs must not refetch all.
+  const botSlugsKey = useMemo(
+    () =>
+      bots
+        .map((bot) => bot.slug)
+        .sort()
+        .join(','),
+    [bots]
+  )
   useEffect(() => {
-    void refreshAllItems(bots.map((bot) => bot.slug))
-  }, [bots, refreshAllItems])
+    if (!botSlugsKey) return
+    void refreshAllItems(botSlugsKey.split(','))
+  }, [botSlugsKey, refreshAllItems])
 
   // Refresh the Rail whenever any Settings window closes (App Preferences or Bot Settings).
   useEffect(() => {

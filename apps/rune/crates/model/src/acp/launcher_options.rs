@@ -69,6 +69,24 @@ fn open(session: Option<&Session>) -> bool {
     session.is_some_and(|session| session.status != SessionStatus::Closed)
 }
 
+/// Current mode from the native mode state, or the mode-category config option.
+fn current_mode_id(session: &Session) -> Option<&str> {
+    if let Some(mode) = session
+        .rest
+        .get("modes")
+        .and_then(|modes| modes.get("currentModeId"))
+        .and_then(Value::as_str)
+        .filter(|mode| !mode.is_empty())
+    {
+        return Some(mode);
+    }
+    config_options(session)
+        .iter()
+        .find(|option| category(option) == Some(MODE_CATEGORY))
+        .and_then(|option| option.get("currentValue"))
+        .and_then(Value::as_str)
+}
+
 fn option_id(option: &Value) -> String {
     super::js::string_of(option.get("id"))
 }
@@ -99,11 +117,7 @@ impl State {
                 missed: false,
             },
         );
-        let current = self.sessions[&session_id]
-            .rest
-            .get("modes")
-            .and_then(|modes| modes.get("currentModeId"))
-            .and_then(Value::as_str);
+        let current = current_mode_id(&self.sessions[&session_id]);
         match mode {
             Some(mode) if current != Some(mode.as_str()) => {
                 self.set_mode(session_id, mode, Some(run), fx);

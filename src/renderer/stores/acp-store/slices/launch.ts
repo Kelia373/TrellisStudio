@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import type { StateCreator } from 'zustand'
 import { flattenConfigOptionValues, wireConfigValue } from '@/components/chat/chat-input-bar-config'
 import { type AgentId, acpApi, type ContentBlock, type SessionId } from '@/lib/acp-api'
+import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import { agentPolicyForConfigId } from '@/lib/agents/acp-registry'
 import {
   classifySetupError,
@@ -16,7 +17,10 @@ import {
 import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { listBots } from '@/lib/bots-api'
+import { replaceSelectionContextsWithMarkers } from '@/lib/composer/selection-context'
+import { replaceToolTokensWithLabels } from '@/lib/composer/tool-tokens'
 import { logFrontendError } from '@/lib/log-api'
+import { sanitizeDisplayText } from '@/lib/skill-tokens'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
 import { pendingRestartVersionsAfterSpawn } from '../../agent-update-orchestration'
 import { dropPromptQueueForSession } from '../../prompt-queue-orchestration'
@@ -80,6 +84,69 @@ function cancelPreparedChatEntry(
     delete prepareChatErrors[key]
     return { preparedSessions, preparingChatKeys, prepareChatErrors }
   })
+}
+
+/** Current mode from the native mode state, or the mode-category config option. */
+function currentSessionModeId(session: AcpSession | undefined): string | undefined {
+  if (!session) return undefined
+  if (session.modes?.currentModeId) return session.modes.currentModeId
+  const modeOption = session.configOptions.find((option) => option.category === 'mode')
+  return typeof modeOption?.currentValue === 'string' ? modeOption.currentValue : undefined
+}
+
+const LAUNCH_TITLE_MAX_CHARS = 24
+const LAUNCH_UNTITLED_TITLE = 'Untitled Chat'
+
+/** First line of the launch prompt, readable and truncated to 24 characters. */
+function deriveLaunchPlaceholderTitle(blocks: ContentBlock[]): string {
+  const raw = blocks
+    .map((block) => (block.type === 'text' ? (block.text ?? '') : ''))
+    .join(' ')
+    .trim()
+  if (!raw) return LAUNCH_UNTITLED_TITLE
+  const readable = sanitizeDisplayText(
+    replaceToolTokensWithLabels(replaceSelectionContextsWithMarkers(raw))
+  )
+  const firstLine = readable
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0)
+  if (!firstLine) return LAUNCH_UNTITLED_TITLE
+  const characters = Array.from(firstLine)
+  return characters.length > LAUNCH_TITLE_MAX_CHARS
+    ? `${characters.slice(0, LAUNCH_TITLE_MAX_CHARS).join('')}…`
+    : firstLine
+}
+
+/** Replace the optimistic index row in place without duplicating or reordering. */
+function replaceLaunchPlaceholderInIndex(
+  index: SessionIndexEntry[],
+  placeholderId: SessionId,
+  sessionId: SessionId,
+  entry: SessionIndexEntry
+): SessionIndexEntry[] {
+  if (placeholderId === sessionId) return index
+  const placeholderAt = index.findIndex((item) => item.id === placeholderId)
+  if (placeholderAt < 0) {
+    if (index.some((item) => item.id === sessionId)) {
+      return index.map((item) => (item.id === sessionId ? entry : item))
+    }
+    return [entry, ...index]
+  }
+  const next: SessionIndexEntry[] = []
+  let inserted = false
+  for (const item of index) {
+    if (item.id === placeholderId) {
+      if (!inserted) {
+        next.push({ ...entry, id: sessionId })
+        inserted = true
+      }
+      continue
+    }
+    if (item.id === sessionId) continue
+    next.push(item)
+  }
+  return next
 }
 
 function remarkEphemeralAndNotify(
@@ -557,6 +624,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     const sessionId = newId('launch')
     const blocks = initialUserBlocks ?? []
     const openTurnId = blocks.length > 0 ? newId('turn') : null
+    const now = Date.now()
     const userMessage: ChatMessage | null =
       blocks.length > 0
         ? {
@@ -564,11 +632,32 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
             role: 'user',
             blocks,
             streaming: false,
-            timestamp: Date.now(),
+            timestamp: now,
             seq: nextSeq(),
             sentHere: true
           }
         : null
+    // Optimistic sidebar row: project and bot sidebars show the chat at once,
+    // before `spawnAgent + initialize + createSession` finishes on the host.
+    const indexEntry: SessionIndexEntry = {
+      id: sessionId,
+      agentId: '',
+      agentConfigId: configId,
+      title: deriveLaunchPlaceholderTitle(blocks),
+      cwd,
+      projectId,
+      createdAt: now,
+      lastActivityAt: now,
+      messageCount: userMessage ? 1 : 0,
+      status: 'initializing',
+      discovered: false,
+      botSessionKind: 'chat',
+      ...(worktreePath ? { worktreePath } : {}),
+      ...(worktreeBranch ? { worktreeBranch } : {}),
+      ...(kind === 'quick' ? { kind: 'quick' as const } : {}),
+      ...(botSlug ? { botSlug } : {}),
+      ...(botHome ? { botHome: true } : {})
+    }
     set((s) => ({
       sessions: {
         ...s.sessions,
@@ -585,7 +674,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           models: models ?? null,
           configOptions: configOptions ?? [],
           lastError: null,
-          createdAt: Date.now(),
+          createdAt: now,
           replaying: null,
           worktreePath,
           worktreeBranch,
@@ -602,14 +691,16 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         ...s.messages,
         [sessionId]: userMessage ? [userMessage] : (s.messages[sessionId] ?? [])
       },
-      launchingSessionIds: { ...s.launchingSessionIds, [sessionId]: true }
+      launchingSessionIds: { ...s.launchingSessionIds, [sessionId]: true },
+      sessionIndex: [indexEntry, ...s.sessionIndex.filter((entry) => entry.id !== sessionId)]
     }))
     return sessionId
   },
 
   discardLaunchPlaceholder: (sessionId) => {
     set((s) => {
-      if (!s.launchingSessionIds[sessionId] && !s.sessions[sessionId]) return s
+      const hasIndexEntry = s.sessionIndex.some((entry) => entry.id === sessionId)
+      if (!s.launchingSessionIds[sessionId] && !s.sessions[sessionId] && !hasIndexEntry) return s
       const sessions = { ...s.sessions }
       const messages = { ...s.messages }
       const launchingSessionIds = { ...s.launchingSessionIds }
@@ -621,6 +712,9 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
         messages,
         launchingSessionIds,
         promptQueues: dropPromptQueueForSession(s.promptQueues, sessionId),
+        sessionIndex: hasIndexEntry
+          ? s.sessionIndex.filter((entry) => entry.id !== sessionId)
+          : s.sessionIndex,
         activeSessionId: s.activeSessionId === sessionId ? null : s.activeSessionId
       }
     })
@@ -714,7 +808,7 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
       if (
         session &&
         session.status !== 'closed' &&
-        session.modes?.currentModeId !== pending.modeId
+        currentSessionModeId(session) !== pending.modeId
       ) {
         try {
           await get().setMode(sessionId, pending.modeId)
@@ -893,51 +987,123 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           const messages = { ...s.messages }
           const sessions = { ...s.sessions }
           const launchingSessionIds = { ...s.launchingSessionIds }
-          messages[sessionId] = realMessages.length > 0 ? realMessages : placeholderMessages
-          if (placeholder) {
-            sessions[sessionId] = {
-              ...real,
-              activeTurn: placeholder.activeTurn || real.activeTurn,
-              openTurnId: real.openTurnId ?? placeholder.openTurnId,
-              title: real.title ?? placeholder.title,
-              modes: real.modes ?? placeholder.modes,
-              models: real.models ?? placeholder.models,
-              configOptions:
-                real.configOptions.length > 0
-                  ? real.configOptions
-                  : (placeholder.configOptions ?? []),
-              worktreePath: real.worktreePath ?? placeholder.worktreePath,
-              worktreeBranch: real.worktreeBranch ?? placeholder.worktreeBranch,
-              worktreeProgressId: real.worktreeProgressId ?? placeholder.worktreeProgressId,
-              kind: real.kind ?? placeholder.kind
-            }
-          }
+          const wasLaunching = Boolean(launchingSessionIds[placeholderId])
+          const mergedMessages = realMessages.length > 0 ? realMessages : placeholderMessages
+          messages[sessionId] = mergedMessages
+          const mergedReal: AcpSession = placeholder
+            ? {
+                ...real,
+                activeTurn: placeholder.activeTurn || real.activeTurn,
+                openTurnId: real.openTurnId ?? placeholder.openTurnId,
+                title: real.title ?? placeholder.title,
+                modes: real.modes ?? placeholder.modes,
+                models: real.models ?? placeholder.models,
+                configOptions:
+                  real.configOptions.length > 0
+                    ? real.configOptions
+                    : (placeholder.configOptions ?? []),
+                worktreePath: real.worktreePath ?? placeholder.worktreePath,
+                worktreeBranch: real.worktreeBranch ?? placeholder.worktreeBranch,
+                worktreeProgressId: real.worktreeProgressId ?? placeholder.worktreeProgressId,
+                kind: real.kind ?? placeholder.kind
+              }
+            : real
+          sessions[sessionId] = mergedReal
           delete sessions[placeholderId]
           delete messages[placeholderId]
           delete launchingSessionIds[placeholderId]
+          // The real session stays in launch mode through model/option
+          // application so the chat can show its launch phases without a gap.
+          if (wasLaunching) launchingSessionIds[sessionId] = true
+          // Atomically swap the optimistic row for the real chat in place.
+          const placeholderEntry = s.sessionIndex.find((entry) => entry.id === placeholderId)
+          const existingRealEntry = s.sessionIndex.find((entry) => entry.id === sessionId)
+          const baseEntry = existingRealEntry ?? placeholderEntry
+          const lastSeq = mergedMessages.reduce(
+            (max, message) => Math.max(max, typeof message.seq === 'number' ? message.seq : 0),
+            baseEntry?.lastSeq ?? 0
+          )
+          const realEntry: SessionIndexEntry = {
+            ...(baseEntry ?? { createdAt: mergedReal.createdAt }),
+            id: sessionId,
+            agentId: mergedReal.agentId || baseEntry?.agentId || '',
+            ...((baseEntry?.agentConfigId ?? placeholderEntry?.agentConfigId)
+              ? { agentConfigId: baseEntry?.agentConfigId ?? placeholderEntry?.agentConfigId }
+              : {}),
+            title:
+              mergedReal.title ??
+              placeholderEntry?.title ??
+              existingRealEntry?.title ??
+              'Untitled Chat',
+            cwd: mergedReal.cwd || baseEntry?.cwd || '',
+            projectId: mergedReal.projectId || baseEntry?.projectId || '',
+            createdAt: baseEntry?.createdAt ?? mergedReal.createdAt,
+            lastActivityAt: Date.now(),
+            messageCount: mergedMessages.length,
+            lastSeq,
+            status: mergedReal.status,
+            discovered:
+              mergedReal.discovered ??
+              baseEntry?.discovered ??
+              placeholderEntry?.discovered ??
+              false,
+            ...((mergedReal.worktreePath ??
+            baseEntry?.worktreePath ??
+            placeholderEntry?.worktreePath)
+              ? {
+                  worktreePath:
+                    mergedReal.worktreePath ??
+                    baseEntry?.worktreePath ??
+                    placeholderEntry?.worktreePath
+                }
+              : {}),
+            ...((mergedReal.worktreeBranch ??
+            baseEntry?.worktreeBranch ??
+            placeholderEntry?.worktreeBranch)
+              ? {
+                  worktreeBranch:
+                    mergedReal.worktreeBranch ??
+                    baseEntry?.worktreeBranch ??
+                    placeholderEntry?.worktreeBranch
+                }
+              : {}),
+            ...((mergedReal.kind ?? baseEntry?.kind ?? placeholderEntry?.kind)
+              ? { kind: (mergedReal.kind ?? baseEntry?.kind ?? placeholderEntry?.kind)! }
+              : {}),
+            ...((mergedReal.botSlug ?? baseEntry?.botSlug ?? placeholderEntry?.botSlug)
+              ? {
+                  botSlug: mergedReal.botSlug ?? baseEntry?.botSlug ?? placeholderEntry?.botSlug
+                }
+              : {}),
+            ...((mergedReal.botHome ?? baseEntry?.botHome ?? placeholderEntry?.botHome)
+              ? { botHome: true }
+              : {}),
+            ...((mergedReal.botSessionKind ??
+            baseEntry?.botSessionKind ??
+            placeholderEntry?.botSessionKind)
+              ? {
+                  botSessionKind: (mergedReal.botSessionKind ??
+                    baseEntry?.botSessionKind ??
+                    placeholderEntry?.botSessionKind)!
+                }
+              : {})
+          }
           return {
             sessions,
             messages,
             promptQueues,
             launchingSessionIds,
             activeSessionId: s.activeSessionId === placeholderId ? sessionId : s.activeSessionId,
-            // Drop the placeholder's failed-launch index projection (if any) so
-            // a successful (re)try never leaves a "Failed" row behind.
-            sessionIndex: s.sessionIndex.some((e) => e.id === placeholderId)
-              ? s.sessionIndex.filter((e) => e.id !== placeholderId)
-              : s.sessionIndex
+            sessionIndex: replaceLaunchPlaceholderInIndex(
+              s.sessionIndex,
+              placeholderId,
+              sessionId,
+              realEntry
+            )
           }
         })
         adoptSession?.(placeholderId, sessionId)
-      } else {
-        set((s) => {
-          if (!s.launchingSessionIds[placeholderId]) return s
-          const launchingSessionIds = { ...s.launchingSessionIds }
-          delete launchingSessionIds[placeholderId]
-          return { launchingSessionIds }
-        })
       }
-
       await get().applyPendingLauncherOptions(sessionId, pending)
 
       // A bot's reasoning effort is saved as a raw thought_level value; the
@@ -993,6 +1159,10 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           })
         }
       }
+
+      // Options are applied: the launch phase ends and the pending turn takes
+      // over the chat's bottom status until the agent starts responding.
+      get().clearLaunchingSession(sessionId)
 
       if (blocks) {
         await runPromptTurn(

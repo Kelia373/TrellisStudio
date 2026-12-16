@@ -6,7 +6,7 @@
  */
 
 import type { Automation, AutomationRun } from '@shared/types/automation.types'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { ChatMessage } from '@/components/chat/ChatMessage'
 import { AlertTriangle, CircleCheck, ListChecks, Zap } from '@/components/icons'
@@ -837,14 +837,16 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
 
   const loadMails = useCallback(async () => {
     const result = await listBotMail(botSlug)
-    if (result.ok && result.data) setMails(result.data)
+    if (result.ok && result.data) startTransition(() => setMails(result.data ?? []))
   }, [botSlug])
 
   const openMailThread = useCallback(
     async (mail: BotMail) => {
       const result = await getBotMailThread(botSlug, mail.threadId)
       const thread = result.ok ? result.data : undefined
-      setReplay({ kind: 'mail', title: mail.subject, mails: thread?.messages ?? [mail] })
+      startTransition(() =>
+        setReplay({ kind: 'mail', title: mail.subject, mails: thread?.messages ?? [mail] })
+      )
     },
     [botSlug]
   )
@@ -863,7 +865,7 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
     const result = await listBotAutomations(botSlug)
     if (!result.success || !result.data) return
     const loaded = result.data
-    setAutomations(loaded)
+    startTransition(() => setAutomations(loaded))
     const perAutomation = await Promise.all(
       loaded.map(async (automation): Promise<RecentAutomationRun[]> => {
         const runs = await listAutomationRuns(automation.id, 5)
@@ -888,8 +890,10 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
         ]
       })
     )
-    setRecentRuns(
-      perAutomation.flat().sort((left, right) => (right.finishedAt ?? 0) - (left.finishedAt ?? 0))
+    startTransition(() =>
+      setRecentRuns(
+        perAutomation.flat().sort((left, right) => (right.finishedAt ?? 0) - (left.finishedAt ?? 0))
+      )
     )
   }, [botSlug])
 
@@ -928,10 +932,12 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
     async (item: BotHomeItem) => {
       const detail = await getBotItem(botSlug, item.id)
       if (detail.ok && detail.data) {
-        setEventsById((current) => ({
-          ...current,
-          [item.id]: detail.data?.events ?? []
-        }))
+        startTransition(() =>
+          setEventsById((current) => ({
+            ...current,
+            [item.id]: detail.data?.events ?? []
+          }))
+        )
       }
     },
     [botSlug]

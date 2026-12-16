@@ -6,7 +6,7 @@
  * against the item's owning bot.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import {
   type BotHomeEvent,
@@ -78,7 +78,7 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
     for (const member of home?.group.members ?? []) slugs.add(member.botSlug)
     for (const item of items) if (item.botSlug) slugs.add(item.botSlug)
     if (slugs.size === 0) {
-      setMails([])
+      startTransition(() => setMails([]))
       return
     }
     const results = await Promise.all([...slugs].map((slug) => listBotMail(slug)))
@@ -87,7 +87,7 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
       if (!result.ok || !result.data) continue
       for (const mail of result.data) byId.set(mail.id, mail)
     }
-    setMails([...byId.values()])
+    startTransition(() => setMails([...byId.values()]))
   }, [home?.group.members, items])
 
   useEffect(() => {
@@ -97,16 +97,20 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
   const openMailThread = useCallback(async (mail: BotMail) => {
     const result = await getBotMailThread(mail.fromBotSlug, mail.threadId)
     const thread = result.ok ? result.data : undefined
-    setReplay({ kind: 'mail', title: mail.subject, mails: thread?.messages ?? [mail] })
+    startTransition(() =>
+      setReplay({ kind: 'mail', title: mail.subject, mails: thread?.messages ?? [mail] })
+    )
   }, [])
 
   const openTaskSession = useCallback(async (sessionId: string) => {
     setReplay({ kind: 'session', title: 'Task session', messages: [] })
     try {
       const payload = await loadSessionPayload(sessionId)
-      setReplay({ kind: 'session', title: 'Task session', messages: payload?.messages ?? [] })
+      startTransition(() =>
+        setReplay({ kind: 'session', title: 'Task session', messages: payload?.messages ?? [] })
+      )
     } catch {
-      setReplay({ kind: 'session', title: 'Task session', messages: [] })
+      startTransition(() => setReplay({ kind: 'session', title: 'Task session', messages: [] }))
     }
   }, [])
 
@@ -129,10 +133,12 @@ export function GroupHomePanel({ groupId }: { groupId: string }): React.JSX.Elem
     if (!item.botSlug) return
     const detail = await getBotItem(item.botSlug, item.id)
     if (detail.ok && detail.data) {
-      setEventsById((current) => ({
-        ...current,
-        [item.id]: detail.data?.events ?? []
-      }))
+      startTransition(() =>
+        setEventsById((current) => ({
+          ...current,
+          [item.id]: detail.data?.events ?? []
+        }))
+      )
     }
   }, [])
 

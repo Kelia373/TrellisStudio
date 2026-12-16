@@ -404,6 +404,27 @@ describe('BotsSection', () => {
     expect(badge.className).toContain('text-orange-500')
   })
 
+  it('does not refetch bot items when a new bots array keeps the same slug list', async () => {
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+    await screen.findByRole('button', { name: 'Open Dev' })
+    await waitFor(() => expect(botItemsApi.listBotItems).toHaveBeenCalledTimes(1))
+    expect(botItemsApi.listBotItems).toHaveBeenCalledWith('dev')
+
+    // A refreshed bot row (enabled flag, metrics, file counts) arrives as a
+    // fresh array with the same slugs: no full item refetch is triggered.
+    act(() => {
+      useBotWorkspaceStore.setState({ bots: [{ ...DEV, enabled: true, memoryLines: 4 }] })
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(botItemsApi.listBotItems).toHaveBeenCalledTimes(1)
+  })
+
   it('reloads the list when the settings modal closes', async () => {
     render(
       <TooltipProvider>

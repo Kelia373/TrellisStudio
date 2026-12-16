@@ -72,6 +72,28 @@ export function useChatTimelineEmpty(
 }
 
 /**
+ * Whether the current turn already produced visible agent output. A boolean
+ * selector, so the panel re-renders only when the first output arrives.
+ */
+export function useChatHasAgentOutput(sessionId: SessionId, isVisible: boolean): boolean {
+  return useAcpStoreVisible((s: AcpState) => {
+    const messages = s.messages?.[sessionId] ?? EMPTY_MESSAGES
+    let lastUser = -1
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user' && !messages[i].subagentUpdate) {
+        lastUser = i
+        break
+      }
+    }
+    const tail = lastUser >= 0 ? messages.slice(lastUser + 1) : messages
+    if (tail.some((message) => message.role !== 'user')) return true
+    const lastUserSeq = lastUser >= 0 ? (messages[lastUser].seq ?? 0) : 0
+    const tools = s.toolCalls?.[sessionId] ?? EMPTY_TOOL_CALLS
+    return tools.some((tool) => typeof tool.seq === 'number' && tool.seq > lastUserSeq)
+  }, isVisible)
+}
+
+/**
  * The blocks of the latest user turn (drives Retry), as the same array the
  * store holds, so the panel re-renders only when the latest user turn changes.
  */
