@@ -1,6 +1,11 @@
-import { isBotWorkspaceId } from '@/lib/bot-workspace'
+import {
+  parseWorkspaceTarget,
+  resolveWorkspaceCapabilities,
+  workspaceTargetId
+} from '@/lib/workspace-target'
 import { useProjectStore } from '@/stores/project-store'
 import { findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
+import type { Project } from '@/types/project'
 
 /**
  * True when the pane tree on screen belongs to the selected project. During a
@@ -13,13 +18,11 @@ export function isWorkspaceSettled(
   workspaceProjectId: string | undefined,
   selectedProjectId: string | undefined
 ): boolean {
-  // A virtual Bot workspace (`bot:<slug>`) is always settled: its tree is the
-  // one on screen and the selected project stays as the return target.
-  return (
-    !workspaceProjectId ||
-    isBotWorkspaceId(workspaceProjectId) ||
-    workspaceProjectId === selectedProjectId
-  )
+  const target = parseWorkspaceTarget(workspaceProjectId)
+  return resolveWorkspaceCapabilities(target, {
+    project:
+      target.kind === 'project' && selectedProjectId ? ({ id: selectedProjectId } as Project) : null
+  }).settled
 }
 
 /** {@link isWorkspaceSettled} as a hook (re-renders when either side changes). */
@@ -37,10 +40,13 @@ export function useWorkspaceSettled(): boolean {
  */
 export function committedPaneProject(paneId: string): string | null {
   const workspace = useWorkspaceStore.getState()
-  if (isBotWorkspaceId(workspace.activeProjectId)) {
-    return findPaneById(workspace.root, paneId)?.type === 'leaf' ? workspace.activeProjectId : null
-  }
+  const target = parseWorkspaceTarget(workspace.activeProjectId)
   const selected = useProjectStore.getState().activeProjectId
-  if (!selected || !isWorkspaceSettled(workspace.activeProjectId, selected)) return null
-  return findPaneById(workspace.root, paneId)?.type === 'leaf' ? selected : null
+  const capabilities = resolveWorkspaceCapabilities(target, {
+    project: target.kind === 'project' && selected ? ({ id: selected } as Project) : null
+  })
+  if (!capabilities.settled) return null
+  if (target.kind === 'project' && !selected) return null
+  if (findPaneById(workspace.root, paneId)?.type !== 'leaf') return null
+  return target.kind === 'project' ? selected : workspaceTargetId(target)
 }

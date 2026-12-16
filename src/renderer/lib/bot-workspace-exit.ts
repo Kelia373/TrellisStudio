@@ -12,7 +12,7 @@
  * and the bot workspace store alike without a module cycle.
  */
 
-import { isBotWorkspaceId } from '@/lib/bot-workspace'
+import { parseWorkspaceTarget } from '@/lib/workspace-target'
 import { useProjectStore } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
@@ -21,7 +21,7 @@ let returnProjectId: string | null = null
 
 /** Remember which project tree a bot workspace was entered from. */
 export function rememberBotReturnProject(projectId: string | null | undefined): void {
-  if (projectId && !isBotWorkspaceId(projectId)) returnProjectId = projectId
+  if (projectId && parseWorkspaceTarget(projectId).kind === 'project') returnProjectId = projectId
 }
 
 /** Reset the remembered project between unit tests. */
@@ -31,7 +31,7 @@ export function _resetBotReturnProjectForTests(): void {
 
 /** Whether a virtual bot workspace is the tree currently on screen. */
 export function isBotWorkspaceOnScreen(): boolean {
-  return isBotWorkspaceId(useWorkspaceStore.getState().activeProjectId)
+  return parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind === 'bot'
 }
 
 /**
@@ -41,7 +41,7 @@ export function isBotWorkspaceOnScreen(): boolean {
  */
 export function leaveBotWorkspace(): boolean {
   const workspace = useWorkspaceStore.getState()
-  if (!isBotWorkspaceId(workspace.activeProjectId)) return false
+  if (parseWorkspaceTarget(workspace.activeProjectId).kind !== 'bot') return false
   const project = useProjectStore.getState()
   const known = (id: string | null | undefined): string | null =>
     id && project.projects.some((candidate) => candidate.id === id) ? id : null
