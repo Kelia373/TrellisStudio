@@ -49,8 +49,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -129,8 +128,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "missing"
@@ -188,8 +186,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -276,8 +273,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "failed"
@@ -335,8 +331,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -424,7 +419,6 @@
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
       "onboardingCompletedAt": "2026-11-01T00:00:00Z",
-      "experimentalBot": false,
       "futureKey": "kept"
      },
      "isLoaded": true,
@@ -483,8 +477,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -590,8 +583,7 @@
          }
         }
        ],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      },
@@ -672,8 +664,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -735,8 +726,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -797,8 +787,7 @@
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
        "terminalProfiles": [],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      },
@@ -866,8 +855,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -926,8 +914,7 @@
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
        "terminalProfiles": [],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      },
@@ -995,8 +982,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1065,8 +1051,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -1149,8 +1134,7 @@
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
        "terminalProfiles": [],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      }
@@ -1194,8 +1178,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1279,8 +1262,7 @@
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
        "terminalProfiles": [],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      }
@@ -1324,8 +1306,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1408,8 +1389,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1498,8 +1478,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1557,8 +1536,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -1668,8 +1646,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1738,8 +1715,7 @@
          }
         }
        ],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      }
@@ -1796,8 +1772,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1866,8 +1841,7 @@
          }
         }
        ],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      }
@@ -1924,8 +1898,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -1996,8 +1969,7 @@
          }
         }
        ],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      }
@@ -2054,8 +2026,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2125,8 +2096,7 @@
          }
         }
        ],
-       "onboardingCompletedAt": "2026-11-25T10:00:00Z",
-       "experimentalBot": false
+       "onboardingCompletedAt": "2026-11-25T10:00:00Z"
       },
       "immediate": true
      }
@@ -2183,8 +2153,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": "2026-11-25T10:00:00Z",
-      "experimentalBot": false
+      "onboardingCompletedAt": "2026-11-25T10:00:00Z"
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2253,8 +2222,7 @@
          }
         }
        ],
-       "onboardingCompletedAt": "2026-11-25T10:00:00Z",
-       "experimentalBot": false
+       "onboardingCompletedAt": "2026-11-25T10:00:00Z"
       },
       "immediate": false
      }
@@ -2311,8 +2279,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": "2026-11-25T10:00:00Z",
-      "experimentalBot": false
+      "onboardingCompletedAt": "2026-11-25T10:00:00Z"
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2370,8 +2337,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -2454,8 +2420,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2515,8 +2480,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2572,8 +2536,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2633,8 +2596,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2692,8 +2654,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -2806,8 +2767,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": "2026-11-01T00:00:00Z",
-      "experimentalBot": false
+      "onboardingCompletedAt": "2026-11-01T00:00:00Z"
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -2888,8 +2848,7 @@
          }
         }
        ],
-       "onboardingCompletedAt": "2026-11-01T00:00:00Z",
-       "experimentalBot": false
+       "onboardingCompletedAt": "2026-11-01T00:00:00Z"
       },
       "immediate": true
      },
@@ -2971,8 +2930,7 @@
         }
        }
       ],
-      "onboardingCompletedAt": "2026-11-01T00:00:00Z",
-      "experimentalBot": false
+      "onboardingCompletedAt": "2026-11-01T00:00:00Z"
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -3033,8 +2991,7 @@
     "notifyOnAgentChatTurnFinished": true,
     "notifyOnAgentChatNeedsYou": true,
     "terminalProfiles": [],
-    "onboardingCompletedAt": null,
-    "experimentalBot": false
+    "onboardingCompletedAt": null
    },
    "isLoaded": false,
    "hostRead": "pending"
@@ -3117,8 +3074,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -3173,8 +3129,7 @@
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
        "terminalProfiles": [],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      },
@@ -3229,8 +3184,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -3285,8 +3239,7 @@
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
        "terminalProfiles": [],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      },
@@ -3335,8 +3288,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"
@@ -3391,8 +3343,7 @@
        "notifyOnAgentChatTurnFinished": true,
        "notifyOnAgentChatNeedsYou": true,
        "terminalProfiles": [],
-       "onboardingCompletedAt": null,
-       "experimentalBot": false
+       "onboardingCompletedAt": null
       },
       "immediate": false
      },
@@ -3441,8 +3392,7 @@
       "notifyOnAgentChatTurnFinished": true,
       "notifyOnAgentChatNeedsYou": true,
       "terminalProfiles": [],
-      "onboardingCompletedAt": null,
-      "experimentalBot": false
+      "onboardingCompletedAt": null
      },
      "isLoaded": true,
      "hostRead": "found"

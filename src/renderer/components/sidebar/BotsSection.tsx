@@ -18,7 +18,6 @@ export function BotsSection(): React.JSX.Element | null {
   const collapsed = useRailCollapsed()
   const section = useBotsSection()
   const {
-    enabled,
     open,
     setOpen,
     searching,
@@ -37,7 +36,7 @@ export function BotsSection(): React.JSX.Element | null {
     searchingNow
   } = section
 
-  if (!enabled || collapsed) return null
+  if (collapsed) return null
 
   return (
     <div className="flex flex-col gap-0.5 pb-1" data-testid="bots-section">

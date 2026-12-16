@@ -150,7 +150,6 @@ import {
   useAcpSession,
   useAcpStore
 } from '@/stores/acp-store'
-import { useAppSettingsStore } from '@/stores/app-settings-store'
 
 /** Radix Select reserves the empty string: "no bot" needs a value. */
 const NO_BOT = '__no_bot__'
@@ -188,7 +187,6 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   /** The bot this launch runs as; empty means a plain chat. */
   const [botSlug, setBotSlug] = useState('')
   const [bots, setBots] = useState<BotView[]>([])
-  const botExperiment = useAppSettingsStore((state) => state.settings.experimentalBot)
   const [selectedConfigId, setSelectedConfigId] = useState(() => {
     // A Bot workspace launcher starts on the bot's bound agent.
     if (target.kind === 'bot') {
@@ -355,7 +353,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
 
   const botLauncherSlug = botLauncher?.slug
   useEffect(() => {
-    if (!botExperiment || botLauncherSlug) {
+    if (botLauncherSlug) {
       setBots([])
       setBotSlug('')
       return
@@ -367,7 +365,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     return () => {
       alive = false
     }
-  }, [botExperiment, botLauncherSlug])
+  }, [botLauncherSlug])
   // New chat inside the exit window restores this exiting instance. When its
   // last launch already handed off to a chat tab, that launch can still hold
   // the in-flight flag (a claimed warm session holds it until the first turn
@@ -2090,7 +2088,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
                   start={
                     <>
                       {contextStrip('pl-0 pt-0')}
-                      {botExperiment && !place.bot && bots.length > 0 ? (
+                      {!place.bot && bots.length > 0 ? (
                         <Select
                           value={botSlug || NO_BOT}
                           onValueChange={(value) => setBotSlug(value === NO_BOT ? '' : value)}

@@ -89,7 +89,6 @@ vi.mock('@/components/bots/BotModelPicker', () => ({
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { BotsSection } from './BotsSection'
@@ -152,31 +151,19 @@ beforeEach(() => {
   workspace.agentLauncherPaneId = null
   workspace.root = { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
   useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
-  useAppSettingsStore.getState().updateSetting('experimentalBot', true)
 })
 
 describe('BotsSection', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
-    useAppSettingsStore.getState().updateSetting('experimentalBot', false)
     useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
     act(() => useSettingsModalStore.getState().close())
     rail.collapsed = false
     rail.openChatId = null
   })
 
-  it('renders nothing while the bot experiment is off or Rail is collapsed', () => {
-    useAppSettingsStore.getState().updateSetting('experimentalBot', false)
-    render(
-      <TooltipProvider>
-        <BotsSection />
-      </TooltipProvider>
-    )
-    expect(screen.queryByText('Bots')).toBeNull()
-    cleanup()
-
-    useAppSettingsStore.getState().updateSetting('experimentalBot', true)
+  it('renders nothing while Rail is collapsed', () => {
     rail.collapsed = true
     render(
       <TooltipProvider>

@@ -5,12 +5,10 @@ import { clipboardApi } from '@/lib/api'
 import { type BotChatEntry, chatsOfBot } from '@/lib/bot-chats'
 import { type BotView, deleteBot, openBotFolder } from '@/lib/bots-api'
 import { useAcpStore } from '@/stores/acp-store'
-import { useAppSettingsStore } from '@/stores/app-settings-store'
 import { useActiveBotSlug, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 
 export interface UseBotsSectionResult {
-  enabled: boolean
   open: boolean
   setOpen: React.Dispatch<React.SetStateAction<boolean>>
   searching: boolean
@@ -48,14 +46,12 @@ export interface UseBotsSectionResult {
  * every bot action.
  */
 export function useBotsSection(): UseBotsSectionResult {
-  const enabled = useAppSettingsStore((state) => state.settings.experimentalBot)
   const openChatId = useOpenChatSessionId()
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const bots = useBotWorkspaceStore((state) => state.bots)
   const activeBotSlug = useActiveBotSlug()
   const busySlug = useBotWorkspaceStore((state) => state.busySlug)
   const refreshBots = useBotWorkspaceStore((state) => state.refreshBots)
-  const setBots = useBotWorkspaceStore((state) => state.setBots)
   const enterBotWorkspace = useBotWorkspaceStore((state) => state.enterBotWorkspace)
   const openBotDraft = useBotWorkspaceStore((state) => state.openBotDraft)
   const openBotChat = useBotWorkspaceStore((state) => state.openBotChat)
@@ -72,20 +68,15 @@ export function useBotsSection(): UseBotsSectionResult {
   const [deleteTarget, setDeleteTarget] = useState<BotView | null>(null)
 
   useEffect(() => {
-    if (!enabled) {
-      setBots([])
-      return
-    }
     void refreshBots()
-  }, [enabled, refreshBots, setBots])
+  }, [refreshBots])
 
   // Refresh the Rail whenever any Settings window closes (App Preferences or Bot Settings).
   useEffect(() => {
-    if (!enabled) return
     return useSettingsModalStore.subscribe((state, previous) => {
       if (previous.view !== null && state.view === null) void refreshBots()
     })
-  }, [enabled, refreshBots])
+  }, [refreshBots])
 
   const chatsBySlug = useMemo(() => {
     const map = new Map<string, { home: BotChatEntry | null; chats: BotChatEntry[] }>()
@@ -181,7 +172,6 @@ export function useBotsSection(): UseBotsSectionResult {
   }, [deleteTarget, removeBotWorkspace])
 
   return {
-    enabled,
     open,
     setOpen,
     searching,

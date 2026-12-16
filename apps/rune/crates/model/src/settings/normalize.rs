@@ -57,8 +57,7 @@ pub fn defaults() -> Map<String, Value> {
         "notifyOnAgentChatTurnFinished": true,
         "notifyOnAgentChatNeedsYou": true,
         "terminalProfiles": [],
-        "onboardingCompletedAt": null,
-        "experimentalBot": false
+        "onboardingCompletedAt": null
     });
     match value {
         Value::Object(map) => map,

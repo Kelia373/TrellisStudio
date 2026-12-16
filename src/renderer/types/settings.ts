@@ -137,8 +137,6 @@ export interface AppSettings {
    * Reset Settings keeps it.
    */
   onboardingCompletedAt: string | null
-  /** Phase 2A's second experiment, off by default: no entry point while off. */
-  experimentalBot: boolean
 }
 
 /** Whole-UI zoom bounds — match the native View menu semantics (0.5x–3.0x, 10% steps). */
@@ -363,8 +361,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notifyOnAgentChatTurnFinished: true,
   notifyOnAgentChatNeedsYou: true,
   terminalProfiles: [],
-  onboardingCompletedAt: null,
-  experimentalBot: false
+  onboardingCompletedAt: null
 }
 
 // Keyboard shortcut definition
