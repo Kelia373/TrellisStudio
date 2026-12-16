@@ -209,7 +209,7 @@
         "src/renderer/components/CommandPalette.tsx": "b66be0852e4a7781159736f52ca3c44631b3f430",
         "src/renderer/components/CommandPaletteChats.tsx": "eeaa880ed8adb4b900e539e3ac002c68ef1deb85",
         "src/renderer/components/CommandPaletteQuickChats.tsx": "ec72d6b31d2162d9a558068bc85b361c874cd80e",
-        "src/renderer/components/shell/chat-cards.ts": "8b689bf01b05b6b7bd6e8014f78d4cd402137532"
+        "src/renderer/components/shell/chat-cards.ts": "455cb3c05413996857d40755d10825fabbb764bc"
       },
       "vectors": [
         "recent_keeps_five_newest_first",
