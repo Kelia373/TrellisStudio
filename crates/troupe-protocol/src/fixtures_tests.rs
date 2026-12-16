@@ -251,6 +251,8 @@ fn check_watch_body(name: &str, label: &str, body: &Value) {
         agents if agents.starts_with("agents.delta.") => {
             drop(round_trip::<AgentsWatchDelta>(label, body));
         }
+        "bots.state" => drop(round_trip::<BotsWatchState>(label, body)),
+        "bots.delta" => drop(round_trip::<BotsWatchDelta>(label, body)),
         "ssh.state" => drop(round_trip::<SshWatchState>(label, body)),
         ssh if ssh.starts_with("ssh.delta.") => {
             let delta: SshWatchDelta = round_trip(label, body);

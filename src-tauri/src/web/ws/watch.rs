@@ -8,8 +8,8 @@
 
 use super::*;
 use crate::web::watch::{
-    agents_state, chat_activity_state, chat_history_state, fs_state, projects_state, store_state,
-    terminals_state, SubscribeError, WatchKind,
+    agents_state, bots_state, chat_activity_state, chat_history_state, fs_state, projects_state,
+    store_state, terminals_state, SubscribeError, WatchKind,
 };
 
 /// `watch` / `unwatch` payload: `{watch, scope?}`.
@@ -59,6 +59,9 @@ pub(super) fn handle_watch(id: String, payload: &Value, env: &HandlerEnv) -> WsR
         }),
         WatchKind::Terminals => hub.subscribe(kind, &scope, &env.out_tx, || {
             terminals_state(&env.pty, &scope)
+        }),
+        WatchKind::Bots => hub.subscribe(kind, &scope, &env.out_tx, || {
+            bots_state(env.store.as_deref())
         }),
         WatchKind::Store => {
             let Some(store) = env.store.as_ref() else {

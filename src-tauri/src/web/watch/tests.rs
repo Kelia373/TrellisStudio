@@ -247,6 +247,33 @@ async fn publish_helpers_carry_the_documented_delta_shapes() {
 }
 
 #[tokio::test]
+async fn bots_delta_helpers_carry_slug_and_target() {
+    use crate::web::sink::WsRelaySink;
+
+    let relay = WsRelaySink::new();
+    let (out, mut rx) = connection(16);
+    relay
+        .watches()
+        .subscribe(WatchKind::Bots, "", &out, || json!({ "slugs": [] }))
+        .expect("subscribe");
+    drain(&mut rx);
+
+    publish_bots_changed(&relay, Some("dev"));
+    publish_bot_file_changed(&relay, "dev", "MEMORY.md");
+
+    let frames = drain(&mut rx);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(
+        frames[0].delta_value(),
+        Some(&json!({ "event": "bots_changed", "slug": "dev" }))
+    );
+    assert_eq!(
+        frames[1].delta_value(),
+        Some(&json!({ "event": "bot_file_changed", "slug": "dev", "target": "MEMORY.md" }))
+    );
+}
+
+#[tokio::test]
 async fn a_resync_marker_does_not_outlive_its_subscription() {
     let hub = WatchHub::new();
     let (out, mut rx) = connection(1);

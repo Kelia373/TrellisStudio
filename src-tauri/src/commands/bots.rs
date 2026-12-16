@@ -29,6 +29,7 @@ pub async fn bots_list(
 pub async fn bots_save(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
     acp_manager: tauri::State<'_, std::sync::Arc<crate::acp::AcpManager>>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: SaveBotRequest,
 ) -> Result<BotView, String> {
     let service = bots(&data);
@@ -45,6 +46,7 @@ pub async fn bots_save(
     {
         acp_manager.stop_bot_runtime(&saved.meta.slug).await;
     }
+    crate::web::watch::publish_bots_changed(relay.as_ref(), Some(&saved.meta.slug));
     Ok(saved)
 }
 
@@ -76,6 +78,7 @@ pub async fn bots_delete(
                 }
             }
         }
+        crate::web::watch::publish_bots_changed(relay.as_ref(), Some(&request.slug));
     }
     Ok(removed)
 }
@@ -84,11 +87,14 @@ pub async fn bots_delete(
 #[tauri::command]
 pub async fn bots_duplicate(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: DuplicateBotRequest,
 ) -> Result<BotView, String> {
-    bots(&data)
+    let view = bots(&data)
         .duplicate(request)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    crate::web::watch::publish_bots_changed(relay.as_ref(), Some(&view.meta.slug));
+    Ok(view)
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,16 +131,23 @@ pub struct WriteBotFileRequest {
 #[tauri::command]
 pub async fn bots_file_write(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: WriteBotFileRequest,
 ) -> Result<BotFile, String> {
-    bots(&data)
+    let written = bots(&data)
         .write_file_checked(
             &request.slug,
             &request.target,
             &request.content,
             request.expected_revision.as_deref(),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    crate::web::watch::publish_bot_file_changed(
+        relay.as_ref(),
+        &request.slug,
+        &request.target,
+    );
+    Ok(written)
 }
 
 #[derive(Debug, Deserialize)]

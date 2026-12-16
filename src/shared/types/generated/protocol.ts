@@ -157,6 +157,26 @@ export type BackgroundCommandList = {
   revision: number
 }
 
+/**
+ * A `bots` delta: a bot list change or a bot-owned file edit (`slug` names
+ * the bot and `target` the file for a file change, when known).
+ */
+export type BotsWatchDelta = {
+  event: BotsWatchEvent
+  slug?: string
+  target?: string
+}
+
+/** The lightweight notification a `bots` delta carries. */
+export type BotsWatchEvent = 'bots_changed' | 'bot_file_changed'
+
+export const BotsWatchEventValues = ['bots_changed', 'bot_file_changed'] as const
+
+/** `bots` watch state: the slugs currently known to the host. */
+export type BotsWatchState = {
+  slugs: Array<string>
+}
+
 /** Why a renderer lost its canvas mount. */
 export type CanvasLeaseLostReason = 'takenOver' | 'evicted'
 
@@ -1655,8 +1675,8 @@ export type WsWatchFrame = WsWatchStateFrame | WsWatchDeltaFrame
 
 /**
  * A watch a connection can hold. `projects`, `chat_history`, `agents`,
- * `chat_activity` and `ssh` have the empty scope; `fs` and `terminals`
- * are scoped to a project id, `store` to a store key,
+ * `chat_activity`, `bots` and `ssh` have the empty scope; `fs` and
+ * `terminals` are scoped to a project id, `store` to a store key,
  * `browser_screencast` to a tab id. Only a `host_local` connection may
  * watch `ssh`.
  */
@@ -1670,6 +1690,7 @@ export type WsWatchName =
   | 'ssh'
   | 'browser_screencast'
   | 'chat_activity'
+  | 'bots'
 
 export const WsWatchNameValues = [
   'projects',
@@ -1680,7 +1701,8 @@ export const WsWatchNameValues = [
   'terminals',
   'ssh',
   'browser_screencast',
-  'chat_activity'
+  'chat_activity',
+  'bots'
 ] as const
 
 /** `watch` reply payload. */

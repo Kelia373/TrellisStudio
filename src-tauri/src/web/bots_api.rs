@@ -135,6 +135,7 @@ pub async fn save(
             {
                 state.acp.stop_bot_runtime(&view.meta.slug).await;
             }
+            crate::web::watch::publish_bots_changed(state.relay.as_ref(), Some(&view.meta.slug));
             Json(IpcBody::ok(view))
         }
         Err(error) => refused(error),
@@ -178,6 +179,7 @@ pub async fn delete(
                         }
                     }
                 }
+                crate::web::watch::publish_bots_changed(state.relay.as_ref(), Some(&request.slug));
             }
             Json(IpcBody::ok(removed))
         }
@@ -204,7 +206,10 @@ pub async fn duplicate(
         Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
     };
     match with_bots(&state, |bots| bots.duplicate(request)) {
-        Ok(view) => Json(IpcBody::ok(view)),
+        Ok(view) => {
+            crate::web::watch::publish_bots_changed(state.relay.as_ref(), Some(&view.meta.slug));
+            Json(IpcBody::ok(view))
+        }
         Err(error) => refused(error),
     }
 }
@@ -258,7 +263,14 @@ pub async fn write_file(
             request.expected_revision.as_deref(),
         )
     }) {
-        Ok(file) => (StatusCode::OK, Json(IpcBody::ok(file))).into_response(),
+        Ok(file) => {
+            crate::web::watch::publish_bot_file_changed(
+                state.relay.as_ref(),
+                &slug,
+                &request.target,
+            );
+            (StatusCode::OK, Json(IpcBody::ok(file))).into_response()
+        }
         Err((detail, "BOT_FILE_CONFLICT")) => (
             StatusCode::CONFLICT,
             Json(IpcBody::<BotFile>::err(detail, "BOT_FILE_CONFLICT")),
@@ -301,7 +313,10 @@ pub async fn write_profile(
         Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
     };
     match with_bots(&state, |bots| bots.write_user_md(&request.content)) {
-        Ok(file) => Json(IpcBody::ok(file)),
+        Ok(file) => {
+            crate::web::watch::publish_bot_file_changed(state.relay.as_ref(), "", "USER.md");
+            Json(IpcBody::ok(file))
+        }
         Err(error) => refused(error),
     }
 }
