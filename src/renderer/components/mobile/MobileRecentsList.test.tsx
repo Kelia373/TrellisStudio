@@ -361,7 +361,7 @@ describe('MobileRecentsList merged list', () => {
     expect(onNavigate).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Past chat' }))
-    expect(mockOpenHistorySession).toHaveBeenCalledWith('h2')
+    expect(mockOpenHistorySession).toHaveBeenCalledWith('h2', { deferAgent: true })
     expect(mockAddAgentChatTab).toHaveBeenCalledWith('h2')
     expect(onNavigate).toHaveBeenCalledTimes(2)
   })
@@ -439,7 +439,7 @@ describe('MobileRecentsList row actions', () => {
     // No click followed the right-click: the next activation selects the row.
     fireEvent.keyDown(row, { key: 'Enter' })
     fireEvent.click(row)
-    expect(mockOpenHistorySession).toHaveBeenCalledWith('h1')
+    expect(mockOpenHistorySession).toHaveBeenCalledWith('h1', { deferAgent: true })
   })
 
   it('long-press on an open chat in history offers Close and Delete; Close goes through closeAgentChat', async () => {
@@ -554,7 +554,7 @@ describe('MobileRecentsList row actions', () => {
 
       fireEvent.pointerUp(row, { pointerType: 'touch' })
       fireEvent.click(row)
-      expect(mockOpenHistorySession).toHaveBeenCalledWith('h1')
+      expect(mockOpenHistorySession).toHaveBeenCalledWith('h1', { deferAgent: true })
     } finally {
       vi.useRealTimers()
     }
@@ -767,7 +767,7 @@ describe('MobileRecentsList quick chats', () => {
     act(() => useQuickChatStore.getState().openLauncher())
     fireEvent.click(screen.getByRole('button', { name: 'Quick notes' }))
     expect(useQuickChatStore.getState().view).toEqual({ mode: 'chat', sessionId: 'q1' })
-    expect(mockOpenHistorySession).toHaveBeenCalledWith('q1')
+    expect(mockOpenHistorySession).toHaveBeenCalledWith('q1', { deferAgent: true })
     expect(workspaceRef.current.setActiveTab).toHaveBeenCalledTimes(1)
   })
 

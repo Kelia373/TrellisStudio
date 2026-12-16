@@ -356,6 +356,8 @@ async function attachLiveTurn(
 type InFlightHistoryOpen = {
   generation: number
   promise: Promise<void>
+  /** True when the in-flight open only renders local history and does not wake ACP. */
+  deferAgent: boolean
 }
 
 const inFlightHistoryOpens = new Map<SessionId, InFlightHistoryOpen>()
@@ -611,7 +613,8 @@ async function redirectSwitchedReopen(
   id: SessionId,
   installed: { messages: ChatMessage[]; toolCalls: ToolCall[]; switches: AgentSwitchRecord[] },
   logSource: string,
-  isOriginalStillCurrent?: () => boolean
+  isOriginalStillCurrent?: () => boolean,
+  options?: OpenHistoryOptions
 ): Promise<boolean> {
   const redirect = resolveSwitchRedirect(installed.switches)
   if (!redirect || redirect.newSessionId === id) return false
@@ -674,7 +677,7 @@ async function redirectSwitchedReopen(
   try {
     // Delegate the FINAL session's open to the public action — it runs the
     // full ensure/capability-wait/decideResume machinery for the final agent.
-    await get().openHistorySession(finalTarget)
+    await get().openHistorySession(finalTarget, options)
   } catch (err) {
     void logFrontendError({
       level: 'warn',
@@ -1011,7 +1014,8 @@ async function openHistorySessionInner(
     id,
     installed,
     'acp.openHistorySession.switchRedirect',
-    () => !deletedMidOpen() && isCurrentSessionReopen(id, reopenGeneration)
+    () => !deletedMidOpen() && isCurrentSessionReopen(id, reopenGeneration),
+    options
   )
   if (redirected) return
   // spec-agent-switch-live-merged-transcript: this session may be the TARGET
@@ -1050,6 +1054,26 @@ async function openHistorySessionInner(
     }
   }
   if (deletedMidOpen() || !isCurrentSessionReopen(id, reopenGeneration)) return
+
+  // Deferred history open: the persisted transcript is already installed. A
+  // closed chat whose ACP process was reaped / is not running stays local
+  // until the user sends a new message, clicks wake, or switches to live mode.
+  // Active chats and chats with a still-live turn keep the full reconnect path.
+  const deferAgent =
+    Boolean(options?.deferAgent) && !options?.forceNewAgent && meta.status === 'closed' && !turnLive
+  if (deferAgent) {
+    set((s) => {
+      const session = s.sessions[id]
+      if (!session) return {}
+      return {
+        sessions: {
+          ...s.sessions,
+          [id]: { ...session, deferredWake: true }
+        }
+      }
+    })
+    return
+  }
 
   let liveAgentId: AgentId = meta.agentId
   // A live-turn attach is only valid on an agent that can still be running
@@ -1995,7 +2019,16 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
     // the generation and detaches the old task so a replacement can start.
     const currentGeneration = sessionReopenGenerations.get(id) ?? 0
     const inFlight = inFlightHistoryOpens.get(id)
-    if (inFlight?.generation === currentGeneration) return inFlight.promise
+    if (inFlight?.generation === currentGeneration) {
+      // An eager wake (send / Resume) upgrades a deferred local-only open:
+      // wait for the transcript install, then run the full agent open.
+      if (!(inFlight.deferAgent && !options?.deferAgent)) return inFlight.promise
+      await inFlight.promise
+      const remaining = inFlightHistoryOpens.get(id)
+      if (remaining?.generation === currentGeneration && remaining.promise !== inFlight.promise) {
+        return remaining.promise
+      }
+    }
 
     const restoreToken = beginRestorePreload(set, id)
     const reopenGeneration = beginSessionReopen(id)
@@ -2023,10 +2056,18 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
           // Sends typed while the open was in flight were queued by
           // runPromptTurn — dispatch the first one now that agentId repointed.
           flushNextQueuedPrompt(set, id)
+          const latest = get()
+          if ((latest.promptQueues[id]?.length ?? 0) > 0 && latest.sessions[id]?.deferredWake) {
+            void get().openHistorySession(id)
+          }
         }
       }
     })()
-    inFlightHistoryOpens.set(id, { generation: reopenGeneration, promise: task })
+    inFlightHistoryOpens.set(id, {
+      generation: reopenGeneration,
+      promise: task,
+      deferAgent: Boolean(options?.deferAgent)
+    })
     set((s) => ({ openingHistoryIds: { ...s.openingHistoryIds, [id]: true } }))
     return task
   },

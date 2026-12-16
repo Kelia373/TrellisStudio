@@ -215,7 +215,7 @@ describe('RailProjectChats', () => {
     useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
     render(<RailProjectChats project={project} isOpenProject />)
     fireEvent.click(screen.getByRole('button', { name: 'Chat a' }))
-    expect(mocks.openHistorySession).toHaveBeenCalledWith('a')
+    expect(mocks.openHistorySession).toHaveBeenCalledWith('a', { deferAgent: true })
     expect(mocks.addAgentChatTab).toHaveBeenCalledWith('a')
     expect(mocks.logFrontendError).toHaveBeenCalledTimes(1)
     expect(mocks.logFrontendError).toHaveBeenCalledWith({
@@ -231,7 +231,7 @@ describe('RailProjectChats', () => {
     useAcpStore.setState({ sessionIndex: [entry('a', 1)] })
     render(<RailProjectChats project={project} isOpenProject />)
     fireEvent.click(screen.getByRole('button', { name: 'Chat a' }))
-    expect(mocks.openHistorySession).toHaveBeenCalledWith('a')
+    expect(mocks.openHistorySession).toHaveBeenCalledWith('a', { deferAgent: true })
     expect(selectProject).toHaveBeenCalledWith('p1')
     // The tab goes into p1's own tree after the switch, not into p2's panes.
     expect(mocks.addAgentChatTab).not.toHaveBeenCalled()
@@ -273,7 +273,7 @@ describe('RailProjectChats', () => {
     expect(mocks.openHistorySession).not.toHaveBeenCalled()
     expect(mocks.addAgentChatTab).not.toHaveBeenCalled()
     fireEvent.click(row)
-    expect(mocks.openHistorySession).toHaveBeenCalledWith('a')
+    expect(mocks.openHistorySession).toHaveBeenCalledWith('a', { deferAgent: true })
   })
 
   it('dims the dragged row like a dragged tab, scale off with reduced motion', () => {
@@ -469,7 +469,7 @@ describe('RailProjectChats on the collapsed Rail', () => {
     fireEvent.pointerEnter(screen.getByRole('button', { name: 'Chat a' }))
     const panel = await peek()
     fireEvent.click(within(panel).getByRole('button', { name: 'Chat b' }))
-    expect(mocks.openHistorySession).toHaveBeenCalledWith('b')
+    expect(mocks.openHistorySession).toHaveBeenCalledWith('b', { deferAgent: true })
     expect(mocks.logFrontendError).toHaveBeenCalledWith({
       level: 'info',
       source: 'Rail',

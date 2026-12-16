@@ -82,7 +82,7 @@ function ensureHistoryLoaded(sessionId: string): void {
     toast.error('Could not open that chat. Try again.')
   }
   try {
-    void useAcpStore.getState().openHistorySession(sessionId).catch(report)
+    void useAcpStore.getState().openHistorySession(sessionId, { deferAgent: true }).catch(report)
   } catch (error) {
     // A synchronous throw must not leave the chat unopened or crash the click.
     report(error)

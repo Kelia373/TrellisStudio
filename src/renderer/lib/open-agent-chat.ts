@@ -235,7 +235,7 @@ export function openAgentChatPlaced(
       toast.error('Could not open that chat. Try again.')
     }
     try {
-      void useAcpStore.getState().openHistorySession(sessionId).catch(fail)
+      void useAcpStore.getState().openHistorySession(sessionId, { deferAgent: true }).catch(fail)
     } catch (error) {
       fail(error)
     }

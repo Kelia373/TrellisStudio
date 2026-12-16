@@ -586,7 +586,7 @@ describe('AgentChatPanel restored-tab rehydration', () => {
     expect(screen.getByText('Loading your conversation…')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Troupe' })).toBeInTheDocument()
     expect(mockOpen).toHaveBeenCalledTimes(1)
-    expect(mockOpen).toHaveBeenCalledWith('s1')
+    expect(mockOpen).toHaveBeenCalledWith('s1', { deferAgent: true })
   })
 
   it('keeps the branded preload visible while a placeholder session exists', () => {
@@ -621,7 +621,7 @@ describe('AgentChatPanel restored-tab rehydration', () => {
     expect(mockOpen).not.toHaveBeenCalled()
     rerender(<AgentChatPanel sessionId="s1" isVisible />)
     expect(mockOpen).toHaveBeenCalledTimes(1)
-    expect(mockOpen).toHaveBeenCalledWith('s1')
+    expect(mockOpen).toHaveBeenCalledWith('s1', { deferAgent: true })
   })
 
   it('closes a dropped launch placeholder instead of the unavailable corpse (#882)', async () => {

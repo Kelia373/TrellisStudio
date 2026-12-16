@@ -94,7 +94,7 @@
     "shell-layout": {
       "sources": {
         "src/renderer/stores/shell-layout-store.ts": "74708599efd3c6a1ca06d9e2e6052761a72115d5",
-        "src/renderer/lib/shell-layout-record.ts": "a8227bac9a776101d7602af997c22a92c1e9fcee",
+        "src/renderer/lib/shell-layout-record.ts": "a6bb6d786a9a20dbb74f86881646616244ae2ff1",
         "src/renderer/lib/shell-layout-migration.ts": "b4206d6a3565e40b7fec7e4b328225cbe8eea610"
       },
       "vectors": [
@@ -164,7 +164,7 @@
     "git-routes": {
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
-        "src/renderer/lib/web-server-api.ts": "1c5d4c52a7a596b7dffa00b17f9c50ae40492989",
+        "src/renderer/lib/web-server-api.ts": "4142f2b6c9fd4466282692e86dcb4a5146787840",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [

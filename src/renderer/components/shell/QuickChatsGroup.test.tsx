@@ -111,7 +111,7 @@ describe('QuickChatsGroup', () => {
     renderGroup()
     fireEvent.click(screen.getByRole('button', { name: 'Newer notes' }))
     expect(useQuickChatStore.getState().view).toEqual({ mode: 'chat', sessionId: 'new' })
-    expect(openHistory).toHaveBeenCalledWith('new')
+    expect(openHistory).toHaveBeenCalledWith('new', { deferAgent: true })
   })
 
   it('tells the user when the chat cannot open', async () => {

@@ -34,7 +34,7 @@ export function useChatCardActions(): ChatCardActions {
         toast.error('Could not open that chat. Try again.')
       }
       try {
-        const opening = openHistorySession(entry.id)
+        const opening = openHistorySession(entry.id, { deferAgent: true })
         if (!openNoProjectChat(entry.id, LOG_SOURCE)) {
           openAgentChatInOwnProject(entry.id, LOG_SOURCE)
         }
