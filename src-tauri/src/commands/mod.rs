@@ -78,6 +78,7 @@ impl<T> IpcResult<T> {
 pub mod acp_history;
 pub mod api_providers;
 pub mod bot_items;
+pub mod bot_mail;
 pub mod bots;
 pub mod automation;
 pub mod browser;

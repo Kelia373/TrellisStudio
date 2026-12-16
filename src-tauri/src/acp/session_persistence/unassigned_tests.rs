@@ -364,3 +364,46 @@ async fn clearing_a_deleted_bots_slug_unbinds_only_its_sessions() {
     reopened.shutdown().await.unwrap();
     let _ = fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn archiving_an_item_marks_only_its_task_sessions_read_only() {
+    let root = temp_dir("task-archive");
+    let cwd = root.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let persistence = SessionPersistence::open(root.join("store")).await.unwrap();
+    let mut task = registration("s-task", None, &cwd);
+    task.bot_slug = Some("dev".to_string());
+    task.bot_session_kind = Some(BotSessionKind::Task);
+    task.ref_id = Some("item:item-7".to_string());
+    persistence.register_session(task).await.unwrap();
+    let mut other = registration("s-other", None, &cwd);
+    other.bot_slug = Some("dev".to_string());
+    other.bot_session_kind = Some(BotSessionKind::Task);
+    other.ref_id = Some("item:item-8".to_string());
+    persistence.register_session(other).await.unwrap();
+
+    let archived = persistence
+        .archive_task_sessions("dev", "item-7", 9_000)
+        .await
+        .unwrap();
+    assert_eq!(archived, vec!["s-task".to_string()]);
+    let metadata = persistence.metadata("s-task").unwrap();
+    assert_eq!(metadata.archived_at, Some(9_000));
+    assert_eq!(
+        persistence.metadata("s-other").unwrap().archived_at,
+        None
+    );
+    let listed = persistence.list_sessions();
+    let recorded = listed
+        .iter()
+        .find(|entry| entry.session_id == "s-task")
+        .expect("task entry is indexed");
+    assert_eq!(recorded.archived_at, Some(9_000));
+    assert!(persistence
+        .archive_task_sessions("dev", "item-7", 9_001)
+        .await
+        .unwrap()
+        .is_empty());
+    persistence.shutdown().await.unwrap();
+    let _ = fs::remove_dir_all(root);
+}

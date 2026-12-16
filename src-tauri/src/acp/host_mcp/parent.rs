@@ -250,15 +250,19 @@ impl HostPlanServer {
         server
     }
 
-    fn bot_items_store(&self) -> Option<crate::bots::items::BotItems> {
-        let root = self.bot_items_root.get().cloned().or_else(|| {
+    fn bot_items_root(&self) -> Option<std::path::PathBuf> {
+        self.bot_items_root.get().cloned().or_else(|| {
             crate::web::store::global().and_then(|store| {
                 store
                     .path()
                     .parent()
                     .map(std::path::Path::to_path_buf)
             })
-        })?;
+        })
+    }
+
+    fn bot_items_store(&self) -> Option<crate::bots::items::BotItems> {
+        let root = self.bot_items_root()?;
         crate::bots::items::BotItems::open(&root).ok()
     }
 
@@ -701,6 +705,50 @@ impl HostPlanServer {
                 Err(error) => FrameReply::err(error),
             };
         }
+        if req.kind == FrameKind::BotMail {
+            let Some(bot) = auth.bot.as_ref() else {
+                return FrameReply::err("this session is not bound to a bot");
+            };
+            let Some(root) = self.bot_items_root() else {
+                return FrameReply::err("the bot store is unavailable on this host");
+            };
+            let tool = req.bot_tool.unwrap_or_default();
+            let input = req.bot_input.unwrap_or(serde_json::Value::Null);
+            let now = chrono::Utc::now().timestamp_millis();
+            if tool == "bot_list" {
+                return match crate::acp::host_mcp::bot_tools::list_reply(&root) {
+                    Ok(value) => FrameReply::ok_with(value),
+                    Err(error) => FrameReply::err(error),
+                };
+            }
+            let Some(dispatch) = crate::bots::dispatch::installed() else {
+                return FrameReply::err("peer mail dispatch is unavailable on this host");
+            };
+            let result = match tool.as_str() {
+                "bot_send" => crate::acp::host_mcp::bot_tools::peer_send(
+                    &dispatch,
+                    &bot.slug,
+                    input,
+                    now,
+                ),
+                "bot_reply" => crate::acp::host_mcp::bot_tools::peer_reply(
+                    &dispatch,
+                    &bot.slug,
+                    input,
+                    now,
+                ),
+                other => Err(format!("unknown bot collaboration tool: {other}")),
+            };
+            return match result {
+                Ok(value) => {
+                    if let Some(relay) = self.sinks.iter().find_map(|sink| sink.as_ws_relay()) {
+                        crate::web::watch::publish_bot_items_changed(relay, &bot.slug);
+                    }
+                    FrameReply::ok_with(value)
+                }
+                Err(error) => FrameReply::err(error),
+            };
+        }
 
         // The real session_id must be bound (post `session/new`). If not, the
         // agent called the tool before the session was created — shouldn't
@@ -859,6 +907,7 @@ impl HostPlanServer {
             // tools only need the token's bot, not a live session.
             FrameKind::BotMemory => FrameReply::ok(),
             FrameKind::BotItem => FrameReply::err("bot item frame was not handled"),
+            FrameKind::BotMail => FrameReply::err("bot mail frame was not handled"),
             FrameKind::Comu => {
                 self.comu_call(
                     &real_session_id,

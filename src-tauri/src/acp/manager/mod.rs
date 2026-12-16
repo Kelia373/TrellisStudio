@@ -1480,7 +1480,7 @@ impl AcpManager {
     }
 
     /// Clone an agent's negotiated capabilities, or return a typed error.
-    fn capabilities(&self, agent_id: &AgentId) -> Result<AgentCapabilities, String> {
+    pub(crate) fn capabilities(&self, agent_id: &AgentId) -> Result<AgentCapabilities, String> {
         self.agents
             .lock()
             .get(agent_id)
@@ -1714,6 +1714,29 @@ impl AcpManager {
             mcp_servers,
             false,
             None,
+            None,
+        )
+        .await
+    }
+
+    /// Reopen a durable peer-mail task session on a fresh private agent while
+    /// keeping its bot tools bound to `bot`.
+    pub(crate) async fn load_task_session(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+        cwd: String,
+        bot: &crate::bots::SessionPackage,
+    ) -> Result<SessionReopenOutcome, String> {
+        self.load_session_with(
+            agent_id,
+            session_id,
+            cwd,
+            Vec::new(),
+            Some(Vec::new()),
+            false,
+            None,
+            Some(bot),
         )
         .await
     }
@@ -1736,6 +1759,7 @@ impl AcpManager {
             mcp_servers,
             false,
             Some(moving),
+            None,
         )
         .await
     }
@@ -1750,6 +1774,7 @@ impl AcpManager {
         mcp_servers: Option<Vec<McpServer>>,
         import_history: bool,
         moving: Option<&HostMove>,
+        bot: Option<&crate::bots::SessionPackage>,
     ) -> Result<SessionReopenOutcome, String> {
         let _held = self.hold_unless_moving(moving, &session_id).await;
         self.reject_session_owned_by_other_mid_turn(agent_id, &session_id)
@@ -1763,7 +1788,7 @@ impl AcpManager {
         // unknown agent returns without leaving a registered token behind.
         let tx = self.command_tx(agent_id)?;
         let (mcp_servers, plan_token) = self
-            .prepare_reopen_mcp(agent_id, &session_id.0, &caps, mcp_servers)
+            .prepare_reopen_mcp(agent_id, &session_id.0, &caps, mcp_servers, bot)
             .await?;
         let outcome = send_command(&tx, |reply| AcpCommand::LoadSession {
             session_id,
@@ -1857,6 +1882,27 @@ impl AcpManager {
             additional_directories,
             mcp_servers,
             None,
+            None,
+        )
+        .await
+    }
+
+    /// Reopen a durable task session for a bot, keeping bot tools bound.
+    pub(crate) async fn resume_task_session(
+        &self,
+        agent_id: &AgentId,
+        session_id: SessionId,
+        cwd: String,
+        bot: &crate::bots::SessionPackage,
+    ) -> Result<SessionReopenOutcome, String> {
+        self.resume_session_with(
+            agent_id,
+            session_id,
+            cwd,
+            Vec::new(),
+            Some(Vec::new()),
+            None,
+            Some(bot),
         )
         .await
     }
@@ -1878,10 +1924,12 @@ impl AcpManager {
             additional_directories,
             mcp_servers,
             Some(moving),
+            None,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn resume_session_with(
         &self,
         agent_id: &AgentId,
@@ -1890,6 +1938,7 @@ impl AcpManager {
         additional_directories: Vec<String>,
         mcp_servers: Option<Vec<McpServer>>,
         moving: Option<&HostMove>,
+        bot: Option<&crate::bots::SessionPackage>,
     ) -> Result<SessionReopenOutcome, String> {
         let _held = self.hold_unless_moving(moving, &session_id).await;
         self.reject_session_owned_by_other_mid_turn(agent_id, &session_id)
@@ -1903,7 +1952,7 @@ impl AcpManager {
         // unknown agent returns without leaving a registered token behind.
         let tx = self.command_tx(agent_id)?;
         let (mcp_servers, plan_token) = self
-            .prepare_reopen_mcp(agent_id, &session_id.0, &caps, mcp_servers)
+            .prepare_reopen_mcp(agent_id, &session_id.0, &caps, mcp_servers, bot)
             .await?;
         let outcome = send_command(&tx, |reply| AcpCommand::ResumeSession {
             session_id,
@@ -1943,6 +1992,7 @@ impl AcpManager {
         session_id: &str,
         caps: &AgentCapabilities,
         mcp_servers: Option<Vec<McpServer>>,
+        bot: Option<&crate::bots::SessionPackage>,
     ) -> Result<(Option<Vec<McpServer>>, Option<String>), String> {
         let Some(mcp_servers) = mcp_servers else {
             return Ok((None, None));
@@ -1956,14 +2006,25 @@ impl AcpManager {
         {
             Some((port, token, provisional_sid)) => (port, token, provisional_sid, None),
             None => {
-                let (port, token, provisional_sid) =
-                    self.host_plan_server.register_session(&agent_id.0);
+                let (port, token, provisional_sid) = self
+                    .host_plan_server
+                    .register_session_for(&agent_id.0, bot.cloned());
                 self.host_plan_server
                     .bind_reopen_session(&token, session_id);
                 (port, token.clone(), provisional_sid, Some(token))
             }
         };
-        let mut combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false, false);
+        let bot_memory =
+            bot.is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled);
+        let bot_items = bot.is_some();
+        let mut combined = build_internal_plan_stdio(
+            &agent_id.0,
+            port,
+            &token,
+            &provisional_sid,
+            bot_memory,
+            bot_items,
+        );
         combined.extend(mcp_servers);
         // Count before OAuth injection. `inject_oauth_tokens` returns servers
         // that can carry bearer tokens. Logging that value, including its

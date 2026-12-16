@@ -25,6 +25,7 @@ pub mod auth;
 pub mod api_providers_api;
 pub mod bots_api;
 pub mod bot_items_api;
+pub mod bot_mail_api;
 pub mod automation_api;
 pub mod browser_policy_api;
 pub mod canvas_api;
@@ -294,6 +295,20 @@ pub async fn serve(
             }
         }
     };
+
+    // Peer bot mail dispatch belongs to the process and shares the state dir.
+    let bot_driver = Arc::new(crate::bots::dispatch::AcpBotDriver::new(
+        acp.clone(),
+        cfg.service_account_state_dir(),
+    ));
+    if let Ok(dispatch) = crate::bots::dispatch::BotDispatch::new(
+        &cfg.service_account_state_dir(),
+        crate::bots::dispatch::DispatchConfig::default(),
+        bot_driver,
+        Some(ws_relay.clone()),
+    ) {
+        crate::bots::dispatch::install(dispatch);
+    }
 
     let host_allow = if web_auth.is_some() {
         host_allow::HostAllowList::any()

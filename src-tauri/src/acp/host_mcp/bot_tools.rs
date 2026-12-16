@@ -175,6 +175,52 @@ pub fn item_definitions() -> Vec<Value> {
     ]
 }
 
+/// The three peer collaboration tools. Their fixed order is part of the
+/// prompt-cache contract: `bot_list`, `bot_send`, then `bot_reply`.
+#[must_use]
+pub fn peer_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "bot_list",
+            "description": "List the host's bots as compact summaries (slug, name, enabled, purpose). Never returns full files or instructions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "bot_send",
+            "description": "Send asynchronous peer mail to another bot and return a mail_id immediately. Use for handoff, question or status; keep body under 2000 characters and pass paths, acceptance criteria or worktree pointers instead of logs or source dumps.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to_bot_slug": { "type": "string", "description": "Recipient bot slug from bot_list." },
+                    "msg_type": { "type": "string", "enum": ["handoff", "question", "status"] },
+                    "subject": { "type": "string" },
+                    "body": { "type": "string", "maxLength": 2000 },
+                    "item_id": { "type": "string" },
+                    "thread_id": { "type": "string" },
+                    "worktree_path": { "type": "string" },
+                    "diff_only": { "type": "boolean" }
+                },
+                "required": ["to_bot_slug", "msg_type", "subject", "body"]
+            }
+        }),
+        json!({
+            "name": "bot_reply",
+            "description": "Reply to a received peer mail by mail_id. The reply is stored durably and wakes the sender asynchronously.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mail_id": { "type": "string" },
+                    "body": { "type": "string", "maxLength": 2000 }
+                },
+                "required": ["mail_id", "body"]
+            }
+        }),
+    ]
+}
+
 /// The tools exposed for a session with these bot flags.
 #[must_use]
 pub fn tool_set(bot_memory: bool, bot_items: bool) -> Vec<Tool> {
@@ -184,6 +230,7 @@ pub fn tool_set(bot_memory: bool, bot_items: bool) -> Vec<Tool> {
     }
     if bot_items {
         defs.extend(item_definitions());
+        defs.extend(peer_definitions());
     }
     parse_tool_definitions(defs)
 }
@@ -202,15 +249,17 @@ pub fn memory_enabled(bot: &SessionPackage) -> bool {
 
 /// Execute one memory tool call against the parent host.
 pub async fn call_tool(config: ChildConfig, name: String, arguments: Value) -> CallToolResult {
-    let item_tool = name.starts_with("bot_item_");
+    let kind = if name.starts_with("bot_item_") {
+        FrameKind::BotItem
+    } else if matches!(name.as_str(), "bot_list" | "bot_send" | "bot_reply") {
+        FrameKind::BotMail
+    } else {
+        FrameKind::BotMemory
+    };
     let request = FrameRequest {
         token: config.token.clone(),
         session_id: config.session_id.clone(),
-        kind: if item_tool {
-            FrameKind::BotItem
-        } else {
-            FrameKind::BotMemory
-        },
+        kind,
         bot_tool: Some(name.clone()),
         bot_input: Some(arguments),
         ..FrameRequest::default()
@@ -359,6 +408,98 @@ pub fn item_reply(
         }
         other => Err(format!("unknown bot item tool: {other}")),
     }
+}
+
+/// Answer `bot_list`: compact bot summaries only, never full files.
+pub fn list_reply(app_data: &std::path::Path) -> Result<Value, String> {
+    let bots = crate::bots::Bots::new(app_data);
+    let views = bots.list().map_err(|error| error.to_string())?;
+    let rows: Vec<Value> = views
+        .into_iter()
+        .map(|view| {
+            let slug = view.meta.slug.clone();
+            let purpose = bots
+                .folder_of(&slug)
+                .ok()
+                .and_then(|dir| std::fs::read_to_string(dir.join("SOUL.md")).ok())
+                .and_then(|text| {
+                    text.lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty() && !line.starts_with("<!--"))
+                        .map(|line| {
+                            let line = line.trim_start_matches('#').trim();
+                            if line.chars().count() > 200 {
+                                line.chars().take(200).collect::<String>()
+                            } else {
+                                line.to_string()
+                            }
+                        })
+                })
+                .unwrap_or_default();
+            json!({
+                "slug": slug,
+                "name": view.meta.name,
+                "enabled": view.meta.enabled,
+                "purpose": purpose,
+            })
+        })
+        .collect();
+    Ok(Value::Array(rows))
+}
+
+/// Answer `bot_send`: durable async enqueue, returning `mail_id` immediately.
+pub fn peer_send(
+    dispatch: &std::sync::Arc<crate::bots::dispatch::BotDispatch>,
+    from_slug: &str,
+    input: Value,
+    now_ms: i64,
+) -> Result<Value, String> {
+    let request: crate::bots::mail::SendMailRequest =
+        serde_json::from_value(input).map_err(|error| format!("bot_send input: {error}"))?;
+    if !request.msg_type.is_bot_initiated() {
+        return Err("bot_send accepts handoff, question or status".to_string());
+    }
+    let submission = dispatch
+        .submit_mail(from_slug, request, now_ms)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "mail_id": submission.mail.id,
+        "thread_id": submission.mail.thread_id,
+        "status": submission.mail.status,
+        "queued": submission.queued,
+        "escalated_item_id": submission.escalated_item_id,
+    }))
+}
+
+/// Answer `bot_reply`: durable reply linked to the received mail.
+pub fn peer_reply(
+    dispatch: &std::sync::Arc<crate::bots::dispatch::BotDispatch>,
+    from_slug: &str,
+    input: Value,
+    now_ms: i64,
+) -> Result<Value, String> {
+    let mail_id = input
+        .get("mail_id")
+        .and_then(Value::as_str)
+        .or_else(|| input.get("mailId").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "bot_reply needs a `mail_id`".to_string())?;
+    let body = input
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "bot_reply needs a `body`".to_string())?;
+    let submission = dispatch
+        .submit_reply(from_slug, mail_id, body, now_ms)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "mail_id": submission.mail.id,
+        "thread_id": submission.mail.thread_id,
+        "reply_to_id": submission.mail.reply_to_id,
+        "status": submission.mail.status,
+        "queued": submission.queued,
+        "escalated_item_id": submission.escalated_item_id,
+    }))
 }
 
 /// Answer one memory call for `package`. The parent only serves these tools on

@@ -185,6 +185,9 @@ fn the_item_tools_operate_against_the_bot_item_store() {
             "bot_item_set",
             "bot_item_done",
             "bot_item_cancel",
+            "bot_list",
+            "bot_send",
+            "bot_reply",
         ]
     );
 }

@@ -253,6 +253,8 @@ pub enum FrameKind {
     /// A `bot_item_*` call, answered by `crate::bots::items` for the calling
     /// session's bot.
     BotItem,
+    /// A peer collaboration call (`bot_list`, `bot_send`, `bot_reply`).
+    BotMail,
 }
 
 /// One option the agent offers in an `ask_user` question.

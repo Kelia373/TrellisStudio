@@ -44,7 +44,65 @@ CREATE TABLE bot_item_event (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX idx_bot_item_event_item ON bot_item_event(item_id, created_at);
+"#, r#"
+CREATE TABLE bot_mail (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    item_id TEXT,
+    from_bot_slug TEXT NOT NULL,
+    to_bot_slug TEXT NOT NULL,
+    msg_type TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    reply_to_id TEXT,
+    hop_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    session_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    worktree_path TEXT,
+    diff_only INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_bot_mail_thread ON bot_mail(thread_id, created_at);
+CREATE INDEX idx_bot_mail_from ON bot_mail(from_bot_slug, updated_at);
+CREATE INDEX idx_bot_mail_to ON bot_mail(to_bot_slug, updated_at);
+CREATE INDEX idx_bot_mail_item ON bot_mail(item_id);
+CREATE TABLE bot_dispatch_queue (
+    id TEXT PRIMARY KEY,
+    mail_id TEXT NOT NULL REFERENCES bot_mail(id) ON DELETE CASCADE,
+    target_bot_slug TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_bot_dispatch_queue_pending
+    ON bot_dispatch_queue(status, priority, created_at);
 "#];
+
+/// Open (or create) the shared `bot_items.sqlite` database, configuring WAL
+/// and running every migration. Bot items, peer mail and the dispatch queue
+/// all live in this one database so item closure and mail updates share a
+/// transaction boundary.
+pub(crate) fn open_shared_db(app_data: &Path) -> Result<Connection, ItemError> {
+    let path = app_data.join(DB_FILE_NAME);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let db = Connection::open(&path)?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    migrate(&db)?;
+    Ok(db)
+}
+
+/// Open an in-memory database with the shared schema. Used by unit tests of
+/// the mail and dispatch modules.
+pub(crate) fn open_shared_in_memory() -> Result<Connection, ItemError> {
+    let db = Connection::open_in_memory()?;
+    migrate(&db)?;
+    Ok(db)
+}
 
 /// The host's bot item store, opened per app-data directory.
 pub struct BotItems {
@@ -55,14 +113,7 @@ pub struct BotItems {
 impl BotItems {
     /// Open (or create) `<app_data>/bot_items.sqlite`.
     pub fn open(app_data: &Path) -> Result<Self, ItemError> {
-        let path = app_data.join(DB_FILE_NAME);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let db = Connection::open(&path)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        migrate(&db)?;
+        let db = open_shared_db(app_data)?;
         Ok(Self {
             db: Mutex::new(db),
             bots_root: app_data.join(crate::bots::BOTS_DIR),
@@ -71,8 +122,7 @@ impl BotItems {
 
     /// In-memory store for tests; `app_data` still locates journal archives.
     pub fn open_in_memory(app_data: &Path) -> Result<Self, ItemError> {
-        let db = Connection::open_in_memory()?;
-        migrate(&db)?;
+        let db = open_shared_in_memory()?;
         Ok(Self {
             db: Mutex::new(db),
             bots_root: app_data.join(crate::bots::BOTS_DIR),
@@ -207,6 +257,19 @@ impl BotItems {
             None => stmt.query_map(params![slug], read_item)?,
         };
         rows.map(|row| row?).collect()
+    }
+
+    /// Find one item by id without naming its owner bot. Used by peer mail
+    /// escalation and cross-bot links.
+    pub fn find_item(&self, id: &str) -> Result<Option<BotItem>, ItemError> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "SELECT * FROM bot_item WHERE id = ?1",
+            params![id],
+            read_item,
+        )
+        .optional()?
+        .transpose()
     }
 
     /// One item and its event stream.
@@ -467,6 +530,7 @@ impl BotItems {
         item.closed_at = Some(now_ms);
         item.updated_at = now_ms;
         journal::archive_done(&self.bots_root, &slug, &item, now_ms)?;
+        crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
     }
@@ -508,6 +572,7 @@ impl BotItems {
         insert_event(&tx, id, author, ItemEventKind::Status, &body, now_ms)?;
         tx.commit()?;
         drop(conn);
+        crate::bots::dispatch::notify_item_closed(&slug, id, now_ms);
         self.get(&slug, id)?
             .ok_or_else(|| ItemError::NotFound(format!("no item {id}")))
     }

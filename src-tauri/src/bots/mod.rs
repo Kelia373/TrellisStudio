@@ -20,7 +20,9 @@
 mod allow;
 mod files;
 mod instructions;
+pub mod dispatch;
 pub mod items;
+pub mod mail;
 pub mod mcp;
 pub mod memory;
 mod slug;

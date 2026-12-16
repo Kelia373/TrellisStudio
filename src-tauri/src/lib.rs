@@ -1981,6 +1981,21 @@ pub fn run() {
                 Err(error) => log::error!("[Automation] unavailable: {error}"),
             }
 
+            // Peer bot mail dispatch: durable wake queue + idle-only LRU bot
+            // sessions. Installed alongside automations so host tools reach it.
+            let bot_driver = Arc::new(crate::bots::dispatch::AcpBotDriver::new(
+                Arc::clone(&acp_manager),
+                app_data_dir.clone(),
+            ));
+            if let Ok(dispatch) = crate::bots::dispatch::BotDispatch::new(
+                &app_data_dir,
+                crate::bots::dispatch::DispatchConfig::default(),
+                bot_driver,
+                Some(Arc::clone(&ws_relay)),
+            ) {
+                crate::bots::dispatch::install(dispatch);
+            }
+
             // Host-owned browser policy (allow-list, pre-approvals, global
             // profile switch). The relay sink carries `browser_policy_changed`
             // to the desktop renderer and every remote client; the web router
@@ -2529,6 +2544,9 @@ pub fn run() {
             commands::bot_items::bots_items_answer,
             commands::bot_items::bots_items_done,
             commands::bot_items::bots_items_cancel,
+            commands::bot_mail::bots_mail_list,
+            commands::bot_mail::bots_mail_get,
+            commands::bot_mail::bots_mail_thread,
             // One-way import of the MCP servers another CLI configured.
             commands::mcp_import::mcp_import_preview,
             commands::mcp_import::mcp_import_commit,
