@@ -60,11 +60,33 @@ describe('model catalog persistence', () => {
     const catalog = modelCatalogFromOptions({
       models: null,
       modes: null,
-      configOptions: [MODEL_OPTION, { ...MODEL_OPTION, id: 'effort', category: 'thought_level' }]
+      configOptions: [
+        MODEL_OPTION,
+        {
+          ...MODEL_OPTION,
+          id: 'effort',
+          name: 'Effort',
+          category: 'thought_level',
+          currentValue: 'low',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' }
+          ]
+        }
+      ]
     })
     expect(catalog?.modelOption?.id).toBe('model')
     expect(catalog?.models).toBeNull()
     expect(catalog?.modes).toBeNull()
+    // The reasoning-effort option rides along so the bot picker can show it.
+    expect(catalog?.thoughtOption).toMatchObject({
+      id: 'effort',
+      currentValue: 'low',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' }
+      ]
+    })
   })
 
   it('saves the models inside grouped select options', () => {

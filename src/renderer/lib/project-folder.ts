@@ -1,4 +1,5 @@
 import { dialogApi } from '@/lib/api'
+import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { normalizePath } from '@/lib/working-copy'
 import { reconcileProjectWorktrees } from '@/lib/worktree-reconciler'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
@@ -52,6 +53,7 @@ async function registerFolder(
     if (existing.isArchived && !(await store.restoreProject(existing.id))) {
       return { kind: 'restore-failed' }
     }
+    leaveBotWorkspace()
     store.selectProject(existing.id)
     return { kind: 'existing', project: existing }
   }

@@ -23,7 +23,7 @@ fn request(name: &str) -> SaveBotRequest {
         mcp_server_ids: Vec::new(),
         skill_mode: SkillMode::Inherit,
         skill_names: Vec::new(),
-        permission_bias: PermissionBias::WorkspaceWrite,
+        permission_bias: PermissionBias::SameAsChat,
         enabled: true,
         extra_args: Vec::new(),
         default_working_dir: None,
@@ -39,23 +39,76 @@ fn a_new_bot_gets_its_directory_a_soul_a_memory_and_a_manifest() {
     assert_eq!(view.meta.slug, "release-notes");
     assert_eq!(view.meta.name, "Release Notes");
     let bot_dir = dir.path().join("bots").join("release-notes");
-    for file in ["SOUL.md", "MEMORY.md", "bot.json"] {
+    for file in [
+        "SOUL.md",
+        "MEMORY.md",
+        "bot.json",
+        "AGENTS.md",
+        "CLAUDE.md",
+    ] {
         assert!(bot_dir.join(file).is_file(), "{file} is written");
     }
+    let agents = fs::read_to_string(bot_dir.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Release Notes"));
+    assert!(agents.contains("SOUL.md"));
+    assert!(agents.contains("MEMORY.md"));
+    assert!(agents.contains("memory/<topic>.md"));
+    assert!(agents.contains("skills/"));
+    assert!(agents.contains("Trellis Studio"));
+    assert!(!agents.contains("## Role"), "SOUL.md is not copied into AGENTS.md");
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
     assert!(view.soul_bytes > 0);
     assert_eq!(view.memory_lines, 0, "only the comment line is there");
     assert_eq!(bots.list().unwrap().len(), 1);
 }
 
 #[test]
-fn a_second_bot_with_the_same_name_is_refused() {
-    let (_dir, bots) = fixture();
+fn a_second_bot_with_the_same_name_gets_the_next_number() {
+    let (dir, bots) = fixture();
     bots.save(request("Dev")).unwrap();
 
-    let error = bots.save(request("dev")).unwrap_err();
+    let second = bots.save(request("dev")).unwrap();
 
-    assert_eq!(error, BotError::Exists("dev".into()));
-    assert_eq!(error.code(), "BOT_EXISTS");
+    assert_eq!(second.meta.slug, "dev-2");
+    assert_eq!(second.meta.name, "dev");
+    assert!(dir.path().join("bots/dev/bot.json").is_file());
+    assert!(dir.path().join("bots/dev-2/bot.json").is_file());
+}
+
+#[test]
+fn chinese_suffixed_bot_names_do_not_collide_on_the_stripped_slug() {
+    let (_dir, bots) = fixture();
+
+    // All three strip to the ASCII part "bot"; each later create takes the
+    // next numbered folder and keeps its own display name.
+    let first = bots.save(request("架构Bot")).unwrap();
+    let second = bots.save(request("开发Bot")).unwrap();
+    let third = bots.save(request("测试Bot")).unwrap();
+
+    assert_eq!(first.meta.slug, "bot");
+    assert_eq!(first.meta.name, "架构Bot");
+    assert_eq!(second.meta.slug, "bot-2");
+    assert_eq!(second.meta.name, "开发Bot");
+    assert_eq!(third.meta.slug, "bot-3");
+    assert_eq!(third.meta.name, "测试Bot");
+    assert_eq!(bots.list().unwrap().len(), 3);
+}
+
+#[test]
+fn a_numbered_suffix_is_cut_to_the_slug_limit() {
+    let (_dir, bots) = fixture();
+    let long = "x".repeat(64);
+
+    let first = bots.save(request(&long)).unwrap();
+    let second = bots.save(request(&long)).unwrap();
+
+    assert_eq!(first.meta.slug, long);
+    assert_eq!(second.meta.slug.len(), 64);
+    assert!(second.meta.slug.ends_with("-2"), "{}", second.meta.slug);
+    assert_eq!(second.meta.name, long);
 }
 
 #[test]
@@ -329,6 +382,60 @@ fn a_session_package_for_an_unknown_bot_is_not_found() {
 }
 
 #[test]
+fn legacy_permission_bias_values_load_and_map_to_the_three_tiers() {
+    let parse = |raw: &str| serde_json::from_str::<PermissionBias>(raw).unwrap();
+    assert_eq!(parse("\"workspace-write\""), PermissionBias::SameAsChat);
+    assert_eq!(parse("\"auto-worktree\""), PermissionBias::SameAsChat);
+    assert_eq!(parse("\"same-as-chat\""), PermissionBias::SameAsChat);
+    assert_eq!(parse("\"read-only\""), PermissionBias::Ask);
+    assert_eq!(parse("\"ask\""), PermissionBias::Ask);
+    assert_eq!(parse("\"full-access\""), PermissionBias::FullAccess);
+    // New saves always write the canonical three-tier names.
+    assert_eq!(
+        serde_json::to_value(PermissionBias::Ask).unwrap(),
+        serde_json::json!("ask")
+    );
+    assert_eq!(
+        serde_json::to_value(PermissionBias::FullAccess).unwrap(),
+        serde_json::json!("full-access")
+    );
+}
+
+#[test]
+fn older_bots_get_the_entry_files_filled_in_without_touching_authored_files() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let bot_dir = dir.path().join("bots/dev");
+    fs::write(bot_dir.join("SOUL.md"), "## Role\n\nMine.").unwrap();
+    fs::remove_file(bot_dir.join("AGENTS.md")).unwrap();
+    fs::remove_file(bot_dir.join("CLAUDE.md")).unwrap();
+
+    let listed = bots.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    let agents = fs::read_to_string(bot_dir.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Dev"));
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("SOUL.md")).unwrap(),
+        "## Role\n\nMine."
+    );
+
+    // Saving under a new name refreshes the generated entry files.
+    let mut renamed = request("Dev Renamed");
+    renamed.slug = Some("dev".into());
+    bots.save(renamed).unwrap();
+    let agents = fs::read_to_string(bot_dir.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Dev Renamed"));
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("SOUL.md")).unwrap(),
+        "## Role\n\nMine."
+    );
+}
+
+#[test]
 fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
     let (_dir, bots) = fixture();
     let mut body = request("Dev");
@@ -337,15 +444,18 @@ fn a_manifest_the_renderer_reads_back_is_camel_case_and_keeps_its_enums() {
         agent_id: None,
         provider_id: Some("apip-1".into()),
         model: Some("gpt-5".into()),
+        thought_level: Some("high".into()),
     };
     body.mcp_server_ids = vec!["docs".into()];
+    body.permission_bias = PermissionBias::FullAccess;
     let view = bots.save(body).unwrap();
 
     let wire = serde_json::to_value(&view).unwrap();
 
     assert_eq!(wire["engineBinding"]["kind"], serde_json::json!("opencode-api"));
+    assert_eq!(wire["engineBinding"]["thoughtLevel"], serde_json::json!("high"));
     assert_eq!(wire["mcpMode"], serde_json::json!("inherit"));
-    assert_eq!(wire["permissionBias"], serde_json::json!("workspace-write"));
+    assert_eq!(wire["permissionBias"], serde_json::json!("full-access"));
     assert_eq!(wire["includeUserMd"], serde_json::json!(true));
     assert_eq!(wire["mcpServerIds"][0], serde_json::json!("docs"));
 }

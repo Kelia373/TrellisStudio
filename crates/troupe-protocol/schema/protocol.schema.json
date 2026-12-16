@@ -831,6 +831,14 @@
     "PersistedSessionSummary": {
       "description": "One entry of `list_persisted_sessions`.",
       "properties": {
+        "botHome": {
+          "description": "True for a bot's home chat: the row its tree lists first.",
+          "type": "boolean"
+        },
+        "botSlug": {
+          "description": "The bot this chat runs as, when it was created from one.",
+          "type": "string"
+        },
         "continuedFrom": {
           "description": "The session this one continues after an in-chat agent switch.",
           "type": "string"

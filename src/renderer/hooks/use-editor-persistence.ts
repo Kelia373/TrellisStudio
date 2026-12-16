@@ -1,9 +1,10 @@
 import { useEffect } from 'react'
+import { isBotWorkspaceId } from '@/lib/bot-workspace'
+import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startChatPanelDetach } from '@/lib/chat-panel-detach'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { useProjectSwitchStatus } from '@/lib/project-switch/status-store'
 import { createProjectSwitchDeps, dropTreesOfDeletedProjects } from '@/lib/project-switch/wiring'
-import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useBrowserSessionStore } from '@/stores/browser-session-store'
 import { useEditorStore } from '@/stores/editor-store'
 import { useFileExplorerStore } from '@/stores/file-explorer-store'
@@ -34,7 +35,13 @@ export function useEditorPersistence(projectId: string): void {
   // A repeat of the same pick (effect re-run) is a no-op or joins an open.
   useEffect(() => {
     if (!projectId) return
-    if (useBotWorkspaceStore.getState().activeBotSlug !== null) return
+    if (isBotWorkspaceId(useWorkspaceStore.getState().activeProjectId)) {
+      // A project pick while a bot workspace is on screen restores the project
+      // tree it was entered from first; a pick of another project then runs
+      // through the coordinator as usual.
+      const leftBot = leaveBotWorkspace()
+      if (leftBot && useWorkspaceStore.getState().activeProjectId === projectId) return
+    }
     void projectSwitch.request({ kind: 'pick', projectId })
   }, [projectId])
 

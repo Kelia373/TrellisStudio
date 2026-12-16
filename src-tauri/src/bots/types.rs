@@ -35,6 +35,10 @@ pub struct EngineBinding {
     /// The model the provider should run, when it serves several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The reasoning effort (`thought_level` config value, e.g. `high`) a chat
+    /// with this bot starts on. Optional: older manifests load as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level: Option<String>,
 }
 
 /// Who owns the bot's memory.
@@ -77,13 +81,15 @@ pub enum SkillMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionBias {
-    /// Ask before anything that changes the workspace.
-    ReadOnly,
-    /// Read and write inside the project.
+    /// Keep the chat's own permission mode (do not override it).
     #[default]
-    WorkspaceWrite,
-    /// Write only in an automatically created Git worktree.
-    AutoWorktree,
+    #[serde(alias = "workspace-write", alias = "auto-worktree")]
+    SameAsChat,
+    /// Pick the agent's ask-for-approval mode when the chat starts.
+    #[serde(alias = "read-only")]
+    Ask,
+    /// Pick the agent's full-access (auto-approve) mode when the chat starts.
+    FullAccess,
 }
 
 /// `bot.json`. The host owns this file: it is rewritten on every save.

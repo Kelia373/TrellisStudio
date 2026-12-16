@@ -420,11 +420,11 @@ describe('acp-store: composer-selection persistence', () => {
     ]) // set_config_option
 
     await useAcpStore.getState().setConfigOption('sess-persist', 'thought_level', 'high')
-    await vi.waitFor(() => expect(mockPersistenceApi.writeDebounced).toHaveBeenCalled())
-
-    expect(mockPersistenceApi.writeDebounced).toHaveBeenCalledWith(
-      'agents/composer-options/cfg-1',
-      expect.objectContaining({ configValues: { thought_level: 'high' } })
+    await vi.waitFor(() =>
+      expect(mockPersistenceApi.writeDebounced).toHaveBeenCalledWith(
+        'agents/composer-options/cfg-1',
+        expect.objectContaining({ configValues: { thought_level: 'high' } })
+      )
     )
   })
 

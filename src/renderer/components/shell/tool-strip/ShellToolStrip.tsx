@@ -1,7 +1,17 @@
 import type { ShellInfo } from '@shared/types/ipc.types'
 import { useEffect } from 'react'
 import { ConnectionStatusIndicator } from '@/components/ConnectionStatusIndicator'
-import { Folder2, GitBranch, Github, Globe, Note, type TermulIcon } from '@/components/icons'
+import {
+  Chat,
+  Folder2,
+  GitBranch,
+  Github,
+  Globe,
+  Home,
+  Note,
+  Plug,
+  type TermulIcon
+} from '@/components/icons'
 import { useActiveNotesChat } from '@/components/notes/note-sources'
 import { RemoteAccessPopover } from '@/components/RemoteAccessPopover'
 import { ServerQrPopover } from '@/components/ServerQrPopover'
@@ -12,13 +22,14 @@ import { useColumnWorkingCopy } from '@/components/shell/use-column-working-copy
 import { useShortcutLabel } from '@/components/shell/use-shortcut-label'
 import { CountBadge, NeutralCountBadge } from '@/components/ui/count-badge'
 import { useUpdatePanelVisibility } from '@/hooks/use-app-settings'
+import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { useFileExplorerVisible } from '@/stores/file-explorer-store'
 import { selectChangedFileCount, useGitStatusStore } from '@/stores/git-status-store'
 import { useQuickChatOpen } from '@/stores/quick-chat-store'
 import {
   type ShellLastColumnTab,
-  useLastColumnTab,
+  useColumnTab,
   useShellLayoutStore
 } from '@/stores/shell-layout-store'
 import { useThreadNotes } from '@/stores/thread-notes-store'
@@ -26,11 +37,27 @@ import type { Project } from '@/types/project'
 import { TerminalStripButton } from './TerminalStripButton'
 import { ToolStrip } from './ToolStrip'
 
-const VIEWS: ReadonlyArray<{ id: ShellLastColumnTab; label: string; Icon: TermulIcon }> = [
+interface StripView {
+  id: ShellLastColumnTab
+  label: string
+  Icon: TermulIcon
+}
+
+/** Project view, in strip order: files, notes, Git, GitHub. */
+const PROJECT_VIEWS: ReadonlyArray<StripView> = [
   { id: 'explorer', label: 'Explorer', Icon: Folder2 },
+  { id: 'notes', label: 'Notes', Icon: Note },
   { id: 'changes', label: 'Changes', Icon: GitBranch },
-  { id: 'github', label: 'GitHub', Icon: Github },
-  { id: 'notes', label: 'Notes', Icon: Note }
+  { id: 'github', label: 'GitHub', Icon: Github }
+]
+
+/** Bot view: files (the bot folder), notes, Home, Connectors, Chats — no Git/GitHub. */
+const BOT_VIEWS: ReadonlyArray<StripView> = [
+  { id: 'explorer', label: 'Explorer', Icon: Folder2 },
+  { id: 'notes', label: 'Notes', Icon: Note },
+  { id: 'home', label: 'Home', Icon: Home },
+  { id: 'connectors', label: 'Connectors', Icon: Plug },
+  { id: 'chats', label: 'Chats', Icon: Chat }
 ]
 
 interface ShellToolStripProps {
@@ -63,9 +90,12 @@ export function ShellToolStrip({
   const platform = useTopRowPlatform()
   const dragRegion = platform.dragRegions ? true : undefined
   const projectId = activeProject?.id ?? ''
+  const botSlug = botSlugFromWorkspaceId(projectId)
+  const isBotView = botSlug !== null
+  const views = isBotView ? BOT_VIEWS : PROJECT_VIEWS
   const panelVisible = useFileExplorerVisible()
   const updatePanelVisibility = useUpdatePanelVisibility()
-  const selected = useLastColumnTab(projectId) ?? 'explorer'
+  const selected = useColumnTab(projectId)
   const { cwd } = useColumnWorkingCopy(activeProject)
   const changedCount = useGitStatusStore(selectChangedFileCount(cwd))
   const terminalShortcut = useShortcutLabel('worktreeOpenTerminal')
@@ -81,7 +111,7 @@ export function ShellToolStrip({
   const hasProject = Boolean(activeProject?.path)
   // In SSH mode only Explorer works: it shows the remote file browser.
   const viewEnabled = (view: ShellLastColumnTab): boolean =>
-    sshOpen ? view === 'explorer' : hasProject
+    sshOpen ? view === 'explorer' : hasProject && views.some((entry) => entry.id === view)
   const viewOpen = (view: ShellLastColumnTab): boolean =>
     panelVisible && (sshOpen ? view === 'explorer' : selected === view)
 
@@ -113,7 +143,7 @@ export function ShellToolStrip({
           New browser tab stay; they close the quick chat first. */}
       {!quickChatOpen && (
         <ToolStrip.Group>
-          {VIEWS.map(({ id, label, Icon }) => {
+          {views.map(({ id, label, Icon }) => {
             const open = viewOpen(id)
             return (
               <ToolStrip.Button

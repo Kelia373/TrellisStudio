@@ -48,6 +48,7 @@ import {
   listBots,
   MEMORY_MODE_LABEL,
   type MemoryMode,
+  normalizePermissionBias,
   PERMISSION_BIAS_LABEL,
   type PermissionBias,
   previewBot,
@@ -101,7 +102,7 @@ function draftOf(bot: BotView): BotDraft {
     model: bot.engineBinding.model ?? '',
     memoryMode: bot.memoryMode,
     includeUserMd: bot.includeUserMd,
-    permissionBias: bot.permissionBias,
+    permissionBias: normalizePermissionBias(bot.permissionBias),
     enabled: bot.enabled
   }
 }
@@ -121,7 +122,7 @@ const EMPTY_DRAFT: BotDraft = {
   model: '',
   memoryMode: 'trellis',
   includeUserMd: true,
-  permissionBias: 'workspace-write',
+  permissionBias: 'same-as-chat',
   enabled: true
 }
 
@@ -230,7 +231,7 @@ export function BotsSection(): React.JSX.Element {
                     {bot.name}
                   </div>
                   <div className="fade-end mt-0.5 text-xs leading-4 text-muted-foreground">
-                    {bot.enabled === false ? 'Paused · not in the Rail' : botSummary(bot)}
+                    {bot.enabled === false ? 'Paused' : botSummary(bot)}
                   </div>
                 </div>
                 <Button

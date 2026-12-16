@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as appSettingsHooks from '@/hooks/use-app-settings'
 import type { TopRowPlatform, TopRowRoles } from '@/lib/top-row'
@@ -20,6 +20,24 @@ vi.mock('@/components/github/GithubPanel', () => ({
 // The Changes view draws its own header (ChangesPanel.test covers it).
 vi.mock('./ChangesPanel', () => ({
   ChangesPanel: ({ cwd }: { cwd: string }) => <div data-testid="changes-panel" data-cwd={cwd} />
+}))
+
+vi.mock('@/components/bots/BotHomePanel', () => ({
+  BotHomePanel: ({ botSlug }: { botSlug: string }) => (
+    <div data-testid="bot-home-panel" data-bot={botSlug} />
+  )
+}))
+
+vi.mock('@/components/bots/BotConnectorsPanel', () => ({
+  BotConnectorsPanel: ({ botSlug }: { botSlug: string }) => (
+    <div data-testid="bot-connectors-panel" data-bot={botSlug} />
+  )
+}))
+
+vi.mock('@/components/bots/BotChatsPanel', () => ({
+  BotChatsPanel: ({ botSlug }: { botSlug: string }) => (
+    <div data-testid="bot-chats-panel" data-bot={botSlug} />
+  )
 }))
 
 const updatePanelVisibility = vi.fn(() => Promise.resolve())
@@ -82,6 +100,58 @@ describe('SidePanelColumn', () => {
       'data-cwd',
       '/repo/.termul/worktrees/feature'
     )
+  })
+
+  it('renders the bot views (Home, Connectors, Chats) for a bot workspace', async () => {
+    const botProject = makeProject({
+      id: 'bot:arch',
+      name: '架构Bot',
+      path: 'C:/data/bots/arch',
+      isGitRepo: false
+    })
+    useShellLayoutStore.setState({
+      lastColumnTabByProject: { 'bot:arch': 'home' }
+    })
+    render(<SidePanelColumn activeProject={botProject} />)
+    expect(await screen.findByTestId('bot-home-panel')).toHaveAttribute('data-bot', 'arch')
+    cleanup()
+
+    useShellLayoutStore.setState({
+      lastColumnTabByProject: { 'bot:arch': 'connectors' }
+    })
+    render(<SidePanelColumn activeProject={botProject} />)
+    expect(await screen.findByTestId('bot-connectors-panel')).toHaveAttribute('data-bot', 'arch')
+    cleanup()
+
+    useShellLayoutStore.setState({
+      lastColumnTabByProject: { 'bot:arch': 'chats' }
+    })
+    render(<SidePanelColumn activeProject={botProject} />)
+    expect(await screen.findByTestId('bot-chats-panel')).toHaveAttribute('data-bot', 'arch')
+  })
+
+  it('falls back to Explorer when a remembered view is not visible in the workspace', async () => {
+    // Project row carrying a bot-only view.
+    useShellLayoutStore.setState({ lastColumnTabByProject: { p1: 'chats' } })
+    render(<SidePanelColumn activeProject={makeProject()} />)
+    expect(await screen.findByTestId('file-explorer')).toBeInTheDocument()
+    expect(screen.queryByTestId('bot-chats-panel')).toBeNull()
+    cleanup()
+
+    // Bot row carrying a project-only view (Git).
+    useShellLayoutStore.setState({ lastColumnTabByProject: { 'bot:arch': 'changes' } })
+    render(
+      <SidePanelColumn
+        activeProject={makeProject({
+          id: 'bot:arch',
+          name: '架构Bot',
+          path: 'C:/data/bots/arch',
+          isGitRepo: false
+        })}
+      />
+    )
+    expect(await screen.findByTestId('file-explorer')).toBeInTheDocument()
+    expect(screen.queryByTestId('changes-panel')).toBeNull()
   })
 
   it('closes the panel from the header Close button', () => {

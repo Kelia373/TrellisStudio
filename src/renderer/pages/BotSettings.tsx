@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { BotAvatar } from '@/components/bots/BotAvatar'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { Info } from '@/components/icons'
 import { SettingsLayout } from '@/components/settings/SettingsLayout'
 import { SettingsWindow } from '@/components/settings/SettingsWindow'
 import { Button } from '@/components/ui/button'
@@ -24,6 +25,7 @@ import {
   listBotSkills,
   type McpMode,
   type MemoryMode,
+  normalizePermissionBias,
   openBotFolder,
   type PermissionBias,
   previewBot,
@@ -69,7 +71,7 @@ function draftFromBot(bot: BotView): ManifestDraft {
     name: bot.name,
     avatar: bot.avatar ?? null,
     engineBinding: bot.engineBinding,
-    permissionBias: bot.permissionBias,
+    permissionBias: normalizePermissionBias(bot.permissionBias),
     memoryMode: bot.memoryMode,
     includeUserMd: bot.includeUserMd,
     enabled: bot.enabled,
@@ -363,21 +365,32 @@ export function BotSettingsModal(): React.JSX.Element {
 
   const footer =
     bot && draft && hasManifestChanges ? (
-      <div className="flex items-center justify-end gap-2 border-t border-border bg-background/95 px-6 py-3 backdrop-blur-xs">
+      <div className="flex items-center justify-end gap-2">
+        <p role="status" className="mr-auto flex items-center gap-2 text-xs text-muted-foreground">
+          <Info size={14} aria-hidden="true" className="text-warning" />
+          {t('Unsaved changes')}
+        </p>
         <Button
           type="button"
+          variant="ghost"
           size="sm"
-          variant="outline"
+          className="h-8"
           disabled={busy}
           onClick={() => {
             setDraft(draftFromBot(bot))
             setHasManifestChanges(false)
           }}
         >
-          {t('Cancel')}
+          {t('Discard')}
         </Button>
-        <Button type="button" size="sm" disabled={busy} onClick={() => void persistManifest(draft)}>
-          {busy ? t('Saving…') : t('Save')}
+        <Button
+          type="button"
+          size="sm"
+          className="h-8"
+          disabled={busy}
+          onClick={() => void persistManifest(draft)}
+        >
+          {t('Save changes')}
         </Button>
       </div>
     ) : undefined

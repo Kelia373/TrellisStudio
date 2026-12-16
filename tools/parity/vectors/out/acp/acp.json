@@ -54511,6 +54511,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "code",
         "availableModes": [
@@ -54931,6 +54948,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -55530,6 +55564,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -55817,6 +55868,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -56205,6 +56273,23 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -56838,6 +56923,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": null,
        "updatedAt": 1700000001000
       }
@@ -57089,6 +57191,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -57592,6 +57711,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": null,
        "updatedAt": 1700000001000
       }
@@ -57849,6 +57985,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -58306,6 +58459,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -60861,6 +61031,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": null,
        "updatedAt": 1700000001000
       }
@@ -60900,6 +61087,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -61287,6 +61491,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -61936,6 +62157,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": null,
        "updatedAt": 1700000001000
       }
@@ -61975,6 +62213,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -62229,6 +62484,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -62596,6 +62868,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -62978,6 +63267,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "High",
+          "description": null
+         }
+        ]
+       },
        "modes": null,
        "updatedAt": 1700000001000
       }
@@ -63017,6 +63323,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "High",
           "description": null
          }
         ]
@@ -63070,6 +63393,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "High",
           "description": null
          }
         ]
@@ -63432,6 +63772,23 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -63759,6 +64116,23 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -64485,6 +64859,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": null,
        "updatedAt": 1700000001000
       }
@@ -64537,6 +64928,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -64912,6 +65320,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -65341,6 +65766,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -65386,6 +65828,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -65441,6 +65900,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -65488,6 +65964,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -65929,6 +66422,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -66364,6 +66874,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -66415,6 +66942,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -66720,6 +67264,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -66765,6 +67326,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -67147,6 +67725,23 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -67193,6 +67788,23 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -67242,6 +67854,23 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -67664,6 +68293,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -67722,6 +68368,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -67787,6 +68450,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -68556,6 +69236,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -68981,6 +69678,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "High",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -69026,6 +69740,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "high",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "High",
           "description": null
          }
         ]
@@ -69451,6 +70182,23 @@
          }
         ]
        },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -69870,6 +70618,23 @@
          {
           "value": "m2",
           "name": "M2",
+          "description": null
+         }
+        ]
+       },
+       "thoughtOption": {
+        "id": "effort",
+        "name": "effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "LOW",
+          "description": null
+         },
+         {
+          "value": "high",
+          "name": "HIGH",
           "description": null
          }
         ]
@@ -177658,6 +178423,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -177959,6 +178736,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -178303,6 +179092,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -178643,6 +179444,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -178987,6 +179800,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -179586,6 +180411,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "code",
         "availableModes": [
@@ -180185,6 +181022,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -180711,6 +181560,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -181019,6 +181880,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [
@@ -181627,6 +182500,18 @@
         ]
        },
        "modelOption": null,
+       "thoughtOption": {
+        "id": "effort",
+        "name": "Effort",
+        "currentValue": "low",
+        "options": [
+         {
+          "value": "low",
+          "name": "Low",
+          "description": null
+         }
+        ]
+       },
        "modes": {
         "currentModeId": "ask",
         "availableModes": [

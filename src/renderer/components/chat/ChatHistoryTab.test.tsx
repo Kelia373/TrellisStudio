@@ -96,7 +96,9 @@ vi.mock('@/stores/acp-store', () => {
 })
 
 vi.mock('@/stores/workspace-store', () => ({
-  useWorkspaceStore: () => mockAddTab
+  useWorkspaceStore: Object.assign(() => mockAddTab, {
+    getState: () => ({ addAgentChatTab: mockAddTab, activeProjectId: '' })
+  })
 }))
 
 vi.mock('sonner', () => ({ toast: { error: mockToastError } }))

@@ -52,7 +52,7 @@ const CREATED_BOT = {
   mcpServerIds: [],
   skillMode: 'inherit' as const,
   skillNames: [],
-  permissionBias: 'workspace-write' as const,
+  permissionBias: 'same-as-chat' as const,
   enabled: true,
   extraArgs: [],
   defaultWorkingDir: null,
@@ -94,7 +94,7 @@ describe('CreateBotDialog', () => {
     await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
     expect(api.saveBot.mock.calls[0][0]).toMatchObject({
       name: '架构助手',
-      permissionBias: 'workspace-write',
+      permissionBias: 'same-as-chat',
       defaultWorkingDir: null,
       extraArgs: []
     })

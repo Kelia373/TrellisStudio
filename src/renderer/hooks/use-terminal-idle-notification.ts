@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { terminalApi } from '@/lib/api'
+import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { logFrontendError } from '@/lib/log-api'
 import { sendDesktopNotification } from '@/lib/tauri-notification-api'
 import { isTauriContext } from '@/lib/tauri-runtime'
@@ -56,6 +57,7 @@ async function focusTermulWindow(): Promise<void> {
 export function activateNotifiedTerminal(terminalId: string): void {
   const terminal = useTerminalStore.getState().terminals.find((t) => t.id === terminalId)
   if (!terminal) return
+  leaveBotWorkspace()
   useProjectStore.getState().selectProject(terminal.projectId)
   useTerminalStore.getState().selectTerminal(terminal.id)
   useTerminalStore.getState().setTerminalNeedsAttention(terminal.id, false)

@@ -254,6 +254,12 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'Open Agent Chat and choose Install before first use.': '首次使用前请打开智能体对话并选择安装。',
 
   // Permissions, questions, & consent
+  // Antigravity native permission modes.
+  'Default permission prompt flow': '默认权限询问流程',
+  'Auto Edit': '自动编辑',
+  'Auto-approve file edit tools': '自动批准文件编辑工具',
+  YOLO: '完全放行（YOLO）',
+  'Auto-approve all tools': '自动批准所有工具',
   'Permission options': '权限选项',
   'Browser consent options': '浏览器授权选项',
   'Computer Use consent options': '桌面操作授权选项',

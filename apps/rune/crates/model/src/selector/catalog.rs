@@ -130,15 +130,19 @@ pub fn catalog_from_session_state(
 #[must_use]
 pub fn options_from_persisted(saved: &Value) -> (Option<Value>, Vec<Value>) {
     let models = saved.get("models").filter(|m| !m.is_null()).cloned();
-    let config_options = match saved.get("modelOption").and_then(Value::as_object) {
-        Some(opt) => {
-            let mut full = opt.clone();
-            full.insert("category".into(), json!("model"));
-            full.insert("type".into(), json!("select"));
-            vec![Value::Object(full)]
-        }
-        None => Vec::new(),
-    };
+    let mut config_options = Vec::new();
+    if let Some(opt) = saved.get("modelOption").and_then(Value::as_object) {
+        let mut full = opt.clone();
+        full.insert("category".into(), json!("model"));
+        full.insert("type".into(), json!("select"));
+        config_options.push(Value::Object(full));
+    }
+    if let Some(opt) = saved.get("thoughtOption").and_then(Value::as_object) {
+        let mut full = opt.clone();
+        full.insert("category".into(), json!("thought_level"));
+        full.insert("type".into(), json!("select"));
+        config_options.push(Value::Object(full));
+    }
     (models, config_options)
 }
 

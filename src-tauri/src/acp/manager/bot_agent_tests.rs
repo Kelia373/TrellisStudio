@@ -17,6 +17,7 @@ fn bot(slug: &str, provider: &str) -> SessionPackage {
             agent_id: None,
             provider_id: Some(provider.into()),
             model: None,
+            thought_level: None,
         },
         mcp_mode: crate::bots::McpMode::Inherit,
         mcp_server_ids: Vec::new(),

@@ -639,7 +639,7 @@ export function PaneContent({
                   transition={launcherExitTransition}
                 >
                   {hostBotSlug ? (
-                    <BotWorkspaceWelcome botSlug={hostBotSlug} />
+                    <BotWorkspaceWelcome botSlug={hostBotSlug} paneId={pane.id} />
                   ) : (
                     /* ADR-004.5: agent launch + plain terminal picker */
                     <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />
@@ -696,7 +696,11 @@ export function PaneContent({
               }
             }}
           >
-            <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />
+            {hostBotSlug ? (
+              <BotWorkspaceWelcome botSlug={hostBotSlug} paneId={pane.id} />
+            ) : (
+              <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />
+            )}
           </motion.div>
         ) : null}
       </AnimatePresence>

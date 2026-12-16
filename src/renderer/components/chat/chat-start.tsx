@@ -74,7 +74,8 @@ export function ChatStartHero({
   isMobileShell = false,
   isExiting = false,
   reducedMotion = false,
-  quick = false
+  quick = false,
+  children
 }: {
   projectLabel: string
   /** 1 in the launcher (the pane's main heading); 2 inside a chat tab. */
@@ -84,6 +85,8 @@ export function ChatStartHero({
   reducedMotion?: boolean
   /** A chat with no project. The question does not name a folder. */
   quick?: boolean
+  /** Custom hero content (e.g. a Bot's avatar, name and SOUL excerpt). */
+  children?: React.ReactNode
 }): React.JSX.Element {
   const Heading = headingLevel === 1 ? 'h1' : 'h2'
   return (
@@ -95,10 +98,14 @@ export function ChatStartHero({
         isExiting && !reducedMotion && '-translate-y-2 opacity-0 blur-[2px]'
       )}
     >
-      <TermulMark size={56} className="text-secondary-foreground" />
-      <Heading className="break-words text-hero font-normal leading-7 tracking-[-0.015em] text-foreground">
-        {quick ? 'What should we do?' : `What should we do in ${projectLabel}?`}
-      </Heading>
+      {children ?? (
+        <>
+          <TermulMark size={56} className="text-secondary-foreground" />
+          <Heading className="break-words text-hero font-normal leading-7 tracking-[-0.015em] text-foreground">
+            {quick ? 'What should we do?' : `What should we do in ${projectLabel}?`}
+          </Heading>
+        </>
+      )}
     </div>
   )
 }

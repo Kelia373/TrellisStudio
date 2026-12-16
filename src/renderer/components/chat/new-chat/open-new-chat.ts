@@ -13,6 +13,7 @@ import {
 } from '@/components/chat/agent-model-selector/use-agent-switch'
 import { newChatKind } from '@/components/shell/open-new-chat'
 import type { SessionId } from '@/lib/acp-api'
+import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { focusComposerWhenReady } from '@/lib/focus-composer'
 import { logFrontendError } from '@/lib/log-api'
 import {
@@ -33,6 +34,7 @@ import {
   isScopedOption,
   readComposerOptions
 } from '@/stores/acp-store/composer-options'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useChatStartPickStore } from '@/stores/chat-start-pick-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
@@ -198,6 +200,22 @@ const PROJECT_SWITCH_WAIT_MS = 8_000
 
 export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewChatResult> {
   const { reason } = request
+  // A Bot workspace's New chat is an instant draft launcher: no project switch
+  // and no ACP start until the first message.
+  const targetWorkspaceId =
+    request.projectId !== undefined
+      ? request.projectId
+      : useWorkspaceStore.getState().activeProjectId
+  const botSlug = botSlugFromWorkspaceId(targetWorkspaceId)
+  if (botSlug) {
+    const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === botSlug)
+    if (bot) {
+      leaveQuickChatView(SOURCE)
+      useBotWorkspaceStore.getState().openBotDraft(bot, request.paneId ?? undefined)
+      log('info', `New chat (reason=${reason}) opened the bot draft in ${targetWorkspaceId}`)
+      return { kind: 'launcher' }
+    }
+  }
   const projectId =
     request.projectId !== undefined ? request.projectId : useProjectStore.getState().activeProjectId
   if (newChatKind(projectId ?? '') === 'quick') return openNewQuickChat(reason)

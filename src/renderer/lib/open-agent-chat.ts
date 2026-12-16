@@ -1,10 +1,13 @@
 import { toast } from 'sonner'
+import { botWorkspaceId } from '@/lib/bot-workspace'
+import { isBotWorkspaceOnScreen, leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView, noProjectChatKind, showNoProjectChat } from '@/lib/no-project-chat'
 import { projectSwitch } from '@/lib/project-switch/coordinator'
 import { releaseFocusNotOfProject } from '@/lib/release-stale-focus'
 import { sessionProjectId, useAcpStore } from '@/stores/acp-store'
 import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSSHStore } from '@/stores/ssh-store'
 import {
@@ -75,6 +78,54 @@ export function openAgentChatInOwnProject(
   placement?: AgentChatPlacement
 ): OpenAgentChatOutcome {
   const acp = useAcpStore.getState()
+  // A bot chat belongs to its bot's workspace tree, never to the active
+  // project's: switch into that bot workspace and open the tab there.
+  const chat = acp.sessions[sessionId] ?? acp.sessionIndex.find((item) => item.id === sessionId)
+  const botSlug = chat?.botSlug ?? null
+  if (botSlug) {
+    const bots = useBotWorkspaceStore.getState()
+    const bot = bots.bots.find((item) => item.slug === botSlug)
+    if (!bot) {
+      if (placement) {
+        void logFrontendError({
+          level: 'info',
+          source,
+          message: `Rejected placement of bot chat ${sessionId}: bot ${botSlug} is not loaded`
+        })
+        return 'rejected'
+      }
+      // Bots not read yet (reload / deep link): read them, then open the chat
+      // in its owner bot workspace rather than whatever tree is on screen.
+      void bots.refreshBots().then((list) => {
+        const found = list.find((item) => item.slug === botSlug)
+        if (found) useBotWorkspaceStore.getState().openBotChat(found, sessionId)
+      })
+      return 'opened'
+    }
+    if (bot) {
+      const activeWorkspace = useWorkspaceStore.getState().activeProjectId
+      const inThisBot = activeWorkspace === botWorkspaceId(bot.slug)
+      if (placement) {
+        if (!inThisBot) {
+          void logFrontendError({
+            level: 'info',
+            source,
+            message: `Rejected placement of bot chat ${sessionId}: it belongs to bot ${botSlug}`
+          })
+          return 'rejected'
+        }
+        openAgentChatAtPlacement(sessionId, placement)
+        return 'opened'
+      }
+      if (inThisBot) {
+        leaveQuickChatView(source)
+        useWorkspaceStore.getState().addAgentChatTab(sessionId)
+      } else {
+        bots.openBotChat(bot, sessionId)
+      }
+      return 'opened'
+    }
+  }
   // A quick or older chat has no project tree. It opens in the quick view,
   // never as a tab in the active project.
   const noProject = noProjectChatKind(acp, sessionId)
@@ -93,9 +144,25 @@ export function openAgentChatInOwnProject(
   leaveQuickChatView(source)
   const owner = sessionProjectId(acp, sessionId)
   const activeProjectId = useProjectStore.getState().activeProjectId
+  const inBotWorkspace = isBotWorkspaceOnScreen()
   if (!owner || owner === activeProjectId) {
-    if (placement) openAgentChatAtPlacement(sessionId, placement)
-    else useWorkspaceStore.getState().addAgentChatTab(sessionId)
+    if (placement) {
+      if (inBotWorkspace) {
+        // The visible tree is a bot's: a project chat must not land in it.
+        void logFrontendError({
+          level: 'info',
+          source,
+          message: `Rejected placement of chat ${sessionId}: a bot workspace is on screen`
+        })
+        return 'rejected'
+      }
+      openAgentChatAtPlacement(sessionId, placement)
+    } else {
+      // Restore the project's own tree before the tab is added, so a chat of
+      // the selected project never lands in the bot workspace.
+      leaveBotWorkspace()
+      useWorkspaceStore.getState().addAgentChatTab(sessionId)
+    }
     return 'opened'
   }
   if (placement) {
@@ -128,6 +195,9 @@ export function openAgentChatInOwnProject(
  * workspace hook issues for the same project.
  */
 export function openProjectThen(projectId: string, afterCommit: () => void): void {
+  // Leave any bot workspace before the project switch starts: the bot's tree
+  // parks and the coordinator switches between two real projects.
+  leaveBotWorkspace()
   releaseFocusNotOfProject(projectId)
   useProjectStore.getState().selectProject(projectId)
   useSSHStore.getState().selectProfile(null)

@@ -229,6 +229,12 @@ pub struct PersistedSessionSummary {
     /// The chat whose agent started this one with `start_chat`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The bot this chat runs as, when it was created from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_slug: Option<String>,
+    /// True for a bot's home chat: the row its tree lists first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_home: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<QuickKind>,
 }

@@ -4,7 +4,7 @@ import { BotAvatar } from '@/components/bots/BotAvatar'
 import { BotContextMenuContent } from '@/components/bots/BotContextMenu'
 import { CreateBotDialog } from '@/components/bots/CreateBotDialog'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { Chat, ChevronDown, ChevronRight, Home, Plus, Search, X } from '@/components/icons'
+import { Chat, ChevronDown, ChevronRight, Home, Loader2, Plus, Search, X } from '@/components/icons'
 import {
   RailChatGroup,
   RailChatItem,
@@ -28,7 +28,7 @@ import { formatRailRelativeTime } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
 import { useAcpStore } from '@/stores/acp-store'
 import { useAppSettingsStore } from '@/stores/app-settings-store'
-import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { useActiveBotSlug, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { ChatRowTrail } from './project-chat-row'
 
@@ -114,10 +114,12 @@ function BotTreeItem({
   expanded,
   active,
   busy,
+  paused,
   openChatId,
   onToggle,
   onSelectBot,
   onNewChat,
+  onToggleEnabled,
   onOpenSettings,
   onOpenFolder,
   onCopyPath,
@@ -130,10 +132,13 @@ function BotTreeItem({
   expanded: boolean
   active: boolean
   busy: boolean
+  /** Paused bots stay listed, dimmed, with every child chat folded away. */
+  paused: boolean
   openChatId: string | null
   onToggle: () => void
   onSelectBot: () => void
   onNewChat: () => void
+  onToggleEnabled: () => void
   onOpenSettings: () => void
   onOpenFolder: () => void
   onCopyPath: () => void
@@ -180,9 +185,14 @@ function BotTreeItem({
               )}
               aria-label={`Open ${bot.name}`}
             />
-            <span className="pointer-events-none relative shrink-0">
+            <span
+              className={cn(
+                'pointer-events-none relative shrink-0',
+                paused && 'opacity-60 grayscale'
+              )}
+            >
               <BotAvatar avatar={bot.avatar} seed={bot.slug} size="md" />
-              {!expanded ? (
+              {!expanded && !paused ? (
                 <span
                   aria-hidden="true"
                   className="absolute -right-1 -bottom-1 flex size-3.5 items-center justify-center rounded-full border border-border bg-card text-muted-foreground"
@@ -192,11 +202,25 @@ function BotTreeItem({
               ) : null}
             </span>
             <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="fade-end text-sm leading-5 font-semibold text-foreground">
+              <span
+                className={cn(
+                  'fade-end text-sm leading-5 font-semibold',
+                  paused ? 'text-muted-foreground' : 'text-foreground'
+                )}
+              >
                 {bot.name}
               </span>
-              <span className="truncate text-xs leading-4 text-muted-foreground">
-                {chatCountLabel(chatTotal)}
+              <span className="flex items-center gap-1 truncate text-xs leading-4 text-muted-foreground">
+                {paused ? (
+                  'Paused'
+                ) : (
+                  <>
+                    {busy ? (
+                      <Loader2 size={10} className="shrink-0 animate-spin" aria-hidden="true" />
+                    ) : null}
+                    {busy ? 'Starting…' : chatCountLabel(chatTotal)}
+                  </>
+                )}
               </span>
             </span>
             <span className="relative flex shrink-0 items-center gap-1">
@@ -210,27 +234,29 @@ function BotTreeItem({
                   {time}
                 </span>
               ) : null}
-              <button
-                type="button"
-                onClick={onToggle}
-                aria-expanded={expanded}
-                aria-controls={expanded ? listId : undefined}
-                aria-label={`${expanded ? 'Hide' : 'Show'} chats of ${bot.name}`}
-                className={cn(
-                  'inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground',
-                  'transition-[color,opacity,background-color] duration-150 ease-out hover:bg-foreground/[0.06] hover:text-foreground',
-                  expanded
-                    ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'
-                    : 'opacity-80',
-                  FOCUS_RING_CLASS
-                )}
-              >
-                {expanded ? (
-                  <ChevronDown size={12} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={12} aria-hidden="true" />
-                )}
-              </button>
+              {!paused ? (
+                <button
+                  type="button"
+                  onClick={onToggle}
+                  aria-expanded={expanded}
+                  aria-controls={expanded ? listId : undefined}
+                  aria-label={`${expanded ? 'Hide' : 'Show'} chats of ${bot.name}`}
+                  className={cn(
+                    'inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground',
+                    'transition-[color,opacity,background-color] duration-150 ease-out hover:bg-foreground/[0.06] hover:text-foreground',
+                    expanded
+                      ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'
+                      : 'opacity-80',
+                    FOCUS_RING_CLASS
+                  )}
+                >
+                  {expanded ? (
+                    <ChevronDown size={12} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={12} aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
             </span>
           </div>
         </ContextMenuTrigger>
@@ -238,13 +264,14 @@ function BotTreeItem({
           bot={bot}
           busy={busy}
           onNewChat={onNewChat}
+          onToggleEnabled={onToggleEnabled}
           onOpenSettings={onOpenSettings}
           onOpenFolder={onOpenFolder}
           onCopyPath={onCopyPath}
           onRequestDelete={onRequestDelete}
         />
       </ContextMenu>
-      {expanded ? (
+      {expanded && !paused ? (
         <div
           id={listId}
           className="mt-0.5 ml-6 border-l border-border/50 pl-2.5 animate-fade-in motion-reduce:animate-none"
@@ -266,6 +293,7 @@ function BotTreeItem({
                   <RailChatRow
                     aria-label="Start the main chat"
                     disabled={busy}
+                    aria-busy={busy || undefined}
                     onClick={onStartHome}
                     className="group/bot-chat h-7 gap-2 px-2"
                   >
@@ -274,7 +302,7 @@ function BotTreeItem({
                       aria-hidden="true"
                       className="relative inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground"
                     >
-                      <Home size={13} />
+                      {busy ? <Loader2 size={13} className="animate-spin" /> : <Home size={13} />}
                     </span>
                     <RailChatTitle className="text-muted-foreground transition-colors duration-150 ease-out group-hover/bot-chat:text-foreground">
                       Main chat
@@ -313,13 +341,15 @@ export function BotsSection(): React.JSX.Element | null {
   const openChatId = useOpenChatSessionId()
   const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const bots = useBotWorkspaceStore((state) => state.bots)
-  const activeBotSlug = useBotWorkspaceStore((state) => state.activeBotSlug)
+  const activeBotSlug = useActiveBotSlug()
   const busySlug = useBotWorkspaceStore((state) => state.busySlug)
   const refreshBots = useBotWorkspaceStore((state) => state.refreshBots)
   const setBots = useBotWorkspaceStore((state) => state.setBots)
   const enterBotWorkspace = useBotWorkspaceStore((state) => state.enterBotWorkspace)
-  const startBotChat = useBotWorkspaceStore((state) => state.startBotChat)
+  const openBotDraft = useBotWorkspaceStore((state) => state.openBotDraft)
   const openBotChat = useBotWorkspaceStore((state) => state.openBotChat)
+  const openMainChat = useBotWorkspaceStore((state) => state.openMainChat)
+  const setBotEnabled = useBotWorkspaceStore((state) => state.setBotEnabled)
   const removeBotWorkspace = useBotWorkspaceStore((state) => state.removeBotWorkspace)
   const openBotSettings = useSettingsModalStore((state) => state.openBot)
 
@@ -354,13 +384,12 @@ export function BotsSection(): React.JSX.Element | null {
 
   if (!enabled || collapsed) return null
 
-  const offered = bots.filter((bot) => bot.enabled !== false)
   const needle = query.trim().toLowerCase()
   const visible = needle
-    ? offered.filter(
+    ? bots.filter(
         (bot) => bot.name.toLowerCase().includes(needle) || bot.slug.toLowerCase().includes(needle)
       )
-    : offered
+    : bots
   const searchingNow = needle.length > 0
 
   const toggle = (slug: string): void => {
@@ -478,23 +507,21 @@ export function BotsSection(): React.JSX.Element | null {
         <div id="bot-tree" className="flex flex-col gap-2 pb-1">
           {visible.length === 0 ? (
             <p className="px-3 pb-1 text-xs text-muted-foreground">
-              {searchingNow
-                ? 'No bots match'
-                : offered.length === 0 && bots.length > 0
-                  ? 'Every bot is paused'
-                  : 'No bots yet.'}
+              {searchingNow ? 'No bots match' : 'No bots yet.'}
             </p>
           ) : (
             visible.map((bot) => {
               const chats = chatsBySlug.get(bot.slug) ?? { home: null, chats: [] }
+              const paused = bot.enabled === false
               return (
                 <BotTreeItem
                   key={bot.slug}
                   bot={bot}
                   chats={chats}
-                  expanded={!folded.has(bot.slug) || searchingNow}
+                  expanded={!paused && (!folded.has(bot.slug) || searchingNow)}
                   active={activeBotSlug === bot.slug}
                   busy={busySlug === bot.slug}
+                  paused={paused}
                   openChatId={openChatId}
                   onToggle={() => toggle(bot.slug)}
                   onSelectBot={() => {
@@ -506,13 +533,14 @@ export function BotsSection(): React.JSX.Element | null {
                       return next
                     })
                   }}
-                  onNewChat={() => void startBotChat(bot, false)}
+                  onNewChat={() => openBotDraft(bot)}
+                  onToggleEnabled={() => void setBotEnabled(bot, paused)}
                   onOpenSettings={() => openBotSettings(bot.slug)}
                   onOpenFolder={() => void handleOpenFolder(bot)}
                   onCopyPath={() => void handleCopyPath(bot)}
                   onRequestDelete={() => setDeleteTarget(bot)}
                   onOpenChat={(sessionId) => openBotChat(bot, sessionId)}
-                  onStartHome={() => void startBotChat(bot, true)}
+                  onStartHome={() => void openMainChat(bot)}
                 />
               )
             })

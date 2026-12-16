@@ -1131,6 +1131,9 @@ export function mergeSessionIndexEntries(
             startedBy: hostEntry.startedBy ?? entry.startedBy,
             // A newer local row that forgot `kind` must not hide a quick chat.
             kind: entry.kind ?? hostEntry.kind,
+            // Nor may a stale local projection hide a bot chat's bot.
+            botSlug: hostEntry.botSlug ?? entry.botSlug,
+            botHome: entry.botHome || hostEntry.botHome || undefined,
             turnActive: mergeTurnActive(entry.turnActive, hostEntry.turnActive, true),
             // The host stamps `created_at` once at registration; a local
             // projection re-stamped by a reopen must not override it.
@@ -1158,13 +1161,18 @@ export function mergeSessionIndexEntries(
         // payload-install backfill covered a pre-feature chain) survives a
         // newer host row that predates the host's own stamp landing.
         const keepEdge = entry.continuedFrom !== undefined && hostEntry.continuedFrom === undefined
+        // A bot chat's bot stamped locally must survive an older host row too.
+        const keepBot = entry.botSlug !== undefined && hostEntry.botSlug === undefined
+        const keepBotHome = entry.botHome === true && hostEntry.botHome !== true
         const idx = merged.findIndex((e) => e.id === entry.id)
-        if ((keepTitle || keepTurn || keepEdge) && idx >= 0) {
+        if ((keepTitle || keepTurn || keepEdge || keepBot || keepBotHome) && idx >= 0) {
           merged[idx] = {
             ...hostEntry,
             ...(keepTitle ? { title: entry.title } : {}),
             ...(keepTurn ? { turnActive: true } : {}),
-            ...(keepEdge ? { continuedFrom: entry.continuedFrom } : {})
+            ...(keepEdge ? { continuedFrom: entry.continuedFrom } : {}),
+            ...(keepBot ? { botSlug: entry.botSlug } : {}),
+            ...(keepBotHome ? { botHome: true } : {})
           }
         }
       }

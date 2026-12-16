@@ -5,6 +5,7 @@ import {
   resetNativeWebviewOcclusionForTests,
   useNativeWebviewOccluded
 } from '@/hooks/use-native-webview-occlusion'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { NewTabMenu } from './NewTabMenu'
 import { type NewTabActions, NewTabActionsProvider } from './new-tab-actions'
@@ -33,6 +34,29 @@ vi.mock('@/components/shell/use-shortcut-label', () => ({
 vi.mock('@/components/chat/new-chat/open-new-chat', () => ({ openNewChat }))
 vi.mock('@/lib/api', () => ({ shellApi: { getAvailableShells: getShells } }))
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
+
+const initialBotStore = useBotWorkspaceStore.getState()
+
+const BOT = {
+  slug: 'dev',
+  name: 'Dev',
+  avatar: null,
+  engineBinding: { kind: 'acp' as const, agentId: null, providerId: null, model: null },
+  memoryMode: 'trellis' as const,
+  includeUserMd: true,
+  mcpMode: 'inherit' as const,
+  mcpServerIds: [],
+  skillMode: 'inherit' as const,
+  skillNames: [],
+  permissionBias: 'same-as-chat' as const,
+  enabled: true,
+  extraArgs: [],
+  defaultWorkingDir: null,
+  soulBytes: 0,
+  memoryLines: 0,
+  skills: [],
+  folderPath: 'C:/data/bots/dev'
+}
 
 const ZSH = { name: 'zsh', displayName: 'Zsh', path: '/bin/zsh' }
 const BASH = { name: 'bash', displayName: 'Bash', path: '/bin/bash' }
@@ -93,7 +117,8 @@ describe('NewTabMenu', () => {
     getShells.mockReset()
     getShells.mockResolvedValue({ success: true, data: SHELLS })
     openNewChat.mockReset()
-    useWorkspaceStore.setState({ activePaneId: 'pane-1' })
+    useWorkspaceStore.setState({ activePaneId: 'pane-1', activeProjectId: '' })
+    useBotWorkspaceStore.setState({ bots: [], openBotDraft: initialBotStore.openBotDraft })
   })
 
   afterEach(() => {
@@ -224,6 +249,35 @@ describe('NewTabMenu', () => {
     renderMenu(makeActions())
     await openMenu()
     expect(screen.getByRole('menuitem', { name: /New chat/ })).toHaveAttribute('data-disabled')
+  })
+
+  it('keeps every item enabled in a Bot workspace and opens New chat as an instant draft', async () => {
+    const openBotDraft = vi.fn()
+    const actions = makeActions()
+    paneTarget.project = 'bot:dev'
+    projectRef.current = { id: 'bot:dev', path: '/bots/dev' }
+    useWorkspaceStore.setState({ activeProjectId: 'bot:dev' })
+    useBotWorkspaceStore.setState({ bots: [BOT as never], openBotDraft })
+
+    renderMenu(actions)
+    await openMenu()
+    for (const name of ['New chat', 'New terminal', 'New terminal with', 'New browser tab']) {
+      expect(
+        screen.getByRole('menuitem', { name: new RegExp(`^${name}($|Ctrl)`) })
+      ).not.toHaveAttribute('data-disabled')
+    }
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /New chat/ }))
+    expect(openBotDraft).toHaveBeenCalledWith(BOT, 'pane-1')
+    expect(openNewChat).not.toHaveBeenCalled()
+
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New terminal' }))
+    expect(actions.addTerminal).toHaveBeenCalledWith('pane-1', expect.anything())
+
+    await openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New browser tab' }))
+    expect(actions.addBrowserTab).toHaveBeenCalledWith('pane-1')
   })
 
   it('occludes the native browser webview while the menu is open', async () => {

@@ -1,6 +1,6 @@
 /**
- * Pure mapping between the chat model selector's `(configId, modelId)` choice
- * and a bot's persisted `EngineBinding`.
+ * Pure mapping between the chat model selector's `(configId, modelId, thoughtLevel)`
+ * choice and a bot's persisted `EngineBinding`.
  *
  * Users pick directly from the familiar chat agent/model selector without ever
  * confronting "ACP agent vs OpenCode API" jargon. When the selected model
@@ -8,10 +8,19 @@
  * `<providerId>/<model>` or matching a configured provider's model list), it
  * maps cleanly to `{ kind: 'opencode-api', providerId, model }`; otherwise it
  * maps to `{ kind: 'acp', agentId, model }`.
+ *
+ * The reasoning effort (`thought_level` config value) rides on the binding as
+ * `thoughtLevel`, and is translated into the chat launch payload by
+ * {@link pendingOptionsForBinding} once a session advertises its options.
  */
 
+import { flattenConfigOptionValues } from '@/components/chat/chat-input-bar-config'
+import type { SessionConfigOption } from '@/lib/acp-api'
 import type { ApiProviderView } from '@/lib/api-providers'
 import type { EngineBinding } from '@/lib/bots-api'
+
+/** ACP semantic category of the reasoning-effort option. */
+const THOUGHT_LEVEL_CATEGORY = 'thought_level'
 
 export interface BotAgentConfigRef {
   id: string
@@ -23,6 +32,7 @@ export interface BotAgentConfigRef {
 export interface BotModelSelection {
   configId: string | null
   modelId: string | null
+  thoughtLevel?: string | null
 }
 
 /** True when a configured agent runs OpenCode (the host engine for custom API providers). */
@@ -33,9 +43,9 @@ export function isOpenCodeConfig(config: BotAgentConfigRef | null | undefined): 
 }
 
 /**
- * Map a chat model-selector pick `(configId, modelId)` into a persisted
- * `EngineBinding`. Preserves custom API provider bindings automatically when
- * an OpenCode model matches a configured API provider.
+ * Map a chat model-selector pick `(configId, modelId, thoughtLevel)` into a
+ * persisted `EngineBinding`. Preserves custom API provider bindings
+ * automatically when an OpenCode model matches a configured API provider.
  */
 export function selectionToEngineBinding(
   selection: BotModelSelection,
@@ -44,6 +54,7 @@ export function selectionToEngineBinding(
 ): EngineBinding {
   const configId = selection.configId?.trim() || null
   const modelId = selection.modelId?.trim() || null
+  const thoughtLevel = selection.thoughtLevel?.trim() || null
   const config = configId ? agentConfigs.find((item) => item.id === configId) : null
 
   if (config && isOpenCodeConfig(config) && modelId && apiProviders.length > 0) {
@@ -59,7 +70,8 @@ export function selectionToEngineBinding(
           kind: 'opencode-api',
           agentId: null,
           providerId: byPrefix.id,
-          model: bare || null
+          model: bare || null,
+          ...(thoughtLevel ? { thoughtLevel } : {})
         }
       }
     }
@@ -69,7 +81,8 @@ export function selectionToEngineBinding(
         kind: 'opencode-api',
         agentId: null,
         providerId: byModel.id,
-        model: modelId
+        model: modelId,
+        ...(thoughtLevel ? { thoughtLevel } : {})
       }
     }
   }
@@ -78,13 +91,14 @@ export function selectionToEngineBinding(
     kind: 'acp',
     agentId: configId,
     providerId: null,
-    model: modelId
+    model: modelId,
+    ...(thoughtLevel ? { thoughtLevel } : {})
   }
 }
 
 /**
- * Project a persisted `EngineBinding` back to `(configId, modelId)` for
- * rendering inside the chat model selector.
+ * Project a persisted `EngineBinding` back to `(configId, modelId, thoughtLevel)`
+ * for rendering inside the chat model selector.
  */
 export function engineBindingToSelection(
   binding: EngineBinding | null | undefined,
@@ -97,7 +111,8 @@ export function engineBindingToSelection(
     const openCode = agentConfigs.find((config) => isOpenCodeConfig(config))
     return {
       configId: openCode?.id ?? agentConfigs[0]?.id ?? null,
-      modelId: binding.model ?? null
+      modelId: binding.model ?? null,
+      ...(binding.thoughtLevel ? { thoughtLevel: binding.thoughtLevel } : {})
     }
   }
   const hasConfig = binding.agentId
@@ -105,8 +120,43 @@ export function engineBindingToSelection(
     : false
   return {
     configId: hasConfig ? (binding.agentId ?? null) : (agentConfigs[0]?.id ?? null),
-    modelId: binding.model ?? null
+    modelId: binding.model ?? null,
+    ...(binding.thoughtLevel ? { thoughtLevel: binding.thoughtLevel } : {})
   }
+}
+
+/** The launch payload the chat store applies to a fresh bot session. */
+export interface BotChatLaunchOptions {
+  modelId?: string
+  configValues: Record<string, string>
+}
+
+/**
+ * Translate a bot's `EngineBinding` (model + reasoning effort) into the chat
+ * store's pending-options shape, scoped to the options a session advertises:
+ * the effort is only queued when the session has a `thought_level` option that
+ * offers the stored value, so a binding saved for one agent never breaks a
+ * session on another.
+ */
+export function pendingOptionsForBinding(
+  binding: EngineBinding,
+  configOptions: readonly SessionConfigOption[] | null | undefined
+): BotChatLaunchOptions {
+  const configValues: Record<string, string> = {}
+  const modelId = binding.model?.trim() || undefined
+  const wanted = binding.thoughtLevel?.trim()
+  const thought =
+    configOptions?.find(
+      (option) => option.category === THOUGHT_LEVEL_CATEGORY || option.id === THOUGHT_LEVEL_CATEGORY
+    ) ?? null
+  if (thought && wanted) {
+    const offered = flattenConfigOptionValues(thought).map((entry) => entry.value)
+    const isSelect = thought.type !== 'boolean'
+    if (isSelect ? offered.includes(wanted) : wanted === 'true' || wanted === 'false') {
+      configValues[thought.id] = wanted
+    }
+  }
+  return { ...(modelId ? { modelId } : {}), configValues }
 }
 
 /** Readable summary label for a bot's engine binding (e.g. `Claude Code · claude-sonnet-4`). */

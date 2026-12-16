@@ -2,10 +2,19 @@
  * Right-click context menu for a Bot row in the Rail.
  *
  * Keeps the Rail row minimal by consolidating all secondary actions here:
- * New chat, Bot settings, Open folder, Copy path, and destructive Delete bot.
+ * New chat, Pause/Resume bot, Bot settings, Open folder, Copy path, and
+ * destructive Delete bot.
  */
 
-import { Copy, FolderOpen, MessageSquarePlus, Settings, Trash2 } from '@/components/icons'
+import {
+  Copy,
+  FolderOpen,
+  MessageSquarePlus,
+  Pause,
+  RefreshCw,
+  Settings,
+  Trash2
+} from '@/components/icons'
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -19,6 +28,7 @@ export interface BotContextMenuContentProps {
   bot: BotView
   busy?: boolean
   onNewChat: (bot: BotView) => void
+  onToggleEnabled: (bot: BotView) => void
   onOpenSettings: (bot: BotView) => void
   onOpenFolder: (bot: BotView) => void
   onCopyPath: (bot: BotView) => void
@@ -29,16 +39,22 @@ export function BotContextMenuContent({
   bot,
   busy = false,
   onNewChat,
+  onToggleEnabled,
   onOpenSettings,
   onOpenFolder,
   onCopyPath,
   onRequestDelete
 }: BotContextMenuContentProps): React.JSX.Element {
+  const paused = bot.enabled === false
   return (
     <ContextMenuContent className="w-48">
       <ContextMenuItem disabled={busy} onSelect={() => onNewChat(bot)}>
         <MessageSquarePlus className={MENU_ICON} />
         New chat
+      </ContextMenuItem>
+      <ContextMenuItem disabled={busy} onSelect={() => onToggleEnabled(bot)}>
+        {paused ? <RefreshCw className={MENU_ICON} /> : <Pause className={MENU_ICON} />}
+        {paused ? 'Resume bot' : 'Pause bot'}
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => onOpenSettings(bot)}>
         <Settings className={MENU_ICON} />

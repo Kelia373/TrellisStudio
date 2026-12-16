@@ -296,3 +296,35 @@ fn failed_catalog_read_leaves_entry_unset_for_retry() {
     assert!(store.is_read("acp-registry:claude-acp"));
     assert!(!store.request_read("acp-registry:claude-acp"), "a resolved empty read sticks");
 }
+
+#[test]
+fn options_from_persisted_restores_the_saved_thought_level_option() {
+    let saved = json!({
+        "models": null,
+        "modelOption": {
+            "id": "model",
+            "name": "Model",
+            "currentValue": "opus",
+            "options": [{ "value": "opus", "name": "Opus" }]
+        },
+        "thoughtOption": {
+            "id": "effort",
+            "name": "Effort",
+            "currentValue": "low",
+            "options": [
+                { "value": "low", "name": "Low" },
+                { "value": "high", "name": "High" }
+            ]
+        },
+        "updatedAt": 0
+    });
+    let (models, options) = options_from_persisted(&saved);
+    assert!(models.is_none());
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0]["id"], json!("model"));
+    assert_eq!(options[0]["category"], json!("model"));
+    assert_eq!(options[0]["type"], json!("select"));
+    assert_eq!(options[1]["id"], json!("effort"));
+    assert_eq!(options[1]["category"], json!("thought_level"));
+    assert_eq!(options[1]["type"], json!("select"));
+}

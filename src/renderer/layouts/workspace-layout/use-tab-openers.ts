@@ -7,6 +7,7 @@ import { WORKTREE_EVENTS } from '@/hooks/use-worktree-shortcuts'
 import { getActiveWorkingCopy, reportUnresolvedWorkingCopy } from '@/lib/active-working-copy'
 import { launchAgentInPane } from '@/lib/agent-launch'
 import { BUILT_IN_AGENTS } from '@/lib/agents/agent-registry'
+import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { newUserBrowserTabId } from '@/lib/browser-api'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
@@ -83,10 +84,15 @@ export function useTabOpeners({
   }, [activeProjectId, activeProject?.path, setIsCommandPaletteOpen])
 
   // Terminal creation callbacks - defined before keyboard shortcut useEffect
+  const botWorkspace = botSlugFromWorkspaceId(activeProjectId) !== null
   const handleCreateTerminalInPane = useCallback(
     async (paneId: string, shellName?: string, explicitCwd?: string) => {
-      const cwd = explicitCwd ?? resolveWorkingCopyCwd(activeProjectId, 'Opening a terminal')
-      if (cwd === null) return
+      const cwd =
+        explicitCwd ??
+        (botWorkspace
+          ? (activeProject?.path ?? null)
+          : resolveWorkingCopyCwd(activeProjectId, 'Opening a terminal'))
+      if (!cwd) return
 
       const result = await spawnTerminalInPane(paneId, activeProjectId, cwd, {
         shell: shellName || activeProject?.defaultShell || appDefaultShell || undefined,
@@ -96,7 +102,14 @@ export function useTabOpeners({
         toast.error(result.error || 'Failed to create terminal')
       }
     },
-    [activeProject?.defaultShell, activeProject?.envVars, activeProjectId, appDefaultShell]
+    [
+      activeProject?.defaultShell,
+      activeProject?.envVars,
+      activeProject?.path,
+      activeProjectId,
+      appDefaultShell,
+      botWorkspace
+    ]
   )
 
   // ADR-004.5: command-bar "Launch Agent" entry. Launches the default agent's

@@ -10,6 +10,7 @@ import { logFrontendError } from '@/lib/log-api'
 import type { AcpSet, AgentOptionsCacheEntry } from './types'
 
 const MODEL_CATEGORY = 'model'
+const THOUGHT_LEVEL_CATEGORY = 'thought_level'
 
 /**
  * The model and mode lists of an options-cache entry, or null when the entry
@@ -46,6 +47,21 @@ export function modelCatalogFromOptions(
           options: catalogModels(option)
         }
       : null
+  const thoughtSource = entry.configOptions.find(
+    (o) =>
+      o.category === THOUGHT_LEVEL_CATEGORY &&
+      typeof o.currentValue === 'string' &&
+      (o.options?.length ?? 0) > 0
+  )
+  const thoughtOption =
+    thoughtSource && typeof thoughtSource.currentValue === 'string'
+      ? {
+          id: thoughtSource.id,
+          name: thoughtSource.name,
+          currentValue: thoughtSource.currentValue,
+          options: catalogModels(thoughtSource)
+        }
+      : null
   const modes =
     entry.modes && entry.modes.availableModes.length > 0
       ? {
@@ -57,10 +73,11 @@ export function modelCatalogFromOptions(
           }))
         }
       : null
-  if (!modelOption && !models && !modes) return null
+  if (!modelOption && !models && !modes && !thoughtOption) return null
   return {
     models,
     modelOption,
+    ...(thoughtOption ? { thoughtOption } : {}),
     modes,
     updatedAt: Date.now()
   }

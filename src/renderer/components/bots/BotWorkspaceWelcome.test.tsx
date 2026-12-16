@@ -1,10 +1,79 @@
-import { describe, expect, it } from 'bun:test'
-import { soulExcerpt } from './BotWorkspaceWelcome'
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const h = vi.hoisted(() => ({
+  launcher: null as Record<string, unknown> | null,
+  readBotFile: vi.fn()
+}))
+
+vi.mock('@/components/agents/AgentLauncher', () => ({
+  AgentLauncher: (props: Record<string, unknown>) => {
+    h.launcher = props
+    return <div data-testid="agent-launcher">{props.hero as React.ReactNode}</div>
+  }
+}))
+
+vi.mock('@/lib/bots-api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/bots-api')>()
+  return { ...actual, readBotFile: h.readBotFile }
+})
+
+import type { BotView } from '@/lib/bots-api'
+import { useAcpStore } from '@/stores/acp-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { BotWorkspaceWelcome, soulExcerpt } from './BotWorkspaceWelcome'
+
+const BOT: BotView = {
+  slug: 'arch',
+  name: '架构Bot',
+  avatar: 'thumbs:orca:d8e6f8',
+  engineBinding: {
+    kind: 'acp',
+    agentId: 'agent-1',
+    providerId: null,
+    model: 'claude-sonnet-4',
+    thoughtLevel: 'high'
+  },
+  memoryMode: 'trellis',
+  includeUserMd: true,
+  mcpMode: 'inherit',
+  mcpServerIds: [],
+  skillMode: 'inherit',
+  skillNames: [],
+  permissionBias: 'same-as-chat',
+  enabled: true,
+  extraArgs: [],
+  defaultWorkingDir: null,
+  soulBytes: 10,
+  memoryLines: 0,
+  skills: [],
+  folderPath: 'C:/data/bots/arch'
+}
+
+beforeEach(() => {
+  h.launcher = null
+  h.readBotFile.mockReset().mockResolvedValue({
+    ok: true,
+    data: {
+      target: 'SOUL.md',
+      content: '# Role\nFocus on crisp typography.',
+      exists: true,
+      bytes: 39
+    }
+  })
+  useBotWorkspaceStore.setState({ bots: [BOT], loaded: true, busySlug: null })
+  useAcpStore.setState({ sessionIndex: [] })
+})
+
+afterEach(() => {
+  cleanup()
+  useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null })
+})
 
 describe('soulExcerpt', () => {
   it('ignores template headings, HTML comments, and default placeholder copy', () => {
     const template = [
-      '<!-- You own this file. It is the only place that says how UI大王 works. -->',
+      '<!-- You own this file. It is the only place that says how 架构Bot works. -->',
       '',
       '## Role',
       'What this bot is for, in a sentence or two.',
@@ -20,7 +89,7 @@ describe('soulExcerpt', () => {
 
   it('ignores multi-line HTML comments and returns the first real sentence', () => {
     const content = [
-      '# UI大王',
+      '# 架构Bot',
       '<!--',
       '  multi-line template note',
       '-->',
@@ -36,5 +105,50 @@ describe('soulExcerpt', () => {
     const longLine = 'A'.repeat(160)
     const excerpt = soulExcerpt(longLine)
     expect(excerpt).toBe(`${'A'.repeat(140)}…`)
+  })
+})
+
+describe('BotWorkspaceWelcome', () => {
+  it('reuses the home AgentLauncher with the bot header and a bot-targeted composer', async () => {
+    render(<BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />)
+    expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
+    expect(await screen.findByText('Focus on crisp typography.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '架构Bot' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Bot settings' })).toBeNull()
+
+    const props = h.launcher as {
+      target: Record<string, unknown>
+      hero: unknown
+    }
+    expect(props.hero).toBeTruthy()
+    expect(props.target).toEqual({
+      kind: 'bot',
+      paneId: 'pane-1',
+      slug: 'arch',
+      name: '架构Bot',
+      folderPath: 'C:/data/bots/arch',
+      home: true,
+      binding: BOT.engineBinding,
+      permissionBias: 'same-as-chat'
+    })
+  })
+
+  it('does not mark the first send as home when the bot already has a home chat', async () => {
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-home',
+          title: 'Home',
+          botSlug: 'arch',
+          botHome: true,
+          lastActivityAt: 5
+        } as never
+      ]
+    })
+    render(<BotWorkspaceWelcome botSlug="arch" paneId="pane-1" />)
+    expect(await screen.findByTestId('agent-launcher')).toBeInTheDocument()
+    const props = h.launcher as { target: Record<string, unknown> }
+    expect(props.target.home).toBe(false)
   })
 })

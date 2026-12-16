@@ -7,6 +7,7 @@ import { _resetEphemeralSessionIdsForTesting, useAcpStore } from '@/stores/acp-s
 import { FRESH } from '@/stores/acp-store/testkit'
 import { useAgentChatLifetimeStore } from '@/stores/agent-chat-lifetime-store'
 import { useProjectStore } from '@/stores/project-store'
+import { useWorkspaceStore } from '@/stores/workspace-store'
 import { useProjectSwitch } from './use-project-switch'
 
 vi.mock('@/lib/log-api', () => ({ logFrontendError: vi.fn() }))
@@ -62,6 +63,16 @@ describe('useProjectSwitch (client-only)', () => {
 
     expect(result.current.switchTo(projectId)).toBe('ignored')
     expect(useProjectStore.getState().activeProjectId).toBe('p1')
+  })
+
+  it('leaves a bot workspace and restores the project tree when switching back to it', () => {
+    useWorkspaceStore.setState({ activeProjectId: 'bot:arch', parkedTrees: {} })
+    const { result } = renderHook(() => useProjectSwitch('test'))
+
+    expect(result.current.switchTo('p1')).toBe('selected')
+    expect(useWorkspaceStore.getState().activeProjectId).toBe('p1')
+    expect(useProjectStore.getState().activeProjectId).toBe('p1')
+    useWorkspaceStore.setState({ activeProjectId: 'p1', parkedTrees: {} })
   })
 
   it('clears the focus pointers that still name the previous project chat', () => {
