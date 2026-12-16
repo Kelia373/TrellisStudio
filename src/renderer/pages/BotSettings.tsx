@@ -13,6 +13,7 @@ import { SettingsLayout } from '@/components/settings/SettingsLayout'
 import { SettingsWindow } from '@/components/settings/SettingsWindow'
 import { Button } from '@/components/ui/button'
 import { clipboardApi } from '@/lib/api'
+import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import {
   BOT_FILE_TARGETS,
   type BotMemoryTopic,
@@ -201,6 +202,7 @@ export function BotSettingsModal(): React.JSX.Element {
       toast.error('Could not save the bot', { description: outcome.message })
       return false
     }
+    pruneBotDerivedConfigs(outcome.data?.slug ?? bot.slug)
     setHasManifestChanges(false)
     if (!quiet) toast.success(`Saved ${nextDraft.name.trim()}`)
     await refreshBots()
@@ -352,6 +354,7 @@ export function BotSettingsModal(): React.JSX.Element {
       return
     }
     toast.success(`Deleted ${bot.name}`)
+    pruneBotDerivedConfigs(bot.slug)
     removeBotWorkspace(bot.slug)
     close()
   }

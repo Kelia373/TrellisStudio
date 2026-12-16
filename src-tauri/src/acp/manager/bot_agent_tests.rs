@@ -133,6 +133,7 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
     manager.bot_overlays.lock().insert(
         agent.clone(),
         super::BotEntry {
+            slug: "dev".into(),
             key: "bot:apip-1:dev:mcp-on".into(),
             _overlay: overlay,
         },
@@ -141,6 +142,55 @@ fn forgetting_an_agent_drops_its_overlay_entry() {
     manager.forget_bot_overlay(&agent);
 
     assert!(!manager.bot_overlays.lock().contains_key(&agent));
+}
+
+#[tokio::test]
+async fn stopping_a_bot_runtime_drops_only_that_bots_overlays() {
+    let manager = crate::acp::AcpManager::new(vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let provider = crate::acp::api_providers::ApiProviderConfig {
+        id: "apip-1".into(),
+        name: "Relay".into(),
+        kind: crate::acp::api_providers::ApiProviderKind::OpenAiCompatible,
+        base_url: "https://api.example.com/v1".into(),
+        models: vec!["gpt-5".into()],
+        default_model: None,
+        enabled: true,
+    };
+    let overlay = |parent: &std::path::Path| {
+        crate::acp::opencode_overlay::OpenCodeOverlay::create(
+            parent,
+            None,
+            &provider,
+            "sk-test",
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let dev = crate::acp::AgentId("uuid-dev".to_string());
+    let writer = crate::acp::AgentId("uuid-writer".to_string());
+    manager.bot_overlays.lock().insert(
+        dev.clone(),
+        super::BotEntry {
+            slug: "dev".into(),
+            key: "bot:apip-1:dev:mcp-on".into(),
+            _overlay: overlay(dir.path()),
+        },
+    );
+    manager.bot_overlays.lock().insert(
+        writer.clone(),
+        super::BotEntry {
+            slug: "writer".into(),
+            key: "bot:apip-1:writer:mcp-on".into(),
+            _overlay: overlay(dir.path()),
+        },
+    );
+
+    manager.stop_bot_runtime("dev").await;
+
+    let overlays = manager.bot_overlays.lock();
+    assert!(!overlays.contains_key(&dev));
+    assert!(overlays.contains_key(&writer));
 }
 
 #[test]

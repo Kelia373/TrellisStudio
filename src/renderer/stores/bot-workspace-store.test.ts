@@ -161,6 +161,74 @@ describe('bot-workspace-store', () => {
     expect('bot:ui' in useWorkspaceStore.getState().parkedTrees).toBe(false)
   })
 
+  it('removeBotWorkspace drops the parked tree, unbinds orphan bot chats and prunes derived configs', () => {
+    useWorkspaceStore.setState({
+      parkedTrees: {
+        'bot:arch': {
+          root: { type: 'leaf', id: 'pane-bot', tabs: [], activeTabId: null },
+          activePaneId: 'pane-bot',
+          fullscreenPaneId: null,
+          agentLauncherPaneId: null
+        }
+      }
+    } as never)
+    useAcpStore.setState({
+      sessionIndex: [
+        {
+          id: 's-bot',
+          title: 'Bot chat',
+          projectId: '',
+          cwd: '',
+          botSlug: 'arch',
+          botHome: true
+        } as never,
+        { id: 's-other', title: 'Other', projectId: '', cwd: '', botSlug: 'ui' } as never
+      ],
+      sessions: {
+        's-bot': { id: 's-bot', botSlug: 'arch', botHome: true } as never
+      },
+      agentConfigs: [
+        {
+          id: 'agent-1::bot:arch',
+          name: 'Dev',
+          templateId: 'claude-acp',
+          command: 'npx',
+          args: [],
+          env: {}
+        },
+        {
+          id: 'agent-1',
+          name: 'Claude Code',
+          templateId: 'claude-acp',
+          command: 'npx',
+          args: [],
+          env: {}
+        }
+      ],
+      agentOptionsCache: {
+        'agent-1::bot:arch': { models: null, modes: null, configOptions: [], updatedAt: 1 }
+      },
+      configToLiveAgent: {
+        ['agent-1::bot:arch\u0000C:/data/bots/arch']: 'live-1',
+        ['agent-1\u0000/repo']: 'live-2'
+      }
+    } as never)
+
+    useBotWorkspaceStore.getState().removeBotWorkspace('arch')
+
+    const acp = useAcpStore.getState()
+    expect(acp.agentConfigs.map((config) => config.id)).toEqual(['agent-1'])
+    expect(acp.agentOptionsCache['agent-1::bot:arch']).toBeUndefined()
+    expect(Object.keys(acp.configToLiveAgent)).toEqual(['agent-1\u0000/repo'])
+    expect('bot:arch' in useWorkspaceStore.getState().parkedTrees).toBe(false)
+    const unbound = acp.sessionIndex.find((entry) => entry.id === 's-bot')
+    expect(unbound?.botSlug).toBeUndefined()
+    expect(unbound?.botHome).toBeUndefined()
+    expect(acp.sessions['s-bot']?.botSlug).toBeUndefined()
+    expect(acp.sessions['s-bot']?.botHome).toBeUndefined()
+    expect(acp.sessionIndex.find((entry) => entry.id === 's-other')?.botSlug).toBe('ui')
+  })
+
   it('grants Tauri fs scope for bot.folderPath when entering a bot workspace and stays non-blocking on failure', async () => {
     useBotWorkspaceStore.getState().enterBotWorkspace(BOT_A)
     expect(h.grantFsScope).toHaveBeenCalledWith([BOT_A.folderPath])

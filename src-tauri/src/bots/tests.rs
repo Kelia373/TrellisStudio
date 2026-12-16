@@ -402,6 +402,34 @@ fn legacy_permission_bias_values_load_and_map_to_the_three_tiers() {
 }
 
 #[test]
+fn runtime_identity_changes_only_for_engine_mcp_or_extra_flags() {
+    let (dir, bots) = fixture();
+    let before = bots.save(request("Dev")).unwrap();
+    assert!(!super::runtime_identity_changed(&before, &before));
+
+    let mut renamed = before.clone();
+    renamed.meta.name = "Renamed".into();
+    assert!(
+        !super::runtime_identity_changed(&before, &renamed),
+        "a display-name save keeps the live OpenCode process"
+    );
+
+    let mut engine = before.clone();
+    engine.meta.engine_binding.model = Some("gpt-5".into());
+    assert!(super::runtime_identity_changed(&before, &engine));
+
+    let mut mcp = before.clone();
+    mcp.meta.mcp_mode = McpMode::Isolated;
+    mcp.meta.mcp_server_ids = vec!["docs".into()];
+    assert!(super::runtime_identity_changed(&before, &mcp));
+
+    let mut flags = before.clone();
+    flags.meta.extra_args = vec!["--fast".into()];
+    assert!(super::runtime_identity_changed(&before, &flags));
+    drop(dir);
+}
+
+#[test]
 fn older_bots_get_the_entry_files_filled_in_without_touching_authored_files() {
     let (dir, bots) = fixture();
     bots.save(request("Dev")).unwrap();

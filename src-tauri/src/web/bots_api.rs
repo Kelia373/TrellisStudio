@@ -85,6 +85,8 @@ fn with_bots<T>(
     work(&bots).map_err(|error| (error.detail(), error.code()))
 }
 
+
+
 /// `GET /bots` → every bot, with its file state.
 pub async fn list(State(state): State<AppState>) -> Json<IpcBody<Vec<BotView>>> {
     match with_bots(&state, Bots::list) {
@@ -114,8 +116,22 @@ pub async fn save(
             return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT"));
         }
     };
+    let previous = request
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .and_then(|slug| with_bots(&state, |bots| bots.get(slug)).ok());
     match with_bots(&state, |bots| bots.save(request)) {
-        Ok(view) => Json(IpcBody::ok(view)),
+        Ok(view) => {
+            if previous
+                .as_ref()
+                .is_some_and(|before| crate::bots::runtime_identity_changed(before, &view))
+            {
+                state.acp.stop_bot_runtime(&view.meta.slug).await;
+            }
+            Json(IpcBody::ok(view))
+        }
         Err(error) => refused(error),
     }
 }
@@ -139,7 +155,27 @@ pub async fn delete(
         Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
     };
     match with_bots(&state, |bots| bots.delete(&request.slug)) {
-        Ok(removed) => Json(IpcBody::ok(removed)),
+        Ok(removed) => {
+            if removed {
+                state.acp.stop_bot_runtime(&request.slug).await;
+                if let Some(persistence) = state.acp.persistence() {
+                    match persistence.clear_bot_slug(&request.slug).await {
+                        Ok(changed) if !changed.is_empty() => {
+                            crate::web::watch::publish_chat_history(&state.relay, &[]);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                slug = %request.slug,
+                                "bot delete could not unbind persisted sessions"
+                            );
+                        }
+                    }
+                }
+            }
+            Json(IpcBody::ok(removed))
+        }
         Err(error) => refused(error),
     }
 }

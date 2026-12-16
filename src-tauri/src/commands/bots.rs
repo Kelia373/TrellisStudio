@@ -28,20 +28,56 @@ pub async fn bots_list(
 #[tauri::command]
 pub async fn bots_save(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    acp_manager: tauri::State<'_, std::sync::Arc<crate::acp::AcpManager>>,
     request: SaveBotRequest,
 ) -> Result<BotView, String> {
-    bots(&data).save(request).map_err(|error| error.to_string())
+    let service = bots(&data);
+    let previous = request
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .and_then(|slug| service.get(slug).ok());
+    let saved = service.save(request).map_err(|error| error.to_string())?;
+    if previous
+        .as_ref()
+        .is_some_and(|before| crate::bots::runtime_identity_changed(before, &saved))
+    {
+        acp_manager.stop_bot_runtime(&saved.meta.slug).await;
+    }
+    Ok(saved)
 }
 
 /// Remove a bot and its directory.
 #[tauri::command]
 pub async fn bots_delete(
     data: tauri::State<'_, crate::remote::SharedLiveData>,
+    acp_manager: tauri::State<'_, std::sync::Arc<crate::acp::AcpManager>>,
+    history: tauri::State<'_, crate::commands::HostHistoryStore>,
+    relay: tauri::State<'_, std::sync::Arc<crate::web::sink::WsRelaySink>>,
     request: DeleteBotRequest,
 ) -> Result<bool, String> {
-    bots(&data)
+    let removed = bots(&data)
         .delete(&request.slug)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if removed {
+        acp_manager.stop_bot_runtime(&request.slug).await;
+        if let Some(persistence) = history.0.as_ref() {
+            match persistence.clear_bot_slug(&request.slug).await {
+                Ok(changed) if !changed.is_empty() => {
+                    crate::web::watch::publish_chat_history(&relay, &[]);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!(
+                        "[bots] delete could not unbind persisted sessions for {}: {error}",
+                        request.slug
+                    );
+                }
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// Copy a bot into a new one.

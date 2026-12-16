@@ -286,3 +286,46 @@ async fn a_bot_session_records_its_bot_and_which_chat_is_the_home_one() {
     persistence.shutdown().await.unwrap();
     let _ = fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn clearing_a_deleted_bots_slug_unbinds_only_its_sessions() {
+    let root = temp_dir("bot-clear");
+    let cwd = root.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let store = root.join("store");
+    let persistence = SessionPersistence::open(store.clone()).await.unwrap();
+    let mut dev = registration("s-dev", None, &cwd);
+    dev.bot_slug = Some("dev".to_string());
+    dev.bot_home = Some(true);
+    persistence.register_session(dev).await.unwrap();
+    let mut other = registration("s-other", None, &cwd);
+    other.bot_slug = Some("writer".to_string());
+    other.bot_home = Some(true);
+    persistence.register_session(other).await.unwrap();
+    persistence
+        .register_session(registration("s-plain", None, &cwd))
+        .await
+        .unwrap();
+
+    let changed = persistence.clear_bot_slug("dev").await.unwrap();
+    assert_eq!(changed, vec!["s-dev".to_string()]);
+    let cleared = persistence.metadata("s-dev").unwrap();
+    assert_eq!(cleared.bot_slug, None);
+    assert_eq!(cleared.bot_home, None);
+    let kept = persistence.metadata("s-other").unwrap();
+    assert_eq!(kept.bot_slug.as_deref(), Some("writer"));
+    assert_eq!(kept.bot_home, Some(true));
+    // A second clear is a quiet no-op.
+    assert!(persistence.clear_bot_slug("dev").await.unwrap().is_empty());
+
+    persistence.shutdown().await.unwrap();
+    drop(persistence);
+    let reopened = SessionPersistence::open(store).await.unwrap();
+    assert_eq!(reopened.metadata("s-dev").unwrap().bot_slug, None);
+    assert_eq!(
+        reopened.metadata("s-other").unwrap().bot_slug.as_deref(),
+        Some("writer")
+    );
+    reopened.shutdown().await.unwrap();
+    let _ = fs::remove_dir_all(root);
+}

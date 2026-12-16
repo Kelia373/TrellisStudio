@@ -963,6 +963,7 @@ impl AcpManager {
             self.bot_overlays.lock().insert(
                 outcome.agent_id.clone(),
                 bot_agent::BotEntry {
+                    slug: String::new(),
                     key: "opencode-providers".to_string(),
                     _overlay: overlay,
                 },

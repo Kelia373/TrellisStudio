@@ -150,6 +150,7 @@ impl AcpManager {
         self.bot_overlays.lock().insert(
             outcome.agent_id.clone(),
             BotEntry {
+                slug: bot.slug.clone(),
                 key,
                 _overlay: overlay,
             },
@@ -162,11 +163,40 @@ impl AcpManager {
     pub(super) fn forget_bot_overlay(&self, agent_id: &AgentId) {
         self.bot_overlays.lock().remove(agent_id);
     }
+
+    /// Stop every live OpenCode runtime owned by `slug` and drop its overlay
+    /// guard, so the next chat starts from the updated manifest. Also prunes
+    /// overlay entries whose process already died, so a cached overlay can
+    /// never survive a bot edit or delete. Idempotent.
+    pub async fn stop_bot_runtime(&self, slug: &str) {
+        let agents: Vec<AgentId> = {
+            let overlays = self.bot_overlays.lock();
+            overlays
+                .iter()
+                .filter(|(_, entry)| entry.slug == slug)
+                .map(|(agent, _)| agent.clone())
+                .collect()
+        };
+        let count = agents.len();
+        for agent in agents {
+            if let Err(error) = self.kill(&agent).await {
+                log::warn!(
+                    "[bots] could not stop the old runtime for {slug} (agent {}): {error}",
+                    agent.0
+                );
+            }
+        }
+        self.bot_overlays.lock().retain(|_, entry| entry.slug != slug);
+        if count > 0 {
+            log::info!("[bots] stopped {count} old OpenCode runtime(s) for {slug}");
+        }
+    }
 }
 
-/// One live bot process: the reuse key it was started for, and the overlay
-/// whose guard owns its temporary config directory.
+/// One live bot process: the slug it belongs to, the reuse key it was started
+/// for, and the overlay whose guard owns its temporary config directory.
 pub(super) struct BotEntry {
+    pub(super) slug: String,
     pub(super) key: String,
     /// Held, never read: its Drop removes the generated directory when the
     /// process goes away.

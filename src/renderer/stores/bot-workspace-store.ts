@@ -14,6 +14,7 @@ import { cachedLastSelectedAgentId } from '@/lib/agents/last-selected-agent'
 import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
+import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
 import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { leaveBotWorkspace, rememberBotReturnProject } from '@/lib/bot-workspace-exit'
@@ -210,6 +211,33 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     const workspace = useWorkspaceStore.getState()
     if (workspace.activeProjectId === workspaceId) leaveBotWorkspace()
     useWorkspaceStore.getState().dropProjectTree(workspaceId)
+    pruneBotDerivedConfigs(slug)
+    // Unbind the deleted bot from local history so no ghost chat keeps a
+    // `botSlug` pointing at a bot that no longer exists.
+    const unbind = <T extends { botSlug?: string; botHome?: boolean }>(item: T): T => {
+      if (item.botSlug !== slug) return item
+      const { botSlug: _slug, botHome: _home, ...rest } = item
+      return rest as T
+    }
+    const patch = (state: {
+      sessions?: Record<string, { botSlug?: string; botHome?: boolean }>
+      sessionIndex?: Array<{ botSlug?: string; botHome?: boolean }>
+    }) => ({
+      sessions: Object.fromEntries(
+        Object.entries(state.sessions ?? {}).map(([id, session]) => [id, unbind(session)])
+      ),
+      sessionIndex: (state.sessionIndex ?? []).map((entry) => unbind(entry))
+    })
+    const acp = useAcpStore as unknown as {
+      setState?: (update: typeof patch) => void
+      getState?: () => Parameters<typeof patch>[0]
+    }
+    if (typeof acp.setState === 'function') {
+      acp.setState((state) => patch(state) as never)
+    } else {
+      const state = acp.getState?.()
+      if (state) Object.assign(state, patch(state))
+    }
   },
 
   startBotChat: async (bot, home) => {

@@ -437,6 +437,19 @@ impl Bots {
     }
 }
 
+/// Whether saving a bot changed the identity of its OpenCode runtime: the
+/// engine binding (provider/model/thought level), the MCP posture/list, or the
+/// extra CLI flags. Only these changes require stopping the old live process.
+#[must_use]
+pub fn runtime_identity_changed(before: &BotView, after: &BotView) -> bool {
+    let left = &before.meta;
+    let right = &after.meta;
+    left.engine_binding != right.engine_binding
+        || left.mcp_mode != right.mcp_mode
+        || left.mcp_server_ids != right.mcp_server_ids
+        || left.extra_args != right.extra_args
+}
+
 /// `bot.json` of one bot, or `None` when it is missing or unreadable.
 fn read_meta(dir: &Path) -> Option<BotMeta> {
     let bytes = fs::read(dir.join(BOT_JSON)).ok()?;

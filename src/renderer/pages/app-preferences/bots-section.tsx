@@ -38,6 +38,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { type ApiProviderView, listApiProviders, PROVIDER_KIND_LABEL } from '@/lib/api-providers'
+import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import {
   BOT_FILE_TARGETS,
   type BotView,
@@ -59,6 +60,7 @@ import {
 } from '@/lib/bots-api'
 import { confirm } from '@/lib/tauri-dialog'
 import { useAcpStore } from '@/stores/acp-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 
 /** The manifest fields the dialog edits; the rest keep their stored values. */
 interface BotDraft {
@@ -190,6 +192,8 @@ export function BotsSection(): React.JSX.Element {
       toast.error(`Could not delete ${bot.name}`, { description: outcome.message })
       return
     }
+    pruneBotDerivedConfigs(bot.slug)
+    useBotWorkspaceStore.getState().removeBotWorkspace(bot.slug)
     await refresh()
     toast.success(`Deleted ${bot.name}`)
   }
@@ -356,6 +360,7 @@ function ManifestDialog({
       toast.error('Could not save the bot', { description: outcome.message })
       return
     }
+    if (outcome.data) pruneBotDerivedConfigs(outcome.data.slug)
     toast.success(draft.slug ? `Saved ${form.name}` : `Created ${form.name}`)
     await onSaved()
   }

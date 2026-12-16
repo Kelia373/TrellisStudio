@@ -1160,6 +1160,80 @@ impl SessionPersistence {
             .ok_or(SessionPersistenceError::SessionNotFound)
     }
 
+    /// Unbind every persisted session that belonged to a deleted bot: clear
+    /// `bot_slug` and `bot_home` so the old chats become ordinary unassigned
+    /// history instead of ghosts pointing at a bot that no longer exists.
+    /// Returns the affected session ids; a bot with no chats is an empty
+    /// success. The metadata writes go through each session's writer when one
+    /// is installed, then the durable index is rewritten once.
+    pub async fn clear_bot_slug(&self, slug: &str) -> Result<Vec<String>> {
+        let registration = self.inner.registration_lock.lock().await;
+        let targets: Vec<(String, Arc<Mutex<SessionMetadata>>)> = {
+            let catalog = self.inner.catalog.lock();
+            catalog
+                .iter()
+                .filter(|(_, entry)| entry.lock().bot_slug.as_deref() == Some(slug))
+                .map(|(session_id, entry)| (session_id.clone(), Arc::clone(entry)))
+                .collect()
+        };
+        let mut changed = Vec::new();
+        for (session_id, entry) in targets {
+            let previous = {
+                let mut metadata = entry.lock();
+                if metadata.bot_slug.as_deref() != Some(slug) {
+                    continue;
+                }
+                let previous = (metadata.bot_slug.clone(), metadata.bot_home);
+                metadata.bot_slug = None;
+                metadata.bot_home = None;
+                previous
+            };
+            let write_error = match self.runtime(&session_id) {
+                Ok(runtime) => {
+                    if self
+                        .send_command(&runtime, &session_id, WriterCommand::PersistMetadata)
+                        .is_err()
+                    {
+                        self.persist_mark_inline(&session_id, &entry)
+                    } else {
+                        let (tx, rx) = oneshot::channel();
+                        if self
+                            .send_command(&runtime, &session_id, WriterCommand::Flush(tx))
+                            .is_err()
+                        {
+                            self.persist_mark_inline(&session_id, &entry)
+                        } else {
+                            match rx.await {
+                                Ok(Ok(())) => None,
+                                Ok(Err(_)) | Err(_) => {
+                                    self.persist_mark_inline(&session_id, &entry)
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => self.persist_mark_inline(&session_id, &entry),
+            };
+            if let Some(error) = write_error {
+                let mut metadata = entry.lock();
+                metadata.bot_slug = previous.0;
+                metadata.bot_home = previous.1;
+                return Err(error);
+            }
+            changed.push(session_id);
+        }
+        drop(registration);
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        self.persist_index().await?;
+        log::info!(
+            "[acp-history] unbound {} session(s) from deleted bot {slug}",
+            changed.len()
+        );
+        Ok(changed)
+    }
+
     /// Stamp `session_id`'s metadata + index entry as the continuation of
     /// `continued_from` — set on the NEW session an in-chat agent switch
     /// creates (the `agent_switch` marker's `newSessionId`). The marker on
