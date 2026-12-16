@@ -360,13 +360,18 @@ export function writeBotSkill(
 }
 
 /** What a session bound to this bot would carry as standing instructions. */
-export function previewBot(slug: string): Promise<BotOutcome<InjectionPreview>> {
+export function previewBot(
+  slug: string,
+  projectRoot?: string
+): Promise<BotOutcome<InjectionPreview>> {
   return run('preview', async () => {
     if (isTauriContext()) {
-      const preview = await invoke<InjectionPreview>('bots_preview', { request: { slug } })
+      const preview = await invoke<InjectionPreview>('bots_preview', {
+        request: { slug, ...(projectRoot ? { projectRoot } : {}) }
+      })
       return { ok: true, data: preview }
     }
-    const result = await webServerBots.preview(slug)
+    const result = await webServerBots.preview(slug, projectRoot)
     if (!result.success) return outcomeFailure(result)
     return { ok: true, data: result.data as InjectionPreview }
   })

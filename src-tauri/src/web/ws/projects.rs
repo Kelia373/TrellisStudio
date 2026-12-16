@@ -224,6 +224,36 @@ pub(super) async fn handle_create_session(
             );
         }
     };
+    // The effective skill list depends on the mounted project, so compile the
+    // bot package again now that the owning project is resolved. The first
+    // compile above only supplied the manifest fields used to derive a missing cwd.
+    let bot = if let (Some(service), Some(slug)) = (
+        bots,
+        parsed
+            .bot_slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|slug| !slug.is_empty()),
+    ) {
+        let project_root = if project_id == crate::acp::session_persistence::UNASSIGNED_PROJECT_ID {
+            None
+        } else {
+            registry
+                .canonical_root(&project_id)
+                .map(|path| {
+                    crate::path_validation::strip_verbatim_prefix(&path.to_string_lossy())
+                        .into_owned()
+                })
+        };
+        match service.session_package_with_project(slug, project_root.as_deref()) {
+            Ok(package) => Some(package),
+            Err(error) => {
+                return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
+            }
+        }
+    } else {
+        bot
+    };
     // A project being removed or archived takes no new sessions.
     if registry.is_removing(&project_id) {
         if let Some((chat_id, _)) = &prepared_quick {

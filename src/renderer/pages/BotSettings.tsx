@@ -143,13 +143,11 @@ export function BotSettingsModal(): React.JSX.Element {
                 onTogglePreview={() => void settings.handleTogglePreview()}
               />
               <BotMemorySection
-                memoryMode={draft.memoryMode}
                 memory={memory}
                 topics={topics}
                 topicName={topicName}
                 topicBody={topicBody}
                 busy={busy}
-                onMemoryModeChange={(memoryMode) => patchDraft({ memoryMode })}
                 onMemoryChange={setMemory}
                 onSaveMemory={() => void settings.handleSaveMemory()}
                 onOpenTopic={(name) => void settings.handleOpenTopic(name)}
@@ -164,6 +162,8 @@ export function BotSettingsModal(): React.JSX.Element {
                 availableMcpServers={mcpServers}
                 skillMode={draft.skillMode}
                 skillNames={draft.skillNames}
+                sharedSkills={settings.sharedSkills}
+                sharedSkillsLoading={settings.sharedSkillsLoading}
                 skills={skills}
                 skillName={skillName}
                 skillBody={skillBody}

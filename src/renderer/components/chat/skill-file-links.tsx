@@ -20,12 +20,14 @@ const SkillFileIndexContext = createContext<SkillFileIndex | null>(null)
 
 export function SkillFilesProvider({
   projectRoot,
+  botSlug,
   children
 }: {
   projectRoot: string | undefined
+  botSlug?: string
   children: React.ReactNode
 }): React.JSX.Element {
-  const index = useSkillFileIndex(projectRoot)
+  const index = useSkillFileIndex(projectRoot, botSlug)
   return <SkillFileIndexContext.Provider value={index}>{children}</SkillFileIndexContext.Provider>
 }
 

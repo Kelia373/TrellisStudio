@@ -388,7 +388,9 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
   // excluded from worktree symlinks, so resolve against the main project root
   // — not the worktree CWD which has no .agents/skills/.
   const skillsRoot = place.skillsRoot
-  const { skills } = useAgentSkills(skillsRoot)
+  const launcherBotSlug = place.bot?.slug ?? (botSlug || undefined)
+  const launcherSkillsRoot = place.bot ? undefined : skillsRoot
+  const { skills } = useAgentSkills(launcherSkillsRoot, launcherBotSlug)
   const supportedAgents = useResolvedSupportedAcpAgents(acpConfigs)
   const { usingRemoteRegistry, activeRegistry, remoteRegistry, applyRemoteRegistry } =
     useAcpRegistryCatalog()
@@ -2005,7 +2007,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
                    overlay, no canvas padding. The `prompt` string (sentinel-token
                    format) is the shared model the wire builder + first-turn
                    sync + timeline consume (byte-identical wire payload). */}
-                  <SkillFilesProvider projectRoot={skillsRoot}>
+                  <SkillFilesProvider projectRoot={launcherSkillsRoot} botSlug={launcherBotSlug}>
                     <ChatComposerEditor
                       value={prompt}
                       onValueChange={setPrompt}

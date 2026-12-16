@@ -24,10 +24,11 @@ export function skillIndexKey(name: string): string {
 }
 
 async function fetchIndex(
-  projectRoot: string | undefined
+  projectRoot: string | undefined,
+  botSlug: string | undefined
 ): Promise<{ index: SkillFileIndex; ok: boolean }> {
   try {
-    const entries = await skillsApi.listSkillFiles(projectRoot)
+    const entries = await skillsApi.listSkillFiles(projectRoot, botSlug)
     const index = new Map<string, string>()
     for (const entry of entries) {
       const key = skillIndexKey(entry.name)
@@ -45,12 +46,15 @@ async function fetchIndex(
 }
 
 /** Load (or reuse) the skill file index for a project root. */
-export function loadSkillFileIndex(projectRoot: string | undefined): Promise<SkillFileIndex> {
-  const key = projectRoot ?? ''
+export function loadSkillFileIndex(
+  projectRoot: string | undefined,
+  botSlug?: string
+): Promise<SkillFileIndex> {
+  const key = `${projectRoot ?? ''}\u0000${botSlug ?? ''}`
   const cached = cache.get(key)
   if (cached && Date.now() - cached.fetchedAt < INDEX_TTL_MS) return cached.index
   // A failed load evicts only its own entry: a newer load may already own the key.
-  const index: Promise<SkillFileIndex> = fetchIndex(projectRoot).then((result) => {
+  const index: Promise<SkillFileIndex> = fetchIndex(projectRoot, botSlug).then((result) => {
     if (!result.ok && cache.get(key)?.index === index) cache.delete(key)
     return result.index
   })
@@ -67,19 +71,22 @@ export function resetSkillFileIndexCache(): void {
  * The skill file index for `projectRoot`. Empty until the first load resolves
  * (chips render static until then) and on failure (logged, never thrown).
  */
-export function useSkillFileIndex(projectRoot: string | undefined): SkillFileIndex {
-  const key = projectRoot ?? ''
+export function useSkillFileIndex(
+  projectRoot: string | undefined,
+  botSlug?: string
+): SkillFileIndex {
+  const key = `${projectRoot ?? ''}|${botSlug ?? ''}`
   const [loaded, setLoaded] = useState<{ key: string; index: SkillFileIndex } | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    void loadSkillFileIndex(projectRoot).then((index) => {
-      if (!cancelled) setLoaded({ key: projectRoot ?? '', index })
+    void loadSkillFileIndex(projectRoot, botSlug).then((index) => {
+      if (!cancelled) setLoaded({ key, index })
     })
     return () => {
       cancelled = true
     }
-  }, [projectRoot])
+  }, [projectRoot, botSlug, key])
 
   return loaded?.key === key ? loaded.index : EMPTY_INDEX
 }

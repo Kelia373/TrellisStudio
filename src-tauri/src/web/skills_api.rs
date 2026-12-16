@@ -26,8 +26,8 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::skills::files::SkillFileEntry;
-use crate::skills::{AgentSkillContent, AgentSkillSummary};
+use crate::skills::files::{skill_file_entries, SkillFileEntry};
+use crate::skills::{AgentSkillContent, AgentSkillSummary, read_resolved_skill};
 use crate::web::fs_api::IpcBody;
 use crate::web::ws::AppState;
 
@@ -39,6 +39,8 @@ use crate::web::ws::AppState;
 #[serde(rename_all = "camelCase")]
 pub struct SkillsQuery {
     pub project_root: Option<String>,
+    #[serde(default)]
+    pub bot_slug: Option<String>,
 }
 
 /// `GET /skills/:name?projectRoot=` path + query. Mirrors
@@ -80,6 +82,38 @@ pub async fn list(
         }
     }
     let project_root = q.project_root;
+    let bot_slug = q
+        .bot_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty());
+    if let Some(slug) = bot_slug {
+        let slug = slug.to_string();
+        let result = match crate::web::bots_api::bots(&state) {
+            Ok(bots) => {
+                tokio::task::spawn_blocking(move || {
+                    bots.effective_skills(&slug, project_root.as_deref())
+                })
+                .await
+                .map_err(|e| format!("bot skills list task failed: {e}"))
+            }
+            Err((detail, code)) => {
+                return (
+                    StatusCode::OK,
+                    Json(IpcBody::<Vec<AgentSkillSummary>>::err(detail, code)),
+                );
+            }
+        };
+        let body = match result {
+            Ok(Ok(skills)) => IpcBody::ok(skills),
+            Ok(Err(error)) => IpcBody::err(error.detail(), error.code()),
+            Err(e) => {
+                tracing::error!("bot skills list task panicked: {e}");
+                IpcBody::ok(Vec::<AgentSkillSummary>::new())
+            }
+        };
+        return (StatusCode::OK, Json(body));
+    }
     let result = tokio::task::spawn_blocking(move || {
         crate::skills::list_agent_skills(project_root.as_deref())
     })
@@ -128,12 +162,40 @@ pub async fn read(
         }
     }
     let project_root = q.project_root;
+    let bot_slug = q
+        .bot_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .map(str::to_string);
     let name_for_log = name.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        crate::skills::read_agent_skill(&name, project_root.as_deref())
-    })
-    .await
-    .map_err(|e| format!("skills read task failed: {e}"));
+    let result = if let Some(slug) = bot_slug {
+        match crate::web::bots_api::bots(&state) {
+            Ok(bots) => {
+                let name = name.clone();
+                tokio::task::spawn_blocking(move || {
+                    let skills = bots
+                        .effective_skills(&slug, project_root.as_deref())
+                        .map_err(|error| error.to_string())?;
+                    read_resolved_skill(&skills, &name)
+                })
+                .await
+                .map_err(|e| format!("skills read task failed: {e}"))
+            }
+            Err((detail, code)) => {
+                return (
+                    StatusCode::OK,
+                    Json(IpcBody::<AgentSkillContent>::err(detail, code)),
+                );
+            }
+        }
+    } else {
+        tokio::task::spawn_blocking(move || {
+            crate::skills::read_agent_skill(&name, project_root.as_deref())
+        })
+        .await
+        .map_err(|e| format!("skills read task failed: {e}"))
+    };
 
     let body = match result {
         Ok(Ok(content)) => IpcBody::ok(content),
@@ -195,11 +257,38 @@ pub async fn files(
             }
         },
     };
-    let result = tokio::task::spawn_blocking(move || {
-        crate::skills::files::list_skill_files(project_root.as_deref())
-    })
-    .await
-    .map_err(|e| format!("skill index task failed: {e}"));
+    let bot_slug = q
+        .bot_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .map(str::to_string);
+    let result = if let Some(slug) = bot_slug {
+        match crate::web::bots_api::bots(&state) {
+            Ok(bots) => {
+                let project_root = project_root.clone();
+                tokio::task::spawn_blocking(move || {
+                    bots.effective_skills(&slug, project_root.as_deref())
+                        .map(|skills| skill_file_entries(&skills))
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|e| format!("skill index task failed: {e}"))
+            }
+            Err((detail, code)) => {
+                return (
+                    StatusCode::OK,
+                    Json(IpcBody::<Vec<SkillFileEntry>>::err(detail, code)),
+                );
+            }
+        }
+    } else {
+        tokio::task::spawn_blocking(move || {
+            crate::skills::files::list_skill_files(project_root.as_deref())
+        })
+        .await
+        .map_err(|e| format!("skill index task failed: {e}"))
+    };
 
     let body = match result {
         Ok(Ok(entries)) => {

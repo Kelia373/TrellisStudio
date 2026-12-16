@@ -215,7 +215,7 @@ describe('draftToInput', () => {
     expect(input).toMatchObject({
       name: 'Dev',
       engineBinding: { kind: 'opencode-api', agentId: null, providerId: 'apip-1', model: 'gpt-5' },
-      memoryMode: 'native',
+      memoryMode: 'trellis',
       includeUserMd: false,
       permissionBias: 'ask'
     })

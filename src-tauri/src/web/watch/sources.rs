@@ -104,7 +104,7 @@ pub fn agents_state(acp: &AcpManager) -> Value {
 pub fn bots_state(store: Option<&WebStore>) -> Value {
     let slugs: Vec<String> = store
         .and_then(|store| store.path().parent())
-        .map(|root| crate::bots::Bots::new(root))
+        .map(crate::bots::Bots::new)
         .and_then(|bots| bots.list().ok())
         .unwrap_or_default()
         .into_iter()

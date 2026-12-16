@@ -162,7 +162,7 @@ export function AgentChatPanel({
   useEffect(() => {
     if (sessionProjectId) void hydrateGithubChatLinks(sessionProjectId)
   }, [sessionProjectId])
-  const { skills: availableSkills } = useAgentSkills(skillsProjectRoot)
+  const { skills: availableSkills } = useAgentSkills(skillsProjectRoot, session?.botSlug)
   const switching = session?.switching ?? null
   const switchToConfigId = switching?.toConfigId ?? null
   const switchPreparedSessionId = useAcpStore((s) =>
@@ -1025,7 +1025,7 @@ export function AgentChatPanel({
         reduced={reducedMotion}
         hero={<ChatEmptyState sessionId={session.id} />}
       >
-        <SkillFilesProvider projectRoot={skillsProjectRoot}>
+        <SkillFilesProvider projectRoot={skillsProjectRoot} botSlug={session?.botSlug}>
           <ChatTimelineView
             sessionId={session.id}
             isVisible={isVisible}

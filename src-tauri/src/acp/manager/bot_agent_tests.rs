@@ -217,15 +217,33 @@ fn the_bot_selection_reads_only_its_servers_from_the_host_list() {
         )
         .unwrap();
 
-    let selected = super::selected_servers(&store, &["s1".to_string()]);
+    let selected = super::selected_servers(
+        &store,
+        crate::bots::McpMode::Isolated,
+        &["s1".to_string()],
+    )
+    .expect("isolated selection");
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0]["name"], serde_json::json!("docs"));
 
-    let unknown = super::selected_servers(&store, &["gone".to_string()]);
+    let unknown = super::selected_servers(
+        &store,
+        crate::bots::McpMode::Isolated,
+        &["gone".to_string()],
+    )
+    .expect("isolated selection");
     assert!(unknown.is_empty(), "a deleted id is skipped, not fatal");
 
-    let none = super::selected_servers(&store, &[]);
+    let none = super::selected_servers(&store, crate::bots::McpMode::Isolated, &[])
+        .expect("isolated selection");
     assert!(none.is_empty());
+
+    let inherited = super::selected_servers(
+        &store,
+        crate::bots::McpMode::Inherit,
+        &["s1".to_string()],
+    );
+    assert!(inherited.is_none(), "inherit leaves the overlay config alone");
 }
 
 #[test]

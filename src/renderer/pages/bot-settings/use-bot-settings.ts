@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { useAgentSkills } from '@/hooks/use-agent-skills'
 import { clipboardApi } from '@/lib/api'
 import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import {
@@ -15,7 +16,6 @@ import {
   listBotMemoryTopics,
   listBotSkills,
   type McpMode,
-  type MemoryMode,
   normalizePermissionBias,
   openBotFolder,
   type PermissionBias,
@@ -31,6 +31,7 @@ import {
 import { useAcpStore } from '@/stores/acp-store'
 import { useAppLanguage } from '@/stores/app-settings-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
+import { useActiveProject } from '@/stores/project-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { botSettingsCategories, botSettingsSearchIndex } from './categories'
 
@@ -41,7 +42,6 @@ export interface ManifestDraft {
   avatar: string | null
   engineBinding: EngineBinding
   permissionBias: PermissionBias
-  memoryMode: MemoryMode
   includeUserMd: boolean
   enabled: boolean
   mcpMode: McpMode
@@ -56,7 +56,6 @@ function draftFromBot(bot: BotView): ManifestDraft {
     avatar: bot.avatar ?? null,
     engineBinding: bot.engineBinding,
     permissionBias: normalizePermissionBias(bot.permissionBias),
-    memoryMode: bot.memoryMode,
     includeUserMd: bot.includeUserMd,
     enabled: bot.enabled,
     mcpMode: bot.mcpMode,
@@ -72,7 +71,7 @@ function saveInputFromDraft(bot: BotView, draft: ManifestDraft): SaveBotInput {
     name: draft.name.trim(),
     avatar: draft.avatar,
     engineBinding: draft.engineBinding,
-    memoryMode: draft.memoryMode,
+    memoryMode: 'trellis',
     includeUserMd: draft.includeUserMd,
     mcpMode: draft.mcpMode,
     mcpServerIds: draft.mcpServerIds,
@@ -106,6 +105,9 @@ export function useBotSettings() {
   const refreshBots = useBotWorkspaceStore((state) => state.refreshBots)
   const removeBotWorkspace = useBotWorkspaceStore((state) => state.removeBotWorkspace)
   const mcpServers = useAcpStore((state) => state.mcpServers)
+  const activeProject = useActiveProject()
+  const projectRoot = activeProject?.path
+  const { skills: sharedSkills, loading: sharedSkillsLoading } = useAgentSkills(projectRoot)
 
   const bot = useMemo(
     () => (botSlug ? bots.find((item) => item.slug === botSlug) : undefined),
@@ -324,13 +326,15 @@ export function useBotSettings() {
     const next = !previewOpen
     setPreviewOpen(next)
     if (!next || !bot || preview) return
-    const outcome = await previewBot(bot.slug)
+    const outcome = projectRoot
+      ? await previewBot(bot.slug, projectRoot)
+      : await previewBot(bot.slug)
     if (!outcome.ok) {
       toast.error('The preview could not be compiled', { description: outcome.message })
       return
     }
     setPreview(outcome.data ?? null)
-  }, [bot, preview, previewOpen])
+  }, [bot, preview, previewOpen, projectRoot])
 
   const handleSaveMemory = useCallback(async (): Promise<boolean> => {
     if (!bot) return false
@@ -510,6 +514,8 @@ export function useBotSettings() {
     deleteConfirmOpen,
     setDeleteConfirmOpen,
     mcpServers,
+    sharedSkills,
+    sharedSkillsLoading,
     soul,
     setSoul,
     memory,

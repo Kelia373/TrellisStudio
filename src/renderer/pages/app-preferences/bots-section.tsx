@@ -48,7 +48,6 @@ import {
   type EngineKind,
   type InjectionPreview,
   listBots,
-  MEMORY_MODE_LABEL,
   type MemoryMode,
   normalizePermissionBias,
   PERMISSION_BIAS_LABEL,
@@ -103,7 +102,7 @@ function draftOf(bot: BotView): BotDraft {
     agentId: bot.engineBinding.agentId ?? '',
     providerId: bot.engineBinding.providerId ?? '',
     model: bot.engineBinding.model ?? '',
-    memoryMode: bot.memoryMode,
+    memoryMode: 'trellis',
     includeUserMd: bot.includeUserMd,
     permissionBias: normalizePermissionBias(bot.permissionBias),
     enabled: bot.enabled
@@ -141,7 +140,7 @@ export function draftToInput(draft: BotDraft): SaveBotInput {
       providerId: draft.engineKind === 'opencode-api' ? draft.providerId.trim() || null : null,
       model: draft.engineKind === 'opencode-api' ? draft.model.trim() || null : null
     },
-    memoryMode: draft.memoryMode,
+    memoryMode: 'trellis',
     includeUserMd: draft.includeUserMd,
     mcpMode: draft.mcpMode,
     mcpServerIds: draft.mcpServerIds,
@@ -446,21 +445,9 @@ function ManifestDialog({
             <Label htmlFor="bot-memory" className="text-xs">
               Memory
             </Label>
-            <Select
-              value={form.memoryMode}
-              onValueChange={(value) => update({ memoryMode: value as MemoryMode })}
-            >
-              <SelectTrigger id="bot-memory" className="h-9">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(MEMORY_MODE_LABEL) as MemoryMode[]).map((mode) => (
-                  <SelectItem key={mode} value={mode}>
-                    {MEMORY_MODE_LABEL[mode]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="text-xs text-muted-foreground">
+              Troupe memory is always on. MEMORY.md and topic files stay in the bot folder.
+            </div>
           </div>
           <div className="flex items-center justify-between gap-3">
             <div>

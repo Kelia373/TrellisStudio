@@ -58,7 +58,7 @@ fn refused<T>((detail, code): (String, &'static str)) -> Json<IpcBody<T>> {
 }
 
 /// The bot service for this host, or the missing-store code.
-fn bots(state: &AppState) -> Result<Bots, (String, &'static str)> {
+pub(crate) fn bots(state: &AppState) -> Result<Bots, (String, &'static str)> {
     let Some(store) = state.store.as_deref() else {
         return Err((
             "This host has no data directory for bots".to_string(),
@@ -321,12 +321,22 @@ pub async fn write_profile(
     }
 }
 
-/// `GET /bots/:slug/preview` → the compiled standing instructions.
+/// `GET /bots/:slug/preview?projectRoot=` — the compiled standing instructions.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewBotQuery {
+    #[serde(default)]
+    pub project_root: Option<String>,
+}
+
 pub async fn preview(
     State(state): State<AppState>,
     RoutePath(slug): RoutePath<String>,
+    Query(query): Query<PreviewBotQuery>,
 ) -> Json<IpcBody<InjectionPreview>> {
-    match with_bots(&state, |bots| bots.preview(&slug)) {
+    match with_bots(&state, |bots| {
+        bots.preview_with_project(&slug, query.project_root.as_deref())
+    }) {
         Ok(preview) => Json(IpcBody::ok(preview)),
         Err(error) => refused(error),
     }

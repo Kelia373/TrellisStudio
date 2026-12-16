@@ -261,7 +261,7 @@ export function ChatInputBar({
     modelConfig,
     rest: nonFastGenericOptions
   } = splitFastModeOption(allModelConfig, visibleGenericConfigOptions)
-  const { skills: availableSkills } = useAgentSkills(projectRoot ?? session.cwd)
+  const { skills: availableSkills } = useAgentSkills(projectRoot ?? session.cwd, session.botSlug)
   const sessionUsage = useSessionUsage(session.id)
   // Compact shows only when the agent lists `/compact`; it sends the command as a prompt.
   const hasCompactCommand = commands.some((command) => command.name === 'compact')
@@ -809,7 +809,10 @@ export function ChatInputBar({
                   scroll-sync. The `value` string (sentinel-token format) is
                   the shared model the wire builder + draft persistence +
                   timeline consume (byte-identical wire payload). */}
-                    <SkillFilesProvider projectRoot={projectRoot ?? session.cwd}>
+                    <SkillFilesProvider
+                      projectRoot={projectRoot ?? session.cwd}
+                      botSlug={session.botSlug}
+                    >
                       <ChatComposerEditor
                         className="min-w-0 flex-1"
                         value={value}

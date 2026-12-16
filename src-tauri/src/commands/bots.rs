@@ -154,6 +154,8 @@ pub async fn bots_file_write(
 #[serde(rename_all = "camelCase")]
 pub struct PreviewBotRequest {
     pub slug: String,
+    #[serde(default)]
+    pub project_root: Option<String>,
 }
 
 /// What a session bound to this bot would carry as standing instructions.
@@ -163,7 +165,7 @@ pub async fn bots_preview(
     request: PreviewBotRequest,
 ) -> Result<InjectionPreview, String> {
     bots(&data)
-        .preview(&request.slug)
+        .preview_with_project(&request.slug, request.project_root.as_deref())
         .map_err(|error| error.to_string())
 }
 

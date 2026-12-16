@@ -28,10 +28,14 @@ use super::{BotError, MEMORY_MD, SOUL_MD, USER_MD};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRef {
-    /// The directory name under `skills/`.
+    /// The skill's folder name (under `skills/` or the shared root).
     pub directory: String,
     pub name: String,
     pub description: String,
+    /// Absolute path to the skill's `SKILL.md` (private or shared).
+    pub path: String,
+    /// `"bot"`, `"project"`, or `"global"`.
+    pub scope: String,
 }
 
 /// Where one part of the preview came from, for the dialog's footnote.
@@ -55,12 +59,11 @@ pub struct InjectionPreview {
     pub bytes: usize,
 }
 
-/// Compile the package for `bot_dir`. `user_md` is the shared profile's text,
-/// already read by the caller (it lives outside the bot's directory).
-pub(super) fn compile(
+fn compile_with_resolved_skills(
     bot_dir: &Path,
     meta: &BotMeta,
     user_md: Option<&str>,
+    skills: Vec<crate::skills::AgentSkillSummary>,
 ) -> Result<InjectionPreview, BotError> {
     let soul = read_optional(&bot_dir.join(SOUL_MD))?;
     let memory = match meta.memory_mode {
@@ -69,7 +72,7 @@ pub(super) fn compile(
         // `Off` has none at all.
         MemoryMode::Native | MemoryMode::Off => String::new(),
     };
-    let skills = skill_index(bot_dir, meta)?;
+    let skills = skill_refs(skills);
 
     let mut sections: Vec<String> = Vec::new();
     let mut sources = Vec::new();
@@ -129,95 +132,84 @@ pub(super) fn compile(
     })
 }
 
-/// The index section: names and descriptions, never a `SKILL.md` body.
+/// Compile the package for `bot_dir`. `user_md` is the shared profile's text,
+/// already read by the caller (it lives outside the bot's directory).
+/// `project_root` is the mounted project whose skills join the bot's own and
+/// the global shared pool, per the bot's `skillMode` / `skillNames`.
+pub(super) fn compile(
+    bot_dir: &Path,
+    meta: &BotMeta,
+    user_md: Option<&str>,
+    project_root: Option<&str>,
+) -> Result<InjectionPreview, BotError> {
+    let skills = crate::skills::resolve_bot_skills(
+        bot_dir,
+        meta.skill_mode,
+        &meta.skill_names,
+        project_root,
+    )
+    .map_err(BotError::Skills)?;
+    compile_with_resolved_skills(bot_dir, meta, user_md, skills)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compile_with_roots(
+    bot_dir: &Path,
+    meta: &BotMeta,
+    user_md: Option<&str>,
+    project_root: Option<&str>,
+    agents_skills: &Path,
+    claude_home: Option<&Path>,
+) -> Result<InjectionPreview, BotError> {
+    let skills = crate::skills::resolve_bot_skills_with_roots(
+        bot_dir,
+        meta.skill_mode,
+        &meta.skill_names,
+        agents_skills,
+        claude_home,
+        project_root,
+    )
+    .map_err(BotError::Skills)?;
+    compile_with_resolved_skills(bot_dir, meta, user_md, skills)
+}
+
+/// The index section: names, descriptions and paths, never a `SKILL.md` body.
 fn skill_index_text(skills: &[SkillRef]) -> String {
     if skills.is_empty() {
         return String::new();
     }
     let mut text = String::from(
-        "# Skills\n\nThese skills are installed. A one-line description follows each; open the \
-         skill's own file when you use it.\n",
+        "# Skills\n\nThese skills are installed. A one-line description and the path to the \
+         skill's own file follow each; open that file when you use it.\n",
     );
     for skill in skills {
-        text.push_str(&format!("\n- **{}** — {}", skill.name, skill.description));
+        text.push_str(&format!(
+            "\n- **{}** — {} (`{}`)",
+            skill.name, skill.description, skill.path
+        ));
     }
     text
 }
 
-/// The skill directories the bot's manifest selects, with their one-line
-/// descriptions read from each `SKILL.md`.
-fn skill_index(bot_dir: &Path, meta: &BotMeta) -> Result<Vec<SkillRef>, BotError> {
-    let skills_dir = bot_dir.join("skills");
-    let entries = match fs::read_dir(&skills_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(BotError::Io(error.to_string())),
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| BotError::Io(error.to_string()))?;
-        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let directory = entry.file_name().to_string_lossy().to_string();
-        if !meta.skill_names.is_empty() && !meta.skill_names.contains(&directory) {
-            continue;
-        }
-        let skill_md = entry.path().join("SKILL.md");
-        let text = match fs::read_to_string(&skill_md) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(BotError::Io(error.to_string())),
-        };
-        found.push(SkillRef {
-            name: frontmatter(&text, "name").unwrap_or_else(|| directory.clone()),
-            description: frontmatter(&text, "description")
-                .or_else(|| first_prose_line(&text))
-                .unwrap_or_else(|| "No description yet.".to_string()),
-            directory,
-        });
-    }
-    found.sort_by_key(|skill| skill.name.to_lowercase());
-    Ok(found)
-}
-
-/// A `key: value` line from a leading `---` frontmatter block.
-fn frontmatter(text: &str, key: &str) -> Option<String> {
-    let mut lines = text.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-    for line in lines {
-        let line = line.trim();
-        if line == "---" {
-            break;
-        }
-        let (name, value) = line.split_once(':')?;
-        if name.trim().eq_ignore_ascii_case(key) {
-            let value = value.trim().trim_matches('"').trim_matches('\'');
-            if !value.is_empty() {
-                return Some(value.to_string());
+fn skill_refs(skills: Vec<crate::skills::AgentSkillSummary>) -> Vec<SkillRef> {
+    skills
+        .into_iter()
+        .map(|skill| {
+            let directory = Path::new(&skill.path)
+                .parent()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| skill.name.clone());
+            SkillRef {
+                directory,
+                name: skill.name,
+                description: skill.description,
+                path: skill.path,
+                scope: skill.scope,
             }
-        }
-    }
-    None
-}
-
-/// The first sentence of prose after the title, for a skill without
-/// frontmatter.
-fn first_prose_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#') && *line != "---")
-        .find(|line| !line.contains(": "))
-        .map(|line| {
-            let mut description = line.to_string();
-            if description.len() > 160 {
-                description.truncate(157);
-                description.push_str("...");
-            }
-            description
         })
+        .collect()
 }
 
 fn read_optional(path: &Path) -> Result<String, BotError> {

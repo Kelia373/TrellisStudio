@@ -1535,6 +1535,25 @@ impl AcpManager {
             .map(|entry| (entry.capabilities.clone(), entry.stable_namespace.clone()))
             .ok_or_else(|| format!("unknown agent: {agent_id}"))?;
 
+        // A bot with an isolated MCP posture gets exactly its selected servers
+        // on the ACP `session/new` request too, not just in the OpenCode
+        // overlay. The shared pure filter maps stored ids to wire names and
+        // returns an empty set for an empty selection (zero external MCP).
+        let stored_mcp_entries = crate::web::store::global()
+            .and_then(|store| {
+                store
+                    .peek(crate::web::mcp_registry::STORE_KEY)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|value| value.get("data").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let mcp_servers = gates::filter_bot_mcp_servers(
+            context.bot.as_ref(),
+            mcp_servers,
+            &stored_mcp_entries,
+        );
+
         // Host-injected `plan` MCP tool: prepend a self-spawned stdio
         // child to every non-ephemeral session's mcp_servers so the agent
         // discovers + calls it as a first-class tool (see `host_mcp::mod` +

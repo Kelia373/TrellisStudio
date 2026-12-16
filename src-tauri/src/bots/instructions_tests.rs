@@ -3,8 +3,9 @@
 
 use std::fs;
 
-use super::instructions::compile;
-use super::types::{BotMeta, EngineBinding, MemoryMode};
+use super::instructions::{compile_with_roots, InjectionPreview};
+use super::types::{BotMeta, EngineBinding, MemoryMode, SkillMode};
+use super::BotError;
 
 fn meta() -> BotMeta {
     BotMeta {
@@ -29,6 +30,33 @@ fn write(dir: &std::path::Path, path: &str, content: &str) {
     let path = dir.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
+}
+
+fn compile(
+    dir: &std::path::Path,
+    manifest: &BotMeta,
+    user_md: Option<&str>,
+) -> Result<InjectionPreview, BotError> {
+    let roots = tempfile::tempdir().unwrap();
+    compile_with_roots(
+        dir,
+        manifest,
+        user_md,
+        None,
+        &roots.path().join("agents"),
+        Some(&roots.path().join("claude")),
+    )
+}
+
+fn compile_with_project(
+    dir: &std::path::Path,
+    manifest: &BotMeta,
+    user_md: Option<&str>,
+    project_root: Option<&str>,
+    agents: &std::path::Path,
+    claude: Option<&std::path::Path>,
+) -> Result<InjectionPreview, BotError> {
+    compile_with_roots(dir, manifest, user_md, project_root, agents, claude)
 }
 
 #[test]
@@ -61,31 +89,86 @@ fn the_package_is_soul_then_user_then_fenced_memory_then_skills() {
     );
     assert!(!preview.instructions.contains("SECRET BODY"), "skill bodies stay out");
     assert_eq!(preview.bytes, preview.instructions.len());
+    assert_eq!(preview.skills[0].scope, "bot");
+    assert!(std::path::Path::new(&preview.skills[0].path)
+        .ends_with("skills/notes/SKILL.md"));
 }
 
 #[test]
-fn a_skill_index_names_only_what_the_manifest_selects() {
+fn private_skills_are_always_listed_while_skill_names_select_shared_skills() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "SOUL.md", "work");
     write(
         dir.path(),
         "skills/keep/SKILL.md",
-        "---\nname: Keep\ndescription: The one kept.\n---\nbody",
+        "---\nname: Keep\ndescription: The bot's own skill.\n---\nbody",
     );
     write(
         dir.path(),
         "skills/drop/SKILL.md",
-        "---\nname: Drop\ndescription: The one dropped.\n---\nbody",
+        "---\nname: Drop\ndescription: Another private skill.\n---\nbody",
     );
+    let roots = tempfile::tempdir().unwrap();
+    let agents = roots.path().join("agents");
+    let claude = roots.path().join("claude");
+    let project = roots.path().join("project");
+    write(
+        &agents,
+        "shared-a/SKILL.md",
+        "---\nname: shared-a\ndescription: A global skill.\n---\nbody",
+    );
+    write(
+        &agents,
+        "shared-b/SKILL.md",
+        "---\nname: shared-b\ndescription: Another global skill.\n---\nbody",
+    );
+    write(
+        &project,
+        ".agents/skills/shared-a/SKILL.md",
+        "---\nname: shared-a\ndescription: The project override.\n---\nbody",
+    );
+    let project_root = project.to_string_lossy().to_string();
+
+    // Isolated: private skills stay; only checked shared skills join.
     let mut manifest = meta();
-    manifest.skill_names = vec!["keep".into()];
+    manifest.skill_mode = SkillMode::Isolated;
+    manifest.skill_names = vec!["shared-a".into()];
+    let preview = compile_with_project(
+        dir.path(),
+        &manifest,
+        None,
+        Some(&project_root),
+        &agents,
+        Some(&claude),
+    )
+    .unwrap();
+    let names: Vec<_> = preview.skills.iter().map(|skill| skill.name.as_str()).collect();
+    assert_eq!(names, vec!["Drop", "Keep", "shared-a"]);
+    let shared = preview
+        .skills
+        .iter()
+        .find(|skill| skill.name == "shared-a")
+        .unwrap();
+    assert_eq!(shared.description, "The project override.");
+    assert_eq!(shared.scope, "project");
+    assert!(std::path::Path::new(&shared.path).ends_with(".agents/skills/shared-a/SKILL.md"));
+    assert!(preview.instructions.contains("The project override."));
+    assert!(!preview.instructions.contains("Another global skill."));
 
-    let preview = compile(dir.path(), &manifest, None).unwrap();
-
-    assert_eq!(preview.skills.len(), 1);
-    assert_eq!(preview.skills[0].name, "Keep");
-    assert!(preview.instructions.contains("The one kept."));
-    assert!(!preview.instructions.contains("The one dropped."));
+    // Inherit: every shared skill is listed, with the project override winning.
+    manifest.skill_mode = SkillMode::Inherit;
+    manifest.skill_names.clear();
+    let inherited = compile_with_project(
+        dir.path(),
+        &manifest,
+        None,
+        Some(&project_root),
+        &agents,
+        Some(&claude),
+    )
+    .unwrap();
+    let names: Vec<_> = inherited.skills.iter().map(|skill| skill.name.as_str()).collect();
+    assert_eq!(names, vec!["Drop", "Keep", "shared-a", "shared-b"]);
 }
 
 #[test]
@@ -102,6 +185,36 @@ fn a_skill_without_frontmatter_falls_back_to_its_title_and_first_line() {
 
     assert_eq!(preview.skills[0].name, "plain");
     assert_eq!(preview.skills[0].description, "Does one useful thing.");
+}
+
+#[test]
+fn a_private_skill_overrides_a_same_named_shared_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "SOUL.md", "work");
+    write(
+        dir.path(),
+        "skills/review/SKILL.md",
+        "---\nname: review\ndescription: Private override.\n---\nbody",
+    );
+    let roots = tempfile::tempdir().unwrap();
+    let agents = roots.path().join("agents");
+    write(
+        &agents,
+        "review/SKILL.md",
+        "---\nname: review\ndescription: Shared original.\n---\nbody",
+    );
+    let preview = compile_with_project(
+        dir.path(),
+        &meta(),
+        None,
+        None,
+        &agents,
+        None,
+    )
+    .unwrap();
+    assert_eq!(preview.skills.len(), 1);
+    assert_eq!(preview.skills[0].description, "Private override.");
+    assert_eq!(preview.skills[0].scope, "bot");
 }
 
 #[test]
@@ -127,7 +240,7 @@ fn the_user_profile_and_memory_are_left_out_when_the_bot_says_so() {
 }
 
 #[test]
-fn native_memory_mode_does_not_paste_the_trellis_memory_file() {
+fn legacy_native_memory_mode_still_loads_and_does_not_paste_the_trellis_memory_file() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "SOUL.md", "work");
     write(dir.path(), "MEMORY.md", "2026-12-01 a note");

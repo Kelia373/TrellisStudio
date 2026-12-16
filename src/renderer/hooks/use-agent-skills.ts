@@ -3,7 +3,10 @@ import { logFrontendError } from '@/lib/log-api'
 import { type AgentSkillSummary, skillsApi } from '@/lib/skills-api'
 import { type FramedSkill, formatPromptWithSkills } from '@/lib/skills-prompt'
 
-export function useAgentSkills(projectRoot: string | undefined): {
+export function useAgentSkills(
+  projectRoot: string | undefined,
+  botSlug?: string
+): {
   skills: AgentSkillSummary[]
   loading: boolean
   reload: () => void
@@ -11,12 +14,10 @@ export function useAgentSkills(projectRoot: string | undefined): {
   const [skills, setSkills] = useState<AgentSkillSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [reloadToken, setReloadToken] = useState(0)
-  const [trackedRoot, setTrackedRoot] = useState(projectRoot)
-  // Drop the previous project's rows in this render, before paint. The fetch
-  // effect runs after paint, so waiting for it would label the new project
-  // with the previous project's skills.
-  if (trackedRoot !== projectRoot) {
-    setTrackedRoot(projectRoot)
+  const [trackedKey, setTrackedKey] = useState(`${projectRoot ?? ''}\u0000${botSlug ?? ''}`)
+  const key = `${projectRoot ?? ''}\u0000${botSlug ?? ''}`
+  if (trackedKey !== key) {
+    setTrackedKey(key)
     setSkills([])
     setLoading(true)
   }
@@ -31,7 +32,7 @@ export function useAgentSkills(projectRoot: string | undefined): {
     setLoading(true)
     void (async () => {
       try {
-        const listed = await skillsApi.listSkills(projectRoot)
+        const listed = await skillsApi.listSkills(projectRoot, botSlug)
         if (!cancelled) setSkills(listed)
       } catch (err) {
         if (!cancelled) setSkills([])
@@ -49,7 +50,7 @@ export function useAgentSkills(projectRoot: string | undefined): {
     return () => {
       cancelled = true
     }
-  }, [projectRoot, reloadToken])
+  }, [projectRoot, botSlug, reloadToken])
 
   return { skills, loading, reload }
 }
