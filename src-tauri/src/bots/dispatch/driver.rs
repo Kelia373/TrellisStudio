@@ -1,5 +1,5 @@
-//! Production driver for peer-mail dispatch backed by the ACP manager and the
-//! durable session store.
+//! Production driver for peer-mail and group turns backed by the ACP manager
+//! and the durable session store.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,11 +8,10 @@ use std::time::Duration;
 use agent_client_protocol::schema::v1::{ContentBlock, StopReason, TextContent};
 use async_trait::async_trait;
 
-use super::{BotDriver, TaskSession, TurnOutcome, BOT_PAUSED_CODE, MAX_TURNS_CODE, TIMEOUT_CODE};
+use super::{BotDriver, TaskSession, TurnOutcome, TurnRequest, BOT_PAUSED_CODE, MAX_TURNS_CODE, TIMEOUT_CODE};
 use crate::acp::config::{AgentConfig, SessionId};
 use crate::acp::manager::{AcpManager, SessionCreationContext};
 use crate::acp::session_persistence::BotSessionKind;
-use crate::bots::mail::BotMail;
 use crate::bots::SessionPackage;
 
 pub struct AcpBotDriver {
@@ -48,6 +47,7 @@ impl AcpBotDriver {
     fn existing_task_session(
         &self,
         bot_slug: &str,
+        kind: BotSessionKind,
         ref_id: &str,
     ) -> Option<(String, String)> {
         let persistence = self.manager.persistence()?;
@@ -56,7 +56,7 @@ impl AcpBotDriver {
             .into_iter()
             .filter(|entry| {
                 entry.bot_slug.as_deref() == Some(bot_slug)
-                    && entry.bot_session_kind == Some(BotSessionKind::Task)
+                    && entry.bot_session_kind == Some(kind)
                     && entry.ref_id.as_deref() == Some(ref_id)
                     && entry.archived_at.is_none()
             })
@@ -64,14 +64,47 @@ impl AcpBotDriver {
             .map(|entry| (entry.session_id, entry.cwd))
     }
 
-    fn task_cwd(&self, bot: &SessionPackage, mail: &BotMail) -> String {
-        if let Some(path) = mail.worktree_path.as_deref() {
+    fn task_cwd(&self, bot: &SessionPackage, turn: &TurnRequest) -> String {
+        if let Some(path) = turn.worktree_path.as_deref() {
             return path.to_string();
         }
         bot.default_working_dir
             .clone()
             .filter(|dir| !dir.trim().is_empty())
             .unwrap_or_else(|| bot.bot_dir.display().to_string())
+    }
+
+    async fn last_reply(&self, session_id: &str) -> Option<String> {
+        let persistence = self.manager.persistence()?;
+        let payload = persistence
+            .session_payload_tail_async(session_id, 20)
+            .await
+            .ok()?;
+        for message in payload.messages.iter().rev() {
+            if message.role != "agent" {
+                continue;
+            }
+            let text = message
+                .blocks
+                .iter()
+                .filter_map(|block| {
+                    if block.get("type").and_then(serde_json::Value::as_str) == Some("text") {
+                        block
+                            .get("text")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let text = text.trim();
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+        }
+        None
     }
 }
 
@@ -81,17 +114,16 @@ impl BotDriver for AcpBotDriver {
         &self,
         bot_slug: &str,
         bot: &SessionPackage,
-        ref_id: &str,
-        mail: &BotMail,
+        turn: &TurnRequest,
     ) -> Result<TaskSession, String> {
         let config = self.launch_config(bot)?;
         let spawned = self.manager.spawn(config).await?;
         let agent_id = spawned.agent_id;
-        let existing = self.existing_task_session(bot_slug, ref_id);
+        let existing = self.existing_task_session(bot_slug, turn.kind, &turn.ref_id);
         let cwd = existing
             .as_ref()
             .map(|(_, cwd)| cwd.clone())
-            .unwrap_or_else(|| self.task_cwd(bot, mail));
+            .unwrap_or_else(|| self.task_cwd(bot, turn));
         if let Some((existing_id, _)) = existing {
             let session_id = SessionId::new(existing_id.clone());
             let caps = self.manager.capabilities(&agent_id)?;
@@ -112,7 +144,7 @@ impl BotDriver for AcpBotDriver {
                     agent_id,
                     session_id,
                     cwd,
-                    ref_id: ref_id.to_string(),
+                    ref_id: turn.ref_id.clone(),
                 });
             }
             log::warn!(
@@ -131,9 +163,9 @@ impl BotDriver for AcpBotDriver {
                     ephemeral: false,
                     bot: Some(bot.clone()),
                     bot_home: false,
-                    bot_session_kind: Some(BotSessionKind::Task),
-                    ref_id: Some(ref_id.to_string()),
-                    worktree_path: mail.worktree_path.clone(),
+                    bot_session_kind: Some(turn.kind),
+                    ref_id: Some(turn.ref_id.clone()),
+                    worktree_path: turn.worktree_path.clone(),
                     ..SessionCreationContext::default()
                 },
             )
@@ -144,7 +176,7 @@ impl BotDriver for AcpBotDriver {
                 agent_id,
                 session_id: outcome.session_id,
                 cwd,
-                ref_id: ref_id.to_string(),
+                ref_id: turn.ref_id.clone(),
             }),
             Err(error) => {
                 let _ = self.manager.kill(&agent_id).await;
@@ -157,10 +189,9 @@ impl BotDriver for AcpBotDriver {
         &self,
         session: &TaskSession,
         _bot: &SessionPackage,
-        mail: &BotMail,
+        turn: &TurnRequest,
     ) -> TurnOutcome {
-        let prompt = mail_prompt(mail);
-        let content = vec![ContentBlock::Text(TextContent::new(prompt))];
+        let content = vec![ContentBlock::Text(TextContent::new(turn.prompt.clone()))];
         let started = match self
             .manager
             .start_prompt(
@@ -176,7 +207,18 @@ impl BotDriver for AcpBotDriver {
             Err(error) => return classify_error(error),
         };
         match tokio::time::timeout(self.turn_timeout, self.manager.wait_prompt(started)).await {
-            Ok(Ok(stop)) => stop_outcome(stop),
+            Ok(Ok(stop)) => {
+                let outcome = stop_outcome(stop);
+                if let TurnOutcome::Completed { stop_reason, .. } = outcome {
+                    let reply = self.last_reply(&session.session_id.0).await;
+                    TurnOutcome::Completed {
+                        stop_reason,
+                        reply,
+                    }
+                } else {
+                    outcome
+                }
+            }
             Ok(Err(error)) => classify_error(error),
             Err(_) => {
                 let _ = self
@@ -233,36 +275,6 @@ impl BotDriver for AcpBotDriver {
     }
 }
 
-fn mail_prompt(mail: &BotMail) -> String {
-    let mut prompt = format!(
-        "Peer mail received. Type: {}. From bot: {}. To bot: {}. Thread: {}. Subject: {}.\n\n{}",
-        mail.msg_type.as_str(),
-        mail.from_bot_slug,
-        mail.to_bot_slug,
-        mail.thread_id,
-        mail.subject,
-        mail.body
-    );
-    if let Some(item_id) = &mail.item_id {
-        prompt.push_str(&format!("\n\nRelated item id: {item_id}"));
-    }
-    if let Some(path) = &mail.worktree_path {
-        prompt.push_str(&format!(
-            "\n\nInspect the target worktree diff at {path}. Focus on the acceptance criteria and only the diff."
-        ));
-    }
-    if mail.diff_only {
-        prompt.push_str(
-            "\n\nReview the diff only: do not edit files, and report findings against the acceptance criteria.",
-        );
-    }
-    prompt.push_str(&format!(
-        "\n\nReply to the sender with the `bot_reply` tool using mail_id `{}` when done. Use `bot_send` for new handoffs, questions or status updates.",
-        mail.id
-    ));
-    prompt
-}
-
 fn stop_outcome(stop: StopReason) -> TurnOutcome {
     let label = format!("{stop:?}");
     if label.contains("MaxTurn") {
@@ -274,6 +286,7 @@ fn stop_outcome(stop: StopReason) -> TurnOutcome {
     } else {
         TurnOutcome::Completed {
             stop_reason: Some(label),
+            reply: None,
         }
     }
 }
@@ -289,4 +302,3 @@ fn classify_error(error: String) -> TurnOutcome {
         TurnOutcome::Failed(error)
     }
 }
-

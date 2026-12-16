@@ -207,6 +207,10 @@ export async function openNewChat(request: OpenNewChatRequest): Promise<OpenNewC
       ? request.projectId
       : useWorkspaceStore.getState().activeProjectId
   const target = parseWorkspaceTarget(targetWorkspaceId)
+  if (target.kind === 'group') {
+    log('info', `New chat (reason=${reason}) skipped inside group workspace ${targetWorkspaceId}`)
+    return { kind: 'skipped' }
+  }
   if (target.kind === 'bot') {
     const bot = useBotWorkspaceStore.getState().bots.find((item) => item.slug === target.slug)
     if (bot) {

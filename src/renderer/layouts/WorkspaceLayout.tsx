@@ -37,7 +37,13 @@ import { leaveBotWorkspace } from '@/lib/bot-workspace-exit'
 import { startCanvasGateway } from '@/lib/canvas-gateway'
 import { useWebAuthGate } from '@/lib/web-auth-gate'
 import { isWorkspaceRoutePath } from '@/lib/workspace-route'
-import { botToVirtualProject, workspaceTargetId } from '@/lib/workspace-target'
+import {
+  botToVirtualProject,
+  groupToVirtualProject,
+  groupWorkspaceId,
+  workspaceTargetId
+} from '@/lib/workspace-target'
+import { useActiveGroupId, useBotGroupsStore } from '@/stores/bot-groups-store'
 import { useActiveBot, useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useGitSheetStore } from '@/stores/git-sheet-store'
 import {
@@ -77,19 +83,46 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const activeProject = useActiveProject()
   const activeProjectId = useActiveProjectId()
   const activeBot = useActiveBot()
+  const activeGroupId = useActiveGroupId()
+  const activeGroup = useBotGroupsStore((state) =>
+    activeGroupId ? state.groups.find((group) => group.id === activeGroupId) : undefined
+  )
+  const selectedGroupProjectId = useBotGroupsStore((state) =>
+    activeGroupId ? state.selectedProjectByGroup[activeGroupId] : undefined
+  )
+  const selectedGroupProject = useMemo(() => {
+    if (!activeGroup) return undefined
+    const chosen =
+      selectedGroupProjectId && activeGroup.projectIds.includes(selectedGroupProjectId)
+        ? selectedGroupProjectId
+        : activeGroup.projectIds[0]
+    return projects.find((project) => project.id === chosen)
+  }, [activeGroup, projects, selectedGroupProjectId])
   const { selectProject, addProject } = useProjectActions()
 
   const workspaceTarget = useMemo(
     () =>
       activeBot
         ? ({ kind: 'bot', slug: activeBot.slug } as const)
-        : ({ kind: 'project', projectId: activeProjectId } as const),
-    [activeBot, activeProjectId]
+        : activeGroupId
+          ? ({ kind: 'group', groupId: activeGroupId } as const)
+          : ({ kind: 'project', projectId: activeProjectId } as const),
+    [activeBot, activeGroupId, activeProjectId]
   )
-  const effectiveProject = useMemo(
-    () => (activeBot ? botToVirtualProject(activeBot) : activeProject),
-    [activeBot, activeProject]
-  )
+  const effectiveProject = useMemo(() => {
+    if (activeBot) return botToVirtualProject(activeBot)
+    if (activeGroupId) {
+      if (activeGroup) return groupToVirtualProject(activeGroup, selectedGroupProject)
+      return {
+        id: groupWorkspaceId(activeGroupId),
+        name: 'Group',
+        color: 'blue' as const,
+        path: selectedGroupProject?.path ?? '',
+        isGitRepo: selectedGroupProject?.isGitRepo ?? false
+      }
+    }
+    return activeProject
+  }, [activeBot, activeGroup, activeGroupId, activeProject, selectedGroupProject])
   const effectiveProjectId = workspaceTargetId(workspaceTarget)
 
   useWorkspaceBoot({ navigate, activeProjectId })
@@ -105,6 +138,7 @@ export default function WorkspaceLayout(): React.JSX.Element {
 
   const ssh = useSSHWorkspace()
   const activeBotSlug = activeBot?.slug ?? null
+  const activeVirtualSlug = activeBotSlug ?? (activeGroupId ? `group:${activeGroupId}` : null)
 
   useEffect(() => {
     if (ssh.activeSSHProfileId) {
@@ -113,10 +147,10 @@ export default function WorkspaceLayout(): React.JSX.Element {
   }, [ssh.activeSSHProfileId])
 
   useEffect(() => {
-    if (activeBotSlug) {
+    if (activeVirtualSlug) {
       ssh.selectSSHProfile(null)
     }
-  }, [activeBotSlug, ssh.selectSSHProfile])
+  }, [activeVirtualSlug, ssh.selectSSHProfile])
 
   // The Git sheet's open state lives in `useGitSheetStore` (so the chat
   // status pill can open it); the back stack only ever closes it.
@@ -267,7 +301,8 @@ export default function WorkspaceLayout(): React.JSX.Element {
         isMobileWebShell={isMobileWebShell}
         isWorkspaceRoute={isWorkspaceRoute}
         projects={projects}
-        hasBotWorkspace={Boolean(activeBot)}
+        hasBotWorkspace={Boolean(activeBot || activeGroupId)}
+        groupWorkspaceId={activeGroupId}
         ssh={ssh}
         setIsNewProjectModalOpen={setIsNewProjectModalOpen}
         handleCloseTerminal={terminalClose.handleCloseTerminal}

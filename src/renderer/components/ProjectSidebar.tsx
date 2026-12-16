@@ -17,6 +17,7 @@ import { RAIL_BLOCK_FADE_CLASS } from './shell/rail/rail-motion'
 import { useOpenRailWorktreeSwitcher } from './shell/rail/worktree-switcher'
 import { AddProjectMenu } from './sidebar/add-project-menu'
 import { BotsSection } from './sidebar/BotsSection'
+import { GroupsSection } from './sidebar/GroupsSection'
 import { GroupContextMenuContent } from './sidebar/group-context-menu'
 import {
   ArchivedProjectContextMenuContent,
@@ -363,7 +364,12 @@ export function ProjectSidebar({
         onNewGroup={() => setNewGroupModal({})}
         onImportChats={onImportChats}
         renderProjectContent={renderProjectContent}
-        leading={<BotsSection />}
+        leading={
+          <>
+            <BotsSection />
+            <GroupsSection />
+          </>
+        }
         projectsHeader={
           !railSections ? (
             <RailSectionHeader label="Projects">

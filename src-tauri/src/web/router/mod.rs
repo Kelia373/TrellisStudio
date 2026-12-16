@@ -319,6 +319,24 @@ pub fn router(
             "/bots/{slug}/mail/{id}",
             get(crate::web::bot_mail_api::get_one),
         )
+        .route(
+            "/bots/groups",
+            get(crate::web::bot_groups_api::list).post(crate::web::bot_groups_api::create),
+        )
+        .route(
+            "/bots/groups/{id}",
+            get(crate::web::bot_groups_api::get_one)
+                .post(crate::web::bot_groups_api::update)
+                .delete(crate::web::bot_groups_api::delete),
+        )
+        .route(
+            "/bots/groups/{id}/messages",
+            post(crate::web::bot_groups_api::send_message),
+        )
+        .route(
+            "/bots/groups/{id}/items",
+            get(crate::web::bot_groups_api::items),
+        )
         // Secret vault writes and the configured/not-configured check. Names
         // and booleans only — a value never crosses this route.
         .route("/secrets/configured", post(secrets_api::configured))
@@ -751,6 +769,24 @@ pub fn router_with_static(
         .route(
             "/bots/{slug}/mail/{id}",
             get(crate::web::bot_mail_api::get_one),
+        )
+        .route(
+            "/bots/groups",
+            get(crate::web::bot_groups_api::list).post(crate::web::bot_groups_api::create),
+        )
+        .route(
+            "/bots/groups/{id}",
+            get(crate::web::bot_groups_api::get_one)
+                .post(crate::web::bot_groups_api::update)
+                .delete(crate::web::bot_groups_api::delete),
+        )
+        .route(
+            "/bots/groups/{id}/messages",
+            post(crate::web::bot_groups_api::send_message),
+        )
+        .route(
+            "/bots/groups/{id}/items",
+            get(crate::web::bot_groups_api::items),
         )
         .route("/fs/mkdir", post(fs_api::mkdir))
         .route("/fs/write", post(fs_api::write))

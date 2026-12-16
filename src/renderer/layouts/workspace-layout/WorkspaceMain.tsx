@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { lazy, Suspense } from 'react'
 import { Outlet } from 'react-router-dom'
+import { GroupChatPanel } from '@/components/bots/GroupChatPanel'
 import { ChatRoute } from '@/components/ChatRoute'
 import { FolderKanban } from '@/components/icons'
 import { useTopRow } from '@/components/shell/top-row-context'
@@ -27,6 +28,8 @@ interface WorkspaceMainProps {
   projects: Project[]
   /** True while a virtual Bot workspace (`bot:<slug>`) is active in the main area. */
   hasBotWorkspace?: boolean
+  /** Group workspace id on screen (`group:<id>`); renders the group chat canvas. */
+  groupWorkspaceId?: string | null
   ssh: SSHWorkspaceState
   setIsNewProjectModalOpen: (open: boolean) => void
   handleCloseTerminal: (id: string, tabId: string) => boolean
@@ -41,6 +44,7 @@ export function WorkspaceMain({
   isWorkspaceRoute,
   projects,
   hasBotWorkspace = false,
+  groupWorkspaceId = null,
   ssh,
   setIsNewProjectModalOpen,
   handleCloseTerminal,
@@ -103,25 +107,31 @@ export function WorkspaceMain({
           {isWorkspaceRoute ? (
             <>
               <ChatRoute />
-              <div className={`relative h-full min-h-0 flex-1 ${OVERFLOW_CLIP}`}>
-                <ProjectSwitchIndicator />
-                {mountedProjectIds.map((projectId) => {
-                  const isActiveProject = projectId === activeTreeProjectId
-                  return (
-                    <ProjectTreeHost
-                      key={projectId}
-                      projectId={projectId}
-                      isActiveProject={isActiveProject}
-                      leafOverride={isActiveProject ? mobileActiveLeaf : null}
-                      onCloseTerminal={handleCloseTerminal}
-                      onRenameTerminal={renameTerminal}
-                      onCloseEditorTab={handleCloseEditorTab}
-                      onCloseTabs={handleCloseTabs}
-                      closingTerminalIds={closingTerminalIds}
-                    />
-                  )
-                })}
-              </div>
+              {groupWorkspaceId ? (
+                <div className={`relative h-full min-h-0 flex-1 ${OVERFLOW_CLIP}`}>
+                  <GroupChatPanel groupId={groupWorkspaceId} />
+                </div>
+              ) : (
+                <div className={`relative h-full min-h-0 flex-1 ${OVERFLOW_CLIP}`}>
+                  <ProjectSwitchIndicator />
+                  {mountedProjectIds.map((projectId) => {
+                    const isActiveProject = projectId === activeTreeProjectId
+                    return (
+                      <ProjectTreeHost
+                        key={projectId}
+                        projectId={projectId}
+                        isActiveProject={isActiveProject}
+                        leafOverride={isActiveProject ? mobileActiveLeaf : null}
+                        onCloseTerminal={handleCloseTerminal}
+                        onRenameTerminal={renameTerminal}
+                        onCloseEditorTab={handleCloseEditorTab}
+                        onCloseTabs={handleCloseTabs}
+                        closingTerminalIds={closingTerminalIds}
+                      />
+                    )
+                  })}
+                </div>
+              )}
             </>
           ) : (
             <div className={`relative min-h-0 flex-1 ${OVERFLOW_CLIP} bg-background`}>

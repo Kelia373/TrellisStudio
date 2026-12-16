@@ -29,19 +29,22 @@ export function _resetBotReturnProjectForTests(): void {
   returnProjectId = null
 }
 
-/** Whether a virtual bot workspace is the tree currently on screen. */
+/** Whether a virtual bot or group workspace is the tree currently on screen. */
 export function isBotWorkspaceOnScreen(): boolean {
-  return parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind === 'bot'
+  const kind = parseWorkspaceTarget(useWorkspaceStore.getState().activeProjectId).kind
+  return kind === 'bot' || kind === 'group'
 }
 
 /**
- * Leave the bot workspace (if one is on screen), restoring the real project's
- * parked tree. The bot's own tree stays parked under `bot:<slug>` so returning
- * to it keeps its tabs. Returns true when a bot workspace was active.
+ * Leave the bot or group workspace (if one is on screen), restoring the real
+ * project's parked tree. The virtual tree stays parked under its own id so
+ * returning to it keeps its tabs. Returns true when a virtual workspace was
+ * active.
  */
 export function leaveBotWorkspace(): boolean {
   const workspace = useWorkspaceStore.getState()
-  if (parseWorkspaceTarget(workspace.activeProjectId).kind !== 'bot') return false
+  const kind = parseWorkspaceTarget(workspace.activeProjectId).kind
+  if (kind !== 'bot' && kind !== 'group') return false
   const project = useProjectStore.getState()
   const known = (id: string | null | undefined): string | null =>
     id && project.projects.some((candidate) => candidate.id === id) ? id : null

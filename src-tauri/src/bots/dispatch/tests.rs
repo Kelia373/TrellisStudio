@@ -5,6 +5,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 use super::*;
+use crate::acp::session_persistence::BotSessionKind;
+use crate::bots::groups::{
+    CreateGroupRequest, GroupSenderKind, SendGroupMessageRequest,
+};
 use crate::bots::mail::SendMailRequest;
 use crate::bots::{Bots, SaveBotRequest};
 
@@ -44,7 +48,10 @@ fn request(to: &str, subject: &str, item_id: Option<&str>, thread_id: Option<&st
 #[derive(Default)]
 struct FakeState {
     opened: Vec<String>,
+    opened_turns: Vec<(String, String, BotSessionKind)>,
     started: Vec<String>,
+    prompts: Vec<String>,
+    replies: HashMap<String, String>,
     released: Vec<String>,
     archived: Vec<(String, String)>,
     fail_bots: HashSet<String>,
@@ -76,8 +83,7 @@ impl BotDriver for FakeDriver {
         &self,
         bot_slug: &str,
         _bot: &SessionPackage,
-        ref_id: &str,
-        _mail: &BotMail,
+        turn: &TurnRequest,
     ) -> Result<TaskSession, String> {
         let n = {
             let mut next = self.next.lock().unwrap();
@@ -86,13 +92,21 @@ impl BotDriver for FakeDriver {
             n
         };
         let mut state = self.state.lock().unwrap();
-        state.opened.push(format!("{bot_slug}:{ref_id}"));
+        state.opened.push(format!("{bot_slug}:{}", turn.ref_id));
+        state.opened_turns.push((
+            bot_slug.to_string(),
+            turn.ref_id.clone(),
+            turn.kind,
+        ));
         Ok(TaskSession {
             bot_slug: bot_slug.to_string(),
             agent_id: AgentId::new(),
             session_id: SessionId::new(format!("sess-{n}")),
-            cwd: "/tmp".to_string(),
-            ref_id: ref_id.to_string(),
+            cwd: turn
+                .worktree_path
+                .clone()
+                .unwrap_or_else(|| "/tmp".to_string()),
+            ref_id: turn.ref_id.clone(),
         })
     }
 
@@ -100,14 +114,15 @@ impl BotDriver for FakeDriver {
         &self,
         _session: &TaskSession,
         _bot: &SessionPackage,
-        mail: &BotMail,
+        turn: &TurnRequest,
     ) -> TurnOutcome {
         let gate = {
             let mut state = self.state.lock().unwrap();
-            state.started.push(mail.id.clone());
-            let blocked = state.block_bots.contains(&mail.to_bot_slug);
+            state.started.push(turn.job_id.clone());
+            state.prompts.push(turn.prompt.clone());
+            let blocked = state.block_bots.contains(&turn.bot_slug);
             let gate = if blocked {
-                Self::gate_for(&state, &mail.to_bot_slug)
+                Self::gate_for(&state, &turn.bot_slug)
             } else {
                 None
             };
@@ -118,12 +133,20 @@ impl BotDriver for FakeDriver {
                 gate.notified().await;
             }
         }
-        let state = self.state.lock().unwrap();
-        if state.fail_bots.contains(&mail.to_bot_slug) {
-            return TurnOutcome::Failed("boom".to_string());
-        }
+        let reply = {
+            let state = self.state.lock().unwrap();
+            if state.fail_bots.contains(&turn.bot_slug) {
+                return TurnOutcome::Failed("boom".to_string());
+            }
+            state
+                .replies
+                .get(&turn.bot_slug)
+                .cloned()
+                .unwrap_or_else(|| format!("reply from {}", turn.bot_slug))
+        };
         TurnOutcome::Completed {
             stop_reason: Some("end_turn".to_string()),
+            reply: Some(reply),
         }
     }
 
@@ -349,6 +372,9 @@ async fn hop_breaker_escalates_the_linked_item_to_needs_you() {
                 waiting_note: None,
                 pending_ask: None,
                 links: Vec::new(),
+                group_id: None,
+                worktree_path: None,
+                worktree_branch: None,
             },
             crate::bots::items::ItemAuthorKind::System,
             500,
@@ -390,6 +416,221 @@ async fn hop_breaker_escalates_the_linked_item_to_needs_you() {
     assert_eq!(stored.status, MailStatus::Nacked);
     assert_eq!(dispatch.queue_store().pending_count().unwrap(), 0);
     let _ = (second, _state);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_owner_message_wakes_only_mentioned_members_and_feeds_incrementally() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    let base = chrono::Utc::now().timestamp_millis() - 60_000;
+    let group = dispatch
+        .groups_store()
+        .create(
+            CreateGroupRequest {
+                name: "Review crew".to_string(),
+                slug: None,
+                description: String::new(),
+                bot_slugs: vec!["writer".to_string(), "ui".to_string()],
+                project_ids: Vec::new(),
+            },
+            base,
+        )
+        .unwrap();
+    let first = dispatch
+        .submit_group_message(
+            &group.id,
+            SendGroupMessageRequest {
+                body: "first @writer".to_string(),
+                mentions: Vec::new(),
+                item_id: None,
+            },
+            base,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    {
+        let state = state.lock().unwrap();
+        assert_eq!(state.started, vec![first.id.clone()]);
+        assert_eq!(state.opened_turns.len(), 1, "only the mentioned member is woken");
+        assert_eq!(state.opened_turns[0].0, "writer");
+        assert_eq!(state.opened_turns[0].1, format!("group:{}", group.id));
+        assert_eq!(state.opened_turns[0].2, BotSessionKind::Group);
+        assert!(state.prompts[0].contains("first @writer"));
+    }
+    let messages = dispatch.groups_store().messages(&group.id, None).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].sender_kind, GroupSenderKind::Bot);
+    assert_eq!(messages[1].sender_slug.as_deref(), Some("writer"));
+    assert_eq!(messages[1].body, "reply from writer");
+    let stored = dispatch.groups_store().get(&group.id).unwrap().unwrap();
+    let writer = stored
+        .members
+        .iter()
+        .find(|member| member.bot_slug == "writer")
+        .unwrap();
+    assert_eq!(
+        writer.last_seen_message_id.as_deref(),
+        Some(messages[1].id.as_str())
+    );
+    let ui = stored
+        .members
+        .iter()
+        .find(|member| member.bot_slug == "ui")
+        .unwrap();
+    assert!(ui.last_seen_message_id.is_none());
+    assert!(dispatch
+        .groups_store()
+        .incremental_feed(&group.id, "writer")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        dispatch
+            .groups_store()
+            .incremental_feed(&group.id, "ui")
+            .unwrap()
+            .len(),
+        2
+    );
+
+    dispatch
+        .submit_group_message(
+            &group.id,
+            SendGroupMessageRequest {
+                body: "second @writer".to_string(),
+                mentions: Vec::new(),
+                item_id: None,
+            },
+            base + 120_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let state = state.lock().unwrap();
+    assert_eq!(state.started.len(), 2);
+    assert_eq!(state.opened_turns.len(), 1, "group session is reused");
+    assert!(state.prompts[1].contains("second @writer"));
+    assert!(
+        !state.prompts[1].contains("first @writer"),
+        "feed is incremental since the member cursor"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_bot_mentions_chain_and_hop_breaker_escalates_to_needs_you() {
+    let config = DispatchConfig {
+        max_hops: 2,
+        ..DispatchConfig::default()
+    };
+    let (_dir, _root, state, dispatch) = setup(config, true);
+    {
+        let mut state = state.lock().unwrap();
+        state
+            .replies
+            .insert("writer".to_string(), "@reviewer take it".to_string());
+        state
+            .replies
+            .insert("reviewer".to_string(), "@writer back to you".to_string());
+    }
+    let group = dispatch
+        .groups_store()
+        .create(
+            CreateGroupRequest {
+                name: "Chain crew".to_string(),
+                slug: None,
+                description: String::new(),
+                bot_slugs: vec!["writer".to_string(), "reviewer".to_string()],
+                project_ids: Vec::new(),
+            },
+            500,
+        )
+        .unwrap();
+    dispatch
+        .submit_group_message(
+            &group.id,
+            SendGroupMessageRequest {
+                body: "@writer start".to_string(),
+                mentions: Vec::new(),
+                item_id: None,
+            },
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let state = state.lock().unwrap();
+    assert_eq!(state.started.len(), 2, "writer then reviewer, then hop breaker");
+    assert_eq!(state.opened_turns.len(), 2);
+    assert!(state
+        .opened_turns
+        .iter()
+        .all(|(_, ref_id, kind)| ref_id == &format!("group:{}", group.id)
+            && *kind == BotSessionKind::Group));
+    drop(state);
+
+    let messages = dispatch.groups_store().messages(&group.id, None).unwrap();
+    assert_eq!(messages.len(), 4, "owner, two bot replies, escalation system note");
+    assert_eq!(messages[1].sender_slug.as_deref(), Some("writer"));
+    assert_eq!(messages[1].mentions, vec!["reviewer".to_string()]);
+    assert_eq!(messages[2].sender_slug.as_deref(), Some("reviewer"));
+    assert_eq!(messages[2].mentions, vec!["writer".to_string()]);
+    assert_eq!(messages[3].sender_kind, GroupSenderKind::System);
+    assert!(messages[3].body.contains("escalated to owner"));
+
+    let items = crate::bots::items::BotItems::open(&_root).unwrap();
+    let group_items = items.list_by_group(&group.id).unwrap();
+    assert_eq!(group_items.len(), 1);
+    let item = &group_items[0];
+    assert_eq!(item.status, crate::bots::items::ItemStatus::NeedsYou);
+    assert_eq!(item.group_id.as_deref(), Some(group.id.as_str()));
+    assert_eq!(item.bot_slug, "reviewer");
+    assert!(item.title.contains("Chain crew"));
+    assert_eq!(messages[3].item_id.as_deref(), Some(item.id.as_str()));
+    let ask = item.pending_ask.as_ref().expect("escalation ask");
+    assert!(ask.question.contains("2 consecutive bot replies"));
+    assert_eq!(ask.options.len(), 2);
+    let stored = dispatch.groups_store().get(&group.id).unwrap().unwrap();
+    assert!(stored.members.iter().all(|member| {
+        member.last_seen_message_id.as_deref() == Some(messages[3].id.as_str())
+    }));
+    assert_eq!(dispatch.queue_store().pending_count().unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_failure_posts_a_system_note_and_advances_cursor() {
+    let (_dir, _root, state, dispatch) = setup(DispatchConfig::default(), true);
+    state.lock().unwrap().fail_bots.insert("writer".to_string());
+    let group = dispatch
+        .groups_store()
+        .create(
+            CreateGroupRequest {
+                name: "Failing crew".to_string(),
+                slug: None,
+                description: String::new(),
+                bot_slugs: vec!["writer".to_string()],
+                project_ids: Vec::new(),
+            },
+            500,
+        )
+        .unwrap();
+    dispatch
+        .submit_group_message(
+            &group.id,
+            SendGroupMessageRequest {
+                body: "@writer help".to_string(),
+                mentions: Vec::new(),
+                item_id: None,
+            },
+            1_000,
+        )
+        .unwrap();
+    dispatch.drain().await;
+    let messages = dispatch.groups_store().messages(&group.id, None).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].sender_kind, GroupSenderKind::System);
+    assert!(messages[1].body.contains("could not reply"));
+    assert!(messages[1].body.contains("boom"));
+    let stored = dispatch.groups_store().get(&group.id).unwrap().unwrap();
+    assert_eq!(
+        stored.members[0].last_seen_message_id.as_deref(),
+        Some(messages[1].id.as_str())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

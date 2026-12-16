@@ -116,7 +116,9 @@ export function ShellToolStrip({
   const hasRoot = Boolean(capabilities.cwd)
   // In SSH mode only Explorer works: it shows the remote file browser.
   const viewEnabled = (view: ShellLastColumnTab): boolean =>
-    sshOpen ? view === 'explorer' : hasRoot && capabilities.sideViews.includes(view)
+    sshOpen
+      ? view === 'explorer'
+      : (view === 'home' || hasRoot) && capabilities.sideViews.includes(view)
   const viewOpen = (view: ShellLastColumnTab): boolean =>
     panelVisible && (sshOpen ? view === 'explorer' : selected === view)
 

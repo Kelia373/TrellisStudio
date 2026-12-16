@@ -339,10 +339,13 @@
       "type": "string"
     },
     "BotsWatchDelta": {
-      "description": "A `bots` delta: a bot list change or a bot-owned file edit (`slug` names\nthe bot and `target` the file for a file change, when known).",
+      "description": "A `bots` delta: a bot list change, a bot-owned file edit, or a group chat\n/ group list change (`slug` names the bot, `target` the file, and\n`groupId` the collaborative group, when known).",
       "properties": {
         "event": {
           "$ref": "#/$defs/BotsWatchEvent"
+        },
+        "groupId": {
+          "type": "string"
         },
         "slug": {
           "type": "string"
@@ -356,7 +359,13 @@
     },
     "BotsWatchEvent": {
       "description": "The lightweight notification a `bots` delta carries.",
-      "enum": ["bots_changed", "bot_file_changed", "bot_items_changed"],
+      "enum": [
+        "bots_changed",
+        "bot_file_changed",
+        "bot_items_changed",
+        "bot_groups_changed",
+        "bot_group_changed"
+      ],
       "type": "string"
     },
     "BotsWatchState": {

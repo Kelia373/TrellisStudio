@@ -163,22 +163,31 @@ export type BotSessionKind = 'chat' | 'group' | 'task' | 'automation'
 export const BotSessionKindValues = ['chat', 'group', 'task', 'automation'] as const
 
 /**
- * A `bots` delta: a bot list change or a bot-owned file edit (`slug` names
- * the bot and `target` the file for a file change, when known).
+ * A `bots` delta: a bot list change, a bot-owned file edit, or a group chat
+ * / group list change (`slug` names the bot, `target` the file, and
+ * `groupId` the collaborative group, when known).
  */
 export type BotsWatchDelta = {
   event: BotsWatchEvent
+  groupId?: string
   slug?: string
   target?: string
 }
 
 /** The lightweight notification a `bots` delta carries. */
-export type BotsWatchEvent = 'bots_changed' | 'bot_file_changed' | 'bot_items_changed'
+export type BotsWatchEvent =
+  | 'bots_changed'
+  | 'bot_file_changed'
+  | 'bot_items_changed'
+  | 'bot_groups_changed'
+  | 'bot_group_changed'
 
 export const BotsWatchEventValues = [
   'bots_changed',
   'bot_file_changed',
-  'bot_items_changed'
+  'bot_items_changed',
+  'bot_groups_changed',
+  'bot_group_changed'
 ] as const
 
 /** `bots` watch state: the slugs currently known to the host. */

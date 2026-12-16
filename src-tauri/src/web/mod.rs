@@ -24,6 +24,7 @@ pub mod assets;
 pub mod auth;
 pub mod api_providers_api;
 pub mod bots_api;
+pub mod bot_groups_api;
 pub mod bot_items_api;
 pub mod bot_mail_api;
 pub mod automation_api;

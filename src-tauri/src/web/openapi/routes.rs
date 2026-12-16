@@ -535,6 +535,23 @@ pub static ROUTES: &[ApiRoute] = &[
         .ipc::<crate::bots::mail::BotMailThread>(),
     ApiRoute::get("/bots/{slug}/mail/{id}", Tag::Host, "One peer mail message")
         .ipc::<crate::bots::mail::BotMail>(),
+    ApiRoute::get("/bots/groups", Tag::Host, "List collaborative bot groups")
+        .ipc::<Vec<crate::bots::groups::BotGroup>>(),
+    ApiRoute::post("/bots/groups", Tag::Host, "Create a collaborative bot group")
+        .json::<crate::bots::groups::CreateGroupRequest>()
+        .ipc::<crate::bots::groups::BotGroup>(),
+    ApiRoute::get("/bots/groups/{id}", Tag::Host, "One group with aggregate items and messages")
+        .ipc::<crate::bots::groups::BotGroupHome>(),
+    ApiRoute::post("/bots/groups/{id}", Tag::Host, "Update a group name, members or mounted projects")
+        .json::<crate::bots::groups::UpdateGroupRequest>()
+        .ipc::<crate::bots::groups::BotGroup>(),
+    ApiRoute::delete("/bots/groups/{id}", Tag::Host, "Delete a collaborative bot group")
+        .ipc::<bool>(),
+    ApiRoute::post("/bots/groups/{id}/messages", Tag::Host, "Send an owner group message and wake mentioned members")
+        .json::<crate::bots::groups::SendGroupMessageRequest>()
+        .ipc::<crate::bots::groups::BotGroupMessage>(),
+    ApiRoute::get("/bots/groups/{id}/items", Tag::Host, "Aggregate items across a group's member bots")
+        .ipc::<Vec<crate::bots::items::BotItem>>(),
     ApiRoute::post("/mcp-servers/oauth/start", Tag::McpServers, "Start an MCP OAuth flow")
         .json::<OAuthStartRequest>()
         .ipc::<OAuthStartResponse>(),

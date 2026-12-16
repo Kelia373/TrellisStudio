@@ -46,6 +46,37 @@ impl DispatchStatus {
     }
 }
 
+/// What a queue row wakes: a peer-mail message or a group-chat message.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchKind {
+    #[default]
+    Mail,
+    Group,
+}
+
+impl DispatchKind {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mail => "mail",
+            Self::Group => "group",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, MailError> {
+        match value {
+            "mail" => Ok(Self::Mail),
+            "group" => Ok(Self::Group),
+            other => Err(MailError::InvalidInput(format!(
+                "unknown dispatch kind {other:?}"
+            ))),
+        }
+    }
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -56,6 +87,8 @@ pub struct DispatchQueueEntry {
     pub target_bot_slug: String,
     pub priority: i64,
     pub status: DispatchStatus,
+    #[serde(default)]
+    pub kind: DispatchKind,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -89,13 +122,24 @@ impl DispatchStore {
         priority: i64,
         now_ms: i64,
     ) -> Result<DispatchQueueEntry, MailError> {
+        self.enqueue_job(DispatchKind::Mail, mail_id, target_bot_slug, priority, now_ms)
+    }
+
+    pub fn enqueue_job(
+        &self,
+        kind: DispatchKind,
+        source_id: &str,
+        target_bot_slug: &str,
+        priority: i64,
+        now_ms: i64,
+    ) -> Result<DispatchQueueEntry, MailError> {
         let id = Uuid::new_v4().to_string();
         let conn = self.conn()?;
         conn.execute(
             "INSERT INTO bot_dispatch_queue (id, mail_id, target_bot_slug, priority, status,
-                created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?5)",
-            params![id, mail_id, target_bot_slug, priority, now_ms],
+                kind, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?6)",
+            params![id, source_id, target_bot_slug, priority, kind.as_str(), now_ms],
         )?;
         drop(conn);
         self.get(&id)?
@@ -195,6 +239,7 @@ fn read_entry(row: &Row<'_>) -> rusqlite::Result<Result<DispatchQueueEntry, Mail
     let target_bot_slug: String = row.get("target_bot_slug")?;
     let priority: i64 = row.get("priority")?;
     let status: String = row.get("status")?;
+    let kind: String = row.get("kind").unwrap_or_else(|_| "mail".to_string());
     let created_at: i64 = row.get("created_at")?;
     let updated_at: i64 = row.get("updated_at")?;
     Ok((|| {
@@ -204,6 +249,7 @@ fn read_entry(row: &Row<'_>) -> rusqlite::Result<Result<DispatchQueueEntry, Mail
             target_bot_slug,
             priority,
             status: DispatchStatus::parse(&status)?,
+            kind: DispatchKind::parse(&kind)?,
             created_at,
             updated_at,
         })

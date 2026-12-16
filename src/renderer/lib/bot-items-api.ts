@@ -47,6 +47,9 @@ export interface BotItem {
   groupId?: string | null
   parentItemId?: number | null
   lockedBotSlug?: string | null
+  /** Managed worktree bound to this item while it is open. */
+  worktreePath?: string | null
+  worktreeBranch?: string | null
 }
 
 export interface BotItemEvent {

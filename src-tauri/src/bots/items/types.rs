@@ -206,6 +206,11 @@ pub struct BotItem {
     pub parent_item_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_bot_slug: Option<String>,
+    /// Managed worktree bound to this item when a bot executes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 /// One immutable audit event against an item.
@@ -251,6 +256,12 @@ pub struct CreateItemRequest {
     pub pending_ask: Option<ItemAsk>,
     #[serde(default)]
     pub links: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 /// Body for changing status.
@@ -264,6 +275,12 @@ pub struct SetStatusRequest {
     pub waiting_note: Option<String>,
     #[serde(default)]
     pub pending_ask: Option<ItemAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 /// Body for answering a structured ask. When `optionIndex` is present the

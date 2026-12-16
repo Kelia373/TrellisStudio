@@ -1,9 +1,14 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useMemo } from 'react'
 import { BotChatsPanel } from '@/components/bots/BotChatsPanel'
 import { BotConnectorsPanel } from '@/components/bots/BotConnectorsPanel'
 import { BotHomePanel } from '@/components/bots/BotHomePanel'
+import { GroupHomePanel } from '@/components/bots/GroupHomePanel'
+import { PANEL_FIELD_CLASS } from '@/components/ui/panel-styles'
 import { ShellSkeleton } from '@/layouts/workspace-layout/ShellSkeleton'
+import { cn } from '@/lib/utils'
 import { parseWorkspaceTarget, resolveWorkspaceCapabilities } from '@/lib/workspace-target'
+import { useBotGroupsStore } from '@/stores/bot-groups-store'
+import { useProjects } from '@/stores/project-store'
 import { useColumnTab } from '@/stores/shell-layout-store'
 import type { Project } from '@/types/project'
 import { ChangesPanel } from './ChangesPanel'
@@ -38,18 +43,68 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
   const projectId = activeProject.id
   const target = parseWorkspaceTarget(projectId)
   const botSlug = target.kind === 'bot' ? target.slug : null
-  const capabilities = resolveWorkspaceCapabilities(target, { project: activeProject })
+  const groupId = target.kind === 'group' ? target.groupId : null
+  const group = useBotGroupsStore((state) =>
+    groupId
+      ? (state.groups.find((item) => item.id === groupId) ?? state.homesByGroup[groupId]?.group)
+      : undefined
+  )
+  const selectedGroupProjectId = useBotGroupsStore((state) =>
+    groupId ? state.selectedProjectByGroup[groupId] : undefined
+  )
+  const selectGroupProject = useBotGroupsStore((state) => state.selectGroupProject)
+  const projects = useProjects()
+  const capabilities = resolveWorkspaceCapabilities(target, { project: activeProject, group })
   const { cwd } = useColumnWorkingCopy(activeProject)
   // A view that does not exist in this workspace (Git/GitHub in a bot, or a
   // bot-only view in a project) resolves to Explorer instead of a blank panel.
   const selected = useColumnTab(projectId)
+  const mountedGroupProjects = useMemo(() => {
+    if (!group) return []
+    return group.projectIds
+      .map((id) => projects.find((project) => project.id === id))
+      .filter((project): project is Project => Boolean(project))
+  }, [group, projects])
+  const activeGroupRepoId =
+    group && selectedGroupProjectId && group.projectIds.includes(selectedGroupProjectId)
+      ? selectedGroupProjectId
+      : (group?.projectIds[0] ?? '')
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col" data-view={selected}>
       {selected === 'explorer' && (
-        <Suspense fallback={<ShellSkeleton />}>
-          <FileExplorer />
-        </Suspense>
+        <div className="flex h-full min-h-0 w-full flex-col">
+          {group ? (
+            <div
+              data-testid="group-project-switcher"
+              className="flex shrink-0 items-center gap-2 border-b-[0.5px] border-border px-3 py-1.5"
+            >
+              <span className="shrink-0 text-2xs text-muted-foreground">Mounted repo</span>
+              <select
+                aria-label="Mounted project repository"
+                value={activeGroupRepoId}
+                onChange={(event) => selectGroupProject(group.id, event.target.value)}
+                disabled={mountedGroupProjects.length === 0}
+                className={cn(PANEL_FIELD_CLASS, 'h-7 min-w-0 flex-1 px-2')}
+              >
+                {mountedGroupProjects.length === 0 ? (
+                  <option value="">No mounted projects</option>
+                ) : (
+                  mountedGroupProjects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          ) : null}
+          <div className="min-h-0 flex-1">
+            <Suspense fallback={<ShellSkeleton />}>
+              <FileExplorer />
+            </Suspense>
+          </div>
+        </div>
       )}
       {selected === 'changes' && capabilities.sideViews.includes('changes') && (
         <ChangesPanel cwd={cwd} isVisible />
@@ -69,6 +124,9 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
       )}
       {selected === 'home' && botSlug && capabilities.sideViews.includes('home') && (
         <BotHomePanel botSlug={botSlug} />
+      )}
+      {selected === 'home' && groupId && capabilities.sideViews.includes('home') && (
+        <GroupHomePanel groupId={groupId} />
       )}
       {selected === 'connectors' && botSlug && capabilities.sideViews.includes('connectors') && (
         <BotConnectorsPanel botSlug={botSlug} />

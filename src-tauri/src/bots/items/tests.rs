@@ -36,6 +36,9 @@ fn request(title: &str) -> CreateItemRequest {
         waiting_note: None,
         pending_ask: None,
         links: Vec::new(),
+        group_id: None,
+        worktree_path: None,
+        worktree_branch: None,
     }
 }
 
@@ -59,7 +62,7 @@ fn schema_upgrades_cleanly_and_reopens() {
         .unwrap()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(reopened.list("arch", None).unwrap().len(), 1);
     let db = rusqlite::Connection::open(&path).unwrap();
     let mut stmt = db.prepare("PRAGMA table_info(bot_item)").unwrap();
@@ -103,6 +106,26 @@ fn schema_upgrades_cleanly_and_reopens() {
         )
         .unwrap();
     assert_eq!(queue_exists, "bot_dispatch_queue");
+    for reserved in ["worktree_path", "worktree_branch"] {
+        assert!(columns.iter().any(|column| column == reserved), "missing {reserved}");
+    }
+    let mut queue_columns = db.prepare("PRAGMA table_info(bot_dispatch_queue)").unwrap();
+    let queue_names: Vec<String> = queue_columns
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect();
+    assert!(queue_names.iter().any(|name| name == "kind"));
+    for table in ["bot_group", "bot_group_member", "bot_group_message"] {
+        let found: String = db
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, table);
+    }
 }
 
 #[test]
@@ -135,6 +158,9 @@ fn create_list_comment_and_state_machine() {
                 status: ItemStatus::InProgress,
                 waiting_note: None,
                 pending_ask: None,
+                group_id: None,
+                worktree_path: None,
+                worktree_branch: None,
             },
             ItemAuthorKind::Bot,
             1_200,
@@ -158,6 +184,9 @@ fn create_list_comment_and_state_machine() {
             status: ItemStatus::Planned,
             waiting_note: None,
             pending_ask: None,
+            group_id: None,
+            worktree_path: None,
+            worktree_branch: None,
         },
         ItemAuthorKind::Owner,
         1_400,

@@ -145,6 +145,26 @@ pub fn publish_bot_items_changed(relay: &WsRelaySink, slug: &str) {
     publish_bot_delta(relay, "bot_items_changed", Some(slug), None);
 }
 
+/// The group list changed (create, update or delete): tell every `bots`
+/// watcher to refetch the Groups section.
+pub fn publish_bot_groups_changed(relay: &WsRelaySink, group_id: Option<&str>) {
+    relay.watches().publish(WatchKind::Bots, "", || {
+        let mut delta = json!({ "event": "bot_groups_changed" });
+        if let Some(group_id) = group_id {
+            delta["groupId"] = json!(group_id);
+        }
+        delta
+    });
+}
+
+/// One group changed (a message was appended, a reply landed or its aggregate
+/// items changed): tell every `bots` watcher so the group chat and Home refresh.
+pub fn publish_bot_group_changed(relay: &WsRelaySink, group_id: &str) {
+    relay.watches().publish(WatchKind::Bots, "", || {
+        json!({ "event": "bot_group_changed", "groupId": group_id })
+    });
+}
+
 /// A bot-owned file was rewritten (an editor save or `bot_memory_save/forget`):
 /// tell every `bots` watcher so the visible list and editors refresh.
 pub fn publish_bot_file_changed(relay: &WsRelaySink, slug: &str, target: &str) {
