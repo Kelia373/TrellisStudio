@@ -117,6 +117,8 @@ pub struct WriteBotFileRequest {
     pub slug: String,
     pub target: String,
     pub content: String,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 /// Write one of a bot's files (or the shared profile, with an empty slug).
@@ -126,7 +128,12 @@ pub async fn bots_file_write(
     request: WriteBotFileRequest,
 ) -> Result<BotFile, String> {
     bots(&data)
-        .write_file(&request.slug, &request.target, &request.content)
+        .write_file_checked(
+            &request.slug,
+            &request.target,
+            &request.content,
+            request.expected_revision.as_deref(),
+        )
         .map_err(|error| error.to_string())
 }
 

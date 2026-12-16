@@ -122,6 +122,39 @@ describe('BotsSection', () => {
     expect(api.writeBotFile).toHaveBeenCalledWith('dev', 'MEMORY.md', '2026-12-13 a fact')
   })
 
+  it('passes each file revision back when saving SOUL.md and MEMORY.md', async () => {
+    api.listBots.mockResolvedValue({ ok: true, data: [DEV] })
+    api.readBotFile.mockImplementation(async (_slug: string, target: string) => ({
+      ok: true,
+      data: {
+        target,
+        content: target === 'SOUL.md' ? '# Role' : '2026-12-13 a fact',
+        exists: true,
+        bytes: 10,
+        revision: target === 'SOUL.md' ? 'rev-soul' : 'rev-memory'
+      }
+    }))
+    api.writeBotFile.mockResolvedValue({
+      ok: true,
+      data: { target: 'SOUL.md', content: '', exists: true, bytes: 0, revision: 'rev-next' }
+    })
+
+    render(<BotsSection />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Dev files' }))
+    const soul = (await screen.findByLabelText('SOUL.md')) as HTMLTextAreaElement
+    fireEvent.change(soul, { target: { value: '# Role\n\nEdited.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(api.writeBotFile).toHaveBeenCalledTimes(2))
+    expect(api.writeBotFile).toHaveBeenCalledWith('dev', 'SOUL.md', '# Role\n\nEdited.', 'rev-soul')
+    expect(api.writeBotFile).toHaveBeenCalledWith(
+      'dev',
+      'MEMORY.md',
+      '2026-12-13 a fact',
+      'rev-memory'
+    )
+  })
+
   it('shows the compiled package as the session would carry it', async () => {
     api.listBots.mockResolvedValue({ ok: true, data: [DEV] })
     api.previewBot.mockResolvedValue({

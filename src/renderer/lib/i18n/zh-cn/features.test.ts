@@ -45,6 +45,9 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('Pause bot')).toBe('暂停机器人')
     expect(translateZhCn('Resume bot')).toBe('恢复机器人')
     expect(translateZhCn('Paused')).toBe('已暂停')
+    expect(translateZhCn('The file was updated on disk. Refresh it before saving again.')).toBe(
+      '文件已被更新，请刷新后再保存'
+    )
     expect(translateZhCn('Scheduled and event-driven runs for this bot will appear here.')).toBe(
       '此 Bot 的定时与事件触发运行会显示在这里。'
     )

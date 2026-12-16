@@ -136,6 +136,43 @@ describe('BotSettingsModal (full-window)', () => {
     expect(api.saveBot.mock.calls[0][0]).toMatchObject({ slug: 'dev', enabled: false })
   })
 
+  it('shows unsaved Markdown edits in the shared footer and sends the read revision back', async () => {
+    api.readBotFile.mockImplementation(async (_slug: string, target: string) => ({
+      ok: true,
+      data: {
+        target,
+        content: target === 'SOUL.md' ? '# Soul' : '',
+        exists: true,
+        bytes: 6,
+        revision: target === 'SOUL.md' ? 'rev-soul' : 'rev-empty'
+      }
+    }))
+    api.writeBotFile.mockResolvedValue({
+      ok: true,
+      data: {
+        target: 'SOUL.md',
+        content: '# Soul edited',
+        exists: true,
+        bytes: 12,
+        revision: 'rev-next'
+      }
+    })
+
+    render(<BotSettingsModal />)
+    await screen.findByText('C:/data/bots/dev')
+    fireEvent.click(screen.getByRole('button', { name: 'Soul' }))
+    const soul = (await screen.findByRole('textbox', { name: 'SOUL.md' })) as HTMLTextAreaElement
+    expect(soul.value).toBe('# Soul')
+
+    fireEvent.change(soul, { target: { value: '# Soul edited' } })
+    expect(await screen.findByText('Unsaved changes')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(api.writeBotFile).toHaveBeenCalledTimes(2))
+    expect(api.writeBotFile).toHaveBeenCalledWith('dev', 'SOUL.md', '# Soul edited', 'rev-soul')
+    expect(api.writeBotFile).toHaveBeenCalledWith('dev', 'USER.md', '', 'rev-empty')
+  })
+
   it('supports Soul injection preview, Memory topics, Tools/Skills, Connectors honest state, and deletion', async () => {
     render(<BotSettingsModal />)
 

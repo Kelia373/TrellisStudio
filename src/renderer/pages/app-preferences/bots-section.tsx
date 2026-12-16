@@ -40,6 +40,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { type ApiProviderView, listApiProviders, PROVIDER_KIND_LABEL } from '@/lib/api-providers'
 import { pruneBotDerivedConfigs } from '@/lib/bot-derived-configs'
 import {
+  BOT_FILE_CONFLICT_CODE,
   BOT_FILE_TARGETS,
   type BotView,
   botSummary,
@@ -622,6 +623,8 @@ function ManifestDialog({
 function FilesDialog({ bot, onClose }: { bot: BotView; onClose: () => void }): React.JSX.Element {
   const [soul, setSoul] = useState('')
   const [memory, setMemory] = useState('')
+  const [soulRevision, setSoulRevision] = useState<string | undefined>(undefined)
+  const [memoryRevision, setMemoryRevision] = useState<string | undefined>(undefined)
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -634,6 +637,8 @@ function FilesDialog({ bot, onClose }: { bot: BotView; onClose: () => void }): R
       if (!alive) return
       setSoul(soulFile.data?.content ?? '')
       setMemory(memoryFile.data?.content ?? '')
+      setSoulRevision(soulFile.data?.revision)
+      setMemoryRevision(memoryFile.data?.revision)
       setLoaded(true)
     })
     return () => {
@@ -644,16 +649,27 @@ function FilesDialog({ bot, onClose }: { bot: BotView; onClose: () => void }): R
   const save = async (): Promise<void> => {
     setSaving(true)
     const [soulOutcome, memoryOutcome] = await Promise.all([
-      writeBotFile(bot.slug, BOT_FILE_TARGETS.soul, soul),
-      writeBotFile(bot.slug, BOT_FILE_TARGETS.memory, memory)
+      soulRevision
+        ? writeBotFile(bot.slug, BOT_FILE_TARGETS.soul, soul, soulRevision)
+        : writeBotFile(bot.slug, BOT_FILE_TARGETS.soul, soul),
+      memoryRevision
+        ? writeBotFile(bot.slug, BOT_FILE_TARGETS.memory, memory, memoryRevision)
+        : writeBotFile(bot.slug, BOT_FILE_TARGETS.memory, memory)
     ])
     setSaving(false)
     if (!soulOutcome.ok || !memoryOutcome.ok) {
-      toast.error('Could not save the bot files', {
-        description: soulOutcome.message ?? memoryOutcome.message
-      })
+      const failure = soulOutcome.ok ? memoryOutcome : soulOutcome
+      if (failure.code === BOT_FILE_CONFLICT_CODE) {
+        toast.error('The file was updated on disk. Refresh it before saving again.')
+      } else {
+        toast.error('Could not save the bot files', {
+          description: soulOutcome.message ?? memoryOutcome.message
+        })
+      }
       return
     }
+    setSoulRevision(soulOutcome.data?.revision)
+    setMemoryRevision(memoryOutcome.data?.revision)
     toast.success(`Saved ${bot.name}`)
     onClose()
   }

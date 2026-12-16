@@ -273,6 +273,50 @@ fn a_file_is_written_and_read_back_through_the_service() {
 }
 
 #[test]
+fn a_stale_file_revision_is_refused_without_overwriting_the_disk_change() {
+    let (dir, bots) = fixture();
+    bots.save(request("Dev")).unwrap();
+    let dev = dir.path().join("bots/dev");
+
+    let soul = bots.read_file("dev", "SOUL.md").unwrap();
+    assert_eq!(soul.revision.len(), 64, "SOUL.md carries its sha256 revision");
+    let written = bots
+        .write_file_checked("dev", "SOUL.md", "edited", Some(&soul.revision))
+        .unwrap();
+    assert_ne!(written.revision, soul.revision);
+    assert_eq!(
+        bots.read_file("dev", "SOUL.md").unwrap().content,
+        "edited"
+    );
+
+    // An agent memory write changes MEMORY.md behind the editor's back.
+    let memory = bots.read_file("dev", "MEMORY.md").unwrap();
+    fs::write(dev.join("MEMORY.md"), "2026-12-15 agent note\n").unwrap();
+    let error = bots
+        .write_file_checked("dev", "MEMORY.md", "stale editor body", Some(&memory.revision))
+        .unwrap_err();
+    assert_eq!(error.code(), "BOT_FILE_CONFLICT");
+    assert_eq!(
+        fs::read_to_string(dev.join("MEMORY.md")).unwrap(),
+        "2026-12-15 agent note\n",
+        "the fresh agent memory survives a stale save"
+    );
+
+    // A missing topic file reports the absent revision and accepts it once.
+    let missing = bots.read_file("dev", "memory/fresh.md").unwrap();
+    assert!(!missing.exists);
+    assert_eq!(missing.revision, "absent");
+    let created = bots
+        .write_file_checked("dev", "memory/fresh.md", "first note", Some(&missing.revision))
+        .unwrap();
+    assert_eq!(created.revision.len(), 64);
+    assert_eq!(
+        bots.read_file("dev", "memory/fresh.md").unwrap().content,
+        "first note"
+    );
+}
+
+#[test]
 fn the_shared_profile_lives_beside_the_bots_and_ignores_the_slug() {
     let (dir, bots) = fixture();
 

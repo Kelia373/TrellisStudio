@@ -694,11 +694,20 @@ export const webServerBots = {
       `/bots/${encodeURIComponent(slug)}/file?target=${encodeURIComponent(target)}`
     )
   },
-  writeFile(slug: string, target: string, content: string): Promise<IpcResult<BotFile>> {
+  writeFile(
+    slug: string,
+    target: string,
+    content: string,
+    expectedRevision?: string
+  ): Promise<IpcResult<BotFile>> {
     if (target === 'USER.md') {
       return postJson<BotFile>('/bots/profile', { content })
     }
-    return postJson<BotFile>(`/bots/${encodeURIComponent(slug)}/file`, { target, content })
+    return postJson<BotFile>(`/bots/${encodeURIComponent(slug)}/file`, {
+      target,
+      content,
+      ...(expectedRevision !== undefined ? { expectedRevision } : {})
+    })
   },
   openFolder(slug: string): Promise<IpcResult<string>> {
     return postJson<string>(`/bots/${encodeURIComponent(slug)}/open-folder`, {})

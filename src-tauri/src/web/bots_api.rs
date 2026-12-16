@@ -14,6 +14,8 @@ use std::net::SocketAddr;
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, Path as RoutePath, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
@@ -38,6 +40,9 @@ pub struct BotFileQuery {
 pub struct WriteBotFileRequest {
     pub target: String,
     pub content: String,
+    /// The `revision` the caller read; a mismatch answers 409 BOT_FILE_CONFLICT.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 /// The preview body.
@@ -223,24 +228,43 @@ pub async fn write_file(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     RoutePath(slug): RoutePath<String>,
     body: Bytes,
-) -> Json<IpcBody<BotFile>> {
+) -> Response {
     if let Some(forbidden) = check_local_only::<BotFile>(
         peer,
         state.allow_remote_writes,
         state.shared_live_writes_denied,
         "/bots/:slug/file",
     ) {
-        return Json(forbidden);
+        return (StatusCode::OK, Json(forbidden)).into_response();
     }
     let request: WriteBotFileRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
-        Err(_) => return Json(IpcBody::err("Malformed bot request", "BOT_INVALID_INPUT")),
+        Err(_) => {
+            return (
+                StatusCode::OK,
+                Json(IpcBody::<BotFile>::err(
+                    "Malformed bot request",
+                    "BOT_INVALID_INPUT",
+                )),
+            )
+                .into_response()
+        }
     };
     match with_bots(&state, |bots| {
-        bots.write_file(&slug, &request.target, &request.content)
+        bots.write_file_checked(
+            &slug,
+            &request.target,
+            &request.content,
+            request.expected_revision.as_deref(),
+        )
     }) {
-        Ok(file) => Json(IpcBody::ok(file)),
-        Err(error) => refused(error),
+        Ok(file) => (StatusCode::OK, Json(IpcBody::ok(file))).into_response(),
+        Err((detail, "BOT_FILE_CONFLICT")) => (
+            StatusCode::CONFLICT,
+            Json(IpcBody::<BotFile>::err(detail, "BOT_FILE_CONFLICT")),
+        )
+            .into_response(),
+        Err(error) => (StatusCode::OK, refused::<BotFile>(error)).into_response(),
     }
 }
 

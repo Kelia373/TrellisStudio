@@ -104,6 +104,8 @@ pub enum BotError {
     FileNotAllowed(String),
     /// The file is larger than [`MAX_FILE_BYTES`].
     TooLarge,
+    /// A file write carried an expected revision that no longer matches disk.
+    Conflict(String),
     Io(String),
 }
 
@@ -118,6 +120,7 @@ impl BotError {
             Self::InvalidInput(_) => "BOT_INVALID_INPUT",
             Self::FileNotAllowed(_) => "BOT_FILE_NOT_ALLOWED",
             Self::TooLarge => "BOT_FILE_TOO_LARGE",
+            Self::Conflict(_) => "BOT_FILE_CONFLICT",
             Self::Io(_) => "BOT_IO_FAILED",
         }
     }
@@ -134,6 +137,7 @@ impl BotError {
             Self::InvalidInput(detail) => detail.clone(),
             Self::FileNotAllowed(target) => format!("{target} is not a file a bot has"),
             Self::TooLarge => format!("a bot file may hold at most {MAX_FILE_BYTES} bytes"),
+            Self::Conflict(detail) => detail.clone(),
             Self::Io(detail) => detail.clone(),
         }
     }
@@ -331,17 +335,30 @@ impl Bots {
 
     /// Write one of a bot's files, atomically. `USER.md` ignores `slug`.
     pub fn write_file(&self, slug: &str, target: &str, content: &str) -> Result<BotFile, BotError> {
+        self.write_file_checked(slug, target, content, None)
+    }
+
+    /// Write one of a bot's files only when `expected_revision` is still the
+    /// current revision fingerprint (`None` keeps the old unconditional write).
+    /// A mismatch is [`BotError::Conflict`] and leaves the file unchanged.
+    pub fn write_file_checked(
+        &self,
+        slug: &str,
+        target: &str,
+        content: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<BotFile, BotError> {
         let target = FileTarget::parse(target)?;
         if target.is_global() {
             fs::create_dir_all(&self.root)?;
-            return files::write(&self.root, &target, content);
+            return files::write_checked(&self.root, &target, content, expected_revision);
         }
         let slug = BotSlug::parse(slug.trim())?;
         let dir = self.dir(&slug);
         if !dir.is_dir() {
             return Err(BotError::NotFound(slug.to_string()));
         }
-        let written = files::write(&dir, &target, content)?;
+        let written = files::write_checked(&dir, &target, content, expected_revision)?;
         log::info!(
             "[bots] wrote {} ({} bytes) for {slug}",
             written.target,
