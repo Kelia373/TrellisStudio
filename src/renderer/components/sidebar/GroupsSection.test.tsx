@@ -80,6 +80,9 @@ describe('GroupsSection', () => {
       enterGroupWorkspace
     })
     renderSection()
+    expect(screen.getByRole('heading', { name: 'Bot Groups' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New bot group' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New group' })).toBeNull()
     expect(screen.getByTestId('group-item-g1')).toBeInTheDocument()
     expect(screen.getByTestId('group-unread-g1')).toHaveTextContent('1')
     expect(screen.getByTestId('group-needs-you-g1')).toHaveTextContent('1')

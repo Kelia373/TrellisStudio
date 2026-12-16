@@ -92,7 +92,7 @@ export function GroupFormDialog({
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{mode === 'edit' ? 'Group settings' : 'New group'}</DialogTitle>
+          <DialogTitle>{mode === 'edit' ? 'Group settings' : 'New bot group'}</DialogTitle>
           <DialogDescription>
             Members collaborate in one durable chat; only mentioned bots are woken.
           </DialogDescription>

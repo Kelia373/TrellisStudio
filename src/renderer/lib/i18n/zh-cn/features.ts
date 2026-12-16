@@ -420,5 +420,18 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   '1 routine run': '1 次例行运行',
   'Approval needed': '需要批准',
   Allow: '允许',
-  Deny: '拒绝'
+  Deny: '拒绝',
+
+  // PR-9B group chat workspaces
+  'Bot Groups': 'Bot 小组',
+  'New bot group': '新建 Bot 小组',
+  'Group settings': '小组设置',
+  'No groups yet.': '还没有小组。',
+  'Message the group… mention @BotName or @slug to wake a member':
+    '给小组发消息…提及 @BotName 或 @slug 以唤醒成员',
+  'Only mentioned bots are woken; they read messages since their last reply.':
+    '仅被提及的 Bot 会被唤醒；它们会读取上次回复之后的消息。',
+  'No messages yet.': '还没有消息。',
+  'Mention a bot with @BotName or @slug to start a group turn.':
+    '提及 @BotName 或 @slug 来发起小组对话。'
 }

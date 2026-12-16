@@ -54,8 +54,9 @@ export function GroupsSection(): React.JSX.Element | null {
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
+          aria-label="Bot Groups"
           aria-expanded={open}
-          aria-controls={open ? 'group-tree' : undefined}
+          aria-controls={open ? 'bot-group-tree' : undefined}
           className={cn(
             'flex min-w-0 flex-1 items-center gap-1 rounded text-left whitespace-nowrap text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground',
             FOCUS_RING_CLASS
@@ -66,14 +67,14 @@ export function GroupsSection(): React.JSX.Element | null {
           ) : (
             <ChevronRight size={14} aria-hidden="true" />
           )}
-          <h3 className="label-panel min-w-0 truncate">Groups</h3>
+          <h3 className="label-panel min-w-0 truncate">Bot Groups</h3>
         </button>
         <span className="flex items-center">
-          <RailTooltip label="New group">
+          <RailTooltip label="New bot group">
             <button
               type="button"
               className={RAIL_SECTION_BUTTON_CLASS}
-              aria-label="New group"
+              aria-label="New bot group"
               onClick={() => setCreateOpen(true)}
             >
               <Plus size={12} />
@@ -83,7 +84,7 @@ export function GroupsSection(): React.JSX.Element | null {
       </div>
 
       {open ? (
-        <div id="group-tree" className="flex flex-col gap-0.5 pb-1">
+        <div id="bot-group-tree" className="flex flex-col gap-0.5 pb-1">
           {groups.length === 0 ? (
             <p className="px-3 pb-1 text-xs text-muted-foreground">No groups yet.</p>
           ) : (
