@@ -168,9 +168,13 @@ export type BotsWatchDelta = {
 }
 
 /** The lightweight notification a `bots` delta carries. */
-export type BotsWatchEvent = 'bots_changed' | 'bot_file_changed'
+export type BotsWatchEvent = 'bots_changed' | 'bot_file_changed' | 'bot_items_changed'
 
-export const BotsWatchEventValues = ['bots_changed', 'bot_file_changed'] as const
+export const BotsWatchEventValues = [
+  'bots_changed',
+  'bot_file_changed',
+  'bot_items_changed'
+] as const
 
 /** `bots` watch state: the slugs currently known to the host. */
 export type BotsWatchState = {

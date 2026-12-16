@@ -479,3 +479,82 @@ async fn deleting_an_automation_cancels_its_parked_approval() {
         Ok(false)
     );
 }
+
+#[test]
+fn bot_bound_create_validates_caps_and_lists_by_bot() {
+    let te = test_engine(
+        std::env::temp_dir(),
+        Arc::new(MemoryVault::default()),
+        HttpConfig::default(),
+    );
+    let service = AutomationService::new(te.engine, no_history());
+    let created = service
+        .create_with_bot("bot:arch", "Triage", Some("arch"), Some(20), Some(600_000))
+        .unwrap();
+    assert_eq!(created.bot_slug.as_deref(), Some("arch"));
+    assert_eq!(created.max_turns, Some(20));
+    assert_eq!(created.timeout_ms, Some(600_000));
+    assert_eq!(service.list_bot("arch").unwrap().len(), 1);
+    assert!(service.list_project("bot:arch", Some("arch")).unwrap().len() == 1);
+    assert!(service
+        .list_project("bot:arch", Some("other"))
+        .unwrap()
+        .is_empty());
+    assert!(service
+        .create_with_bot("bot:arch", "Bad", Some("arch"), Some(0), None)
+        .is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_bot_blocks_manual_and_scheduled_automation_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let bots = crate::bots::Bots::new(&root);
+    let request = |slug: Option<String>, enabled: bool| crate::bots::SaveBotRequest {
+        slug,
+        name: "Arch".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        extra_args: Vec::new(),
+        default_working_dir: None,
+        enabled,
+    };
+    bots.save(request(None, true)).unwrap();
+    let te = test_engine(root, Arc::new(MemoryVault::default()), HttpConfig::default());
+    let service = AutomationService::new(te.engine.clone(), no_history());
+    let created = service
+        .create_with_bot("bot:arch", "Triage", Some("arch"), Some(20), None)
+        .unwrap();
+    service
+        .apply_ops(
+            &created.id,
+            1,
+            &ops(json!([
+                { "op": "add_node", "node": { "id": "shape", "label": "Shape",
+                  "spec": { "kind": "transform", "fields": [] } } },
+                { "op": "connect", "edge": { "from": "trigger", "port": "out", "to": "shape" } }
+            ])),
+        )
+        .unwrap();
+    service.approve(&created.id, 2).unwrap();
+    bots.save(request(Some("arch".into()), false)).unwrap();
+    let refused = service.run_now(&created.id).unwrap_err();
+    assert_eq!(refused.code(), "BOT_PAUSED");
+    let approved = service.get(&created.id).unwrap().automation;
+    let skipped = te
+        .engine
+        .start_run(&approved, crate::automation::model::RunTrigger::Scheduled, 1)
+        .unwrap();
+    assert_eq!(skipped.status, RunStatus::Skipped);
+    assert!(skipped
+        .stop_reason
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with("BOT_PAUSED")));
+}

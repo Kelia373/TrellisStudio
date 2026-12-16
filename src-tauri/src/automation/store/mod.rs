@@ -15,7 +15,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
 
 use super::graph;
-use super::model::{wire_name, Automation, AutomationId, Issue, LastRun, Layout, Schedule};
+use super::model::{
+    wire_name, Automation, AutomationId, Issue, LastRun, Layout, Schedule,
+};
 use super::schedule::{compute_next_run, ScheduleError};
 
 pub use runs::{ParkEnd, SettleOutcome};
@@ -114,6 +116,13 @@ ALTER TABLE automation_step_v4 RENAME TO automation_step;
 CREATE INDEX idx_step_waiting ON automation_step(wait_until) WHERE status = 'waiting';
 "#, r#"
 ALTER TABLE automation ADD COLUMN layout_json TEXT NOT NULL DEFAULT '{}';
+"#, r#"
+ALTER TABLE automation ADD COLUMN bot_slug TEXT;
+ALTER TABLE automation ADD COLUMN max_turns INTEGER;
+ALTER TABLE automation ADD COLUMN timeout_ms INTEGER;
+ALTER TABLE automation_step ADD COLUMN locked_bot_slug TEXT;
+ALTER TABLE automation_run ADD COLUMN locked_bot_slug TEXT;
+CREATE INDEX idx_automation_bot ON automation(bot_slug, project_id) WHERE bot_slug IS NOT NULL;
 "#];
 
 #[derive(Debug)]
@@ -228,14 +237,19 @@ impl AutomationStore {
         row.next_run_at = armed_next_run(&row, now_ms);
         let db = self.conn()?;
         db.execute(
-            "INSERT INTO automation (id, project_id, name, revision, approved_revision, enabled,
-                trigger_json, graph_json, isolation, next_run_at, consecutive_errors,
-                schedule_error_count, unseen_failures, last_run_id, last_run_status,
-                last_run_finished_at, created_at, updated_at, deleted_at, layout_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            "INSERT INTO automation (id, project_id, bot_slug, max_turns, timeout_ms, name,
+                revision, approved_revision, enabled, trigger_json, graph_json, isolation,
+                next_run_at, consecutive_errors, schedule_error_count, unseen_failures,
+                last_run_id, last_run_status, last_run_finished_at, created_at, updated_at,
+                deleted_at, layout_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![
                 row.id.as_str(),
                 row.project_id,
+                row.bot_slug,
+                row.max_turns.map(i64::from),
+                row.timeout_ms.map(|value| i64::try_from(value).unwrap_or(i64::MAX)),
                 row.name,
                 to_i64(row.revision),
                 row.approved_revision.map(to_i64),
@@ -277,13 +291,29 @@ impl AutomationStore {
     }
 
     pub fn list(&self, project_id: Option<&str>) -> StoreResult<Vec<Automation>> {
+        self.list_filtered(project_id, None)
+    }
+
+    /// Automations matching an optional project and optional bot binding.
+    pub fn list_filtered(
+        &self,
+        project_id: Option<&str>,
+        bot_slug: Option<&str>,
+    ) -> StoreResult<Vec<Automation>> {
         let db = self.conn()?;
         let mut stmt = db.prepare(
-            "SELECT * FROM automation WHERE deleted_at IS NULL AND (?1 IS NULL OR project_id = ?1)
+            "SELECT * FROM automation WHERE deleted_at IS NULL
+               AND (?1 IS NULL OR project_id = ?1)
+               AND (?2 IS NULL OR bot_slug = ?2)
              ORDER BY created_at, id",
         )?;
-        let rows = stmt.query_map(params![project_id], read_automation)?;
+        let rows = stmt.query_map(params![project_id, bot_slug], read_automation)?;
         rows.map(|r| r?).collect()
+    }
+
+    /// Automations bound to `bot_slug` across projects.
+    pub fn list_bot(&self, bot_slug: &str) -> StoreResult<Vec<Automation>> {
+        self.list_filtered(None, Some(bot_slug))
     }
 
     /// Persists the authored fields of `automation` if the stored revision is
@@ -303,6 +333,9 @@ impl AutomationStore {
             .ok_or_else(|| StoreError::NotFound(automation.id.to_string()))?;
         let mut next = current.clone();
         next.name = automation.name.clone();
+        next.bot_slug = automation.bot_slug.clone();
+        next.max_turns = automation.max_turns;
+        next.timeout_ms = automation.timeout_ms;
         next.revision = automation.revision;
         next.trigger = automation.trigger.clone();
         next.graph = automation.graph.clone();
@@ -311,11 +344,15 @@ impl AutomationStore {
         next.updated_at = now_ms;
         next.next_run_at = armed_next_run(&next, now_ms);
         let changed = db.execute(
-            "UPDATE automation SET name = ?1, revision = ?2, trigger_json = ?3, graph_json = ?4,
-                isolation = ?5, next_run_at = ?6, updated_at = ?7, layout_json = ?10
-             WHERE id = ?8 AND revision = ?9 AND deleted_at IS NULL",
+            "UPDATE automation SET name = ?1, bot_slug = ?2, max_turns = ?3, timeout_ms = ?4,
+                revision = ?5, trigger_json = ?6, graph_json = ?7,
+                isolation = ?8, next_run_at = ?9, updated_at = ?10, layout_json = ?13
+             WHERE id = ?11 AND revision = ?12 AND deleted_at IS NULL",
             params![
                 next.name,
+                next.bot_slug,
+                next.max_turns.map(i64::from),
+                next.timeout_ms.map(|value| i64::try_from(value).unwrap_or(i64::MAX)),
                 to_i64(next.revision),
                 serde_json::to_string(&next.trigger)?,
                 serde_json::to_string(&next.graph)?,
@@ -588,6 +625,9 @@ fn read_automation(row: &Row<'_>) -> rusqlite::Result<StoreResult<Automation>> {
     let updated_at: i64 = row.get("updated_at")?;
     let deleted_at: Option<i64> = row.get("deleted_at")?;
     let layout: String = row.get("layout_json")?;
+    let bot_slug: Option<String> = row.get("bot_slug")?;
+    let max_turns: Option<i64> = row.get("max_turns")?;
+    let timeout_ms: Option<i64> = row.get("timeout_ms")?;
     Ok((|| {
         let last_run = match (last_run_id, last_run_status, last_run_finished_at) {
             (Some(run_id), Some(status), Some(finished_at)) => Some(LastRun {
@@ -600,6 +640,9 @@ fn read_automation(row: &Row<'_>) -> rusqlite::Result<StoreResult<Automation>> {
         Ok(Automation {
             id: id.into(),
             project_id,
+            bot_slug,
+            max_turns: max_turns.map(|value| u32::try_from(value).unwrap_or(0)),
+            timeout_ms: timeout_ms.map(|value| u64::try_from(value).unwrap_or(0)),
             name,
             revision: from_i64(revision),
             approved_revision: approved_revision.map(from_i64),

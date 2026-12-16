@@ -331,6 +331,23 @@ fn the_shared_profile_lives_beside_the_bots_and_ignores_the_slug() {
 }
 
 #[test]
+fn the_shared_profile_write_checks_its_revision_and_answers_conflict() {
+    let (dir, bots) = fixture();
+    let first = bots.write_user_md_checked("Ada, writes docs.", None).unwrap();
+    let stale = bots.write_user_md_checked("Ada, stale", Some(&first.revision)).unwrap();
+    assert_eq!(stale.content, "Ada, stale");
+    fs::write(dir.path().join("bots/USER.md"), "Changed on disk").unwrap();
+    let error = bots
+        .write_user_md_checked("old editor body", Some(&stale.revision))
+        .unwrap_err();
+    assert_eq!(error.code(), "BOT_FILE_CONFLICT");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("bots/USER.md")).unwrap(),
+        "Changed on disk"
+    );
+}
+
+#[test]
 fn a_file_operation_on_an_unknown_bot_is_not_found() {
     let (_dir, bots) = fixture();
     assert_eq!(

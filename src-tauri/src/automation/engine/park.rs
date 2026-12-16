@@ -141,8 +141,9 @@ impl Engine {
             run.id,
             super::executor::at_iteration(iteration)
         );
+        let budget = super::RunBudget::of(&automation);
         self.notify(&automation.project_id, Some(&automation.id));
-        self.spawn_execute(run, automation.project_id, cancel);
+        self.spawn_execute(run, automation.project_id, budget, cancel);
         true
     }
 

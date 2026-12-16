@@ -60,8 +60,13 @@ type Reply = Promise<IpcResult<unknown>>
 /** One method per row of the contract's Operations table, unparsed. */
 export interface AutomationTransport {
   list(projectId: string): Reply
+  listBot?(botSlug: string): Reply
   get(id: AutomationId): Reply
-  create(projectId: string, name: string): Reply
+  create(
+    projectId: string,
+    name: string,
+    options?: { botSlug?: string; maxTurns?: number; timeoutMs?: number }
+  ): Reply
   applyOps(id: AutomationId, baseRevision: number, ops: AutomationOp[]): Reply
   previewOps(id: AutomationId, baseRevision: number, ops: AutomationOp[]): Reply
   setLayout(id: AutomationId, layout: AutomationLayout): Reply
@@ -87,8 +92,18 @@ export interface AutomationTransport {
 
 export const desktopAutomationTransport: AutomationTransport = {
   list: (projectId) => invokeIpc('automation_list', { projectId }),
+  listBot: (botSlug) => invokeIpc('automation_list_bot', { botSlug }),
   get: (id) => invokeIpc('automation_get', { id }),
-  create: (projectId, name) => invokeIpc('automation_create', { projectId, name }),
+  create: (projectId, name, options) =>
+    options?.botSlug
+      ? invokeIpc('automation_create_bound', {
+          projectId,
+          name,
+          botSlug: options.botSlug,
+          maxTurns: options.maxTurns ?? null,
+          timeoutMs: options.timeoutMs ?? null
+        })
+      : invokeIpc('automation_create', { projectId, name }),
   applyOps: (id, baseRevision, ops) => invokeIpc('automation_apply_ops', { id, baseRevision, ops }),
   previewOps: (id, baseRevision, ops) =>
     invokeIpc('automation_preview_ops', { id, baseRevision, ops }),
@@ -127,8 +142,16 @@ const seg = encodeURIComponent
 
 export const webAutomationTransport: AutomationTransport = {
   list: (projectId) => getJson(`${AUTOMATIONS}?project_id=${seg(projectId)}`),
+  listBot: (botSlug) => getJson(`${AUTOMATIONS}?bot_slug=${seg(botSlug)}`),
   get: (id) => getJson(`${AUTOMATIONS}/${seg(id)}`),
-  create: (projectId, name) => postJsonOnce(AUTOMATIONS, { project_id: projectId, name }),
+  create: (projectId, name, options) =>
+    postJsonOnce(AUTOMATIONS, {
+      project_id: projectId,
+      name,
+      ...(options?.botSlug ? { bot_slug: options.botSlug } : {}),
+      ...(options?.maxTurns !== undefined ? { max_turns: options.maxTurns } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeout_ms: options.timeoutMs } : {})
+    }),
   applyOps: (id, baseRevision, ops) =>
     postJsonOnce(`${AUTOMATIONS}/${seg(id)}/ops`, { base_revision: baseRevision, ops }),
   previewOps: (id, baseRevision, ops) =>
@@ -200,12 +223,36 @@ export function listAutomations(projectId: string): Promise<IpcResult<Automation
   return parsed('list', transport().list(projectId), parseAutomationList)
 }
 
+/** Automations bound to one bot, across projects. */
+export function listBotAutomations(botSlug: string): Promise<IpcResult<Automation[]>> {
+  const source = transport()
+  if (!source.listBot) return Promise.resolve({ success: true, data: [] })
+  return parsed('list_bot', source.listBot(botSlug), parseAutomationList)
+}
+
 export function getAutomation(id: AutomationId): Promise<IpcResult<AutomationDetail>> {
   return parsed('get', transport().get(id), parseAutomationDetail)
 }
 
 export function createAutomation(projectId: string, name: string): Promise<IpcResult<Automation>> {
   return parsed('create', transport().create(projectId, name), (data) => parseAutomation(data))
+}
+
+/** Create an automation bound to a bot; defaults to the hard cap 20 turns / 10 min. */
+export function createBotAutomation(
+  botSlug: string,
+  name: string,
+  options?: { maxTurns?: number; timeoutMs?: number }
+): Promise<IpcResult<Automation>> {
+  return parsed(
+    'create',
+    transport().create(`bot:${botSlug}`, name, {
+      botSlug,
+      maxTurns: options?.maxTurns ?? 20,
+      timeoutMs: options?.timeoutMs ?? 10 * 60 * 1000
+    }),
+    (data) => parseAutomation(data)
+  )
 }
 
 export function applyAutomationOps(

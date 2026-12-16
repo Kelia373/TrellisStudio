@@ -216,16 +216,18 @@ mod engine_support {
         let clock = FakeClock::at(1_000);
         let agents = Arc::new(AgentRegistry::in_memory());
         let secrets = Arc::new(Secrets::new(vault, store.clone()));
+        let root_for_roots = root.clone();
         let engine = Engine::new(EngineDeps {
             store: store.clone(),
             agents: agents.clone(),
             secrets: secrets.clone(),
             acp: Arc::new(AcpManager::new(vec![])),
-            project_roots: Arc::new(move |_| Some(root.clone())),
+            project_roots: Arc::new(move |_| Some(root_for_roots.clone())),
             clock: clock.clone(),
             http,
             mcp_servers,
             mcp_client,
+            data_dir: root,
         })
         .unwrap();
         TestEngine {

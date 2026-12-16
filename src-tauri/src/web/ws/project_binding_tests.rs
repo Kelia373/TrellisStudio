@@ -416,6 +416,63 @@ async fn create_session_without_a_bot_store_says_so() {
 }
 
 #[tokio::test]
+async fn create_session_refuses_a_paused_bot_with_bot_paused() {
+    let acp = Arc::new(AcpManager::new(vec![]));
+    let registry = Arc::new(registry());
+    let data = tempfile::tempdir().unwrap();
+    let bots = crate::bots::Bots::new(data.path());
+    bots.save(crate::bots::SaveBotRequest {
+        slug: None,
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        enabled: true,
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    })
+    .unwrap();
+    bots.save(crate::bots::SaveBotRequest {
+        slug: Some("dev".into()),
+        name: "Dev".into(),
+        avatar: None,
+        engine_binding: Default::default(),
+        memory_mode: Default::default(),
+        include_user_md: true,
+        mcp_mode: Default::default(),
+        mcp_server_ids: Vec::new(),
+        skill_mode: Default::default(),
+        skill_names: Vec::new(),
+        permission_bias: Default::default(),
+        enabled: false,
+        extra_args: Vec::new(),
+        default_working_dir: None,
+    })
+    .unwrap();
+
+    let reply = projects::handle_create_session(
+        "r1".to_string(),
+        &json!({"agentId": "a-1", "cwd": "/work/one", "projectId": "p-1", "botSlug": "dev"}),
+        &acp,
+        &registry,
+        None,
+        Some(&bots),
+    )
+    .await;
+
+    assert!(!reply.ok);
+    let error = reply.err.unwrap();
+    assert_eq!(error.code, "BOT_PAUSED");
+    assert!(error.message.contains("paused"), "{}", error.message);
+}
+
+#[tokio::test]
 async fn a_bound_bot_resolves_before_the_agent_is_contacted() {
     let acp = Arc::new(AcpManager::new(vec![]));
     let registry = Arc::new(registry());

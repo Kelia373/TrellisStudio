@@ -5,7 +5,9 @@ import { useRailCollapsed } from '@/components/shell/rail/rail-density'
 import { RailTooltip } from '@/components/shell/rail-button'
 import { RAIL_SECTION_BUTTON_CLASS } from '@/components/sidebar/rail-section-header'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
+import { needsYouCount } from '@/lib/bot-items-api'
 import { cn } from '@/lib/utils'
+import { useBotItemsStore } from '@/stores/bot-items-store'
 import { BotsSearchBar } from './bots/BotsSearchBar'
 import { BotTreeItem } from './bots/BotTreeItem'
 import { useBotsSection } from './bots/use-bots-section'
@@ -17,6 +19,7 @@ import { useBotsSection } from './bots/use-bots-section'
 export function BotsSection(): React.JSX.Element | null {
   const collapsed = useRailCollapsed()
   const section = useBotsSection()
+  const itemsBySlug = useBotItemsStore((state) => state.itemsBySlug)
   const {
     open,
     setOpen,
@@ -108,6 +111,7 @@ export function BotsSection(): React.JSX.Element | null {
                   active={activeBotSlug === bot.slug}
                   busy={busySlug === bot.slug}
                   paused={paused}
+                  needsYou={needsYouCount(itemsBySlug[bot.slug])}
                   openChatId={openChatId}
                   onToggle={() => section.toggleFolded(bot.slug)}
                   onSelectBot={() => section.selectBot(bot)}

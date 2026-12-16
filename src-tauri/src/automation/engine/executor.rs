@@ -10,12 +10,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::nodes::{self, NodeError, NodeScope, NodeSuccess};
-use super::Engine;
+use super::{Engine, MAX_TURNS_REASON};
 use crate::automation::graph;
 use crate::automation::model::{
     wire_name, EdgeSource, MergeMode, Node, NodeId, NodeKind, NodeSpec, Port, Run, SettledStatus,
@@ -31,6 +32,10 @@ pub(super) struct RunScope<'a> {
     pub project_id: &'a str,
     pub cwd: &'a Path,
     pub cancel: &'a CancellationToken,
+    /// The bot this run acts as, when the automation has a `bot_slug`.
+    pub bot: Option<&'a crate::bots::SessionPackage>,
+    /// Hard cap on executed steps for this run (`u32::MAX` for plain runs).
+    pub max_turns: u32,
 }
 
 pub(super) struct Outcome {
@@ -88,6 +93,8 @@ pub(super) struct Walk<'a> {
     bodies: HashMap<NodeId, HashSet<NodeId>>,
     /// Step rows earlier executions of this run left, by node and iteration.
     ledger: HashMap<(NodeId, Option<u32>), Step>,
+    turns_used: AtomicU32,
+    max_turns: u32,
 }
 
 pub(super) async fn walk(scope: &RunScope<'_>) -> WalkResult {
@@ -111,11 +118,17 @@ pub(super) async fn walk(scope: &RunScope<'_>) -> WalkResult {
             ledger.len()
         );
     }
+    let turns_used = ledger
+        .values()
+        .filter(|step| step.status != StepStatus::Skipped)
+        .count() as u32;
     let walk = Walk {
         scope,
         order: order.iter().filter_map(|id| graph.node(id)).collect(),
         bodies: graph::loop_bodies(graph),
         ledger,
+        turns_used: AtomicU32::new(turns_used),
+        max_turns: scope.max_turns,
     };
     let top: Vec<&Node> = walk
         .order
@@ -257,6 +270,13 @@ impl<'a> Walk<'a> {
                     wait_until: row.wait_until.unwrap_or_default(),
                 });
             }
+        }
+        let turn = self.turns_used.fetch_add(1, Ordering::SeqCst);
+        if turn >= self.max_turns {
+            return Err(NodeError::Halt(format!(
+                "{MAX_TURNS_REASON}: limit {} step(s)",
+                self.max_turns
+            )));
         }
         let started_at = self.scope.engine.now_ms();
         let mut row = self.row(id, iteration, StepStatus::Running);

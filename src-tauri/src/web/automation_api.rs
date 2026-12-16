@@ -150,8 +150,8 @@ impl IntoResponse for Refusal {
 fn status_of(code: &str) -> StatusCode {
     match code {
         "not_found" => StatusCode::NOT_FOUND,
-        "revision_conflict" | "not_approved" => StatusCode::CONFLICT,
-        "has_issues" | "invalid_ops" | "invalid_input" | "secret_missing" => {
+        "revision_conflict" | "not_approved" | "BOT_PAUSED" => StatusCode::CONFLICT,
+        "has_issues" | "invalid_ops" | "invalid_input" | "secret_missing" | "BOT_NOT_FOUND" => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
         "keychain_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
@@ -243,6 +243,8 @@ fn admit(
 pub(crate) struct ProjectQuery {
     #[serde(default)]
     project_id: String,
+    #[serde(default)]
+    bot_slug: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -262,6 +264,12 @@ pub(crate) struct SecretQuery {
 pub(crate) struct CreateBody {
     project_id: String,
     name: String,
+    #[serde(default)]
+    bot_slug: Option<String>,
+    #[serde(default)]
+    max_turns: Option<u32>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -343,6 +351,14 @@ async fn list(
 ) -> Reply {
     let service = admit(&state, &parts, peer, AUTOMATIONS, false)?;
     let Query(query) = query.map_err(|e| invalid_query(AUTOMATIONS, &e))?;
+    if let Some(bot_slug) = query
+        .bot_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+    {
+        return reply(AUTOMATIONS, service.list_bot(bot_slug));
+    }
     reply(AUTOMATIONS, service.list(&query.project_id))
 }
 
@@ -354,7 +370,16 @@ async fn create(
 ) -> Reply {
     let service = admit(&state, &parts, peer, AUTOMATIONS, true)?;
     let Json(body) = body.map_err(|e| invalid_body(AUTOMATIONS, &e))?;
-    reply(AUTOMATIONS, service.create(&body.project_id, &body.name))
+    reply(
+        AUTOMATIONS,
+        service.create_with_bot(
+            &body.project_id,
+            &body.name,
+            body.bot_slug.as_deref(),
+            body.max_turns,
+            body.timeout_ms,
+        ),
+    )
 }
 
 async fn preview(
@@ -646,7 +671,14 @@ pub async fn forward_changes(
     loop {
         match changes.recv().await {
             Ok(change) => match serde_json::to_value(&change) {
-                Ok(payload) => publish_agent_event(&relay, EVENT_AUTOMATION_CHANGED, &payload),
+                Ok(payload) => {
+                    publish_agent_event(&relay, EVENT_AUTOMATION_CHANGED, &payload);
+                    if let Some(project_id) = payload.get("project_id").and_then(|v| v.as_str()) {
+                        if let Some(slug) = project_id.strip_prefix("bot:") {
+                            crate::web::watch::publish_bot_items_changed(&relay, slug);
+                        }
+                    }
+                }
                 Err(error) => {
                     tracing::error!(target: LOG_TARGET, "automation change not serializable: {error}");
                 }

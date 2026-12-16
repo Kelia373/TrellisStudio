@@ -708,7 +708,10 @@ export const webServerBots = {
     expectedRevision?: string
   ): Promise<IpcResult<BotFile>> {
     if (target === 'USER.md') {
-      return postJson<BotFile>('/bots/profile', { content })
+      return postJson<BotFile>('/bots/profile', {
+        content,
+        ...(expectedRevision !== undefined ? { expectedRevision } : {})
+      })
     }
     return postJson<BotFile>(`/bots/${encodeURIComponent(slug)}/file`, {
       target,

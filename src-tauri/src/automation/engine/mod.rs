@@ -28,6 +28,7 @@ use super::agents::AgentRegistry;
 use super::mcp::{McpClient, McpTools, OnListingChanged, ProjectMcpServers};
 use super::model::{
     Automation, AutomationChanged, AutomationId, NodeSpec, Run, RunId, RunStatus, RunTrigger,
+    BOT_DEFAULT_MAX_TURNS, BOT_DEFAULT_TIMEOUT_MS,
 };
 use super::secrets::Secrets;
 use super::store::{AutomationStore, ClaimOutcome, StoreResult};
@@ -39,6 +40,39 @@ const PRUNE_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 const RUN_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 pub const OVERLAP_REASON: &str = "overlap";
+pub const MAX_TURNS_REASON: &str = "max_turns_exceeded";
+pub const TIMEOUT_REASON: &str = "timeout_exceeded";
+
+/// Why a bot-bound automation cannot run now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotReadyError {
+    Paused(String),
+    NotFound(String),
+    Io(String),
+}
+
+impl BotReadyError {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Paused(_) => "BOT_PAUSED",
+            Self::NotFound(_) => "BOT_NOT_FOUND",
+            Self::Io(_) => "BOT_IO_FAILED",
+        }
+    }
+
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::Paused(detail) | Self::NotFound(detail) | Self::Io(detail) => detail,
+        }
+    }
+
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!("{}: {}", self.code(), self.detail())
+    }
+}
 
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
@@ -87,6 +121,26 @@ pub struct EngineDeps {
     pub http: HttpConfig,
     pub mcp_servers: ProjectMcpServers,
     pub mcp_client: Arc<dyn McpClient>,
+    /// The host data directory, used to locate bots and bot items.
+    pub data_dir: PathBuf,
+}
+
+/// Bot identity and caps snapshotted for one execution segment.
+#[derive(Debug, Clone, Default)]
+pub struct RunBudget {
+    pub bot_slug: Option<String>,
+    pub max_turns: Option<u32>,
+    pub timeout_ms: Option<u64>,
+}
+
+impl RunBudget {
+    fn of(automation: &Automation) -> Self {
+        Self {
+            bot_slug: automation.bot_slug.clone(),
+            max_turns: automation.max_turns,
+            timeout_ms: automation.timeout_ms,
+        }
+    }
 }
 
 struct ActiveRun {
@@ -103,6 +157,7 @@ pub struct Engine {
     clock: Arc<dyn Clock>,
     http: http::HttpRunner,
     mcp: Arc<McpTools>,
+    data_dir: PathBuf,
     changes: broadcast::Sender<AutomationChanged>,
     /// One entry per automation with a run in flight: the overlap guard and
     /// the cancel handle.
@@ -125,6 +180,7 @@ impl Engine {
             http,
             mcp_servers,
             mcp_client,
+            data_dir,
         } = deps;
         let changes = broadcast::channel(256).0;
         let mcp = McpTools::new(
@@ -143,6 +199,7 @@ impl Engine {
             clock,
             http: http::HttpRunner::new(http)?,
             mcp,
+            data_dir,
             changes,
             active: Mutex::new(HashMap::new()),
             tasks: TaskTracker::new(),
@@ -157,6 +214,27 @@ impl Engine {
 
     pub fn agents(&self) -> &Arc<AgentRegistry> {
         &self.agents
+    }
+
+    /// The host data directory holding bots and bot items.
+    #[must_use]
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
+    /// Check that `slug` names a bot that exists and is enabled.
+    pub fn check_bot_ready(&self, slug: &str) -> Result<(), BotReadyError> {
+        let bots = crate::bots::Bots::new(&self.data_dir);
+        match bots.get(slug) {
+            Ok(view) if view.meta.enabled => Ok(()),
+            Ok(_) => Err(BotReadyError::Paused(format!(
+                "bot {slug} is paused; resume it before running its automations"
+            ))),
+            Err(crate::bots::BotError::NotFound(_)) => Err(BotReadyError::NotFound(format!(
+                "no bot named {slug}"
+            ))),
+            Err(error) => Err(BotReadyError::Io(error.to_string())),
+        }
     }
 
     pub fn secrets(&self) -> &Arc<Secrets> {
@@ -270,6 +348,10 @@ impl Engine {
         let mut active = self.active.lock();
         let overlapping =
             active.contains_key(&automation.id) || self.store.has_active_run(&automation.id)?;
+        let bot_gate = automation
+            .bot_slug
+            .as_deref()
+            .and_then(|slug| self.check_bot_ready(slug).err());
         let id = RunId::generate();
         let mut run = Run {
             worktree_id: workdir::worktree_name(&id, automation.isolation),
@@ -287,17 +369,30 @@ impl Engine {
             conversation_id: None,
             parked: None,
         };
-        if overlapping {
+        if overlapping || bot_gate.is_some() {
             run.status = RunStatus::Skipped;
             run.finished_at = Some(now);
-            run.stop_reason = Some(OVERLAP_REASON.to_string());
+            run.stop_reason = Some(
+                bot_gate
+                    .as_ref()
+                    .map(|error| error.message())
+                    .unwrap_or_else(|| OVERLAP_REASON.to_string()),
+            );
             run.worktree_id = None;
             self.store.insert_run(&run)?;
             drop(active);
-            log::info!(
-                "[Automation] skipped run of {}: previous run still active",
-                automation.id
-            );
+            if let Some(error) = &bot_gate {
+                log::info!(
+                    "[Automation] skipped run of {}: {}",
+                    automation.id,
+                    error.message()
+                );
+            } else {
+                log::info!(
+                    "[Automation] skipped run of {}: previous run still active",
+                    automation.id
+                );
+            }
             self.notify(&automation.project_id, Some(&automation.id));
             return Ok(run);
         }
@@ -319,15 +414,128 @@ impl Engine {
             run.revision
         );
         self.notify(&automation.project_id, Some(&automation.id));
-        self.spawn_execute(run.clone(), automation.project_id.clone(), cancel);
+        self.spawn_execute(
+            run.clone(),
+            automation.project_id.clone(),
+            RunBudget::of(automation),
+            cancel,
+        );
         Ok(run)
     }
 
-    fn spawn_execute(self: &Arc<Self>, run: Run, project_id: String, cancel: CancellationToken) {
+    fn spawn_execute(
+        self: &Arc<Self>,
+        run: Run,
+        project_id: String,
+        budget: RunBudget,
+        cancel: CancellationToken,
+    ) {
         let engine = Arc::clone(self);
         self.tasks.spawn(async move {
-            engine.execute(run, project_id, cancel).await;
+            engine.execute(run, project_id, budget, cancel).await;
         });
+    }
+
+    fn load_bot_package(
+        &self,
+        slug: &str,
+        project_id: &str,
+    ) -> Result<crate::bots::SessionPackage, BotReadyError> {
+        self.check_bot_ready(slug)?;
+        let root = (self.project_roots)(project_id).map(|path| {
+            crate::path_validation::strip_verbatim_prefix(&path.to_string_lossy()).into_owned()
+        });
+        let bots = crate::bots::Bots::new(&self.data_dir);
+        bots.session_package_with_project(slug, root.as_deref())
+            .map_err(|error| match error {
+                crate::bots::BotError::NotFound(_) => {
+                    BotReadyError::NotFound(format!("no bot named {slug}"))
+                }
+                other => BotReadyError::Io(other.to_string()),
+            })
+    }
+
+    fn record_bot_limit_breach(&self, slug: &str, run: &Run, reason: &str) {
+        let Ok(items) = crate::bots::items::BotItems::open(&self.data_dir) else {
+            return;
+        };
+        let name = self
+            .store
+            .get(&run.automation_id)
+            .ok()
+            .flatten()
+            .map(|automation| automation.name)
+            .unwrap_or_else(|| run.automation_id.to_string());
+        let title = format!("Automation stopped: {name}");
+        let description = format!("Run {} stopped: {reason}", run.id);
+        let _ = items.create(
+            slug,
+            crate::bots::items::CreateItemRequest {
+                title: title.chars().take(200).collect(),
+                done_means: String::new(),
+                description,
+                status: Some(crate::bots::items::ItemStatus::Cancelled),
+                waiting_note: None,
+                pending_ask: None,
+                links: vec![serde_json::json!({
+                    "kind": "automation_run",
+                    "run_id": run.id.as_str(),
+                    "automation_id": run.automation_id.as_str(),
+                })],
+            },
+            crate::bots::items::ItemAuthorKind::System,
+            self.now_ms(),
+        );
+    }
+
+    fn record_bot_approval_item(&self, slug: &str, run: &Run, node_id: &str, message: &str) {
+        let Ok(items) = crate::bots::items::BotItems::open(&self.data_dir) else {
+            return;
+        };
+        let link = serde_json::json!({
+            "kind": "automation_approval",
+            "run_id": run.id.as_str(),
+            "node_id": node_id,
+            "automation_id": run.automation_id.as_str(),
+        });
+        if let Ok(existing) = items.list(slug, Some(crate::bots::items::ItemStatus::NeedsYou)) {
+            let already = existing.iter().any(|item| {
+                item.links.iter().any(|candidate| {
+                    candidate.get("kind").and_then(serde_json::Value::as_str)
+                        == Some("automation_approval")
+                        && candidate.get("run_id").and_then(serde_json::Value::as_str)
+                            == Some(run.id.as_str())
+                        && candidate.get("node_id").and_then(serde_json::Value::as_str)
+                            == Some(node_id)
+                })
+            });
+            if already {
+                return;
+            }
+        }
+        let title = format!("Approval needed: {message}");
+        let ask = crate::bots::items::ItemAsk {
+            question: message.to_string(),
+            options: vec!["Allow".to_string(), "Deny".to_string()],
+            recommended: None,
+        };
+        let result = items.create(
+            slug,
+            crate::bots::items::CreateItemRequest {
+                title: title.chars().take(200).collect(),
+                done_means: String::new(),
+                description: format!("Automation run {} needs approval at {node_id}", run.id),
+                status: Some(crate::bots::items::ItemStatus::NeedsYou),
+                waiting_note: Some("Waiting for owner approval".to_string()),
+                pending_ask: Some(ask),
+                links: vec![link],
+            },
+            crate::bots::items::ItemAuthorKind::Bot,
+            self.now_ms(),
+        );
+        if let Err(error) = result {
+            log::warn!("[Automation] could not record approval item for run {}: {error}", run.id);
+        }
     }
 
     /// Cancels an in-flight run, including its agent prompt or request, or
@@ -364,31 +572,123 @@ impl Engine {
         }
     }
 
-    async fn execute(self: Arc<Self>, run: Run, project_id: String, cancel: CancellationToken) {
-        let result = match workdir::Workdir::prepare(
+    /// Cancels every active or parked run bound to `slug` (a paused bot).
+    pub fn cancel_bot_runs(&self, slug: &str) {
+        let automations = match self.store.list_bot(slug) {
+            Ok(automations) => automations,
+            Err(error) => {
+                log::warn!("[Automation] could not list {slug} automations to pause: {error}");
+                return;
+            }
+        };
+        for automation in automations {
+            self.cancel_automation(&automation.id);
+        }
+    }
+
+    async fn execute(
+        self: Arc<Self>,
+        run: Run,
+        project_id: String,
+        budget: RunBudget,
+        cancel: CancellationToken,
+    ) {
+        let bot_package = match budget.bot_slug.as_deref() {
+            Some(slug) => match self.load_bot_package(slug, &project_id) {
+                Ok(package) => Some(package),
+                Err(error) => {
+                    let message = error.message();
+                    if let Err(settle_error) = self.store.settle_run(
+                        &run.id,
+                        crate::automation::model::SettledStatus::Failed,
+                        Some(&message),
+                        None,
+                        self.now_ms(),
+                    ) {
+                        log::error!(
+                            "[Automation] settle of run {} failed: {settle_error}",
+                            run.id
+                        );
+                    }
+                    self.release_active(&run);
+                    self.notify(&project_id, Some(&run.automation_id));
+                    return;
+                }
+            },
+            None => None,
+        };
+        let prepared = match workdir::Workdir::prepare(
             &self.project_roots,
             &project_id,
             run.worktree_id.as_deref(),
         )
         .await
         {
+            Ok(dir) => Ok(dir),
+            Err(_reason) if bot_package.is_some() => {
+                let bot = bot_package.as_ref().expect("checked");
+                let cwd = bot
+                    .default_working_dir
+                    .clone()
+                    .filter(|dir| !dir.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| bot.bot_dir.clone());
+                Ok(workdir::Workdir::shared(cwd))
+            }
+            Err(reason) => Err(reason),
+        };
+        let result = match prepared {
             Ok(dir) => {
+                let max_turns = if budget.bot_slug.is_some() {
+                    budget.max_turns.unwrap_or(BOT_DEFAULT_MAX_TURNS)
+                } else {
+                    u32::MAX
+                };
                 let scope = executor::RunScope {
                     engine: &self,
                     run: &run,
                     project_id: &project_id,
                     cwd: dir.path(),
                     cancel: &cancel,
+                    bot: bot_package.as_ref(),
+                    max_turns,
                 };
-                let result = executor::walk(&scope).await;
+                let walked = if budget.bot_slug.is_some() {
+                    let timeout_ms = budget.timeout_ms.unwrap_or(BOT_DEFAULT_TIMEOUT_MS);
+                    match tokio::time::timeout(
+                        Duration::from_millis(timeout_ms),
+                        executor::walk(&scope),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => {
+                            WalkResult::Settled(executor::Outcome::failed(TIMEOUT_REASON))
+                        }
+                    }
+                } else {
+                    executor::walk(&scope).await
+                };
                 // A parked run keeps its worktree; the resume reuses it.
-                if matches!(result, WalkResult::Settled(_)) {
+                if matches!(walked, WalkResult::Settled(_)) {
                     dir.release().await;
                 }
-                result
+                walked
             }
             Err(reason) => WalkResult::Settled(executor::Outcome::failed(reason)),
         };
+        if let (Some(slug), WalkResult::Settled(outcome)) =
+            (budget.bot_slug.as_deref(), &result)
+        {
+            if let Some(reason) = outcome.stop_reason.as_deref() {
+                if reason == MAX_TURNS_REASON
+                    || reason.starts_with(MAX_TURNS_REASON)
+                    || reason == TIMEOUT_REASON
+                {
+                    self.record_bot_limit_breach(slug, &run, reason);
+                }
+            }
+        }
         match result {
             WalkResult::Settled(outcome) => {
                 if let Err(error) = self.store.settle_run(
@@ -414,6 +714,36 @@ impl Engine {
                 forget(&mut active, &run);
                 drop(active);
                 if !cancelled {
+                    if let Some(slug) = budget.bot_slug.as_deref() {
+                        if let Ok(steps) = self.store.get_steps(&run.id) {
+                            if let Some(step) = steps.iter().find(|step| {
+                                step.status == crate::automation::model::StepStatus::Waiting
+                            }) {
+                                let is_approval = run
+                                    .graph
+                                    .node(&step.node_id)
+                                    .map(|node| {
+                                        node.spec.kind()
+                                            == crate::automation::model::NodeKind::Approval
+                                    })
+                                    .unwrap_or(false);
+                                if is_approval {
+                                    let message = step
+                                        .output
+                                        .as_ref()
+                                        .and_then(|output| output.get("message"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("Approval needed");
+                                    self.record_bot_approval_item(
+                                        slug,
+                                        &run,
+                                        step.node_id.as_str(),
+                                        message,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     self.arm_timer(wait_until);
                 }
             }
@@ -536,6 +866,8 @@ impl EngineHandle {
 
 #[cfg(test)]
 mod approval_tests;
+#[cfg(test)]
+mod bot_tests;
 #[cfg(test)]
 mod control_tests;
 #[cfg(test)]

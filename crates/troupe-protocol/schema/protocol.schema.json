@@ -351,7 +351,7 @@
     },
     "BotsWatchEvent": {
       "description": "The lightweight notification a `bots` delta carries.",
-      "enum": ["bots_changed", "bot_file_changed"],
+      "enum": ["bots_changed", "bot_file_changed", "bot_items_changed"],
       "type": "string"
     },
     "BotsWatchState": {

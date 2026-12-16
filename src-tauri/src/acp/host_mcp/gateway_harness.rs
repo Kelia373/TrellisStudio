@@ -61,6 +61,7 @@ impl Harness {
                     session_id: provisional,
                     agent_id,
                     bot_memory: false,
+                    bot_items: false,
                 }
             })
             .collect();

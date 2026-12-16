@@ -89,6 +89,9 @@ pub const ENV_AGENT_ID: &str = "TERMUL_PLAN_AGENT_ID";
 /// the child then lists `bot_memory_save` / `bot_memory_forget`. Set at spawn
 /// rather than fetched, so the child never waits on the parent to start.
 pub const ENV_BOT_MEMORY: &str = "TERMUL_PLAN_BOT_MEMORY";
+/// `1` when the session is bound to any bot: the child then lists the seven
+/// `bot_item_*` tools. The parent answers them against the bot item store.
+pub const ENV_BOT_ITEMS: &str = "TERMUL_PLAN_BOT_ITEMS";
 
 /// Opens the session `instructions`: names the host tools an agent should
 /// reach for. Claude Code defers MCP tools behind tool search and shows only
@@ -247,6 +250,9 @@ pub enum FrameKind {
     /// A `bot_memory_*` call, answered by `crate::bots::memory` for the
     /// calling session's bot.
     BotMemory,
+    /// A `bot_item_*` call, answered by `crate::bots::items` for the calling
+    /// session's bot.
+    BotItem,
 }
 
 /// One option the agent offers in an `ask_user` question.

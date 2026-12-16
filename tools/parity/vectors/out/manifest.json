@@ -164,7 +164,7 @@
     "git-routes": {
       "sources": {
         "src/renderer/lib/git-api.ts": "a359c581abb4405f9bb9e71035999d72670afe6a",
-        "src/renderer/lib/web-server-api.ts": "4142f2b6c9fd4466282692e86dcb4a5146787840",
+        "src/renderer/lib/web-server-api.ts": "080d2cc4c0e1bce1b69b275e6f36261488bd5744",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [
@@ -372,7 +372,7 @@
     },
     "automation-routes": {
       "sources": {
-        "src/renderer/lib/automation-api.ts": "3eabd5fbed55e434697c4f559fa6b7439bb431bb",
+        "src/renderer/lib/automation-api.ts": "bb022c6b99d3a7881474fd9255e2f557cb7c438e",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [

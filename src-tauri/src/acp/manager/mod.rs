@@ -1593,6 +1593,7 @@ impl AcpManager {
                             .bot
                             .as_ref()
                             .is_some_and(crate::acp::host_mcp::bot_tools::memory_enabled),
+                        context.bot.is_some(),
                     );
                 // Prepend so the internal server is first in the agent's tool list.
                 let mut combined = internal;
@@ -1788,7 +1789,7 @@ impl AcpManager {
             .route_cards_to_chat(&token, &origin.root_session_id);
         self.host_plan_server
             .bind_reopen_session(&token, &session_id.0);
-        let combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false);
+        let combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false, false);
         if let Err(error) = gate_mcp_servers(&caps, &combined) {
             self.settle_reopen_plan_token(&session_id.0, Some(&token), false);
             return Err(error);
@@ -1947,7 +1948,7 @@ impl AcpManager {
                 (port, token.clone(), provisional_sid, Some(token))
             }
         };
-        let mut combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false);
+        let mut combined = build_internal_plan_stdio(&agent_id.0, port, &token, &provisional_sid, false, false);
         combined.extend(mcp_servers);
         // Count before OAuth injection. `inject_oauth_tokens` returns servers
         // that can carry bearer tokens. Logging that value, including its

@@ -153,6 +153,15 @@ pub struct JsonSchemaSubset(pub Value);
 pub struct Automation {
     pub id: AutomationId,
     pub project_id: String,
+    /// When set, this automation runs as that bot and is listed on its Home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_slug: Option<String>,
+    /// Hard cap on steps one bot run may execute; `None` uses the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u32>,
+    /// Hard cap in ms on one active execution segment; `None` uses the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
     pub name: String,
     pub revision: u64,
     pub approved_revision: Option<u64>,
@@ -178,6 +187,9 @@ impl Automation {
         Self {
             id: AutomationId::generate(),
             project_id,
+            bot_slug: None,
+            max_turns: None,
+            timeout_ms: None,
             name,
             revision: 1,
             approved_revision: None,
@@ -410,6 +422,12 @@ pub const FOR_EACH_MAX_ITERATIONS: u32 = 100;
 pub const WAIT_MAX_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const APPROVAL_MIN_TIMEOUT_MS: u64 = 60_000;
 pub const APPROVAL_MAX_TIMEOUT_MS: u64 = WAIT_MAX_MS;
+/// Default hard cap on executed steps for one bot automation run.
+pub const BOT_DEFAULT_MAX_TURNS: u32 = 20;
+/// Default wall-clock cap on one active segment of a bot automation run.
+pub const BOT_DEFAULT_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+pub const BOT_MAX_TURNS_LIMIT: u32 = 200;
+pub const BOT_TIMEOUT_MAX_MS: u64 = 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]

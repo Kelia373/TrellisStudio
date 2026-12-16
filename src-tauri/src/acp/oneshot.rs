@@ -50,6 +50,9 @@ pub struct OneShotRequest {
     pub tools: ToolAllowlist,
     /// Servers whose transport the agent does not support are skipped.
     pub mcp_servers: Vec<McpServer>,
+    /// When set, the session runs as this bot (standing instructions, MCP
+    /// posture, skills and memory). `None` is a plain project session.
+    pub bot: Option<crate::bots::SessionPackage>,
 }
 
 /// Modes known to ask before a tool acts (Claude Agent, Cursor, Codex,
@@ -121,6 +124,7 @@ impl OneShotSession {
             project_id,
             tools,
             mcp_servers,
+            bot,
         } = request;
         let agent_name = config.name.clone();
         let collector = Arc::new(ReplyCollector::default());
@@ -161,6 +165,7 @@ impl OneShotSession {
                     project_id,
                     ephemeral: true,
                     tool_allowlist: Some(tools),
+                    bot,
                     ..SessionCreationContext::default()
                 },
             )

@@ -33,9 +33,15 @@ pub(super) struct AgentSpec<'a> {
 
 pub(super) async fn run(scope: &NodeScope<'_>, spec: AgentSpec<'_>) -> Result<Value, NodeError> {
     let engine = scope.run.engine;
+    let bot = scope.run.bot;
+    let agent_id = bot
+        .and_then(|package| package.engine_binding.agent_id.clone())
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| spec.agent_id.to_string());
     let config = engine
         .agents
-        .resolve(spec.agent_id)
+        .resolve(&agent_id)
+        .or_else(|| engine.agents().resolve(spec.agent_id))
         .ok_or_else(|| NodeError::failed("agent_unknown"))?;
     let schema = schema::parse(&spec.output_schema.0)
         .map_err(|e| NodeError::failed(format!("invalid_output_schema: {e}")))?;
@@ -66,13 +72,24 @@ pub(super) async fn run(scope: &NodeScope<'_>, spec: AgentSpec<'_>) -> Result<Va
             "all enabled"
         }
     );
+    let model = spec
+        .model
+        .map(str::to_string)
+        .or_else(|| {
+            bot.and_then(|package| package.engine_binding.model.clone())
+                .filter(|model| !model.trim().is_empty())
+        });
+    let permission_bias = bot
+        .map(|package| package.permission_bias)
+        .unwrap_or(crate::bots::PermissionBias::SameAsChat);
     let request = OneShotRequest {
         config,
         cwd: scope.run.cwd.to_string_lossy().into_owned(),
-        model: spec.model.map(str::to_string),
+        model,
         project_id: Some(scope.run.project_id.to_string()),
-        tools: allowlist(spec.tools),
+        tools: allowlist(spec.tools, permission_bias),
         mcp_servers,
+        bot: bot.cloned(),
     };
     let started = tokio::select! {
         started = tokio::time::timeout_at(deadline, OneShotSession::start(&engine.acp, request)) => started,
@@ -96,8 +113,22 @@ pub(super) async fn run(scope: &NodeScope<'_>, spec: AgentSpec<'_>) -> Result<Va
     result
 }
 
-fn allowlist(tools: &[AgentTool]) -> ToolAllowlist {
-    ToolAllowlist::new(tools.iter().flat_map(|tool| {
+fn allowlist(tools: &[AgentTool], bias: crate::bots::PermissionBias) -> ToolAllowlist {
+    use crate::bots::PermissionBias;
+    if bias == PermissionBias::FullAccess {
+        return ToolAllowlist::new([
+            ToolKind::Read,
+            ToolKind::Search,
+            ToolKind::Edit,
+            ToolKind::Delete,
+            ToolKind::Move,
+            ToolKind::Execute,
+            ToolKind::Fetch,
+            ToolKind::Other,
+            ToolKind::Think,
+        ]);
+    }
+    let kinds = tools.iter().flat_map(|tool| {
         match tool {
             AgentTool::Read => &[ToolKind::Read][..],
             AgentTool::Search => &[ToolKind::Search],
@@ -108,7 +139,13 @@ fn allowlist(tools: &[AgentTool]) -> ToolAllowlist {
         }
         .iter()
         .copied()
-    }))
+    });
+    match bias {
+        PermissionBias::Ask => ToolAllowlist::new(
+            kinds.filter(|kind| matches!(kind, ToolKind::Read | ToolKind::Search)),
+        ),
+        PermissionBias::SameAsChat | PermissionBias::FullAccess => ToolAllowlist::new(kinds),
+    }
 }
 
 pub(super) fn tool_rule(tools: &[AgentTool]) -> String {

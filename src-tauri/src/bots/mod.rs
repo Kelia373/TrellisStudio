@@ -20,6 +20,7 @@
 mod allow;
 mod files;
 mod instructions;
+pub mod items;
 pub mod mcp;
 pub mod memory;
 mod slug;
@@ -88,6 +89,8 @@ pub struct SessionPackage {
     pub mcp_server_ids: Vec<String>,
     /// Flags the bot's engine starts with, when the host starts the process.
     pub extra_args: Vec<String>,
+    /// The bot's default permission posture, applied to unattended runs.
+    pub permission_bias: PermissionBias,
     /// The workspace a chat starts in when the caller names none.
     pub default_working_dir: Option<String>,
 }
@@ -379,8 +382,18 @@ impl Bots {
     }
 
     pub fn write_user_md(&self, content: &str) -> Result<BotFile, BotError> {
+        self.write_user_md_checked(content, None)
+    }
+
+    /// Write the shared profile only when `expected_revision` still matches
+    /// disk (`None` keeps the old unconditional write).
+    pub fn write_user_md_checked(
+        &self,
+        content: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<BotFile, BotError> {
         fs::create_dir_all(&self.root)?;
-        files::write(&self.root, &FileTarget::User, content)
+        files::write_checked(&self.root, &FileTarget::User, content, expected_revision)
     }
 
     /// What a session bound to this bot would carry as standing instructions.
@@ -501,6 +514,7 @@ impl Bots {
             mcp_mode: meta.mcp_mode,
             mcp_server_ids: meta.mcp_server_ids.clone(),
             extra_args: meta.extra_args.clone(),
+            permission_bias: meta.permission_bias,
             default_working_dir: meta.default_working_dir.clone(),
         })
     }

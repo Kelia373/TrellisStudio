@@ -18,6 +18,7 @@ fn package(mode: McpMode, ids: &[&str]) -> SessionPackage {
         engine_binding: Default::default(),
         mcp_mode: mode,
         mcp_server_ids: ids.iter().map(|id| (*id).to_string()).collect(),
+        permission_bias: Default::default(),
         extra_args: Vec::new(),
         default_working_dir: None,
     }

@@ -138,6 +138,13 @@ pub fn publish_bots_changed(relay: &WsRelaySink, slug: Option<&str>) {
     publish_bot_delta(relay, "bots_changed", slug, None);
 }
 
+/// A bot's item list changed (create, status, comment, ask answer, done or
+/// cancel): tell every `bots` watcher so its Home panel and `needs_you` badge
+/// refresh.
+pub fn publish_bot_items_changed(relay: &WsRelaySink, slug: &str) {
+    publish_bot_delta(relay, "bot_items_changed", Some(slug), None);
+}
+
 /// A bot-owned file was rewritten (an editor save or `bot_memory_save/forget`):
 /// tell every `bots` watcher so the visible list and editors refresh.
 pub fn publish_bot_file_changed(relay: &WsRelaySink, slug: &str, target: &str) {

@@ -121,8 +121,23 @@ pub(super) async fn handle_create_session(
         .filter(|slug| !slug.is_empty())
     {
         Some(slug) => match bots {
-            Some(bots) => match bots.session_package(slug) {
-                Ok(package) => Some(package),
+            Some(bots) => match bots.get(slug) {
+                Ok(view) if !view.meta.enabled => {
+                    if let Some((chat_id, _)) = &prepared_quick {
+                        let _ = crate::acp::quick_chat::remove_chat_dir(chat_id);
+                    }
+                    return WsReply::err_with_code(
+                        id,
+                        "BOT_PAUSED",
+                        format!("BOT_PAUSED: bot {} is paused", view.meta.slug),
+                    );
+                }
+                Ok(_) => match bots.session_package(slug) {
+                    Ok(package) => Some(package),
+                    Err(error) => {
+                        return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
+                    }
+                },
                 Err(error) => {
                     return WsReply::err(id, WsErrorCode::Unsupported, error.to_string())
                 }

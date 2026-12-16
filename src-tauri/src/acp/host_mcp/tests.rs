@@ -534,6 +534,7 @@ fn the_memory_tools_are_offered_only_to_a_bot_that_keeps_its_memory_here() {
             engine_binding: Default::default(),
             mcp_mode: crate::bots::McpMode::Inherit,
             mcp_server_ids: Vec::new(),
+            permission_bias: Default::default(),
             extra_args: Vec::new(),
             default_working_dir: None,
         }

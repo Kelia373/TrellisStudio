@@ -57,6 +57,8 @@ pub struct ChildConfig {
     /// memory tools are listed. Read from the spawn env, never fetched: the
     /// child must not depend on a parent round trip to start.
     pub bot_memory: bool,
+    /// This session is bound to any bot, so the seven item tools are listed.
+    pub bot_items: bool,
 }
 
 /// Parse the child's env (`TERMUL_PLAN_PORT` / `_TOKEN` / `_SESSION_ID` /
@@ -80,12 +82,15 @@ pub fn parse_env() -> Result<ChildConfig, String> {
     let agent_id = std::env::var(ENV_AGENT_ID).unwrap_or_default();
     let bot_memory = std::env::var(crate::acp::host_mcp::ENV_BOT_MEMORY)
         .is_ok_and(|value| value.trim() == "1");
+    let bot_items = std::env::var(crate::acp::host_mcp::ENV_BOT_ITEMS)
+        .is_ok_and(|value| value.trim() == "1");
     Ok(ChildConfig {
         port,
         token,
         session_id,
         agent_id,
         bot_memory,
+        bot_items,
     })
 }
 
@@ -673,12 +678,8 @@ where
     // From the spawn env, not the parent: a bot-bound session lists the memory
     // tools immediately, and the parent still refuses a call from a session
     // that is not bound.
-    let bot_memory = if config.bot_memory {
-        bot_tools::tool_set()
-    } else {
-        Vec::new()
-    };
-    let service = TermulPlanServer::new(config, browser, comu, bot_memory);
+    let bot_tools = bot_tools::tool_set(config.bot_memory, config.bot_items);
+    let service = TermulPlanServer::new(config, browser, comu, bot_tools);
     let running = serve_server(service, (server_read, stdout))
         .await
         .map_err(|e| format!("mcp server initialize failed: {e}"))?;

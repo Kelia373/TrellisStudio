@@ -1,13 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { api, clipboard, store, workspace, rail } = vi.hoisted(() => ({
+const { api, clipboard, store, workspace, rail, botItemsApi } = vi.hoisted(() => ({
   api: {
     listBots: vi.fn(),
     openBotFolder: vi.fn(),
     saveBot: vi.fn(),
     deleteBot: vi.fn(),
     writeBotFile: vi.fn()
+  },
+  botItemsApi: {
+    listBotItems: vi.fn()
   },
   clipboard: {
     writeText: vi.fn(async () => undefined)
@@ -57,6 +60,10 @@ vi.mock('@/lib/bots-api', async () => {
   const actual = await vi.importActual<typeof import('@/lib/bots-api')>('@/lib/bots-api')
   return { ...actual, ...api }
 })
+vi.mock('@/lib/bot-items-api', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/bot-items-api')>('@/lib/bot-items-api')
+  return { ...actual, ...botItemsApi }
+})
 vi.mock('@/lib/api', () => ({
   clipboardApi: clipboard
 }))
@@ -89,6 +96,7 @@ vi.mock('@/components/bots/BotModelPicker', () => ({
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useBotItemsStore } from '@/stores/bot-items-store'
 import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { BotsSection } from './BotsSection'
@@ -133,6 +141,7 @@ function indexWithChats(): void {
 }
 
 beforeEach(() => {
+  botItemsApi.listBotItems.mockResolvedValue({ ok: true, data: [] })
   api.listBots.mockResolvedValue({ ok: true, data: [DEV] })
   api.openBotFolder.mockResolvedValue({ ok: true, data: 'C:/data/bots/dev' })
   api.saveBot.mockResolvedValue({ ok: true, data: DEV })
@@ -157,6 +166,7 @@ describe('BotsSection', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+    useBotItemsStore.getState().reset()
     useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
     act(() => useSettingsModalStore.getState().close())
     rail.collapsed = false
@@ -369,6 +379,29 @@ describe('BotsSection', () => {
     expect(screen.queryByText('Writer home')).toBeNull()
     expect(screen.queryByRole('button', { name: /chats of Writer/ })).toBeNull()
     expect(screen.getByTestId('bot-item-writer').querySelector('.grayscale')).toBeTruthy()
+  })
+
+  it('shows a needs-you subtitle in orange when items wait on the owner', async () => {
+    const item = (id: string) => ({
+      id,
+      botSlug: 'dev',
+      title: id,
+      doneMeans: '',
+      description: '',
+      status: 'needs_you' as const,
+      links: [],
+      createdAt: 1,
+      updatedAt: 1
+    })
+    botItemsApi.listBotItems.mockResolvedValue({ ok: true, data: [item('a'), item('b')] })
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+    const badge = await screen.findByTestId('bot-needs-you-dev')
+    expect(badge.textContent).toBe('2 need you')
+    expect(badge.className).toContain('text-orange-500')
   })
 
   it('reloads the list when the settings modal closes', async () => {
