@@ -54,6 +54,7 @@ export type {
   AgentsWatchDelta,
   BackgroundCommand,
   BackgroundCommandList,
+  BotSessionKind,
   BotsWatchDelta,
   BotsWatchEvent,
   BotsWatchState,

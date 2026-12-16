@@ -227,6 +227,12 @@ pub struct SessionCreationContext {
     /// True when this session is that bot's home chat, the row its tree lists
     /// first. Meaningless without `bot`.
     pub bot_home: bool,
+    /// Bot session lifecycle category; `None` is treated as ordinary chat.
+    pub bot_session_kind: Option<crate::acp::session_persistence::BotSessionKind>,
+    /// Related item/group/run reference, when the session is layered under one.
+    pub ref_id: Option<String>,
+    /// Millisecond timestamp; non-null means read-only archived.
+    pub archived_at: Option<u64>,
 }
 
 /// Where an orchestrated child session renders: every id the child's route
@@ -274,6 +280,12 @@ enum AcpCommand {
         bot: Option<crate::bots::SessionPackage>,
         /// The session is that bot's home chat.
         bot_home: bool,
+        /// Bot session lifecycle category, when layered.
+        bot_session_kind: Option<crate::acp::session_persistence::BotSessionKind>,
+        /// Related item/group/run reference, when layered.
+        ref_id: Option<String>,
+        /// Millisecond timestamp; non-null means read-only archived.
+        archived_at: Option<u64>,
         /// The bot's instructions arrived in the process's managed
         /// AGENTS.md, so they must not also be sent ahead of the first turn.
         instructions_in_config: bool,
@@ -1639,6 +1651,9 @@ impl AcpManager {
                 started_by: context.started_by,
                 bot: context.bot,
                 bot_home: context.bot_home,
+                bot_session_kind: context.bot_session_kind,
+                ref_id: context.ref_id,
+                archived_at: context.archived_at,
                 instructions_in_config,
                 reply,
             })

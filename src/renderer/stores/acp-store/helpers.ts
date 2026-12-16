@@ -1134,6 +1134,9 @@ export function mergeSessionIndexEntries(
             // Nor may a stale local projection hide a bot chat's bot.
             botSlug: hostEntry.botSlug ?? entry.botSlug,
             botHome: entry.botHome || hostEntry.botHome || undefined,
+            botSessionKind: hostEntry.botSessionKind ?? entry.botSessionKind,
+            refId: hostEntry.refId ?? entry.refId,
+            archivedAt: hostEntry.archivedAt ?? entry.archivedAt,
             turnActive: mergeTurnActive(entry.turnActive, hostEntry.turnActive, true),
             // The host stamps `created_at` once at registration; a local
             // projection re-stamped by a reopen must not override it.
@@ -1164,15 +1167,32 @@ export function mergeSessionIndexEntries(
         // A bot chat's bot stamped locally must survive an older host row too.
         const keepBot = entry.botSlug !== undefined && hostEntry.botSlug === undefined
         const keepBotHome = entry.botHome === true && hostEntry.botHome !== true
+        const keepBotSessionKind =
+          entry.botSessionKind !== undefined && hostEntry.botSessionKind === undefined
+        const keepRefId = entry.refId !== undefined && hostEntry.refId === undefined
+        const keepArchivedAt = entry.archivedAt !== undefined && hostEntry.archivedAt === undefined
         const idx = merged.findIndex((e) => e.id === entry.id)
-        if ((keepTitle || keepTurn || keepEdge || keepBot || keepBotHome) && idx >= 0) {
+        if (
+          (keepTitle ||
+            keepTurn ||
+            keepEdge ||
+            keepBot ||
+            keepBotHome ||
+            keepBotSessionKind ||
+            keepRefId ||
+            keepArchivedAt) &&
+          idx >= 0
+        ) {
           merged[idx] = {
             ...hostEntry,
             ...(keepTitle ? { title: entry.title } : {}),
             ...(keepTurn ? { turnActive: true } : {}),
             ...(keepEdge ? { continuedFrom: entry.continuedFrom } : {}),
             ...(keepBot ? { botSlug: entry.botSlug } : {}),
-            ...(keepBotHome ? { botHome: true } : {})
+            ...(keepBotHome ? { botHome: true } : {}),
+            ...(keepBotSessionKind ? { botSessionKind: entry.botSessionKind } : {}),
+            ...(keepRefId ? { refId: entry.refId } : {}),
+            ...(keepArchivedAt ? { archivedAt: entry.archivedAt } : {})
           }
         }
       }

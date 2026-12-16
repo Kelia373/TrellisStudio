@@ -1,5 +1,7 @@
 use super::*;
 
+pub use troupe_protocol::ws::BotSessionKind;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PersistedSessionStatus {
@@ -191,6 +193,15 @@ pub struct SessionMetadata {
     /// True for a bot's home chat: the row its tree lists first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_home: Option<bool>,
+    /// Bot session lifecycle category; absent is treated as ordinary chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_session_kind: Option<BotSessionKind>,
+    /// Related item/group/run reference (`item:<id>`, `group:<id>`, `run:<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    /// Millisecond timestamp; non-null means read-only archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<u64>,
 }
 
 impl SessionMetadata {
@@ -282,6 +293,15 @@ pub struct SessionIndexEntry {
     /// See [`SessionMetadata::bot_home`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_home: Option<bool>,
+    /// See [`SessionMetadata::bot_session_kind`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_session_kind: Option<BotSessionKind>,
+    /// See [`SessionMetadata::ref_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    /// See [`SessionMetadata::archived_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<u64>,
 }
 
 impl From<&SessionMetadata> for SessionIndexEntry {
@@ -311,6 +331,9 @@ impl From<&SessionMetadata> for SessionIndexEntry {
             continued_from: metadata.continued_from.clone(),
             bot_slug: metadata.bot_slug.clone(),
             bot_home: metadata.bot_home,
+            bot_session_kind: metadata.bot_session_kind,
+            ref_id: metadata.ref_id.clone(),
+            archived_at: metadata.archived_at,
             kind: metadata.kind,
             quick_chat_id: metadata.quick_chat_id.clone(),
             started_by: metadata.started_by.clone(),
@@ -367,6 +390,12 @@ pub struct SessionRegistration {
     pub bot_slug: Option<String>,
     /// Whether this session is that bot's home chat.
     pub bot_home: Option<bool>,
+    /// Bot session lifecycle category; `None` is ordinary chat.
+    pub bot_session_kind: Option<BotSessionKind>,
+    /// Related item/group/run reference (`item:<id>`, `group:<id>`, `run:<id>`).
+    pub ref_id: Option<String>,
+    /// Millisecond timestamp; non-null means read-only archived.
+    pub archived_at: Option<u64>,
 }
 
 /// A session's current model id plus a display-name snapshot (CAP-3).

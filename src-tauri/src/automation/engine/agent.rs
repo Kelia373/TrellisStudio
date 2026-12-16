@@ -82,6 +82,7 @@ pub(super) async fn run(scope: &NodeScope<'_>, spec: AgentSpec<'_>) -> Result<Va
     let permission_bias = bot
         .map(|package| package.permission_bias)
         .unwrap_or(crate::bots::PermissionBias::SameAsChat);
+    let bot_bound = bot.is_some();
     let request = OneShotRequest {
         config,
         cwd: scope.run.cwd.to_string_lossy().into_owned(),
@@ -90,6 +91,9 @@ pub(super) async fn run(scope: &NodeScope<'_>, spec: AgentSpec<'_>) -> Result<Va
         tools: allowlist(spec.tools, permission_bias),
         mcp_servers,
         bot: bot.cloned(),
+        bot_session_kind: bot_bound
+            .then_some(crate::acp::session_persistence::BotSessionKind::Automation),
+        ref_id: bot_bound.then(|| scope.run.run.id.as_str().to_string()),
     };
     let started = tokio::select! {
         started = tokio::time::timeout_at(deadline, OneShotSession::start(&engine.acp, request)) => started,

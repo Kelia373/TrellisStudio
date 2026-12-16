@@ -29,6 +29,9 @@ fn registration(session_id: &str, cwd: &std::path::Path) -> SessionRegistration 
     SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: session_id.to_string(),
         stable_agent_namespace: Some("config:test".to_string()),
         runtime_agent_id: Some("agent-1".to_string()),

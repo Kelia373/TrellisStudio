@@ -5,6 +5,9 @@ fn entry(id: &str, project: Option<&str>, last_activity_at: u64) -> SessionIndex
     SessionIndexEntry {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         storage_key: format!("key-{id}"),
         session_id: id.to_string(),
         stable_agent_namespace: None,

@@ -170,6 +170,9 @@ async fn the_chat_history_state_is_the_persisted_index() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "s-index".to_string(),
             stable_agent_namespace: Some("config:claude".to_string()),
             runtime_agent_id: Some("agent-1".to_string()),

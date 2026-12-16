@@ -5,14 +5,16 @@
  * actions; automations bound to the bot can be toggled, run and created here.
  */
 
-import type { Automation } from '@shared/types/automation.types'
+import type { Automation, AutomationRun } from '@shared/types/automation.types'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { CircleCheck, ListChecks, Zap } from '@/components/icons'
+import { AlertTriangle, CircleCheck, ListChecks, Zap } from '@/components/icons'
 import { SidePanelHeader } from '@/components/shell/SidePanelHeader'
 import { Button } from '@/components/ui/button'
+import type { SessionIndexEntry } from '@/lib/acp-history-persistence'
 import {
   createBotAutomation,
+  listAutomationRuns,
   listBotAutomations,
   onAutomationChanged,
   runAutomationNow,
@@ -27,6 +29,7 @@ import {
   doneBotItem,
   getBotItem
 } from '@/lib/bot-items-api'
+import { useAcpStore } from '@/stores/acp-store'
 import { useBotItemsStore } from '@/stores/bot-items-store'
 
 export interface BotHomeItem {
@@ -59,19 +62,81 @@ export interface BotHomeAutomation {
   approved?: boolean
 }
 
+export type BotHomeRunStatus = AutomationRun['status'] | 'needs_you'
+
+export interface BotHomeAutomationRun {
+  id: string
+  automationName: string
+  status: BotHomeRunStatus
+  detail?: string | null
+  finishedAt?: number | null
+}
+
 /** What the presentational Home panel renders. */
 export interface BotHomePanelData {
   needsYou: readonly BotHomeItem[]
   active: readonly BotHomeItem[]
   closed: readonly BotHomeItem[]
   automations: readonly BotHomeAutomation[]
+  /** Recent automation runs; failures and needs-you are surfaced, routine successes collapsed. */
+  automationRuns?: readonly BotHomeAutomationRun[]
 }
 
 export const EMPTY_BOT_HOME_DATA: BotHomePanelData = {
   needsYou: [],
   active: [],
   closed: [],
-  automations: []
+  automations: [],
+  automationRuns: []
+}
+
+function runStatusLabel(status: BotHomeRunStatus): string {
+  switch (status) {
+    case 'needs_you':
+      return 'Needs you'
+    case 'failed':
+      return 'Failed'
+    case 'running':
+      return 'Running'
+    case 'cancelled':
+      return 'Cancelled'
+    case 'skipped':
+      return 'Skipped'
+    default:
+      return 'Succeeded'
+  }
+}
+
+function RunRow({ run }: { run: BotHomeAutomationRun }): React.JSX.Element {
+  const attention = run.status === 'failed' || run.status === 'needs_you'
+  return (
+    <div
+      data-testid={`bot-home-run-${run.id}`}
+      data-status={run.status}
+      data-attention={attention ? 'true' : undefined}
+      className={
+        attention
+          ? 'flex flex-col gap-0.5 rounded-md border-[0.5px] border-destructive/50 bg-destructive/5 px-2.5 py-2'
+          : 'flex flex-col gap-0.5 rounded-md border-[0.5px] border-border bg-background/50 px-2.5 py-2'
+      }
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs font-medium text-foreground">{run.automationName}</span>
+        <span
+          className={
+            attention
+              ? 'shrink-0 text-2xs font-medium text-destructive'
+              : 'shrink-0 text-2xs text-muted-foreground'
+          }
+        >
+          {runStatusLabel(run.status)}
+        </span>
+      </div>
+      {run.detail ? (
+        <span className="text-2xs leading-relaxed text-muted-foreground">{run.detail}</span>
+      ) : null}
+    </div>
+  )
 }
 
 export function triggerSummary(automation: Pick<Automation, 'trigger'>): string {
@@ -332,6 +397,13 @@ export function BotHomePanelView({
   botName
 }: BotHomePanelViewProps & { botName?: string }): React.JSX.Element {
   const [newName, setNewName] = useState('New automation')
+  const automationRuns = data.automationRuns ?? []
+  const highlightedRuns = automationRuns.filter(
+    (run) => run.status !== 'succeeded' && run.status !== 'skipped'
+  )
+  const routineRuns = automationRuns.filter(
+    (run) => run.status === 'succeeded' || run.status === 'skipped'
+  )
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="bot-home-panel">
       <SidePanelHeader title="Home" />
@@ -452,6 +524,36 @@ export function BotHomePanelView({
             </Button>
           </form>
         </HomeSection>
+        <HomeSection
+          id="automation-runs"
+          title="Automation runs health"
+          icon={<AlertTriangle size={13} aria-hidden />}
+          emptyTitle={automationRuns.length === 0 ? 'No automation runs yet.' : undefined}
+          emptyDetail={
+            automationRuns.length === 0
+              ? 'Failures and runs that need you are highlighted here; routine successes stay collapsed.'
+              : undefined
+          }
+        >
+          {highlightedRuns.map((run) => (
+            <RunRow key={run.id} run={run} />
+          ))}
+          {routineRuns.length > 0 ? (
+            <details
+              data-testid="bot-home-run-routine"
+              className="rounded-md border-[0.5px] border-border bg-background/40 px-2.5 py-2"
+            >
+              <summary className="cursor-pointer text-2xs text-muted-foreground">
+                {routineRuns.length === 1 ? '1 routine run' : `${routineRuns.length} routine runs`}
+              </summary>
+              <div className="mt-1.5 flex flex-col gap-1.5">
+                {routineRuns.map((run) => (
+                  <RunRow key={run.id} run={run} />
+                ))}
+              </div>
+            </details>
+          ) : null}
+        </HomeSection>
       </div>
     </div>
   )
@@ -472,17 +574,65 @@ function toViewItem(item: BotItem, events?: readonly BotHomeEvent[]): BotHomeIte
   }
 }
 
+interface RecentAutomationRun {
+  id: string
+  automationName: string
+  status: AutomationRun['status']
+  detail?: string | null
+  finishedAt?: number | null
+}
+
+function itemNeedsRunApproval(item: BotItem, runId: string): boolean {
+  if (item.status !== 'needs_you' || !Array.isArray(item.links)) return false
+  return item.links.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false
+    const link = entry as Record<string, unknown>
+    return link.run_id === runId || link.runId === runId
+  })
+}
+
 /** Bot workspace Home panel wired to SQLite items and bot-bound automations. */
 export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Element {
   const items = useBotItemsStore((state) => state.itemsBySlug[botSlug])
   const refresh = useBotItemsStore((state) => state.refresh)
+  const sessionIndex = useAcpStore((state) => state.sessionIndex)
   const [automations, setAutomations] = useState<Automation[]>([])
+  const [recentRuns, setRecentRuns] = useState<RecentAutomationRun[]>([])
   const [eventsById, setEventsById] = useState<Record<string, BotHomeEvent[]>>({})
   const [busy, setBusy] = useState(false)
 
   const loadAutomations = useCallback(async () => {
     const result = await listBotAutomations(botSlug)
-    if (result.success && result.data) setAutomations(result.data)
+    if (!result.success || !result.data) return
+    const loaded = result.data
+    setAutomations(loaded)
+    const perAutomation = await Promise.all(
+      loaded.map(async (automation): Promise<RecentAutomationRun[]> => {
+        const runs = await listAutomationRuns(automation.id, 5)
+        if (runs.success && runs.data && runs.data.length > 0) {
+          return runs.data.map((run) => ({
+            id: run.id,
+            automationName: automation.name,
+            status: run.status,
+            detail: run.stop_reason ?? run.summary ?? null,
+            finishedAt: run.finished_at
+          }))
+        }
+        if (!automation.last_run) return []
+        return [
+          {
+            id: automation.last_run.run_id,
+            automationName: automation.name,
+            status: automation.last_run.status,
+            detail: null,
+            finishedAt: automation.last_run.finished_at
+          }
+        ]
+      })
+    )
+    setRecentRuns(
+      perAutomation.flat().sort((left, right) => (right.finishedAt ?? 0) - (left.finishedAt ?? 0))
+    )
   }, [botSlug])
 
   useEffect(() => {
@@ -527,6 +677,37 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
   const data = useMemo<BotHomePanelData>(() => {
     const list = items ?? []
     const view = (item: BotItem): BotHomeItem => toViewItem(item, eventsById[item.id])
+    const runsById = new Map<string, BotHomeAutomationRun>()
+    for (const entry of sessionIndex as readonly SessionIndexEntry[]) {
+      if (entry.botSlug !== botSlug || entry.botSessionKind !== 'automation') continue
+      const runId = entry.refId ?? entry.id
+      if (runsById.has(runId)) continue
+      runsById.set(runId, {
+        id: runId,
+        automationName: entry.title,
+        status:
+          entry.status === 'error' ? 'failed' : entry.status === 'active' ? 'running' : 'succeeded',
+        detail: entry.title,
+        finishedAt: entry.lastActivityAt
+      })
+    }
+    for (const run of recentRuns) {
+      runsById.set(run.id, {
+        id: run.id,
+        automationName: run.automationName,
+        status: run.status,
+        detail: run.detail,
+        finishedAt: run.finishedAt
+      })
+    }
+    const automationRuns = [...runsById.values()].map((run) => {
+      const needsYou = list.some((item) => itemNeedsRunApproval(item, run.id))
+      return {
+        ...run,
+        status: needsYou ? ('needs_you' as const) : run.status,
+        detail: needsYou ? 'Waiting for your approval' : run.detail
+      }
+    })
     return {
       needsYou: list.filter((item) => item.status === 'needs_you').map(view),
       active: list
@@ -540,9 +721,10 @@ export function BotHomePanel({ botSlug }: { botSlug: string }): React.JSX.Elemen
         detail: automation.enabled ? 'Enabled' : 'Paused',
         enabled: automation.enabled,
         approved: automation.approved_revision === automation.revision
-      }))
+      })),
+      automationRuns
     }
-  }, [items, eventsById, automations])
+  }, [items, eventsById, automations, recentRuns, sessionIndex, botSlug])
 
   return (
     <BotHomePanelView

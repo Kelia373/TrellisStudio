@@ -258,6 +258,9 @@ async fn import_session(
     let registration = SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: session_id.to_string(),
         stable_agent_namespace: agent_config_id.map(|config_id| format!("config:{config_id}")),
         runtime_agent_id: (!agent_id.is_empty()).then(|| agent_id.clone()),

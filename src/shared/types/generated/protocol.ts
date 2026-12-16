@@ -157,6 +157,11 @@ export type BackgroundCommandList = {
   revision: number
 }
 
+/** Lifecycle category of a bot-bound session; absent means ordinary chat. */
+export type BotSessionKind = 'chat' | 'group' | 'task' | 'automation'
+
+export const BotSessionKindValues = ['chat', 'group', 'task', 'automation'] as const
+
 /**
  * A `bots` delta: a bot list change or a bot-owned file edit (`slug` names
  * the bot and `target` the file for a file change, when known).
@@ -412,8 +417,12 @@ export const PersistedSessionStatusValues = ['active', 'closed', 'error'] as con
 
 /** One entry of `list_persisted_sessions`. */
 export type PersistedSessionSummary = {
+  /** Millisecond timestamp; when set the session is read-only archived. */
+  archivedAt?: number
   /** True for a bot's home chat: the row its tree lists first. */
   botHome?: boolean
+  /** Bot session lifecycle category; absent is treated as `chat`. */
+  botSessionKind?: BotSessionKind
   /** The bot this chat runs as, when it was created from one. */
   botSlug?: string
   /** The session this one continues after an in-chat agent switch. */
@@ -432,6 +441,8 @@ export type PersistedSessionSummary = {
   projectId?: string
   /** Host-minted folder id of a quick chat. The hand-written type lacks it. */
   quickChatId?: string
+  /** Related item/group/run reference (`item:<id>`, `group:<id>`, `run:<id>`). */
+  refId?: string
   resumeEligible: boolean
   runtimeAgentId?: string
   sessionId: string

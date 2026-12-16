@@ -18,6 +18,9 @@ async fn cross_agent_prompt_is_rejected_before_claim_or_persistence() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-a".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: Some("agent-a".to_string()),
@@ -423,6 +426,9 @@ async fn accepted_prompt_survives_disconnect_and_persists_completion_for_reconne
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-resume".to_string(),
             runtime_agent_id: Some("agent-resume".to_string()),
             cwd,
@@ -905,6 +911,9 @@ async fn second_client_restores_session_created_by_first_client() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-cross".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: Some("agent-cross".to_string()),
@@ -1946,6 +1955,9 @@ async fn delete_session_removes_host_persisted_record() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "s-1".to_string(),
             stable_agent_namespace: Some("config:claude".to_string()),
             runtime_agent_id: Some("agent-1".to_string()),
@@ -3086,6 +3098,9 @@ async fn open_persisted_session_is_read_only() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-x".to_string(),
             cwd: cwd.clone(),
             ..Default::default()
@@ -3174,6 +3189,9 @@ async fn open_persisted_session_catalog_branch_admits_finalized_session() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-x".to_string(),
             cwd: cwd.clone(),
             ..Default::default()
@@ -3234,6 +3252,9 @@ async fn list_persisted_sessions_serves_host_persistence() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "s-1".to_string(),
             stable_agent_namespace: Some("config:claude".to_string()),
             runtime_agent_id: Some("agent-1".to_string()),
@@ -3332,6 +3353,9 @@ async fn record_agent_switch_writes_durable_marker_and_replies_ok() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-sw".to_string(),
             stable_agent_namespace: Some("config:omp".to_string()),
             runtime_agent_id: Some("runtime-sw".to_string()),
@@ -3404,6 +3428,9 @@ async fn record_agent_switch_unknown_session_is_not_found() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-known".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -3456,6 +3483,9 @@ async fn recover_session_snapshot_reply_watermark_is_the_log_head() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-head".to_string(),
             cwd,
             ..Default::default()
@@ -3529,6 +3559,9 @@ async fn recover_session_snapshot_subscription_closes_the_connection_on_reliable
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-overflow".to_string(),
             cwd,
             ..Default::default()
@@ -3593,6 +3626,9 @@ async fn record_agent_switch_writer_gone_session_replies_not_found() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-recovered".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -3690,6 +3726,9 @@ async fn get_session_payload_materializes_standalone_durable_history() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-p".to_string(),
             stable_agent_namespace: Some("config:claude".to_string()),
             runtime_agent_id: Some("runtime-p".to_string()),
@@ -3811,6 +3850,9 @@ async fn get_session_payload_standalone_unknown_session_is_not_found() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-known".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -3866,6 +3908,9 @@ async fn get_session_payload_standalone_corrupt_log_is_unsupported() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-c".to_string(),
             stable_agent_namespace: None,
             runtime_agent_id: None,
@@ -4347,6 +4392,9 @@ async fn log_epoch_rides_subscribe_snapshot_and_cursor_replies() {
         .register_session(crate::acp::SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "session-epoch".to_string(),
             cwd,
             ..Default::default()

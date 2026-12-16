@@ -53,6 +53,10 @@ pub struct OneShotRequest {
     /// When set, the session runs as this bot (standing instructions, MCP
     /// posture, skills and memory). `None` is a plain project session.
     pub bot: Option<crate::bots::SessionPackage>,
+    /// Bot session lifecycle category; automation runs stamp `Automation`.
+    pub bot_session_kind: Option<crate::acp::session_persistence::BotSessionKind>,
+    /// Related item/group/run reference, when layered under one.
+    pub ref_id: Option<String>,
 }
 
 /// Modes known to ask before a tool acts (Claude Agent, Cursor, Codex,
@@ -125,6 +129,8 @@ impl OneShotSession {
             tools,
             mcp_servers,
             bot,
+            bot_session_kind,
+            ref_id,
         } = request;
         let agent_name = config.name.clone();
         let collector = Arc::new(ReplyCollector::default());
@@ -166,6 +172,8 @@ impl OneShotSession {
                     ephemeral: true,
                     tool_allowlist: Some(tools),
                     bot,
+                    bot_session_kind,
+                    ref_id,
                     ..SessionCreationContext::default()
                 },
             )

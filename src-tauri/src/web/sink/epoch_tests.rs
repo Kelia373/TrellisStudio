@@ -59,6 +59,9 @@ async fn durable_relay(
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: sid.to_string(),
             cwd,
             ..Default::default()
@@ -210,6 +213,9 @@ async fn events_before_registration_adopt_the_persisted_epoch() {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "sess-p".to_string(),
             cwd,
             ..Default::default()
@@ -312,6 +318,9 @@ async fn live_only_event_before_registration_still_rotates_the_epoch_on_restart(
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "sess-r".to_string(),
             cwd,
             ..Default::default()
@@ -465,6 +474,9 @@ async fn pre_registration_buffer_overflow_rotates_the_epoch_on_restart() {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             session_id: "sess-o".to_string(),
             cwd,
             ..Default::default()

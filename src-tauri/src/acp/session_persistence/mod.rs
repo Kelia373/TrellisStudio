@@ -478,6 +478,9 @@ impl SessionPersistence {
         let metadata = SessionMetadata {
             bot_slug: registration.bot_slug.clone(),
             bot_home: registration.bot_home,
+            bot_session_kind: registration.bot_session_kind,
+            ref_id: registration.ref_id.clone(),
+            archived_at: registration.archived_at,
             schema_version: SESSION_SCHEMA_VERSION,
             storage_key,
             session_id: registration.session_id.clone(),
@@ -594,6 +597,9 @@ impl SessionPersistence {
         let metadata = SessionMetadata {
             bot_slug: registration.bot_slug.clone(),
             bot_home: registration.bot_home,
+            bot_session_kind: registration.bot_session_kind,
+            ref_id: registration.ref_id.clone(),
+            archived_at: registration.archived_at,
             schema_version: SESSION_SCHEMA_VERSION,
             storage_key,
             session_id: session_id.to_string(),
@@ -674,6 +680,9 @@ impl SessionPersistence {
         let metadata = SessionMetadata {
             bot_slug: registration.bot_slug.clone(),
             bot_home: registration.bot_home,
+            bot_session_kind: registration.bot_session_kind,
+            ref_id: registration.ref_id.clone(),
+            archived_at: registration.archived_at,
             schema_version: SESSION_SCHEMA_VERSION,
             storage_key,
             session_id: registration.session_id.clone(),
@@ -1183,9 +1192,18 @@ impl SessionPersistence {
                 if metadata.bot_slug.as_deref() != Some(slug) {
                     continue;
                 }
-                let previous = (metadata.bot_slug.clone(), metadata.bot_home);
+                let previous = (
+                    metadata.bot_slug.clone(),
+                    metadata.bot_home,
+                    metadata.bot_session_kind,
+                    metadata.ref_id.clone(),
+                    metadata.archived_at,
+                );
                 metadata.bot_slug = None;
                 metadata.bot_home = None;
+                metadata.bot_session_kind = None;
+                metadata.ref_id = None;
+                metadata.archived_at = None;
                 previous
             };
             let write_error = match self.runtime(&session_id) {
@@ -1218,6 +1236,9 @@ impl SessionPersistence {
                 let mut metadata = entry.lock();
                 metadata.bot_slug = previous.0;
                 metadata.bot_home = previous.1;
+                metadata.bot_session_kind = previous.2;
+                metadata.ref_id = previous.3;
+                metadata.archived_at = previous.4;
                 return Err(error);
             }
             changed.push(session_id);

@@ -6,6 +6,9 @@ fn metadata() -> SessionMetadata {
     SessionMetadata {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         schema_version: SESSION_SCHEMA_VERSION,
         storage_key: "0a0b0c0d-0e0f-4a0b-8c0d-0e0f10111213".to_string(),
         session_id: "session-1".to_string(),

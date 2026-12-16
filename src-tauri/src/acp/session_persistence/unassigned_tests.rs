@@ -14,6 +14,9 @@ fn registration(session_id: &str, project_id: Option<&str>, cwd: &Path) -> Sessi
     SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: session_id.to_string(),
         stable_agent_namespace: Some("config:test".to_string()),
         runtime_agent_id: Some("agent-1".to_string()),
@@ -263,6 +266,9 @@ async fn a_bot_session_records_its_bot_and_which_chat_is_the_home_one() {
     let mut bot = registration("s-bot", None, &cwd);
     bot.bot_slug = Some("dev".to_string());
     bot.bot_home = Some(true);
+    bot.bot_session_kind = Some(BotSessionKind::Automation);
+    bot.ref_id = Some("run-7".to_string());
+    bot.archived_at = Some(42);
     let entry = persistence.register_session(bot).await.unwrap();
     let plain = persistence
         .register_session(registration("s-plain", None, &cwd))
@@ -271,10 +277,16 @@ async fn a_bot_session_records_its_bot_and_which_chat_is_the_home_one() {
 
     assert_eq!(entry.bot_slug.as_deref(), Some("dev"));
     assert_eq!(entry.bot_home, Some(true));
+    assert_eq!(entry.bot_session_kind, Some(BotSessionKind::Automation));
+    assert_eq!(entry.ref_id.as_deref(), Some("run-7"));
+    assert_eq!(entry.archived_at, Some(42));
     assert_eq!(plain.bot_slug, None);
     assert_eq!(plain.bot_home, None);
+    assert_eq!(plain.bot_session_kind, None);
+    assert_eq!(plain.ref_id, None);
+    assert_eq!(plain.archived_at, None);
 
-    // The index the Rail reads carries the same two fields.
+    // The index the Rail reads carries the same layering fields.
     let listed = persistence.list_sessions();
     let recorded = listed
         .iter()
@@ -282,6 +294,14 @@ async fn a_bot_session_records_its_bot_and_which_chat_is_the_home_one() {
         .expect("the bot session is indexed");
     assert_eq!(recorded.bot_slug.as_deref(), Some("dev"));
     assert_eq!(recorded.bot_home, Some(true));
+    assert_eq!(recorded.bot_session_kind, Some(BotSessionKind::Automation));
+    assert_eq!(recorded.ref_id.as_deref(), Some("run-7"));
+    assert_eq!(recorded.archived_at, Some(42));
+
+    let metadata = persistence.metadata("s-bot").unwrap();
+    assert_eq!(metadata.bot_session_kind, Some(BotSessionKind::Automation));
+    assert_eq!(metadata.ref_id.as_deref(), Some("run-7"));
+    assert_eq!(metadata.archived_at, Some(42));
 
     persistence.shutdown().await.unwrap();
     let _ = fs::remove_dir_all(root);
@@ -297,10 +317,16 @@ async fn clearing_a_deleted_bots_slug_unbinds_only_its_sessions() {
     let mut dev = registration("s-dev", None, &cwd);
     dev.bot_slug = Some("dev".to_string());
     dev.bot_home = Some(true);
+    dev.bot_session_kind = Some(BotSessionKind::Automation);
+    dev.ref_id = Some("run-dev".to_string());
+    dev.archived_at = Some(10);
     persistence.register_session(dev).await.unwrap();
     let mut other = registration("s-other", None, &cwd);
     other.bot_slug = Some("writer".to_string());
     other.bot_home = Some(true);
+    other.bot_session_kind = Some(BotSessionKind::Task);
+    other.ref_id = Some("item-9".to_string());
+    other.archived_at = Some(20);
     persistence.register_session(other).await.unwrap();
     persistence
         .register_session(registration("s-plain", None, &cwd))
@@ -312,9 +338,15 @@ async fn clearing_a_deleted_bots_slug_unbinds_only_its_sessions() {
     let cleared = persistence.metadata("s-dev").unwrap();
     assert_eq!(cleared.bot_slug, None);
     assert_eq!(cleared.bot_home, None);
+    assert_eq!(cleared.bot_session_kind, None);
+    assert_eq!(cleared.ref_id, None);
+    assert_eq!(cleared.archived_at, None);
     let kept = persistence.metadata("s-other").unwrap();
     assert_eq!(kept.bot_slug.as_deref(), Some("writer"));
     assert_eq!(kept.bot_home, Some(true));
+    assert_eq!(kept.bot_session_kind, Some(BotSessionKind::Task));
+    assert_eq!(kept.ref_id.as_deref(), Some("item-9"));
+    assert_eq!(kept.archived_at, Some(20));
     // A second clear is a quiet no-op.
     assert!(persistence.clear_bot_slug("dev").await.unwrap().is_empty());
 
@@ -322,6 +354,9 @@ async fn clearing_a_deleted_bots_slug_unbinds_only_its_sessions() {
     drop(persistence);
     let reopened = SessionPersistence::open(store).await.unwrap();
     assert_eq!(reopened.metadata("s-dev").unwrap().bot_slug, None);
+    assert_eq!(reopened.metadata("s-dev").unwrap().bot_session_kind, None);
+    assert_eq!(reopened.metadata("s-dev").unwrap().ref_id, None);
+    assert_eq!(reopened.metadata("s-dev").unwrap().archived_at, None);
     assert_eq!(
         reopened.metadata("s-other").unwrap().bot_slug.as_deref(),
         Some("writer")

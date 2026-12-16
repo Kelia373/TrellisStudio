@@ -22,6 +22,9 @@ fn registration(session_id: &str) -> SessionRegistration {
     SessionRegistration {
         bot_slug: None,
         bot_home: None,
+        bot_session_kind: None,
+        ref_id: None,
+        archived_at: None,
         session_id: session_id.to_string(),
         stable_agent_namespace: Some("config:test".to_string()),
         runtime_agent_id: Some("agent-1".to_string()),
@@ -131,6 +134,9 @@ async fn note_continued_from_refuses_cross_project_and_self_edges() {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             project_id: Some("project-2".to_string()),
             ..registration("elsewhere")
         })
@@ -164,6 +170,9 @@ async fn recovery_backfill_skips_cross_project_markers() {
         .register_session(SessionRegistration {
             bot_slug: None,
             bot_home: None,
+            bot_session_kind: None,
+            ref_id: None,
+            archived_at: None,
             project_id: Some("project-2".to_string()),
             ..registration("elsewhere")
         })

@@ -38,6 +38,7 @@ const { itemApi, automationApi } = vi.hoisted(() => ({
   automationApi: {
     createBotAutomation: vi.fn(async () => ({ success: true, data: {} })),
     listBotAutomations: vi.fn(async () => ({ success: true, data: [] })),
+    listAutomationRuns: vi.fn(async () => ({ success: true, data: [] })),
     onAutomationChanged: vi.fn(() => () => {}),
     runAutomationNow: vi.fn(async () => ({ success: true, data: { id: 'run-1' } })),
     setAutomationEnabled: vi.fn(async () => ({ success: true, data: undefined }))
@@ -60,6 +61,7 @@ import { BotHomePanel, type BotHomePanelData, BotHomePanelView } from './BotHome
 beforeEach(() => {
   itemApi.listBotItems.mockResolvedValue({ ok: true, data: [] })
   automationApi.listBotAutomations.mockResolvedValue({ success: true, data: [] })
+  automationApi.listAutomationRuns.mockResolvedValue({ success: true, data: [] })
 })
 
 afterEach(() => {
@@ -215,5 +217,119 @@ describe('BotHomePanel', () => {
       expect(itemApi.answerBotItem).toHaveBeenCalledWith('arch', 'gate', { optionIndex: 0 })
     )
     expect(await screen.findByText('Triage')).toBeInTheDocument()
+  })
+
+  it('surfaces failed and needs-you automation runs while collapsing routine successes', () => {
+    const data: BotHomePanelData = {
+      needsYou: [],
+      active: [],
+      closed: [],
+      automations: [],
+      automationRuns: [
+        {
+          id: 'run-failed',
+          automationName: 'Nightly triage',
+          status: 'failed',
+          detail: 'timeout_exceeded'
+        },
+        {
+          id: 'run-needs-you',
+          automationName: 'Release review',
+          status: 'needs_you',
+          detail: 'Waiting for your approval'
+        },
+        {
+          id: 'run-succeeded',
+          automationName: 'Morning digest',
+          status: 'succeeded'
+        }
+      ]
+    }
+    render(<BotHomePanelView data={data} />)
+
+    expect(screen.getByTestId('bot-home-automation-runs')).toBeInTheDocument()
+    const failed = screen.getByTestId('bot-home-run-run-failed')
+    expect(failed).toHaveAttribute('data-attention', 'true')
+    expect(failed.className).toContain('border-destructive')
+    const needsYou = screen.getByTestId('bot-home-run-run-needs-you')
+    expect(needsYou).toHaveAttribute('data-attention', 'true')
+    expect(needsYou).toHaveAttribute('data-status', 'needs_you')
+
+    const routine = screen.getByTestId('bot-home-run-routine')
+    expect(routine.tagName).toBe('DETAILS')
+    expect(routine).not.toHaveAttribute('open')
+    expect(routine).toContainElement(screen.getByTestId('bot-home-run-run-succeeded'))
+  })
+
+  it('maps a needs-you item link to that run in the health section', async () => {
+    itemApi.listBotItems.mockResolvedValue({
+      ok: true,
+      data: [
+        {
+          id: 'gate',
+          botSlug: 'arch',
+          title: 'Approve release',
+          doneMeans: '',
+          description: '',
+          status: 'needs_you',
+          pendingAsk: { question: 'Ship now?', options: ['Allow', 'Deny'] },
+          links: [{ kind: 'automation_approval', run_id: 'run-1' }],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    } as never)
+    automationApi.listBotAutomations.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'auto-1',
+          project_id: 'bot:arch',
+          bot_slug: 'arch',
+          name: 'Triage',
+          revision: 1,
+          approved_revision: 1,
+          enabled: true,
+          trigger: { kind: 'manual' },
+          graph: { nodes: [], edges: [] },
+          layout: {},
+          isolation: 'shared_in_root',
+          next_run_at: null,
+          consecutive_errors: 0,
+          schedule_error_count: 0,
+          unseen_failures: 0,
+          last_run: { run_id: 'run-1', status: 'running', finished_at: 5 },
+          created_at: 1,
+          updated_at: 1,
+          deleted_at: null
+        }
+      ]
+    } as never)
+    automationApi.listAutomationRuns.mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: 'run-1',
+          automation_id: 'auto-1',
+          revision: 1,
+          graph: { nodes: [], edges: [] },
+          trigger: 'manual',
+          scheduled_for: 0,
+          status: 'running',
+          started_at: 1,
+          finished_at: null,
+          stop_reason: null,
+          summary: null,
+          conversation_id: null,
+          worktree_id: null,
+          parked: null
+        }
+      ]
+    } as never)
+
+    render(<BotHomePanel botSlug="arch" />)
+    const run = await screen.findByTestId('bot-home-run-run-1')
+    expect(run).toHaveAttribute('data-status', 'needs_you')
+    expect(run).toHaveAttribute('data-attention', 'true')
   })
 })

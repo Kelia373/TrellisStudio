@@ -214,14 +214,46 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     pruneBotDerivedConfigs(slug)
     // Unbind the deleted bot from local history so no ghost chat keeps a
     // `botSlug` pointing at a bot that no longer exists.
-    const unbind = <T extends { botSlug?: string; botHome?: boolean }>(item: T): T => {
+    const unbind = <
+      T extends {
+        botSlug?: string
+        botHome?: boolean
+        botSessionKind?: string
+        refId?: string
+        archivedAt?: number
+      }
+    >(
+      item: T
+    ): T => {
       if (item.botSlug !== slug) return item
-      const { botSlug: _slug, botHome: _home, ...rest } = item
+      const {
+        botSlug: _slug,
+        botHome: _home,
+        botSessionKind: _kind,
+        refId: _ref,
+        archivedAt: _archived,
+        ...rest
+      } = item
       return rest as T
     }
     const patch = (state: {
-      sessions?: Record<string, { botSlug?: string; botHome?: boolean }>
-      sessionIndex?: Array<{ botSlug?: string; botHome?: boolean }>
+      sessions?: Record<
+        string,
+        {
+          botSlug?: string
+          botHome?: boolean
+          botSessionKind?: string
+          refId?: string
+          archivedAt?: number
+        }
+      >
+      sessionIndex?: Array<{
+        botSlug?: string
+        botHome?: boolean
+        botSessionKind?: string
+        refId?: string
+        archivedAt?: number
+      }>
     }) => ({
       sessions: Object.fromEntries(
         Object.entries(state.sessions ?? {}).map(([id, session]) => [id, unbind(session)])

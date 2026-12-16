@@ -180,12 +180,22 @@ describe('bot-workspace-store', () => {
           projectId: '',
           cwd: '',
           botSlug: 'arch',
-          botHome: true
+          botHome: true,
+          botSessionKind: 'automation',
+          refId: 'run-1',
+          archivedAt: 7
         } as never,
         { id: 's-other', title: 'Other', projectId: '', cwd: '', botSlug: 'ui' } as never
       ],
       sessions: {
-        's-bot': { id: 's-bot', botSlug: 'arch', botHome: true } as never
+        's-bot': {
+          id: 's-bot',
+          botSlug: 'arch',
+          botHome: true,
+          botSessionKind: 'automation',
+          refId: 'run-1',
+          archivedAt: 7
+        } as never
       },
       agentConfigs: [
         {
@@ -224,8 +234,14 @@ describe('bot-workspace-store', () => {
     const unbound = acp.sessionIndex.find((entry) => entry.id === 's-bot')
     expect(unbound?.botSlug).toBeUndefined()
     expect(unbound?.botHome).toBeUndefined()
+    expect(unbound?.botSessionKind).toBeUndefined()
+    expect(unbound?.refId).toBeUndefined()
+    expect(unbound?.archivedAt).toBeUndefined()
     expect(acp.sessions['s-bot']?.botSlug).toBeUndefined()
     expect(acp.sessions['s-bot']?.botHome).toBeUndefined()
+    expect(acp.sessions['s-bot']?.botSessionKind).toBeUndefined()
+    expect(acp.sessions['s-bot']?.refId).toBeUndefined()
+    expect(acp.sessions['s-bot']?.archivedAt).toBeUndefined()
     expect(acp.sessionIndex.find((entry) => entry.id === 's-other')?.botSlug).toBe('ui')
   })
 

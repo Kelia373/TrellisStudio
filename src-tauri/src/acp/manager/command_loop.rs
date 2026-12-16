@@ -160,6 +160,9 @@ pub(super) async fn run_command_loop(
                 started_by,
                 bot,
                 bot_home,
+                bot_session_kind,
+                ref_id,
+                archived_at,
                 instructions_in_config,
                 reply,
             } => {
@@ -235,6 +238,9 @@ pub(super) async fn run_command_loop(
                             let registration = SessionRegistration {
                                 bot_slug: bot.as_ref().map(|package| package.slug.clone()),
                                 bot_home: bot.as_ref().map(|_| bot_home),
+                                bot_session_kind,
+                                ref_id,
+                                archived_at,
                                 session_id: session_id.0.clone(),
                                 stable_agent_namespace,
                                 runtime_agent_id: Some(runtime_agent_id),

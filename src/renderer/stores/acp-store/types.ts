@@ -5,6 +5,7 @@
 
 import type { BugReportContext, BugReportSubmitRequest } from '@shared/types/bug-report.types'
 import type { McpInstallCommitResult } from '@shared/types/mcp-install.types'
+import type { BotSessionKind } from '@shared/types/web-protocol.types'
 import type { PendingLauncherOptions } from '@/components/agents/pending-launcher-options'
 import type { StoredAgentConfig } from '@/lib/acp-agents-persistence'
 import type {
@@ -316,6 +317,12 @@ export interface AcpSession {
   botSlug?: string
   /** True for that bot's home chat (the `botHome` launch option). */
   botHome?: boolean
+  /** Lifecycle category of a bot-bound session; absent means ordinary chat. */
+  botSessionKind?: BotSessionKind
+  /** Related item/group/run reference, when layered under one. */
+  refId?: string
+  /** Millisecond timestamp; when set the session is read-only archived. */
+  archivedAt?: number
   /**
    * Correlation id into `useWorktreeProgressStore` for the in-timeline
    * worktree-creation progress card. Set on the launch placeholder before the
