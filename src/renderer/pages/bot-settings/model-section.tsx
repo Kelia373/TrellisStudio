@@ -51,13 +51,13 @@ export function BotModelSection({
 
       <SettingsGroup
         title="Permission"
-        description="The same limit every chat can ask for: reading only, writing in the workspace, or writing in a worktree."
+        description="Choose whether a bot chat keeps the chat's own mode, asks for approval, or gets full access."
       >
         <SettingsCard>
           <SettingsRow
             htmlFor="bot-settings-permission"
             label="Permission"
-            description="Default write boundary when this bot runs tools."
+            description="The mode a new chat with this bot starts in."
           >
             <Select
               value={permissionBias}

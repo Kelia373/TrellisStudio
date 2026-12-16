@@ -81,13 +81,15 @@ pub enum SkillMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionBias {
-    /// Ask before anything that changes the workspace.
-    ReadOnly,
-    /// Read and write inside the project.
+    /// Keep the chat's own permission mode (do not override it).
     #[default]
-    WorkspaceWrite,
-    /// Write only in an automatically created Git worktree.
-    AutoWorktree,
+    #[serde(alias = "workspace-write", alias = "auto-worktree")]
+    SameAsChat,
+    /// Pick the agent's ask-for-approval mode when the chat starts.
+    #[serde(alias = "read-only")]
+    Ask,
+    /// Pick the agent's full-access (auto-approve) mode when the chat starts.
+    FullAccess,
 }
 
 /// `bot.json`. The host owns this file: it is rewritten on every save.

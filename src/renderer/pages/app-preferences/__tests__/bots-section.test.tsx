@@ -45,7 +45,7 @@ const DEV = {
   mcpServerIds: [],
   skillMode: 'inherit' as const,
   skillNames: [],
-  permissionBias: 'workspace-write' as const,
+  permissionBias: 'same-as-chat' as const,
   soulBytes: 120,
   memoryLines: 3,
   skills: ['notes']
@@ -176,7 +176,7 @@ describe('draftToInput', () => {
       model: 'gpt-5',
       memoryMode: 'native',
       includeUserMd: false,
-      permissionBias: 'read-only'
+      permissionBias: 'ask'
     })
 
     expect(input).toMatchObject({
@@ -184,7 +184,7 @@ describe('draftToInput', () => {
       engineBinding: { kind: 'opencode-api', agentId: null, providerId: 'apip-1', model: 'gpt-5' },
       memoryMode: 'native',
       includeUserMd: false,
-      permissionBias: 'read-only'
+      permissionBias: 'ask'
     })
   })
 
@@ -197,7 +197,7 @@ describe('draftToInput', () => {
       model: 'gpt-5',
       memoryMode: 'trellis',
       includeUserMd: true,
-      permissionBias: 'workspace-write'
+      permissionBias: 'same-as-chat'
     })
 
     expect(input.engineBinding).toEqual({
@@ -217,7 +217,7 @@ describe('draftToInput', () => {
       model: '',
       memoryMode: 'trellis',
       includeUserMd: true,
-      permissionBias: 'workspace-write',
+      permissionBias: 'same-as-chat',
       skills: ['notes'],
       mcpMode: 'isolated',
       mcpServerIds: ['s1', 's2'],
@@ -242,7 +242,7 @@ describe('draftToInput', () => {
       model: '',
       memoryMode: 'trellis' as const,
       includeUserMd: true,
-      permissionBias: 'workspace-write' as const
+      permissionBias: 'same-as-chat' as const
     }
 
     expect(draftToInput(base as never).enabled).toBe(true)
@@ -256,6 +256,6 @@ describe('a paused bot', () => {
 
     render(<BotsSection />)
 
-    expect(await screen.findByText('Paused · not in the Rail')).toBeTruthy()
+    expect(await screen.findByText('Paused')).toBeTruthy()
   })
 })

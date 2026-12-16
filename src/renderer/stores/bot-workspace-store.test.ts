@@ -43,7 +43,7 @@ const BOT_A: BotView = {
   mcpServerIds: [],
   skillMode: 'inherit',
   skillNames: [],
-  permissionBias: 'workspace-write',
+  permissionBias: 'same-as-chat',
   enabled: true,
   extraArgs: [],
   defaultWorkingDir: null,
@@ -137,7 +137,8 @@ afterEach(() => {
   useAcpStore.setState({
     startChat: originalAcp.startChat,
     applyPendingLauncherOptions: originalAcp.applyPendingLauncherOptions,
-    openHistorySession: originalAcp.openHistorySession
+    openHistorySession: originalAcp.openHistorySession,
+    setMode: originalAcp.setMode
   })
   _resetBotReturnProjectForTests()
 })
@@ -195,6 +196,58 @@ describe('bot-workspace-store', () => {
     expect(startChatMock).not.toHaveBeenCalled()
     expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:arch')
     expect(activeBotSlugNow()).toBe('arch')
+  })
+
+  it('openMainChat opens the instant draft when the bot has no home chat yet', async () => {
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:arch',
+      parkedTrees: {},
+      root: {
+        type: 'leaf',
+        id: 'pane-1',
+        tabs: [{ id: 'term-1', type: 'terminal' }],
+        activeTabId: 'term-1'
+      },
+      activePaneId: 'pane-1',
+      agentLauncherPaneId: null
+    } as never)
+
+    const id = await useBotWorkspaceStore.getState().openMainChat(BOT_A)
+
+    expect(id).toBeNull()
+    expect(startChatMock).not.toHaveBeenCalled()
+    expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:arch')
+    expect(useWorkspaceStore.getState().agentLauncherPaneId).toBe('pane-1')
+  })
+
+  it('startBotChat applies the bot permission policy to the created session', async () => {
+    const setModeMock = vi.fn(async () => undefined)
+    useAcpStore.setState({ setMode: setModeMock } as never)
+    startChatMock.mockImplementation(async () => {
+      useAcpStore.setState({
+        sessions: {
+          'sess-mode': {
+            id: 'sess-mode',
+            configOptions: [],
+            modes: {
+              currentModeId: 'default',
+              availableModes: [
+                { id: 'default', name: 'Default' },
+                { id: 'yolo', name: 'YOLO' }
+              ]
+            }
+          }
+        }
+      } as never)
+      return 'sess-mode'
+    })
+
+    const id = await useBotWorkspaceStore
+      .getState()
+      .startBotChat({ ...BOT_A, permissionBias: 'full-access' }, false)
+
+    expect(id).toBe('sess-mode')
+    expect(setModeMock).toHaveBeenCalledWith('sess-mode', 'yolo')
   })
 
   it('startBotChat applies the bot binding (model + thought level) and opens the chat in the bot tree', async () => {

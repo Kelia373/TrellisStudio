@@ -8,8 +8,8 @@
 //!   `skills/<name>/SKILL.md`. The host creates them once and never rewrites
 //!   them.
 //! - **The host owns** `bot.json` (the assembly manifest) and any bootstrap
-//!   shell an engine needs, such as a generated `AGENTS.md`. These are
-//!   rewritten whenever the bot is saved.
+//!   shell an engine needs, such as generated `AGENTS.md` and `CLAUDE.md`.
+//!   These are rewritten whenever the bot is saved.
 //!
 //! `<app_data>/USER.md` is the shared profile, included by bots that ask for
 //! it. Nothing here knows about engines: binding a bot to an engine, compiling
@@ -56,6 +56,8 @@ pub const SOUL_MD: &str = "SOUL.md";
 pub const MEMORY_MD: &str = "MEMORY.md";
 pub const USER_MD: &str = "USER.md";
 pub const BOT_JSON: &str = "bot.json";
+pub const AGENTS_MD: &str = "AGENTS.md";
+pub const CLAUDE_MD: &str = "CLAUDE.md";
 /// The largest file the panel may write through `/bots`, in bytes.
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 
@@ -251,6 +253,7 @@ impl Bots {
         let template = soul_template(&name);
         files::create_if_missing(&dir, &FileTarget::Soul, &template)?;
         files::create_if_missing(&dir, &FileTarget::Memory, MEMORY_TEMPLATE)?;
+        write_entry_files(&dir, &name, true)?;
 
         log::info!("[bots] {} bot {slug}", if update { "saved" } else { "created" });
         view(&dir, meta)
@@ -307,6 +310,7 @@ impl Bots {
         let template = soul_template(name);
         files::create_if_missing(&dir, &FileTarget::Soul, &template)?;
         files::create_if_missing(&dir, &FileTarget::Memory, MEMORY_TEMPLATE)?;
+        write_entry_files(&dir, name, true)?;
         log::info!("[bots] duplicated {source_slug} as {slug}");
         view(&dir, meta)
     }
@@ -458,6 +462,9 @@ fn write_meta(dir: &Path, meta: &BotMeta) -> Result<(), BotError> {
 
 /// A bot with the state of its files.
 fn view(dir: &Path, meta: BotMeta) -> Result<BotView, BotError> {
+    // Older bots may predate the two entry files: fill them in on read without
+    // touching anything the user authored.
+    write_entry_files(dir, &meta.name, false)?;
     let soul_bytes = fs::metadata(dir.join(SOUL_MD))
         .map(|metadata| usize::try_from(metadata.len()).unwrap_or(usize::MAX))
         .unwrap_or(0);
@@ -508,6 +515,44 @@ fn soul_template(name: &str) -> String {
          ## Working style\n\nHow it should approach a task: what it reads first, when it asks, what it says when done.\n\n\
          ## Boundaries\n\nWhat it should never do.\n"
     )
+}
+
+/// The two lightweight entry files every engine reads first. They only point
+/// at the bot's files; the authored SOUL.md stays the single source of how
+/// the bot works and is never copied into them.
+fn entry_files(name: &str) -> (String, String) {
+    let agents = format!(
+        "# {name}\n\n\
+         You are {name}. This directory is your home.\n\n\
+         - `SOUL.md` defines your role and how you work.\n\
+         - `MEMORY.md` and `memory/<topic>.md` hold your memory.\n\
+         - `skills/` holds your skills.\n\
+         - `AGENTS.md`, `CLAUDE.md`, and `bot.json` are maintained automatically by Trellis Studio; do not edit them by hand.\n"
+    );
+    (agents, "@AGENTS.md\n".to_string())
+}
+
+/// Write the entry files. `refresh` rewrites them (save / duplicate); false
+/// only fills a missing file so reads and listings never clobber them.
+fn write_entry_files(dir: &Path, name: &str, refresh: bool) -> Result<(), BotError> {
+    let (agents, claude) = entry_files(name);
+    for (file, content) in [(AGENTS_MD, agents), (CLAUDE_MD, claude)] {
+        let path = dir.join(file);
+        if refresh {
+            crate::acp::atomic_file::replace(&path, content.as_bytes())
+                .map_err(|error| BotError::Io(error.to_string()))?;
+            continue;
+        }
+        if path.exists() {
+            continue;
+        }
+        match crate::acp::atomic_file::create_new(&path, content.as_bytes()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(BotError::Io(error.to_string())),
+        }
+    }
+    Ok(())
 }
 
 /// The starting `MEMORY.md`: the format, spelled out.

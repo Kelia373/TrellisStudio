@@ -28,6 +28,7 @@ vi.mock('@/stores/acp-store/composer-options', async (importOriginal) => ({
 import { useProjectSwitchStatus } from '@/lib/project-switch/status-store'
 import { setRouterNavigate } from '@/lib/router-navigate'
 import { useAcpStore } from '@/stores/acp-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useQuickChatStore } from '@/stores/quick-chat-store'
 import { useShellLayoutStore } from '@/stores/shell-layout-store'
@@ -108,6 +109,56 @@ describe('openNewChat', () => {
     expect(useAcpStore.getState().sessions).toEqual({})
     expect(placeholder).not.toHaveBeenCalled()
     expect(start).not.toHaveBeenCalled()
+  })
+
+  it('opens the instant bot draft for New chat inside a Bot workspace', async () => {
+    useQuickChatStore.setState({ view: { mode: 'closed' } })
+    const start = vi.fn(async () => 'sess-bot')
+    useAcpStore.setState({ startChat: start } as never)
+    useWorkspaceStore.setState({
+      activeProjectId: 'bot:dev',
+      root: {
+        type: 'leaf',
+        id: 'pane-1',
+        tabs: [{ id: 'term-1', type: 'terminal' }],
+        activeTabId: 'term-1'
+      },
+      activePaneId: 'pane-1',
+      agentLauncherPaneId: null
+    } as never)
+    useBotWorkspaceStore.setState({
+      bots: [
+        {
+          slug: 'dev',
+          name: 'Dev',
+          avatar: null,
+          engineBinding: { kind: 'acp', agentId: null, providerId: null, model: null },
+          memoryMode: 'trellis',
+          includeUserMd: true,
+          mcpMode: 'inherit',
+          mcpServerIds: [],
+          skillMode: 'inherit',
+          skillNames: [],
+          permissionBias: 'same-as-chat',
+          enabled: true,
+          extraArgs: [],
+          defaultWorkingDir: null,
+          soulBytes: 0,
+          memoryLines: 0,
+          skills: [],
+          folderPath: 'C:/data/bots/dev'
+        }
+      ]
+    } as never)
+
+    try {
+      expect(await openNewChat({ reason: 'new-tab-menu' })).toEqual({ kind: 'launcher' })
+      expect(useWorkspaceStore.getState().activeProjectId).toBe('bot:dev')
+      expect(useWorkspaceStore.getState().agentLauncherPaneId).toBe('pane-1')
+      expect(start).not.toHaveBeenCalled()
+    } finally {
+      useBotWorkspaceStore.setState({ bots: [] })
+    }
   })
 
   it('puts focus in the launcher composer once it can take typing', async () => {

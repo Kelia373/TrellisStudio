@@ -14,6 +14,7 @@ import {
   SETUP_ERROR_LABELS
 } from '@/lib/agents/acp-spawn-errors'
 import { findStoredAgentConfig } from '@/lib/agents/agent-aliases'
+import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { listBots } from '@/lib/bots-api'
 import { logFrontendError } from '@/lib/log-api'
 import { QUICK_CHAT_AGENT_CWD } from '../../acp-reuse-keys'
@@ -550,7 +551,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     kind,
     botSlug,
     botHome,
-    botThoughtLevel
+    botThoughtLevel,
+    botPermissionBias
   }) => {
     const sessionId = newId('launch')
     const blocks = initialUserBlocks ?? []
@@ -592,7 +594,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
           ...(kind === 'quick' ? { kind: 'quick' as const } : {}),
           ...(botSlug ? { botSlug } : {}),
           ...(botHome ? { botHome: true } : {}),
-          ...(botThoughtLevel ? { launchBotThoughtLevel: botThoughtLevel } : {})
+          ...(botThoughtLevel ? { launchBotThoughtLevel: botThoughtLevel } : {}),
+          ...(botPermissionBias ? { launchBotPermissionBias: botPermissionBias } : {})
         }
       },
       messages: {
@@ -825,7 +828,8 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
     worktreeBranch,
     botSlug,
     botHome,
-    botThoughtLevel
+    botThoughtLevel,
+    botPermissionBias
   }) => {
     // Retained outside the try so a post-create failure (option application /
     // first-prompt send) still targets the real session after the merge has
@@ -969,6 +973,24 @@ export const createLaunchSlice: StateCreator<AcpState, [], [], LaunchSliceState>
               message: `Could not apply thought level ${botThoughtLevel} to ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
             })
           }
+        }
+      }
+
+      if (botPermissionBias) {
+        const liveSession = get().sessions[sessionId]
+        try {
+          await applyBotPermissionMode(
+            (id, modeId) => get().setMode(id, modeId),
+            sessionId,
+            botPermissionBias,
+            liveSession?.modes
+          )
+        } catch (err) {
+          void logFrontendError({
+            level: 'warn',
+            source: 'acp.finalizeChatLaunch.botPermissionBias',
+            message: `Could not apply ${botPermissionBias} permission mode to ${sessionId}: ${err instanceof Error ? err.message : String(err)}`
+          })
         }
       }
 

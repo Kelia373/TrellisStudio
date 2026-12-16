@@ -15,14 +15,15 @@ import { filesystemApi } from '@/lib/api'
 import { agentForBot } from '@/lib/bot-agent'
 import { chatsOfBot } from '@/lib/bot-chats'
 import { pendingOptionsForBinding } from '@/lib/bot-model-binding'
+import { applyBotPermissionMode } from '@/lib/bot-permission-mode'
 import { botSlugFromWorkspaceId, botWorkspaceId, isBotWorkspaceId } from '@/lib/bot-workspace'
 import { leaveBotWorkspace, rememberBotReturnProject } from '@/lib/bot-workspace-exit'
-import { type BotView, listBots } from '@/lib/bots-api'
+import { type BotView, listBots, saveBot, saveInputFromBot } from '@/lib/bots-api'
 import { logFrontendError } from '@/lib/log-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { navigateToChatSession, navigateToWorkspaceRoot } from '@/lib/router-navigate'
 import { useAcpStore } from '@/stores/acp-store'
-import { useWorkspaceStore } from '@/stores/workspace-store'
+import { findPaneById, useWorkspaceStore } from '@/stores/workspace-store'
 
 /** How long a bot chat may wait for its session before the UI gives up waiting. */
 export const BOT_CHAT_START_TIMEOUT_MS = 30_000
@@ -87,6 +88,19 @@ function ensureHistoryLoaded(sessionId: string): void {
   }
 }
 
+/** Show the instant bot draft launcher in the active (or target) pane. */
+function revealBotLauncher(paneId?: string): void {
+  const workspace = useWorkspaceStore.getState()
+  const target = paneId ?? workspace.activePaneId
+  if (!target) return
+  const leaf = findPaneById(workspace.root, target)
+  // An empty pane already shows BotWorkspaceWelcome; an occupied pane gets
+  // the launcher as an overlay, just like a project's New chat.
+  if (leaf?.type === 'leaf' && leaf.tabs.length > 0) {
+    if (workspace.agentLauncherPaneId !== target) workspace.showAgentLauncher(target)
+  }
+}
+
 interface BotWorkspaceState {
   bots: BotView[]
   loaded: boolean
@@ -108,10 +122,14 @@ interface BotWorkspaceState {
   /** Open an existing chat session inside `bot`'s isolated workspace tree. */
   openBotChat: (bot: BotView, sessionId: string) => void
   /**
-   * Open the bot's main chat: the existing home chat when there is one, a
-   * freshly started home chat otherwise.
+   * Open the bot's main chat: the existing home chat when there is one, the
+   * instant draft launcher otherwise.
    */
   openMainChat: (bot: BotView) => Promise<string | null>
+  /** Open an instant draft launcher in `bot`'s workspace (first send starts the chat). */
+  openBotDraft: (bot: BotView, paneId?: string) => void
+  /** Pause/resume a bot (persisted `enabled`), keeping the local list in sync. */
+  setBotEnabled: (bot: BotView, enabled: boolean) => Promise<boolean>
 }
 
 export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
@@ -155,7 +173,31 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
     if (options?.openMainChat) {
       const { home } = chatsOfBot(useAcpStore.getState().sessionIndex, bot.slug)
       if (home) get().openBotChat(bot, home.id)
+      else revealBotLauncher()
     }
+  },
+
+  openBotDraft: (bot, paneId) => {
+    const workspaceId = botWorkspaceId(bot.slug)
+    if (useWorkspaceStore.getState().activeProjectId !== workspaceId) {
+      get().enterBotWorkspace(bot)
+    }
+    revealBotLauncher(paneId)
+  },
+
+  setBotEnabled: async (bot, enabled) => {
+    const outcome = await saveBot(saveInputFromBot(bot, { enabled }))
+    if (!outcome.ok || !outcome.data) {
+      toast.error(enabled ? 'Could not resume the bot' : 'Could not pause the bot', {
+        description: outcome.message
+      })
+      return false
+    }
+    const saved = outcome.data
+    set((state) => ({
+      bots: state.bots.map((item) => (item.slug === saved.slug ? saved : item))
+    }))
+    return true
   },
 
   exitBotWorkspace: () => {
@@ -204,6 +246,23 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
           source: 'BotWorkspaceStore.applyBotBinding',
           message: `Could not apply the bot binding to ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
         })
+      }
+      if (bot.permissionBias && bot.permissionBias !== 'same-as-chat') {
+        try {
+          const live = useAcpStore.getState()
+          await applyBotPermissionMode(
+            (id, modeId) => useAcpStore.getState().setMode(id, modeId),
+            sessionId,
+            bot.permissionBias,
+            live.sessions[sessionId]?.modes
+          )
+        } catch (error) {
+          void logFrontendError({
+            level: 'warn',
+            source: 'BotWorkspaceStore.applyBotPermission',
+            message: `Could not apply ${bot.permissionBias} permission mode to ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
+          })
+        }
       }
       if (useWorkspaceStore.getState().activeProjectId === botWorkspaceId(bot.slug)) {
         useWorkspaceStore.getState().addAgentChatTab(sessionId)
@@ -278,7 +337,10 @@ export const useBotWorkspaceStore = create<BotWorkspaceState>((set, get) => ({
       get().openBotChat(bot, home.id)
       return home.id
     }
-    return get().startBotChat(bot, true)
+    // No home chat yet: open the instant draft launcher (first send starts the
+    // real session and becomes the home chat).
+    get().openBotDraft(bot)
+    return null
   }
 }))
 

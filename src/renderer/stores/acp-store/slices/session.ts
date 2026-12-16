@@ -2250,7 +2250,10 @@ export const createSessionSlice: StateCreator<AcpState, [], [], SessionSliceStat
         // create never reached the host.
         ...(failed.botSlug ? { botSlug: failed.botSlug } : {}),
         ...(failed.botHome ? { botHome: true } : {}),
-        ...(failed.launchBotThoughtLevel ? { botThoughtLevel: failed.launchBotThoughtLevel } : {})
+        ...(failed.launchBotThoughtLevel ? { botThoughtLevel: failed.launchBotThoughtLevel } : {}),
+        ...(failed.launchBotPermissionBias
+          ? { botPermissionBias: failed.launchBotPermissionBias }
+          : {})
       })
       void logFrontendError({
         level: 'warn',

@@ -33,8 +33,19 @@ const { api, clipboard, store, workspace, rail } = vi.hoisted(() => ({
   workspace: {
     activeProjectId: 'proj-1',
     parkedTrees: {} as Record<string, unknown>,
+    activePaneId: 'pane-1',
+    agentLauncherPaneId: null as string | null,
+    root: {
+      type: 'leaf',
+      id: 'pane-1',
+      tabs: [] as Array<{ id: string; type: string }>,
+      activeTabId: null as string | null
+    },
     activateProject: vi.fn((id: string) => {
       workspace.activeProjectId = id
+    }),
+    showAgentLauncher: vi.fn((paneId: string) => {
+      workspace.agentLauncherPaneId = paneId
     }),
     addAgentChatTab: vi.fn(),
     dropProjectTree: vi.fn()
@@ -58,6 +69,8 @@ vi.mock('@/stores/acp-store', () => ({
   })
 }))
 vi.mock('@/stores/workspace-store', () => ({
+  findPaneById: (root: typeof workspace.root, paneId: string) =>
+    root.type === 'leaf' && root.id === paneId ? root : null,
   useWorkspaceStore: Object.assign(
     (selector: (state: typeof workspace) => unknown) => selector(workspace),
     { getState: () => workspace }
@@ -92,7 +105,7 @@ const DEV = {
   mcpServerIds: [],
   skillMode: 'inherit' as const,
   skillNames: [],
-  permissionBias: 'workspace-write' as const,
+  permissionBias: 'same-as-chat' as const,
   enabled: true,
   extraArgs: [],
   defaultWorkingDir: null as string | null,
@@ -135,6 +148,9 @@ beforeEach(() => {
     { id: 'agent-1', name: 'Claude Code', templateId: 'claude-acp', command: 'npx' }
   ]
   workspace.activeProjectId = 'proj-1'
+  workspace.activePaneId = 'pane-1'
+  workspace.agentLauncherPaneId = null
+  workspace.root = { type: 'leaf', id: 'pane-1', tabs: [], activeTabId: null }
   useBotWorkspaceStore.setState({ bots: [], loaded: false, busySlug: null, busyKind: null })
   useAppSettingsStore.getState().updateSetting('experimentalBot', true)
 })
@@ -181,7 +197,8 @@ describe('BotsSection', () => {
     )
 
     expect(await screen.findByText('Dev')).toBeTruthy()
-    expect(screen.queryByText('Writer')).toBeNull()
+    expect(screen.getByText('Writer')).toBeTruthy()
+    expect(screen.getByText('Paused')).toBeTruthy()
     // Old 3 inline hover action buttons are removed from the minimal row.
     expect(screen.queryByRole('button', { name: 'New chat as Dev' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Open Dev folder' })).toBeNull()
@@ -220,7 +237,13 @@ describe('BotsSection', () => {
     expect(workspace.addAgentChatTab).toHaveBeenCalledWith('s-2')
   })
 
-  it('starts the main chat from its fixed row when it does not exist yet', async () => {
+  it('opens the instant draft launcher for the main chat when none exists yet', async () => {
+    workspace.root = {
+      type: 'leaf',
+      id: 'pane-1',
+      tabs: [{ id: 'term-1', type: 'terminal' }],
+      activeTabId: 'term-1'
+    }
     render(
       <TooltipProvider>
         <BotsSection />
@@ -228,34 +251,70 @@ describe('BotsSection', () => {
     )
     fireEvent.click(await screen.findByRole('button', { name: 'Start the main chat' }))
 
-    await waitFor(() => expect(store.startChat).toHaveBeenCalledTimes(1))
-    expect(store.startChat).toHaveBeenCalledWith('agent-1', 'C:/data/bots/dev', undefined, '', {
-      botSlug: 'dev',
-      botHome: true
-    })
+    expect(store.startChat).not.toHaveBeenCalled()
     expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
-    expect(workspace.addAgentChatTab).toHaveBeenCalledWith('session-1')
+    expect(workspace.showAgentLauncher).toHaveBeenCalledWith('pane-1')
+    expect(workspace.addAgentChatTab).not.toHaveBeenCalled()
   })
 
-  it('shows immediate busy feedback while the main chat is starting, then releases it', async () => {
-    let resolveStart!: (id: string) => void
-    store.startChat.mockReturnValue(
-      new Promise<string>((resolve) => {
-        resolveStart = resolve
-      })
-    )
+  it('opens the instant draft launcher from the right-click New chat action', async () => {
+    workspace.root = {
+      type: 'leaf',
+      id: 'pane-1',
+      tabs: [{ id: 'term-1', type: 'terminal' }],
+      activeTabId: 'term-1'
+    }
     render(
       <TooltipProvider>
         <BotsSection />
       </TooltipProvider>
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Start the main chat' }))
-    await waitFor(() => expect(screen.getByText('Starting…')).toBeTruthy())
-    expect(screen.getByRole('button', { name: 'Start the main chat' })).toBeDisabled()
+    fireEvent.contextMenu(await screen.findByRole('button', { name: 'Open Dev' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat' }))
 
-    resolveStart('session-busy')
+    expect(store.startChat).not.toHaveBeenCalled()
+    expect(workspace.activateProject).toHaveBeenCalledWith('bot:dev')
+    expect(workspace.showAgentLauncher).toHaveBeenCalledWith('pane-1')
+  })
+
+  it('pauses and resumes a bot from the context menu and keeps enabled in sync', async () => {
+    api.listBots.mockResolvedValue({ ok: true, data: [DEV, WRITER] })
+    api.saveBot
+      .mockResolvedValueOnce({ ok: true, data: { ...DEV, enabled: false } })
+      .mockResolvedValueOnce({ ok: true, data: { ...WRITER, enabled: true } })
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+
+    fireEvent.contextMenu(await screen.findByRole('button', { name: 'Open Dev' }))
+    expect(screen.getByRole('menuitem', { name: 'New chat' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Resume bot' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pause bot' }))
+    await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(1))
+    expect(api.saveBot.mock.calls[0][0]).toMatchObject({ slug: 'dev', enabled: false })
+    await waitFor(() => expect(screen.getAllByText('Paused')).toHaveLength(2))
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Open Writer' }))
+    expect(screen.queryByRole('menuitem', { name: 'Pause bot' })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Resume bot' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Resume bot' }))
+    await waitFor(() => expect(api.saveBot).toHaveBeenCalledTimes(2))
+    expect(api.saveBot.mock.calls[1][0]).toMatchObject({ slug: 'writer', enabled: true })
+    await waitFor(() => expect(screen.getAllByText('Paused')).toHaveLength(1))
+  })
+
+  it('shows busy feedback from store state and releases it', async () => {
+    useBotWorkspaceStore.setState({ bots: [DEV], loaded: true, busySlug: 'dev', busyKind: 'new' })
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+    expect(await screen.findByText('Starting…')).toBeTruthy()
+    act(() => useBotWorkspaceStore.setState({ busySlug: null, busyKind: null }))
     await waitFor(() => expect(screen.queryByText('Starting…')).toBeNull())
-    expect(workspace.addAgentChatTab).toHaveBeenCalledWith('session-busy')
   })
 
   it('exposes New chat, Bot settings, Open folder, Copy path and Delete bot in the right-click context menu', async () => {
@@ -282,7 +341,7 @@ describe('BotsSection', () => {
     expect(useSettingsModalStore.getState().botSlug).toBe('dev')
   })
 
-  it('filters the tree by name and says when every bot is paused or nothing matches', async () => {
+  it('filters the tree by name and says when nothing matches', async () => {
     api.listBots.mockResolvedValue({ ok: true, data: [DEV, { ...WRITER, enabled: true }] })
 
     render(
@@ -298,6 +357,31 @@ describe('BotsSection', () => {
 
     fireEvent.change(screen.getByLabelText('Filter the bots'), { target: { value: 'zeta' } })
     expect(screen.getByText('No bots match')).toBeTruthy()
+  })
+
+  it('keeps a paused bot listed dimmed with no child chats and no expand control', async () => {
+    api.listBots.mockResolvedValue({ ok: true, data: [WRITER] })
+    store.sessionIndex = [
+      {
+        id: 's-w-home',
+        title: 'Writer home',
+        botSlug: 'writer',
+        botHome: true,
+        lastActivityAt: NOW
+      }
+    ]
+    render(
+      <TooltipProvider>
+        <BotsSection />
+      </TooltipProvider>
+    )
+
+    expect(await screen.findByRole('button', { name: 'Open Writer' })).toBeTruthy()
+    expect(screen.getByText('Paused')).toBeTruthy()
+    expect(screen.queryByText('Main chat')).toBeNull()
+    expect(screen.queryByText('Writer home')).toBeNull()
+    expect(screen.queryByRole('button', { name: /chats of Writer/ })).toBeNull()
+    expect(screen.getByTestId('bot-item-writer').querySelector('.grayscale')).toBeTruthy()
   })
 
   it('reloads the list when the settings modal closes', async () => {

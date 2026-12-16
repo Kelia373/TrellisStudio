@@ -19,7 +19,7 @@ const SAMPLE_BOT: BotView = {
   mcpServerIds: [],
   skillMode: 'inherit',
   skillNames: [],
-  permissionBias: 'workspace-write',
+  permissionBias: 'same-as-chat',
   enabled: true,
   extraArgs: [],
   defaultWorkingDir: null,

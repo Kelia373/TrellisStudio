@@ -696,7 +696,11 @@ export function PaneContent({
               }
             }}
           >
-            <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />
+            {hostBotSlug ? (
+              <BotWorkspaceWelcome botSlug={hostBotSlug} paneId={pane.id} />
+            ) : (
+              <AgentLauncher target={{ kind: 'pane', paneId: pane.id }} />
+            )}
           </motion.div>
         ) : null}
       </AnimatePresence>

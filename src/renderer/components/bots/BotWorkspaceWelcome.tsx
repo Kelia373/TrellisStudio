@@ -94,7 +94,8 @@ export function BotWorkspaceWelcome({
           name: bot.name,
           folderPath: bot.folderPath,
           home: !homeExists,
-          binding: bot.engineBinding
+          binding: bot.engineBinding,
+          permissionBias: bot.permissionBias
         }}
         hero={
           <div className="flex flex-col items-center gap-3 text-center">

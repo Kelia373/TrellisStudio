@@ -106,7 +106,7 @@ const BOT = {
   mcpServerIds: [],
   skillMode: 'inherit' as const,
   skillNames: [],
-  permissionBias: 'workspace-write' as const,
+  permissionBias: 'same-as-chat' as const,
   enabled: true,
   extraArgs: [],
   defaultWorkingDir: null,

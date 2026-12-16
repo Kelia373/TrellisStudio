@@ -40,7 +40,7 @@ const BOT: BotView = {
   mcpServerIds: [],
   skillMode: 'inherit',
   skillNames: [],
-  permissionBias: 'workspace-write',
+  permissionBias: 'same-as-chat',
   enabled: true,
   extraArgs: [],
   defaultWorkingDir: null,
@@ -129,7 +129,8 @@ describe('BotWorkspaceWelcome', () => {
       name: '架构Bot',
       folderPath: 'C:/data/bots/arch',
       home: true,
-      binding: BOT.engineBinding
+      binding: BOT.engineBinding,
+      permissionBias: 'same-as-chat'
     })
   })
 

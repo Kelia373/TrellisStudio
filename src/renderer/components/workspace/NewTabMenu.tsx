@@ -14,10 +14,12 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { FOCUS_RING_CLASS } from '@/components/ui/panel-styles'
+import { botSlugFromWorkspaceId } from '@/lib/bot-workspace'
 import { committedPaneProject, useWorkspaceSettled } from '@/lib/pane-target'
 import { isTauriContext } from '@/lib/tauri-runtime'
 import { cn } from '@/lib/utils'
 import { useDefaultShell } from '@/stores/app-settings-store'
+import { useBotWorkspaceStore } from '@/stores/bot-workspace-store'
 import { useActiveProject } from '@/stores/project-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { useNewTabActions } from './new-tab-actions'
@@ -53,6 +55,11 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
   const actions = useNewTabActions()
   const project = useActiveProject()
   const settled = useWorkspaceSettled()
+  const workspaceId = useWorkspaceStore((s) => s.activeProjectId)
+  const botSlug = botSlugFromWorkspaceId(workspaceId)
+  const bots = useBotWorkspaceStore((s) => s.bots)
+  const openBotDraft = useBotWorkspaceStore((s) => s.openBotDraft)
+  const bot = botSlug ? (bots.find((entry) => entry.slug === botSlug) ?? null) : null
   const appShell = useDefaultShell()
   const { loading, failed, sortedShells, defaultShell, load } = useAvailableShells(
     project?.defaultShell || appShell,
@@ -66,6 +73,7 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
   const browserShortcut = useShortcutLabel('newBrowserTab')
   const canBrowse = isTauriContext()
   const canOpenTab = Boolean(actions) && settled
+  const canOpenChat = botSlug ? Boolean(bot?.folderPath) : Boolean(project?.path) && settled
 
   return (
     <DropdownMenu
@@ -90,10 +98,17 @@ export function NewTabMenu({ paneId }: NewTabMenuProps): React.JSX.Element {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
         <DropdownMenuItem
-          disabled={!project?.path || !settled}
+          disabled={!canOpenChat}
           onSelect={() => {
             const projectId = targetProject(paneId, 'chat')
             if (!projectId) return
+            const slug = botSlugFromWorkspaceId(projectId)
+            const targetBot = slug ? bots.find((entry) => entry.slug === slug) : null
+            if (targetBot) {
+              logShellEvent(`new tab menu opens a bot draft in pane ${paneId}`)
+              openBotDraft(targetBot, paneId)
+              return
+            }
             logShellEvent(`new tab menu opens a chat in pane ${paneId}`)
             void openNewChat({ paneId, projectId, reason: 'new-tab-menu' })
           }}

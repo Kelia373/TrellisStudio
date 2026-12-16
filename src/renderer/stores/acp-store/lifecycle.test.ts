@@ -289,6 +289,67 @@ describe('failed session lifecycle (story 5)', () => {
     )
   })
 
+  it('RETRY_SUCCESS keeps the bot permission policy and applies its mapped ACP mode', async () => {
+    await useAcpStore
+      .getState()
+      .saveAgentConfig({ id: 'cfg-1', name: 'Gemini', command: 'gemini', args: [], env: {} })
+    const placeholderId = useAcpStore.getState().createLaunchPlaceholder({
+      configId: 'cfg-1',
+      cwd: '/bots/arch',
+      projectId: '',
+      botSlug: 'arch',
+      botHome: true,
+      botPermissionBias: 'full-access',
+      initialUserBlocks: [{ type: 'text', text: 'hello bot' }]
+    })
+    ;(invoke as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('connection refused by agent')
+    )
+    await expect(
+      useAcpStore.getState().finalizeChatLaunch({
+        placeholderId,
+        configId: 'cfg-1',
+        cwd: '/bots/arch',
+        projectId: '',
+        botSlug: 'arch',
+        botHome: true,
+        botPermissionBias: 'full-access'
+      })
+    ).rejects.toBeTruthy()
+
+    const modes = {
+      currentModeId: 'default',
+      availableModes: [
+        { id: 'default', name: 'Default' },
+        { id: 'yolo', name: 'YOLO' }
+      ]
+    }
+    ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'acp_spawn_agent')
+          return { agentId: 'agent-retry', capabilities: {}, authMethods: [] }
+        if (command === 'acp_new_session') return { sessionId: 'sess-retry-bot', modes }
+        if (command === 'acp_set_mode') {
+          expect(args).toMatchObject({
+            agentId: 'agent-retry',
+            sessionId: 'sess-retry-bot',
+            modeId: 'yolo'
+          })
+          return undefined
+        }
+        if (command === 'acp_send_prompt') return 'end_turn'
+        throw new Error(`unexpected invoke command: ${command}`)
+      }
+    )
+
+    await useAcpStore.getState().retryFailedLaunch(placeholderId)
+
+    expect(useAcpStore.getState().sessions['sess-retry-bot'].modes?.currentModeId).toBe('yolo')
+    expect(
+      (invoke as ReturnType<typeof vi.fn>).mock.calls.some(([c]) => c === 'acp_set_mode')
+    ).toBe(true)
+  })
+
   it('RETRY_SUCCESS with the tab closed mid-retry: no uninvited new tab is created', async () => {
     const placeholderId = await seedFailedLaunch(new Error('connection refused by agent'))
     // The user closed the chat tab while the retry was running: the adopt

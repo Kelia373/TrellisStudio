@@ -192,8 +192,8 @@ export default function WorkspaceLayout(): React.JSX.Element {
   const shortcutLabels = useShortcutLabels()
 
   const tabOpeners = useTabOpeners({
-    activeProject,
-    activeProjectId,
+    activeProject: effectiveProject,
+    activeProjectId: effectiveProjectId,
     pathname: location.pathname,
     navigate,
     setIsCommandPaletteOpen,

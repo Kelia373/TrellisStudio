@@ -33,7 +33,15 @@ export interface EngineBinding {
 export type MemoryMode = 'trellis' | 'native' | 'off'
 export type McpMode = 'inherit' | 'isolated'
 export type SkillMode = 'inherit' | 'isolated'
-export type PermissionBias = 'read-only' | 'workspace-write' | 'auto-worktree'
+export type PermissionBias = 'same-as-chat' | 'ask' | 'full-access'
+
+/** Map legacy bot.json permission values to the current three tiers. */
+export function normalizePermissionBias(raw: unknown): PermissionBias {
+  if (raw === 'ask' || raw === 'read-only') return 'ask'
+  if (raw === 'full-access') return 'full-access'
+  // same-as-chat plus legacy workspace-write/auto-worktree and unknown values.
+  return 'same-as-chat'
+}
 
 export interface BotMeta {
   slug: string
@@ -133,9 +141,33 @@ export const MEMORY_MODE_LABEL: Record<MemoryMode, string> = {
 }
 
 export const PERMISSION_BIAS_LABEL: Record<PermissionBias, string> = {
-  'read-only': 'Read only',
-  'workspace-write': 'Write in the project',
-  'auto-worktree': 'Write in a worktree'
+  'same-as-chat': 'Same as chat',
+  ask: 'Ask for approval',
+  'full-access': 'Full access'
+}
+
+/** The full manifest save input for an existing bot, with optional overrides. */
+export function saveInputFromBot(
+  bot: BotView,
+  overrides: Partial<SaveBotInput> = {}
+): SaveBotInput {
+  return {
+    slug: bot.slug,
+    name: bot.name,
+    avatar: bot.avatar ?? null,
+    engineBinding: bot.engineBinding,
+    memoryMode: bot.memoryMode,
+    includeUserMd: bot.includeUserMd,
+    mcpMode: bot.mcpMode,
+    mcpServerIds: bot.mcpServerIds,
+    skillMode: bot.skillMode,
+    skillNames: bot.skillNames,
+    permissionBias: normalizePermissionBias(bot.permissionBias),
+    enabled: bot.enabled,
+    extraArgs: bot.extraArgs,
+    defaultWorkingDir: bot.defaultWorkingDir ?? null,
+    ...overrides
+  }
 }
 
 async function run<T>(source: string, work: () => Promise<BotOutcome<T>>): Promise<BotOutcome<T>> {

@@ -1617,6 +1617,7 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
         ...(place.bot?.binding.thoughtLevel
           ? { botThoughtLevel: place.bot.binding.thoughtLevel }
           : {}),
+        ...(place.bot?.permissionBias ? { botPermissionBias: place.bot.permissionBias } : {}),
         beforeStart: async () => {
           const { wireBlocks, pendingPayload } = await prepareFirstTurn()
           return { blocks: wireBlocks, pending: pendingPayload }

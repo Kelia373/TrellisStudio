@@ -108,7 +108,7 @@ describe('launchChat', () => {
     })
   })
 
-  it('forwards the bot slug, home flag and reasoning effort to the session finalize', async () => {
+  it('forwards the bot slug, home flag, reasoning effort and permission policy to the session finalize', async () => {
     seams.finalizeChatLaunch.mockResolvedValue('chat-bot')
     const { started } = launchChat({
       configId: 'claude',
@@ -117,7 +117,8 @@ describe('launchChat', () => {
       checkout: { launchCwd: 'C:/data/bots/arch' },
       botSlug: 'arch',
       botHome: true,
-      botThoughtLevel: 'high'
+      botThoughtLevel: 'high',
+      botPermissionBias: 'full-access'
     })
 
     await expect(started).resolves.toBe('chat-bot')
@@ -125,7 +126,8 @@ describe('launchChat', () => {
       expect.objectContaining({
         botSlug: 'arch',
         botHome: true,
-        botThoughtLevel: 'high'
+        botThoughtLevel: 'high',
+        botPermissionBias: 'full-access'
       })
     )
     expect(seams.finalizeChatLaunch).toHaveBeenCalledWith(
@@ -135,7 +137,8 @@ describe('launchChat', () => {
         projectId: '',
         botSlug: 'arch',
         botHome: true,
-        botThoughtLevel: 'high'
+        botThoughtLevel: 'high',
+        botPermissionBias: 'full-access'
       })
     )
   })

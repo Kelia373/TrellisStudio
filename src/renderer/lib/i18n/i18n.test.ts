@@ -53,6 +53,14 @@ describe('i18n translateText', () => {
     )
   })
 
+  it('translates the Antigravity permission modes and descriptions into Chinese', () => {
+    expect(translateText('Default permission prompt flow', 'zh-CN')).toBe('默认权限询问流程')
+    expect(translateText('Auto Edit', 'zh-CN')).toBe('自动编辑')
+    expect(translateText('Auto-approve file edit tools', 'zh-CN')).toBe('自动批准文件编辑工具')
+    expect(translateText('YOLO', 'zh-CN')).toBe('完全放行（YOLO）')
+    expect(translateText('Auto-approve all tools', 'zh-CN')).toBe('自动批准所有工具')
+  })
+
   it('keeps the Steer action untranslated in zh-CN', () => {
     expect(translateText('Steer', 'zh-CN')).toBe('Steer')
   })

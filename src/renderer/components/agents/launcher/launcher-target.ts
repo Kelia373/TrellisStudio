@@ -1,7 +1,7 @@
 import { UNASSIGNED_PROJECT_ID } from '@shared/types/web-projects.types'
 import { useMemo } from 'react'
 import { botWorkspaceId } from '@/lib/bot-workspace'
-import type { EngineBinding } from '@/lib/bots-api'
+import type { EngineBinding, PermissionBias } from '@/lib/bots-api'
 import { leaveQuickChatView } from '@/lib/no-project-chat'
 import { getDefaultCwdForProject, getProjectRootPath } from '@/lib/worktree-context'
 import { QUICK_CHAT_AGENT_CWD } from '@/stores/acp-reuse-keys'
@@ -19,6 +19,7 @@ export interface LauncherTargetBot {
   /** True when the bot has no home chat yet, so this first send becomes it. */
   home: boolean
   binding: EngineBinding
+  permissionBias: PermissionBias
 }
 
 /**
@@ -87,6 +88,7 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
   const botFolderPath = bot?.folderPath
   const botHome = bot?.home
   const botBinding = bot?.binding
+  const botPermissionBias = bot?.permissionBias
   // The folders are read per render: a project's path can change while the
   // launcher is shown, and a project picked before it is listed has none yet.
   // The rest (and the callbacks effects depend on) stays stable while the
@@ -137,7 +139,8 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
           name: botName,
           folderPath: botFolderPath,
           home: botHome === true,
-          binding: botBinding
+          binding: botBinding,
+          permissionBias: botPermissionBias ?? 'same-as-chat'
         },
         agentScope: { cwd: botFolderPath, projectId: null },
         surface: { kind: 'pane', paneId },
@@ -180,7 +183,8 @@ export function useLauncherPlace(target: LauncherTarget): LauncherPlace {
     botName,
     botFolderPath,
     botHome,
-    botBinding
+    botBinding,
+    botPermissionBias
   ])
   const botProject = useMemo((): Project | null => {
     if (!botSlug || botName === undefined || botFolderPath === undefined) return null

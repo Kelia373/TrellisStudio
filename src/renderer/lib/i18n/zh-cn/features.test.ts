@@ -39,6 +39,12 @@ describe('Simplified Chinese for the new surfaces', () => {
     expect(translateZhCn('Nothing needs you right now.')).toBe('目前没有需要你处理的事项。')
     expect(translateZhCn('No automations yet.')).toBe('暂无自动化。')
     expect(translateZhCn('Manage tools and MCP')).toBe('管理工具与 MCP')
+    expect(translateZhCn('Same as chat')).toBe('与聊天相同')
+    expect(translateZhCn('Ask for approval')).toBe('请求批准')
+    expect(translateZhCn('Full access')).toBe('完全访问')
+    expect(translateZhCn('Pause bot')).toBe('暂停机器人')
+    expect(translateZhCn('Resume bot')).toBe('恢复机器人')
+    expect(translateZhCn('Paused')).toBe('已暂停')
     expect(translateZhCn('Scheduled and event-driven runs for this bot will appear here.')).toBe(
       '此 Bot 的定时与事件触发运行会显示在这里。'
     )

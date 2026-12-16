@@ -67,7 +67,7 @@ export function CreateBotDialog({
     providerId: null,
     model: null
   })
-  const [permissionBias, setPermissionBias] = useState<PermissionBias>('workspace-write')
+  const [permissionBias, setPermissionBias] = useState<PermissionBias>('same-as-chat')
   const [soulIntro, setSoulIntro] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -81,7 +81,7 @@ export function CreateBotDialog({
       providerId: null,
       model: null
     })
-    setPermissionBias('workspace-write')
+    setPermissionBias('same-as-chat')
     setSoulIntro('')
   }, [open])
 

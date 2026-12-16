@@ -265,3 +265,26 @@ describe('useTabOpeners handleAddTerminal during a project switch', () => {
     useWorkspaceStore.setState({ activeProjectId: '' })
   })
 })
+
+describe('useTabOpeners in a Bot workspace', () => {
+  it('opens a terminal in the bot folder for a pane in the bot tree', async () => {
+    const botProject = {
+      id: 'bot:dev',
+      name: 'Dev',
+      color: 'blue',
+      path: 'C:/data/bots/dev'
+    } as Project
+    useWorkspaceStore.setState({ activeProjectId: 'bot:dev' })
+    const { result } = mount(botProject)
+    await act(async () => {
+      result.current.handleAddTerminal('pane-1')
+    })
+    expect(spawnTerminalInPane).toHaveBeenCalledWith(
+      'pane-1',
+      'bot:dev',
+      'C:/data/bots/dev',
+      expect.anything()
+    )
+    useWorkspaceStore.setState({ activeProjectId: '' })
+  })
+})

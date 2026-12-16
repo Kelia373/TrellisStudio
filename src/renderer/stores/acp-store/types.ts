@@ -70,6 +70,7 @@ import type { StoredMcpServer } from '@/lib/acp-mcp-persistence'
 import type { TurnEndNotice } from '@/lib/agent-chat-notify'
 import type { RegistryAgent } from '@/lib/agents/acp-registry'
 import type { PrepareChatError } from '@/lib/agents/acp-spawn-errors'
+import type { PermissionBias } from '@/lib/bots-api'
 import type { BrowserConsentOptionId, BrowserConsentTicket } from '@/lib/browser-consent-api'
 import type { CommandState } from '@/lib/command-engine'
 import type { LogPoint } from '@/lib/log-point'
@@ -333,6 +334,8 @@ export interface AcpSession {
   launchConfigId?: string
   /** Reasoning effort a bot-bound launch placeholder should apply on retry. */
   launchBotThoughtLevel?: string
+  /** Permission policy a bot-bound launch placeholder should apply on retry. */
+  launchBotPermissionBias?: PermissionBias
   /**
    * Launcher model/mode/config selections captured when a chat launch fails
    * (`finalizeChatLaunch` catch, same lifetime as `launchConfigId`). Consumed
@@ -857,6 +860,7 @@ export interface AcpState {
     botSlug?: string
     botHome?: boolean
     botThoughtLevel?: string
+    botPermissionBias?: PermissionBias
   }) => SessionId
   /** Drop a launch placeholder that will not be remapped (e.g. after fatal error). */
   discardLaunchPlaceholder: (sessionId: SessionId) => void
@@ -898,6 +902,8 @@ export interface AcpState {
     botHome?: boolean
     /** Reasoning effort (`thought_level` value) applied to the new session. */
     botThoughtLevel?: string
+    /** Bot permission policy mapped onto the agent's modes after creation. */
+    botPermissionBias?: PermissionBias
   }) => Promise<SessionId>
   /** Apply launcher pending model/mode/config selections to a live session. */
   applyPendingLauncherOptions: (

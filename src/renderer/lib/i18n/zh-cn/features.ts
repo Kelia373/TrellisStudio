@@ -194,6 +194,16 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'No bot': '不使用机器人',
 
   // Rail: the Bots section (keep "Bots" in English on purpose)
+  'Same as chat': '与聊天相同',
+  'Ask for approval': '请求批准',
+  'Full access': '完全访问',
+  "Choose whether a bot chat keeps the chat's own mode, asks for approval, or gets full access.":
+    '选择 Bot 对话保持聊天自身模式、请求批准，还是完全访问。',
+  'The mode a new chat with this bot starts in.': '此 Bot 的新对话起始模式。',
+  'Pause bot': '暂停机器人',
+  'Resume bot': '恢复机器人',
+  'Could not pause the bot': '无法暂停机器人',
+  'Could not resume the bot': '无法恢复机器人',
   Bots: 'Bots',
   'No bots yet.': '还没有机器人。',
   'Open folder': '打开文件夹',
