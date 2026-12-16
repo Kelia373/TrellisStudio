@@ -1048,6 +1048,8 @@ export function AgentLauncher({ target, className, hero }: AgentLauncherProps): 
     const previous = previousBotLauncherSlugRef.current
     previousBotLauncherSlugRef.current = botLauncherSlug
     if (previous === botLauncherSlug) return
+    botUserPickedAgentForRef.current = null
+    botUserPickedOptionsForRef.current = null
     setPendingOptions(emptyPendingLauncherOptions())
   }, [botLauncherSlug])
 
