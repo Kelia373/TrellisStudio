@@ -41,9 +41,9 @@ pub(crate) fn legacy_uninstall_key(hooks: &str) -> Option<String> {
     Some(format!(r"{UNINSTALL_ROOT}\{product}"))
 }
 
-/// Binary name used when the entry has no `MainBinaryName`, as in the hook.
+/// Binary name used when the entry has no `MainBinaryName`, as named in the hook.
 pub(crate) fn legacy_default_binary(hooks: &str) -> Option<&str> {
-    hook_string(hooks, "StrCpy $TroupeLegacyBinary ")
+    hook_string(hooks, "!define TROUPE_LEGACY_DEFAULT_BINARY ")
 }
 
 /// The old install folder from a raw `InstallLocation` value, or

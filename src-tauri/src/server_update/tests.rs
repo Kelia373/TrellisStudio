@@ -237,11 +237,11 @@ fn removed_insider_channel_loads_as_stable() {
 fn channel_manifest_urls_match_hosting_scheme() {
     assert_eq!(
         UpdateChannel::Stable.manifest_url(),
-        "https://github.com/gnoviawan/troupe/releases/latest/download/latest-stable.json"
+        "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json"
     );
     assert_eq!(
         UpdateChannel::Nightly.manifest_url(),
-        "https://github.com/gnoviawan/troupe/releases/download/nightly/nightly.json"
+        "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"
     );
 }
 
@@ -250,28 +250,36 @@ fn channel_manifest_urls_match_hosting_scheme() {
 #[test]
 fn validate_binary_url_accepts_github_origin() {
     validate_binary_url(
-        "https://github.com/gnoviawan/termul/releases/download/nightly/troupe-server",
+        "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/troupe-server",
     )
-    .expect("termul github origin accepted");
+    .expect("TrellisStudio github origin accepted");
 }
 
 #[test]
 fn validate_binary_url_accepts_aarch64_asset() {
     validate_binary_url(
-        "https://github.com/gnoviawan/termul/releases/download/nightly/troupe-server-linux-aarch64",
+        "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/troupe-server-linux-aarch64",
     )
-    .expect("aarch64 asset on the termul github origin accepted");
+    .expect("aarch64 asset on the TrellisStudio github origin accepted");
 }
 
 #[test]
-fn validate_binary_url_accepts_the_renamed_repo() {
-    validate_binary_url("https://github.com/gnoviawan/troupe/releases/download/v0.5.1/troupe-server")
-        .expect("troupe github origin accepted");
+fn validate_binary_url_rejects_legacy_repo_origins() {
+    for url in [
+        "https://github.com/gnoviawan/troupe/releases/download/v0.5.1/troupe-server",
+        "https://github.com/gnoviawan/termul/releases/download/nightly/troupe-server",
+    ] {
+        let err = validate_binary_url(url).expect_err("legacy origin rejected");
+        assert!(
+            err.to_string().contains("outside the allowed origins"),
+            "unexpected error for {url}: {err}"
+        );
+    }
 }
 
 #[test]
 fn validate_binary_url_rejects_a_lookalike_repo() {
-    let err = validate_binary_url("https://github.com/gnoviawan/troupe-evil/troupe-server")
+    let err = validate_binary_url("https://github.com/Kelia373/TrellisStudio-evil/troupe-server")
         .expect_err("lookalike repo rejected");
     assert!(
         err.to_string().contains("outside the allowed origins"),
@@ -282,10 +290,8 @@ fn validate_binary_url_rejects_a_lookalike_repo() {
 #[test]
 fn validate_binary_url_rejects_dot_segments_that_leave_the_repo() {
     for url in [
-        "https://github.com/gnoviawan/troupe/../../attacker/repo/troupe-server",
-        "https://github.com/gnoviawan/troupe/%2e%2e/%2E%2E/attacker/repo/troupe-server",
-        "https://github.com/gnoviawan/termul/../../attacker/repo/troupe-server",
-        "https://github.com/gnoviawan/termul/%2e%2e/%2E%2E/attacker/repo/troupe-server",
+        "https://github.com/Kelia373/TrellisStudio/../../attacker/repo/troupe-server",
+        "https://github.com/Kelia373/TrellisStudio/%2e%2e/%2E%2E/attacker/repo/troupe-server",
     ] {
         let err = validate_binary_url(url).expect_err("dot segments rejected");
         assert!(
@@ -297,7 +303,7 @@ fn validate_binary_url_rejects_dot_segments_that_leave_the_repo() {
 
 #[test]
 fn validate_binary_url_rejects_an_unparseable_url() {
-    let err = validate_binary_url("https://github.com:notaport/gnoviawan/troupe/troupe-server")
+    let err = validate_binary_url("https://github.com:notaport/Kelia373/TrellisStudio/troupe-server")
         .expect_err("unparseable url rejected");
     assert!(
         err.to_string().contains("outside the allowed origins"),
@@ -326,7 +332,7 @@ fn validate_binary_url_rejects_foreign_origin() {
 
 #[test]
 fn validate_binary_url_rejects_plain_http() {
-    let err = validate_binary_url("http://github.com/gnoviawan/troupe/x")
+    let err = validate_binary_url("http://github.com/Kelia373/TrellisStudio/x")
         .expect_err("plain http rejected");
     assert!(
         err.to_string().contains("outside the allowed origins"),

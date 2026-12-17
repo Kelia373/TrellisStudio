@@ -18,8 +18,9 @@ import { keepPreviousVersion, setCurrentVersion } from './tauri-rollback-api'
 // Tauri updater plugin's build-time `endpoints` config (which cannot be
 // overridden per check from the renderer) keeps resolving for stable users.
 const STABLE_UPDATE_MANIFEST_URL =
-  'https://github.com/gnoviawan/troupe/releases/latest/download/latest.json'
-const UPSTREAM_LATEST_RELEASE_URL = 'https://api.github.com/repos/gnoviawan/troupe/releases/latest'
+  'https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json'
+const UPSTREAM_LATEST_RELEASE_URL =
+  'https://api.github.com/repos/Kelia373/TrellisStudio/releases/latest'
 const AUR_UPDATE_CHECK_TIMEOUT_MS = 8000
 // Total cap on the signed package download (reqwest's request timeout covers
 // the whole body). Without one, a stalled connection or proxy left the download
@@ -48,13 +49,13 @@ export const DEFAULT_UPDATE_CHANNEL: UpdateChannel = 'stable'
 // (src-tauri/src/server_update.rs); this constant is now only the error-message
 // + release-page source. Keep them in sync when editing.
 const CHANNEL_MANIFEST_URLS: Record<UpdateChannel, string> = {
-  stable: 'https://github.com/gnoviawan/troupe/releases/latest/download/latest-stable.json',
-  nightly: 'https://github.com/gnoviawan/troupe/releases/download/nightly/nightly.json'
+  stable: 'https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json',
+  nightly: 'https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json'
 }
 
 const CHANNEL_RELEASE_PAGE_URLS: Record<UpdateChannel, string> = {
-  stable: 'https://github.com/gnoviawan/troupe/releases/latest',
-  nightly: 'https://github.com/gnoviawan/troupe/releases/tag/nightly'
+  stable: 'https://github.com/Kelia373/TrellisStudio/releases/latest',
+  nightly: 'https://github.com/Kelia373/TrellisStudio/releases/tag/nightly'
 }
 
 export function getChannelManifestUrl(channel: UpdateChannel): string {

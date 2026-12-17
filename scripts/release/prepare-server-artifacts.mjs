@@ -70,9 +70,8 @@ export async function prepareServerArtifacts({
   const signature = (await readFile(signaturePath, 'utf8')).trim()
   assertNonEmptyString(signature, 'signature content')
 
-  // Keep the `gnoviawan/termul` path even after the repo rename: 0.4.x servers
-  // only download from that prefix, and GitHub redirects it to the new name.
-  const url = `https://github.com/gnoviawan/termul/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(binaryName)}`
+  // The TrellisStudio repo is the only origin the desktop updater accepts.
+  const url = `https://github.com/Kelia373/TrellisStudio/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(binaryName)}`
   const manifest = {
     platform: 'standalone-server',
     version,

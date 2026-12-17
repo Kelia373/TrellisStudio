@@ -1,8 +1,37 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "identifier": "com.termul-manager.app",
+  "productName": "TrellisStudio",
+  "mainBinaryName": "trellis-studio",
+  "identifier": "com.trellis-studio.app",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "url": "tauri-index.html",
+        "title": "TrellisStudio",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 22,
+          "y": 24
+        },
+        "visible": false,
+        "transparent": false,
+        "dragDropEnabled": false
+      }
+    ]
+  },
   "bundle": {
     "createUpdaterArtifacts": true,
+    "publisher": "Kelia373",
+    "copyright": "Copyright © 2025 Kelia373",
+    "shortDescription": "TrellisStudio - Project-aware terminal manager",
+    "longDescription": "TrellisStudio is a desktop application built with Tauri for enhanced productivity. Organize terminals by project with persistent sessions and snapshots.",
     "windows": {
       "allowDowngrades": true,
       "webviewInstallMode": {
@@ -12,8 +41,11 @@
       "nsis": {
         "installMode": "currentUser",
         "displayLanguageSelector": false,
-        "languages": ["English", "Indonesian"],
+        "languages": ["English", "SimpChinese"],
         "installerIcon": "icons/icon.ico"
+      },
+      "wix": {
+        "upgradeCode": "17531e8f-c004-426f-99dc-83e5468baaf8"
       }
     }
   }

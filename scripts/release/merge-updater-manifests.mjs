@@ -30,6 +30,36 @@ function assertNonEmptyString(value, description) {
   }
 }
 
+// Updater platform keys each `--platforms` selector must produce. A preview
+// release that only builds Windows x64 does not have to fabricate entries for
+// platforms it never built.
+export const platformSelectionKeys = {
+  'windows-x64': ['windows-x86_64', 'windows-x86_64-msi', 'windows-x86_64-nsis']
+}
+
+function selectRequiredPlatformKeys(channel, platformSelection) {
+  if (platformSelection !== undefined) {
+    if (!Array.isArray(platformSelection) || platformSelection.length === 0) {
+      throw new Error('platforms must be a nonempty list of platform names')
+    }
+    const keys = []
+    for (const platform of platformSelection) {
+      assertNonEmptyString(platform, 'platform name')
+      const mapped = platformSelectionKeys[platform]
+      if (!mapped) {
+        throw new Error(`Unsupported platform selector: ${platform}`)
+      }
+      for (const key of mapped) {
+        if (!keys.includes(key)) keys.push(key)
+      }
+    }
+    return keys
+  }
+  return channel === 'nightly'
+    ? requiredPlatformKeys.filter((key) => key !== 'windows-x86_64-msi')
+    : requiredPlatformKeys
+}
+
 function assertPlainObject(value, description) {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(`${description} must be an object`)
@@ -49,16 +79,16 @@ function releaseUrlAssetName(url, tag, description) {
   } catch {
     throw new Error(`${description} must be a valid URL`)
   }
-  // The old repo path stays after the rename to gnoviawan/troupe: 0.4.x servers
-  // download only from it, and GitHub redirects it to the renamed repo.
-  const expectedPrefix = `/gnoviawan/termul/releases/download/${encodeURIComponent(tag)}/`
+  // The TrellisStudio repo is the only accepted origin; the legacy
+  // `gnoviawan/termul` path 0.4.x servers used is gone.
+  const expectedPrefix = `/Kelia373/TrellisStudio/releases/download/${encodeURIComponent(tag)}/`
   if (
     parsed.protocol !== 'https:' ||
     parsed.hostname !== 'github.com' ||
     !parsed.pathname.startsWith(expectedPrefix)
   ) {
     throw new Error(
-      `${description} must target the current ${tag} GitHub release under https://github.com/gnoviawan/termul/ (0.4.x servers reject any other path)`
+      `${description} must target the current ${tag} GitHub release under https://github.com/Kelia373/TrellisStudio/`
     )
   }
   const encodedName = parsed.pathname.slice(expectedPrefix.length)
@@ -93,7 +123,8 @@ export async function mergeUpdaterManifests({
   notes,
   pubDate,
   channel = 'stable',
-  tag
+  tag,
+  platforms: platformSelection
 }) {
   assertNonEmptyString(version, 'version')
   assertNonEmptyString(pubDate, 'pub_date')
@@ -146,10 +177,7 @@ export async function mergeUpdaterManifests({
     }
   }
 
-  const requiredKeys =
-    channel === 'nightly'
-      ? requiredPlatformKeys.filter((key) => key !== 'windows-x86_64-msi')
-      : requiredPlatformKeys
+  const requiredKeys = selectRequiredPlatformKeys(channel, platformSelection)
   const missing = requiredKeys.filter((key) => !platforms[key])
   if (missing.length > 0) {
     throw new Error(`Missing required updater platforms: ${missing.join(', ')}`)
@@ -162,7 +190,7 @@ export async function mergeUpdaterManifests({
 
 async function runCli() {
   const argv = process.argv.slice(2)
-  const options = { channel: undefined, tag: undefined }
+  const options = { channel: undefined, tag: undefined, platforms: undefined }
   const positional = []
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -172,6 +200,12 @@ async function runCli() {
     } else if (arg === '--tag') {
       options.tag = argv[index + 1]
       index += 1
+    } else if (arg === '--platforms') {
+      options.platforms = (argv[index + 1] ?? '')
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+      index += 1
     } else {
       positional.push(arg)
     }
@@ -180,7 +214,7 @@ async function runCli() {
   const [outputPath, version, notesPath, pubDate, ...inputPaths] = positional
   if (!outputPath || !version || !notesPath || !pubDate || inputPaths.length === 0) {
     throw new Error(
-      'Usage: merge-updater-manifests.mjs [--channel <stable|nightly>] [--tag <tag>] <output> <version> <notes-file> <pub-date> <manifest> [manifest...]'
+      'Usage: merge-updater-manifests.mjs [--channel <stable|nightly>] [--tag <tag>] [--platforms <csv>] <output> <version> <notes-file> <pub-date> <manifest> [manifest...]'
     )
   }
   await mergeUpdaterManifests({
@@ -190,7 +224,8 @@ async function runCli() {
     notes: await readFile(notesPath, 'utf8'),
     pubDate,
     channel: options.channel,
-    tag: options.tag
+    tag: options.tag,
+    platforms: options.platforms
   })
 }
 

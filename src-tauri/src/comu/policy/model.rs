@@ -149,6 +149,9 @@ pub fn normalize_app_entry(raw: &str) -> Result<String, ComuPolicyRefusal> {
     if lowered == "troupe"
         || lowered == "termul-manager"
         || lowered == "com.termul-manager.app"
+        || lowered == "trellis-studio"
+        || lowered == "trellis-studio.exe"
+        || lowered == "com.trellis-studio.app"
     {
         return Err(ComuPolicyRefusal::InvalidAppId(
             "Troupe itself cannot be added to Allowed Apps",

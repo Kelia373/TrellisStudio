@@ -215,7 +215,7 @@ fn token_file_path(server_url: &str) -> Result<std::path::PathBuf, McpOAuthError
         .or_else(|| std::env::var_os("HOME"))
         .map(std::path::PathBuf::from)
         .ok_or_else(|| McpOAuthError::Keychain("no data dir env var".to_string()))?;
-    let dir = base.join("com.termul-manager.app").join("mcp-oauth");
+    let dir = base.join("com.trellis-studio.app").join("mcp-oauth");
     Ok(dir.join(file))
 }
 

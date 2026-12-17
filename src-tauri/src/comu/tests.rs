@@ -206,8 +206,8 @@ fn sample_windows() -> Vec<WindowOwnerInfo> {
         WindowOwnerInfo {
             window_id: 100,
             pid: i64::from(OWN_PID),
-            app_name: "Troupe".to_string(),
-            bundle_id: Some("com.termul-manager.app".to_string()),
+            app_name: "TrellisStudio".to_string(),
+            bundle_id: Some("com.trellis-studio.app".to_string()),
             bounds: Some([10.0, 10.0, 800.0, 600.0]),
         },
         WindowOwnerInfo {
@@ -802,8 +802,8 @@ async fn self_guard_hit_test_skips_the_screen_indicator_window() {
     windows.push(WindowOwnerInfo {
         window_id: OVERLAY_ID,
         pid: i64::from(OWN_PID),
-        app_name: "Troupe".to_string(),
-        bundle_id: Some("com.termul-manager.app".to_string()),
+        app_name: "TrellisStudio".to_string(),
+        bundle_id: Some("com.trellis-studio.app".to_string()),
         bounds: Some([0.0, 0.0, 3000.0, 2000.0]),
     });
     let desktop_click = json!({ "x": 1500.0, "y": 900.0 });
@@ -880,6 +880,47 @@ async fn screen_indicator_ignores_read_only_batches() {
         *indicator.calls.lock(),
         vec!["show:Claude is using this computer"]
     );
+}
+
+#[test]
+fn self_guard_blocks_trellis_studio_identifiers() {
+    for candidate in [
+        "trellis-studio",
+        "trellis-studio.exe",
+        "TrellisStudio.exe",
+        "com.trellis-studio.app",
+    ] {
+        let args = json!({ "name": candidate });
+        assert!(
+            super::self_guard::check_not_self_target(OWN_PID, "comu_launch_app", &args, &[], &[])
+                .is_err(),
+            "{candidate} must be recognised as TrellisStudio itself"
+        );
+    }
+    assert!(
+        super::self_guard::check_not_self_target(
+            OWN_PID,
+            "comu_launch_app",
+            &json!({ "name": "Calculator" }),
+            &[],
+            &[]
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn allowed_apps_rejects_trellis_studio_identifiers() {
+    for candidate in [
+        "trellis-studio",
+        "trellis-studio.exe",
+        "com.trellis-studio.app",
+    ] {
+        assert!(
+            super::policy::model::normalize_app_entry(candidate).is_err(),
+            "{candidate} must not be addable to Allowed Apps"
+        );
+    }
 }
 
 mod review;

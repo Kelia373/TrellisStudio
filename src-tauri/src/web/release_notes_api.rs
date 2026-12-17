@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::web::fs_api::IpcBody;
 
-const GITHUB_RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/gnoviawan/troupe/releases/tags";
+const GITHUB_RELEASE_BY_TAG_URL: &str = "https://api.github.com/repos/Kelia373/TrellisStudio/releases/tags";
 const USER_AGENT: &str = "troupe-release-notes";
 const REQUEST_TIMEOUT_SECS: u64 = 8;
 pub(crate) const MAX_VERSION_LEN: usize = 64;
