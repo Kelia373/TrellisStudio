@@ -9,7 +9,7 @@ use crate::js_trim;
 use crate::setup::encode_uri_component;
 
 /// The repository the report files against (`ISSUE_NEW_URL`).
-pub const ISSUE_NEW_URL: &str = "https://github.com/gnoviawan/troupe/issues/new";
+pub const ISSUE_NEW_URL: &str = "https://github.com/Kelia373/TrellisStudio/issues/new";
 
 /// The longest prefill URL before the body falls back to the short one (`ISSUE_URL_MAX_CHARS`).
 pub const ISSUE_URL_MAX_CHARS: usize = 8000;

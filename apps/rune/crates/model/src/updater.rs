@@ -8,7 +8,7 @@ use serde_json::Value;
 /// The app setting that holds the channel.
 pub const CHANNEL_KEY: &str = "rune.updateChannel";
 /// Rune's nightly manifest, beside the nightly release's Rune archives.
-pub const NIGHTLY_MANIFEST: &str = "https://github.com/gnoviawan/troupe/releases/download/nightly/rune-nightly.json";
+pub const NIGHTLY_MANIFEST: &str = "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/rune-nightly.json";
 /// Why Stable cannot be picked yet.
 pub const STABLE_HINT: &str = "Stable Rune builds are not published yet";
 

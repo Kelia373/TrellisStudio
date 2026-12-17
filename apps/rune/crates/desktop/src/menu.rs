@@ -25,7 +25,7 @@ pub enum Action {
     LearnMore,
 }
 
-pub const LEARN_MORE_URL: &str = "https://github.com/gnoviawan/troupe";
+pub const LEARN_MORE_URL: &str = "https://github.com/Kelia373/TrellisStudio";
 
 /// The native items in the Tauri app's order: the menu, the Tauri menu id, the label, and what
 /// it does.
