@@ -309,7 +309,7 @@
     },
     "bug-report": {
       "sources": {
-        "src/renderer/lib/bug-report-api.ts": "921c75e88be6bc489f9c7851826e210f667c8d02"
+        "src/renderer/lib/bug-report-api.ts": "9e3c9c94146be008ffa919d2dd9956e16fb85aee"
       },
       "vectors": [
         "the_markdown_is_what_the_dialog_previews_and_sends",
