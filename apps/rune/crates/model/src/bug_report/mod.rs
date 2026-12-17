@@ -49,7 +49,7 @@ impl Context {
 
     fn environment(&self) -> [String; 4] {
         [
-            format!("- **Troupe:** {} ({})", self.app_version, self.channel),
+            format!("- **Trellis:** {} ({})", self.app_version, self.channel),
             format!("- **OS:** {} ({})", self.os, self.arch),
             format!("- **Run ID:** {}", self.run_id),
             format!("- **Collected:** {}", self.collected_at),

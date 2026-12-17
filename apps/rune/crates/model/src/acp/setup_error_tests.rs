@@ -278,9 +278,9 @@ fn classify_setup_error_matches_the_typescript_classifier() {
 
 #[test]
 fn an_ambiguous_sign_in_reads_as_multi_auth() {
-    let message = "This agent advertises multiple sign-in methods (A, B). Troupe does not choose one automatically; pick one of the methods below to sign in.";
+    let message = "This agent advertises multiple sign-in methods (A, B). Trellis does not choose one automatically; pick one of the methods below to sign in.";
     let got = classify_setup_error(&HostError::ambiguous(message.into()), None);
-    let want = serde_json::json!({"category": "multi-auth", "label": "Multiple sign-in methods", "detail": "This agent advertises multiple sign-in methods (A, B). Troupe does not choose one automatically; pick one of the methods below to sign in."});
+    let want = serde_json::json!({"category": "multi-auth", "label": "Multiple sign-in methods", "detail": "This agent advertises multiple sign-in methods (A, B). Trellis does not choose one automatically; pick one of the methods below to sign in."});
     assert_eq!(got, want);
 }
 

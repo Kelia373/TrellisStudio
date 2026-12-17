@@ -35,7 +35,7 @@ fn an_unavailable_gh_keeps_the_dialog_open_and_waits_for_the_clipboard_fallback(
     s.open_bug_report();
     s.bug_report_fetched(Step::Collect(1), Err(HttpError::Network("down".into())));
     assert_eq!(s.bug.collect, Collect::Unavailable);
-    assert!(s.bug_markdown().unwrap().contains("- **Troupe:** unavailable (unavailable)"));
+    assert!(s.bug_markdown().unwrap().contains("- **Trellis:** unavailable (unavailable)"));
     s.bug.title = rune::TextEdit::new("Crash");
     s.submit_bug_report();
     s.bug_report_fetched(Step::Submit, Ok(json!({ "kind": "unavailable", "reason": "gh CLI is not available" })));
