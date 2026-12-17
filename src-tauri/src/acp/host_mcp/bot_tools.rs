@@ -275,7 +275,7 @@ pub async fn call_tool(config: ChildConfig, name: String, arguments: Value) -> C
             "the bot memory call timed out waiting for the host",
         )]),
         Ok(Err(error)) => CallToolResult::error(vec![ContentBlock::text(format!(
-            "the Troupe host is unreachable: {error}"
+            "the Trellis host is unreachable: {error}"
         ))]),
         Ok(Ok(reply)) => {
             if reply.ok {
@@ -521,7 +521,7 @@ pub fn memory_reply(
     today: &str,
 ) -> Result<Value, String> {
     if package.memory_mode != MemoryMode::Trellis {
-        return Err("this bot does not keep its memory in Troupe".to_string());
+        return Err("this bot does not keep its memory in Trellis".to_string());
     }
     match tool {
         "bot_memory_save" => {

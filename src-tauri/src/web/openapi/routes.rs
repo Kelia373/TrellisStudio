@@ -164,17 +164,17 @@ pub static ROUTES: &[ApiRoute] = &[
         .json::<ApplyProjectBody>()
         .ipc::<ProjectPolicyView>()
         .describe("A stale `expectedRevision` is refused with `revision_conflict`."),
-    ApiRoute::get("/host/troupe-mcp", Tag::Host, "Troupe MCP settings and connected AI apps")
+    ApiRoute::get("/host/troupe-mcp", Tag::Host, "Trellis MCP settings and connected AI apps")
         .ipc::<McpStatus>()
-        .describe("Settings, the desktop's local listener, the AI apps that used Troupe MCP since the host started, and their recent tool calls."),
-    ApiRoute::post("/host/troupe-mcp/settings", Tag::Host, "Change the Troupe MCP settings")
+        .describe("Settings, the desktop's local listener, the AI apps that used Trellis MCP since the host started, and their recent tool calls."),
+    ApiRoute::post("/host/troupe-mcp/settings", Tag::Host, "Change the Trellis MCP settings")
         .json::<SettingsChange>()
         .ipc::<McpStatus>()
         .describe("Fields left out stay as they are. A port outside 1024 to 65526 is refused with `INVALID_PORT`. Remote peers need `--allow-remote-writes`; shared-live refuses it."),
     ApiRoute::post("/host/troupe-mcp/clients/forget", Tag::Host, "Take an AI app off the connected list")
         .json::<ForgetBody>()
         .ipc::<McpStatus>()
-        .describe("The app comes back on its next call; turning Troupe MCP off is what stops it."),
+        .describe("The app comes back on its next call; turning Trellis MCP off is what stops it."),
     ApiRoute::get("/host/comu/policy/app", Tag::Host, "App-wide Computer Use policy")
         .ipc::<ComuAppPolicyView>(),
     ApiRoute::post("/host/comu/policy/app", Tag::Host, "Change the app-wide Computer Use policy")

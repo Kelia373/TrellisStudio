@@ -1,11 +1,11 @@
-//! Troupe MCP: the host as an MCP server that other AI apps (Claude Code,
+//! Trellis MCP: the host as an MCP server that other AI apps (Claude Code,
 //! Cursor, Codex, ChatGPT, claude.ai, …) add as a connector to start and
-//! follow chats in Troupe (gnoviawan/troupe#2314).
+//! follow chats in Trellis (gnoviawan/troupe#2314).
 //!
 //! Served over Streamable HTTP at `/mcp` by rmcp's [`StreamableHttpService`]
 //! (protocol 2026-07-28, stateless, and the older session-based versions).
 //! Every request passes [`mcp_gate`] first:
-//! - Troupe MCP is off (the default) → `503`.
+//! - Trellis MCP is off (the default) → `503`.
 //! - The host has no access token → `503`. `/mcp` never runs ungated, even on
 //!   loopback: any local process or web page can reach loopback.
 //! - A missing or wrong `Authorization: Bearer` token → `401` with
@@ -42,7 +42,7 @@ use crate::web::auth::WebAuth;
 use crate::web::capabilities::WriteFlags;
 use server::TroupeMcpServer;
 
-/// The path Troupe MCP is served at.
+/// The path Trellis MCP is served at.
 pub const MCP_PATH: &str = "/mcp";
 /// Largest request body `/mcp` reads.
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -96,7 +96,7 @@ where
         move || {
             control()
                 .map(|control| TroupeMcpServer::new(control, writes))
-                .ok_or_else(|| std::io::Error::other("chats are not available on this Troupe host"))
+                .ok_or_else(|| std::io::Error::other("chats are not available on this Trellis host"))
         },
         Arc::new(LocalSessionManager::default()),
         config,
@@ -117,7 +117,7 @@ async fn mcp_gate(
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "MCP_OFF",
-            "Troupe MCP is turned off. Turn it on in Troupe: Settings → Troupe MCP.",
+            "Trellis MCP is turned off. Turn it on in Trellis: Settings → Trellis MCP.",
         );
     }
     // The administrator's `off` policy refuses token sign-in from anywhere
@@ -136,7 +136,7 @@ async fn mcp_gate(
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "MCP_NO_TOKEN",
-            "This Troupe host has no access token, so Troupe MCP cannot check who is calling. \
+            "This Trellis host has no access token, so Trellis MCP cannot check who is calling. \
              Start troupe-server with --web-auth-token.",
         );
     };
@@ -154,7 +154,7 @@ async fn mcp_gate(
             let mut response = refuse(
                 StatusCode::UNAUTHORIZED,
                 "UNAUTHORIZED",
-                "Troupe MCP needs the access token in an Authorization: Bearer header.",
+                "Trellis MCP needs the access token in an Authorization: Bearer header.",
             );
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,

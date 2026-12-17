@@ -21,7 +21,7 @@ mod browser_tab_saved_grants;
 // unconditionally so the standalone `termul-server` mounts the same routes.
 pub mod canvas;
 mod commands;
-// Local Computer Use (Troupe Comu): runtime-neutral policy + ComuHost trait
+// Local Computer Use (Trellis Comu): runtime-neutral policy + ComuHost trait
 // shared with web routes; DesktopComuHost is registered only in desktop setup.
 pub mod comu;
 mod comu_screen_overlay;
@@ -986,8 +986,8 @@ fn show_log_action_error<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: 
         .show(|_| {});
 }
 
-/// AD-14 / AD-18 startup refusal: another Troupe host owns the data directory,
-/// or a store was written by a newer Troupe. Nothing else may open that data,
+/// AD-14 / AD-18 startup refusal: another Trellis host owns the data directory,
+/// or a store was written by a newer Trellis. Nothing else may open that data,
 /// so hide the (still empty) windows, show a native error dialog and exit
 /// non-zero once the user acknowledges it. `setup` returns right after this,
 /// so no store, agent or terminal is ever started.
@@ -998,7 +998,7 @@ fn refuse_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: &str) {
     }
     app.dialog()
         .message(message)
-        .title("Troupe cannot start")
+        .title("Trellis cannot start")
         .kind(MessageDialogKind::Error)
         .show(|_| std::process::exit(1));
 }
@@ -1479,7 +1479,7 @@ pub fn run() {
                     handle
                         .dialog()
                         .message(format!(
-                            "Troupe could not read its saved project list ({error}). {dialog_note}"
+                            "Trellis could not read its saved project list ({error}). {dialog_note}"
                         ))
                         .title("Project list unavailable")
                         .kind(MessageDialogKind::Error)
@@ -2191,9 +2191,9 @@ pub fn run() {
                 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-                let show_item = MenuItemBuilder::with_id(TRAY_MENU_SHOW, "Show Troupe")
+                let show_item = MenuItemBuilder::with_id(TRAY_MENU_SHOW, "Show Trellis")
                     .build(app)?;
-                let quit_item = MenuItemBuilder::with_id(TRAY_MENU_QUIT, "Quit Troupe")
+                let quit_item = MenuItemBuilder::with_id(TRAY_MENU_QUIT, "Quit Trellis")
                     .build(app)?;
                 let separator = PredefinedMenuItem::separator(app)?;
 
@@ -2204,7 +2204,7 @@ pub fn run() {
                     .build()?;
 
                 let _tray = TrayIconBuilder::with_id(TRAY_ID)
-                    .tooltip("Troupe")
+                    .tooltip("Trellis")
                     .icon(app.default_window_icon().cloned().unwrap())
                     .menu(&tray_menu)
                     .show_menu_on_left_click(false)
@@ -2314,7 +2314,7 @@ pub fn run() {
             commands::troupe_mcp_get_status,
             commands::troupe_mcp_update_settings,
             commands::troupe_mcp_forget_client,
-            // Troupe Comu (local Computer Use, main webview only)
+            // Trellis Comu (local Computer Use, main webview only)
             commands::comu_policy_get_app,
             commands::comu_policy_apply_app,
             commands::comu_policy_get_project,

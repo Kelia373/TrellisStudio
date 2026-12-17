@@ -1,4 +1,4 @@
-//! Desktop host implementation for Troupe Comu.
+//! Desktop host implementation for Trellis Comu.
 //!
 //! Coordinates policy checks, Stop latches, self-PID/window protection,
 //! per-app `HostTickets` consent, virtual agent cursor configuration, and
@@ -262,7 +262,7 @@ impl DesktopComuHost {
             .get(agent_id)
             .cloned()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Troupe Agent".to_string())
+            .unwrap_or_else(|| "Trellis Agent".to_string())
     }
 
     fn spawn_host_task<F>(&self, future: F)
@@ -486,7 +486,7 @@ impl DesktopComuHost {
             );
             return ComuCallOutput::error_text(
                 "unknown_tool",
-                format!("unknown Troupe Comu tool `{tool_name}`"),
+                format!("unknown Trellis Comu tool `{tool_name}`"),
             );
         }
 
@@ -569,7 +569,7 @@ impl DesktopComuHost {
         }
 
         // Re-validate self-target protection against current window bounds after consent
-        // so window movement while the consent card was open cannot hit Troupe.
+        // so window movement while the consent card was open cannot hit Trellis.
         if needs_window_snapshot(tool_name) {
             let post_windows = self.backend.list_windows_snapshot(session_id).await;
             if let Err(reason) = check_not_self_target(

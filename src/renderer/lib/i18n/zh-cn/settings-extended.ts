@@ -28,8 +28,8 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
     '每个配置文件使用独立的模型、思考强度、模式和备注来运行一个智能体。',
   'Agent presets available to calling chats.': '可供对话调用的智能体预设。',
   'Sub-agent approvals': '子智能体权限审批',
-  'Answer permission prompts in the chat, or let Troupe allow them.':
-    '在对话中手动确认权限请求，或让 Troupe 自动放行。',
+  'Answer permission prompts in the chat, or let Trellis allow them.':
+    '在对话中手动确认权限请求，或让 Trellis 自动放行。',
   Approvals: '权限审批',
   'Ask in chat': '在对话中询问',
   'Allow everything': '全部允许',
@@ -62,7 +62,7 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   'Which skills': '技能列表',
   Global: '全局',
 
-  // MCP Servers & Troupe MCP
+  // MCP Servers & Trellis MCP
   'Manage global stdio, HTTP, and SSE servers, or browse the MCP catalog.':
     '管理全局 stdio、HTTP 和 SSE 服务器，或浏览 MCP 目录。',
   'No MCP servers yet': '暂无 MCP 服务器',
@@ -83,12 +83,12 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   'Loading more': '正在加载更多',
   'Load more': '加载更多',
   "Couldn't load more servers.": '无法加载更多服务器。',
-  "Troupe couldn't load the MCP catalog.": 'Troupe 无法加载 MCP 目录。',
-  "Troupe couldn't check where the catalog comes from.": 'Troupe 无法验证目录来源。',
+  "Trellis couldn't load the MCP catalog.": 'Trellis 无法加载 MCP 目录。',
+  "Trellis couldn't check where the catalog comes from.": 'Trellis 无法验证目录来源。',
   'No catalog is loaded yet, so there is nothing to browse.': '尚未加载目录，暂无可浏览内容。',
   'Filter tools': '筛选工具',
   'Loading tools…': '正在加载工具…',
-  'Tools show once Troupe can reach the server.': 'Troupe 连接到服务器后将显示其工具列表。',
+  'Tools show once Trellis can reach the server.': 'Trellis 连接到服务器后将显示其工具列表。',
   'Turn the server on to see its tools.': '启用服务器后即可查看其工具列表。',
   'The server answered but offers no tools.': '服务器已响应，但未提供任何工具。',
   'No tool calls yet.': '暂无工具调用记录。',
@@ -131,8 +131,8 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   Command: '命令',
   'On this computer': '在本机运行',
   'On the internet': '远程在线服务',
-  'Troupe starts the server with a command, like npx or uvx.':
-    'Troupe 通过命令行（如 npx 或 uvx）启动此服务器。',
+  'Trellis starts the server with a command, like npx or uvx.':
+    'Trellis 通过命令行（如 npx 或 uvx）启动此服务器。',
   'The server is hosted for you. You paste a link and sign in.':
     '由外部托管的服务器，粘贴链接并登录即可使用。',
   'Streamable HTTP (recommended)': 'Streamable HTTP（推荐）',
@@ -143,30 +143,30 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   'Where does this server run? The setup page or README usually tells you.':
     '此服务器在哪里运行？通常可以在其配置页面或 README 中查看。',
   "It's in your MCP servers list, turned on.": '已添加到你的 MCP 服务器列表并启用。',
-  'Let other AI apps use Troupe': '允许其他 AI 应用使用 Troupe',
-  'Turn Troupe MCP on so Claude Code, Cursor or ChatGPT can start and watch chats.':
-    '开启 Troupe MCP 后，Claude Code、Cursor 或 ChatGPT 等应用即可启动和查看对话。',
-  "Claude Code, Cursor, Codex, ChatGPT and other AI apps can start and watch chats here. Not the same as MCP servers, which are tools Troupe's own agents use.":
-    'Claude Code、Cursor、Codex、ChatGPT 等 AI 应用可以在这里发起和查看对话。这与 MCP 服务器不同，后者是供 Troupe 自身智能体调用的工具。',
+  'Let other AI apps use Trellis': '允许其他 AI 应用使用 Trellis',
+  'Turn Trellis MCP on so Claude Code, Cursor or ChatGPT can start and watch chats.':
+    '开启 Trellis MCP 后，Claude Code、Cursor 或 ChatGPT 等应用即可启动和查看对话。',
+  "Claude Code, Cursor, Codex, ChatGPT and other AI apps can start and watch chats here. Not the same as MCP servers, which are tools Trellis's own agents use.":
+    'Claude Code、Cursor、Codex、ChatGPT 等 AI 应用可以在这里发起和查看对话。这与 MCP 服务器不同，后者是供 Trellis 自身智能体调用的工具。',
   'Let connected AI answer permission requests': '允许已连接的 AI 响应权限请求',
   'A connected AI can approve edits and commands for you.':
     '已连接的 AI 可以代替你批准文件编辑和命令执行。',
-  'When an agent asks to edit files or run a command, a connected AI can answer. Off: you answer every request in Troupe.':
-    '当智能体请求编辑文件或运行命令时，已连接的 AI 可代为审批。关闭时，所有请求都需要你在 Troupe 中确认。',
+  'When an agent asks to edit files or run a command, a connected AI can answer. Off: you answer every request in Trellis.':
+    '当智能体请求编辑文件或运行命令时，已连接的 AI 可代为审批。关闭时，所有请求都需要你在 Trellis 中确认。',
   'Connected AI': '已连接的 AI',
-  'Which AI apps used Troupe MCP, and what they did.':
-    '查看哪些 AI 应用通过 Troupe MCP 连接及其执行的操作。',
+  'Which AI apps used Trellis MCP, and what they did.':
+    '查看哪些 AI 应用通过 Trellis MCP 连接及其执行的操作。',
   'Connect your AI': '连接你的 AI',
-  'One prompt that connects any AI app to Troupe.': '一段提示词即可将任意 AI 应用连接到 Troupe。',
+  'One prompt that connects any AI app to Trellis.': '一段提示词即可将任意 AI 应用连接到 Trellis。',
   'Works with': '兼容应用',
   'and any MCP app': '以及任何支持 MCP 的应用',
   Clients: '客户端',
   'Recent activity': '近期活动',
-  'Loading Troupe MCP…': '正在加载 Troupe MCP…',
-  'Turn on Troupe MCP to get the prompt for your AI.':
-    '开启 Troupe MCP 以获取用于连接 AI 的提示词。',
-  'Turn on Troupe MCP, then connect an AI. Every app that connects shows up here.':
-    '开启 Troupe MCP 并连接任意 AI 应用后，已连接的应用将显示在这里。',
+  'Loading Trellis MCP…': '正在加载 Trellis MCP…',
+  'Turn on Trellis MCP to get the prompt for your AI.':
+    '开启 Trellis MCP 以获取用于连接 AI 的提示词。',
+  'Turn on Trellis MCP, then connect an AI. Every app that connects shows up here.':
+    '开启 Trellis MCP 并连接任意 AI 应用后，已连接的应用将显示在这里。',
   'No AI has connected yet. Paste the prompt below into one and it shows up here.':
     '尚无 AI 应用连接。将下方提示词粘贴到任意 AI 应用中即可显示在此处。',
   'Paste it into any AI. No token inside: the helper finds it on this computer.':
@@ -220,11 +220,11 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   'Loading browser rules…': '正在加载浏览器规则…',
   Logins: '登录状态',
   'Logins and site data': '登录状态与网站数据',
-  'Enable Computer Use (Troupe Comu)': '启用计算机操控（Troupe Comu）',
+  'Enable Computer Use (Trellis Comu)': '启用计算机操控（Trellis Comu）',
   'Let agents inspect and operate native desktop apps on this machine.':
     '允许智能体查看并操控本机上的原生桌面应用。',
-  'Let agents inspect and operate native desktop apps on this machine using the comu_* tools. Troupe itself is always off-limits.':
-    '允许智能体通过 comu_* 工具查看并操控本机桌面应用。Troupe 自身始终处于保护限制中。',
+  'Let agents inspect and operate native desktop apps on this machine using the comu_* tools. Trellis itself is always off-limits.':
+    '允许智能体通过 comu_* 工具查看并操控本机桌面应用。Trellis 自身始终处于保护限制中。',
   'Show virtual agent cursor': '显示智能体虚拟光标',
   'Draw a click-through agent cursor badge while an agent drives desktop apps.':
     '智能体操控桌面应用时，显示可穿透点击的虚拟光标标记。',
@@ -243,8 +243,8 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
     '智能体在此项目中无需询问即可操控的桌面应用。',
   'Which desktop apps agents may operate in this project without asking.':
     '设置智能体在此项目中无需询问即可操控的桌面应用。',
-  'Agents operate these apps without asking across all projects. Troupe itself can never be added.':
-    '智能体在所有项目中均可无需询问操控这些应用。Troupe 自身不可被添加。',
+  'Agents operate these apps without asking across all projects. Trellis itself can never be added.':
+    '智能体在所有项目中均可无需询问操控这些应用。Trellis 自身不可被添加。',
   'Agents operate these apps in this project without asking each chat. Enter a bundle identifier (macOS), AUMID (Windows), or app name.':
     '智能体在此项目中无需每次对话询问即可操控这些应用。请输入 Bundle ID（macOS）、AUMID（Windows）或应用名称。',
   'Ask before operating an app': '操控应用前询问',
@@ -332,8 +332,8 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   // Experimental, Server & About
   'Early previews. They may change or go away in a later build.':
     '早期预览功能，可能会在后续版本中调整或移除。',
-  'Experiments show up here when this Troupe build offers them.':
-    '当此 Troupe 版本提供实验性功能时，将显示在此处。',
+  'Experiments show up here when this Trellis build offers them.':
+    '当此 Trellis 版本提供实验性功能时，将显示在此处。',
   'Nothing to try yet': '暂无可体验的实验功能',
   'Try the Rune client': '体验 Rune 客户端',
   'Use Rune on this computer': '在此电脑上使用 Rune',
@@ -348,7 +348,7 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   Updates: '更新',
   'Current build and update status.': '当前版本与更新状态。',
   'Current server build.': '当前服务器版本。',
-  'Your Troupe version, and a check for a newer one.': '查看当前 Troupe 版本并检查是否有新版本。',
+  'Your Trellis version, and a check for a newer one.': '查看当前 Trellis 版本并检查是否有新版本。',
   Version: '版本',
   'Server version': '服务器版本',
   'Release channel': '发布通道',
@@ -362,7 +362,7 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   'The very latest changes every day — expect breakage.': '每日最新改动——可能存在不稳定情况。',
   'Check for updates automatically': '自动检查更新',
   'Automatically check for updates.': '自动检查是否有可用更新。',
-  'Troupe checks for a new version from time to time.': 'Troupe 会定期检查新版本。',
+  'Trellis checks for a new version from time to time.': 'Trellis 会定期检查新版本。',
   'Preparing the update': '正在准备更新',
   'Download progress': '下载进度',
   'Update download failed': '更新下载失败',
@@ -380,8 +380,8 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   'The web client is served by the termul-server and updates together with it. Reload the page after the server updates.':
     '网页客户端由 termul-server 提供并同步更新。服务器更新后刷新页面即可。',
   'Connect another device': '连接其他设备',
-  'Scan a QR code to open this Troupe server on a phone or tablet.':
-    '扫描二维码在手机或平板上打开此 Troupe 服务器。',
+  'Scan a QR code to open this Trellis server on a phone or tablet.':
+    '扫描二维码在手机或平板上打开此 Trellis 服务器。',
   'Tunnel address': '隧道地址',
   'Choose a quick tunnel, named Cloudflare tunnel or your own HTTPS URL.':
     '选择快速隧道、命名 Cloudflare 隧道或自定义 HTTPS 地址。',
@@ -394,8 +394,8 @@ export const ZH_CN_SETTINGS_EXTENDED: Record<string, string> = {
   'HTTPS URL': 'HTTPS 地址',
   Hostname: '主机名',
   Server: '服务器',
-  'Address, port and update channel for this Troupe server.':
-    '此 Troupe 服务器的地址、端口与更新通道。',
+  'Address, port and update channel for this Trellis server.':
+    '此 Trellis 服务器的地址、端口与更新通道。',
   'Loading server settings': '正在加载服务器设置',
   'Localhost only (127.0.0.1)': '仅本机（127.0.0.1）',
   'Only this machine can connect directly. Safest default.':

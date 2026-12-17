@@ -14,10 +14,10 @@ export interface ColorThemeFamily {
 
 /** Built-in dark appearance themes (OpenCode palette-compatible). */
 const BUNDLED_DARK_COLOR_THEMES: Record<string, ColorThemeDefinition> = {
-  // syntax: bright Troupe palette (see termul-syntax.ts)
+  // syntax: bright Trellis palette (see termul-syntax.ts)
   termul: {
     id: 'termul',
-    name: 'Troupe',
+    name: 'Trellis',
     appearance: 'dark',
     familyId: 'termul',
     dark: {

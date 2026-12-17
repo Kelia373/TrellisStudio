@@ -150,12 +150,13 @@ EOF
   grep -Fq 'contents: write' "${release_workflow}"
   grep -Fq 'source scripts/release/homebrew.sh' "$release_workflow"
   # The Windows x64 preview release builds only windows-x64, keeps the updater
-  # signing secrets and publishes a prerelease; macOS/standalone-server/Homebrew/
-  # container/docs jobs and every APPLE_* or HOMEBREW_TAP_TOKEN reference are gone.
+  # signing secrets and publishes a non-prerelease so /releases/latest resolves;
+  # macOS/standalone-server/Homebrew/container/docs jobs and every APPLE_* or
+  # HOMEBREW_TAP_TOKEN reference are gone.
   grep -Fq 'platform: windows-x64' "$release_workflow"
   grep -Fq -- '--platforms windows-x64' "$release_workflow"
   grep -Fq 'TrellisStudio ${tagName} (Preview)' "$release_workflow"
-  grep -Fq 'prerelease: true' "$release_workflow"
+  grep -Fq 'prerelease: false' "$release_workflow"
   grep -Fq 'TAURI_SIGNING_PUBLIC_KEY' "$release_workflow"
   grep -Fq 'TAURI_SIGNING_PRIVATE_KEY' "$release_workflow"
   grep -Fq 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD' "$release_workflow"

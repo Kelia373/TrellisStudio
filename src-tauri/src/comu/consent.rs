@@ -1,4 +1,4 @@
-//! Per-app, foreground-desktop, and clipboard consent gate for Troupe Comu.
+//! Per-app, foreground-desktop, and clipboard consent gate for Trellis Comu.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -330,7 +330,7 @@ impl ComuAuthRefusal {
     pub const fn message(&self) -> &'static str {
         match self {
             Self::Disabled => {
-                "Troupe Comu (Computer Use) is turned off in Settings -> Agents -> Computer Use."
+                "Trellis Comu (Computer Use) is turned off in Settings -> Agents -> Computer Use."
             }
             Self::Denied => "The user denied Computer Use permission for this action.",
             Self::Unattended => {

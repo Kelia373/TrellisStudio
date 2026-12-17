@@ -200,7 +200,7 @@ export function BotToolsSection({
             )}
             <p className="pt-1 text-xs leading-relaxed text-muted-foreground">
               External CLI agents (Claude Code, Codex, OpenCode and others) may still scan their own
-              home skill folders themselves. Troupe can only control the skills it resolves and
+              home skill folders themselves. Trellis can only control the skills it resolves and
               injects here.
             </p>
           </div>

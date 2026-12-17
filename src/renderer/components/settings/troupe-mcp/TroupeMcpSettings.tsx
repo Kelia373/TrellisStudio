@@ -20,7 +20,7 @@ import {
   WORKS_WITH
 } from './troupe-mcp-copy'
 
-/** Where an AI app reaches Troupe MCP from the device showing this page. */
+/** Where an AI app reaches Trellis MCP from the device showing this page. */
 export function endpointUrl(status: TroupeMcpStatus, here: boolean): string | null {
   if (here) {
     return status.local?.port ? `http://127.0.0.1:${status.local.port}${status.path}` : null
@@ -87,7 +87,7 @@ function EndpointCard({
           )}
           {status.enabled && here && status.local?.fellBack && (
             <span className="text-xs text-muted-foreground">
-              Port {status.port} was in use, so Troupe picked the next free one.
+              Port {status.port} was in use, so Trellis picked the next free one.
             </span>
           )}
         </div>
@@ -157,7 +157,7 @@ function ConnectCard({
           </>
         ) : (
           <p className="text-xs text-muted-foreground">
-            Turn on Troupe MCP to get the prompt for your AI.
+            Turn on Trellis MCP to get the prompt for your AI.
           </p>
         )}
       </div>
@@ -169,7 +169,7 @@ function ConnectCard({
               Verified · {verified.clientName} listed your projects at {clockTime(verified.atMs)}
             </span>
             <span className="text-muted-foreground">
-              Shown once a connected AI lists your projects through Troupe MCP.
+              Shown once a connected AI lists your projects through Trellis MCP.
             </span>
           </div>
         </div>
@@ -178,7 +178,7 @@ function ConnectCard({
   )
 }
 
-/** Settings → Troupe MCP: let other AI apps start and follow chats in Troupe. */
+/** Settings → Trellis MCP: let other AI apps start and follow chats in Trellis. */
 export function TroupeMcpSettings(): React.JSX.Element {
   const { status, error, saving, viewOnly, update, forget, reload } = useTroupeMcp(
     useSettingsSectionVisible()
@@ -200,7 +200,7 @@ export function TroupeMcpSettings(): React.JSX.Element {
     ) : (
       <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
         <Spinner size={14} decorative />
-        Loading Troupe MCP…
+        Loading Trellis MCP…
       </div>
     )
   }
@@ -213,7 +213,7 @@ export function TroupeMcpSettings(): React.JSX.Element {
       {viewOnly && (
         <SettingsNotice>
           View only on this device. You can see which AI is connected and what it did. Turning
-          Troupe MCP on or off and its permissions stay with the host owner.
+          Trellis MCP on or off and its permissions stay with the host owner.
         </SettingsNotice>
       )}
       {error && (
@@ -239,16 +239,16 @@ export function TroupeMcpSettings(): React.JSX.Element {
             )
           }
         >
-          These settings are in effect but were not saved, so they reset when Troupe restarts:{' '}
+          These settings are in effect but were not saved, so they reset when Trellis restarts:{' '}
           {status.notSaved}
         </SettingsNotice>
       )}
-      <SettingsGroup title="Troupe MCP">
+      <SettingsGroup title="Trellis MCP">
         <SettingsCard>
           <SettingsSwitchRow
             id={TROUPE_MCP_ANCHORS.enabled}
-            label="Let other AI apps use Troupe"
-            description="Claude Code, Cursor, Codex, ChatGPT and other AI apps can start and watch chats here. Not the same as MCP servers, which are tools Troupe's own agents use."
+            label="Let other AI apps use Trellis"
+            description="Claude Code, Cursor, Codex, ChatGPT and other AI apps can start and watch chats here. Not the same as MCP servers, which are tools Trellis's own agents use."
             checked={status.enabled}
             disabled={locked}
             onToggle={(enabled) => void update({ enabled })}
@@ -266,7 +266,7 @@ export function TroupeMcpSettings(): React.JSX.Element {
           <SettingsSwitchRow
             id={TROUPE_MCP_ANCHORS.approvals}
             label="Let connected AI answer permission requests"
-            description="When an agent asks to edit files or run a command, a connected AI can answer. Off: you answer every request in Troupe."
+            description="When an agent asks to edit files or run a command, a connected AI can answer. Off: you answer every request in Trellis."
             checked={status.allowApprovals}
             disabled={locked}
             onToggle={(allowApprovals) => void update({ allowApprovals })}

@@ -186,13 +186,13 @@ pub const WAIT_MAX_MS: u64 = 45_000;
 
 /// `next` on a timed-out `subagent_wait`: the run keeps going and its result
 /// wakes the chat, so the caller should end its turn rather than wait again.
-pub const WAIT_TIMED_OUT_NEXT: &str = "It is still running. When it finishes, Troupe sends its \
+pub const WAIT_TIMED_OUT_NEXT: &str = "It is still running. When it finishes, Trellis sends its \
 result to this chat as a new message, even after your turn ends. Do other work or end your turn; \
 do not call subagent_wait again just to keep waiting.";
 
 /// `next` on a timed-out `subagent_wait` whose run waits for a tool approval.
 pub const WAIT_APPROVAL_NEXT: &str = "It is waiting for the user to approve a tool in this chat. \
-Tell the user, then end your turn: when it finishes, Troupe sends its result to this chat as a \
+Tell the user, then end your turn: when it finishes, Trellis sends its result to this chat as a \
 new message.";
 
 pub const LIST_AGENTS_DESCRIPTION: &str = "List the sub-agent profiles you can start, and the \
@@ -207,7 +207,7 @@ no note); start the allowed profile whose description fits the task.";
 
 /// Hint returned in `subagent_start`'s result and description so the parent
 /// agent ends its turn instead of polling or blocking needlessly.
-pub const BACKGROUND_WAKE_HINT: &str = "It runs in the background. When it finishes, Troupe \
+pub const BACKGROUND_WAKE_HINT: &str = "It runs in the background. When it finishes, Trellis \
 sends its result to this chat as a new message, even after your turn ends. Do not poll it or \
 wait on it unless you need the result before you can go on; end your turn when no other work is \
 left.";
@@ -222,7 +222,7 @@ state, uncommitted changes included, so its edits never touch yours) or `shared`
 directory). The user sees it as a sub-agent row with its live transcript and a Stop button, \
 and approves its tool permissions in this chat unless the user set its profile to allow \
 them. Returns JSON {subagentId, state, title, workspace, note} once it is running. \
-It runs in the background. When it finishes, Troupe sends its result to this chat as a new \
+It runs in the background. When it finishes, Trellis sends its result to this chat as a new \
 message, even after your turn ends. Do not poll it or wait on it unless you need the result \
 before you can go on; end your turn when no other work is left. Send follow-ups with \
 subagent_send. Errors: disabled, unknown_agent, agent_not_allowed, capacity, depth, \
@@ -238,7 +238,7 @@ queued}. Errors: not_found, invalid_input, disabled, unknown_agent, agent_not_al
 capacity, busy, not_resumable, session_unloadable, spawn_failed.";
 
 pub const WAIT_DESCRIPTION: &str = "Wait for a subagent to finish, up to `timeoutMs` (default \
-and maximum 45000). Waiting is optional: when a subagent finishes, Troupe sends its result to \
+and maximum 45000). Waiting is optional: when a subagent finishes, Trellis sends its result to \
 this chat as a new message, even after your turn ends, so only call this when you need the \
 result before you can go on (or to fetch a full result that was truncated). Returns JSON \
 {subagentId, state, result?, error?, usage?} once it is completed, cancelled or failed. If it \

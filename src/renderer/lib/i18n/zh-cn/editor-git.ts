@@ -139,10 +139,10 @@ export const ZH_CN_EDITOR_GIT: Record<string, string> = {
   'File changed externally': '文件已在外部修改',
   'File deleted on disk': '文件已从磁盘删除',
   'An unsaved draft differs from the newer file on disk.': '未保存的草稿与磁盘上更新的文件不同。',
-  'This document changed outside Troupe while you had unsaved changes. Autosave is paused.':
-    '你在有未保存更改时，此文档已在 Troupe 外部被修改，自动保存已暂停。',
-  'This document was deleted outside Troupe. Keep your version to recreate it.':
-    '此文档已在 Troupe 外部被删除。保留你的版本即可重新创建它。',
+  'This document changed outside Trellis while you had unsaved changes. Autosave is paused.':
+    '你在有未保存更改时，此文档已在 Trellis 外部被修改，自动保存已暂停。',
+  'This document was deleted outside Trellis. Keep your version to recreate it.':
+    '此文档已在 Trellis 外部被删除。保留你的版本即可重新创建它。',
   'Keep my draft': '保留我的草稿',
   'Keep mine': '保留我的版本',
   'Use disk version': '使用磁盘版本',

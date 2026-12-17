@@ -340,7 +340,7 @@ describe('ShellRail', () => {
       expect(props.onShortcutsOpenChange).toHaveBeenCalledWith(true)
     })
 
-    it('puts the centered Troupe mark at the start and the one 28px toggle at the end', () => {
+    it('puts the centered Trellis mark at the start and the one 28px toggle at the end', () => {
       for (const tauri of [true, false]) {
         tauriRef.current = tauri
         const { unmount } = renderRail()
@@ -370,7 +370,7 @@ describe('ShellRail', () => {
       }
     })
 
-    it('keeps the Troupe mark after the traffic-light clearance on macOS', () => {
+    it('keeps the Trellis mark after the traffic-light clearance on macOS', () => {
       tauriRef.current = true
       macRef.current = true
       try {
@@ -579,7 +579,7 @@ describe('ShellRail', () => {
       for (const text of ['New chat', 'Search', 'Projects', 'Alpha', 'Beta', 'Chat a']) {
         expect(within(nav).queryByText(text)).not.toBeInTheDocument()
       }
-      // The header row stays (same height) and holds only the Troupe mark,
+      // The header row stays (same height) and holds only the Trellis mark,
       // centred on the icon column (the macOS lights hide while collapsed);
       // no toggle (it moves to the main top row).
       const header = screen.getByTestId('rail-header')

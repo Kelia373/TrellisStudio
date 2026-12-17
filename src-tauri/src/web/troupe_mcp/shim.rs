@@ -1,13 +1,13 @@
 //! The `troupe mcp` helper: an MCP server over stdio that relays every
 //! message to the desktop's local `/mcp`, so an AI tool on this computer adds
-//! Troupe with a command (`~/.troupe/bin/troupe mcp`) and no token.
+//! Trellis with a command (`~/.troupe/bin/troupe mcp`) and no token.
 //!
 //! - Each request re-reads the discovery file (`mcp-endpoint.json`), so a port
 //!   fallback or a rotated token needs no change in the AI tool.
-//! - While Troupe is closed or Troupe MCP is off, `initialize` still succeeds
+//! - While Trellis is closed or Trellis MCP is off, `initialize` still succeeds
 //!   and every other request gets an error that says what to do, instead of
 //!   the helper exiting.
-//! - When Troupe restarts and forgets the MCP session, the helper initializes
+//! - When Trellis restarts and forgets the MCP session, the helper initializes
 //!   again with the client's own `initialize` and retries once.
 //!
 //! The desktop installs a launcher script at `~/.troupe/bin/troupe` that runs
@@ -26,7 +26,7 @@ use super::discovery::{self, Endpoint};
 pub const SHIM_ARG: &str = "--troupe-mcp";
 const SESSION_HEADER: &str = "mcp-session-id";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
-/// JSON-RPC server error code for "Troupe is not reachable".
+/// JSON-RPC server error code for "Trellis is not reachable".
 const UNREACHABLE: i64 = -32000;
 
 /// The discovery file the helper was started with, when this process is the
@@ -66,15 +66,15 @@ struct Relay {
     client: Option<reqwest::Client>,
     session: Option<String>,
     protocol: Option<String>,
-    /// The client's `initialize`, replayed when Troupe lost the session.
+    /// The client's `initialize`, replayed when Trellis lost the session.
     initialize: Option<Value>,
-    /// `initialize` was answered here while Troupe was unreachable, so Troupe
+    /// `initialize` was answered here while Trellis was unreachable, so Trellis
     /// has not seen it yet: replay it before the next request that reaches
-    /// Troupe.
+    /// Trellis.
     pending_initialize: bool,
 }
 
-/// Relay newline-delimited JSON-RPC from `input` to Troupe and the replies to
+/// Relay newline-delimited JSON-RPC from `input` to Trellis and the replies to
 /// `output`. Returns 0 when `input` ends.
 pub async fn relay<R, W>(input: R, mut output: W, discovery_file: &Path) -> i32
 where
@@ -109,11 +109,11 @@ where
     }
 }
 
-/// Why a request did not reach Troupe.
+/// Why a request did not reach Trellis.
 enum Unreachable {
-    /// No discovery file: Troupe is closed or Troupe MCP is off.
+    /// No discovery file: Trellis is closed or Trellis MCP is off.
     NotRunning,
-    /// Troupe answered with an HTTP error and this message.
+    /// Trellis answered with an HTTP error and this message.
     Refused(String),
     /// The connection failed.
     Down(String),
@@ -123,8 +123,8 @@ impl Unreachable {
     fn message(&self) -> String {
         match self {
             Self::NotRunning | Self::Down(_) => {
-                "Troupe is not running, or Troupe MCP is off. Open \
-                Troupe and turn on Settings → Troupe MCP, then try again."
+                "Trellis is not running, or Trellis MCP is off. Open \
+                Trellis and turn on Settings → Trellis MCP, then try again."
                     .to_string()
             }
             Self::Refused(message) => message.clone(),
@@ -147,7 +147,7 @@ impl Relay {
             Ok(replies) => replies,
             Err(unreachable) => {
                 if let Unreachable::Down(reason) = &unreachable {
-                    eprintln!("[troupe-mcp-helper] Troupe did not answer: {reason}");
+                    eprintln!("[troupe-mcp-helper] Trellis did not answer: {reason}");
                 }
                 match (method.as_deref(), id) {
                     (Some("initialize"), Some(id)) => {
@@ -166,7 +166,7 @@ impl Relay {
         }
     }
 
-    /// Send `message`, initializing again once when Troupe lost the session.
+    /// Send `message`, initializing again once when Trellis lost the session.
     async fn post(&mut self, message: &Value, file: &Path) -> Result<Vec<Value>, Unreachable> {
         let endpoint = discovery::read(file).ok_or(Unreachable::NotRunning)?;
         if self.pending_initialize && !is_initialize(message) {
@@ -176,7 +176,7 @@ impl Relay {
         match self.send(&endpoint, message).await? {
             Sent::Replies(replies) => Ok(replies),
             Sent::SessionLost => {
-                eprintln!("[troupe-mcp-helper] Troupe forgot the session; initializing again");
+                eprintln!("[troupe-mcp-helper] Trellis forgot the session; initializing again");
                 self.session = None;
                 if !is_initialize(message) {
                     self.replay_initialize(&endpoint).await?;
@@ -184,8 +184,8 @@ impl Relay {
                 match self.send(&endpoint, message).await? {
                     Sent::Replies(replies) => Ok(replies),
                     Sent::SessionLost => Err(Unreachable::Refused(
-                        "Troupe did not accept a new MCP session. Restart the AI tool's \
-                         connection to Troupe."
+                        "Trellis did not accept a new MCP session. Restart the AI tool's \
+                         connection to Trellis."
                             .to_string(),
                     )),
                 }
@@ -194,12 +194,12 @@ impl Relay {
     }
 
     /// Send the client's `initialize` and `notifications/initialized` to
-    /// Troupe again, so it opens a session for this helper.
+    /// Trellis again, so it opens a session for this helper.
     async fn replay_initialize(&mut self, endpoint: &Endpoint) -> Result<(), Unreachable> {
         let Some(mut replay) = self.initialize.clone() else {
             return Ok(());
         };
-        eprintln!("[troupe-mcp-helper] opening the MCP session with Troupe");
+        eprintln!("[troupe-mcp-helper] opening the MCP session with Trellis");
         replay["id"] = json!("troupe-mcp-helper-reinit");
         self.send(endpoint, &replay).await?;
         let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
@@ -318,17 +318,17 @@ pub(crate) fn sse_messages(body: &str) -> Vec<Value> {
 /// What an HTTP refusal tells the calling AI.
 pub(crate) fn refusal_message(status: reqwest::StatusCode, body: &str) -> String {
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return "Troupe refused the helper's token. Open Troupe so the helper picks up the \
+        return "Trellis refused the helper's token. Open Trellis so the helper picks up the \
                 current token, then try again."
             .to_string();
     }
     serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|body| body["error"].as_str().map(str::to_string))
-        .unwrap_or_else(|| format!("Troupe answered {status}."))
+        .unwrap_or_else(|| format!("Trellis answered {status}."))
 }
 
-/// A successful `initialize` while Troupe is unreachable, so the AI tool keeps
+/// A successful `initialize` while Trellis is unreachable, so the AI tool keeps
 /// the server and its later calls get a clear error.
 pub(crate) fn offline_initialize(request: &Value, id: Value) -> Value {
     let version = request["params"]["protocolVersion"]
@@ -341,8 +341,8 @@ pub(crate) fn offline_initialize(request: &Value, id: Value) -> Value {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "troupe", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Troupe is not running, or Troupe MCP is off. Ask the user to open \
-                Troupe and turn on Settings → Troupe MCP, then reconnect."
+            "instructions": "Trellis is not running, or Trellis MCP is off. Ask the user to open \
+                Trellis and turn on Settings → Trellis MCP, then reconnect."
         }
     })
 }
@@ -371,7 +371,7 @@ pub fn launcher_script(exe: &Path, discovery_file: &Path) -> String {
         )
     } else {
         format!(
-            "#!/bin/sh\n# Installed by Troupe: runs the Troupe MCP helper. Settings → Troupe MCP removes it.\nexec '{}' {SHIM_ARG} '{}' \"$@\"\n",
+            "#!/bin/sh\n# Installed by Trellis: runs the Trellis MCP helper. Settings → Trellis MCP removes it.\nexec '{}' {SHIM_ARG} '{}' \"$@\"\n",
             shell_quote(exe),
             shell_quote(discovery_file)
         )

@@ -64,13 +64,13 @@ fn sse_bodies_yield_their_json_messages_and_skip_priming_events() {
 
 #[test]
 fn refusals_say_what_to_do() {
-    assert!(refusal_message(reqwest::StatusCode::UNAUTHORIZED, "").contains("Open Troupe"));
+    assert!(refusal_message(reqwest::StatusCode::UNAUTHORIZED, "").contains("Open Trellis"));
     assert_eq!(
         refusal_message(
             reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            r#"{"error":"Troupe MCP is turned off.","code":"MCP_OFF"}"#
+            r#"{"error":"Trellis MCP is turned off.","code":"MCP_OFF"}"#
         ),
-        "Troupe MCP is turned off."
+        "Trellis MCP is turned off."
     );
 }
 
@@ -81,7 +81,7 @@ fn an_offline_initialize_keeps_the_clients_version_and_explains() {
     assert!(reply["result"]["instructions"]
         .as_str()
         .unwrap()
-        .contains("Settings → Troupe MCP"));
+        .contains("Settings → Trellis MCP"));
 }
 
 #[test]
@@ -124,7 +124,7 @@ async fn while_troupe_is_closed_initialize_succeeds_and_calls_explain() {
     assert!(replies[1]["error"]["message"]
         .as_str()
         .unwrap()
-        .contains("Troupe is not running"));
+        .contains("Trellis is not running"));
 }
 
 #[tokio::test]
@@ -196,7 +196,7 @@ async fn a_session_opens_once_troupe_starts_after_an_offline_initialize() {
     let mut replies = BufReader::new(from_helper).lines();
     let send = |message: Value| format!("{message}\n");
 
-    // Troupe is closed: the helper answers initialize itself.
+    // Trellis is closed: the helper answers initialize itself.
     to_helper
         .write_all(send(initialize()).as_bytes())
         .await
@@ -210,7 +210,7 @@ async fn a_session_opens_once_troupe_starts_after_an_offline_initialize() {
         .await
         .unwrap();
 
-    // Troupe starts; the next call must work without the AI tool reconnecting.
+    // Trellis starts; the next call must work without the AI tool reconnecting.
     let listener = super::local::LocalListener::default();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
@@ -227,7 +227,7 @@ async fn a_session_opens_once_troupe_starts_after_an_offline_initialize() {
         tools["result"]["tools"]
             .as_array()
             .is_some_and(|tools| !tools.is_empty()),
-        "the helper opened a session with Troupe first: {tools}"
+        "the helper opened a session with Trellis first: {tools}"
     );
 
     drop(to_helper);

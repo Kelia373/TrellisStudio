@@ -37,7 +37,7 @@ const KINDS = [
   {
     kind: 'local',
     title: 'On this computer',
-    description: 'Troupe starts the server with a command, like npx or uvx.',
+    description: 'Trellis starts the server with a command, like npx or uvx.',
     example: 'npx -y @modelcontextprotocol/server-github'
   }
 ] as const
@@ -393,8 +393,8 @@ function LocalFields({
         <p id={`${id}-command-hint`} className={HINT_CLASS}>
           What you would type in a terminal to start the server.{' '}
           {isTauriContext()
-            ? 'Troupe runs it on this computer.'
-            : 'Troupe runs it on the computer that hosts this workspace.'}
+            ? 'Trellis runs it on this computer.'
+            : 'Trellis runs it on the computer that hosts this workspace.'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <span className={HINT_CLASS}>Common:</span>

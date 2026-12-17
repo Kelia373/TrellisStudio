@@ -284,7 +284,7 @@ fn a_newer_file_loads_the_defaults_and_is_never_overwritten() {
     let error = store
         .set(OrchestratorSettings::default())
         .expect_err("a newer file is read-only");
-    assert!(error.contains("newer Troupe"), "{error}");
+    assert!(error.contains("newer Trellis"), "{error}");
     assert_eq!(std::fs::read(&path).expect("file"), newer);
     assert!(corrupt_backups(dir.path()).is_empty());
 }

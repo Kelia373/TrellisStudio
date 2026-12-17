@@ -1,5 +1,5 @@
 //! Host-initiated parent wake for settled sub-agents: when an orchestrated
-//! sub-agent settles, Troupe sends its root chat a prompt carrying the result,
+//! sub-agent settles, Trellis sends its root chat a prompt carrying the result,
 //! starting a new turn if the chat is idle or queuing it until the active turn
 //! finishes.
 //!
@@ -54,7 +54,7 @@ const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_RETRIES: u32 = 40;
 
 /// Opening instruction line of every wake prompt.
-pub(crate) const WAKE_PROMPT_HEADER: &str = "[Troupe] Sub-agent update. You started these \
+pub(crate) const WAKE_PROMPT_HEADER: &str = "[Trellis] Sub-agent update. You started these \
 sub-agents; act on their results, then end your turn when nothing is left.";
 
 /// The run a notice reports, rendered the same way for every notice kind.

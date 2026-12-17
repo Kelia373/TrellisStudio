@@ -54,7 +54,7 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'Collapse SSH section': '收起 SSH 区域',
   'Expand SSH section': '展开 SSH 区域',
   'Open SSH hosts': '打开 SSH 主机',
-  'SSH connections run in the Troupe desktop app.': 'SSH 连接需在 Troupe 桌面应用中运行。',
+  'SSH connections run in the Trellis desktop app.': 'SSH 连接需在 Trellis 桌面应用中运行。',
   'Project activity': '项目动态',
   'Project created': '项目已创建',
   'Project moved': '项目已移动',
@@ -248,8 +248,8 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'The active project has no root folder to search for a .figcraft document.':
     '当前项目没有根目录，无法查找 .figcraft 文档。',
   'Computer Use Settings': '计算机操控设置',
-  'Configure Troupe Comu allowed apps, cursor, and system permissions':
-    '配置 Troupe Comu 允许的应用、虚拟光标与系统权限',
+  'Configure Trellis Comu allowed apps, cursor, and system permissions':
+    '配置 Trellis Comu 允许的应用、虚拟光标与系统权限',
 
   // Global & shared context menu actions
   Copy: '复制',
@@ -277,7 +277,7 @@ export const ZH_CN_SHELL: Record<string, string> = {
   'Copy chat ID': '复制对话 ID',
   'Copy chat reference': '复制对话引用',
   'Chat reference copied': '对话引用已复制',
-  'Open in Troupe browser': '在 Troupe 浏览器中打开',
+  'Open in Trellis browser': '在 Trellis 浏览器中打开',
   'Show in Finder': '在访达中显示',
   'Show in File Explorer': '在文件资源管理器中显示',
   'Show in File Manager': '在文件管理器中显示',

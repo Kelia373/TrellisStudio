@@ -1,4 +1,4 @@
-//! Troupe Comu — local Computer Use for AI agents.
+//! Trellis Comu — local Computer Use for AI agents.
 //!
 //! Exposes a runtime-neutral [`ComuHost`] trait mirroring `browser_automation`:
 //! the Tauri desktop app registers [`host::DesktopComuHost`] during startup
@@ -26,7 +26,7 @@ pub use troupe_comu_engine::{
 
 pub type ComuFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Runtime-neutral host capability for Troupe Comu.
+/// Runtime-neutral host capability for Trellis Comu.
 pub trait ComuHost: Send + Sync {
     fn tool_definitions(&self) -> Vec<Value>;
     fn execute<'a>(
@@ -111,7 +111,7 @@ pub async fn dispatch(
 pub fn no_host_error() -> ComuCallOutput {
     ComuCallOutput::error_text(
         "capability_unavailable",
-        "Computer Use is only available on the Troupe desktop app.",
+        "Computer Use is only available on the Trellis desktop app.",
     )
 }
 

@@ -85,7 +85,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Worktree ready — terminal not opened': '工作树已就绪——未打开终端',
   'Error creating worktree': '创建工作树出错',
   'Failed to create worktree': '创建工作树失败',
-  'Troupe is refreshing the worktree list.': 'Troupe 正在刷新工作树列表。',
+  'Trellis is refreshing the worktree list.': 'Trellis 正在刷新工作树列表。',
   'A separate place to work. Your main project stays untouched.':
     '独立的工作目录，不影响你的主项目。',
   'No matching working copies': '没有匹配的工作副本',
@@ -100,7 +100,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Open URL or localhost port': '打开网址或本地端口',
   'Open a local server or URL': '打开本地服务器或网址',
   'Open in default browser': '在默认浏览器中打开',
-  'Open in Troupe browser': '在 Troupe 浏览器中打开',
+  'Open in Trellis browser': '在 Trellis 浏览器中打开',
   'Open link': '打开链接',
   'Open external link?': '打开外部链接？',
   'Copy URL': '复制网址',
@@ -130,7 +130,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Agent driving': '智能体操控中',
   'Stop agent browsing': '停止智能体浏览',
   'Could not stop the agent browser. Try again.': '无法停止智能体浏览器，请重试。',
-  'Could not open the link in the Troupe browser': '无法在 Troupe 浏览器中打开链接',
+  'Could not open the link in the Trellis browser': '无法在 Trellis 浏览器中打开链接',
   'Annotate page': '标注页面',
   Annotating: '标注中',
   'Exit annotate mode': '退出标注模式',
@@ -252,8 +252,8 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Clear finished': '清除已完成项',
   'Folder path': '文件夹路径',
   "Couldn't load the files": '无法加载文件',
-  'You can manage hosts here. Connecting to them works in the Troupe desktop app.':
-    '你可以在此处管理主机。连接主机功能需在 Troupe 桌面端中使用。',
+  'You can manage hosts here. Connecting to them works in the Trellis desktop app.':
+    '你可以在此处管理主机。连接主机功能需在 Trellis 桌面端中使用。',
 
   // Automations
   'Automation canvas': '自动化画布',
@@ -443,8 +443,8 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Another canvas could not be unloaded to make room.': '无法卸载其他画布以腾出空间。',
   'The canvas closed after this window was disconnected for too long. Open it again to continue from its last save.':
     '此窗口断开连接过久，画布已关闭。请重新打开以从上次保存处继续。',
-  'Troupe closed this canvas, so changes made here since were not saved. Open it again to continue from its last save.':
-    'Troupe 已关闭此画布，此后的更改未保存。请重新打开以从上次保存处继续。',
+  'Trellis closed this canvas, so changes made here since were not saved. Open it again to continue from its last save.':
+    'Trellis 已关闭此画布，此后的更改未保存。请重新打开以从上次保存处继续。',
   'Workspace Snapshots': '工作区快照',
   'No snapshots yet': '暂无快照',
   'Create Snapshot': '创建快照',
@@ -463,9 +463,9 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Retry restore': '重试恢复',
 
   // Onboarding, Setup, Bug Report, Updates, What's New, & Misc Dialogs
-  'Welcome to Troupe': '欢迎使用 Troupe',
-  'Set up Troupe': '设置 Troupe',
-  'Start Troupe': '启动 Troupe',
+  'Welcome to Trellis': '欢迎使用 Trellis',
+  'Set up Trellis': '设置 Trellis',
+  'Start Trellis': '启动 Trellis',
   'Get started': '开始使用',
   "A few questions and you're in — the defaults work for most people.":
     '只需几个简单问题即可开始——默认设置适合大多数人。',
@@ -562,21 +562,22 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
   'Skip this version': '跳过此版本',
   'You skipped version': '你已跳过版本',
   'You will not be notified about this version again.': '将不再提示此版本的更新。',
-  'Backing up your Troupe data before the download starts.': '下载开始前正在备份你的 Troupe 数据。',
+  'Backing up your Trellis data before the download starts.':
+    '下载开始前正在备份你的 Trellis 数据。',
   'The update is no longer ready to install.': '该更新已不可安装。',
   'Update download failed': '更新下载失败',
   'Update install failed': '更新安装失败',
   'Failed to check for updates': '检查更新失败',
   'Failed to download update': '下载更新失败',
   'Failed to install update': '安装更新失败',
-  'Troupe could not check for updates. Check your connection, then try again.':
-    'Troupe 无法检查更新，请检查网络连接后重试。',
-  'Troupe could not download the update. Check your connection, then try again.':
-    'Troupe 无法下载更新，请检查网络连接后重试。',
-  'Troupe could not install the update. Try again, or download it from the release page.':
-    'Troupe 无法安装更新，请重试或从发布页面手动下载。',
+  'Trellis could not check for updates. Check your connection, then try again.':
+    'Trellis 无法检查更新，请检查网络连接后重试。',
+  'Trellis could not download the update. Check your connection, then try again.':
+    'Trellis 无法下载更新，请检查网络连接后重试。',
+  'Trellis could not install the update. Try again, or download it from the release page.':
+    'Trellis 无法安装更新，请重试或从发布页面手动下载。',
   Restarting: '正在重启',
-  'Restarting Troupe': '正在重启 Troupe',
+  'Restarting Trellis': '正在重启 Trellis',
   'Switch to Rune': '切换到 Rune',
   'Use Rune': '使用 Rune',
   'Installing Rune…': '正在安装 Rune…',
@@ -639,7 +640,7 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
     '允许远程设备向智能体发送提示、运行命令和编辑文件。关闭时仅可查看。',
   "When off, other devices can watch terminals and browse files but can't type or edit.":
     '关闭时，其他设备只能查看终端和浏览文件，无法输入或编辑。',
-  'Where can Troupe be reached?': '从哪里可以访问 Troupe？',
+  'Where can Trellis be reached?': '从哪里可以访问 Trellis？',
   'Only this computer': '仅限本机',
   'Other devices on the network': '局域网中的其他设备',
   'Safest — nothing else on the network can connect.': '最安全——网络中的其他设备无法连接。',
@@ -648,8 +649,8 @@ export const ZH_CN_TOOLS_PANELS: Record<string, string> = {
     '能访问此计算机的手机、平板和电脑均可连接。',
   'Phones, tablets and computers that can reach this machine will be able to connect.':
     '能访问此计算机的手机、平板和电脑将能够连接。',
-  'Scan the QR code to open this Troupe server on a phone or tablet.':
-    '扫描二维码即可在手机或平板上打开此 Troupe 服务器。',
+  'Scan the QR code to open this Trellis server on a phone or tablet.':
+    '扫描二维码即可在手机或平板上打开此 Trellis 服务器。',
   'Scan the QR to open your live agent sessions on a phone, on any network.':
     '扫描二维码即可在任意网络下的手机上打开实时智能体会话。',
   'Loading server address': '正在加载服务器地址',

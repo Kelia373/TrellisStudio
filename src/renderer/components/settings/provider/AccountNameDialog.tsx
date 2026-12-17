@@ -28,7 +28,7 @@ export function AccountNameDialog({
   open,
   initialName = '',
   title = 'Rename account',
-  description = 'Troupe shows this name instead of the email address.',
+  description = 'Trellis shows this name instead of the email address.',
   onOpenChange,
   onSubmit
 }: AccountNameDialogProps): React.JSX.Element {

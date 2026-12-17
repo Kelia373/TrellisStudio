@@ -1,6 +1,6 @@
 {
   "name": "termul-manager",
-  "productName": "Troupe",
+  "productName": "TrellisStudio",
   "version": "0.6.1",
   "description": "Project-aware terminal that treats workspaces as first-class citizens",
   "author": "gnoviawan",
@@ -9,9 +9,9 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/gnoviawan/troupe.git"
+    "url": "git+https://github.com/Kelia373/TrellisStudio.git"
   },
-  "homepage": "https://github.com/gnoviawan/troupe",
+  "homepage": "https://github.com/Kelia373/TrellisStudio",
   "license": "MIT",
   "private": true,
   "packageManager": "bun@1.3.1",

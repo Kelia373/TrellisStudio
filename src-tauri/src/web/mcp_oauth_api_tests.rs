@@ -380,7 +380,7 @@ async fn start_local_flow(state: &AppState, server_url: &str) -> (String, String
     manager.set_metadata(resolution.metadata);
     let session = AuthorizationSession::new(
         manager,
-        AuthorizationRequest::new(REDIRECT).with_client_name("Troupe"),
+        AuthorizationRequest::new(REDIRECT).with_client_name("Trellis"),
     )
     .await
     .map_err(|(_, e)| e)

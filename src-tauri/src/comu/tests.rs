@@ -125,7 +125,7 @@ impl ComuBackend for FakeComuBackend {
             if troupe_comu_engine::resolve_driver_tool_name(&name).is_none() {
                 return ComuCallOutput::error_text(
                     "unknown_tool",
-                    format!("unknown Troupe Comu tool `{name}`"),
+                    format!("unknown Trellis Comu tool `{name}`"),
                 );
             }
             calls.fetch_add(1, Ordering::SeqCst);
@@ -274,14 +274,14 @@ async fn self_guard_blocks_own_pid_window_desktop_click_and_run_steps() {
     assert!(!out.ok);
     assert_eq!(refusal_code(&out), Some("self_target_blocked"));
 
-    // 3. Desktop click landing inside Troupe window bounds [10, 10, 800, 600]
+    // 3. Desktop click landing inside Trellis window bounds [10, 10, 800, 600]
     let out = host
         .execute("s1", "a1", "comu_click", json!({ "x": 200.0, "y": 200.0 }))
         .await;
     assert!(!out.ok);
     assert_eq!(refusal_code(&out), Some("self_target_blocked"));
 
-    // 4. Nested comu_run_steps targeting Troupe window
+    // 4. Nested comu_run_steps targeting Trellis window
     let out = host
         .execute(
             "s1",
@@ -793,7 +793,7 @@ async fn screen_indicator_respects_the_policy_toggle() {
 }
 
 /// The indicator covers every monitor and is click-through, so a desktop
-/// click under it must not count as clicking Troupe. Troupe's main window and
+/// click under it must not count as clicking Trellis. Trellis's main window and
 /// targeting the indicator directly stay blocked.
 #[tokio::test]
 async fn self_guard_hit_test_skips_the_screen_indicator_window() {

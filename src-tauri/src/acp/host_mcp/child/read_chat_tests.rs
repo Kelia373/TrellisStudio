@@ -126,7 +126,7 @@ Step 2 failed.
                 missing,
                 (
                     true,
-                    "No chat with ID nope on this Troupe host.".to_string()
+                    "No chat with ID nope on this Trellis host.".to_string()
                 )
             );
         },

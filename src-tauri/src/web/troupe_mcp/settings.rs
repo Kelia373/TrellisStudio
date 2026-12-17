@@ -1,4 +1,4 @@
-//! Whether Troupe MCP is on, and the local port the desktop listener binds.
+//! Whether Trellis MCP is on, and the local port the desktop listener binds.
 //! Saved as `troupe-mcp.json` in the host's state directory; off by default.
 
 use std::path::{Path, PathBuf};
@@ -82,7 +82,7 @@ pub fn is_enabled() -> bool {
 
 /// Whether connected AI may answer permission requests now.
 #[must_use]
-/// Approvals count only while Troupe MCP is on, read in the same load.
+/// Approvals count only while Trellis MCP is on, read in the same load.
 pub fn approvals_allowed() -> bool {
     LIVE.load(Ordering::SeqCst) == LIVE_ENABLED | LIVE_APPROVALS
 }
@@ -149,13 +149,13 @@ fn read(path: &Path) -> McpSettings {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
             log::warn!(
-                "[troupe-mcp] the settings file is unreadable, so Troupe MCP stays off: {error}"
+                "[troupe-mcp] the settings file is unreadable, so Trellis MCP stays off: {error}"
             );
             McpSettings::default()
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => McpSettings::default(),
         Err(error) => {
-            log::warn!("[troupe-mcp] the settings file could not be read, so Troupe MCP stays off: {error}");
+            log::warn!("[troupe-mcp] the settings file could not be read, so Trellis MCP stays off: {error}");
             McpSettings::default()
         }
     }

@@ -26,7 +26,7 @@ fn control() -> Arc<ThreadControl> {
     registry.set(
         vec![ProjectSummary {
             id: "p1".into(),
-            name: "Troupe".into(),
+            name: "Trellis".into(),
             color: "blue".into(),
             path: Some("/work/troupe".into()),
             is_archived: false,
@@ -179,7 +179,7 @@ async fn a_client_with_the_token_initializes_lists_the_read_tools_and_calls_one(
     );
     assert_eq!(
         init["result"]["serverInfo"]["name"], "troupe",
-        "AI apps list the server as Troupe: {init}"
+        "AI apps list the server as Trellis: {init}"
     );
     let session = headers
         .get("mcp-session-id")
@@ -253,7 +253,7 @@ async fn a_client_with_the_token_initializes_lists_the_read_tools_and_calls_one(
         .unwrap_or_default();
     let projects: Value = serde_json::from_str(text).unwrap();
     assert_eq!(projects["projects"][0]["projectId"], "p1");
-    assert_eq!(projects["projects"][0]["name"], "Troupe");
+    assert_eq!(projects["projects"][0]["name"], "Trellis");
 
     let unknown = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "get_thread_status", "arguments": {"thread_id": "missing"}}});
@@ -472,12 +472,12 @@ async fn approvals_are_answered_only_when_the_user_allowed_it() {
     let answer = json!({"request_id": "perm-1", "option_id": "allow"});
     let result = call_tool(&local, "respond_approval", answer.clone(), None).await;
     assert_eq!(result["isError"], true);
-    assert!(text(&result).contains("answer it in Troupe"), "{result}");
+    assert!(text(&result).contains("answer it in Trellis"), "{result}");
 
     settings::set_approvals_for_test(true);
     let result = call_tool(&local, "respond_approval", answer, None).await;
     assert_eq!(result["isError"], true, "no such request: {result}");
-    assert!(!text(&result).contains("answer it in Troupe"), "{result}");
+    assert!(!text(&result).contains("answer it in Trellis"), "{result}");
     settings::set_approvals_for_test(false);
 }
 

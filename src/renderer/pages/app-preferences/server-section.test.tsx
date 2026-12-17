@@ -126,7 +126,7 @@ describe('ServerSection', () => {
     await waitFor(() =>
       expect(screen.getByRole('form', { name: 'Server settings' })).toBeInTheDocument()
     )
-    const hostSelect = screen.getByLabelText('Where can Troupe be reached?')
+    const hostSelect = screen.getByLabelText('Where can Trellis be reached?')
     await waitFor(() => expect(hostSelect).toHaveTextContent('Only this computer'))
     expect(screen.getAllByText('Turned off by your administrator').length).toBeGreaterThan(0)
     expect(hostSelect).toBeDisabled()

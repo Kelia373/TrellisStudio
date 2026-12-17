@@ -182,7 +182,7 @@ async fn set_resume_refuses_a_chat_without_a_managed_claude_account() {
             host.handle
                 .set_resume(SessionId(session.to_string()), in_an_hour())
                 .await,
-            Err("This chat does not run on a Claude account Troupe manages.".to_string()),
+            Err("This chat does not run on a Claude account Trellis manages.".to_string()),
             "{session}"
         );
     }

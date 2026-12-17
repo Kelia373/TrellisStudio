@@ -91,7 +91,7 @@ jobs:
                 name: releaseName,
                 body: releaseBody,
                 draft: existing.data.draft,
-                prerelease: true,
+                prerelease: false,
               })
             } catch (error) {
               if (error.status !== 404) throw error
@@ -102,7 +102,7 @@ jobs:
                 name: releaseName,
                 body: releaseBody,
                 draft: true,
-                prerelease: true,
+                prerelease: false,
               })
             }
             core.setOutput('releaseId', String(release.data.id))
@@ -389,5 +389,5 @@ jobs:
               name: `TrellisStudio ${tagName} (Preview)`,
               body: process.env.RELEASE_BODY || '',
               draft: false,
-              prerelease: true,
+              prerelease: false,
             })

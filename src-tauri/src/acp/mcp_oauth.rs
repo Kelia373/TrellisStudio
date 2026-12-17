@@ -402,7 +402,7 @@ pub async fn start_authorization_session(
     headers: &[crate::acp::mcp_probe::McpNameValuePair],
 ) -> Result<AuthorizationSession, McpOAuthError> {
     let manager = discover_authorization_manager(server_url, headers).await?;
-    let request = AuthorizationRequest::new(redirect_uri).with_client_name("Troupe");
+    let request = AuthorizationRequest::new(redirect_uri).with_client_name("Trellis");
     AuthorizationSession::new(manager, request)
         .await
         .map_err(|(_manager, e)| McpOAuthError::RegistrationFailed(e.to_string()))

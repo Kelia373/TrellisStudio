@@ -1,5 +1,5 @@
 //! Host-side control of chats ("threads") for callers outside any chat: the
-//! external Troupe MCP endpoint lets another AI app list projects and agents,
+//! external Trellis MCP endpoint lets another AI app list projects and agents,
 //! start a persisted chat, send it messages, stop a turn, and watch its
 //! status and replies. Every chat started here is an ordinary persisted chat:
 //! it shows up live on every surface and a person can take it over.
@@ -65,7 +65,7 @@ pub enum ThreadStatus {
     NeedsYou,
     /// Waiting for a message.
     Idle,
-    /// No live agent holds it; a person can reopen it in Troupe.
+    /// No live agent holds it; a person can reopen it in Trellis.
     Stopped,
 }
 
@@ -182,7 +182,7 @@ impl ThreadControlError {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Unavailable => "Chats are not available on this Troupe host.".to_string(),
+            Self::Unavailable => "Chats are not available on this Trellis host.".to_string(),
             Self::UnknownProject(id) => format!(
                 "No project with ID {id}. Call list_projects and pass one of its projectId values."
             ),
@@ -209,7 +209,7 @@ impl ThreadControlError {
             ),
             Self::Stopped(id) => format!(
                 "Chat {id} is not running: its agent stopped. Ask the user to reopen it in \
-                 Troupe, or start a new chat."
+                 Trellis, or start a new chat."
             ),
             Self::UnknownApproval(id) => format!(
                 "Request {id} is not waiting for an answer: it was answered or it ended. \
@@ -220,7 +220,7 @@ impl ThreadControlError {
                  list_pending_approvals."
             ),
             Self::AnswerInTroupe(id) => format!(
-                "Request {id} is answered only in Troupe itself. Ask the user to answer it there."
+                "Request {id} is answered only in Trellis itself. Ask the user to answer it there."
             ),
             Self::Failed(reason) => reason.clone(),
         }
@@ -815,7 +815,7 @@ impl ThreadControl {
     }
 }
 
-/// The client id answers from Troupe MCP carry, so the rendezvous treats them
+/// The client id answers from Trellis MCP carry, so the rendezvous treats them
 /// as one client.
 fn mcp_client_id() -> crate::web::sink::ClientId {
     static ID: OnceLock<crate::web::sink::ClientId> = OnceLock::new();

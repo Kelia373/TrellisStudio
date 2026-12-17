@@ -180,7 +180,7 @@ fn projects_come_from_the_registry_without_archived_ones() {
         vec![
             ProjectSummary {
                 id: "p1".into(),
-                name: "Troupe".into(),
+                name: "Trellis".into(),
                 color: "blue".into(),
                 path: Some("/work/troupe".into()),
                 is_archived: false,
@@ -202,7 +202,7 @@ fn projects_come_from_the_registry_without_archived_ones() {
         control.list_projects(),
         vec![ProjectInfo {
             project_id: "p1".into(),
-            name: "Troupe".into(),
+            name: "Trellis".into(),
             path: Some("/work/troupe".into()),
             is_default: true,
         }]

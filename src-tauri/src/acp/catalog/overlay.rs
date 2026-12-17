@@ -1,4 +1,4 @@
-//! Merges Troupe's registry overlay into a resolved catalog.
+//! Merges Trellis's registry overlay into a resolved catalog.
 
 use super::{compute_catalog_agent, BundledAgent, CatalogAgent, CatalogSource, HostCapability};
 use crate::acp::troupe_overlay::AgentOverride;

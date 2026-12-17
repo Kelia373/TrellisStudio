@@ -9,7 +9,7 @@ import { isTauriContext } from '@/lib/tauri-runtime'
 import type { AppLanguage } from '@/types/settings'
 
 // Rows that exist on one runtime only: the updater is desktop-only (issue
-// #843), the Troupe browser (Open links in) is desktop-only, and the server
+// #843), the Trellis browser (Open links in) is desktop-only, and the server
 // form is web-only (gh-1105).
 const DESKTOP_ONLY_ANCHORS = new Set([
   rowId('link-open-mode'),
@@ -25,11 +25,11 @@ const WEB_ONLY_ANCHORS = new Set([
 ])
 
 const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
-  // Troupe MCP
+  // Trellis MCP
   {
     categoryId: 'troupe-mcp',
-    label: 'Let other AI apps use Troupe',
-    description: 'Turn Troupe MCP on so Claude Code, Cursor or ChatGPT can start and watch chats.',
+    label: 'Let other AI apps use Trellis',
+    description: 'Turn Trellis MCP on so Claude Code, Cursor or ChatGPT can start and watch chats.',
     keywords: [
       'troupe mcp',
       'mcp',
@@ -53,14 +53,14 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   {
     categoryId: 'troupe-mcp',
     label: 'Connected AI',
-    description: 'Which AI apps used Troupe MCP, and what they did.',
+    description: 'Which AI apps used Trellis MCP, and what they did.',
     keywords: ['troupe mcp', 'connected', 'clients', 'activity', 'who is connected'],
     anchorId: TROUPE_MCP_ANCHORS.clients
   },
   {
     categoryId: 'troupe-mcp',
     label: 'Connect your AI',
-    description: 'One prompt that connects any AI app to Troupe.',
+    description: 'One prompt that connects any AI app to Trellis.',
     keywords: ['troupe mcp', 'connect', 'prompt', 'setup', 'helper', 'url'],
     anchorId: TROUPE_MCP_ANCHORS.connect
   },
@@ -68,7 +68,7 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   {
     categoryId: 'preferences',
     label: 'Language',
-    description: 'Choose the display language for the Troupe interface.',
+    description: 'Choose the display language for the Trellis interface.',
     keywords: [
       'language',
       'locale',
@@ -313,7 +313,7 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   {
     categoryId: 'subagents',
     label: 'Sub-agent approvals',
-    description: 'Answer permission prompts in the chat, or let Troupe allow them.',
+    description: 'Answer permission prompts in the chat, or let Trellis allow them.',
     keywords: ['subagent', 'sub-agent', 'approvals', 'allow', 'bypass', 'permissions', 'auto'],
     anchorId: rowId('subagent-profiles')
   },
@@ -391,7 +391,7 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   },
   {
     categoryId: 'comu',
-    label: 'Enable Computer Use (Troupe Comu)',
+    label: 'Enable Computer Use (Trellis Comu)',
     description: 'Let agents inspect and operate native desktop apps on this machine.',
     keywords: [
       'comu',
@@ -442,7 +442,7 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   {
     categoryId: 'about',
     label: 'Check for updates',
-    description: 'Your Troupe version, and a check for a newer one.',
+    description: 'Your Trellis version, and a check for a newer one.',
     keywords: ['version', 'upgrade', 'update', 'about'],
     anchorId: rowId('check-updates')
   },
@@ -463,7 +463,7 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   {
     categoryId: 'about',
     label: 'Connect another device',
-    description: 'Scan a QR code to open this Troupe server on a phone or tablet.',
+    description: 'Scan a QR code to open this Trellis server on a phone or tablet.',
     keywords: ['qr', 'qrcode', 'barcode', 'phone', 'mobile', 'tablet', 'scan', 'connect', 'link'],
     anchorId: rowId('server-qr')
   },
@@ -477,7 +477,7 @@ const APP_PREF_SEARCH_INDEX: SettingsSearchEntry[] = [
   {
     categoryId: 'about',
     label: 'Server',
-    description: 'Address, port and update channel for this Troupe server.',
+    description: 'Address, port and update channel for this Trellis server.',
     keywords: ['server', 'address', 'port', 'host', 'bind', 'remote', 'restart'],
     anchorId: rowId('server-config')
   },

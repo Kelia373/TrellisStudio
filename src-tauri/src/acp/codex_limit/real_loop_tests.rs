@@ -427,7 +427,7 @@ async fn with_no_room_the_chat_continues_at_the_reset_after_its_agent_was_reaped
     assert_eq!(actions(&records)[1]["action"], "resumed");
     assert!(texts(&records, "user_prompt")
         .iter()
-        .any(|text| text.starts_with("Troupe continued this chat")));
+        .any(|text| text.starts_with("Trellis continued this chat")));
     assert!(
         !texts(&records, "user_prompt").contains(&"codexlimit")
             || texts(&records, "user_prompt")
