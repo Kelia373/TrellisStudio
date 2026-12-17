@@ -25,8 +25,8 @@ export interface BotAvatarBackground {
 }
 
 /**
- * Curated soft background palette calibrated to sit cleanly on both Troupe
- * Dark (`#08090a` / `#0f1011`) and Troupe Light (`#fcfcfc` / `#ffffff`)
+ * Curated soft background palette calibrated to sit cleanly on both Trellis
+ * Dark (`#08090a` / `#0f1011`) and Trellis Light (`#fcfcfc` / `#ffffff`)
  * without harsh glare. Stored here as user-selectable avatar data values.
  */
 export const BOT_AVATAR_BACKGROUNDS: readonly BotAvatarBackground[] = [

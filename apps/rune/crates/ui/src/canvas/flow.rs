@@ -659,7 +659,7 @@ impl Canvases {
             project_id,
             Phase::Failed {
                 code: "CANVAS_CLOSED".into(),
-                message: "Troupe closed this canvas, so changes made here since were not saved. Open it again to continue from its last save.".into(),
+                message: "Trellis closed this canvas, so changes made here since were not saved. Open it again to continue from its last save.".into(),
                 mount_seq: None,
             },
         );

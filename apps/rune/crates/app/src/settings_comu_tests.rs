@@ -102,22 +102,22 @@ fn the_cursor_switches_lock_while_computer_use_is_off() {
 #[test]
 fn an_add_sends_the_trimmed_app_and_a_refusal_keeps_the_hosts_reason() {
     let mut rt = app_page(true);
-    *rt.state.policies.draft_mut("comu-app-allowed-app") = rune::TextEdit::new(" Troupe ");
+    *rt.state.policies.draft_mut("comu-app-allowed-app") = rune::TextEdit::new(" Trellis ");
     redraw(&mut rt);
     rt.state.policies.sent.clear();
     tap(&mut rt, "add");
     assert_eq!(
         rt.state.policies.sent.last().and_then(|(_, b)| b.clone()),
-        Some(json!({ "expectedRevision": 3, "op": { "op": "add_app", "app": "Troupe" } }))
+        Some(json!({ "expectedRevision": 3, "op": { "op": "add_app", "app": "Trellis" } }))
     );
     assert!(rt.state.policies.scope(Kind::Comu, Which::App).busy(APP_ALLOW));
     rt.state.policy_fetched(
         apply(Which::App),
-        Err(HttpError::Refused { status: 400, code: "invalid_params".into(), message: "invalid_app_id: Troupe itself can't be added".into() }),
+        Err(HttpError::Refused { status: 400, code: "invalid_params".into(), message: "invalid_app_id: Trellis itself can't be added".into() }),
     );
     redraw(&mut rt);
-    assert!(words(&rt).iter().any(|w| w == "Troupe itself can't be added"));
-    assert_eq!(rt.state.policies.draft("comu-app-allowed-app"), " Troupe ");
+    assert!(words(&rt).iter().any(|w| w == "Trellis itself can't be added"));
+    assert_eq!(rt.state.policies.draft("comu-app-allowed-app"), " Trellis ");
 }
 
 #[test]

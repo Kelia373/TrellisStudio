@@ -1,4 +1,4 @@
-//! Troupe's code editor model for the Rune client.
+//! Trellis's code editor model for the Rune client.
 //!
 //! [`Editor`] holds what the React editor's CodeMirror state holds for one file: the text in a
 //! [`ropey::Rope`], the selection, and the undo history. Every user action is a [`Command`] run

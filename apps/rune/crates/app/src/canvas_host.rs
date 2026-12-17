@@ -1,4 +1,4 @@
-//! Connects `ui::canvas::Canvases` to the Troupe server (`/canvas/*` HTTP routes and `/ws`
+//! Connects `ui::canvas::Canvases` to the Trellis server (`/canvas/*` HTTP routes and `/ws`
 //! gateway frames) and to the platform's editor host: in-process `troupe-canvas` (egui-wgpu in an
 //! `El::effect` slot) on desktop, and the DOM `<iframe>` host (`canvas_web`) on wasm.
 
@@ -59,7 +59,7 @@ pub struct CanvasHost {
     slices: BTreeMap<u64, PendingSlice>,
 }
 
-/// Converts Troupe's semantic theme tokens into the `#rrggbb` `host.theme` payload.
+/// Converts Trellis's semantic theme tokens into the `#rrggbb` `host.theme` payload.
 pub(crate) fn theme_tokens(t: &Tokens) -> Value {
     let c = &t.colors;
     let hex = |color: Color| {

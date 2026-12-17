@@ -387,7 +387,7 @@ mod tests {
             (all[0].tokens.id, all[1].tokens.id),
             ("termul", "termul-light")
         );
-        assert_eq!(all[1].family, "Troupe");
+        assert_eq!(all[1].family, "Trellis");
         let nord: Vec<&str> = rows("nord")
             .iter()
             .map(|r| r.tokens.name.as_str())

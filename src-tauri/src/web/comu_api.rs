@@ -1,4 +1,4 @@
-//! Troupe Comu HTTP routes: web twins of the `comu_*` Tauri commands.
+//! Trellis Comu HTTP routes: web twins of the `comu_*` Tauri commands.
 //!
 //! - `GET  /host/comu/policy/app`
 //! - `POST /host/comu/policy/app` `{expectedRevision, op}`

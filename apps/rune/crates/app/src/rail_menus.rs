@@ -465,7 +465,7 @@ pub fn chat_reference(s: &State, session_id: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let mut lines = vec![
-        format!("Troupe chat: {title}"),
+        format!("Trellis chat: {title}"),
         format!("Chat ID: {session_id}"),
     ];
     if let Some(pid) = chat.project() {
@@ -474,7 +474,7 @@ pub fn chat_reference(s: &State, session_id: &str) -> String {
             None => lines.push(format!("Project: ID {pid}")),
         }
     }
-    lines.push("Read it with the Troupe read_chat tool.".to_owned());
+    lines.push("Read it with the Trellis read_chat tool.".to_owned());
     lines.join("\n")
 }
 

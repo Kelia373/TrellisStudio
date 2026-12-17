@@ -73,7 +73,7 @@ pub fn normalize_snapshot(raw: &Value) -> Vec<RegistryAgent> {
     out
 }
 
-/// `REGISTRY_AGENTS`: the bundled snapshot plus Troupe's overlay agents.
+/// `REGISTRY_AGENTS`: the bundled snapshot plus Trellis's overlay agents.
 #[must_use]
 pub fn bundled_registry() -> &'static [RegistryAgent] {
     static BUNDLED: OnceLock<Vec<RegistryAgent>> = OnceLock::new();
@@ -755,7 +755,7 @@ impl Updates {
         }
         match derive_agent_config(&agent, &platform) {
             Derived::NeedsInstall { archive_url: None, .. } => {
-                self.fail(config_id, format!("Agent {} requires a manual install; update it outside Troupe", agent.id))
+                self.fail(config_id, format!("Agent {} requires a manual install; update it outside Trellis", agent.id))
             }
             Derived::NeedsInstall { env, .. } => {
                 run.stage = Stage::Installing { managed: false, env };

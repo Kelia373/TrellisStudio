@@ -4,7 +4,7 @@
 
 use rune::TextStyle;
 
-/// Inter at `size`/`line_height` and `weight`, with Troupe's Inter features.
+/// Inter at `size`/`line_height` and `weight`, with Trellis's Inter features.
 pub const fn sans(size: f32, weight: f32, line_height: f32) -> TextStyle {
     TextStyle::new(size, weight)
         .lh(line_height)

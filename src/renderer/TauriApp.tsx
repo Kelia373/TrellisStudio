@@ -200,7 +200,7 @@ export default function TauriApp(): React.JSX.Element {
   const whatsNew = useWhatsNew()
   // Background Update Check: advisory only, never auto-applies (Q8/Q10).
   useAcpUpdateChecks()
-  // Agent names, logos and brand colours from Troupe's registry. Both roots.
+  // Agent names, logos and brand colours from Trellis's registry. Both roots.
   useAgentOverlayLoader()
 
   useEffect(() => {

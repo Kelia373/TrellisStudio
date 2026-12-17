@@ -1,6 +1,6 @@
 {
 	"$schema": "https://schema.tauri.app/config/2",
-	"productName": "TrellisStudio",
+	"productName": "Trellis",
 	"mainBinaryName": "trellis-studio",
 	"version": "0.6.1",
 	"identifier": "com.trellis-studio.app",
@@ -17,7 +17,7 @@
 			{
 				"label": "main",
 				"url": "tauri-index.html",
-				"title": "TrellisStudio",
+				"title": "Trellis",
 				"width": 1200,
 				"height": 800,
 				"minWidth": 800,
@@ -70,8 +70,8 @@
 		"publisher": "Kelia373",
 		"copyright": "Copyright © 2025 Kelia373",
 		"category": "Productivity",
-		"shortDescription": "TrellisStudio - Project-aware terminal manager",
-		"longDescription": "TrellisStudio is a desktop application built with Tauri for enhanced productivity. Organize terminals by project with persistent sessions and snapshots.",
+		"shortDescription": "Trellis - Project-aware terminal manager",
+		"longDescription": "Trellis is a desktop application built with Tauri for enhanced productivity. Organize terminals by project with persistent sessions and snapshots.",
 		"macOS": {
 			"entitlements": "Entitlements.plist"
 		},

@@ -1,5 +1,5 @@
-//! Troupe's Rune app root, shared by the web entry (`troupe-web`) and the desktop window
-//! (`troupe-dev`). It connects to a Troupe server over `/ws`, authenticates, watches the
+//! Trellis's Rune app root, shared by the web entry (`troupe-web`) and the desktop window
+//! (`troupe-dev`). It connects to a Trellis server over `/ws`, authenticates, watches the
 //! project registry, reads this device's shell layout and active project from the host store,
 //! and draws the workspace shell: the rail with the server's projects, the main area's top row,
 //! the side panel frame and the tool strip. Where the desktop window has no native titlebar
@@ -389,7 +389,7 @@ pub struct State {
     pub policies: settings_policy::PoliciesUi,
     /// The Computer Use page's OS permissions check.
     pub comu_perms: settings_comu::PermissionsUi,
-    /// Settings → Troupe MCP: the host's status, its refresh and the copy labels.
+    /// Settings → Trellis MCP: the host's status, its refresh and the copy labels.
     pub troupe_mcp: settings_troupe_mcp::TroupeMcpUi,
     /// The browser-auth paste-back and device-code prompts.
     pub agent_auth: agent_auth::AgentAuthUi,
@@ -814,7 +814,7 @@ pub fn spec(launch: Launch) -> AppSpec<State> {
             ("rail-empty", rail_archive::empty_scene),
         ],
         min_size: Some((360.0, 400.0)),
-        ..AppSpec::new("Troupe", (1280.0, 800.0), State::default, view)
+        ..AppSpec::new("Trellis", (1280.0, 800.0), State::default, view)
     }
 }
 

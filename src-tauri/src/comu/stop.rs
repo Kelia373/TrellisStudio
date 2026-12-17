@@ -1,4 +1,4 @@
-//! Per-session Stop latch and active-session indicator events for Troupe Comu.
+//! Per-session Stop latch and active-session indicator events for Trellis Comu.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};

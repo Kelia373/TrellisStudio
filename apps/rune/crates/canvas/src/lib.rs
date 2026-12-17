@@ -1,7 +1,7 @@
 //! FigCraft's editor in the Rune desktop app (plan R11, the egui slot of R0's FigCraft spike).
 //!
 //! The editor is FigCraft's own egui UI (`figcraft_ui_egui::FigApp`, the kiosk shell the web
-//! bundle shows in Troupe) at the fork tag `src-tauri` pins. [`Handle`] mounts one editor and
+//! bundle shows in Trellis) at the fork tag `src-tauri` pins. [`Handle`] mounts one editor and
 //! carries the host's control messages to it in figcraft-web's `postMessage` shape (`engine`), so
 //! the host side of the bridge is the same for the desktop editor and the web client's iframe.
 //! [`CanvasCompositor`] draws each visible editor in its `El::effect` slot (`slot`).

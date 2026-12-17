@@ -1,4 +1,4 @@
-//! Atomic schema-versioned file store for Troupe Comu policy documents.
+//! Atomic schema-versioned file store for Trellis Comu policy documents.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

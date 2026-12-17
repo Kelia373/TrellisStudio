@@ -1,4 +1,4 @@
-//! Troupe's terminal cell model for the Rune client.
+//! Trellis's terminal cell model for the Rune client.
 //!
 //! [`Term`] takes the bytes a PTY printed and keeps what the React terminal (xterm.js) keeps for
 //! them: a screen of [`Cell`]s with colours and attributes, scrollback, the alternate screen, the

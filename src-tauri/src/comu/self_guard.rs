@@ -14,6 +14,8 @@ const SELF_IDENTIFIERS: &[&str] = &[
     "termul-manager",
     "termul-manager.exe",
     "com.termul-manager.app",
+    "trellis",
+    "trellis.exe",
     "trellis-studio",
     "trellis-studio.exe",
     "trellisstudio",
@@ -37,6 +39,7 @@ fn is_self_name(candidate: &str) -> bool {
     {
         let base_low = base.to_ascii_lowercase();
         if base_low == "troupe.app"
+            || base_low == "trellis.app"
             || base_low == "trellisstudio.app"
             || SELF_IDENTIFIERS.contains(&base_low.as_str())
         {

@@ -1,4 +1,4 @@
-//! `mcp-endpoint.json`: where the desktop's Troupe MCP listens and its access
+//! `mcp-endpoint.json`: where the desktop's Trellis MCP listens and its access
 //! token, for the `troupe mcp` helper on the same computer. Written owner-only
 //! while the listener runs and removed when it stops, so the helper always
 //! finds the current port and token and AI tools need no token in their

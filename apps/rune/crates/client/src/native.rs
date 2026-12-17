@@ -291,7 +291,7 @@ fn pump(
     }
 }
 
-/// Send one HTTP request and read the Troupe body.
+/// Send one HTTP request and read the Trellis body.
 pub fn http_send(config: &Config, request: &HttpRequest) -> Result<Value, HttpError> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
@@ -456,7 +456,7 @@ pub fn http_send_ndjson(
 /// The largest body [`http_get_bytes`] reads: the host's video limit (`MEDIA_MAX_BYTES`).
 pub const MAX_RAW_BYTES: u64 = 100 * 1024 * 1024;
 
-/// `GET path` for a raw body (`/fs/raw`): the bytes on success, else the Troupe refusal.
+/// `GET path` for a raw body (`/fs/raw`): the bytes on success, else the Trellis refusal.
 pub fn http_get_bytes(config: &Config, path: &str) -> Result<Vec<u8>, HttpError> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)

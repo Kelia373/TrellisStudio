@@ -5,13 +5,13 @@ use super::*;
 #[test]
 fn failures_keep_reacts_copy() {
     assert_eq!(
-        describe(&Failure::new("invalid_params", "invalid_app_id: Troupe itself can't be added")),
-        "Troupe itself can't be added"
+        describe(&Failure::new("invalid_params", "invalid_app_id: Trellis itself can't be added")),
+        "Trellis itself can't be added"
     );
     assert_eq!(describe(&Failure::new("invalid_params", "limit_exceeded: 64")), "Too many apps are already in this allow-list.");
     assert_eq!(
         describe(&Failure::new("x", "policy_read_only: newer")),
-        "These rules were saved by a newer version of Troupe and cannot be edited here."
+        "These rules were saved by a newer version of Trellis and cannot be edited here."
     );
     assert_eq!(describe(&Failure::new("x", "policy_store_unavailable: no")), "Computer Use rules aren't available on this host.");
     assert_eq!(describe(&Failure::new("NETWORK_ERROR", "")), "Could not update Computer Use rules.");

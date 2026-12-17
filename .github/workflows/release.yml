@@ -73,7 +73,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const tagName = context.ref.replace('refs/tags/', '')
-            const releaseName = `TrellisStudio ${tagName} (Preview)`
+            const releaseName = `Trellis ${tagName} (Preview)`
             const releaseBody = process.env.RELEASE_BODY || ''
 
             let release
@@ -386,7 +386,7 @@ jobs:
               repo: context.repo.repo,
               release_id: Number(process.env.RELEASE_ID),
               tag_name: tagName,
-              name: `TrellisStudio ${tagName} (Preview)`,
+              name: `Trellis ${tagName} (Preview)`,
               body: process.env.RELEASE_BODY || '',
               draft: false,
               prerelease: false,

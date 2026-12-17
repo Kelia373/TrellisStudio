@@ -154,7 +154,7 @@ pub fn json_dialog(t: &'static Tokens, d: &ServerDialog, view: &JsonView, height
     }
     body = body.child(toned_notice(t, "secrets", Tone::Warning, "Environment values and headers are saved in app data. Use $VARIABLE references instead of real secrets."));
     if adding {
-        body = body.child(text("Only add servers from developers you trust. A server's tools can read and change things on your behalf, and Troupe can't check what they do.").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap());
+        body = body.child(text("Only add servers from developers you trust. A server's tools can read and change things on your behalf, and Trellis can't check what they do.").font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap());
     }
     let form = Button::new("Use the form").variant(ButtonVariant::Link).size(ButtonSize::Sm).disabled(d.saving).build(t).key("use-form").on_press(|s: &mut State| s.mcp_show_form());
     let cancel = Button::new("Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(d.saving).build(t).key("cancel").on_press(|s: &mut State| s.close_mcp_dialog());

@@ -1,4 +1,4 @@
-//! Settings → Troupe MCP's types and words (`TroupeMcpSettings.tsx`, `troupe-mcp-copy.ts`,
+//! Settings → Trellis MCP's types and words (`TroupeMcpSettings.tsx`, `troupe-mcp-copy.ts`,
 //! `troupe-mcp-api.ts`, `shared/types/troupe-mcp.types.ts`).
 
 use serde::Deserialize;
@@ -113,7 +113,7 @@ pub fn connect_prompt(target: &Target<'_>) -> String {
             "Name:     troupe\nURL:      {url}\nToken:    read it from the TROUPE_TOKEN env variable (send it as a Bearer token)"
         ),
     };
-    format!("Connect yourself to my Troupe app with MCP, then check it works.\n\n{details}\n\n{PROMPT_STEPS}")
+    format!("Connect yourself to my Trellis app with MCP, then check it works.\n\n{details}\n\n{PROMPT_STEPS}")
 }
 
 /// `toolLabel`: what each tool call reads as in the activity log.
@@ -193,7 +193,7 @@ pub fn calls(n: u64) -> String {
     if n == 1 { "1 call".to_owned() } else { format!("{n} calls") }
 }
 
-/// `endpointUrl`: where an AI app reaches Troupe MCP from this device. `origin` is the page's
+/// `endpointUrl`: where an AI app reaches Trellis MCP from this device. `origin` is the page's
 /// server origin for a device that is not beside the host.
 #[must_use]
 pub fn endpoint_url(status: &Status, origin: &str) -> Option<String> {
@@ -229,22 +229,22 @@ pub fn endpoint_meta(status: &Status) -> String {
     }
 }
 
-pub const TITLE_SWITCH: &str = "Let other AI apps use Troupe";
-pub const TITLE_SWITCH_HELP: &str = "Claude Code, Cursor, Codex, ChatGPT and other AI apps can start and watch chats here. Not the same as MCP servers, which are tools Troupe's own agents use.";
+pub const TITLE_SWITCH: &str = "Let other AI apps use Trellis";
+pub const TITLE_SWITCH_HELP: &str = "Claude Code, Cursor, Codex, ChatGPT and other AI apps can start and watch chats here. Not the same as MCP servers, which are tools Trellis's own agents use.";
 pub const APPROVALS: &str = "Let connected AI answer permission requests";
-pub const APPROVALS_HELP: &str = "When an agent asks to edit files or run a command, a connected AI can answer. Off: you answer every request in Troupe.";
-pub const VIEW_ONLY: &str = "View only on this device. You can see which AI is connected and what it did. Turning Troupe MCP on or off and its permissions stay with the host owner.";
-pub const LOADING: &str = "Loading Troupe MCP…";
+pub const APPROVALS_HELP: &str = "When an agent asks to edit files or run a command, a connected AI can answer. Off: you answer every request in Trellis.";
+pub const VIEW_ONLY: &str = "View only on this device. You can see which AI is connected and what it did. Turning Trellis MCP on or off and its permissions stay with the host owner.";
+pub const LOADING: &str = "Loading Trellis MCP…";
 /// `notSaved`'s notice, before the host's reason.
-pub const NOT_SAVED: &str = "These settings are in effect but were not saved, so they reset when Troupe restarts:";
+pub const NOT_SAVED: &str = "These settings are in effect but were not saved, so they reset when Trellis restarts:";
 pub const NO_CLIENTS_ON: &str = "No AI has connected yet. Paste the prompt below into one and it shows up here.";
-pub const NO_CLIENTS_OFF: &str = "Turn on Troupe MCP, then connect an AI. Every app that connects shows up here.";
+pub const NO_CLIENTS_OFF: &str = "Turn on Trellis MCP, then connect an AI. Every app that connects shows up here.";
 pub const CONNECT_META: &str = "One prompt for every AI. Paste it, and the AI connects and checks itself.";
-pub const PROMPT_OFF: &str = "Turn on Troupe MCP to get the prompt for your AI.";
+pub const PROMPT_OFF: &str = "Turn on Trellis MCP to get the prompt for your AI.";
 pub const PROMPT_LOCAL_NOTE: &str = "Paste it into any AI. No token inside: the helper finds it on this computer.";
 pub const PROMPT_REMOTE_NOTE: &str = "The token stays out of the prompt. Ask the host owner for it.";
 pub const NAME_NOTE: &str = "Name reported by the app. Access comes from the token.";
-pub const VERIFIED_NOTE: &str = "Shown once a connected AI lists your projects through Troupe MCP.";
+pub const VERIFIED_NOTE: &str = "Shown once a connected AI lists your projects through Trellis MCP.";
 
 #[cfg(test)]
 #[path = "troupe_mcp_tests.rs"]

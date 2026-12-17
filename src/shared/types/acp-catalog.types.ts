@@ -25,8 +25,8 @@ export type SupportedAcpAgentStatus =
 
 /**
  * Whether a catalog entry came from the trusted bundled baseline, the CDN,
- * Troupe's own registry overlay (only ids neither of the others lists), or is
- * one of Troupe's first-class agents resolved on the host (`native`).
+ * Trellis's own registry overlay (only ids neither of the others lists), or is
+ * one of Trellis's first-class agents resolved on the host (`native`).
  */
 export type CatalogSource = 'bundled' | 'registry' | 'troupe' | 'native'
 
@@ -41,7 +41,7 @@ export interface AgentBrandColor {
   gradient?: { light: readonly [string, string]; dark: readonly [string, string] }
 }
 
-/** One `overrides[]` entry of Troupe's registry overlay. `icon` is raw SVG. */
+/** One `overrides[]` entry of Trellis's registry overlay. `icon` is raw SVG. */
 export interface AcpAgentOverride {
   id: string
   name?: string
@@ -51,7 +51,7 @@ export interface AcpAgentOverride {
 }
 
 /**
- * `get_acp_agent_overlay` reply: the presentation half of Troupe's registry
+ * `get_acp_agent_overlay` reply: the presentation half of Trellis's registry
  * overlay. Mirrors `AgentOverlayPresentation` in
  * `src-tauri/src/acp/troupe_overlay.rs`.
  */

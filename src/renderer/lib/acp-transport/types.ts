@@ -301,7 +301,7 @@ export interface AcpTransport {
    */
   setCatalogOptIn(enabled: boolean): Promise<void>
   /**
-   * Troupe's registry overlay presentation (`get_acp_agent_overlay`): display
+   * Trellis's registry overlay presentation (`get_acp_agent_overlay`): display
    * names, logos and brand colours. The host refreshes a copy older than an
    * hour before it answers. Failures throw {@link AcpTransportError}.
    */
@@ -355,7 +355,7 @@ export interface AcpTransport {
   setSubagentSettings(input: SubagentSettingsInput): Promise<SubagentSettingsView>
   fetchRegistrySnapshot(reason: RegistryCheckReason): Promise<AcpRegistrySnapshot>
   /**
-   * On-demand MCP client probe (Troupe's own rmcp client connection — NOT the
+   * On-demand MCP client probe (Trellis's own rmcp client connection — NOT the
    * agent's). Stateless: takes the renderer-supplied wire config, opens a fresh
    * rmcp client, calls `initialize` + `tools/list`, then closes. Desktop↔web
    * parity: on web the probe runs on the termul-server host via
@@ -479,7 +479,7 @@ export interface AcpTransport {
   startCommandCodeLogin(accountId: string): Promise<void>
   /** Add a signed-out Command Code Account by name. */
   addCommandCodeAccount(name: string): Promise<CommandCodeAccountView>
-  /** Troupe's display name for one Command Code Account. */
+  /** Trellis's display name for one Command Code Account. */
   renameCommandCodeAccount(accountId: string, name: string): Promise<void>
   /** The Account the Command Code CLI runs on. */
   setDefaultCommandCodeAccount(accountId: string): Promise<void>

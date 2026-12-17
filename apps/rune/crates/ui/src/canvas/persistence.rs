@@ -26,7 +26,7 @@ impl Canvases {
         self.run_save(project_id, mount_seq);
     }
 
-    /// Troupe saw the document change on disk (or the canvas was shown).
+    /// Trellis saw the document change on disk (or the canvas was shown).
     pub fn check_disk(&mut self, project_id: &str) {
         let Some(mount_seq) = self.ready_mount(project_id) else { return };
         self.post("/canvas/disk-changed", json!({"projectId": project_id, "mountSeq": mount_seq}), Then::Disk { mount_seq });
@@ -169,7 +169,7 @@ impl Canvases {
                 log::warn!("[canvas] canvas dirty notification failed for project {project_id}: {code}");
                 let delay = self.options.get("autosaveMs").and_then(Value::as_f64).unwrap_or(DEFAULT_AUTOSAVE_MS);
                 if let Some(s) = self.sessions.get_mut(project_id) {
-                    s.save_error = Some(format!("Autosave could not reach Troupe: {message}"));
+                    s.save_error = Some(format!("Autosave could not reach Trellis: {message}"));
                     if retry && s.dirty_notice == notice {
                         s.dirty_retry = Some((notice, now + delay));
                     }

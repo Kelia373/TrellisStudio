@@ -216,7 +216,7 @@ pub fn resolve_catalog_entries(
     entries
 }
 
-/// The catalog id of Troupe's built-in Command Code agent.
+/// The catalog id of Trellis's built-in Command Code agent.
 pub const COMMAND_CODE_AGENT_ID: &str = "command-code-acp";
 
 const COMMAND_CODE_SHIMS: [&str; 5] = ["cmdc", "cmd", "command-code", "commandcode", "command_code"];

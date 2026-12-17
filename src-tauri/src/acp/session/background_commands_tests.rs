@@ -1,5 +1,5 @@
 //! The update sequences below are the ones claude-agent-acp 0.100.0 and
-//! codex-acp 2.5.0 sent to a raw ACP client with Troupe's capabilities
+//! codex-acp 2.5.0 sent to a raw ACP client with Trellis's capabilities
 //! (2026-11-05), output deltas elided.
 
 use super::*;

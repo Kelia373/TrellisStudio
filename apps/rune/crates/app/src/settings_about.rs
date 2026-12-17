@@ -90,7 +90,7 @@ fn experimental(t: &'static Tokens) -> Option<El> {
         t,
         "switch-back",
         "Switch back to the classic app",
-        "Closes Rune and opens the classic Troupe app on this computer, with the same projects and chats. It opens from now on.",
+        "Closes Rune and opens the classic Trellis app on this computer, with the same projects and chats. It opens from now on.",
         Some(button),
     );
     Some(described(
@@ -115,7 +115,7 @@ pub(crate) fn mark(t: &Tokens) -> El {
         .child(icon(&ui::shell::TROUPE_MARK, 22.0).color(c.background).a11y_hidden())
 }
 
-/// The desktop's `VersionCard` without an updater: the mark, "Troupe" and the build's version.
+/// The desktop's `VersionCard` without an updater: the mark, "Trellis" and the build's version.
 fn version_card(t: &'static Tokens) -> El {
     let c = &t.colors;
     let mark = mark(t);
@@ -128,7 +128,7 @@ fn version_card(t: &'static Tokens) -> El {
             row()
                 .gap(6.0)
                 .items_end()
-                .child(text("Troupe").font(sans(14.0, 500.0, 20.0)).color(c.foreground))
+                .child(text("Trellis").font(sans(14.0, 500.0, 20.0)).color(c.foreground))
                 .child(text(version.clone()).key("app-version").font(mono(12.0, 400.0, 16.0)).color(c.secondary_foreground)),
         )
         .child(
@@ -140,7 +140,7 @@ fn version_card(t: &'static Tokens) -> El {
     let row = row()
         .key("check-updates")
         .role("group")
-        .label(format!("Troupe {version}"))
+        .label(format!("Trellis {version}"))
         .w_full()
         .padding(16.0)
         .gap(12.0)

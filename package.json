@@ -1,6 +1,6 @@
 {
   "name": "termul-manager",
-  "productName": "TrellisStudio",
+  "productName": "Trellis",
   "version": "0.6.1",
   "description": "Project-aware terminal that treats workspaces as first-class citizens",
   "author": "gnoviawan",

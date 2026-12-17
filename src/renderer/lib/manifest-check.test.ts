@@ -38,7 +38,7 @@ describe('public/manifest.webmanifest', () => {
   it('declares the required PWA fields', () => {
     expect(manifest.id).toBe('/')
     expect(manifest.lang).toBe('en')
-    expect(manifest.name).toBe('Trellis Studio')
+    expect(manifest.name).toBe('Trellis')
     expect(manifest.short_name).toBe('Trellis')
     expect(manifest.start_url).toBe('/')
     expect(manifest.scope).toBe('/')

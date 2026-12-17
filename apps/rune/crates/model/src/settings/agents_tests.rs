@@ -254,7 +254,7 @@ fn an_update_fails_with_the_reason_react_gives() {
             other => panic!("a failure: {other:?}"),
         }
     };
-    assert_eq!(failed(json!({ "binary": { "linux-x86_64": { "cmd": "./x" } } }), catalog()), "Agent x requires a manual install; update it outside Troupe");
+    assert_eq!(failed(json!({ "binary": { "linux-x86_64": { "cmd": "./x" } } }), catalog()), "Agent x requires a manual install; update it outside Trellis");
     assert_eq!(failed(json!({}), catalog()), "Agent x has no runnable distribution on this platform");
     assert_eq!(failed(json!({}), Err("offline".into())), "offline");
     assert_eq!(failed(json!({}), Ok(json!({}))), "Could not resolve the host catalog");

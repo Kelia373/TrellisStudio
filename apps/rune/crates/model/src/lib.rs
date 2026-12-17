@@ -1,4 +1,4 @@
-//! Troupe's client state for the Rune shell, with no UI and no I/O.
+//! Trellis's client state for the Rune shell, with no UI and no I/O.
 //!
 //! Each store is a state type and a `step` function that applies one event
 //! and returns the [`Effect`]s the caller carries out (send a host command,

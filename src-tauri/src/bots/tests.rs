@@ -54,7 +54,7 @@ fn a_new_bot_gets_its_directory_a_soul_a_memory_and_a_manifest() {
     assert!(agents.contains("MEMORY.md"));
     assert!(agents.contains("memory/<topic>.md"));
     assert!(agents.contains("skills/"));
-    assert!(agents.contains("Trellis Studio"));
+    assert!(agents.contains("Trellis"));
     assert!(!agents.contains("## Role"), "SOUL.md is not copied into AGENTS.md");
     assert_eq!(
         fs::read_to_string(bot_dir.join("CLAUDE.md")).unwrap(),

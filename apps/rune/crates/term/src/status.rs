@@ -1,4 +1,4 @@
-//! The command status marks Troupe's integrated bash and zsh write in band
+//! The command status marks Trellis's integrated bash and zsh write in band
 //! (`command-status-gutter.ts`): `OSC 133;A;termul` where a prompt starts, and
 //! `OSC 133;D;<exit>;termul` after a user command, before the next prompt. The finish closes the
 //! latest prompt: its command row (the first non-blank row at or below the mark, the spacer rows

@@ -5,10 +5,10 @@
 //! `~/.claude.json`, Claude Desktop's `claude_desktop_config.json`, ...). This
 //! module reads them for a preview — names, transport and *which* env/header
 //! names carry a value, never a value — and can copy the picked servers into
-//! Troupe's registry, moving each plaintext credential into the shared
+//! Trellis's registry, moving each plaintext credential into the shared
 //! [`crate::secrets`] vault and leaving a `${NAME}` reference behind.
 //!
-//! It is one-way on purpose: Troupe never writes these files back, so an
+//! It is one-way on purpose: Trellis never writes these files back, so an
 //! import cannot rotate or duplicate a value in a tool that owns it.
 
 use std::collections::HashSet;
@@ -51,7 +51,7 @@ pub struct PreviewServer {
     pub headers: Vec<PreviewPair>,
     /// The file it came from, for the grouping the UI shows.
     pub source: String,
-    /// The name of the Troupe server it duplicates, when it does.
+    /// The name of the Trellis server it duplicates, when it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<String>,
 }
@@ -111,7 +111,7 @@ pub fn candidate_paths() -> Vec<PathBuf> {
 }
 
 /// Read every candidate, skip what cannot be read, and mark the servers that
-/// duplicate one already in `existing` (Troupe server names).
+/// duplicate one already in `existing` (Trellis server names).
 #[must_use]
 pub fn preview(paths: &[PathBuf], existing: &[String]) -> ImportPreview {
     let mut preview = ImportPreview::default();
@@ -161,7 +161,7 @@ pub fn preview(paths: &[PathBuf], existing: &[String]) -> ImportPreview {
     preview
 }
 
-/// Copy the picked servers (`source` + `name`) into Troupe's registry: every
+/// Copy the picked servers (`source` + `name`) into Trellis's registry: every
 /// sensitive value moves into the vault under the new server's id and the
 /// stored config keeps `${NAME}`, so `store.json` never gains a plaintext
 /// credential. `store` is the host store whose `shared/lww/acp/mcp-servers`
@@ -324,7 +324,7 @@ fn parse_file(text: &str) -> Result<Vec<(String, Value)>, String> {
         .collect())
 }
 
-/// A launch config in Troupe's shape: `type`, `command`/`args`/`env`, or
+/// A launch config in Trellis's shape: `type`, `command`/`args`/`env`, or
 /// `url`/`headers`.
 fn normalize(entry: &Value) -> Value {
     let pairs = |field: &str| -> Value {

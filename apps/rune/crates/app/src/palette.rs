@@ -109,7 +109,7 @@ pub(crate) fn rows(s: &State, phone: bool) -> Vec<Row> {
         "open-comu-preferences",
         Navigation,
         "Computer Use Settings",
-        "Configure Troupe Comu allowed apps, cursor, and system permissions",
+        "Configure Trellis Comu allowed apps, cursor, and system permissions",
         &["comu", "computer use", "desktop", "permissions", "accessibility"],
     ));
     for (index, p) in s.projects.store.projects.iter().enumerate() {

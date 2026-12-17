@@ -108,7 +108,7 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
     let host = Select::new(HOST_SELECT, &[setup::HOSTS[0].1, setup::HOSTS[1].1])
         .disabled(!s.remote_controls_allowed())
         .value(Some(host_index))
-        .label("Where can Troupe be reached?")
+        .label("Where can Trellis be reached?")
         .width(448.0)
         .open(s.overlays.is_open(HOST_SELECT))
         .on_open(|s: &mut State| s.overlays.open(HOST_SELECT))
@@ -143,7 +143,7 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
                 .w_full()
                 .gap(6.0)
                 .items_center()
-                .child(text("Set up Troupe").font(sans(18.0, 600.0, 28.0)).color(c.foreground).role("heading"))
+                .child(text("Set up Trellis").font(sans(18.0, 600.0, 28.0)).color(c.foreground).role("heading"))
                 .child(
                     text("A few questions and you're in — the defaults work for most people.")
                         .font(sans(14.0, 400.0, 20.0))
@@ -163,7 +163,7 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
                 .child(icon(glyph("AlertTriangle"), 14.0).color(c.warning).mt(2.0))
                 .child(
                     text(format!(
-                        "A saved server configuration couldn't be used ({problem}). Answer the questions below and Troupe will write a fresh one."
+                        "A saved server configuration couldn't be used ({problem}). Answer the questions below and Trellis will write a fresh one."
                     ))
                     .font(sans(12.0, 400.0, 16.0))
                     .color(c.warning)
@@ -174,7 +174,7 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
         );
     }
     form = form
-        .child(group(vec![Some(label(t, "Where can Troupe be reached?")), Some(host), Some(hint(t, if s.remote_policy_message().is_empty() { setup::host_hint(&a.host) } else { s.remote_policy_message() })), err("host")]))
+        .child(group(vec![Some(label(t, "Where can Trellis be reached?")), Some(host), Some(hint(t, if s.remote_policy_message().is_empty() { setup::host_hint(&a.host) } else { s.remote_policy_message() })), err("host")]))
         .child(group(vec![
             Some(label(t, "Port")),
             Some(
@@ -247,7 +247,7 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
                             &mut s.first_run.wizard.sessions_dir
                         }),
                 ),
-                Some(hint(t, "Where Troupe keeps terminal sessions.")),
+                Some(hint(t, "Where Trellis keeps terminal sessions.")),
                 err("sessionsDir"),
             ]))
             .child(group(vec![
@@ -259,7 +259,7 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
                             &mut s.first_run.wizard.projects_file
                         }),
                 ),
-                Some(hint(t, "Where Troupe stores your project list.")),
+                Some(hint(t, "Where Trellis stores your project list.")),
                 err("projectsFile"),
             ]));
         if a.update_channel.is_some() {
@@ -282,7 +282,7 @@ fn wizard(s: &State, t: &'static Tokens, layer: &mut Vec<El>) -> El {
         form = form.child(text(problem.clone()).font(sans(14.0, 400.0, 20.0)).color(c.destructive).role("alert"));
     }
     form = form.child(
-        Button::new(if w.submitting { "Saving…" } else { "Start Troupe" })
+        Button::new(if w.submitting { "Saving…" } else { "Start Trellis" })
             .disabled(w.submitting)
             .build(t)
             .key("setup-start")
@@ -307,7 +307,7 @@ fn restarting(s: &State, t: &Tokens) -> El {
             col()
                 .gap(6.0)
                 .items_center()
-                .child(text("Restarting Troupe").font(sans(18.0, 600.0, 28.0)).color(c.foreground).role("heading"))
+                .child(text("Restarting Trellis").font(sans(18.0, 600.0, 28.0)).color(c.foreground).role("heading"))
                 .child(
                     text("The server is coming back on its new address. You'll be taken there automatically — this usually takes a few seconds.")
                         .font(sans(14.0, 400.0, 20.0))
@@ -363,7 +363,7 @@ fn token_gate(s: &State, t: &'static Tokens, phone: bool) -> El {
                 .items_center()
                 .child(text("Server access token required").font(sans(18.0, 600.0, 28.0)).color(c.foreground).role("heading"))
                 .child(
-                    text("This Troupe server requires a token. Paste the token from your bootstrap link or server console.")
+                    text("This Trellis server requires a token. Paste the token from your bootstrap link or server console.")
                         .font(sans(14.0, 400.0, 20.0))
                         .color(c.muted_foreground)
                         .wrap()
@@ -494,7 +494,7 @@ fn welcome(s: &State, t: &'static Tokens, phone: bool) -> El {
                     col()
                         .gap(8.0)
                         .items_center()
-                        .child(title(t, "Welcome to Troupe"))
+                        .child(title(t, "Welcome to Trellis"))
                         .child(
                             text("Run Claude Code, Codex and other coding agents side by side, in your own projects. Setup takes about a minute.")
                                 .font(sans(14.0, 400.0, 20.0))
@@ -635,7 +635,7 @@ fn agents(s: &State, t: &'static Tokens, phone: bool) -> El {
         t,
         1,
         "Check your agents",
-        "Troupe runs the coding agents you already use. Pick the one new chats start with. You can add more later.",
+        "Trellis runs the coding agents you already use. Pick the one new chats start with. You can add more later.",
         true,
         content,
         footer,

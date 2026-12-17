@@ -625,7 +625,7 @@ impl State {
                             .and_then(|tb| tb.load_error.as_ref())
                             .map(|e| e.message.as_str())
                     })
-                    .unwrap_or("Enter a URL above to browse inside Troupe.")
+                    .unwrap_or("Enter a URL above to browse inside Trellis.")
             };
             if tab_state.is_some_and(|tb| tb.url.trim().is_empty()) && !crashed {
                 self.browser_start_page(t, &id, phone)

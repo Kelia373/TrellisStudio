@@ -157,7 +157,7 @@ fn the_chat_menu_copies_the_reference_and_deletes_after_confirming() {
     let reference = crate::rail_menus::chat_reference(&rt.state, "chat-1");
     assert_eq!(
         reference,
-        "Troupe chat: How does the web client decide\nChat ID: chat-1\nProject: alpha (ID p-a)\nRead it with the Troupe read_chat tool."
+        "Trellis chat: How does the web client decide\nChat ID: chat-1\nProject: alpha (ID p-a)\nRead it with the Trellis read_chat tool."
     );
     tap(&mut rt, "chat-menu-item10");
     assert_eq!(rt.state.overlays.top(), Some(DELETE_CHAT));

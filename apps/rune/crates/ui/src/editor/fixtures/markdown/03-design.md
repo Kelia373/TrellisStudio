@@ -1,8 +1,8 @@
-# Troupe design system
+# Trellis design system
 
-Troupe is a dark-first, dense desktop workspace: quiet surfaces, 12px rows, one blue for live work and the single primary action, and motion only where it answers a question. Colour is semantic OKLCH tokens written by `applyColorTheme` (`src/renderer/lib/themes/apply-color-theme.ts`). Shared primitives live in `src/renderer/components/ui`. `landing/` is out of scope.
+Trellis is a dark-first, dense desktop workspace: quiet surfaces, 12px rows, one blue for live work and the single primary action, and motion only where it answers a question. Colour is semantic OKLCH tokens written by `applyColorTheme` (`src/renderer/lib/themes/apply-color-theme.ts`). Shared primitives live in `src/renderer/components/ui`. `landing/` is out of scope.
 
-This file is the entry for agents. Topic rules live in `docs/design/`. `docs/component-inventory.md` is a catalog of product surfaces, not a licence to invent variants. The visual source is the Paper file "Troupe Design System" (page "Troupe Design - V2", and the component boards on the Shell page).
+This file is the entry for agents. Topic rules live in `docs/design/`. `docs/component-inventory.md` is a catalog of product surfaces, not a licence to invent variants. The visual source is the Paper file "Trellis Design System" (page "Trellis Design - V2", and the component boards on the Shell page).
 
 ## Layer rule
 

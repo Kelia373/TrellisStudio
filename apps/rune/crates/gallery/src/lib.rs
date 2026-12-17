@@ -1,4 +1,4 @@
-//! Troupe's design-system gallery on Rune: one scene per entry of the `design-system` canvas
+//! Trellis's design-system gallery on Rune: one scene per entry of the `design-system` canvas
 //! registry (`design-system/src/registry/index.tsx`), drawn from `ui`'s components with the same
 //! mock data. `gallery --list-scenes` prints the ids; `gallery --scene button.variants --size
 //! 560x456 --snap out.png` renders one entry's frame. Run with no flags it opens a window with
@@ -217,7 +217,7 @@ pub fn start() {
         scenes: registry::SETTERS,
         setup: Some(|_, wake| history::install(wake)),
         poll: Some(poll),
-        ..AppSpec::new("Troupe gallery", (1280.0, 900.0), State::default, view)
+        ..AppSpec::new("Trellis gallery", (1280.0, 900.0), State::default, view)
     };
     // Chromium's text on Linux: the autohinted outline on whole-pixel pens (R0 measured it the
     // closest to the web client).

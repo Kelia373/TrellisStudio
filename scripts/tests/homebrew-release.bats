@@ -155,7 +155,7 @@ EOF
   # HOMEBREW_TAP_TOKEN reference are gone.
   grep -Fq 'platform: windows-x64' "$release_workflow"
   grep -Fq -- '--platforms windows-x64' "$release_workflow"
-  grep -Fq 'TrellisStudio ${tagName} (Preview)' "$release_workflow"
+  grep -Fq 'Trellis ${tagName} (Preview)' "$release_workflow"
   grep -Fq 'prerelease: false' "$release_workflow"
   grep -Fq 'TAURI_SIGNING_PUBLIC_KEY' "$release_workflow"
   grep -Fq 'TAURI_SIGNING_PRIVATE_KEY' "$release_workflow"

@@ -1,4 +1,4 @@
-# DESIGN_BASELINE — Trellis Studio 项目视觉基线
+# DESIGN_BASELINE — Trellis 项目视觉基线
 
 > 提炼自 `src/renderer/index.css`、`tailwind.config.ts` 与 `docs/design/*.md`。增量 UI 开发与审查先核对以下 10 条锚点，防止视觉漂移与孤岛组件。
 

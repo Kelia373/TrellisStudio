@@ -50,7 +50,7 @@ fn open_page() -> rune::Runtime<crate::State> {
     let mut rt = runtime_with(loaded(), (1280.0, 3200.0));
     tap(&mut rt, "rail-settings");
     tap(&mut rt, "page-troupe-mcp");
-    assert!(says(&rt, "Loading Troupe MCP…"));
+    assert!(says(&rt, "Loading Trellis MCP…"));
     assert_eq!(
         sent(&rt).last().map(|(p, _)| p.as_str()),
         Some("/host/troupe-mcp")
@@ -78,10 +78,10 @@ fn reply(rt: &mut rune::Runtime<crate::State>, tag: McpFetch, value: Value) {
 fn off_by_default_and_the_switch_turns_it_on() {
     let mut rt = open_page();
     answer(&mut rt, status(false, true, true, false));
-    assert!(says(&rt, "Let other AI apps use Troupe"));
-    assert!(says(&rt, "Turn on Troupe MCP, then connect an AI."));
+    assert!(says(&rt, "Let other AI apps use Trellis"));
+    assert!(says(&rt, "Turn on Trellis MCP, then connect an AI."));
     assert!(says(&rt, "Off"));
-    assert!(says(&rt, "Turn on Troupe MCP to get the prompt for your AI."));
+    assert!(says(&rt, "Turn on Trellis MCP to get the prompt for your AI."));
     assert!(!says(&rt, "Connect yourself"), "no prompt while off");
     tap(&mut rt, "setting-troupe-mcp-enabled-switch");
     assert_eq!(
@@ -216,7 +216,7 @@ fn settings_the_host_could_not_save_offer_save_again() {
     let mut unsaved = status(true, true, true, false);
     unsaved["notSaved"] = json!("disk full");
     answer(&mut rt, unsaved);
-    assert!(says(&rt, "were not saved, so they reset when Troupe restarts: disk full"));
+    assert!(says(&rt, "were not saved, so they reset when Trellis restarts: disk full"));
     tap(&mut rt, "troupe-mcp-save-again");
     assert_eq!(
         sent(&rt).last(),
@@ -252,12 +252,12 @@ fn a_failed_read_offers_try_again() {
         latest(&rt),
         Err(HttpError::Refused {
             code: "CAPABILITY_UNAVAILABLE".into(),
-            message: "Troupe MCP is not available on this host.".into(),
+            message: "Trellis MCP is not available on this host.".into(),
             status: 200,
         }),
     );
     redraw(&mut rt);
-    assert!(says(&rt, "Troupe MCP is not available on this host."));
+    assert!(says(&rt, "Trellis MCP is not available on this host."));
     assert!(present(&rt, "troupe-mcp-retry"));
     tap(&mut rt, "troupe-mcp-retry");
     assert_eq!(

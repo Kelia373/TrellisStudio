@@ -1,4 +1,4 @@
-//! Troupe's node canvas for the Rune client, standing in for React Flow and dagre in the
+//! Trellis's node canvas for the Rune client, standing in for React Flow and dagre in the
 //! automation editor.
 //!
 //! - [`layout`]: where nodes sit; saved positions are kept exactly, the rest are laid out in

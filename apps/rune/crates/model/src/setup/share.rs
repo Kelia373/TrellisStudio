@@ -15,8 +15,8 @@ pub enum Share {
 }
 
 pub const LOOPBACK_ONLY: &str = "This server is bound to localhost only (127.0.0.1), so other devices cannot reach it. Switch to all interfaces (0.0.0.0) in Server settings to connect from a phone.";
-pub const NO_LAN_ADDRESS: &str = "Could not detect a LAN IP address for this server. Open Troupe using its network address or run `troupe-server qr --host <ip>` on the host.";
-pub const NO_CONFIG: &str = "Open Troupe using this server’s network address or run `troupe-server qr` on the host to generate a phone-scannable QR code.";
+pub const NO_LAN_ADDRESS: &str = "Could not detect a LAN IP address for this server. Open Trellis using its network address or run `troupe-server qr --host <ip>` on the host.";
+pub const NO_CONFIG: &str = "Open Trellis using this server’s network address or run `troupe-server qr` on the host to generate a phone-scannable QR code.";
 
 /// The panel's trust warning when the link carries a token.
 #[must_use]

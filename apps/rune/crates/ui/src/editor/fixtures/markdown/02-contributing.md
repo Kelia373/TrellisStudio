@@ -1,6 +1,6 @@
-# Contributing to Troupe
+# Contributing to Trellis
 
-Thank you for your interest in contributing to Troupe! This document provides guidelines and instructions for contributing.
+Thank you for your interest in contributing to Trellis! This document provides guidelines and instructions for contributing.
 
 ## Code of Conduct
 

@@ -120,7 +120,7 @@ fn ready<P: serde::de::DeserializeOwned>(s: &State, t: &Tokens, which: Which) ->
         Resource::Loading => Err(pv::loading(t, LOADING)),
         Resource::Error(f) => Err(pv::failure(t, "comu-error", &model::settings::comu::describe(f))),
         Resource::Ready(policy) => serde_json::from_value(policy.clone())
-            .map_err(|_| pv::failure(t, "comu-error", "Troupe could not read the Computer Use rules this host sent.")),
+            .map_err(|_| pv::failure(t, "comu-error", "Trellis could not read the Computer Use rules this host sent.")),
     }
 }
 
@@ -194,7 +194,7 @@ pub fn app_page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
         out.push(pv::failure(t, "comu-switch-error", error));
     }
     out.push(described(t, "comu-general", "General", "", vec![], vec![card(t, "comu-general-card", vec![
-        pv::switch(t, k, w, "settings-comu-enabled", "Enable Computer Use (Troupe Comu)", "Let agents inspect and operate native desktop apps on this machine using the comu_* tools. Troupe itself is always off-limits.", policy.enabled, locked, |enabled| json!({ "op": "set_enabled", "enabled": enabled })),
+        pv::switch(t, k, w, "settings-comu-enabled", "Enable Computer Use (Trellis Comu)", "Let agents inspect and operate native desktop apps on this machine using the comu_* tools. Trellis itself is always off-limits.", policy.enabled, locked, |enabled| json!({ "op": "set_enabled", "enabled": enabled })),
         pv::switch(t, k, w, "settings-comu-cursor", "Show virtual agent cursor", "Draw a click-through agent cursor badge over target windows while an agent clicks, drags, or types.", policy.cursor_enabled, locked || !policy.enabled, |enabled| json!({ "op": "set_cursor_enabled", "enabled": enabled })),
         pv::switch(t, k, w, "settings-comu-screen-indicator", "Show screen-edge indicator", "Glow around every screen edge, with a label naming the agent, while an agent uses this computer.", policy.screen_indicator_enabled, locked || !policy.enabled, |enabled| json!({ "op": "set_screen_indicator_enabled", "enabled": enabled })),
     ])]));
@@ -251,7 +251,7 @@ pub fn app_page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
         APP_ALLOW,
         APP_DRAFT,
         "Allowed apps in every project",
-        "Agents operate these apps without asking across all projects. Troupe itself can never be added.",
+        "Agents operate these apps without asking across all projects. Trellis itself can never be added.",
         &policy.allowed_apps,
         locked,
         phone,

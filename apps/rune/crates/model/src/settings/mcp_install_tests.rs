@@ -30,11 +30,11 @@ fn failures_and_probes_read_as_react_words_them() {
     assert!(!Failure::Host("MCP_CATALOG_NOT_FOUND".into()).can_start_over());
     assert!(Failure::Host("MCP_PLAN_EXPIRED".into()).can_start_over());
     assert_eq!(Failure::Host("MCP_PLAN_LIMIT".into()).text(), "Too many installs are waiting for approval. Close the others, then start over.");
-    assert_eq!(Failure::Host("weird".into()).text(), "Troupe couldn't install this server. Try again.");
+    assert_eq!(Failure::Host("weird".into()).text(), "Trellis couldn't install this server. Try again.");
     assert_eq!(Probe::read(Some("connected"), 1, None, true).text(), "It responds and offers 1 tool.");
     assert_eq!(Probe::read(Some("authRequired"), 0, None, false), Probe::SignInRequired);
-    assert_eq!(Probe::read(Some("authRequired"), 0, Some("401"), true).text(), "Troupe couldn't reach it yet: 401");
-    assert_eq!(Probe::read(None, 0, None, true).text(), "Troupe couldn't reach it yet. Check it in the MCP servers list.");
+    assert_eq!(Probe::read(Some("authRequired"), 0, Some("401"), true).text(), "Trellis couldn't reach it yet: 401");
+    assert_eq!(Probe::read(None, 0, None, true).text(), "Trellis couldn't reach it yet. Check it in the MCP servers list.");
 }
 
 #[test]

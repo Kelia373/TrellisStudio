@@ -210,7 +210,7 @@ fn new_button(s: &State, t: &'static Tokens) -> El {
 }
 
 /// `MobileChatShell`'s `headerTitle`: a chat shows its own title ("Agent Chat" before it has
-/// one), a file its name; everything else still reads "Troupe".
+/// one), a file its name; everything else still reads "Trellis".
 fn header_title(s: &State) -> String {
     if let Some(tab) = s.quick_chat_tab() {
         return crate::chat_view::tab_title(s, &tab).unwrap_or_else(|| "Agent Chat".to_owned());
@@ -232,7 +232,7 @@ fn header_title(s: &State) -> String {
         model::workspace::Reply::Tab(Some(model::workspace::Tab::Canvas { doc_path, .. })) => {
             doc_path.rsplit(['/', '\\']).next().unwrap_or(&doc_path).to_owned()
         }
-        _ => "Troupe".to_owned(),
+        _ => "Trellis".to_owned(),
     }
 }
 
@@ -257,7 +257,7 @@ fn drawer(s: &State, t: &'static Tokens) -> El {
     let project = s.active_project();
     let name = project
         .map(|p| p.name.clone())
-        .unwrap_or_else(|| "Troupe".to_owned());
+        .unwrap_or_else(|| "Trellis".to_owned());
     let badge = project.map_or_else(el, |p| crate::project_icons::view(s, t, p, 20.0));
     // `DrawerProjectRow`: the isolation detail, none for a non-git project.
     let detail = project.and_then(|_| place(s, true).isolation.detail());
@@ -606,7 +606,7 @@ fn more_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec
         s.close(MORE);
         s.open_bug_report();
     }));
-    let mut more = sheet(MORE, "Troupe".to_owned(), s).child(stack(rows, 0.0));
+    let mut more = sheet(MORE, "Trellis".to_owned(), s).child(stack(rows, 0.0));
     if let Some(close) = close_row(s, t) {
         more = more.child(el().w_full().h(0.5).fill(t.colors.border).my(4.0)).child(close);
     }

@@ -25,7 +25,7 @@ fn main() {
         std::process::exit(termul_manager_lib::host_mcp::child::run());
     }
 
-    // `~/.troupe/bin/troupe mcp` runs this binary as the Troupe MCP helper: an
+    // `~/.troupe/bin/troupe mcp` runs this binary as the Trellis MCP helper: an
     // MCP server over stdio that relays to the running app's local `/mcp`.
     // Branch before any Tauri/log setup, like the plan-server child.
     let args: Vec<String> = std::env::args().collect();

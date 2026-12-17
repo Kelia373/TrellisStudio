@@ -257,7 +257,7 @@ pub fn prepare() -> Result<(), String> {
     };
     let exe = target.classic.target().map_err(|why| {
         log::warn!("[switch-back] nothing to start, Rune stays open: {why}");
-        format!("{why}. Start Troupe from its installed app instead.")
+        format!("{why}. Start Trellis from its installed app instead.")
     })?;
     write_react(&target.data_dir).map_err(|e| format!("cannot save the choice: {e}"))?;
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {

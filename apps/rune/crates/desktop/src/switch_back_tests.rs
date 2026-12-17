@@ -26,7 +26,7 @@ fn switch_back_writes_react_and_launches_the_classic_exe() {
         r#"{"client":"rune","runeVersion":"0.6.117","failedStarts":1}"#,
     )
     .unwrap();
-    let classic = data.join("Troupe");
+    let classic = data.join("Trellis");
     std::fs::write(&classic, "").unwrap();
     assert!(install(&data, Some(plain(&classic))));
 
@@ -88,8 +88,8 @@ fn switch_back_starts_from_a_missing_or_broken_file() {
 fn switch_back_needs_an_absolute_classic_exe() {
     assert_eq!(classic_exe(|_| None), None);
     assert_eq!(classic_exe(|_| Some("  ".into())), None);
-    assert_eq!(classic_exe(|_| Some("Troupe".into())), None);
-    let abs = std::env::temp_dir().join("Troupe");
+    assert_eq!(classic_exe(|_| Some("Trellis".into())), None);
+    let abs = std::env::temp_dir().join("Trellis");
     let classic = classic_exe(|_| Some(abs.display().to_string())).unwrap();
     assert_eq!(classic.exe, abs);
 }

@@ -1,5 +1,5 @@
 /**
- * Settings → Troupe MCP state: the host's status, refreshed while the page is
+ * Settings → Trellis MCP state: the host's status, refreshed while the page is
  * open so new connections and calls show up, and the changes the page makes.
  */
 

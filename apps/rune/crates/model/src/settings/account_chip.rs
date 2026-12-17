@@ -367,7 +367,7 @@ pub fn chat_switch_toast(outcome: ChatSwitch, target: Option<&str>) -> Option<(T
         ChatSwitch::Lost => (
             ToastLevel::Info,
             "The account of this chat already changed".to_owned(),
-            Some("Troupe or another device switched it first.".to_owned()),
+            Some("Trellis or another device switched it first.".to_owned()),
         ),
         ChatSwitch::Pending => (ToastLevel::Info, format!("This chat moves to {to} when its reply ends"), None),
         ChatSwitch::Failed => (

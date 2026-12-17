@@ -3,7 +3,7 @@ name = "troupe-term"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
-description = "Troupe's terminal cell model for the Rune client: a VT parser feeding xterm.js-compatible cells, scrollback and modes. No UI and no I/O."
+description = "Trellis's terminal cell model for the Rune client: a VT parser feeding xterm.js-compatible cells, scrollback and modes. No UI and no I/O."
 
 [dependencies]
 regex-lite = "0.1"

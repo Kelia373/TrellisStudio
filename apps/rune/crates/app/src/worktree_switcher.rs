@@ -112,7 +112,7 @@ impl State {
             Some(wc::ActiveCopy::Resolved(path)) => Ok(Some(path)),
             Some(wc::ActiveCopy::Unresolved) => {
                 log::warn!("[worktrees] {action} refused: the working copy is no longer listed");
-                self.toast_error("This worktree is no longer available", &format!("{action} is blocked while Troupe refreshes the worktree list."));
+                self.toast_error("This worktree is no longer available", &format!("{action} is blocked while Trellis refreshes the worktree list."));
                 Err(())
             }
             None => Ok(None),

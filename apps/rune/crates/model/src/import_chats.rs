@@ -128,7 +128,7 @@ pub fn title(config_name: Option<&str>) -> String {
 
 /// The dialog's description.
 pub fn description(agent_name: &str) -> String {
-    format!("Bring in chats from {agent_name} sessions you ran outside Troupe. You can continue them here afterwards.")
+    format!("Bring in chats from {agent_name} sessions you ran outside Trellis. You can continue them here afterwards.")
 }
 
 /// The configured agent the dialog reads: the user's pick, else Claude, else the

@@ -1,5 +1,5 @@
-//! Which AI apps use Troupe MCP, and what they did: the list Settings →
-//! Troupe MCP shows so the user always sees who drives their Troupe.
+//! Which AI apps use Trellis MCP, and what they did: the list Settings →
+//! Trellis MCP shows so the user always sees who drives their Trellis.
 //!
 //! An app is known by the name it sends (`clientInfo`: per request under
 //! protocol 2026-07-28, from `initialize` in older session-based versions),
@@ -302,7 +302,7 @@ impl Registry {
     }
 
     /// Take an app off the list with its activity. Returns whether it was
-    /// there. It comes back on its next call: only turning Troupe MCP off
+    /// there. It comes back on its next call: only turning Trellis MCP off
     /// stops an app.
     pub fn forget(&self, id: &str) -> bool {
         let mut inner = self.inner.lock();

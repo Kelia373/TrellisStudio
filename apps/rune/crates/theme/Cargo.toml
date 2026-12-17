@@ -3,7 +3,7 @@ name = "theme"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
-description = "Troupe's bundled themes, fonts and icons as data for the Rune client."
+description = "Trellis's bundled themes, fonts and icons as data for the Rune client."
 
 [dependencies]
 rune = { workspace = true }

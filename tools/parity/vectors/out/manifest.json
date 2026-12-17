@@ -175,7 +175,7 @@
     "app-settings": {
       "sources": {
         "src/renderer/stores/app-settings-store.ts": "73d94eff99c05346ac36ea75dd0e9d1c709933d6",
-        "src/renderer/hooks/use-app-settings.ts": "fb32c1887c7de7248e2ab97787e45b0faef9c474",
+        "src/renderer/hooks/use-app-settings.ts": "c4e4cb076a42d20eb8866532d33dc879329f7cde",
         "src/renderer/types/settings.ts": "7eece05a1b83881bbc77733a153812c6d8c10753",
         "src/renderer/lib/terminal-profiles.ts": "1cec5dfe62d3e4be0c3c7174ff19b98559567799",
         "src/renderer/lib/themes/theme-appearance.ts": "e5cc2d761062a7a057a2e0847aef9797c9ea83cf"
@@ -195,7 +195,7 @@
     },
     "settings-routes": {
       "sources": {
-        "src/renderer/lib/acp-transport/ws-transport.ts": "0700707147406fde96abc76dd2a8c32ddebd9303",
+        "src/renderer/lib/acp-transport/ws-transport.ts": "661842afffdd5c872f3dfaa439cde0e4429881e2",
         "src/renderer/lib/ipc/http.ts": "b565af78afbf93a5f85e2f180fa891fda0da6e33"
       },
       "vectors": [
@@ -209,7 +209,7 @@
         "src/renderer/components/CommandPalette.tsx": "c086da753d90f93fcdb4a05cb019a2033cb0ef49",
         "src/renderer/components/CommandPaletteChats.tsx": "eeaa880ed8adb4b900e539e3ac002c68ef1deb85",
         "src/renderer/components/CommandPaletteQuickChats.tsx": "ec72d6b31d2162d9a558068bc85b361c874cd80e",
-        "src/renderer/components/shell/chat-cards.ts": "455cb3c05413996857d40755d10825fabbb764bc"
+        "src/renderer/components/shell/chat-cards.ts": "e7113784ba01d7720207628e4d9b6fa088d1065c"
       },
       "vectors": [
         "recent_keeps_five_newest_first",
@@ -246,7 +246,7 @@
         "src/renderer/lib/mcp-server-draft.ts": "f27d1e04c23b685835e071561aff6bc53f997bd9",
         "src/renderer/components/settings/mcp-server-view.ts": "ec9facf5f655b71f2b8a9e6c2af42d1af7c311d9",
         "src/renderer/lib/mcp-catalog-copy.ts": "41cb23093828e3c2f4b1d7849f11a50fd3302b7e",
-        "src/renderer/lib/mcp-json-import.ts": "56003bee079e54465084e2d799cac3df38c6b075",
+        "src/renderer/lib/mcp-json-import.ts": "a78de0aa50f8cc29a789d5809a3fad0ba1befbb5",
         "src/renderer/components/settings/McpInstallForm.tsx": "88478a57885ef71bd11f0b7322b86cc70e066c11",
         "src/renderer/hooks/use-mcp-catalog-install.ts": "7eb3c6c4c97999e5d566edd0cfc56d2753b6850d"
       },

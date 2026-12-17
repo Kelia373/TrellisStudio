@@ -1,5 +1,5 @@
-//! Troupe's tokens on rune-kit's semantic schema. `Kit::from_palette` derives the slots Troupe has
-//! no token for from the theme's canvas, ink and brand fill; every slot Troupe does name takes its
+//! Trellis's tokens on rune-kit's semantic schema. `Kit::from_palette` derives the slots Trellis has
+//! no token for from the theme's canvas, ink and brand fill; every slot Trellis does name takes its
 //! token. The base components (a later unit) refine this against the web client's computed styles.
 
 use std::sync::OnceLock;

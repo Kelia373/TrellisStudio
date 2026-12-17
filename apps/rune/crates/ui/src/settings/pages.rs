@@ -7,7 +7,7 @@
 pub enum Owner {
     /// This client draws it.
     Here,
-    /// A later unit of the Troupe on Rune plan ports it; the page shows a placeholder.
+    /// A later unit of the Trellis on Rune plan ports it; the page shows a placeholder.
     Later(&'static str),
 }
 
@@ -42,7 +42,7 @@ const fn page(
 }
 
 /// The web client's About description: it updates with its server.
-pub const WEB_ABOUT: &str = "This Troupe server, logs for bug reports, and a full reset.";
+pub const WEB_ABOUT: &str = "This Trellis server, logs for bug reports, and a full reset.";
 
 pub const APP_PAGES: [Page; 14] = [
     page(
@@ -50,7 +50,7 @@ pub const APP_PAGES: [Page; 14] = [
         "Preferences",
         None,
         "Sliders",
-        "How Troupe looks, when it notifies you, where links open and how files save.",
+        "How Trellis looks, when it notifies you, where links open and how files save.",
         Owner::Here,
     ),
     page(
@@ -82,7 +82,7 @@ pub const APP_PAGES: [Page; 14] = [
         "Agents",
         Some("Agents"),
         "Bot",
-        "The agents Troupe can start, and how long their chats may run.",
+        "The agents Trellis can start, and how long their chats may run.",
         Owner::Here,
     ),
     page(
@@ -127,10 +127,10 @@ pub const APP_PAGES: [Page; 14] = [
     ),
     page(
         "troupe-mcp",
-        "Troupe MCP",
+        "Trellis MCP",
         Some("App"),
         "Plug",
-        "Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Troupe. See which AI is connected and what it did.",
+        "Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Trellis. See which AI is connected and what it did.",
         Owner::Here,
     ),
     page(

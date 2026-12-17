@@ -631,7 +631,7 @@ fn entry_files(name: &str) -> (String, String) {
          - `SOUL.md` defines your role and how you work.\n\
          - `MEMORY.md` and `memory/<topic>.md` hold your memory.\n\
          - `skills/` holds your skills.\n\
-         - `AGENTS.md`, `CLAUDE.md`, and `bot.json` are maintained automatically by Trellis Studio; do not edit them by hand.\n"
+         - `AGENTS.md`, `CLAUDE.md`, and `bot.json` are maintained automatically by Trellis; do not edit them by hand.\n"
     );
     (agents, "@AGENTS.md\n".to_string())
 }

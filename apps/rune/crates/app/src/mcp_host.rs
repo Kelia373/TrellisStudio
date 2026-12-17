@@ -86,7 +86,7 @@ fn ws_error(e: WsError) -> McpError {
 /// `oauthFailureMessage`.
 pub(crate) fn oauth_failure_message(code: Option<&str>) -> &'static str {
     match code {
-        Some("MCP_UNSAFE_URL") => "This server's sign-in link isn't a secure https link, so Troupe didn't open it.",
+        Some("MCP_UNSAFE_URL") => "This server's sign-in link isn't a secure https link, so Trellis didn't open it.",
         Some("OAUTH_DISCOVERY_FAILED") => "Could not discover OAuth settings for this MCP server. Check the server URL and try again.",
         Some("OAUTH_REGISTRATION_FAILED") => "This MCP server rejected OAuth client registration or does not support dynamic client registration.",
         Some("OAUTH_DENIED") => "Sign-in was cancelled or denied by the authorization server.",

@@ -502,11 +502,11 @@ pub fn describe_failure(failure: &BrowserPolicyFailure) -> String {
                 Some("Use * only as the first part of the host, as in https://*.example.com.")
             }
             "reserved_origin" => {
-                Some("Troupe's own addresses and local-only addresses can't be allowed.")
+                Some("Trellis's own addresses and local-only addresses can't be allowed.")
             }
             "preapproval_not_allowed" => Some("This action can't be pre-approved here."),
             "limit_exceeded" => Some("The list is full. Remove an entry first."),
-            "malformed_operation" => Some("Troupe could not read that change."),
+            "malformed_operation" => Some("Trellis could not read that change."),
             "invalid_project_id" => Some("This project is not available."),
             "app_scope_required" => {
                 Some("This device can only change the rules for its own project.")
@@ -514,7 +514,7 @@ pub fn describe_failure(failure: &BrowserPolicyFailure) -> String {
             "project_scope_mismatch" => Some("This device is connected to a different project."),
             "revision_conflict" => Some("The rules kept changing. Reload and try again."),
             "policy_read_only" => Some(
-                "These rules were saved by a newer version of Troupe, or their file is damaged. You can read them but not change them.",
+                "These rules were saved by a newer version of Trellis, or their file is damaged. You can read them but not change them.",
             ),
             "policy_store_unavailable" => Some("Browser rules aren't available on this host."),
             "profile_engine_unavailable" => {

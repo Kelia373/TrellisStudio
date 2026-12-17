@@ -582,7 +582,7 @@ fn add_dialog(s: &State, t: &'static Tokens, flow: &AddFlow, layer: &mut Vec<El>
     match &flow.step {
         Step::Name => {
             let article = if flow.provider.name().starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
-            body.push(header(t, &format!("Add {article} {} account", flow.provider.name()), "Give it a short name. Troupe shows this name, never the email."));
+            body.push(header(t, &format!("Add {article} {} account", flow.provider.name()), "Give it a short name. Trellis shows this name, never the email."));
             body.push(text("Name").font(sans(12.0, 500.0, 16.0)).color(c.foreground));
             let input = Input::new(&flow.name)
                 .placeholder("e.g. Work")
@@ -617,7 +617,7 @@ fn add_dialog(s: &State, t: &'static Tokens, flow: &AddFlow, layer: &mut Vec<El>
             let signed_in = g.snapshot.as_ref().and_then(|v| v["accounts"].as_array()).is_some_and(|a| a.iter().any(|x| Readiness::of(x, g.usage.get(x["id"].as_str().unwrap_or_default())) == Readiness::Ready));
             if signed_in {
                 let words = format!(
-                    "Troupe does not recommend using many {0} accounts. A separate work account is fine. Using several accounts to get past usage limits can break {1}'s terms and get your accounts suspended.",
+                    "Trellis does not recommend using many {0} accounts. A separate work account is fine. Using several accounts to get past usage limits can break {1}'s terms and get your accounts suspended.",
                     flow.provider.name(),
                     flow.provider.company()
                 );
@@ -673,7 +673,7 @@ fn rename_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
     }
     let busy = ui.rename_busy;
     Dialog::new(RENAME, "Rename account")
-        .description("Troupe shows this name instead of the email address.")
+        .description("Trellis shows this name instead of the email address.")
         .width(420.0)
         .child(body)
         .footer(Button::new("Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(busy).build(t).key("rename-cancel").on_press(|s: &mut State| s.accounts_ui.renaming = None))
@@ -701,7 +701,7 @@ fn commandcode_rename_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>)
     }
     let busy = ui.commandcode_rename_busy;
     Dialog::new("commandcode-rename", "Rename account")
-        .description("Troupe shows this name instead of the email address.")
+        .description("Trellis shows this name instead of the email address.")
         .width(420.0)
         .child(body)
         .footer(Button::new("Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(busy).build(t).key("commandcode-rename-cancel").on_press(|s: &mut State| s.accounts_ui.commandcode_renaming = None))

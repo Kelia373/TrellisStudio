@@ -9,7 +9,7 @@ use crate::CountBadge;
 use crate::skeleton::skeleton;
 use crate::type_::sans;
 
-/// The Troupe brand mark (`TermulMark`), its 569x507 artwork centred in a square box.
+/// The Trellis brand mark (`TermulMark`), its 569x507 artwork centred in a square box.
 pub static TROUPE_MARK: Icon = Icon {
     name: "TroupeMark",
     view: 569.0,
@@ -177,7 +177,7 @@ pub fn launcher_question(t: &Tokens, question: String) -> El {
         .child(
             icon(&TROUPE_MARK, 56.0)
                 .color(t.colors.secondary_foreground)
-                .label("Troupe"),
+                .label("Trellis"),
         )
         .child(
             text(question)

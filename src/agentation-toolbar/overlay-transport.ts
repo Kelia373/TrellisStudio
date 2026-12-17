@@ -1,5 +1,5 @@
 /**
- * Dual-path transport for the injected Troupe annotation overlay.
+ * Dual-path transport for the injected Trellis annotation overlay.
  *
  * - On `http://` pages, tries direct loopback HTTP first and automatically falls
  *   back to the host outbox bridge if CSP/network blocks the fetch.

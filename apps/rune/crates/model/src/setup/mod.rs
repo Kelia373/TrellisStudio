@@ -77,7 +77,7 @@ impl Answers {
 
 /// The Updates select: value, label and the hint under it.
 pub const CHANNELS: [(&str, &str, &str); 3] = [
-    ("none", "Don't check for updates", "Troupe will not look for new versions."),
+    ("none", "Don't check for updates", "Trellis will not look for new versions."),
     ("stable", "Stable", "Recommended — finished, tested releases."),
     ("nightly", "Nightly", "The very latest changes every day — expect breakage."),
 ];

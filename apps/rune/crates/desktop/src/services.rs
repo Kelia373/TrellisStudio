@@ -180,7 +180,7 @@ fn post(title: &str, body: &str, target: Option<String>) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let mut notification = notify_rust::Notification::new();
-        notification.appname("Troupe").summary(title).body(body);
+        notification.appname("Trellis").summary(title).body(body);
         let Some(target) = target else {
             return notification.show().inspect_err(|e| log::warn!("[notify] {e}")).is_ok();
         };
@@ -226,7 +226,7 @@ fn post(title: &str, body: &str, target: Option<String>) -> bool {
         #[cfg(target_os = "windows")]
         {
             static REGISTERED: OnceLock<bool> = OnceLock::new();
-            let identity = rune_notify::Identity::new("com.termul-manager.rune", "Troupe Rune");
+            let identity = rune_notify::Identity::new("com.termul-manager.rune", "Trellis Rune");
             if !*REGISTERED.get_or_init(|| rune_notify::register(&identity).inspect_err(|e| log::warn!("[notify] {e}")).is_ok()) {
                 return false;
             }
@@ -241,7 +241,7 @@ fn post(title: &str, body: &str, target: Option<String>) -> bool {
     }
 }
 
-/// A 32 px tray icon: the Troupe mark's colour as a rounded square.
+/// A 32 px tray icon: the Trellis mark's colour as a rounded square.
 fn icon() -> TrayIcon {
     const SIZE: u32 = 32;
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -258,10 +258,10 @@ fn icon() -> TrayIcon {
 /// The tray: a click or Show brings the window back, Quit ends the app and its server. None
 /// where the platform has no tray (macOS).
 pub fn tray(handle: AppHandle<State>) -> Option<Tray> {
-    let spec = TraySpec::new("troupe-rune", "Troupe", icon()).tooltip("Troupe").menu(vec![
-        TrayItem::action("tray-show", "Show Troupe"),
+    let spec = TraySpec::new("troupe-rune", "Trellis", icon()).tooltip("Trellis").menu(vec![
+        TrayItem::action("tray-show", "Show Trellis"),
         TrayItem::Separator,
-        TrayItem::action("tray-quit", "Quit Troupe"),
+        TrayItem::action("tray-quit", "Quit Trellis"),
     ]);
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { token: Some(token) } => handle.activate(token),

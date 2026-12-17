@@ -1,5 +1,5 @@
 import { toast } from 'sonner'
-import troupeIcon from '@/assets/troupe-app-icon.png'
+import trellisIcon from '@/assets/trellis-app-icon.png'
 import { ExternalLink, RefreshCw } from '@/components/icons'
 import { rowId } from '@/components/settings/row-id'
 import { SETTINGS_CARD_CLASS } from '@/components/settings/SettingsGroup'
@@ -265,7 +265,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
     >
       <div className="flex items-center gap-3 p-4">
         <img
-          src={troupeIcon}
+          src={trellisIcon}
           alt=""
           width={40}
           height={40}
