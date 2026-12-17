@@ -1242,6 +1242,100 @@ describe('failed session lifecycle (story 5)', () => {
     expect(takeAllDroppedLaunchPlaceholders()).toEqual([{ projectId: 'p2', count: 1 }])
   })
 
+  describe('optimistic launch index row', () => {
+    function otherEntry(id: string) {
+      return {
+        id,
+        agentId: 'agent-other',
+        title: 'Other chat',
+        cwd: '/other',
+        projectId: 'p2',
+        createdAt: 1,
+        lastActivityAt: 2,
+        messageCount: 1,
+        status: 'active' as const
+      }
+    }
+
+    it('inserts a sessionIndex row at launch start and removes it on discard', () => {
+      const other = otherEntry('s-other')
+      useAcpStore.setState({ sessionIndex: [other] })
+      const placeholderId = useAcpStore.getState().createLaunchPlaceholder({
+        configId: 'cfg-1',
+        cwd: '/bots/arch',
+        projectId: '',
+        initialUserBlocks: [{ type: 'text', text: 'abcdefghijklmnopqrstuvwxyz\nsecond line' }],
+        botSlug: 'arch',
+        botHome: true
+      })
+
+      const entry = useAcpStore.getState().sessionIndex[0]
+      expect(entry).toMatchObject({
+        id: placeholderId,
+        agentId: '',
+        agentConfigId: 'cfg-1',
+        title: 'abcdefghijklmnopqrstuvwx…',
+        cwd: '/bots/arch',
+        projectId: '',
+        messageCount: 1,
+        status: 'initializing',
+        discovered: false,
+        botSlug: 'arch',
+        botHome: true,
+        botSessionKind: 'chat'
+      })
+      expect(entry.createdAt).toBe(entry.lastActivityAt)
+      expect(useAcpStore.getState().sessionIndex[1]).toEqual(other)
+
+      useAcpStore.getState().discardLaunchPlaceholder(placeholderId)
+      expect(useAcpStore.getState().sessionIndex).toEqual([other])
+    })
+
+    it('replaces the placeholder row in place with the real session and no duplicate', async () => {
+      await useAcpStore
+        .getState()
+        .saveAgentConfig({ id: 'cfg-1', name: 'Gemini', command: 'gemini', args: [], env: {} })
+      const other = otherEntry('s-other')
+      useAcpStore.setState({ sessionIndex: [other] })
+      const placeholderId = useAcpStore.getState().createLaunchPlaceholder({
+        configId: 'cfg-1',
+        cwd: '/work',
+        projectId: 'p1',
+        initialUserBlocks: [{ type: 'text', text: 'hello real' }]
+      })
+      // Simulate a newer row above the placeholder, then finalize: the real
+      // row must land at the placeholder's slot (no jump, no duplicate row).
+      useAcpStore.setState((s) => ({
+        sessionIndex: [otherEntry('s-newer'), ...s.sessionIndex]
+      }))
+      ;(invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+        if (command === 'acp_spawn_agent')
+          return { agentId: 'agent-1', capabilities: {}, authMethods: [] }
+        if (command === 'acp_new_session') return { sessionId: 'sess-real' }
+        if (command === 'acp_send_prompt') return 'end_turn'
+        throw new Error(`unexpected invoke command: ${command}`)
+      })
+
+      const realId = await useAcpStore.getState().finalizeChatLaunch({
+        placeholderId,
+        configId: 'cfg-1',
+        cwd: '/work',
+        projectId: 'p1'
+      })
+
+      expect(realId).toBe('sess-real')
+      const index = useAcpStore.getState().sessionIndex
+      expect(index.map((entry) => entry.id)).toEqual(['s-newer', 'sess-real', 's-other'])
+      expect(index[1]).toMatchObject({
+        id: 'sess-real',
+        agentConfigId: 'cfg-1',
+        title: 'hello real',
+        projectId: 'p1'
+      })
+      expect(index.some((entry) => entry.id === placeholderId)).toBe(false)
+    })
+  })
+
   describe('sends during a launch', () => {
     type SentPrompt = { agentId: string; sessionId: string }
     type SendArgs = SentPrompt & { text?: string; content?: ContentBlock[] }

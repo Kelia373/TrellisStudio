@@ -34,6 +34,38 @@ fn or(value: Option<&Value>, fallback: Value) -> Value {
         .unwrap_or(fallback)
 }
 
+/// The launch prompt's first line, readable and truncated to 24 characters.
+fn launch_title(blocks: &[Value]) -> String {
+    let raw = blocks
+        .iter()
+        .filter_map(|block| {
+            if block.get("type").and_then(Value::as_str) == Some("text") {
+                Some(block.get("text").and_then(Value::as_str).unwrap_or(""))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return "Untitled Chat".into();
+    }
+    let Some(first_line) = raw
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r').trim())
+        .find(|line| !line.is_empty())
+    else {
+        return "Untitled Chat".into();
+    };
+    let characters: Vec<char> = first_line.chars().collect();
+    if characters.len() > 24 {
+        format!("{}…", characters.into_iter().take(24).collect::<String>())
+    } else {
+        first_line.to_owned()
+    }
+}
+
 impl State {
     /// `createLaunchPlaceholder`: an initializing chat with the launch's
     /// first prompt, if any, already shown.
@@ -49,6 +81,7 @@ impl State {
             .cloned()
             .unwrap_or_default();
         let open_turn_id = (!blocks.is_empty()).then(|| env.new_id("turn"));
+        let title = launch_title(&blocks);
         let message = (!blocks.is_empty()).then(|| user_message(blocks, self, env));
         let mut session = Map::new();
         session.insert("id".into(), json!(session_id));
@@ -89,6 +122,51 @@ impl State {
         if let Some(message) = message {
             *messages = vec![message];
         }
+        // Optimistic sidebar row: project and bot sidebars show the chat at
+        // once, before the host session exists.
+        let mut entry = Map::new();
+        entry.insert("id".into(), json!(session_id));
+        entry.insert("agentId".into(), json!(""));
+        if let Some(config_id) = launch.get("configId") {
+            entry.insert("agentConfigId".into(), config_id.clone());
+        }
+        entry.insert("title".into(), json!(title));
+        for key in ["cwd", "projectId"] {
+            if let Some(value) = launch.get(key) {
+                entry.insert(key.into(), value.clone());
+            }
+        }
+        entry.insert("createdAt".into(), json!(env.now));
+        entry.insert("lastActivityAt".into(), json!(env.now));
+        entry.insert(
+            "messageCount".into(),
+            json!(if self.messages.get(&session_id).is_some_and(|list| !list.is_empty()) {
+                1
+            } else {
+                0
+            }),
+        );
+        entry.insert("status".into(), json!("initializing"));
+        entry.insert("discovered".into(), json!(false));
+        entry.insert("botSessionKind".into(), json!("chat"));
+        for key in ["worktreePath", "worktreeBranch"] {
+            if let Some(value) = launch.get(key) {
+                entry.insert(key.into(), value.clone());
+            }
+        }
+        if launch.get("kind") == Some(&json!("quick")) {
+            entry.insert("kind".into(), json!("quick"));
+        }
+        if let Some(slug) = launch.get("botSlug") {
+            entry.insert("botSlug".into(), slug.clone());
+        }
+        if launch.get("botHome") == Some(&json!(true)) {
+            entry.insert("botHome".into(), json!(true));
+        }
+        self.session_index.retain(|existing| {
+            existing.get("id").and_then(Value::as_str) != Some(session_id.as_str())
+        });
+        self.session_index.insert(0, entry);
         self.launching_session_ids.insert(session_id, json!(true));
     }
 
@@ -103,6 +181,8 @@ impl State {
         self.messages.remove(session_id);
         self.launching_session_ids.remove(session_id);
         self.prompt_queues.remove(session_id);
+        self.session_index
+            .retain(|entry| entry.get("id").and_then(Value::as_str) != Some(session_id));
         if self.active_session_id.as_deref() == Some(session_id) {
             self.active_session_id = None;
         }

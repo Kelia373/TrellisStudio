@@ -3155,3 +3155,87 @@ describe('AgentChatPanel mobile dock wiring', () => {
     })
   })
 })
+
+describe('AgentChatPanel launch and cold-wake phases', () => {
+  beforeEach(() => {
+    sessionsMapRef.current = {}
+    sessionRef.current = null
+    indexRef.current = []
+    openingRef.current = {}
+    restoringRef.current = {}
+    launchingRef.current = {}
+    messagesRef.current = []
+    toolCallsRef.current = {}
+    errorNoticePropsRef.current = null
+    chatInputBarPropsRef.current = []
+    mockOpen.mockReset().mockResolvedValue(undefined)
+    mockSendPrompt.mockReset().mockResolvedValue(undefined)
+    mockSendPromptBlocks.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('shows Starting engine → Applying model → Thinking during a launch', () => {
+    sessionRef.current = mockAcpSession({
+      id: 's-launch',
+      agentId: '',
+      cwd: '/w',
+      status: 'initializing',
+      activeTurn: true
+    })
+    launchingRef.current = { 's-launch': true }
+    messagesRef.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }]
+    const { rerender } = render(<AgentChatPanel sessionId="s-launch" isVisible />)
+    expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Starting engine…')
+
+    // The real agent exists but pending options are still being applied.
+    sessionRef.current = mockAcpSession({
+      id: 's-launch',
+      agentId: 'agent-1',
+      cwd: '/w',
+      status: 'initializing',
+      activeTurn: true
+    })
+    rerender(<AgentChatPanel sessionId="s-launch" isVisible />)
+    expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Applying model…')
+
+    // Options applied: the pending turn is live, no agent output yet.
+    launchingRef.current = {}
+    sessionRef.current = mockAcpSession({
+      id: 's-launch',
+      agentId: 'agent-1',
+      cwd: '/w',
+      status: 'active',
+      activeTurn: true,
+      openTurnId: 'turn-1'
+    })
+    rerender(<AgentChatPanel sessionId="s-launch" isVisible />)
+    expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Thinking…')
+  })
+
+  it('shows Starting engine then Thinking while a cold deferredWake chat wakes', () => {
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      agentId: 'agent-1',
+      cwd: '/w',
+      status: 'closed',
+      deferredWake: true
+    })
+    indexRef.current = [{ id: 's1' }]
+    openingRef.current = { s1: true }
+    messagesRef.current = [{ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'old' }] }]
+    const { rerender } = render(<AgentChatPanel sessionId="s1" isVisible />)
+    expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Starting engine…')
+
+    openingRef.current = {}
+    sessionRef.current = mockAcpSession({
+      id: 's1',
+      agentId: 'agent-1',
+      cwd: '/w',
+      status: 'active',
+      activeTurn: true,
+      openTurnId: 'turn-1',
+      deferredWake: true
+    })
+    rerender(<AgentChatPanel sessionId="s1" isVisible />)
+    expect(screen.getByTestId('chat-phase-status')).toHaveTextContent('Thinking…')
+  })
+})

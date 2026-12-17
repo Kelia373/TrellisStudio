@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from 'react'
+import { lazy, Suspense, startTransition, useEffect, useMemo, useState } from 'react'
 import { BotChatsPanel } from '@/components/bots/BotChatsPanel'
 import { BotConnectorsPanel } from '@/components/bots/BotConnectorsPanel'
 import { BotHomePanel } from '@/components/bots/BotHomePanel'
@@ -40,7 +40,15 @@ interface SidePanelColumnProps {
  * never in SSH mode.
  */
 export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.JSX.Element {
-  const projectId = activeProject.id
+  // The right panel is off the first screen: commit workspace switches on the
+  // urgent main-canvas path first and let this panel's state update in a
+  // transition, so switching projects / bots / groups stays responsive.
+  const [panelProject, setPanelProject] = useState(activeProject)
+  useEffect(() => {
+    if (panelProject === activeProject) return
+    startTransition(() => setPanelProject(activeProject))
+  }, [activeProject, panelProject])
+  const projectId = panelProject.id
   const target = parseWorkspaceTarget(projectId)
   const botSlug = target.kind === 'bot' ? target.slug : null
   const groupId = target.kind === 'group' ? target.groupId : null
@@ -54,8 +62,11 @@ export function SidePanelColumn({ activeProject }: SidePanelColumnProps): React.
   )
   const selectGroupProject = useBotGroupsStore((state) => state.selectGroupProject)
   const projects = useProjects()
-  const capabilities = resolveWorkspaceCapabilities(target, { project: activeProject, group })
-  const { cwd } = useColumnWorkingCopy(activeProject)
+  const capabilities = resolveWorkspaceCapabilities(target, {
+    project: panelProject,
+    group
+  })
+  const { cwd } = useColumnWorkingCopy(panelProject)
   // A view that does not exist in this workspace (Git/GitHub in a bot, or a
   // bot-only view in a project) resolves to Explorer instead of a blank panel.
   const selected = useColumnTab(projectId)

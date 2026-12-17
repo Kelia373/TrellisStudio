@@ -709,6 +709,18 @@ describe('composer option fidelity', () => {
       expect(toastError).not.toHaveBeenCalled()
     })
 
+    it('skips setMode when a mode-category config option already shows the requested mode', async () => {
+      seedOptionsSession('s1', 'agent-1', {
+        modes: null,
+        configOptions: [makeConfigOption('permission', 'default', ['default', 'bypass'], 'mode')]
+      })
+      await useAcpStore.getState().applyPendingLauncherOptions('s1', {
+        modeId: 'default',
+        configValues: {}
+      })
+      expect(invokeCallsFor('acp_set_mode')).toEqual([])
+    })
+
     it('isolates per-option failures: one rejected pick does not abort the rest', async () => {
       seedOptionsSession('s1', 'agent-1', {
         modes: { currentModeId: 'agent', availableModes: [makeMode('agent'), makeMode('plan')] },

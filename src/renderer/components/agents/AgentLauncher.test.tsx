@@ -4130,6 +4130,207 @@ describe('AgentLauncher worktree isolation', () => {
   })
 })
 
+describe('AgentLauncher bot binding first frame', () => {
+  const botTarget = (
+    overrides: {
+      slug?: string
+      name?: string
+      binding?: {
+        kind: 'acp' | 'opencode-api'
+        agentId: string | null
+        providerId: null
+        model: string | null
+        thoughtLevel?: string | null
+      }
+    } = {}
+  ) => ({
+    kind: 'bot' as const,
+    paneId: 'pane1',
+    slug: overrides.slug ?? 'arch',
+    name: overrides.name ?? 'Arch Bot',
+    folderPath: '/bots/arch',
+    home: true,
+    binding: overrides.binding ?? {
+      kind: 'acp' as const,
+      agentId: ACP_CONFIG.id,
+      providerId: null,
+      model: 'claude-sonnet-4',
+      thoughtLevel: 'high'
+    },
+    permissionBias: 'same-as-chat' as const
+  })
+
+  function renderBot(target: ReturnType<typeof botTarget>): ReturnType<typeof render> {
+    return render(
+      <TooltipProvider>
+        <MemoryRouter>
+          <AgentLauncher target={target} />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+  }
+
+  it('paints the bound model and effort synchronously on a cold options cache', () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG, OTHER_ACP_CONFIG]
+    acpStateRef.current.agentOptionsCache = {}
+    renderBot(botTarget())
+
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).toHaveTextContent('claude-sonnet-4')
+    expect(trigger).toHaveTextContent('high')
+    expect(trigger).toHaveAccessibleName(/claude-sonnet-4/)
+    expect(trigger).toHaveAccessibleName(/Claude Agent/)
+    expect(trigger).not.toHaveTextContent('Loading model')
+  })
+
+  it('switches to another bot binding on the very first frame, with no default engine flash', () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG, OTHER_ACP_CONFIG]
+    const { rerender } = renderBot(botTarget())
+    expect(screen.getByTestId('agent-model-selector-trigger')).toHaveTextContent('claude-sonnet-4')
+
+    rerender(
+      <TooltipProvider>
+        <MemoryRouter>
+          <AgentLauncher
+            target={botTarget({
+              slug: 'writer',
+              name: 'Writer Bot',
+              binding: {
+                kind: 'acp',
+                agentId: OTHER_ACP_CONFIG.id,
+                providerId: null,
+                model: 'gpt-5',
+                thoughtLevel: 'low'
+              }
+            })}
+          />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).toHaveTextContent('gpt-5')
+    expect(trigger).toHaveTextContent('low')
+    expect(trigger).toHaveAccessibleName(/OpenCode/)
+    expect(trigger).not.toHaveTextContent('Claude Agent')
+  })
+
+  it('reconciles silently to the real advertised options when the cache lands', () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG]
+    acpStateRef.current.agentOptionsCache = {
+      [ACP_CONFIG.id]: {
+        models: {
+          currentModelId: 'default-model',
+          availableModels: [
+            { modelId: 'default-model', name: 'Default Model' },
+            { modelId: 'claude-sonnet-4', name: 'Claude Sonnet 4' }
+          ]
+        },
+        modes: null,
+        configOptions: [
+          {
+            id: 'thinking',
+            name: 'Thinking',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'low',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' }
+            ]
+          }
+        ],
+        updatedAt: 1
+      }
+    }
+    renderBot(botTarget())
+
+    const trigger = screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger).toHaveTextContent('Claude Sonnet 4')
+    expect(trigger).toHaveTextContent('High')
+  })
+
+  it('restores Bot A bound model and effort after switching to Bot B and back', async () => {
+    acpStateRef.current.agentConfigs = [ACP_CONFIG, OTHER_ACP_CONFIG]
+    acpStateRef.current.agentOptionsCache = {
+      [ACP_CONFIG.id]: {
+        models: null,
+        modes: null,
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'default-model',
+            options: [
+              { value: 'default-model', name: 'Default Model' },
+              { value: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
+              { value: 'claude-haiku-4', name: 'Claude Haiku 4' }
+            ]
+          },
+          {
+            id: 'thinking',
+            name: 'Thinking',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'low',
+            options: [
+              { value: 'low', name: 'Low' },
+              { value: 'high', name: 'High' }
+            ]
+          }
+        ],
+        updatedAt: 1
+      }
+    }
+    const { rerender } = renderBot(botTarget())
+    const trigger = (): HTMLElement => screen.getByTestId('agent-model-selector-trigger')
+    expect(trigger()).toHaveTextContent('Claude Sonnet 4')
+    expect(trigger()).toHaveTextContent('High')
+
+    fireEvent.click(trigger())
+    clickMenuOption('Claude Haiku 4')
+    await waitFor(() => expect(trigger()).toHaveTextContent('Claude Haiku 4'))
+    fireEvent.keyDown(screen.getByLabelText('Search models and agents'), { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-model-selector-panel')).not.toBeInTheDocument()
+    })
+
+    rerender(
+      <TooltipProvider>
+        <MemoryRouter>
+          <AgentLauncher
+            target={botTarget({
+              slug: 'writer',
+              name: 'Writer Bot',
+              binding: {
+                kind: 'acp',
+                agentId: OTHER_ACP_CONFIG.id,
+                providerId: null,
+                model: 'gpt-5',
+                thoughtLevel: 'low'
+              }
+            })}
+          />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+    expect(trigger()).toHaveTextContent('gpt-5')
+    expect(trigger()).toHaveTextContent('low')
+
+    rerender(
+      <TooltipProvider>
+        <MemoryRouter>
+          <AgentLauncher target={botTarget()} />
+        </MemoryRouter>
+      </TooltipProvider>
+    )
+    expect(trigger()).toHaveTextContent('Claude Sonnet 4')
+    expect(trigger()).toHaveTextContent('High')
+  })
+})
+
 describe('AgentLauncher placeholder', () => {
   it('shows no starter chips under the composer (Paper start screen)', async () => {
     renderLauncher()

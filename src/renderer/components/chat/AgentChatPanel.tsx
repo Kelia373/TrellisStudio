@@ -59,12 +59,14 @@ import { BrowserConsentCard } from './BrowserConsentCard'
 import { ChatEmptyState } from './ChatEmptyState'
 import { ChatErrorNotice } from './ChatErrorNotice'
 import { ChatInputBar } from './ChatInputBar'
+import { ChatPhaseStatus, useChatPhase } from './ChatPhaseStatus'
 import { ChatStartContextRow } from './ChatStartContextRow'
 import { CHAT_GUTTER_X, COMPOSER_CARD_CLASS, STATUS_RAIL_GUTTER_X } from './chat-layout'
 import {
   ChatTimelineView,
   LiveChatStatusChips,
   LiveSubagentSurface,
+  useChatHasAgentOutput,
   useChatTimelineEmpty,
   useLastUserBlocks
 } from './chat-live-sections'
@@ -741,6 +743,17 @@ export function AgentChatPanel({
   // Agent work outside a prompt turn (a turn Claude Code started itself after a
   // background task finished) shows the same cue, Stop and queue as a turn.
   const showRunningIndicator = sessionTurnBusy(session ?? undefined)
+  // Lightweight first-response phases under the transcript during a launch or
+  // a cold history wake, so waiting never reads as a stalled app.
+  const hasAgentOutput = useChatHasAgentOutput(sessionId, isVisible)
+  const chatPhase = useChatPhase({
+    session,
+    isLaunchingSession,
+    isOpeningHistory,
+    autoResumeActive,
+    running: showRunningIndicator,
+    hasAgentOutput
+  })
   // Same rule as ChatMessageList's empty state.
   const isEmptyChat =
     useChatTimelineEmpty(sessionId, isVisible, session?.worktreeProgressId) && !showRunningIndicator
@@ -1054,6 +1067,13 @@ export function AgentChatPanel({
           />
         </SkillFilesProvider>
       </ChatTimelineStage>
+      {chatPhase && (
+        <div className={`${CHAT_GUTTER_X} pb-1 pt-1`}>
+          <div className="chat-column">
+            <ChatPhaseStatus phase={chatPhase} />
+          </div>
+        </div>
+      )}
       <ReloadChatConfirmDialog sessionId={sessionId} />
       {showPromptReconcile && promptCommand && session.activeTurn && (
         // AD-6: the host has not yet confirmed the last prompt (the connection

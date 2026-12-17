@@ -215,6 +215,9 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'The agent did not answer in time. Check that it is installed and signed in, then try again.':
     'Agent 未能及时响应。请检查它是否已安装并完成登录，然后重试。',
   'Starting…': '正在开始…',
+  'Starting engine…': '正在启动引擎…',
+  'Applying model…': '正在应用模型…',
+  'Thinking…': '思考中…',
   'Needs you': '需要你处理',
   'Nothing needs you right now.': '目前没有需要你处理的事项。',
   'Items waiting on your decision will show up here.': '等待你决定的事项会显示在这里。',
