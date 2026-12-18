@@ -16,7 +16,7 @@ Trellis is a free, open-source desktop app for AI coding agents, based on [Troup
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
-[Download for Windows x64](https://github.com/Kelia373/TrellisStudio/releases/latest) · [Getting Started](#-getting-started) · [Features](#-features) · [Documentation](#-documentation) · [Contributing](CONTRIBUTING.md) · [Report Bug](https://github.com/gnoviawan/troupe/issues/new?template=bug_report.md) · [Request Feature](https://github.com/gnoviawan/troupe/issues/new?template=feature_request.md)
+[Download for Windows x64](https://github.com/Kelia373/TrellisStudio/releases/latest) · [Getting Started](#-getting-started) · [Features](#-features) · [Documentation](#-documentation) · [Contributing](CONTRIBUTING.md) · [Report a Bug or Request a Feature](https://github.com/Kelia373/TrellisStudio/issues/new/choose)
 
 </div>
 
@@ -241,8 +241,8 @@ rustc --version && cargo --version
 
 ```bash
 # Clone the repository
-git clone https://github.com/gnoviawan/troupe.git
-cd troupe
+git clone https://github.com/Kelia373/TrellisStudio.git
+cd TrellisStudio
 
 # Install dependencies
 bun install
