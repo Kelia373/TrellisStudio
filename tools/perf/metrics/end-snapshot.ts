@@ -18,7 +18,7 @@ import type { EndSnapshot, ProcessRole } from '../types.ts'
 
 const execFileAsync = promisify(execFile)
 
-const DEV_IDENTIFIER = 'com.termul-manager.app.dev'
+const DEV_IDENTIFIER = 'com.trellis-studio.app.dev'
 
 interface TreeProcess {
   pid: number

@@ -208,17 +208,14 @@ fn termul_server_log_path() -> Option<PathBuf> {
         .map(|cfg| cfg.service_account_state_dir().join(SERVER_LOG_FILE_NAME))
 }
 
-/// Desktop shared-live: the Tauri `app_log_dir` layout for the app
-/// identifier `com.trellis-studio.app` (`tauri.conf.json`) — the same paths
-/// the GitHub issue template prints. Selected when
-/// `shared_live_writes_denied` marks this process as a desktop-hosted
-/// shared-live server.
+/// Desktop shared-live: the Tauri `app_log_dir` layout for this build's app
+/// identifier (`com.trellis-studio.app` release, `.dev` for dev).
 #[cfg(target_os = "macos")]
 fn desktop_log_path() -> Option<PathBuf> {
     std::env::home_dir().map(|home| {
         home.join("Library")
             .join("Logs")
-            .join("com.trellis-studio.app")
+            .join(crate::identity::APP_IDENTIFIER)
             .join("termul.log")
     })
 }
@@ -231,7 +228,7 @@ fn desktop_log_path() -> Option<PathBuf> {
         .filter(|p| !p.as_os_str().is_empty() && p.is_absolute())
         .or_else(|| std::env::home_dir().map(|home| home.join(".local").join("share")));
     data_home.map(|base| {
-        base.join("com.trellis-studio.app")
+        base.join(crate::identity::APP_IDENTIFIER)
             .join("logs")
             .join("termul.log")
     })
@@ -243,7 +240,7 @@ fn desktop_log_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|base| {
-            base.join("com.trellis-studio.app")
+            base.join(crate::identity::APP_IDENTIFIER)
                 .join("logs")
                 .join("termul.log")
         })

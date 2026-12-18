@@ -29,7 +29,7 @@ import { aggregate, type Numbers, summarizeProc } from './stats.ts'
 const TOOLKIT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
 const REPO_ROOT = path.resolve(TOOLKIT_ROOT, '..', '..')
 
-const IDENTIFIER = 'com.termul-manager.app.dev'
+const IDENTIFIER = 'com.trellis-studio.app.dev'
 /** Project colour `blue` as the sidebar avatar paints it (measured in Chromium). */
 const AVATAR_RGB = [60, 131, 246]
 const AVATAR_MIN_PIXELS = 100

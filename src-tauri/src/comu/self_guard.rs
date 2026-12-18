@@ -21,6 +21,7 @@ const SELF_IDENTIFIERS: &[&str] = &[
     "trellisstudio",
     "trellisstudio.exe",
     "com.trellis-studio.app",
+    "com.trellis-studio.app.dev",
 ];
 
 fn is_self_name(candidate: &str) -> bool {

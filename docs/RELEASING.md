@@ -1,0 +1,111 @@
+# Trellis 正式版发布流程（Release Runbook）
+
+本文件是今后每个正式版照做的标准流程。当前正式渠道是 **Windows x64**，由 `.github/workflows/release.yml` 在推送 `vX.Y.Z` tag 时构建并发布**非 prerelease** 的 GitHub Release，产出 Windows 安装包、updater 签名（`.sig`）和 `latest.json` / `latest-stable.json`。
+
+## 1. 版本号同步位置清单（发版 PR 内完成）
+
+先确认要发布的版本号 `X.Y.Z`，并在同一个发版 PR 中同步以下位置，不能只改一处：
+
+| 位置 | 字段 / 内容 | 备注 |
+| --- | --- | --- |
+| `package.json` | `"version": "X.Y.Z"` | `scripts/align-version.ts` 强校验 |
+| `src-tauri/Cargo.toml` | `[package]` 下的 `version = "X.Y.Z"` | `scripts/align-version.ts` 强校验 |
+| `src-tauri/tauri.conf.json` | `"version": "X.Y.Z"` | `scripts/align-version.ts` 强校验；`tauri.conf.prod.json` 不覆盖版本 |
+| `src-tauri/Cargo.lock` | `name = "termul-manager"` 对应 `version = "X.Y.Z"` | 运行 `cargo check --manifest-path src-tauri/Cargo.toml` 后随锁文件一起提交 |
+| `CHANGELOG.md` | 将 `## [Unreleased]` 下内容整理为 `## [X.Y.Z] - YYYY-MM-DD` | Release 说明由 `release.yml` 的 git-cliff 从提交历史生成，提交请沿用 conventional commits |
+
+补充：
+
+- 版本号只接受普通 `X.Y.Z`（例如 `0.6.1`、`0.7.0`）；tag 必须写成 `vX.Y.Z`，不能带 `-rc.1`、`-nightly` 或 build metadata；`release.yml` 会拒绝不合法的 tag。
+- 发版 PR 的提交/合并分支必须让三个版本源与 tag 完全一致，否则 `align-version.ts` 会在构建前直接失败。
+- `com.trellis-studio.app` 是安装版 identifier；开发版使用 `src-tauri/tauri.conf.dev.json` 的 `com.trellis-studio.app.dev`，两者数据、日志、单实例锁、端口、MCP helper 和 updater 相互隔离（详见第 5 节）。**不要把开发版 identifier 改回旧的值，也不需要数据迁移。**
+- 图标、用户可见文案、许可证等改动不进版本同步清单，但发版 PR 必须包含本版全部改动并通过门禁。
+
+## 2. 发版 PR
+
+1. 从最新 `main` 切出 `release/vX.Y.Z`（或沿用已确认的预览分支，如本次 `feat/release-v0.6.1-win-preview`），提交上述版本同步与发布说明。
+2. 开 PR 到 `main`，按仓库 PR 模板写清「用户可见变化、证据、未跑检查、边界风险」；标题用 conventional commits。
+3. 跑齐并等待必需检查：`bun run typecheck`、`bun run test`、Rust `cargo clippy --all-targets -- -D warnings` / `cargo test` / Windows smoke、Rune 检查、`Store vectors are current`、secret scan、PR metadata 等。
+4. 请「架构Bot」/主人完成合并前审查，确认后再合并；**不要提前打 tag**。仓库 `main` 有线性历史要求，使用仓库策略允许的合并方式（通常 Squash and merge），不要直接向 `main` 提交。
+
+## 3. 合并 `main` 后打 tag
+
+只有发版 PR 已合并进 `main` 后才能打 tag：
+
+```powershell
+git checkout main
+git pull --ff-only origin main
+git log -1 --oneline
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+- tag 必须指向刚合并进 `main` 的那次提交，且版本号与三个版本源一致。
+- 推送 tag 后 `.github/workflows/release.yml` 自动开始（触发条件只有 `push: tags: v*`，没有其他分支或 PR 触发）。
+- 一经发布不要移动/删除已发布 tag；失败需要修复后重新走新 tag/新发版 PR，除非主人明确要求并确认。
+
+## 4. `release.yml` 的产出与判定
+
+当前 `release.yml` 只有 Windows x64 构建（`windows-x64` / `x86_64-pc-windows-msvc`），用它发布正式版时流程是：
+
+1. `changelog`：git-cliff 生成 Release 说明，并校验 tag 是纯 `X.Y.Z`。
+2. `create_release`：创建或更新草稿 Release，**`prerelease: false`**（更新和创建两条路径都是 false）。
+3. `mcp-snapshot`：抓取并校验 MCP registry snapshot；远端不可达会让 Release 失败，等远端恢复后重跑失败 job，不能带开发用 fixture 发版。
+4. `build (windows-x64)`：
+   - 运行 `bun scripts/align-version.ts` 校验 `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` 三处版本与 tag 一致；
+   - 先构建 `dist-web/`（内嵌浏览器客户端）和验证 figcraft canvas bundle；
+   - 用 `tauri-action` + `src-tauri/tauri.conf.prod.json` 构建 Windows 安装包；
+   - 需要 secrets：`TAURI_SIGNING_PUBLIC_KEY`、`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；缺失签名会让构建失败；
+   - `prepare-platform-artifacts.mjs` 收集安装包（MSI / NSIS `.exe`）和 updater `.sig` / 平台 manifest。
+5. `publish_release`：校验 `windows-x64` 产物齐全，合并生成 `latest-stable.json` 并复制为 `latest.json`，一次性上传所有 release assets、`latest-stable.json`、`latest.json`，最后把草稿 Release 发布为 **`draft: false, prerelease: false`**。
+
+**为什么必须是 `prerelease: false`：** GitHub 的 `.../releases/latest/download/latest.json` 只解析最新非 prerelease Release；如果 Release 仍是 prerelease，已安装应用的更新检查会 404，收不到更新推送。`src-tauri/tauri.conf.json` 的 updater endpoint 正是 `https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json`。
+
+**其他发布 workflow 的手动边界：**
+
+- `.github/workflows/docker.yml`：已改为仅 `workflow_dispatch`，不在 PR 上跑；Windows x64 正式渠道没有 Linux `troupe-server` 产物，镜像构建会失败。
+- `.github/workflows/publish-aur.yml`：已移除 `push: tags: v*`，仅 `workflow_dispatch`（带 `version` 输入）。
+- `.github/workflows/publish-container-image.yml`：仅由手动 `nightly.yml` 调用或 `workflow_dispatch` 手动触发，tag 发版不调用。
+- `.github/workflows/publish-homebrew.yml`：仅 `workflow_call` / `workflow_dispatch`，`release.yml` 不调用；等 macOS 产物恢复后再手动触发。
+- 今后恢复 Linux/macOS 产物前，不要给这些 workflow 加回 tag 自动触发。
+
+## 5. 开发版与安装版隔离（本机同时使用安装版 + `bun run dev`）
+
+| 项目 | 安装版（GitHub Release） | 开发版（`bun run dev`，debug 构建） |
+| --- | --- | --- |
+| 配置 | `src-tauri/tauri.conf.json` + `tauri.conf.prod.json` | `src-tauri/tauri.conf.dev.json` |
+| identifier | `com.trellis-studio.app` | `com.trellis-studio.app.dev` |
+| productName | `Trellis` | `Trellis Dev` |
+| app_data_dir（Roaming） | `%APPDATA%\com.trellis-studio.app` | `%APPDATA%\com.trellis-studio.app.dev` |
+| logs / local data / OAuth tokens | `%LOCALAPPDATA%\com.trellis-studio.app`（日志 `logs\termul.log`，`mcp-oauth`） | `%LOCALAPPDATA%\com.trellis-studio.app.dev` |
+| 单实例互斥量 | identifier 派生，发布版独立 | identifier 派生，开发版独立 |
+| quick-chats / MCP helper | `%USERPROFILE%\.troupe` | `%USERPROFILE%\.troupe-dev` |
+| 本地 Trellis MCP 监听默认端口 | `47821`（+ 0..9 顺延） | `47921`（+ 0..9 顺延） |
+| Vite dev server | 不使用（内嵌产物） | `http://localhost:5180`（`strictPort`，仅开发版） |
+| 自动更新 | 启用签名 updater | 禁用：debug 构建不注册 updater 插件；前端检测到 `DEV` + Tauri 运行时后跳过启动自动检查、周期检查与手动检查 |
+| 共享实时 web 服务 | 按需启动，`127.0.0.1:0` 临时端口 | 同左，OS 分配临时端口，不抢固定端口 |
+
+说明：
+
+- Tauri 的 `app_data_dir` / `app_log_dir` / `app_cache_dir` 由 identifier 派生；`store.json`、`projects.json`、SQLite（如 annotations.db）、acp-sessions、acp-catalog、acp-registry-binaries、mcp-catalog、browser-policy、comu policy、automations、bots、secrets 等全部位于各自 `app_data_dir`，因此天然隔离。
+- 硬编码在 identifier 之外的路径只有 home 下的 `.troupe` 状态、MCP OAuth token 目录、MCP 默认端口和 diagnostics 桌面日志查找；已用 `src-tauri/src/identity.rs` 按 debug/release 分开（安装版仍用 `.troupe`、47821、`com.trellis-studio.app`，开发版用 `.troupe-dev`、47921、`com.trellis-studio.app.dev`）。
+- 未注册 deep link 插件；不存在按 tag/版本共享的深链协议冲突。外部 agent 的共享目录（如 `~/.claude`、`~/.codex`、`~/.gemini`）是各 agent CLI 自己的数据，只有两个实例添加同一账号时才共享，属于预期行为。
+- 旧 Troupe（0.5/0.6.0，`com.termul-manager.app`）的数据目录是 `%APPDATA%\com.termul-manager.app`、`%LOCALAPPDATA%\com.termul-manager.app`、开发版对应的 `com.termul-manager.app.dev` 目录，以及 `%USERPROFILE%\.troupe`；新版 Trellis 用新 identifier，不会读取旧 Troupe 数据。需要清理时手动删除这些目录即可（不迁移）。旧 0.4.x 时期的遗留服务端状态目录 `%LOCALAPPDATA%\Termul`（如有）也不再被读取。
+
+## 6. 本机从 Release 下载安装与自动更新验证
+
+每次正式版发布后，按以下顺序验收并在 PR/发版记录里贴凭证：
+
+1. **确认 Release 是正式版**：在 GitHub Release 页面确认 `vX.Y.Z` 的 Release 不是 prerelease；查看资产包含 Windows 安装包（`Trellis_..._x64-setup.exe` / `.msi` 及 `.sig`）、`latest.json`、`latest-stable.json`。
+2. **验证 updater 端点**：
+   ```sh
+   curl -fsSL https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json
+   ```
+   必须 HTTP 200，`version` 为 `X.Y.Z`，`platforms` 含 `windows-x86_64` 系列记录，URL 指向本 tag，`signature` 非空；`latest-stable.json` 同样存在且内容一致。
+3. **本机从 Release 页下载安装**：用 Release 页的 Windows 安装包安装 Trellis（不要用开发构建替代），启动后确认：
+   - 窗口标题/关于页显示 `Trellis` 和正确版本号 `vX.Y.Z`；
+   - 数据目录为 `%APPDATA%\com.trellis-studio.app`，未读取旧 Troupe 目录；
+   - 安装完成后的 `trellis-studio` 进程能正常启动，且与同时运行的 `bun run dev` 互不杀进程、数据互不可见。
+4. **验证旧版应用内自动更新**：在另一台测试机/另一个用户配置上先安装上一个 Trellis 正式版（`vX.Y.Z-1`），再发布新版本；打开旧版，在「设置 → 关于 / 检查更新」或「帮助 → Check for Updates」触发检查，确认检测到新版本 `vX.Y.Z`，下载并安装重启后版本变为新版本且用户数据保留。看 `%LOCALAPPDATA%\com.trellis-studio.app\logs\termul.log` 的 `[updater]` 记录和 Release 的 `latest.json` 请求日志。若旧版检查报 404，先检查 GitHub Release 是否被误设为 prerelease。
+   - **0.6.1 首次正式版说明**：0.6.1 是 Trellis 第一个正式版，旧 Troupe（旧 identifier/旧仓库 updater endpoint）不会自动迁移到它；本次验收重点是「本机从 Release 页新装 0.6.1 + `latest.json` 可达 + 与 `bun run dev` 隔离」。旧版→新版的自动更新检测从下一个正式版（如 0.6.2/0.7.0）开始按上述步骤强制验证。
+5. **记录凭证**：把安装后的版本截图/命令行版本输出、`latest.json` 关键字段、更新前后日志片段和 PR 链接贴到发版 PR / 交付回报中；验证失败先停手回报，不要擅自删 Release、改 tag 或绕过签名。

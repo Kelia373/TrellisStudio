@@ -347,8 +347,8 @@ pub(crate) fn offline_initialize(request: &Value, id: Value) -> Value {
     })
 }
 
-/// Where the launcher script lives: `~/.troupe/bin/troupe` (`troupe.cmd` on
-/// Windows).
+/// Where the launcher script lives: `~/.troupe/bin/troupe` (release) or
+/// `~/.troupe-dev/bin/troupe` (dev), with `troupe.cmd` on Windows.
 #[must_use]
 pub fn launcher_path() -> Option<PathBuf> {
     let home = crate::acp::quick_chat::home_dir()?;
@@ -357,7 +357,11 @@ pub fn launcher_path() -> Option<PathBuf> {
     } else {
         "troupe"
     };
-    Some(home.join(".troupe").join("bin").join(name))
+    Some(
+        home.join(crate::identity::HOME_STATE_DIR)
+            .join("bin")
+            .join(name),
+    )
 }
 
 /// The launcher's text: run `exe` as the helper with `discovery_file`.

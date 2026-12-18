@@ -154,6 +154,7 @@ pub fn normalize_app_entry(raw: &str) -> Result<String, ComuPolicyRefusal> {
         || lowered == "trellis-studio"
         || lowered == "trellis-studio.exe"
         || lowered == "com.trellis-studio.app"
+        || lowered == "com.trellis-studio.app.dev"
     {
         return Err(ComuPolicyRefusal::InvalidAppId(
             "Trellis itself cannot be added to Allowed Apps",

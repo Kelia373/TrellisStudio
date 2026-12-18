@@ -109,7 +109,7 @@ function AppEffects(): null {
   useProjectRegistry()
   useShellLayoutHydration()
   useMenuUpdaterListener()
-  useUpdateCheck()
+  useUpdateCheck(!import.meta.env.DEV)
   useUpdateToast()
   useRenameNotice()
   useVisibilityState()

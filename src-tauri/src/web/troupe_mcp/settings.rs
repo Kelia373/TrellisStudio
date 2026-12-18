@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 /// The settings file under the host's state directory.
 pub const SETTINGS_FILE: &str = "troupe-mcp.json";
-/// The local port the desktop listener tries first.
-pub const DEFAULT_PORT: u16 = 47821;
+/// The local port the desktop listener tries first: release 47821, dev 47921.
+pub const DEFAULT_PORT: u16 = crate::identity::MCP_DEFAULT_PORT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -889,6 +889,7 @@ fn self_guard_blocks_trellis_identifiers() {
         "trellis-studio.exe",
         "Trellis.exe",
         "com.trellis-studio.app",
+        "com.trellis-studio.app.dev",
     ] {
         let args = json!({ "name": candidate });
         assert!(

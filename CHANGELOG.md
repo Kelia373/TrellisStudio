@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 
 ### Highlights
 
-- **Trellis identity.** The app now ships as Trellis with the `trellis-studio` binary, the `com.trellis-studio.app` identifier, and its own Windows MSI upgrade code. The dev configuration keeps `com.termul-manager.app.dev`.
+- **Trellis identity.** The app now ships as Trellis with the `trellis-studio` binary, the `com.trellis-studio.app` identifier, and its own Windows MSI upgrade code. The dev configuration keeps `com.trellis-studio.app.dev`.
 - **Windows x64 preview channel.** Releases publish a Windows x64 preview build with English and Simplified Chinese installers, a dedicated updater manifest, and the `Kelia373/TrellisStudio` repository as the update source.
 - **Updater signing key.** The desktop and server updaters now verify against the Trellis minisign public key.
 

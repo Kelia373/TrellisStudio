@@ -35,6 +35,8 @@ mod exit_cleanup;
 mod git_remote;
 // Returns freed heap to the OS after large history reads (#2251).
 mod heap_trim;
+// Build identity: dev/debug and installed release paths, ports and updater split.
+pub mod identity;
 // GitHub issues & PRs through the host `gh` CLI; shared by the Tauri commands
 // and the `/github/*` web routes.
 mod github;
@@ -1278,7 +1280,7 @@ pub fn run() {
         }
     }));
 
-    let mut builder = builder
+    let builder = builder
         // Logging is first among the remaining plugins so the global logger is
         // installed before their setup code emits log lines.
         .plugin(logging::build_log_plugin())
@@ -1287,11 +1289,17 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
+    // Dev builds never load the updater plugin: a debug binary must not offer
+    // to download/install a release over itself or the installed app. Release
+    // builds keep the signed updater.
+    #[cfg(debug_assertions)]
+    let mut builder = builder;
+    #[cfg(not(debug_assertions))]
+    let mut builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     // Defense-in-depth: reject top-level navigation on the main app webview so
     // a stray chat-link click (or any external anchor) can never tear down the
