@@ -52,7 +52,7 @@ fn open_edit_snapshot_and_mark_saved_round_trip() {
 
     let inspected = call(&mut engine, 3, mount_seq, "document.inspect", json!({}));
     assert_eq!(inspected["ok"], true);
-    assert!(inspected["result"].as_str().unwrap().contains("Troupe on Rune"));
+    assert!(inspected["result"].as_str().unwrap().contains("Trellis on Rune"));
 
     // Simulate an agent creating a new rectangle on the canvas.
     engine.receive(&json!({

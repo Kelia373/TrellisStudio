@@ -1,6 +1,6 @@
 /**
- * Troupe MCP facade: Settings → Troupe MCP reads and changes the host's
- * Troupe MCP identically from the desktop (Tauri commands) and from a browser
+ * Trellis MCP facade: Settings → Trellis MCP reads and changes the host's
+ * Trellis MCP identically from the desktop (Tauri commands) and from a browser
  * (HTTP routes). Components import from here, never `invoke` or `fetch`.
  */
 

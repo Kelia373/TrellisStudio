@@ -550,7 +550,7 @@ impl PermissionRequest for HostTickets {
     }
 }
 
-/// Action class of a Troupe Comu consent ticket.
+/// Action class of a Trellis Comu consent ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComuConsentAction {
     /// Observe or drive a specific desktop application in the background.
@@ -575,7 +575,7 @@ impl ComuConsentAction {
     }
 }
 
-/// Host-originated consent request for Troupe Comu (local Computer Use).
+/// Host-originated consent request for Trellis Comu (local Computer Use).
 #[derive(Debug, Clone)]
 pub struct ComuTicketRequest {
     pub id: TicketId,
@@ -644,7 +644,7 @@ fn comu_request_payload(ticket: &ComuTicketRequest) -> Value {
 }
 
 impl HostTickets {
-    /// Raise a Troupe Comu consent ticket on the shared `host:<uuid>` channel.
+    /// Raise a Trellis Comu consent ticket on the shared `host:<uuid>` channel.
     pub fn request_comu(
         &self,
         ticket: ComuTicketRequest,

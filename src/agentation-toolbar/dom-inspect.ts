@@ -1,5 +1,5 @@
 /**
- * Lightweight DOM inspection utilities for the host-controlled Troupe browser
+ * Lightweight DOM inspection utilities for the host-controlled Trellis browser
  * annotation overlay. Extracts selectors, React component names, computed
  * layout styles, and alignment deltas relative to red symmetry guides.
  */

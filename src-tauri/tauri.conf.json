@@ -1,9 +1,9 @@
 {
 	"$schema": "https://schema.tauri.app/config/2",
-	"productName": "Troupe",
-	"mainBinaryName": "troupe",
-	"version": "0.6.0",
-	"identifier": "com.termul-manager.app",
+	"productName": "Trellis",
+	"mainBinaryName": "trellis-studio",
+	"version": "0.6.1",
+	"identifier": "com.trellis-studio.app",
 	"build": {
 		"beforeDevCommand": "npx vite --config vite.config.tauri.ts",
 		"devUrl": "http://localhost:5180/tauri-index.html",
@@ -17,7 +17,7 @@
 			{
 				"label": "main",
 				"url": "tauri-index.html",
-				"title": "Troupe",
+				"title": "Trellis",
 				"width": 1200,
 				"height": 800,
 				"minWidth": 800,
@@ -44,9 +44,9 @@
 		},
 		"updater": {
 			"active": true,
-			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZFNDdGQUQ5NTc4M0Q5OTIKUldTUzJZTlgyZnBIYmdObmg3dFc0QS9PN3F5N2Y5dUNoTy94dWcvTmNxam10Y25tS240dm0ySnYK",
+			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg5QTA1NUIwMjNBRDE1QUQKUldTdEZhMGpzRldnaWJZOGttRzYzbEVyZFBrRnd3YnRmYnFyWERab0JHbVpRSEpvQzVwZC9qaHoK",
 			"endpoints": [
-				"https://github.com/gnoviawan/troupe/releases/latest/download/latest.json"
+				"https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest.json"
 			],
 			"windows": {
 				"installMode": "passive"
@@ -67,21 +67,22 @@
 			"icons/icon.icns",
 			"icons/icon.ico"
 		],
-		"publisher": "gnoviawan",
-		"copyright": "Copyright © 2025 gnoviawan",
+		"publisher": "Kelia373",
+		"copyright": "Copyright © 2025 Kelia373",
 		"category": "Productivity",
-		"shortDescription": "Troupe - Project-aware terminal manager",
-		"longDescription": "Troupe is a desktop application built with Tauri for enhanced productivity. Organize terminals by project with persistent sessions and snapshots.",
+		"shortDescription": "Trellis - Project-aware terminal manager",
+		"longDescription": "Trellis is a desktop application built with Tauri for enhanced productivity. Organize terminals by project with persistent sessions and snapshots.",
 		"macOS": {
 			"entitlements": "Entitlements.plist"
 		},
 		"windows": {
 			"nsis": {
 				"displayLanguageSelector": false,
+				"languages": ["English", "SimpChinese"],
 				"installerHooks": "windows/installer-hooks.nsh"
 			},
 			"wix": {
-				"upgradeCode": "3ebd61be-890f-598f-90bd-448d14f3ba7a"
+				"upgradeCode": "17531e8f-c004-426f-99dc-83e5468baaf8"
 			}
 		}
 	}

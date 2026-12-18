@@ -126,7 +126,7 @@ pub struct Line {
     pub wrapped: bool,
     /// Changes whenever the line does, so a view can keep what it built for a revision.
     pub rev: u64,
-    /// The exit code of the command this row ran, from Troupe's shell marks (see `status.rs`).
+    /// The exit code of the command this row ran, from Trellis's shell marks (see `status.rs`).
     pub status: Option<i64>,
 }
 

@@ -41,12 +41,20 @@ fn install_dir_is_none_when_it_is_troupes_own_folder() {
 }
 
 #[test]
+fn installer_hooks_only_keep_the_preuninstall_hook() {
+    assert!(HOOKS.contains("!macro NSIS_HOOK_PREUNINSTALL"));
+    assert!(!HOOKS.contains("!macro NSIS_HOOK_PREINSTALL"));
+    assert!(!HOOKS.contains("!macro NSIS_HOOK_POSTINSTALL"));
+    // The removed legacy migration no longer leaves its runtime helpers behind.
+    assert!(!HOOKS.contains("$TroupeLegacyDir"));
+    assert!(!HOOKS.contains("$TroupeLegacyBinary"));
+}
+
+#[test]
 fn uninstaller_runs_silently_in_place_with_an_unquoted_folder_last() {
     let dir = r"C:\Program Files\Old App";
     assert_eq!(uninstaller_args(dir), r"/S _?=C:\Program Files\Old App");
     assert!(legacy_uninstaller(dir).ends_with("uninstall.exe"));
-    // The same flags the PREINSTALL hook passes.
-    assert!(HOOKS.contains(r#"/S _?=$TroupeLegacyDir"#));
 }
 
 #[test]

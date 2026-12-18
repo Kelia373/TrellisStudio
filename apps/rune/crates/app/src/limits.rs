@@ -539,7 +539,7 @@ impl State {
                 ui.resume.remove(&session);
                 ui.cancelling.remove(&session);
                 log::warn!("[limits] the host could not continue a {} chat at its limit", provider.id());
-                self.toasts.push(self.now, ToastKind::Warning, "Troupe could not continue the chat".to_owned(), Some(&reason));
+                self.toasts.push(self.now, ToastKind::Warning, "Trellis could not continue the chat".to_owned(), Some(&reason));
             }
             LimitAction::Switched { from_agent, new_agent, from_name, to_name } => {
                 ui.resume.remove(&session);

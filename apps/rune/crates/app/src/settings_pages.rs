@@ -158,7 +158,7 @@ fn preferences(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) 
         t,
         "notifications",
         "Notifications",
-        "Choose when Troupe alerts you in the background.",
+        "Choose when Trellis alerts you in the background.",
         vec![],
         vec![card(
             t,

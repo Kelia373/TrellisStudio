@@ -66,13 +66,13 @@ impl UpdateChannel {
     pub fn manifest_url(self) -> &'static str {
         match self {
             Self::Stable => {
-                "https://github.com/gnoviawan/troupe/releases/latest/download/latest-stable.json"
+                "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json"
             }
             // latest-nightly.json is kept for builds released before the
             // X.Y.N nightly scheme; it advertises the same build under a
             // `-nightly.<date>.<run>.<sha>` version those builds accept.
             Self::Nightly => {
-                "https://github.com/gnoviawan/troupe/releases/download/nightly/nightly.json"
+                "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"
             }
         }
     }

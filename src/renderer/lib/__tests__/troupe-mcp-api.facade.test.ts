@@ -1,5 +1,5 @@
 /**
- * Troupe MCP facade tests. One in-memory fake host answers both transports:
+ * Trellis MCP facade tests. One in-memory fake host answers both transports:
  * the desktop path through `invoke`, the web path through `fetch`. The same
  * operation sequence must produce the same results either way.
  */

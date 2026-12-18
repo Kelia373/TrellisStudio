@@ -1,5 +1,5 @@
 import { toast } from 'sonner'
-import troupeIcon from '@/assets/troupe-app-icon.png'
+import trellisIcon from '@/assets/trellis-app-icon.png'
 import { ExternalLink, RefreshCw } from '@/components/icons'
 import { rowId } from '@/components/settings/row-id'
 import { SETTINGS_CARD_CLASS } from '@/components/settings/SettingsGroup'
@@ -16,9 +16,9 @@ import { type UpdaterErrorSource, useUpdaterActions, useUpdaterState } from '@/s
 export const APP_VERSION = `v${import.meta.env.PACKAGE_VERSION || '0.1.0'}`
 
 const ERROR_COPY: Record<UpdaterErrorSource, string> = {
-  check: 'Troupe could not check for updates. Check your connection, then try again.',
-  download: 'Troupe could not download the update. Check your connection, then try again.',
-  install: 'Troupe could not install the update. Try again, or download it from the release page.'
+  check: 'Trellis could not check for updates. Check your connection, then try again.',
+  download: 'Trellis could not download the update. Check your connection, then try again.',
+  install: 'Trellis could not install the update. Try again, or download it from the release page.'
 }
 
 const ERROR_STATUS: Record<UpdaterErrorSource, string> = {
@@ -43,7 +43,7 @@ interface CardState {
 }
 
 /**
- * Your Troupe version and the whole update flow in one card: one action slot
+ * Your Trellis version and the whole update flow in one card: one action slot
  * at the right (Check for updates, Download, Install and restart, Try again,
  * or a disabled button with a spinner while it works) and one detail band
  * under the row. Desktop only; the update toasts read the same store.
@@ -171,7 +171,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
           dot: 'success',
           line: `Version ${version} is downloaded.`,
           action: primaryButton('Install and restart', install),
-          band: quietBand('Troupe restarts to install it, and running terminal sessions close.')
+          band: quietBand('Trellis restarts to install it, and running terminal sessions close.')
         }
       }
       if (isPreparingDownload) {
@@ -181,7 +181,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
           action: busyButton('Preparing…'),
           band: (
             <>
-              {quietBand('Backing up your Troupe data before the download starts.')}
+              {quietBand('Backing up your Trellis data before the download starts.')}
               <ProgressBar label="Preparing the update" />
             </>
           )
@@ -247,7 +247,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
       action: checkButton,
       band: skippedVersion ? (
         <p className="text-xs leading-4 text-muted-foreground">
-          You skipped version <span className="font-mono">{skippedVersion}</span>. Troupe offers
+          You skipped version <span className="font-mono">{skippedVersion}</span>. Trellis offers
           updates again when a newer version is out.
         </p>
       ) : null
@@ -265,7 +265,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
     >
       <div className="flex items-center gap-3 p-4">
         <img
-          src={troupeIcon}
+          src={trellisIcon}
           alt=""
           width={40}
           height={40}
@@ -274,7 +274,7 @@ export function VersionCard({ isAurUpdater }: { isAurUpdater: boolean }): React.
         />
         <div className="min-w-0 flex-1">
           <p className="flex items-baseline gap-1.5">
-            <span className="text-sm font-medium text-foreground">Troupe</span>
+            <span className="text-sm font-medium text-foreground">Trellis</span>
             <span className="font-mono text-xs text-secondary-foreground">{APP_VERSION}</span>
           </p>
           <p className="flex min-w-0 items-center gap-1.5 text-xs leading-4" aria-live="polite">

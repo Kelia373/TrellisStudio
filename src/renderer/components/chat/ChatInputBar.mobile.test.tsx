@@ -721,7 +721,7 @@ describe('mobile composer: Add to chat sheet', () => {
       'Files',
       '@Mention a file or conversationAttach project files or another chat as context',
       '/CommandsAgent commands and skills',
-      'Troupe toolsBrowser, canvas, computer use, automations and orchestration',
+      'Trellis toolsBrowser, canvas, computer use, automations and orchestration',
       'ConnectorsNone added'
     ])
   })
@@ -1017,7 +1017,7 @@ describe('mobile composer: closed session', () => {
       'Files',
       'Mention a file or conversation',
       'Commands',
-      'Troupe tools'
+      'Trellis tools'
     ]) {
       expect(within(sheet).getByRole('button', { name })).toBeDisabled()
     }

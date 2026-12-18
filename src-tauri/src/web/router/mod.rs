@@ -544,7 +544,7 @@ pub fn router(
         // HTML preview: open/update/close are bearer-gated ("/html-preview/");
         // /preview/<token>/* is authorized by the session token in the path.
         .merge(crate::web::html_preview_api::html_preview_router())
-        // Troupe MCP (`/mcp`): its own gate always asks for the access token,
+        // Trellis MCP (`/mcp`): its own gate always asks for the access token,
         // even where the API gate is off, and refuses while MCP is off.
         .merge(crate::web::troupe_mcp::router(
             web_auth.clone(),

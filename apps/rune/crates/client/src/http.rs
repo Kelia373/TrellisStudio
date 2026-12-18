@@ -1,4 +1,4 @@
-//! Troupe's HTTP routes: bearer auth, the `{ success, data }` body, and
+//! Trellis's HTTP routes: bearer auth, the `{ success, data }` body, and
 //! `X-Command-Id` on ledgered mutations. [`parse_body`] is the contract; the
 //! backends ([`crate::native::http_send`], [`crate::web::http_send`]) move
 //! the bytes.
@@ -72,7 +72,7 @@ impl HttpRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HttpError {
-    /// No answer, or an answer that is not a Troupe body.
+    /// No answer, or an answer that is not a Trellis body.
     Network(String),
     /// The host refused with its own code (`UNAUTHORIZED`, `NOT_FOUND`, ...).
     Refused {
@@ -132,7 +132,7 @@ pub fn parse_body(status: u16, body: &[u8]) -> Result<Value, HttpError> {
             Ok(parsed.get("data").cloned().unwrap_or(Value::Null))
         }
         _ => Err(HttpError::Network(format!(
-            "HTTP {status}: not a Troupe body"
+            "HTTP {status}: not a Trellis body"
         ))),
     }
 }

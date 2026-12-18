@@ -1,4 +1,4 @@
-//! The Troupe MCP tools another AI app calls: read the projects, agents and
+//! The Trellis MCP tools another AI app calls: read the projects, agents and
 //! chats on this host and follow one chat's status and replies. Each call goes
 //! through the host's [`ThreadControl`]. Results are JSON text; a refusal is
 //! an error result whose text says what to do next.
@@ -26,16 +26,16 @@ use crate::acp::thread_control::{StartThread, ThreadControl, ThreadControlError,
 use crate::web::capabilities::{write_decision, WriteFlags};
 
 /// What a connecting AI reads first: how the tools fit together.
-pub const INSTRUCTIONS: &str = "Troupe runs AI coding agents in chats grouped by project. \
+pub const INSTRUCTIONS: &str = "Trellis runs AI coding agents in chats grouped by project. \
 Use list_projects to find a project and list_threads to see its chats. \
 get_thread_status tells you whether a chat is working, needs the user (a permission request \
-or question waiting in Troupe), idle, or stopped, plus the start of its newest reply; pass \
+or question waiting in Trellis), idle, or stopped, plus the start of its newest reply; pass \
 wait_seconds to wait for a working chat to settle instead of calling it in a loop. \
 read_thread returns the whole transcript in pages. start_thread starts a chat in a project and \
 sends its first message; send_to_thread sends a follow-up once the chat is idle; cancel_thread \
 stops the current turn. When a chat needs the user, list_pending_approvals shows what it asks; \
-respond_approval answers only when the user turned that on in Troupe, otherwise tell the user to \
-answer in Troupe. Keep answers to the user short: summarize the newest reply rather than reading \
+respond_approval answers only when the user turned that on in Trellis, otherwise tell the user to \
+answer in Trellis. Keep answers to the user short: summarize the newest reply rather than reading \
 whole transcripts aloud.";
 
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
@@ -153,7 +153,7 @@ impl TroupeMcpServer {
         refusal.map(|reason| {
             log::info!("[troupe-mcp] {tool} refused: this caller may only read");
             format!(
-                "This Troupe host lets connected AI read but not change anything ({reason}). \
+                "This Trellis host lets connected AI read but not change anything ({reason}). \
                  Ask the host owner to allow remote writes."
             )
         })
@@ -161,7 +161,7 @@ impl TroupeMcpServer {
 
     #[tool(
         name = "list_projects",
-        description = "List the projects in Troupe: projectId, name, folder path and whether it is the default project.",
+        description = "List the projects in Trellis: projectId, name, folder path and whether it is the default project.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_projects(&self) -> String {
@@ -195,7 +195,7 @@ impl TroupeMcpServer {
 
     #[tool(
         name = "get_thread_status",
-        description = "Get a chat's status (working, needs_you, idle or stopped), its title and the start of its newest reply. needs_you means a permission request or question waits for the user in Troupe. Pass wait_seconds (up to 25) to wait for a working chat to settle.",
+        description = "Get a chat's status (working, needs_you, idle or stopped), its title and the start of its newest reply. needs_you means a permission request or question waits for the user in Trellis. Pass wait_seconds (up to 25) to wait for a working chat to settle.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_thread_status(
@@ -214,7 +214,7 @@ impl TroupeMcpServer {
 
     #[tool(
         name = "start_thread",
-        description = "Start a chat in a project and send it its first message. Returns the threadId. The chat shows up in Troupe at once and the user can take over. Follow it with get_thread_status.",
+        description = "Start a chat in a project and send it its first message. Returns the threadId. The chat shows up in Trellis at once and the user can take over. Follow it with get_thread_status.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -314,7 +314,7 @@ impl TroupeMcpServer {
 
     #[tool(
         name = "respond_approval",
-        description = "Answer a permission request with one of its options. Works only when the user turned on 'Let connected AI answer permission requests' in Troupe; otherwise tell the user to answer in Troupe.",
+        description = "Answer a permission request with one of its options. Works only when the user turned on 'Let connected AI answer permission requests' in Trellis; otherwise tell the user to answer in Trellis.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -331,7 +331,7 @@ impl TroupeMcpServer {
             log::info!("[troupe-mcp] respond_approval refused: approvals are off");
             return Err(
                 "The user has not let connected AI answer permission requests. Tell the \
-                        user to answer it in Troupe."
+                        user to answer it in Trellis."
                     .to_string(),
             );
         }

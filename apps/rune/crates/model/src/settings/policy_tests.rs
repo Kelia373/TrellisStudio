@@ -144,9 +144,9 @@ fn a_failed_read_for_an_edit_fails_that_edit_and_runs_the_next() {
 #[test]
 fn failures_split_only_known_reasons() {
     let known = ["invalid_app_id"];
-    let f = Failure::new("invalid_params", "invalid_app_id: Troupe can't be added");
+    let f = Failure::new("invalid_params", "invalid_app_id: Trellis can't be added");
     assert_eq!(f.reason(&known), Some("invalid_app_id"));
-    assert_eq!(f.message(&known), "Troupe can't be added");
+    assert_eq!(f.message(&known), "Trellis can't be added");
     let g = Failure::new("INTERNAL", "boom: bad");
     assert_eq!(g.reason(&known), None);
     assert_eq!(g.message(&known), "boom: bad");

@@ -1,4 +1,4 @@
-//! Troupe's bundled themes as data for the Rune client: every token the web client's theme engine
+//! Trellis's bundled themes as data for the Rune client: every token the web client's theme engine
 //! resolves (`assets/themes/<id>.json`, written by `scripts/rune/gen-themes.ts`), the fonts it
 //! bundles, its icon catalog, and the mapping onto `rune_kit::Kit`.
 //!

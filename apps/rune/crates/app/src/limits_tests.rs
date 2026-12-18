@@ -103,7 +103,7 @@ fn with_no_other_account_the_chat_continues_when_the_window_resets() {
     assert_eq!(cancel, json!({ "sessionId": CHAT, "at": null }));
     deliver(&mut rt, WsEventType::ClaudeLimitAction, 2, json!({ "sessionId": CHAT, "projectId": "p-a", "action": "failed", "reason": "no account" }));
     deliver(&mut rt, WsEventType::ClaudeLimitAction, 2, json!({ "sessionId": CHAT, "projectId": "p-a", "action": "failed", "reason": "no account" }));
-    let failures = rt.state.toasts.visible().iter().filter(|t| t.title == "Troupe could not continue the chat").count();
+    let failures = rt.state.toasts.visible().iter().filter(|t| t.title == "Trellis could not continue the chat").count();
     assert_eq!(failures, 1, "a replayed failure toasts once");
 }
 

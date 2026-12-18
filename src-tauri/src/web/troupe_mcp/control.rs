@@ -1,8 +1,8 @@
-//! Settings → Troupe MCP on this host: what the page shows and the changes it
+//! Settings → Trellis MCP on this host: what the page shows and the changes it
 //! makes. The Tauri commands and the `/host/troupe-mcp` routes both call
 //! here, so the desktop and a browser see the same state.
 //!
-//! Turning Troupe MCP off takes effect on the next request: the `/mcp` gate
+//! Turning Trellis MCP off takes effect on the next request: the `/mcp` gate
 //! refuses it, so an open MCP session can make no further call. On a desktop
 //! host the local listener also stops and its discovery file is removed.
 
@@ -27,13 +27,13 @@ pub struct LocalStatus {
     pub port: Option<u16>,
     /// The saved port was taken, so it listens on a fallback.
     pub fell_back: bool,
-    /// Why it is not listening although Troupe MCP is on.
+    /// Why it is not listening although Trellis MCP is on.
     pub error: Option<String>,
     /// What an AI app on this computer runs to connect (`… mcp`).
     pub helper_command: Option<String>,
 }
 
-/// Everything Settings → Troupe MCP shows.
+/// Everything Settings → Trellis MCP shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
@@ -50,7 +50,7 @@ pub struct McpStatus {
     /// Whether the caller may change these settings: `false` for a remote
     /// viewer the host lets read only.
     pub can_change: bool,
-    /// Why the settings in effect are not saved (they reset when Troupe
+    /// Why the settings in effect are not saved (they reset when Trellis
     /// restarts); saving them again clears it.
     pub not_saved: Option<String>,
     /// Whether the caller runs on the computer that hosts the local listener,
@@ -72,7 +72,7 @@ pub struct SettingsChange {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlError {
-    /// This host has no Troupe MCP settings (not installed at startup).
+    /// This host has no Trellis MCP settings (not installed at startup).
     Unavailable,
     InvalidPort(u16),
     /// The change is in effect but was not saved.
@@ -92,12 +92,12 @@ impl ControlError {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Unavailable => "Troupe MCP is not available on this host.".to_string(),
+            Self::Unavailable => "Trellis MCP is not available on this host.".to_string(),
             Self::InvalidPort(port) => {
                 format!("Port {port} can't be used. Pick a port from {MIN_PORT} to {MAX_PORT}.")
             }
             Self::NotSaved(reason) => format!(
-                "The change is in effect but was not saved, so it resets when Troupe restarts: {reason}"
+                "The change is in effect but was not saved, so it resets when Trellis restarts: {reason}"
             ),
         }
     }
@@ -115,7 +115,7 @@ struct Host {
     /// One settings change at a time, so the listener matches the last one.
     applying: tokio::sync::Mutex<()>,
     /// Why the settings in effect are not saved, until a save succeeds: they
-    /// reset when Troupe restarts.
+    /// reset when Trellis restarts.
     unsaved: Mutex<Option<String>>,
 }
 
@@ -123,7 +123,7 @@ static HOST: OnceLock<Host> = OnceLock::new();
 
 /// Load the saved settings from `state_dir` and remember whether this host
 /// runs the desktop's local listener. Both binaries call this once at
-/// startup, then [`sync`] to start the listener when Troupe MCP is on.
+/// startup, then [`sync`] to start the listener when Trellis MCP is on.
 pub fn install(state_dir: &Path, local_listener: bool) {
     settings::install(state_dir);
     if HOST

@@ -1,4 +1,4 @@
-//! Troupe's client transport, shared by the Rune desktop app, the Rune web
+//! Trellis's client transport, shared by the Rune desktop app, the Rune web
 //! client and `troupe-probe`.
 //!
 //! Each socket is a pure state machine: [`ws::WsClient`] for `/ws` (sessions,

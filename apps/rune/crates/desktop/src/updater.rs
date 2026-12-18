@@ -26,7 +26,7 @@ use crate::switch_back::{Classic, Pending};
 
 /// The updater key (`plugins.updater.pubkey` in `src-tauri/tauri.conf.json`); a test keeps the
 /// two equal.
-pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZFNDdGQUQ5NTc4M0Q5OTIKUldTUzJZTlgyZnBIYmdObmg3dFc0QS9PN3F5N2Y5dUNoTy94dWcvTmNxam10Y25tS240dm0ySnYK";
+pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg5QTA1NUIwMjNBRDE1QUQKUldTdEZhMGpzRldnaWJZOGttRzYzbEVyZFBrRnd3YnRmYnFyWERab0JHbVpRSEpvQzVwZC9qaHoK";
 /// Set on the exe an update starts: wait for the quitting one to let go of its instance.
 pub const UPDATE_WAIT_ENV: &str = "TROUPE_RUNE_UPDATE_WAIT";
 /// The first check's delay after the window opens.

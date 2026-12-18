@@ -157,9 +157,9 @@ export async function preparePlatformArtifacts({
     }
     const signature = (await readFile(signatureArtifact.path, 'utf8')).trim()
     assertNonEmptyString(signature, `${platform} ${bundle} signature`)
-    // Same pinned repo path as prepare-server-artifacts.mjs; the manifest merge rejects any other.
+    // The TrellisStudio repo is the only release origin; the manifest merge rejects any other.
     return {
-      url: `https://github.com/gnoviawan/termul/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(updaterAssetName)}`,
+      url: `https://github.com/Kelia373/TrellisStudio/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(updaterAssetName)}`,
       signature
     }
   }

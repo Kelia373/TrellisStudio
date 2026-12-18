@@ -1,4 +1,4 @@
-//! Settings, About on the desktop (`settings_about`): the version card (`VersionCard`: "Troupe vX", the status
+//! Settings, About on the desktop (`settings_about`): the version card (`VersionCard`: "Trellis vX", the status
 //! line, one action and the band under it) and the Updates group (`UpdatesGroup`: the release
 //! channel, with Stable shown disabled until Stable Rune builds exist, and the Nightly notice).
 
@@ -87,7 +87,7 @@ pub fn version_card(s: &State, t: &'static Tokens, hooks: &UpdaterHooks) -> El {
         .key("title")
         .gap(6.0)
         .items_end()
-        .child(text("Troupe").font(sans(14.0, 500.0, 20.0)).color(c.foreground))
+        .child(text("Trellis").font(sans(14.0, 500.0, 20.0)).color(c.foreground))
         .child(text(format!("v{}", (hooks.version)())).key("app-version").font(ui::type_::mono(12.0, 400.0, 16.0)).color(c.secondary_foreground));
     let mut head = row()
         .key("version-row")

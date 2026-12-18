@@ -321,7 +321,7 @@ export function CommandPalette({
               category: 'navigation' as const,
               icon: <Monitor aria-hidden="true" size={16} />,
               label: 'Computer Use Settings',
-              description: 'Configure Troupe Comu allowed apps, cursor, and system permissions',
+              description: 'Configure Trellis Comu allowed apps, cursor, and system permissions',
               keywords: ['comu', 'computer use', 'desktop', 'permissions', 'accessibility'],
               execute: () => useSettingsModalStore.getState().openApp('comu')
             }

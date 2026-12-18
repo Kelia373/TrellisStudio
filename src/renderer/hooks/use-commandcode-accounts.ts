@@ -29,7 +29,7 @@ export interface CommandCodeAccountsState {
   startLogin: (accountId: string) => Promise<void>
   /** Add a signed-out Account; call `startLogin` next. */
   add: (name: string) => Promise<CommandCodeAccountView>
-  /** Troupe's display name for one Account. */
+  /** Trellis's display name for one Account. */
   rename: (accountId: string, name: string) => Promise<void>
   /** Choose the Account the CLI runs on. */
   setDefault: (accountId: string) => Promise<void>

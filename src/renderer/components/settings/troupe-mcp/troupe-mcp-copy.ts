@@ -1,5 +1,5 @@
 /**
- * Words and pure helpers for Settings → Troupe MCP, kept apart from the
+ * Words and pure helpers for Settings → Trellis MCP, kept apart from the
  * components so tests and the search index share them.
  */
 
@@ -40,7 +40,7 @@ export function connectPrompt(
     target.kind === 'local'
       ? `Name:     troupe\nCommand:  ${target.command}`
       : `Name:     troupe\nURL:      ${target.url}\nToken:    read it from the TROUPE_TOKEN env variable (send it as a Bearer token)`
-  return `Connect yourself to my Troupe app with MCP, then check it works.\n\n${details}\n\n${PROMPT_STEPS}`
+  return `Connect yourself to my Trellis app with MCP, then check it works.\n\n${details}\n\n${PROMPT_STEPS}`
 }
 
 /** What each tool call reads as in the activity log. */

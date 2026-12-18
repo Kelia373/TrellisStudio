@@ -56,13 +56,13 @@ fn the_card_words_each_phase_as_the_classic_card() {
     let c = card(&phase(Phase::Ready { version: "0.6.130".into() }), n, None);
     assert_eq!(c.line, "Version 0.6.130 is downloaded.");
     assert_eq!(c.button.unwrap(), Button { label: "Install and restart", action: Action::Install, primary: true });
-    assert_eq!(c.band, ["Troupe restarts to install it, and running terminal sessions close."]);
+    assert_eq!(c.band, ["Trellis restarts to install it, and running terminal sessions close."]);
 
     let c = card(&phase(Phase::Failed { step: Step::Download, message: "the download failed".into() }), n, None);
     assert_eq!(c.line, "Download failed");
     assert!(c.line_is_problem && c.danger);
     assert_eq!(c.button.unwrap(), Button { label: "Try again", action: Action::Retry(Step::Download), primary: false });
-    assert_eq!(c.band[0], "Troupe could not download the update. Check your connection, then try again.");
+    assert_eq!(c.band[0], "Trellis could not download the update. Check your connection, then try again.");
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn percent_is_clamped_and_zero_without_a_size() {
 
 #[test]
 fn the_menu_check_answers_in_a_toast() {
-    assert_eq!(menu_answer(&Phase::UpToDate).unwrap().0, "Troupe is up to date");
+    assert_eq!(menu_answer(&Phase::UpToDate).unwrap().0, "Trellis is up to date");
     assert_eq!(menu_answer(&Phase::Available { version: "1.2.3".into() }).unwrap().1, "Version 1.2.3 is available. Download it in Settings, About.");
     assert!(menu_answer(&Phase::Checking).is_none());
 }

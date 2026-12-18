@@ -100,7 +100,7 @@ describe('Simplified Chinese for the new surfaces', () => {
     for (const key of [
       'History loaded from disk. Send a message or wake the agent to continue.',
       'Wake agent',
-      'Troupe memory is always on: it keeps MEMORY.md and topic files in the bot folder.',
+      'Trellis memory is always on: it keeps MEMORY.md and topic files in the bot folder.',
       'Shared skills',
       'Shared pool',
       'Shared skills come from the host pool (the mounted project overrides global). Private skills live under skills/<name>/SKILL.md in the bot folder.'

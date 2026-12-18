@@ -497,7 +497,7 @@ impl State {
         self.wizard_edited("allowRemoteWrites");
     }
 
-    /// Start Troupe (`handleSubmit`): the port check here, then the server's dry run.
+    /// Start Trellis (`handleSubmit`): the port check here, then the server's dry run.
     pub(crate) fn submit_wizard(&mut self) {
         if self.first_run.wizard.submitting {
             return;
@@ -813,7 +813,7 @@ mod page {
     pub fn send(inbox: Inbox, wake: Option<Waker>, config: Config, ask: Ask, request: HttpRequest) {
         wasm_bindgen_futures::spawn_local(async move {
             let result = match ask {
-                // `/health` is not a Troupe body; the restart poll is cross-origin, so any
+                // `/health` is not a Trellis body; the restart poll is cross-origin, so any
                 // answer at all means the server is up.
                 Ask::Health => client::web::http_get_bytes(&config, "/health")
                     .await

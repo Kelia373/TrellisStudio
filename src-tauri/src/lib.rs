@@ -21,7 +21,7 @@ mod browser_tab_saved_grants;
 // unconditionally so the standalone `termul-server` mounts the same routes.
 pub mod canvas;
 mod commands;
-// Local Computer Use (Troupe Comu): runtime-neutral policy + ComuHost trait
+// Local Computer Use (Trellis Comu): runtime-neutral policy + ComuHost trait
 // shared with web routes; DesktopComuHost is registered only in desktop setup.
 pub mod comu;
 mod comu_screen_overlay;
@@ -35,6 +35,8 @@ mod exit_cleanup;
 mod git_remote;
 // Returns freed heap to the OS after large history reads (#2251).
 mod heap_trim;
+// Build identity: dev/debug and installed release paths, ports and updater split.
+pub mod identity;
 // GitHub issues & PRs through the host `gh` CLI; shared by the Tauri commands
 // and the `/github/*` web routes.
 mod github;
@@ -132,7 +134,7 @@ const TRAY_ID: &str = "termul-tray";
 const TRAY_MENU_SHOW: &str = "tray-show";
 const TRAY_MENU_QUIT: &str = "tray-quit";
 const TRAY_QUIT_REQUESTED_EVENT: &str = "tray:quit-requested";
-const LEARN_MORE_URL: &str = "https://github.com/gnoviawan/troupe";
+const LEARN_MORE_URL: &str = "https://github.com/Kelia373/TrellisStudio";
 const DEFAULT_ZOOM_FACTOR: f64 = 1.0;
 const MIN_ZOOM_FACTOR: f64 = 0.5;
 const MAX_ZOOM_FACTOR: f64 = 3.0;
@@ -986,8 +988,8 @@ fn show_log_action_error<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: 
         .show(|_| {});
 }
 
-/// AD-14 / AD-18 startup refusal: another Troupe host owns the data directory,
-/// or a store was written by a newer Troupe. Nothing else may open that data,
+/// AD-14 / AD-18 startup refusal: another Trellis host owns the data directory,
+/// or a store was written by a newer Trellis. Nothing else may open that data,
 /// so hide the (still empty) windows, show a native error dialog and exit
 /// non-zero once the user acknowledges it. `setup` returns right after this,
 /// so no store, agent or terminal is ever started.
@@ -998,7 +1000,7 @@ fn refuse_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>, message: &str) {
     }
     app.dialog()
         .message(message)
-        .title("Troupe cannot start")
+        .title("Trellis cannot start")
         .kind(MessageDialogKind::Error)
         .show(|_| std::process::exit(1));
 }
@@ -1278,7 +1280,7 @@ pub fn run() {
         }
     }));
 
-    let mut builder = builder
+    let builder = builder
         // Logging is first among the remaining plugins so the global logger is
         // installed before their setup code emits log lines.
         .plugin(logging::build_log_plugin())
@@ -1287,11 +1289,17 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
+    // Dev builds never load the updater plugin: a debug binary must not offer
+    // to download/install a release over itself or the installed app. Release
+    // builds keep the signed updater.
+    #[cfg(debug_assertions)]
+    let mut builder = builder;
+    #[cfg(not(debug_assertions))]
+    let mut builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     // Defense-in-depth: reject top-level navigation on the main app webview so
     // a stray chat-link click (or any external anchor) can never tear down the
@@ -1479,7 +1487,7 @@ pub fn run() {
                     handle
                         .dialog()
                         .message(format!(
-                            "Troupe could not read its saved project list ({error}). {dialog_note}"
+                            "Trellis could not read its saved project list ({error}). {dialog_note}"
                         ))
                         .title("Project list unavailable")
                         .kind(MessageDialogKind::Error)
@@ -2191,9 +2199,9 @@ pub fn run() {
                 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-                let show_item = MenuItemBuilder::with_id(TRAY_MENU_SHOW, "Show Troupe")
+                let show_item = MenuItemBuilder::with_id(TRAY_MENU_SHOW, "Show Trellis")
                     .build(app)?;
-                let quit_item = MenuItemBuilder::with_id(TRAY_MENU_QUIT, "Quit Troupe")
+                let quit_item = MenuItemBuilder::with_id(TRAY_MENU_QUIT, "Quit Trellis")
                     .build(app)?;
                 let separator = PredefinedMenuItem::separator(app)?;
 
@@ -2204,7 +2212,7 @@ pub fn run() {
                     .build()?;
 
                 let _tray = TrayIconBuilder::with_id(TRAY_ID)
-                    .tooltip("Troupe")
+                    .tooltip("Trellis")
                     .icon(app.default_window_icon().cloned().unwrap())
                     .menu(&tray_menu)
                     .show_menu_on_left_click(false)
@@ -2314,7 +2322,7 @@ pub fn run() {
             commands::troupe_mcp_get_status,
             commands::troupe_mcp_update_settings,
             commands::troupe_mcp_forget_client,
-            // Troupe Comu (local Computer Use, main webview only)
+            // Trellis Comu (local Computer Use, main webview only)
             commands::comu_policy_get_app,
             commands::comu_policy_apply_app,
             commands::comu_policy_get_project,

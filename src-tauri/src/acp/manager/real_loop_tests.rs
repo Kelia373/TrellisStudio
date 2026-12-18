@@ -153,15 +153,15 @@ for line in sys.stdin:
                 body += " Your limit will reset in " + reset + "."
             chunk(body, msg["params"]["sessionId"])
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        elif text.startswith("Troupe moved this chat from Antigravity") or (
-            text.startswith("Troupe continued this chat because the") and "Antigravity account" in text):
+        elif text.startswith("Trellis moved this chat from Antigravity") or (
+            text.startswith("Trellis continued this chat because the") and "Antigravity account" in text):
             chunk("antigravity_home=" + os.environ.get("GEMINI_HOME", ""), msg["params"]["sessionId"])
             if os.environ.get("MOCK_NOTICE_HANG") == "1":
                 hung = rid
             else:
                 send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        elif text.startswith("Troupe moved this chat from Codex") or (
-            text.startswith("Troupe continued this chat because the") and "Codex account" in text):
+        elif text.startswith("Trellis moved this chat from Codex") or (
+            text.startswith("Trellis continued this chat because the") and "Codex account" in text):
             chunk("codex_home=" + os.environ.get("CODEX_HOME", ""), msg["params"]["sessionId"])
             if os.environ.get("MOCK_NOTICE_HANG") == "1":
                 hung = rid
@@ -177,7 +177,7 @@ for line in sys.stdin:
                     "_meta": {"_claude/rateLimit": {
                         "status": "rejected", "resetsAt": int(text[len("limit:"):]),
                         "rateLimitType": "five_hour", "utilization": 1.0}}}}})
-        elif text.startswith("Troupe "):
+        elif text.startswith("Trellis "):
             chunk("config_dir=" + os.environ.get("CLAUDE_CONFIG_DIR", ""), msg["params"]["sessionId"])
             if os.environ.get("MOCK_NOTICE_HANG") == "1":
                 hung = rid

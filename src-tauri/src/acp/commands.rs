@@ -193,7 +193,7 @@ pub(crate) async fn codex_logout(codex_home: Option<String>) -> Result<(), Strin
 }
 
 /// ChatGPT device login in the caller's terminal (`troupe-server codex account
-/// login`). The CLI prints the code itself; Troupe never reads it.
+/// login`). The CLI prints the code itself; Trellis never reads it.
 pub(crate) fn run_codex_device_login(codex_home: Option<&std::path::Path>) -> Result<(), String> {
     let home = match codex_home {
         Some(dir) => Some(dir.to_str().ok_or_else(|| {

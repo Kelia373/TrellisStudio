@@ -608,7 +608,7 @@ impl BrowserTabManager {
     }
 
     /// Send a structured annotation control command to the host-controlled
-    /// Troupe annotation overlay inside a user browser tab. The command runs
+    /// Trellis annotation overlay inside a user browser tab. The command runs
     /// in the isolated world that mounted the overlay; a tab without one is
     /// a no-op, as before.
     pub async fn send_annotation_command(

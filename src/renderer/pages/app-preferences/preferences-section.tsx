@@ -61,7 +61,7 @@ const isLinkOpenMode = (value: string): value is LinkOpenMode =>
   LINK_OPEN_MODE_OPTIONS.some((option) => option.value === value)
 
 /**
- * The Preferences page: how Troupe looks, when it notifies you, where links
+ * The Preferences page: how Trellis looks, when it notifies you, where links
  * open, how files save, and what new projects start with.
  */
 export function PreferencesSection(): React.JSX.Element {
@@ -205,7 +205,7 @@ function AppearanceGroup(): React.JSX.Element {
           id={rowId('app-language')}
           htmlFor="app-language"
           label={t('Language')}
-          description={t('Choose the display language for the Troupe interface.')}
+          description={t('Choose the display language for the Trellis interface.')}
         >
           <SettingsSelect
             id="app-language"
@@ -274,7 +274,7 @@ function NotificationsGroup(): React.JSX.Element {
   return (
     <SettingsGroup
       title={t('Notifications')}
-      description={t('Choose when Troupe alerts you in the background.')}
+      description={t('Choose when Trellis alerts you in the background.')}
     >
       <SettingsCard>
         <SettingsSwitchRow

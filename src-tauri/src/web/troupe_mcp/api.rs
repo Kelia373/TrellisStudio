@@ -1,4 +1,4 @@
-//! Settings → Troupe MCP over HTTP: the twins of the `troupe_mcp_*` Tauri
+//! Settings → Trellis MCP over HTTP: the twins of the `troupe_mcp_*` Tauri
 //! commands. Both call [`control`], so the desktop and a browser get the same
 //! body (`IpcBody`, HTTP 200 for app-level refusals).
 //!
@@ -11,7 +11,7 @@
 //! without one only loopback peers are served. The `POST` routes change host
 //! state and take the shared remote-write guard: a non-loopback peer needs
 //! `--allow-remote-writes`, and the desktop shared-live host refuses them, so
-//! a leaked shared-live link cannot turn Troupe MCP on or let AI answer
+//! a leaked shared-live link cannot turn Trellis MCP on or let AI answer
 //! permission requests.
 
 use std::net::SocketAddr;
@@ -129,7 +129,7 @@ fn refusal(
             "troupe MCP settings request refused: no verified bearer token"
         );
         return Some(Json(IpcBody::err(
-            "Troupe MCP settings need the host token",
+            "Trellis MCP settings need the host token",
             "FORBIDDEN",
         )));
     }

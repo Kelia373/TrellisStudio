@@ -124,7 +124,7 @@ fn ready<P: serde::de::DeserializeOwned>(s: &State, t: &Tokens, which: Which) ->
         Resource::Loading => Err(pv::loading(t, LOADING)),
         Resource::Error(f) => Err(pv::failure(t, "browser-error", &crate::settings_policy::describe(Kind::Browser, f))),
         Resource::Ready(policy) => serde_json::from_value(policy.clone())
-            .map_err(|_| pv::failure(t, "browser-error", "Troupe could not read the browser rules this host sent.")),
+            .map_err(|_| pv::failure(t, "browser-error", "Trellis could not read the browser rules this host sent.")),
     }
 }
 

@@ -89,13 +89,13 @@ describe('TroupeMcpSettings', () => {
       })
     )
     render(<TroupeMcpSettings />)
-    const toggle = await screen.findByRole('switch', { name: 'Let other AI apps use Troupe' })
+    const toggle = await screen.findByRole('switch', { name: 'Let other AI apps use Trellis' })
     expect(toggle).not.toBeChecked()
-    expect(screen.getByText(/Turn on Troupe MCP, then connect an AI/)).toBeInTheDocument()
+    expect(screen.getByText(/Turn on Trellis MCP, then connect an AI/)).toBeInTheDocument()
     expect(
-      screen.getByText('Turn on Troupe MCP to get the prompt for your AI.')
+      screen.getByText('Turn on Trellis MCP to get the prompt for your AI.')
     ).toBeInTheDocument()
-    expect(screen.queryByText(/Connect yourself to my Troupe app/)).toBeNull()
+    expect(screen.queryByText(/Connect yourself to my Trellis app/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Copy prompt' })).toBeNull()
     fireEvent.click(toggle)
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ enabled: true }))
@@ -109,7 +109,7 @@ describe('TroupeMcpSettings', () => {
     expect(screen.getByText('1 active')).toBeInTheDocument()
     expect(screen.getByText(/Verified · claude-code listed your projects/)).toBeInTheDocument()
 
-    const prompt = screen.getByText(/Connect yourself to my Troupe app/)
+    const prompt = screen.getByText(/Connect yourself to my Trellis app/)
     expect(prompt.textContent).toContain(HELPER)
     expect(prompt.textContent).not.toMatch(/token/i)
 
@@ -141,7 +141,7 @@ describe('TroupeMcpSettings', () => {
     serve(status({ notSaved: 'disk full' }))
     render(<TroupeMcpSettings />)
     expect(
-      await screen.findByText(/were not saved, so they reset when Troupe restarts: disk full/)
+      await screen.findByText(/were not saved, so they reset when Trellis restarts: disk full/)
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Save again' }))
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({}))
@@ -188,11 +188,11 @@ describe('TroupeMcpSettings', () => {
     serve(status({ canChange: false, sameComputer: false }))
     render(<TroupeMcpSettings />)
     expect(await screen.findByText(/View only on this device/)).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: 'Let other AI apps use Troupe' })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: 'Let other AI apps use Trellis' })).toBeDisabled()
     expect(
       screen.getByRole('switch', { name: 'Let connected AI answer permission requests' })
     ).toBeDisabled()
-    const prompt = screen.getByText(/Connect yourself to my Troupe app/)
+    const prompt = screen.getByText(/Connect yourself to my Trellis app/)
     expect(prompt.textContent).toContain('/mcp')
     expect(prompt.textContent).toContain('TROUPE_TOKEN')
     expect(prompt.textContent).not.toContain(HELPER)
@@ -201,11 +201,13 @@ describe('TroupeMcpSettings', () => {
   it('offers a retry when the status cannot be read', async () => {
     api.getStatus.mockResolvedValue({
       success: false,
-      error: 'Troupe MCP is not available on this host.',
+      error: 'Trellis MCP is not available on this host.',
       code: 'CAPABILITY_UNAVAILABLE'
     })
     render(<TroupeMcpSettings />)
-    expect(await screen.findByText('Troupe MCP is not available on this host.')).toBeInTheDocument()
+    expect(
+      await screen.findByText('Trellis MCP is not available on this host.')
+    ).toBeInTheDocument()
     serve(status())
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('claude-code')).toBeInTheDocument()

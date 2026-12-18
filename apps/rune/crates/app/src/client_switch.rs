@@ -53,7 +53,7 @@ fn switch_back_row(t: &'static Tokens, key: &str) -> El {
 /// Settings → About's Experimental group: what this client is, and the way back.
 pub(crate) fn about_group(s: &State, t: &'static Tokens) -> El {
     let line = match s.server_version() {
-        Some(v) => format!("Experimental: the Rune client on Troupe {v}. You can switch back to the classic client at any time."),
+        Some(v) => format!("Experimental: the Rune client on Trellis {v}. You can switch back to the classic client at any time."),
         None => "Experimental: the Rune client. You can switch back to the classic client at any time.".to_owned(),
     };
     let notice = toned_notice(t, "experimental-notice", Tone::Info, &line);
@@ -67,7 +67,7 @@ pub(crate) fn experimental_page(_s: &State, t: &'static Tokens) -> Vec<El> {
         let back = switch_back_row(t, "clients-switch-back");
         vec![described(t, "clients", "Clients", "Applies to this device only. Other devices keep their own choice.", vec![], vec![card(t, "clients-card", vec![back])])]
     } else {
-        vec![empty_state(t, "experimental-empty", "Zap", "Nothing to try yet", "Experiments show up here when this Troupe build offers them.", None)]
+        vec![empty_state(t, "experimental-empty", "Zap", "Nothing to try yet", "Experiments show up here when this Trellis build offers them.", None)]
     }
 }
 

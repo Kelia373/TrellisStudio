@@ -40,7 +40,7 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'No connectors yet. Add one in the MCP settings.': '暂无连接器。请在 MCP 设置中添加。',
   'Manage MCP servers': '管理 MCP 服务器',
   'Install MCP server': '安装 MCP 服务器',
-  'Troupe tools': 'Troupe 工具',
+  'Trellis tools': 'Trellis 工具',
   'Browser, canvas, computer use, automations and orchestration':
     '浏览器、画布、桌面操作、自动化和编排',
   'Selection and layers on the current page': '当前页面上的选中项和图层',
@@ -192,7 +192,7 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'Session closed': '会话已关闭',
   'Session ended': '会话已结束',
   'Session Interrupted': '会话已中断',
-  'Troupe could not continue the chat': 'Troupe 无法继续此对话',
+  'Trellis could not continue the chat': 'Trellis 无法继续此对话',
   'Preparing workspace': '正在准备工作区',
   'Checking out files': '正在检出文件',
   'Copying include files': '正在复制包含的文件',
@@ -352,8 +352,8 @@ export const ZH_CN_CHAT: Record<string, string> = {
   'API key': 'API 密钥',
   'Factory API key': 'Factory API 密钥',
   'Enter the gateway URL in the sign-in banner.': '请在登录横幅中输入网关 URL。',
-  'A browser on the same machine as Troupe finishes by itself, and this dialog closes.':
-    '与 Troupe 在同一台设备上的浏览器会自动完成登录，并关闭此对话框。',
+  'A browser on the same machine as Trellis finishes by itself, and this dialog closes.':
+    '与 Trellis 在同一台设备上的浏览器会自动完成登录，并关闭此对话框。',
   'Finish signing in in the browser window that opened.': '请在已打开的浏览器窗口中完成登录。',
   'Finish signing in on the page that opened. This closes on its own when sign-in is done.':
     '请在已打开的页面中完成登录，完成后此窗口会自动关闭。',

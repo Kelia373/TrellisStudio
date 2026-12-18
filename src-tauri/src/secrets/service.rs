@@ -1,4 +1,4 @@
-//! The one place Troupe reads, writes and deletes secrets, whatever the
+//! The one place Trellis reads, writes and deletes secrets, whatever the
 //! domain. Callers name a [`SecretScope`], an owner (`project_id`,
 //! `server_id`, `provider_id`) and a value name; the account key is
 //! `{scope}:{owner}:{name}`, so a domain can never read another domain's

@@ -1,5 +1,5 @@
-//! Settings → Troupe MCP (`TroupeMcpSettings.tsx`, `TroupeMcpClients.tsx`, `use-troupe-mcp.ts`):
-//! turn Troupe MCP on, see where AI apps reach it, which ones connected and what they did, and
+//! Settings → Trellis MCP (`TroupeMcpSettings.tsx`, `TroupeMcpClients.tsx`, `use-troupe-mcp.ts`):
+//! turn Trellis MCP on, see where AI apps reach it, which ones connected and what they did, and
 //! copy the one prompt that connects any AI. Reads `/host/troupe-mcp` when the page opens and
 //! every five seconds while it shows; changes go to `/host/troupe-mcp/settings` and
 //! `/host/troupe-mcp/clients/forget`.
@@ -139,7 +139,7 @@ impl State {
         }
         let parsed = result.map_err(failure_of).and_then(|v| {
             serde_json::from_value::<Status>(v)
-                .map_err(|_| Failure::new("BAD_REPLY", "The host sent a Troupe MCP status this version can't read."))
+                .map_err(|_| Failure::new("BAD_REPLY", "The host sent a Trellis MCP status this version can't read."))
         });
         match parsed {
             Ok(status) => {
@@ -238,7 +238,7 @@ fn endpoint(s: &State, t: &'static Tokens, status: &Status) -> El {
         line = line.child(text(url.clone()).font(mono(12.0, 400.0, 16.0)).color(c.secondary_foreground).single_line().truncate());
     }
     if status.enabled && status.same_computer && status.local.as_ref().is_some_and(|l| l.fell_back) {
-        line = line.child(quiet(t, format!("Port {} was in use, so Troupe picked the next free one.", status.port)));
+        line = line.child(quiet(t, format!("Port {} was in use, so Trellis picked the next free one.", status.port)));
     }
     let mut top = row().key("endpoint-row").w_full().px(16.0).py(12.0).gap(12.0).items_center().child(line);
     if let Some(url) = url {
@@ -463,7 +463,7 @@ pub fn page(s: &State, t: &'static Tokens) -> Vec<El> {
         out.push(line);
     }
     let enabled = status.enabled;
-    out.push(group(t, "troupe-mcp-main", "Troupe MCP", vec![], vec![card(t, "troupe-mcp-main-card", vec![switch_row_with(
+    out.push(group(t, "troupe-mcp-main", "Trellis MCP", vec![], vec![card(t, "troupe-mcp-main-card", vec![switch_row_with(
         t,
         "setting-troupe-mcp-enabled",
         words::TITLE_SWITCH,

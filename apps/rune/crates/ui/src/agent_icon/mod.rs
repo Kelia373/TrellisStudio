@@ -1,7 +1,7 @@
 //! Agent logos and colours (`AgentGlyph`, `AgentIcon`, `agent-icon-catalog.ts`).
 //!
 //! Resolution is the web client's chain: a persisted custom icon, then the
-//! Troupe registry overlay's icon/name/brand colour, then the bundled ACP
+//! Trellis registry overlay's icon/name/brand colour, then the bundled ACP
 //! registry SVG, then the first character of the display name (or `?`). SVGs
 //! are sanitized before they reach `ImageCache`, whose decoder applies Rune's
 //! XML, nesting, reference and pixel budgets on desktop and wasm.
@@ -80,7 +80,7 @@ pub struct CatalogEntry {
     pub brand_color: Option<AgentBrandColor>,
 }
 
-/// The ACP catalog after Troupe's overlay has replaced or added rows.
+/// The ACP catalog after Trellis's overlay has replaced or added rows.
 #[derive(Clone, Debug, Default)]
 pub struct AgentIconCatalog {
     entries: Vec<CatalogEntry>,
@@ -162,7 +162,7 @@ impl AgentIconCatalog {
     }
 }
 
-/// Parses the `overrides` of Troupe's overlay document or host reply.
+/// Parses the `overrides` of Trellis's overlay document or host reply.
 pub fn overlay_overrides(value: &Value) -> Vec<AgentOverride> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();

@@ -52,7 +52,7 @@ pub(crate) enum AuthFailure {
 impl AuthFailure {
     fn ambiguous(names: &str) -> Self {
         Self::Ambiguous(format!(
-            "This agent advertises multiple sign-in methods ({names}). Troupe does not choose one automatically; pick one of the methods below to sign in."
+            "This agent advertises multiple sign-in methods ({names}). Trellis does not choose one automatically; pick one of the methods below to sign in."
         ))
     }
 

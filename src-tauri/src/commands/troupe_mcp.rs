@@ -1,9 +1,9 @@
-//! Settings → Troupe MCP Tauri commands. Thin shells over
+//! Settings → Trellis MCP Tauri commands. Thin shells over
 //! [`crate::web::troupe_mcp::control`]; the `/host/troupe-mcp` routes call
 //! the same service, so both transports return identical replies.
 //!
 //! Only the `main` webview may call them: browser tabs share the app-wide
-//! command surface and must never turn Troupe MCP on or let AI answer
+//! command surface and must never turn Trellis MCP on or let AI answer
 //! permission requests.
 
 use tauri::Webview;
@@ -31,7 +31,7 @@ fn main_only(webview: &Webview) -> Option<IpcResult<McpStatus>> {
         webview.label()
     );
     Some(IpcResult::error(
-        "Troupe MCP settings can only be changed from the Troupe window.",
+        "Trellis MCP settings can only be changed from the Trellis window.",
         "FORBIDDEN",
     ))
 }

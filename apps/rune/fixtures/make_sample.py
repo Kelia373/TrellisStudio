@@ -34,7 +34,7 @@ nodes = {
     2: {"id": 2, "name": "Sample", "type": "frame", "parent": 1, "children": [3, 4, 5, 6, 7, 8],
         "transform": at(0, 0), "width": 640.0, "height": 400.0, "fills": solid("08090A"),
         "corners": {"radii": [16.0] * 4, "smoothing": 0.0}, "clip": True},
-    3: text(3, "Troupe on Rune", "SemiBold", 32, 40, 40, 300, 39, "F7F8F8"),
+    3: text(3, "Trellis on Rune", "SemiBold", 32, 40, 40, 300, 39, "F7F8F8"),
     4: text(4, "R0 fixture: one frame, text, shapes and a vector", "Regular", 16, 40, 92, 420, 20, "8A8F98"),
     5: rect(5, "Accent", 40, 160, 160, 100, "E4F222", 12),
     6: rect(6, "Info", 220, 160, 160, 100, "5E6AD2", 12),

@@ -1,8 +1,8 @@
 {
   "id": "/",
   "lang": "en",
-  "name": "Troupe",
-  "short_name": "Troupe",
+  "name": "Trellis",
+  "short_name": "Trellis",
   "description": "Project-aware terminal that treats workspaces as first-class citizens",
   "start_url": "/",
   "scope": "/",

@@ -39,7 +39,7 @@ const PROBE_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum LaunchError {
-    /// Another Troupe host holds the data dir.
+    /// Another Trellis host holds the data dir.
     Locked(Holder),
     Failed(String),
 }

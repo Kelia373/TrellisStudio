@@ -11,7 +11,7 @@
 //! The proxy forwards only to addresses the policy allows, so a local
 //! process that finds its port gains nothing it could not already reach.
 //!
-//! One narrow exception reaches Troupe's own port: the editor's HTML
+//! One narrow exception reaches Trellis's own port: the editor's HTML
 //! preview (`crate::html_preview`) is served at `/preview/<token>/...` on
 //! the server's loopback listener, and the browser host draws it in a tab.
 //! A plain-http `GET`/`HEAD` whose path is exactly that prefix with a token
@@ -44,7 +44,7 @@ pub enum InternalAddresses {
     /// The default for a server other people reach.
     Deny,
     /// The operator's opt-in (`--browser-host-allow-internal`). Link-local,
-    /// metadata and Troupe's own ports stay refused.
+    /// metadata and Trellis's own ports stay refused.
     Allow,
 }
 
@@ -125,7 +125,7 @@ impl Policy {
     }
 
     /// The own-port exception: a plain-http request for `path` on
-    /// `host:port` may reach Troupe's own listener only when the host is a
+    /// `host:port` may reach Trellis's own listener only when the host is a
     /// loopback literal or `localhost`, the listener serves previews, and the
     /// path is `/preview/<token>/...` with an open session's token.
     pub fn allows_preview(&self, host: &str, port: u16, path: &str) -> bool {
@@ -312,7 +312,7 @@ async fn proxy(mut client: TcpStream, policy: Policy) -> Result<(), &'static str
     Ok(())
 }
 
-/// One preview request to Troupe's own listener: `GET`/`HEAD` only, no
+/// One preview request to Trellis's own listener: `GET`/`HEAD` only, no
 /// body forwarded, and only the response comes back, so the connection can
 /// carry no second request to another path.
 async fn proxy_preview(

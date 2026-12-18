@@ -28,7 +28,7 @@ pub fn read_only_notice(t: &Tokens) -> El {
     notice(
         t,
         "policy-read-only",
-        "These rules were saved by a newer version of Troupe, or their file is damaged. You can read them but not change them.",
+        "These rules were saved by a newer version of Trellis, or their file is damaged. You can read them but not change them.",
     )
 }
 

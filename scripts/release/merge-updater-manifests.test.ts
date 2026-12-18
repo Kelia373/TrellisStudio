@@ -8,7 +8,7 @@ import { mergeUpdaterManifests, requiredPlatformKeys } from './merge-updater-man
 const version = '1.2.3'
 const assetName = (suffix: string) => `Termul-${version}-${suffix}.bin`
 const record = (suffix: string) => ({
-  url: `https://github.com/gnoviawan/termul/releases/download/v${version}/${assetName(suffix)}`,
+  url: `https://github.com/Kelia373/TrellisStudio/releases/download/v${version}/${assetName(suffix)}`,
   signature: `signature-${suffix}`
 })
 
@@ -125,12 +125,12 @@ describe('mergeUpdaterManifests', () => {
   test.each([
     [
       'a different release tag',
-      `https://github.com/gnoviawan/termul/releases/download/v9.9.9/${assetName('linux-x86_64')}`,
+      `https://github.com/Kelia373/TrellisStudio/releases/download/v9.9.9/${assetName('linux-x86_64')}`,
       'must target the current v1.2.3 GitHub release'
     ],
     [
       'an uncollected asset',
-      `https://github.com/gnoviawan/termul/releases/download/v${version}/uncollected.bin`,
+      `https://github.com/Kelia373/TrellisStudio/releases/download/v${version}/uncollected.bin`,
       'references uncollected release asset uncollected.bin'
     ]
   ])('rejects updater URLs referencing %s', async (_name, url, error) => {
@@ -152,9 +152,9 @@ describe('mergeUpdaterManifests', () => {
   })
 
   test.each([
-    'linux-x86_64',
-    'linux-x86_64-server'
-  ])('rejects a %s URL under the renamed repo, which 0.4.x servers refuse', async (key) => {
+    'windows-x86_64',
+    'windows-x86_64-server'
+  ])('rejects a %s URL under the legacy gnoviawan/troupe repo', async (key) => {
     const dir = await fixtureDir()
     const platforms = completePlatforms()
     platforms[key] = {
@@ -173,7 +173,7 @@ describe('mergeUpdaterManifests', () => {
         pubDate: '2026-01-01T00:00:00.000Z'
       })
     ).rejects.toThrow(
-      `Updater record ${key} url must target the current v1.2.3 GitHub release under https://github.com/gnoviawan/termul/ (0.4.x servers reject any other path)`
+      `Updater record ${key} url must target the current v1.2.3 GitHub release under https://github.com/Kelia373/TrellisStudio/`
     )
   })
 
@@ -242,7 +242,7 @@ describe('mergeUpdaterManifests', () => {
       'linux-aarch64-server': 'troupe-server-linux-aarch64'
     }
     const releaseUrl = (name: string) =>
-      `https://github.com/gnoviawan/termul/releases/download/nightly/${name}`
+      `https://github.com/Kelia373/TrellisStudio/releases/download/nightly/${name}`
     const nightlyVersion = '0.0.0-nightly.20260807.abc1234'
 
     const desktopKeys = requiredPlatformKeys.filter((key: string) => !serverKeys.includes(key))
@@ -311,7 +311,7 @@ describe('mergeUpdaterManifests', () => {
         requiredPlatformKeys.map((key: string) => [
           key,
           {
-            url: `https://github.com/gnoviawan/termul/releases/download/nightly/${assetName(key)}`,
+            url: `https://github.com/Kelia373/TrellisStudio/releases/download/nightly/${assetName(key)}`,
             signature: `signature-${key}`
           }
         ])
@@ -330,7 +330,7 @@ describe('mergeUpdaterManifests', () => {
       })
 
       expect(merged.platforms['linux-x86_64-server'].url).toBe(
-        `https://github.com/gnoviawan/termul/releases/download/nightly/${assetName('linux-x86_64-server')}`
+        `https://github.com/Kelia373/TrellisStudio/releases/download/nightly/${assetName('linux-x86_64-server')}`
       )
       expect(JSON.parse(await readFile(outputPath, 'utf8'))).toEqual(merged)
     })
@@ -347,7 +347,7 @@ describe('mergeUpdaterManifests', () => {
         nightlyKeys.map((key: string) => [
           key,
           {
-            url: `https://github.com/gnoviawan/termul/releases/download/nightly/${assetName(key)}`,
+            url: `https://github.com/Kelia373/TrellisStudio/releases/download/nightly/${assetName(key)}`,
             signature: `signature-${key}`
           }
         ])
@@ -377,7 +377,7 @@ describe('mergeUpdaterManifests', () => {
       // URL uses v<version> (the versioned tag) but the nightly channel expects
       // the moving `nightly` tag.
       nightlyPlatforms['linux-x86_64'] = {
-        url: `https://github.com/gnoviawan/termul/releases/download/v${nightlyVersion}/${assetName('linux-x86_64')}`,
+        url: `https://github.com/Kelia373/TrellisStudio/releases/download/v${nightlyVersion}/${assetName('linux-x86_64')}`,
         signature: `signature-linux-x86_64`
       }
       const input = join(dir, 'manifest.json')
@@ -402,7 +402,7 @@ describe('mergeUpdaterManifests', () => {
         requiredPlatformKeys.map((key: string) => [
           key,
           {
-            url: `https://github.com/gnoviawan/termul/releases/download/v${version}/${assetName(key)}`,
+            url: `https://github.com/Kelia373/TrellisStudio/releases/download/v${version}/${assetName(key)}`,
             signature: `signature-${key}`
           }
         ])
@@ -423,6 +423,66 @@ describe('mergeUpdaterManifests', () => {
       expect(merged.platforms['linux-x86_64-server'].url).toContain(
         `/releases/download/v${version}/`
       )
+    })
+  })
+
+  describe('platform selection for preview releases', () => {
+    const windowsKeys = ['windows-x86_64', 'windows-x86_64-msi', 'windows-x86_64-nsis']
+
+    test('accepts a windows-x64-only manifest when --platforms windows-x64 is passed', async () => {
+      const dir = await fixtureDir()
+      const platforms = Object.fromEntries(windowsKeys.map((key) => [key, record(key)]))
+      const assets = windowsKeys.flatMap((key) => [assetName(key), `${assetName(key)}.sig`])
+      const input = join(dir, 'manifest.json')
+      await writeManifest(input, platforms, version, assets)
+
+      const merged = await mergeUpdaterManifests({
+        inputPaths: [input],
+        outputPath: join(dir, 'latest.json'),
+        version,
+        notes: 'notes',
+        pubDate: '2026-01-01T00:00:00.000Z',
+        platforms: ['windows-x64']
+      })
+
+      expect(Object.keys(merged.platforms).sort()).toEqual([...windowsKeys].sort())
+    })
+
+    test('still requires all three windows-x64 updater keys under --platforms windows-x64', async () => {
+      const dir = await fixtureDir()
+      const platforms = Object.fromEntries(windowsKeys.map((key) => [key, record(key)]))
+      delete platforms['windows-x86_64-msi']
+      const assets = windowsKeys.flatMap((key) => [assetName(key), `${assetName(key)}.sig`])
+      const input = join(dir, 'manifest.json')
+      await writeManifest(input, platforms, version, assets)
+
+      await expect(
+        mergeUpdaterManifests({
+          inputPaths: [input],
+          outputPath: join(dir, 'latest.json'),
+          version,
+          notes: 'notes',
+          pubDate: '2026-01-01T00:00:00.000Z',
+          platforms: ['windows-x64']
+        })
+      ).rejects.toThrow('Missing required updater platforms: windows-x86_64-msi')
+    })
+
+    test('rejects an unsupported platform selector', async () => {
+      const dir = await fixtureDir()
+      const input = join(dir, 'manifest.json')
+      await writeManifest(input, { 'windows-x86_64': record('windows-x86_64') })
+
+      await expect(
+        mergeUpdaterManifests({
+          inputPaths: [input],
+          outputPath: join(dir, 'latest.json'),
+          version,
+          notes: 'notes',
+          pubDate: '2026-01-01T00:00:00.000Z',
+          platforms: ['linux-x64']
+        })
+      ).rejects.toThrow('Unsupported platform selector: linux-x64')
     })
   })
 })

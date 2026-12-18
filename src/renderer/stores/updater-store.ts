@@ -42,6 +42,20 @@ let initializationPromise: Promise<void> | null = null
 let hasCompletedStartupAutoCheck = false
 let updaterLifecycleGeneration = 0
 
+/**
+ * `tauri dev` / `bun run dev` builds have Tauri's injected globals and Vite's
+ * DEV flag. They must never check, download or install a release update: the
+ * debug binary is not the installed app and its updater plugin is not
+ * registered. Production builds have DEV=false.
+ */
+function isDevDesktopBuild(): boolean {
+  return (
+    import.meta.env.DEV &&
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ !== 'undefined'
+  )
+}
+
 function clearPeriodicCheckTimer(): void {
   if (periodicCheckTimer) {
     clearTimeout(periodicCheckTimer)
@@ -126,6 +140,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
    * Check for available updates via the Tauri updater plugin
    */
   checkForUpdates: async (): Promise<void> => {
+    if (isDevDesktopBuild()) return
     const { isChecking, updateChannel } = get()
     if (isChecking) return
 
@@ -395,7 +410,12 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       await initializationPromise
       if (currentGeneration !== updaterLifecycleGeneration) return
 
-      if (options?.autoCheck === true && !hasCompletedStartupAutoCheck && get().autoUpdateEnabled) {
+      if (
+        options?.autoCheck === true &&
+        !isDevDesktopBuild() &&
+        !hasCompletedStartupAutoCheck &&
+        get().autoUpdateEnabled
+      ) {
         await get().runCheckWithRetry(currentGeneration)
         if (currentGeneration !== updaterLifecycleGeneration) return
         hasCompletedStartupAutoCheck = true
@@ -406,7 +426,12 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     if (isInitialized) {
       if (currentGeneration !== updaterLifecycleGeneration) return
 
-      if (options?.autoCheck === true && !hasCompletedStartupAutoCheck && get().autoUpdateEnabled) {
+      if (
+        options?.autoCheck === true &&
+        !isDevDesktopBuild() &&
+        !hasCompletedStartupAutoCheck &&
+        get().autoUpdateEnabled
+      ) {
         await get().runCheckWithRetry(currentGeneration)
         if (currentGeneration !== updaterLifecycleGeneration) return
         hasCompletedStartupAutoCheck = true
@@ -474,13 +499,13 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
           set({ updateChannel: persistedChannel })
         }
 
-        if (options?.autoCheck === true && get().autoUpdateEnabled) {
+        if (options?.autoCheck === true && !isDevDesktopBuild() && get().autoUpdateEnabled) {
           await get().runCheckWithRetry(currentGeneration)
           if (currentGeneration !== updaterLifecycleGeneration) return
           hasCompletedStartupAutoCheck = true
         }
 
-        if (get().autoUpdateEnabled) {
+        if (get().autoUpdateEnabled && !isDevDesktopBuild()) {
           get().schedulePeriodicChecks(currentGeneration)
         }
       } catch (err) {
@@ -496,6 +521,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
   },
 
   schedulePeriodicChecks: (generation?: number): void => {
+    if (isDevDesktopBuild()) return
     const targetGeneration = generation ?? updaterLifecycleGeneration
     if (targetGeneration !== updaterLifecycleGeneration) return
 

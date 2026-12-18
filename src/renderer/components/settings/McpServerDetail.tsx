@@ -214,7 +214,7 @@ export function McpServerDetail({
               </Button>
             }
           >
-            Troupe could not reach this server. Check the command, URL and environment values, then
+            Trellis could not reach this server. Check the command, URL and environment values, then
             try again.
             {missingVars.length > 0 ? (
               <span className="mt-2 block">
@@ -370,7 +370,7 @@ function ToolsGroup({
       : probeStatus === 'authRequired'
         ? "Sign in to see this server's tools."
         : probeStatus === 'disconnected'
-          ? 'Tools show once Troupe can reach the server.'
+          ? 'Tools show once Trellis can reach the server.'
           : tools && tools.length === 0
             ? 'The server answered but offers no tools.'
             : 'Loading tools…'

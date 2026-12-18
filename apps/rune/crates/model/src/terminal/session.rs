@@ -116,7 +116,7 @@ pub enum Event {
         #[serde(default)]
         exit_code: Option<i32>,
     },
-    /// Shell integration that is not Troupe's own; it changes nothing.
+    /// Shell integration that is not Trellis's own; it changes nothing.
     Osc133,
     IntegrationLost,
     ProcessExit,

@@ -231,7 +231,7 @@ fn chat_notices_name_the_project_and_the_chat() {
     assert_eq!(n.target, Some(Target::Chat("s1".into())));
     let ask = Event::HasQuestion { session_id: "s1".into(), question_id: "q".into() };
     assert_eq!(chat::notice(&ask, None, Some("")).body, "Agent Chat — has a question");
-    assert_eq!(chat::notice(&ask, None, None).title, "Troupe");
+    assert_eq!(chat::notice(&ask, None, None).title, "Trellis");
     let approve = Event::NeedsApproval { session_id: "s1".into(), request_id: "r".into() };
     assert_eq!(chat::notice(&approve, None, Some("x")).body, "x — needs approval");
 }
@@ -297,7 +297,7 @@ fn terminal_notices_say_done_failed_or_agent_finished() {
     assert_eq!(terminal::exit_notice("t1", None, "Terminal 1", Some(2)).body, "Terminal 1 — Failed (exit 2)");
     assert_eq!(terminal::exit_notice("t1", None, "T", None).body, "T — Failed (exit -1)");
     let idle = terminal::idle_notice("t1", None, "Terminal 2");
-    assert_eq!((idle.title.as_str(), idle.body.as_str()), ("Troupe", "Terminal 2 — agent finished"));
+    assert_eq!((idle.title.as_str(), idle.body.as_str()), ("Trellis", "Terminal 2 — agent finished"));
     assert_eq!(idle.target, Some(Target::Terminal("t1".into())));
 }
 

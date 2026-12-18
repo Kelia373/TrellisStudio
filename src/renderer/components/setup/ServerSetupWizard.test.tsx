@@ -204,10 +204,10 @@ describe('ServerSetupWizard (setup mode)', () => {
   it('prefills the form from getStatus() defaults', async () => {
     render(<ServerSetupWizard mode="setup" />)
 
-    await waitFor(() => expect(screen.getByText('Set up Troupe')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Set up Trellis')).toBeInTheDocument())
     expect(api.getStatus).toHaveBeenCalledTimes(1)
     expect(screen.getByLabelText('Port')).toHaveValue(8080)
-    expect(screen.getByLabelText('Where can Troupe be reached?')).toHaveValue('127.0.0.1')
+    expect(screen.getByLabelText('Where can Trellis be reached?')).toHaveValue('127.0.0.1')
   })
 
   it('explains when a saved config could not be used', async () => {
@@ -235,14 +235,14 @@ describe('ServerSetupWizard (setup mode)', () => {
     // Loopback default: the question is skipped, like the CLI wizard.
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
 
-    fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
+    fireEvent.change(screen.getByLabelText('Where can Trellis be reached?'), {
       target: { value: '0.0.0.0' }
     })
     expect(
       screen.getByRole('switch', { name: 'Let other devices make changes' })
     ).toBeInTheDocument()
 
-    fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
+    fireEvent.change(screen.getByLabelText('Where can Trellis be reached?'), {
       target: { value: '127.0.0.1' }
     })
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
@@ -252,12 +252,12 @@ describe('ServerSetupWizard (setup mode)', () => {
     remotePolicy.mockReturnValue('off')
     render(<ServerSetupWizard mode="setup" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />)
 
-    const hostSelect = screen.getByLabelText('Where can Troupe be reached?')
+    const hostSelect = screen.getByLabelText('Where can Trellis be reached?')
     expect(screen.getByText('Turned off by your administrator')).toBeInTheDocument()
     expect(hostSelect).toBeDisabled()
     expect(hostSelect).toHaveValue('127.0.0.1')
 
-    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Trellis' }))
     await waitFor(() => expect(api.apply).toHaveBeenCalled())
     expect(api.apply).toHaveBeenCalledWith(expect.objectContaining({ host: '127.0.0.1' }))
   })
@@ -292,7 +292,7 @@ describe('ServerSetupWizard (setup mode)', () => {
     )
     render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
 
-    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Trellis' }))
 
     await waitFor(() =>
       expect(screen.getByText('That port is already in use.')).toBeInTheDocument()
@@ -304,7 +304,7 @@ describe('ServerSetupWizard (setup mode)', () => {
     api.validate.mockResolvedValueOnce(fail('connection refused', 'NETWORK_ERROR'))
     render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
 
-    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Trellis' }))
 
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('Could not reach the server')
@@ -315,14 +315,14 @@ describe('ServerSetupWizard (setup mode)', () => {
   it('resets allowRemoteWrites when the bind goes back to loopback', async () => {
     render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
 
-    fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
+    fireEvent.change(screen.getByLabelText('Where can Trellis be reached?'), {
       target: { value: '0.0.0.0' }
     })
     fireEvent.click(screen.getByRole('switch', { name: 'Let other devices make changes' }))
-    fireEvent.change(screen.getByLabelText('Where can Troupe be reached?'), {
+    fireEvent.change(screen.getByLabelText('Where can Trellis be reached?'), {
       target: { value: '127.0.0.1' }
     })
-    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Trellis' }))
 
     await waitFor(() => expect(api.validate).toHaveBeenCalled())
     expect(api.validate.mock.calls[0][0].allowRemoteWrites).toBe(false)
@@ -334,9 +334,9 @@ describe('ServerSetupWizard (setup mode)', () => {
     )
     render(<ServerSetupWizard mode="setup" initial={DEFAULT_ANSWERS} />)
 
-    fireEvent.submit(screen.getByRole('form', { name: 'Set up Troupe' }))
+    fireEvent.submit(screen.getByRole('form', { name: 'Set up Trellis' }))
 
-    await waitFor(() => expect(screen.getByText('Restarting Troupe')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Restarting Trellis')).toBeInTheDocument())
     expect(api.apply).toHaveBeenCalledWith(expect.objectContaining({ host: '127.0.0.1' }))
   })
 
@@ -349,7 +349,7 @@ describe('ServerSetupWizard (setup mode)', () => {
       expect(screen.getByText(/Could not load the server settings/)).toBeInTheDocument()
     )
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(screen.getByText('Set up Troupe')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Set up Trellis')).toBeInTheDocument())
     expect(api.getStatus).toHaveBeenCalledTimes(2)
   })
 })
@@ -401,7 +401,7 @@ describe('ServerSetupWizard (reconfigure mode)', () => {
       <ServerSetupWizard mode="reconfigure" initial={{ ...DEFAULT_ANSWERS, host: '0.0.0.0' }} />
     )
 
-    expect(screen.getByLabelText('Where can Troupe be reached?')).toBeDisabled()
+    expect(screen.getByLabelText('Where can Trellis be reached?')).toBeDisabled()
     expect(screen.getByText('Turned off by your administrator')).toBeInTheDocument()
   })
 
@@ -436,7 +436,7 @@ describe('ServerSetupWizard (reconfigure mode)', () => {
       />
     )
 
-    const hostSelect = screen.getByLabelText('Where can Troupe be reached?')
+    const hostSelect = screen.getByLabelText('Where can Trellis be reached?')
     const writesSwitch = screen.getByRole('switch', { name: 'Let other devices make changes' })
     expect(hostSelect).toBeDisabled()
     expect(hostSelect).toHaveValue('0.0.0.0')

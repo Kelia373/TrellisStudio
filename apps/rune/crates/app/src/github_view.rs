@@ -84,7 +84,7 @@ fn status_view(t: &Tokens, blocker: &Blocker, retrying: bool, touch: bool) -> El
     view = match blocker {
         Blocker::CliMissing => view
             .child(title("GitHub CLI not installed".into()))
-            .child(note(t, "Troupe reads issues and pull requests through the GitHub CLI (gh) on the machine running Troupe. Install it from cli.github.com, then retry."))
+            .child(note(t, "Trellis reads issues and pull requests through the GitHub CLI (gh) on the machine running Trellis. Install it from cli.github.com, then retry."))
             .child(retry),
         Blocker::NotGithub => view
             .child(title("This project isn't a GitHub repository".into()))
@@ -92,7 +92,7 @@ fn status_view(t: &Tokens, blocker: &Blocker, retrying: bool, touch: bool) -> El
             .child(retry),
         Blocker::Unauthenticated { host, login_command } => view
             .child(title(format!("Sign in to {host}")))
-            .child(note(t, "Troupe uses your GitHub CLI login and never stores a token. Sign in opens a terminal that runs:"))
+            .child(note(t, "Trellis uses your GitHub CLI login and never stores a token. Sign in opens a terminal that runs:"))
             .child(
                 el().px(8.0).py(4.0).radius(6.0).fill(c.muted).child(
                     text(login_command.clone()).font(ui::type_::mono(11.0, 400.0, 16.0)).color(c.foreground).wrap(),

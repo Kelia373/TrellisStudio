@@ -1,9 +1,9 @@
-//! Self-targeting protection for Troupe Comu.
+//! Self-targeting protection for Trellis Comu.
 //!
 //! Blocks any Computer Use observation, input, launch, or termination directed
-//! at Troupe's own process, windows, or screen coordinates overlapping Troupe,
-//! preventing an agent from clicking Troupe's own consent/permission prompts or
-//! typing into Troupe terminals.
+//! at Trellis's own process, windows, or screen coordinates overlapping Trellis,
+//! preventing an agent from clicking Trellis's own consent/permission prompts or
+//! typing into Trellis terminals.
 
 use serde_json::Value;
 use troupe_comu_engine::WindowOwnerInfo;
@@ -14,6 +14,14 @@ const SELF_IDENTIFIERS: &[&str] = &[
     "termul-manager",
     "termul-manager.exe",
     "com.termul-manager.app",
+    "trellis",
+    "trellis.exe",
+    "trellis-studio",
+    "trellis-studio.exe",
+    "trellisstudio",
+    "trellisstudio.exe",
+    "com.trellis-studio.app",
+    "com.trellis-studio.app.dev",
 ];
 
 fn is_self_name(candidate: &str) -> bool {
@@ -31,17 +39,21 @@ fn is_self_name(candidate: &str) -> bool {
         .and_then(|s| s.to_str())
     {
         let base_low = base.to_ascii_lowercase();
-        if base_low == "troupe.app" || SELF_IDENTIFIERS.contains(&base_low.as_str()) {
+        if base_low == "troupe.app"
+            || base_low == "trellis.app"
+            || base_low == "trellisstudio.app"
+            || SELF_IDENTIFIERS.contains(&base_low.as_str())
+        {
             return true;
         }
     }
     false
 }
 
-/// Check whether `tool_name` + `args` targets Troupe itself (`own_pid` or any
+/// Check whether `tool_name` + `args` targets Trellis itself (`own_pid` or any
 /// window owned by `own_pid`). Returns `Err(reason)` if blocked.
 ///
-/// `hit_test_ignored` lists Troupe windows the desktop-coordinate hit-test
+/// `hit_test_ignored` lists Trellis windows the desktop-coordinate hit-test
 /// skips: the click-through screen-edge indicator covers every monitor.
 /// Targeting those windows by id or pid stays blocked.
 pub fn check_not_self_target(
@@ -56,7 +68,7 @@ pub fn check_not_self_target(
     // 1. Direct PID check (top-level `pid` or `target.pid`).
     for candidate_pid in extract_pids(args) {
         if candidate_pid == own_pid_i64 {
-            return Err("Troupe Comu cannot target Troupe's own process".to_string());
+            return Err("Trellis Comu cannot target Trellis's own process".to_string());
         }
     }
 
@@ -64,7 +76,7 @@ pub fn check_not_self_target(
     for wid in extract_window_ids(args) {
         if let Some(win) = windows.iter().find(|w| w.window_id == wid) {
             if win.pid == own_pid_i64 || is_self_window(win) {
-                return Err("Troupe Comu cannot target Troupe's own window".to_string());
+                return Err("Trellis Comu cannot target Trellis's own window".to_string());
             }
         }
     }
@@ -73,14 +85,14 @@ pub fn check_not_self_target(
     for key in ["name", "app", "bundle_id", "path", "launch_path", "aumid"] {
         if let Some(val) = args.get(key).and_then(Value::as_str) {
             if is_self_name(val) {
-                return Err("Troupe Comu cannot launch or target Troupe itself".to_string());
+                return Err("Trellis Comu cannot launch or target Trellis itself".to_string());
             }
         }
     }
 
     // 4. Desktop-coordinate point hit-test: if a call targets the desktop (no
-    //    explicit non-Troupe window target) and supplies screen coordinates,
-    //    refuse if any coordinate lands inside a Troupe window.
+    //    explicit non-Trellis window target) and supplies screen coordinates,
+    //    refuse if any coordinate lands inside a Trellis window.
     if is_desktop_coordinate_call(tool_name, args) {
         for (x, y) in extract_screen_points(args) {
             if windows.iter().any(|w| {
@@ -89,7 +101,7 @@ pub fn check_not_self_target(
                     && w.contains_point(x, y)
             }) {
                 return Err(
-                    "Troupe Comu cannot click or move onto Troupe's own window".to_string(),
+                    "Trellis Comu cannot click or move onto Trellis's own window".to_string(),
                 );
             }
         }

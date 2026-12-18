@@ -1,11 +1,11 @@
 //! Removes a leftover pre-rename (0.4.x) install on Windows startup (#2156).
 //!
-//! Troupe and the old product share the identifier folder, and the old
+//! Trellis and the old product share the identifier folder, and the old
 //! uninstaller cannot be patched: with its "Delete the application data" box
 //! ticked it runs `RmDir /r` over the folder, walks into the account junctions
 //! and deletes the user's real `~/.claude` and `~/.codex` history. The
 //! `NSIS_HOOK_PREINSTALL` hook (#1764) already removes the old install when
-//! Troupe is installed, but that can fail and leave it installed. So on every
+//! Trellis is installed, but that can fail and leave it installed. So on every
 //! startup a still-registered old install is uninstalled the same way the
 //! hook does it: silently, which never shows the checkbox and keeps app data.
 //!
@@ -41,14 +41,14 @@ pub(crate) fn legacy_uninstall_key(hooks: &str) -> Option<String> {
     Some(format!(r"{UNINSTALL_ROOT}\{product}"))
 }
 
-/// Binary name used when the entry has no `MainBinaryName`, as in the hook.
+/// Binary name used when the entry has no `MainBinaryName`, as named in the hook.
 pub(crate) fn legacy_default_binary(hooks: &str) -> Option<&str> {
-    hook_string(hooks, "StrCpy $TroupeLegacyBinary ")
+    hook_string(hooks, "!define TROUPE_LEGACY_DEFAULT_BINARY ")
 }
 
 /// The old install folder from a raw `InstallLocation` value, or
 /// `None` when there is nothing to uninstall. The template writes the value
-/// wrapped in quotes. A folder that is Troupe's own (`own_dir`) is never
+/// wrapped in quotes. A folder that is Trellis's own (`own_dir`) is never
 /// returned, and neither is one with a quote in it, because the folder is
 /// passed to the uninstaller verbatim.
 pub(crate) fn legacy_install_dir(install_location: &str, own_dir: Option<&Path>) -> Option<String> {
@@ -163,7 +163,7 @@ fn remove_legacy_install() {
         return;
     };
     // A per-machine install belongs to every user of the machine. Never remove
-    // it from a startup task, even when Troupe happens to run elevated.
+    // it from a startup task, even when Trellis happens to run elevated.
     if hive == HKEY_LOCAL_MACHINE {
         log::info!("[legacy-uninstall] the old install is per machine; leaving it");
         return;
@@ -180,7 +180,7 @@ fn remove_legacy_install() {
         log::info!("[legacy-uninstall] the old install entry has no uninstaller");
         return;
     }
-    // The text check above misses other spellings of Troupe's own folder.
+    // The text check above misses other spellings of Trellis's own folder.
     // Never run an uninstaller whose folder cannot be told apart from it.
     let separate = own_dir
         .as_deref()

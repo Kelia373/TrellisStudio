@@ -169,7 +169,7 @@ async fn open_window(
         let _ = stale.destroy();
     }
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(PAGE.into()))
-        .title("Troupe Computer Use indicator")
+        .title("Trellis Computer Use indicator")
         .initialization_script(init_script)
         .visible(false)
         .transparent(true)
@@ -213,7 +213,7 @@ fn push_state(window: &WebviewWindow, state: &serde_json::Value) {
     }
 }
 
-/// Show the window without activating Troupe, and return the id the Comu
+/// Show the window without activating Trellis, and return the id the Comu
 /// engine knows it by (`WindowOwnerInfo::window_id`).
 #[cfg(target_os = "macos")]
 async fn present(window: &WebviewWindow) -> Option<i64> {

@@ -76,7 +76,7 @@ async fn a_worker_chat_starts_on_the_account_with_most_room_and_answers_with_no_
     let started = chats
         .start(StartChatRequest {
             title: Some("Backend owner".to_string()),
-            ..request(&caller, "Troupe worker: build the API")
+            ..request(&caller, "Trellis worker: build the API")
         })
         .await
         .expect("the worker chat starts");
@@ -97,7 +97,7 @@ async fn a_worker_chat_starts_on_the_account_with_most_room_and_answers_with_no_
         BTreeMap::from([(child.0.clone(), host.accounts["Spare"].clone())])
     );
     let records = host.log_until(&child, has_config_dir_chunk).await;
-    assert_eq!(texts(&records, "user_prompt"), vec!["Troupe worker: build the API"]);
+    assert_eq!(texts(&records, "user_prompt"), vec!["Trellis worker: build the API"]);
     assert_eq!(
         texts(&records, "message_chunk"),
         vec![config_dir_chunk(&host, "Spare").as_str()]
@@ -147,7 +147,7 @@ async fn send_to_chat_reaches_only_an_idle_worker_of_its_caller() {
     } = host.open_chat_with(&UNIQUE_IDS).await;
     let child = SessionId(
         chats
-            .start(request(&caller, "Troupe worker: first task"))
+            .start(request(&caller, "Trellis worker: first task"))
             .await
             .unwrap()
             .chat_id,
@@ -161,7 +161,7 @@ async fn send_to_chat_reaches_only_an_idle_worker_of_its_caller() {
     let records = turn_ended(&host, &child, 2).await;
     assert_eq!(
         texts(&records, "user_prompt"),
-        vec!["Troupe worker: first task", "pid"]
+        vec!["Trellis worker: first task", "pid"]
     );
     assert!(texts(&records, "message_chunk")
         .iter()
@@ -200,24 +200,24 @@ async fn start_chat_refuses_past_the_cap_a_worker_caller_and_a_chat_without_a_re
     let mut started = Vec::new();
     for n in 0..MAX_LIVE_CHILDREN {
         let chat = chats
-            .start(request(&caller, &format!("Troupe worker {n}")))
+            .start(request(&caller, &format!("Trellis worker {n}")))
             .await
             .expect("a worker under the cap starts");
         started.push(SessionId(chat.chat_id));
     }
     assert_eq!(
-        chats.start(request(&caller, "Troupe one too many")).await,
+        chats.start(request(&caller, "Trellis one too many")).await,
         Err(WorkerChatError::CapReached)
     );
     assert_eq!(host.acp.list_agents().len(), MAX_LIVE_CHILDREN + 1);
 
     assert_eq!(
-        chats.start(request(&started[0], "Troupe grandchild")).await,
+        chats.start(request(&started[0], "Trellis grandchild")).await,
         Err(WorkerChatError::Grandchild)
     );
     assert_eq!(
         chats
-            .start(request(&SessionId("no-such-chat".to_string()), "Troupe orphan"))
+            .start(request(&SessionId("no-such-chat".to_string()), "Trellis orphan"))
             .await,
         Err(WorkerChatError::NoRecipe)
     );
@@ -225,7 +225,7 @@ async fn start_chat_refuses_past_the_cap_a_worker_caller_and_a_chat_without_a_re
     let first_agent = host.acp.launch_recipe(&started[0]).unwrap().agent_id;
     host.acp.kill(&first_agent).await.unwrap();
     chats
-        .start(request(&caller, "Troupe replacement"))
+        .start(request(&caller, "Trellis replacement"))
         .await
         .expect("a stopped worker frees its place");
     kill_all(&host).await;
@@ -243,7 +243,7 @@ async fn a_worker_chat_at_its_limit_moves_to_the_next_account_with_room() {
     } = host.open_chat_with(&UNIQUE_IDS).await;
     let child = SessionId(
         chats
-            .start(request(&caller, "Troupe worker: long task"))
+            .start(request(&caller, "Trellis worker: long task"))
             .await
             .unwrap()
             .chat_id,
@@ -310,7 +310,7 @@ async fn a_worker_chat_whose_project_is_archived_while_it_starts_is_stopped() {
         .await;
 
     let starting = {
-        let (chats, request) = (Arc::clone(&chats), request(&caller, "Troupe worker: late"));
+        let (chats, request) = (Arc::clone(&chats), request(&caller, "Trellis worker: late"));
         tokio::spawn(async move { chats.start(request).await })
     };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -344,7 +344,7 @@ async fn a_worker_whose_agent_still_runs_a_turn_is_busy_for_send_to_chat() {
     } = host.open_chat_with(&UNIQUE_IDS).await;
     let child = SessionId(
         chats
-            .start(request(&caller, "Troupe worker: first task"))
+            .start(request(&caller, "Trellis worker: first task"))
             .await
             .unwrap()
             .chat_id,
@@ -392,7 +392,7 @@ async fn a_codex_callers_worker_starts_on_the_codex_account_with_most_room() {
     let started = chats
         .start(request(
             &caller,
-            "Troupe moved this chat from Codex: worker task",
+            "Trellis moved this chat from Codex: worker task",
         ))
         .await
         .expect("the worker chat starts");

@@ -147,7 +147,7 @@ pub fn subagent_id(tool: &model::acp::types::Object) -> Option<String> {
     record_str(tool, &["id"]).map(str::to_owned)
 }
 
-/// The agent offers Troupe a stop for this subagent (`caps.stop === 'session-cancel'`).
+/// The agent offers Trellis a stop for this subagent (`caps.stop === 'session-cancel'`).
 pub fn can_stop(tool: &model::acp::types::Object, status: Status) -> bool {
     status == Status::Running && record_str(tool, &["caps", "stop"]) == Some("session-cancel")
 }

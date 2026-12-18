@@ -1,5 +1,5 @@
 //! Thread control against the managed mock agent (it answers prompts that
-//! start with "Troupe "): a chat started from
+//! start with "Trellis "): a chat started from
 //! outside any chat answers with no client connected, takes follow-ups, and
 //! reads back through status and transcript pages.
 
@@ -74,7 +74,7 @@ async fn a_chat_started_from_outside_answers_and_reads_back_with_no_client() {
     let started = control
         .start(StartThread {
             title: Some("Fix flaky login test".to_string()),
-            ..start("Troupe worker: fix the flaky login test")
+            ..start("Trellis worker: fix the flaky login test")
         })
         .await
         .expect("the chat starts");
@@ -83,7 +83,7 @@ async fn a_chat_started_from_outside_answers_and_reads_back_with_no_client() {
     let records = turns_ended(&host, &chat, 1).await;
     assert_eq!(
         texts(&records, "user_prompt"),
-        vec!["Troupe worker: fix the flaky login test"]
+        vec!["Trellis worker: fix the flaky login test"]
     );
 
     let metadata = host.persistence.metadata(&chat.0).unwrap();
@@ -111,7 +111,7 @@ async fn a_chat_started_from_outside_answers_and_reads_back_with_no_client() {
     control
         .send(
             started.thread_id.clone(),
-            "Troupe worker: also run the e2e suite".to_string(),
+            "Trellis worker: also run the e2e suite".to_string(),
         )
         .await
         .expect("a follow-up reaches the idle chat");
@@ -119,8 +119,8 @@ async fn a_chat_started_from_outside_answers_and_reads_back_with_no_client() {
     assert_eq!(
         texts(&records, "user_prompt"),
         vec![
-            "Troupe worker: fix the flaky login test",
-            "Troupe worker: also run the e2e suite"
+            "Trellis worker: fix the flaky login test",
+            "Trellis worker: also run the e2e suite"
         ]
     );
 
@@ -139,7 +139,7 @@ async fn a_chat_started_from_outside_answers_and_reads_back_with_no_client() {
         .await
         .expect("the transcript reads");
     assert!(
-        page.text.contains("Troupe worker: also run the e2e suite"),
+        page.text.contains("Trellis worker: also run the e2e suite"),
         "{}",
         page.text
     );
@@ -149,7 +149,7 @@ async fn a_chat_started_from_outside_answers_and_reads_back_with_no_client() {
     let second = control
         .start(StartThread {
             agent_id: None,
-            ..start("Troupe worker: draft release notes")
+            ..start("Trellis worker: draft release notes")
         })
         .await
         .expect("the default agent is the saved config of the newest chat");

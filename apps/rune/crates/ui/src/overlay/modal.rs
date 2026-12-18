@@ -1,4 +1,4 @@
-//! Troupe's own modal card (`NewGroupModal`, `NewProjectModal`, `NewWorktreeModal`): a `card`
+//! Trellis's own modal card (`NewGroupModal`, `NewProjectModal`, `NewWorktreeModal`): a `card`
 //! panel 400 px wide at most, an 8 px radius and a hairline border, over a 60 % `overlay`
 //! wash. The header row (`px-4 py-3`, `secondary/50`) holds the 14 px semibold title and a
 //! 14 px ✕; the body is `p-4`; the footer row repeats the header's fill with its buttons at the

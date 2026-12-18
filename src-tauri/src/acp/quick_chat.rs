@@ -12,10 +12,11 @@ use uuid::Uuid;
 use crate::logging::redact_session_id;
 use crate::path_validation::strip_verbatim_prefix;
 
-/// Directory name under `~/.troupe`. Fixed for v1: there is no setting.
+/// Directory under the home directory for quick chats and the MCP helper:
+/// `.troupe` for the installed release, `.troupe-dev` for a debug/dev build.
 pub const QUICK_CHATS_DIR_NAME: &str = "quick-chats";
 
-const TROUPE_DIR_NAME: &str = ".troupe";
+const TROUPE_DIR_NAME: &str = crate::identity::HOME_STATE_DIR;
 const MAX_CHAT_ID_BYTES: usize = 80;
 
 /// Why a client cwd is or is not a quick-chat folder.
@@ -37,7 +38,8 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `~/.troupe/quick-chats`. The directory may not exist yet.
+/// `~/.troupe/quick-chats` (installed) or `~/.troupe-dev/quick-chats` (dev).
+/// The directory may not exist yet.
 pub fn quick_chats_root() -> Result<PathBuf, String> {
     #[cfg(test)]
     if let Some(path) = test_root::current() {

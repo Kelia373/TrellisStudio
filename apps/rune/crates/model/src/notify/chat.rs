@@ -302,10 +302,10 @@ pub fn snapshot(
     }
 }
 
-/// `notificationCopy`: the project's name (else "Troupe") over "<chat> — finished", "needs
+/// `notificationCopy`: the project's name (else "Trellis") over "<chat> — finished", "needs
 /// approval" or "has a question"; a click opens the chat.
 pub fn notice(event: &Event, project_name: Option<&str>, chat_title: Option<&str>) -> Notice {
-    let title = clean(project_name.unwrap_or("Troupe"));
+    let title = clean(project_name.unwrap_or("Trellis"));
     let chat = clean(chat_title.filter(|t| !t.is_empty()).unwrap_or("Agent Chat"));
     let suffix = match event {
         Event::TurnFinished { .. } | Event::TurnFinishDeferred { .. } => "finished",

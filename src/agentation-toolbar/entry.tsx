@@ -1,8 +1,8 @@
 /**
- * Troupe host-controlled browser annotation overlay (Shadow DOM).
+ * Trellis host-controlled browser annotation overlay (Shadow DOM).
  *
  * Replaces the stock floating bottom-right Agentation dock with an unobtrusive
- * overlay controlled exclusively by Troupe's native `BrowserControls` toolbar
+ * overlay controlled exclusively by Trellis's native `BrowserControls` toolbar
  * via `window.__TROUPE_ANNOTATE__.dispatch(cmd)`.
  *
  * Supported tools:

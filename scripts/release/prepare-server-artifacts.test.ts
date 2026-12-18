@@ -27,7 +27,7 @@ describe('prepareServerArtifacts', () => {
     expect(manifest.assetNames).toEqual(['troupe-server', 'troupe-server.sig'])
     expect(Object.keys(manifest.platforms)).toEqual([SERVER_PLATFORM_KEY])
     expect(manifest.platforms[SERVER_PLATFORM_KEY].url).toBe(
-      'https://github.com/gnoviawan/termul/releases/download/nightly/troupe-server'
+      'https://github.com/Kelia373/TrellisStudio/releases/download/nightly/troupe-server'
     )
     // The full minisign signature text is preserved (trimmed).
     expect(manifest.platforms[SERVER_PLATFORM_KEY].signature).toContain('RWSU')
@@ -47,7 +47,7 @@ describe('prepareServerArtifacts', () => {
     })
 
     expect(manifest.platforms[SERVER_PLATFORM_KEY].url).toBe(
-      'https://github.com/gnoviawan/termul/releases/download/v0.5.0/troupe-server'
+      'https://github.com/Kelia373/TrellisStudio/releases/download/v0.5.0/troupe-server'
     )
   })
 
@@ -72,7 +72,7 @@ describe('prepareServerArtifacts', () => {
     ])
     expect(Object.keys(manifest.platforms)).toEqual(['linux-aarch64-server'])
     expect(manifest.platforms['linux-aarch64-server'].url).toBe(
-      'https://github.com/gnoviawan/termul/releases/download/nightly/troupe-server-linux-aarch64'
+      'https://github.com/Kelia373/TrellisStudio/releases/download/nightly/troupe-server-linux-aarch64'
     )
     expect(JSON.parse(await readFile(outPath, 'utf8'))).toEqual(manifest)
   })

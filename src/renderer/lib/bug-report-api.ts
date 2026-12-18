@@ -111,7 +111,7 @@ export const bugReportApi = {
  * `-R` target). Written as the full `github.com/...` URL so the rebrand
  * codemod's repo-url rule rewrites it together with the tests.
  */
-const ISSUE_NEW_URL = 'https://github.com/gnoviawan/troupe/issues/new'
+const ISSUE_NEW_URL = 'https://github.com/Kelia373/TrellisStudio/issues/new'
 
 /**
  * ~8KB cap on the `issues/new` prefill URL (spec: "body >~8KB → URL carries
@@ -142,7 +142,7 @@ export function buildIssueMarkdown(
   lines.push('')
   lines.push('### Environment')
   lines.push('')
-  lines.push(`- **Troupe:** ${context.appVersion} (${context.channel})`)
+  lines.push(`- **Trellis:** ${context.appVersion} (${context.channel})`)
   lines.push(`- **OS:** ${context.os} (${context.arch})`)
   lines.push(`- **Run ID:** ${context.runId}`)
   lines.push(`- **Collected:** ${context.collectedAt}`)
@@ -210,7 +210,7 @@ function shortIssueBody(context: BugReportContext, copied: boolean): string {
     '',
     '### Environment',
     '',
-    `- **Troupe:** ${context.appVersion} (${context.channel})`,
+    `- **Trellis:** ${context.appVersion} (${context.channel})`,
     `- **OS:** ${context.os} (${context.arch})`,
     `- **Run ID:** ${context.runId}`,
     `- **Collected:** ${context.collectedAt}`

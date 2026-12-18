@@ -477,7 +477,7 @@ fn the_phone_plus_opens_the_add_sheet_and_mention_puts_an_at_sign() {
     crate::tests::tap(&mut rt, "composer-launcher-p-a-add");
     assert!(crate::tests::present(&rt, "add-tile-camera"), "the sheet shows its tiles");
     crate::tests::tap(&mut rt, "add-tools");
-    assert!(crate::tests::present(&rt, "add-tool-browser"), "Troupe tools is a sub-view");
+    assert!(crate::tests::present(&rt, "add-tool-browser"), "Trellis tools is a sub-view");
     crate::tests::tap(&mut rt, "back");
     crate::tests::tap(&mut rt, "add-mention");
     assert!(!crate::tests::present(&rt, "add-tile-camera"), "the sheet closes");

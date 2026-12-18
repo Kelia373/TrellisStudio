@@ -1,4 +1,4 @@
-//! The app's `/ws` link to the Troupe server, one backend per target. Both take commands from
+//! The app's `/ws` link to the Trellis server, one backend per target. Both take commands from
 //! the view's handlers and hand outputs back to `poll`; the machine itself is `client::ws`.
 //!
 //! Native: the blocking `client::native::Driver` runs on its own thread and wakes the window
@@ -53,7 +53,7 @@ pub enum Fetch {
     Policy(crate::settings_policy::PolicyFetch),
     /// The Computer Use OS permissions check or request.
     ComuPermissions(crate::settings_comu::PermissionsFetch),
-    /// A Settings → Troupe MCP read or change.
+    /// A Settings → Trellis MCP read or change.
     TroupeMcp(crate::settings_troupe_mcp::McpFetch),
     /// `/shells`: the shells the host found.
     Shells,

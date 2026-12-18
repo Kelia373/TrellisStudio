@@ -47,7 +47,7 @@ impl HostKeyPrompt {
             )
         } else {
             format!(
-                "First connection to {}. Check that this fingerprint matches the one from the server's administrator, then trust it. Troupe remembers it for next time.",
+                "First connection to {}. Check that this fingerprint matches the one from the server's administrator, then trust it. Trellis remembers it for next time.",
                 self.target()
             )
         }

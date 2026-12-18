@@ -3,7 +3,7 @@ name = "gallery"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
-description = "Troupe's design-system gallery on Rune: one scene per design-system registry entry."
+description = "Trellis's design-system gallery on Rune: one scene per design-system registry entry."
 
 # `cdylib` is the wasm build web-build.sh picks; `rlib` gives the native binary and the tests
 # the same code.

@@ -42,7 +42,7 @@ const FORM_ID = 'mcp-server-form'
 const trustNote = (
   <p className="text-xs text-muted-foreground">
     Only add servers from developers you trust. A server's tools can read and change things on your
-    behalf, and Troupe can't check what they do.
+    behalf, and Trellis can't check what they do.
   </p>
 )
 
@@ -346,7 +346,7 @@ export function useMcpServerDialog(): {
                 </DialogTitle>
                 <DialogDescription>
                   {dialog.mode === 'edit'
-                    ? 'Change how Troupe reaches this server.'
+                    ? 'Change how Trellis reaches this server.'
                     : 'Where does this server run? The setup page or README usually tells you.'}
                 </DialogDescription>
               </DialogHeader>

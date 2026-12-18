@@ -280,17 +280,16 @@ describe('App Updater Integration', () => {
 
     await waitFor(() => {
       expect(mockInitializeUpdater).toHaveBeenCalledWith({ autoCheck: false })
-      expect(mockInitializeUpdater).toHaveBeenCalledWith({ autoCheck: true })
     })
   })
 
-  it('should delegate startup auto-check through updater initialization', async () => {
+  it('should not run the startup auto-check in dev builds', async () => {
     render(<App />)
 
     await waitFor(() => {
-      expect(mockInitializeUpdater).toHaveBeenCalledWith({ autoCheck: true })
+      expect(mockInitializeUpdater).toHaveBeenCalledWith({ autoCheck: false })
     })
-
+    expect(mockInitializeUpdater).not.toHaveBeenCalledWith({ autoCheck: true })
     expect(mockCheckForUpdates).not.toHaveBeenCalled()
   })
 

@@ -40,7 +40,7 @@ export function BotMemorySection({
     <SettingsSection id="memory">
       <SettingsGroup
         title="Memory"
-        description="Troupe memory is always on: it keeps MEMORY.md and topic files in the bot folder."
+        description="Trellis memory is always on: it keeps MEMORY.md and topic files in the bot folder."
       >
         <SettingsCard>
           <div className="space-y-2 p-4">

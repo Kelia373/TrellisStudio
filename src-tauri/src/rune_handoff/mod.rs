@@ -158,8 +158,8 @@ impl Fallback {
 
     pub fn message(self) -> &'static str {
         match self {
-            Fallback::Failed => "It stopped twice as it opened, so Troupe opened the classic app. Try Rune again in Settings, About.",
-            Fallback::Missing => "Its files are gone from this computer, so Troupe opened the classic app. Install it again in Settings, About.",
+            Fallback::Failed => "It stopped twice as it opened, so Trellis opened the classic app. Try Rune again in Settings, About.",
+            Fallback::Missing => "Its files are gone from this computer, so Trellis opened the classic app. Install it again in Settings, About.",
         }
     }
 }
@@ -561,7 +561,7 @@ pub fn rune_handoff_switch(app: tauri::AppHandle) -> Result<(), String> {
     choice.failed_starts = 0;
     write_choice(&data_dir, &choice).map_err(|e| format!("cannot save the choice: {e}"))?;
     if crate::exit_cleanup_in_progress() {
-        return Err("Troupe is already quitting".into());
+        return Err("Trellis is already quitting".into());
     }
     RELAUNCH.store(true, Ordering::SeqCst);
     log::info!("[rune-handoff] switching to Rune");

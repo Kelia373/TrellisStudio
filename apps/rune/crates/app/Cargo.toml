@@ -3,7 +3,7 @@ name = "troupe-app"
 version = "0.0.1"
 edition.workspace = true
 license.workspace = true
-description = "Troupe's Rune app root: connects to a Troupe server and draws the workspace shell. The web and desktop entries share it."
+description = "Trellis's Rune app root: connects to a Trellis server and draws the workspace shell. The web and desktop entries share it."
 
 [dependencies]
 client = { path = "../client" }

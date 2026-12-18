@@ -1,4 +1,4 @@
-//! Tauri desktop commands for Troupe Comu policy, OS permissions, and Stop.
+//! Tauri desktop commands for Trellis Comu policy, OS permissions, and Stop.
 //!
 //! Thin shells over [`ComuPolicyService`] and [`crate::comu`]; the web routes
 //! in `web/comu_api.rs` call the exact same service methods so desktop and

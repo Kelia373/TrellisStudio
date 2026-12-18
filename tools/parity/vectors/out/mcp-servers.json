@@ -2284,7 +2284,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Troupe couldn't read this server's registry entry.",
+    "result": "Trellis couldn't read this server's registry entry.",
     "state": null
    },
    {
@@ -2345,7 +2345,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Its hosted URL uses the \"ws\" transport, which Troupe doesn't support.",
+    "result": "Its hosted URL uses the \"ws\" transport, which Trellis doesn't support.",
     "state": null
    },
    {
@@ -2360,7 +2360,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Its hosted URL must carry a secret, and Troupe never stores secrets in URLs.",
+    "result": "Its hosted URL must carry a secret, and Trellis never stores secrets in URLs.",
     "state": null
    },
    {
@@ -2375,7 +2375,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Its launch arguments must carry a secret, and Troupe never stores secrets in arguments.",
+    "result": "Its launch arguments must carry a secret, and Trellis never stores secrets in arguments.",
     "state": null
    },
    {
@@ -2390,7 +2390,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "It needs extra options passed to its runtime, which Troupe does not allow.",
+    "result": "It needs extra options passed to its runtime, which Trellis does not allow.",
     "state": null
    },
    {
@@ -2422,7 +2422,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "It sets LD_PRELOAD, an environment variable Troupe blocks because it can change what runs.",
+    "result": "It sets LD_PRELOAD, an environment variable Trellis blocks because it can change what runs.",
     "state": null
    },
    {
@@ -2454,7 +2454,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Its package comes from cargo, which Troupe can't install from.",
+    "result": "Its package comes from cargo, which Trellis can't install from.",
     "state": null
    },
    {
@@ -2470,7 +2470,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Its package talks over \"sse\". Troupe runs packages over stdio only.",
+    "result": "Its package talks over \"sse\". Trellis runs packages over stdio only.",
     "state": null
    },
    {
@@ -2485,7 +2485,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Its package has no fixed version, so Troupe can't pin what it runs.",
+    "result": "Its package has no fixed version, so Trellis can't pin what it runs.",
     "state": null
    },
    {
@@ -2516,7 +2516,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "Its package is hosted on example.com, which Troupe doesn't download from.",
+    "result": "Its package is hosted on example.com, which Trellis doesn't download from.",
     "state": null
    },
    {
@@ -2612,7 +2612,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "It passes --package to npx, which Troupe doesn't allow because it can change what runs.",
+    "result": "It passes --package to npx, which Trellis doesn't allow because it can change what runs.",
     "state": null
    },
    {
@@ -2628,7 +2628,7 @@
     "query": true,
     "ids": [],
     "effects": [],
-    "result": "It runs its package through bunx, which Troupe can't check. Use npx, uvx, docker or dotnet dnx instead.",
+    "result": "It runs its package through bunx, which Trellis can't check. Use npx, uvx, docker or dotnet dnx instead.",
     "state": null
    },
    {

@@ -82,11 +82,11 @@ fn main() {
     let started = match launcher::start(&paths) {
         Ok(started) => started,
         Err(LaunchError::Locked(holder)) => {
-            refusal::show("Troupe is already running", &holder.message(&paths.data_dir));
+            refusal::show("Trellis is already running", &holder.message(&paths.data_dir));
             std::process::exit(1);
         }
         Err(LaunchError::Failed(why)) => {
-            refusal::show("Troupe cannot start", &why);
+            refusal::show("Trellis cannot start", &why);
             std::process::exit(1);
         }
     };
@@ -188,13 +188,13 @@ fn toast(s: &mut State, notice: Notice) {
 fn notice_text(notice: &Notice) -> (ToastKind, &'static str, String) {
     match notice {
         Notice::Restarting { status, .. } => {
-            (ToastKind::Warning, "Troupe server stopped", format!("{status}. Restarting…"))
+            (ToastKind::Warning, "Trellis server stopped", format!("{status}. Restarting…"))
         }
-        Notice::Recovered => (ToastKind::Success, "Troupe server restarted", String::new()),
+        Notice::Recovered => (ToastKind::Success, "Trellis server restarted", String::new()),
         Notice::GaveUp { exits, .. } => (
             ToastKind::Error,
-            "Troupe server keeps stopping",
-            format!("It stopped {exits} times in a row. Open Troupe Rune again to retry; its log is server.log."),
+            "Trellis server keeps stopping",
+            format!("It stopped {exits} times in a row. Open Trellis Rune again to retry; its log is server.log."),
         ),
     }
 }

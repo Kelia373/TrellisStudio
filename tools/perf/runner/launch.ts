@@ -47,9 +47,9 @@ export function resolveAppExe(override?: string): string {
   const buildDirs = [
     // The debug-assertions perf build: only it keeps the WebView2 debug port.
     path.join(REPO_ROOT, 'src-tauri', 'target-perf', 'release'),
-    // Worktree dev-identifier build: com.termul-manager.app.dev escapes
+    // Worktree dev-identifier build: com.trellis-studio.app.dev escapes
     // the single-instance mutex held by any running user install
-    // (com.termul-manager.app) — otherwise the spawned exe silently exits via
+    // (com.trellis-studio.app) — otherwise the spawned exe silently exits via
     // the single-instance plugin before CDP ever answers.
     path.join(REPO_ROOT, 'src-tauri', 'target', 'release'),
     path.join(REPO_ROOT, 'src-tauri', 'target', 'x86_64-pc-windows-msvc', 'release'),
@@ -222,7 +222,7 @@ export async function killPidTree(rootPid: number): Promise<void> {
  * leak from one run into the next (the launcher never appears on a profile
  * that boots into restored chats, so stream-storm's start-button wait
  * times out). This wipes the dev-identifier's app-data dirs; the identity
- * `com.termul-manager.app.dev` is perf-toolkit-only, so nothing user-owned
+ * `com.trellis-studio.app.dev` is perf-toolkit-only, so nothing user-owned
  * lives there.
  */
 function wipeDevAppData(): void {
@@ -230,7 +230,7 @@ function wipeDevAppData(): void {
   const localAppData = process.env.LOCALAPPDATA
   for (const root of [appData, localAppData]) {
     if (root)
-      rmSync(path.join(root, 'com.termul-manager.app.dev'), { recursive: true, force: true })
+      rmSync(path.join(root, 'com.trellis-studio.app.dev'), { recursive: true, force: true })
   }
 }
 
@@ -243,7 +243,7 @@ function writePreseedStore(entries: Record<string, unknown>): void {
   const appData = process.env.APPDATA
   if (!appData) throw new Error('APPDATA is not set; cannot preseed the dev-identifier store')
   wipeDevAppData()
-  const dir = path.join(appData, 'com.termul-manager.app.dev')
+  const dir = path.join(appData, 'com.trellis-studio.app.dev')
   mkdirSync(dir, { recursive: true })
   const file: Record<string, unknown> = {}
   for (const [key, data] of Object.entries(entries)) file[key] = { _version: 1, data }

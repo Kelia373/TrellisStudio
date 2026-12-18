@@ -28,7 +28,7 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Use the form': '使用表单',
   'Edit as JSON': '以 JSON 编辑',
   'Import JSON instead': '改为导入 JSON',
-  'Change how Troupe reaches this server.': '修改 Troupe 连接该服务器的方式。',
+  'Change how Trellis reaches this server.': '修改 Trellis 连接该服务器的方式。',
   'Where does this server run? The setup page or README usually tells you.':
     '这个服务器运行在哪里？安装页或 README 通常会说明。',
   'Edit this server as JSON. Unknown fields are dropped on save.':
@@ -50,11 +50,11 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'On this computer': '在这台电脑上',
   'The server is hosted for you. You paste a link and sign in.':
     '服务器由服务方托管。粘贴链接并登录即可。',
-  'Troupe starts the server with a command, like npx or uvx.':
-    'Troupe 用命令启动服务器，例如 npx 或 uvx。',
-  'Troupe runs it on this computer.': 'Troupe 在本机运行它。',
-  'Troupe runs it on the computer that hosts this workspace.':
-    'Troupe 在托管此工作区的电脑上运行它。',
+  'Trellis starts the server with a command, like npx or uvx.':
+    'Trellis 用命令启动服务器，例如 npx 或 uvx。',
+  'Trellis runs it on this computer.': 'Trellis 在本机运行它。',
+  'Trellis runs it on the computer that hosts this workspace.':
+    'Trellis 在托管此工作区的电脑上运行它。',
   'Environment variable': '环境变量',
   'Header name': '请求头名称',
   'Needs a name.': '需要名称。',
@@ -80,15 +80,15 @@ export const ZH_CN_FEATURES: Record<string, string> = {
 
   // MCP import
   'Import from another app': '从其它应用导入',
-  'Nothing was imported. The servers may already be in Troupe.':
-    '没有导入任何内容，这些服务器可能已在 Troupe 中。',
+  'Nothing was imported. The servers may already be in Trellis.':
+    '没有导入任何内容，这些服务器可能已在 Trellis 中。',
   'Tokens moved into the encrypted vault. Start a new chat to use these servers.':
     '令牌已移入加密保险库。新建会话后即可使用这些服务器。',
   'Checked Cursor, Claude, Command Code and Windsurf.':
     '已检查 Cursor、Claude、Command Code 和 Windsurf。',
-  'Already in Troupe': '已在 Troupe 中',
-  'From the apps on this computer. Tokens are moved into the encrypted vault; Troupe':
-    '来自本机上的这些应用。令牌会移入加密保险库；Troupe',
+  'Already in Trellis': '已在 Trellis 中',
+  'From the apps on this computer. Tokens are moved into the encrypted vault; Trellis':
+    '来自本机上的这些应用。令牌会移入加密保险库；Trellis',
 
   // Bot panel
   'No bots yet': '还没有机器人',
@@ -130,7 +130,7 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'Write in the project': '项目内可写',
   'Write in a worktree': '在 Worktree 中写入',
   Memory: '记忆',
-  'Troupe memory': 'Troupe 统一记忆',
+  'Trellis memory': 'Trellis 统一记忆',
   'The engine’s own memory': '沿用引擎自身记忆',
   'No memory': '不使用记忆',
   'Edit the shared profile': '编辑共享画像',
@@ -366,8 +366,8 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'What a session bound to this bot carries as standing instructions.':
     '绑定到该机器人的会话实际携带的常驻指令。',
   'Choose how this bot remembers facts across sessions.': '选择该机器人跨会话记忆事实的方式。',
-  'Troupe memory keeps MEMORY.md and topic files in the bot folder.':
-    'Troupe 统一记忆会在机器人目录中维护 MEMORY.md 与主题文件。',
+  'Trellis memory keeps MEMORY.md and topic files in the bot folder.':
+    'Trellis 统一记忆会在机器人目录中维护 MEMORY.md 与主题文件。',
   'Longer notes stored under memory/<topic>.md.': '较长笔记保存在 memory/<topic>.md 中。',
   'Choose whether this bot inherits every chat server or uses a picked subset.':
     '选择继承聊天全部 MCP 服务器，或仅启用勾选的子集。',
@@ -388,8 +388,8 @@ export const ZH_CN_FEATURES: Record<string, string> = {
   'History loaded from disk. Send a message or wake the agent to continue.':
     '历史聊天已从磁盘加载。发送消息或唤醒智能体以继续。',
   'Wake agent': '唤醒智能体',
-  'Troupe memory is always on: it keeps MEMORY.md and topic files in the bot folder.':
-    'Troupe 统一记忆始终开启：它会在机器人目录中维护 MEMORY.md 与主题文件。',
+  'Trellis memory is always on: it keeps MEMORY.md and topic files in the bot folder.':
+    'Trellis 统一记忆始终开启：它会在机器人目录中维护 MEMORY.md 与主题文件。',
   'Shared skills': '共享技能',
   'Shared pool': '共享技能池',
   'Shared skills come from the host pool (the mounted project overrides global). Private skills live under skills/<name>/SKILL.md in the bot folder.':

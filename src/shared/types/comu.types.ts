@@ -1,5 +1,5 @@
 /**
- * Runtime-neutral contracts for Troupe Comu (local Computer Use).
+ * Runtime-neutral contracts for Trellis Comu (local Computer Use).
  *
  * Shared across the Tauri desktop renderer and remote browser/phone clients.
  */

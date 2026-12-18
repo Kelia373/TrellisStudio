@@ -106,7 +106,7 @@ interface TroupeMcpClientsProps {
   onForget: (clientId: string) => void
 }
 
-/** The AI apps that used Troupe MCP since the host started, newest first. */
+/** The AI apps that used Trellis MCP since the host started, newest first. */
 export function TroupeMcpClients({
   clients,
   activity,
@@ -119,7 +119,7 @@ export function TroupeMcpClients({
       <p className="px-4 py-3 text-xs leading-relaxed text-muted-foreground">
         {enabled
           ? 'No AI has connected yet. Paste the prompt below into one and it shows up here.'
-          : 'Turn on Troupe MCP, then connect an AI. Every app that connects shows up here.'}
+          : 'Turn on Trellis MCP, then connect an AI. Every app that connects shows up here.'}
       </p>
     )
   }

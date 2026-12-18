@@ -6,14 +6,10 @@ use anyhow::{bail, Result};
 /// `releaseUrlAssetName` validator: a manifest `url` outside the project's
 /// GitHub repo is rejected so a compromised manifest can't redirect the server
 /// at an attacker-controlled binary (the signature check would still catch a
-/// forged binary, but rejecting the origin is defense-in-depth). Both repo
-/// names are listed so this build keeps updating once the repo is renamed to
-/// `gnoviawan/troupe`; 0.4.x servers accept only the `termul` prefix, so
-/// manifests keep emitting it until they are gone.
-const ALLOWED_BINARY_URL_PREFIXES: [&str; 2] = [
-    "https://github.com/gnoviawan/termul/",
-    "https://github.com/gnoviawan/troupe/",
-];
+/// forged binary, but rejecting the origin is defense-in-depth). The
+/// TrellisStudio repo is the only origin; the legacy `termul`/`troupe` prefixes
+/// are no longer accepted.
+const ALLOWED_BINARY_URL_PREFIXES: [&str; 1] = ["https://github.com/Kelia373/TrellisStudio/"];
 
 /// Reject a server-binary download URL outside the project's GitHub origin.
 /// The prefix is matched against the parsed URL, whose path has `..` and

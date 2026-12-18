@@ -486,8 +486,8 @@ test('server setup wizard fits visible viewport without body clipping or hidden 
   })
 
   await page.goto(`${E2E_BASE_URL}/#/`)
-  await expect(page.getByRole('heading', { name: 'Set up Troupe' })).toBeVisible()
-  const submit = page.getByRole('button', { name: 'Start Troupe' })
+  await expect(page.getByRole('heading', { name: 'Set up Trellis' })).toBeVisible()
+  const submit = page.getByRole('button', { name: 'Start Trellis' })
   await expect(submit).toBeVisible()
 
   // Expand Advanced options so the form overflows vertically and scrolls to its

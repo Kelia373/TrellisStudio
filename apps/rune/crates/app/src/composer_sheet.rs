@@ -1,5 +1,5 @@
 //! The phone composer's Add to chat sheet (`ComposerAddSheet`, Paper "2.6d"): three attach
-//! tiles, Mention and Commands, then Troupe tools and Connectors (each a sub-view).
+//! tiles, Mention and Commands, then Trellis tools and Connectors (each a sub-view).
 
 use rune::{El, Tx, col, icon, row, text};
 use theme::Tokens;
@@ -12,7 +12,7 @@ use crate::State;
 use crate::composer::Host;
 use crate::composer_attach::PickKind;
 
-/// The sheet's overlay key, and its Troupe tools and Connectors sub-views' above it.
+/// The sheet's overlay key, and its Trellis tools and Connectors sub-views' above it.
 pub const ADD_SHEET: &str = "composer-add-sheet";
 pub const ADD_TOOLS: &str = "composer-add-tools";
 pub const ADD_CONNECTORS: &str = "composer-add-connectors";
@@ -147,7 +147,7 @@ fn root_view(s: &State, t: &Tokens) -> Vec<El> {
         group(
             t,
             vec![
-                sheet_row(t, "add-tools", well(t, &i::WRENCH), "Troupe tools", "Browser, canvas, automations and orchestration", true)
+                sheet_row(t, "add-tools", well(t, &i::WRENCH), "Trellis tools", "Browser, canvas, automations and orchestration", true)
                     .on_press(|s: &mut State| s.overlays.open(ADD_TOOLS)),
                 sheet_row(t, "add-connectors", well(t, &i::SERVER), "Connectors", &connectors, true)
                     .on_press(|s: &mut State| s.open_sheet_connectors()),
@@ -172,7 +172,7 @@ fn tools_view(t: &Tokens) -> Vec<El> {
 pub fn add_sheet(s: &State, t: &'static Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let sub = [ADD_TOOLS, ADD_CONNECTORS].into_iter().find(|k| s.overlays.is_open(k));
     let (title, depth, body) = match sub {
-        Some(ADD_TOOLS) => ("Troupe tools", 1, tools_view(t)),
+        Some(ADD_TOOLS) => ("Trellis tools", 1, tools_view(t)),
         Some(_) => ("Connectors", 1, crate::composer_connectors::sheet_view(s, t)),
         None => ("Add to chat", 0, root_view(s, t)),
     };

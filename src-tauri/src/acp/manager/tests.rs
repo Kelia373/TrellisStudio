@@ -1130,7 +1130,7 @@ fn session_new_timeout_override_takes_effect_when_no_env_var() {
 
 /// Antigravity's `agy_acp_server.exe` needs ~27-29s to answer `initialize` on
 /// a real Windows machine (process start of its bundled runtime), and more
-/// while Troupe spawns it for a chat, the model list and a sign-in at once.
+/// while Trellis spawns it for a chat, the model list and a sign-in at once.
 /// The 30s default killed every attempt, so chats, sign-in and adding an
 /// account all failed with "initialize timed out after 30s".
 #[test]

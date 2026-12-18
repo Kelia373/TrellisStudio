@@ -95,10 +95,10 @@ impl IdleTracker {
     }
 }
 
-/// The idle ping: the project's name (else "Troupe") over "<terminal> — agent finished".
+/// The idle ping: the project's name (else "Trellis") over "<terminal> — agent finished".
 pub fn idle_notice(terminal_id: &str, project_name: Option<&str>, terminal_name: &str) -> Notice {
     Notice {
-        title: clean(project_name.unwrap_or("Troupe")),
+        title: clean(project_name.unwrap_or("Trellis")),
         body: format!("{} — agent finished", clean(terminal_name)),
         target: Some(Target::Terminal(terminal_id.to_owned())),
     }
@@ -112,5 +112,5 @@ pub fn exit_notice(terminal_id: &str, project_name: Option<&str>, terminal_name:
         0 => format!("{name} — DONE"),
         code => format!("{name} — Failed (exit {code})"),
     };
-    Notice { title: clean(project_name.unwrap_or("Troupe")), body, target: Some(Target::Terminal(terminal_id.to_owned())) }
+    Notice { title: clean(project_name.unwrap_or("Trellis")), body, target: Some(Target::Terminal(terminal_id.to_owned())) }
 }

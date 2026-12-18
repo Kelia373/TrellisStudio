@@ -23,7 +23,7 @@ use super::*;
 
 /// `initialize` budget for Antigravity's `agy_acp_server`. Its process start
 /// (a bundled Python runtime) alone took 27-29s on a user's Windows machine
-/// and 10-21s on a GitHub Windows runner, more when Troupe starts it for a
+/// and 10-21s on a GitHub Windows runner, more when Trellis starts it for a
 /// chat, the model list and a sign-in at the same time.
 const ANTIGRAVITY_INIT_TIMEOUT: Duration = Duration::from_secs(120);
 

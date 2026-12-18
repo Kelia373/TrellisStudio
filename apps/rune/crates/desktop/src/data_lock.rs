@@ -1,4 +1,4 @@
-//! Who holds the data dir. Every Troupe host takes an exclusive lock on
+//! Who holds the data dir. Every Trellis host takes an exclusive lock on
 //! `<data dir>/.termul.lock` before it opens a store (`src-tauri/src/data_lock.rs`, AD-14) and
 //! writes its pid on the first line (not on Windows). The Tauri app holds it while it runs, and
 //! so does a `troupe-server` this launcher started. The launcher probes the lock before it
@@ -23,11 +23,11 @@ impl Holder {
     /// The refusal the window shows, naming the Tauri app as the usual holder.
     pub fn message(&self, data_dir: &Path) -> String {
         let who = match self.pid {
-            Some(pid) => format!("Troupe (the desktop app, pid {pid})"),
-            None => "Troupe (the desktop app)".to_owned(),
+            Some(pid) => format!("Trellis (the desktop app, pid {pid})"),
+            None => "Trellis (the desktop app)".to_owned(),
         };
         format!(
-            "{who} is using {}. Quit it, then open Troupe Rune again. \
+            "{who} is using {}. Quit it, then open Trellis Rune again. \
              The lock is {}; a standalone troupe-server on the same folder holds it too.",
             data_dir.display(),
             self.lock_file.display()

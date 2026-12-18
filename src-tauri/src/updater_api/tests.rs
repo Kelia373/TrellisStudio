@@ -22,11 +22,11 @@ async fn fetch_channel_manifest_rejects_unknown_channel_without_network() {
 fn channel_manifest_urls_match_server_update() {
     assert_eq!(
         UpdateChannel::Stable.manifest_url(),
-        "https://github.com/gnoviawan/troupe/releases/latest/download/latest-stable.json"
+        "https://github.com/Kelia373/TrellisStudio/releases/latest/download/latest-stable.json"
     );
     assert_eq!(
         UpdateChannel::Nightly.manifest_url(),
-        "https://github.com/gnoviawan/troupe/releases/download/nightly/nightly.json"
+        "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/nightly.json"
     );
 }
 

@@ -1,10 +1,10 @@
-//! Command Code as a first-class Troupe agent: the host resolves its launch
+//! Command Code as a first-class Trellis agent: the host resolves its launch
 //! command once per catalog resolution.
 //!
 //! The CLI ships as the npm package `command-code`, whose shims are `cmdc`,
 //! `cmd`, `commandcode` and `command-code`. A host install is preferred; a
 //! host without one falls back to `npx -y command-code acp`, so the row is
-//! usable before the user installs anything. Troupe never downloads or updates
+//! usable before the user installs anything. Trellis never downloads or updates
 //! it: the catalog marks the entry `native`, and update checks only compare
 //! agents the registry lists.
 
@@ -24,7 +24,7 @@ pub const AGENT_NAME: &str = "Command Code";
 pub const AGENT_DESCRIPTION: &str = "Command Code's coding agent";
 /// The npm package the npx fallback launches.
 pub const NPM_PACKAGE: &str = "command-code";
-/// The shim names the npm package installs, in the order Troupe tries them.
+/// The shim names the npm package installs, in the order Trellis tries them.
 pub const SHIMS: [&str; 4] = ["cmdc", "cmd", "commandcode", "command-code"];
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const VERSION_MAX_BYTES: usize = 256;

@@ -36,8 +36,8 @@ fn a_held_lock_names_the_pid_its_holder_wrote() {
     let pid = if cfg!(windows) { None } else { Some(4242) };
     assert_eq!(found, Holder { lock_file: dir.join(LOCK_FILE), pid });
     let message = found.message(&dir);
-    assert!(message.starts_with("Troupe (the desktop app"), "{message}");
-    assert!(message.contains("Quit it, then open Troupe Rune again."), "{message}");
+    assert!(message.starts_with("Trellis (the desktop app"), "{message}");
+    assert!(message.contains("Quit it, then open Trellis Rune again."), "{message}");
     drop(file);
     assert_eq!(holder(&dir).unwrap(), None);
 }

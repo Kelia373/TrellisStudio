@@ -600,7 +600,7 @@ fn composer(t: &Tokens, at: &ItemRef, thread: Option<&str>, draft: &crate::githu
 }
 
 /// `GithubReviewThreads`: file and line, badges, comments and a Reply box. Resolved threads
-/// start folded; Troupe never resolves a thread.
+/// start folded; Trellis never resolves a thread.
 fn threads(t: &'static Tokens, at: &ItemRef, threads: &[ReviewThread], ui_state: &crate::github::ItemUi, phone: bool) -> El {
     let c = &t.colors;
     let unresolved = threads.iter().filter(|t| !t.is_resolved).count();

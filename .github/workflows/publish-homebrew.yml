@@ -1,5 +1,8 @@
 name: Publish Homebrew
 
+# Manual only (workflow_dispatch) and reusable for a caller that opts in. The
+# Windows x64 stable release does not invoke it: no macOS DMG assets are
+# published by this release channel.
 on:
   workflow_call:
     inputs:

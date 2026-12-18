@@ -1,6 +1,6 @@
 //! Controlled worktree lifecycle hooks for bot items.
 //!
-//! Bot-driven work happens in Troupe-managed worktrees under
+//! Bot-driven work happens in Trellis-managed worktrees under
 //! `<project>/.termul/worktrees/<name>`. A closed item cleans only a path that
 //! is provably managed and never touches a main repository checkout. Dirty or
 //! locked worktrees are left in place and the anomaly is logged.

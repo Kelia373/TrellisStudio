@@ -107,12 +107,12 @@ pub fn describe_error(code: &str, profile: &Profile) -> Message {
         "SSH_KEY_NOT_FOUND" => msg(
             "Private key not found",
             match &profile.private_key_path {
-                Some(path) => format!("Troupe can't find {path}. Choose the key again in the host settings."),
+                Some(path) => format!("Trellis can't find {path}. Choose the key again in the host settings."),
                 None => "Choose a private key in the host settings.".into(),
             },
             true,
         ),
-        "SSH_KEY_INVALID" => msg("Troupe can't use this key", "Choose an OpenSSH or PEM private key. Convert PuTTY .ppk keys with PuTTYgen first.", true),
+        "SSH_KEY_INVALID" => msg("Trellis can't use this key", "Choose an OpenSSH or PEM private key. Convert PuTTY .ppk keys with PuTTYgen first.", true),
         "SSH_AGENT_UNAVAILABLE" => msg("SSH agent not available", "Start your SSH agent and add a key (ssh-add), or choose a key file in the host settings.", true),
         "SSH_CANCELLED" => msg("Connection cancelled", "Connect again when you are ready.", false),
         "SSH_SHELL_FAILED" => msg(

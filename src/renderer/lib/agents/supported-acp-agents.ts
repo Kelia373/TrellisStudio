@@ -129,7 +129,7 @@ export interface SupportedAcpAgentEntry {
   installedVersion?: string
   /**
    * Where the row came from: the host catalog's `source` for catalog entries
-   * (`native` for Troupe's own agents), or `custom` for a pasted agent. The
+   * (`native` for Trellis's own agents), or `custom` for a pasted agent. The
    * settings list groups and labels rows by it.
    */
   source: EntrySource
@@ -144,7 +144,7 @@ export function entrySourceLabel(source: EntrySource): string {
 }
 
 /**
- * The single group a row falls in, in menu order: Troupe's own agents and the
+ * The single group a row falls in, in menu order: Trellis's own agents and the
  * trusted bundled baseline read as `builtin`, the CDN snapshot as `registry`,
  * and pasted agents as `custom`.
  */
@@ -483,7 +483,7 @@ export function migrateRetiredCodexConfig(config: StoredAgentConfig): StoredAgen
   return { ...config, args }
 }
 
-/** The catalog id of Troupe's built-in Command Code agent. */
+/** The catalog id of Trellis's built-in Command Code agent. */
 export const COMMAND_CODE_AGENT_ID = 'command-code-acp'
 
 const COMMAND_CODE_SHIMS = new Set(['cmdc', 'cmd', 'command-code', 'commandcode', 'command_code'])

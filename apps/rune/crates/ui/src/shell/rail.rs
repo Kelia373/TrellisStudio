@@ -219,13 +219,13 @@ pub fn rail_button(
         )
 }
 
-/// The rail's part of the top row: the Troupe mark centred on the icon column, drag space,
+/// The rail's part of the top row: the Trellis mark centred on the icon column, drag space,
 /// then the collapse toggle 16 px from the edge (expanded only).
 pub fn rail_header(t: &Tokens, collapsed: bool, toggle: Option<El>) -> El {
     let mark = row().w(COLLAPSED_RAIL).h_full().center().child(
         icon(&TROUPE_MARK, 18.0)
             .color(t.colors.foreground)
-            .label("Troupe"),
+            .label("Trellis"),
     );
     let header = row().w_full().h(TOP_ROW).items_center().child(mark);
     match (collapsed, toggle) {

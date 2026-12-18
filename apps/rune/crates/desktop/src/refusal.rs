@@ -46,7 +46,7 @@ pub fn show(title: &str, message: &str) {
     log::error!("[startup] refusing to start: {message}");
     eprintln!("{title}: {message}");
     let _ = WHY.set((title.to_owned(), message.to_owned()));
-    let spec = AppSpec { fonts: theme::FONTS, families: theme::FAMILIES, ..AppSpec::new("Troupe cannot start", (560.0, 220.0), Refusal::default, view) };
+    let spec = AppSpec { fonts: theme::FONTS, families: theme::FAMILIES, ..AppSpec::new("Trellis cannot start", (560.0, 220.0), Refusal::default, view) };
     if let Err(e) = rune::App::new(spec).try_run() {
         log::error!("[startup] no window for the refusal: {e}");
     }

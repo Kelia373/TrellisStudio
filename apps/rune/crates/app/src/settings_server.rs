@@ -395,7 +395,7 @@ fn form(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Opti
         s,
         t,
         layer,
-        ("server-host", "Where can Troupe be reached?"),
+        ("server-host", "Where can Trellis be reached?"),
         &[setup::HOSTS[0].1, setup::HOSTS[1].1],
         Some(host_index),
         |s, i| s.wizard_set_host(setup::HOSTS[i].0),
@@ -424,7 +424,7 @@ fn form(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Opti
         |s, i| s.wizard_set_channel(setup::CHANNELS[i].0),
     );
     let mut rows = vec![
-        form_row(t, "server-host-row", "Where can Troupe be reached?", host_help, err("host"), host),
+        form_row(t, "server-host-row", "Where can Trellis be reached?", host_help, err("host"), host),
         form_row(t, "server-port-row", "Port", "The part after the colon in the address, like :8080.", err("port"), port),
     ];
     if a.host == setup::ALL {
@@ -465,8 +465,8 @@ fn form(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec<El>) -> Opti
         &mut s.first_run.wizard.projects_file
     });
     let mut advanced = vec![
-        stacked("server-sessions-dir", "Folder for terminal data", "Where Troupe keeps terminal sessions.", err("sessionsDir"), sessions),
-        stacked("server-projects-file", "Projects list file", "Where Troupe stores your project list.", err("projectsFile"), projects),
+        stacked("server-sessions-dir", "Folder for terminal data", "Where Trellis keeps terminal sessions.", err("sessionsDir"), sessions),
+        stacked("server-projects-file", "Projects list file", "Where Trellis stores your project list.", err("projectsFile"), projects),
     ];
     if a.update_channel.is_some() {
         let interval = field(t, &w.interval, "How often to check for updates", phone, false).on_edit(|s: &mut State| {
@@ -507,7 +507,7 @@ pub(crate) fn groups(s: &State, t: &'static Tokens, phone: bool, layer: &mut Vec
             t,
             "connect",
             "Connect another device",
-            "Scan the QR code to open this Troupe server on a phone or tablet.",
+            "Scan the QR code to open this Trellis server on a phone or tablet.",
             vec![],
             vec![card(t, "server-qr-card", vec![panel])],
         ));

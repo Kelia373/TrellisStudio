@@ -129,7 +129,7 @@ fn a_worker_that_follows_its_project_is_told_why_naming_the_provider() {
         ),
         (
             FollowReason::Unmanaged,
-            "This chat does not run on a Claude, Codex or Antigravity account Troupe manages, so \
+            "This chat does not run on a Claude, Codex or Antigravity account Trellis manages, so \
              the new chat uses its project's agent setup and `account` was ignored.",
         ),
     ];
@@ -142,7 +142,7 @@ fn a_worker_that_follows_its_project_is_told_why_naming_the_provider() {
 fn a_named_account_error_names_the_callers_provider() {
     assert_eq!(
         WorkerChatError::UnknownAccount(Provider::Antigravity, "a1".to_string()).message(),
-        "Troupe has no Antigravity account with ID a1. Pass \"auto\" to use the account with the \
+        "Trellis has no Antigravity account with ID a1. Pass \"auto\" to use the account with the \
          most room."
     );
     assert_eq!(

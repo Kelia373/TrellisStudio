@@ -144,7 +144,7 @@ async fn the_proxy_refuses_loopback_by_default_and_forwards_it_on_opt_in() {
     assert!(metadata.starts_with("HTTP/1.1 403"), "{metadata}");
 }
 
-/// A loopback server claimed as Troupe's own port that serves previews; it
+/// A loopback server claimed as Trellis's own port that serves previews; it
 /// answers with what was asked, or a redirect for `/preview/<t>/go`.
 async fn own_preview_listener() -> (
     u16,

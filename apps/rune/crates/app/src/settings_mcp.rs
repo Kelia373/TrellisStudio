@@ -47,7 +47,7 @@ impl Action {
             Action::Toggle => "Could not update the MCP server. Your previous setting was restored.",
             Action::Add(_) => "Could not save the MCP servers. Your previous settings were restored.",
             Action::Edit => "Could not save the MCP server. Your previous settings were restored.",
-            Action::Install => "Troupe couldn't save the server after you approved it. Start over to try again.",
+            Action::Install => "Trellis couldn't save the server after you approved it. Start over to try again.",
         }
     }
 }
@@ -60,7 +60,7 @@ pub struct ImportRow {
     pub target: String,
     /// The env/header names that move into the vault when it is imported.
     pub sensitive: Vec<String>,
-    /// Troupe already has a server with this name.
+    /// Trellis already has a server with this name.
     pub duplicate: bool,
 }
 
@@ -368,7 +368,7 @@ impl State {
             if let Some(import) = &mut self.mcp_ui.import {
                 import.committing = false;
             }
-            self.toast_error("Nothing was imported. The servers may already be in Troupe.", "");
+            self.toast_error("Nothing was imported. The servers may already be in Trellis.", "");
             return;
         }
         self.mcp_ui.import = None;
@@ -518,7 +518,7 @@ pub fn page(s: &State, t: &'static Tokens, phone: bool) -> Vec<El> {
 }
 
 /// The import panel: what other CLIs configured, one switch per server, and the
-/// commit. A duplicate of a server Troupe already has cannot be picked.
+/// commit. A duplicate of a server Trellis already has cannot be picked.
 fn import_section(s: &State, t: &'static Tokens) -> El {
     let c = &t.colors;
     let Some(import) = &s.mcp_ui.import else { return rune::el() };
@@ -548,7 +548,7 @@ fn import_section(s: &State, t: &'static Tokens) -> El {
         for (i, pick) in import.servers.iter().enumerate() {
             let selected = import.selected.contains(&i);
             let detail = if pick.duplicate {
-                "Already in Troupe".to_owned()
+                "Already in Trellis".to_owned()
             } else if pick.sensitive.is_empty() {
                 pick.source.clone()
             } else {
@@ -761,7 +761,7 @@ fn detail(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> Vec<El
         );
     }
     if on && probe == Some("disconnected") {
-        let mut body = "Troupe could not reach this server. Check the command, URL and environment values, then try again.".to_owned();
+        let mut body = "Trellis could not reach this server. Check the command, URL and environment values, then try again.".to_owned();
         if let Some(error) = s.chat.acp.mcp_probe_error.get(&id).and_then(Value::as_str) {
             body = format!("{body}\n{error}");
         }
@@ -905,7 +905,7 @@ fn tools(s: &State, t: &'static Tokens, server: &Object, phone: bool) -> El {
         } else if probe == Some("authRequired") {
             "Sign in to see this server's tools."
         } else if probe == Some("disconnected") {
-            "Tools show once Troupe can reach the server."
+            "Tools show once Trellis can reach the server."
         } else if list.is_some() {
             "The server answered but offers no tools."
         } else {

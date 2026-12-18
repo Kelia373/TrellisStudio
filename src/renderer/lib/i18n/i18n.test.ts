@@ -29,8 +29,8 @@ describe('i18n translateText', () => {
   it('matches anchored full-string dynamic UI patterns', () => {
     expect(translateText('After 1 second', 'zh-CN')).toBe('1 秒后')
     expect(translateText('After 5 seconds', 'zh-CN')).toBe('5 秒后')
-    expect(translateText('What should we do in TrellisStudio?', 'zh-CN')).toBe(
-      '在 TrellisStudio 中要做些什么？'
+    expect(translateText('What should we do in Trellis?', 'zh-CN')).toBe(
+      '在 Trellis 中要做些什么？'
     )
     expect(translateText('3 files changed', 'zh-CN')).toBe('已更改 3 个文件')
     expect(translateText('2m ago', 'zh-CN')).toBe('2 分钟前')
@@ -40,7 +40,7 @@ describe('i18n translateText', () => {
   it('translates mode labels, composer foot text, and tool-activity rollups', () => {
     expect(translateText('Use with care', 'zh-CN')).toBe('谨慎使用')
     expect(translateText('Other modes', 'zh-CN')).toBe('其他模式')
-    expect(translateText('Let TrellisStudio act', 'zh-CN')).toBe('让 TrellisStudio 行动')
+    expect(translateText('Let Trellis act', 'zh-CN')).toBe('让 Trellis 行动')
     expect(translateText('Current checkout · dev', 'zh-CN')).toBe('当前检出 · dev')
     expect(translateText('Detached HEAD', 'zh-CN')).toBe('分离头指针 (Detached HEAD)')
     expect(translateText('Ask anything…', 'zh-CN')).toBe('想问什么都可以…')

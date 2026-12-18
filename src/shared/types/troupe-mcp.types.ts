@@ -1,5 +1,5 @@
 /**
- * Troupe MCP settings contract: what Settings → Troupe MCP reads and changes
+ * Trellis MCP settings contract: what Settings → Trellis MCP reads and changes
  * on a host. Mirrors `McpStatus`, `SettingsChange`, `ConnectedClient` and
  * `ActivityEntry` in `src-tauri/src/web/troupe_mcp/`.
  */
@@ -39,7 +39,7 @@ export interface TroupeMcpLocal {
   port: number | null
   /** The saved port was taken, so it listens on a fallback. */
   fellBack: boolean
-  /** Why it is not listening although Troupe MCP is on. */
+  /** Why it is not listening although Trellis MCP is on. */
   error: string | null
   /** What an AI app on this computer runs to connect. */
   helperCommand: string | null

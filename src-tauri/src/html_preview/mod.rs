@@ -205,7 +205,7 @@ impl Registry {
 
     /// Whether `token` names an open session. The browser host's perimeter
     /// asks this before it lets a hosted tab load `/preview/<token>/...` on
-    /// Troupe's own port.
+    /// Trellis's own port.
     #[cfg_attr(windows, allow(dead_code, reason = "the browser host runs on unix"))]
     pub fn is_live(&self, token: &str) -> bool {
         self.sessions.lock().by_token.contains_key(token)

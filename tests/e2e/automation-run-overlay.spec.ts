@@ -148,7 +148,7 @@ test.describe('phone', () => {
     await signIn(page)
     await page.getByRole('button', { name: 'Open menu' }).tap()
     await page
-      .getByRole('dialog', { name: 'Troupe', exact: true })
+      .getByRole('dialog', { name: 'Trellis', exact: true })
       .getByRole('button', { name: 'Automations' })
       .tap()
     await page.getByRole('button', { name: new RegExp(name) }).tap()

@@ -27,7 +27,7 @@ pub fn describe(failure: &Failure) -> String {
         Some("policy_store_unavailable") => "Computer Use rules aren't available on this host.".into(),
         Some("invalid_app_id") => message.into(),
         Some("limit_exceeded") => "Too many apps are already in this allow-list.".into(),
-        Some("policy_read_only") => "These rules were saved by a newer version of Troupe and cannot be edited here.".into(),
+        Some("policy_read_only") => "These rules were saved by a newer version of Trellis and cannot be edited here.".into(),
         _ if message.is_empty() => "Could not update Computer Use rules.".into(),
         _ => message.into(),
     }

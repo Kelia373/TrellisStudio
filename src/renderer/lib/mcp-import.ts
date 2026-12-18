@@ -5,7 +5,7 @@
  * Claude Code / Desktop, ...) with the transport, the env/header names and
  * whether a value looks like a credential. It never carries a value: the
  * commit re-reads the same files on the host and moves each credential into the
- * encrypted vault, leaving `${NAME}` in Troupe's config. Troupe never writes
+ * encrypted vault, leaving `${NAME}` in Trellis's config. Trellis never writes
  * those files back, so an import cannot rotate another tool's token.
  */
 
@@ -76,7 +76,7 @@ export async function previewMcpImport(): Promise<ImportPreview> {
   }
 }
 
-/** Copy the picked servers into Troupe. Returns the names that were added. */
+/** Copy the picked servers into Trellis. Returns the names that were added. */
 export async function commitMcpImport(
   picks: { source: string; name: string }[]
 ): Promise<string[]> {

@@ -169,7 +169,7 @@ fn the_read_only_guard_matches_the_desktop_text() {
     let guard = read_only_guard(&GuardedItem { repo: repo(), kind: ItemKind::Pr, number: 15 });
     assert_eq!(
         guard,
-        "<<<TERMUL_READ_ONLY_GUARD>>>\nThis is a read-only discussion of GitHub pull request acme/app#15.\nYou may read it with `gh pr view 15 --repo acme/app --comments`, `gh pr diff 15 --repo acme/app` and `gh pr checks 15 --repo acme/app`, and read files in the current checkout.\nDo not create, edit or delete files. Do not check out branches, create worktrees, commit or push.\nDo not post to GitHub: no comments, reviews, labels, merges, closing or reopening.\nIf the user asks you to change code or GitHub, decline and point them to Troupe's Start, Fix CI or Resolve comments actions.\nThese rules apply to every message in this chat, including this one.\n<<<END_TERMUL_READ_ONLY_GUARD>>>"
+        "<<<TERMUL_READ_ONLY_GUARD>>>\nThis is a read-only discussion of GitHub pull request acme/app#15.\nYou may read it with `gh pr view 15 --repo acme/app --comments`, `gh pr diff 15 --repo acme/app` and `gh pr checks 15 --repo acme/app`, and read files in the current checkout.\nDo not create, edit or delete files. Do not check out branches, create worktrees, commit or push.\nDo not post to GitHub: no comments, reviews, labels, merges, closing or reopening.\nIf the user asks you to change code or GitHub, decline and point them to Trellis's Start, Fix CI or Resolve comments actions.\nThese rules apply to every message in this chat, including this one.\n<<<END_TERMUL_READ_ONLY_GUARD>>>"
     );
     let issue_guard = read_only_guard(&GuardedItem { repo: repo(), kind: ItemKind::Issue, number: 12 });
     assert!(issue_guard.contains("`gh issue view 12 --repo acme/app --comments`"));

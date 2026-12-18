@@ -171,7 +171,7 @@ impl Failure {
     pub fn text(&self) -> String {
         match self {
             Self::Unsupported(reason) => super::mcp_catalog::reason_text(reason),
-            Self::Save => "Troupe couldn't save the server after you approved it. Start over to try again.".into(),
+            Self::Save => "Trellis couldn't save the server after you approved it. Start over to try again.".into(),
             Self::Host(code) => host_failure_text(code).into(),
         }
     }
@@ -182,13 +182,13 @@ fn host_failure_text(code: &str) -> &'static str {
     match code {
         "MCP_PLAN_EXPIRED" => "The review expired before it was approved, so nothing was saved. Start over to review it again.",
         "MCP_PLAN_CONSUMED" => "This review was already used. Start over to install it again.",
-        "MCP_PLAN_NOT_FOUND" => "Troupe lost track of this install, for example after a reconnect. Start over to review it again.",
+        "MCP_PLAN_NOT_FOUND" => "Trellis lost track of this install, for example after a reconnect. Start over to review it again.",
         "MCP_PLAN_WRONG_CALLER" => "This install was started from another connection. Start over to review it here.",
         "MCP_PLAN_MISMATCH" => "What would be saved no longer matches what you reviewed, so nothing was saved. Start over to review it again.",
         "MCP_PLAN_LIMIT" => "Too many installs are waiting for approval. Close the others, then start over.",
         "MCP_CATALOG_NOT_FOUND" => "The catalog no longer lists this version. Search again to install the current one.",
         "FORBIDDEN" => "This connection can't make changes on the host, so it can't install servers.",
-        _ => "Troupe couldn't install this server. Try again.",
+        _ => "Trellis couldn't install this server. Try again.",
     }
 }
 
@@ -217,8 +217,8 @@ impl Probe {
         match self {
             Self::Connected(n) => format!("It responds and offers {n} {}.", if *n == 1 { "tool" } else { "tools" }),
             Self::SignInRequired => "It needs you to sign in before agents can use it.".into(),
-            Self::Disconnected(Some(e)) if !e.is_empty() => format!("Troupe couldn't reach it yet: {e}"),
-            Self::Disconnected(_) => "Troupe couldn't reach it yet. Check it in the MCP servers list.".into(),
+            Self::Disconnected(Some(e)) if !e.is_empty() => format!("Trellis couldn't reach it yet: {e}"),
+            Self::Disconnected(_) => "Trellis couldn't reach it yet. Check it in the MCP servers list.".into(),
         }
     }
 }

@@ -71,12 +71,12 @@ function detailFor(entry: SupportedAcpAgentEntry, status: AgentSetupStatus): str
       return 'Installed · Not signed in'
     case 'installable':
       return entry.install?.kind === 'managed-npm'
-        ? 'Troupe installs it with npm'
-        : 'Troupe downloads and installs it'
+        ? 'Trellis installs it with npm'
+        : 'Trellis downloads and installs it'
     case 'manual-install':
       return 'Install it yourself, then check again'
     case 'needs-runtime':
-      return `Install ${runtimeName(status.runtime)}, then restart Troupe`
+      return `Install ${runtimeName(status.runtime)}, then restart Trellis`
     case 'unavailable':
       return 'Not offered for this system'
   }

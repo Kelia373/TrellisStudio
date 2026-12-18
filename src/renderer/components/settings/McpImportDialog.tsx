@@ -39,8 +39,8 @@ function sensitiveNames(server: ImportedServer): string[] {
 
 /**
  * "Import from another app": reads the MCP servers Cursor, Claude Code / Desktop
- * or Command Code already configured and copies the picked ones into Troupe,
- * moving each credential into the encrypted vault. One-way by design — Troupe
+ * or Command Code already configured and copies the picked ones into Trellis,
+ * moving each credential into the encrypted vault. One-way by design — Trellis
  * never writes those files.
  */
 export function useMcpImportDialog(): {
@@ -94,7 +94,7 @@ export function useMcpImportDialog(): {
     try {
       const added = await commitMcpImport(picks)
       if (added.length === 0) {
-        toast.error('Nothing was imported. The servers may already be in Troupe.')
+        toast.error('Nothing was imported. The servers may already be in Trellis.')
         return
       }
       await loadMcpServers()
@@ -124,7 +124,7 @@ export function useMcpImportDialog(): {
           <DialogHeader>
             <DialogTitle>Import MCP servers</DialogTitle>
             <DialogDescription>
-              From the apps on this computer. Tokens are moved into the encrypted vault; Troupe
+              From the apps on this computer. Tokens are moved into the encrypted vault; Trellis
               never writes these files back.
             </DialogDescription>
           </DialogHeader>
@@ -159,7 +159,7 @@ export function useMcpImportDialog(): {
                       </p>
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">
                         {duplicate
-                          ? 'Already in Troupe'
+                          ? 'Already in Trellis'
                           : secrets.length > 0
                             ? `${secrets.length} value${secrets.length === 1 ? '' : 's'} to encrypt: ${secrets.join(', ')}`
                             : server.source}

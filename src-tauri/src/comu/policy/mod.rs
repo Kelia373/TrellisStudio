@@ -1,4 +1,4 @@
-//! Host-owned Troupe Comu policy service (app-wide + per-project).
+//! Host-owned Trellis Comu policy service (app-wide + per-project).
 
 pub mod model;
 mod store;

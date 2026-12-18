@@ -6,6 +6,8 @@
 
 Troupe is distributed as a packaged Tauri desktop application. Releases are built on GitHub Actions, updater artifacts are signed with the existing Tauri minisign key, macOS bundles are additionally Developer ID signed and notarized, and one publish job owns every GitHub Release upload.
 
+> **Current release process (Windows x64 stable channel):** see [RELEASING.md](./RELEASING.md). The sections below describe the broader multi-platform pipeline and older naming; use RELEASING.md for the step-by-step stable release checklist and current workflow status.
+
 ## Packaging Model
 
 The app is bundled through Tauri with updater artifacts enabled by `createUpdaterArtifacts: true`. Runtime and production bundle settings live in:

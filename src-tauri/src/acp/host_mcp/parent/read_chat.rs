@@ -26,7 +26,7 @@ impl HostPlanServer {
         let target = redact_session_id(&input.chat_id);
         let Some(persistence) = self.persistence.as_ref() else {
             log::warn!("[host-mcp] read_chat by session {caller} of chat {target} refused: no chat history");
-            return FrameReply::err("chat history is not available on this Troupe host");
+            return FrameReply::err("chat history is not available on this Trellis host");
         };
         match read_page(persistence, &input.chat_id, input.offset, input.limit).await {
             Ok(read) => {
@@ -40,7 +40,7 @@ impl HostPlanServer {
             Err(ReadChatError::NotFound) => {
                 log::info!("[host-mcp] read_chat by session {caller} of chat {target}: not found");
                 FrameReply::err(format!(
-                    "No chat with ID {} on this Troupe host.",
+                    "No chat with ID {} on this Trellis host.",
                     input.chat_id
                 ))
             }

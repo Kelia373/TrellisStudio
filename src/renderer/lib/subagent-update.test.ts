@@ -13,7 +13,7 @@ function block(value: unknown): Array<Record<string, unknown>> {
   return [
     {
       type: 'text',
-      text: '[Troupe] Sub-agent update.',
+      text: '[Trellis] Sub-agent update.',
       _meta: { [SUBAGENT_UPDATE_META_KEY]: value }
     }
   ]

@@ -55,7 +55,7 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   Browser: '浏览器',
   'Computer Use': '计算机操控',
   App: '应用',
-  'Troupe MCP': 'Troupe MCP',
+  'Trellis MCP': 'Trellis MCP',
   'Keyboard shortcuts': '快捷键',
   Experimental: '实验性功能',
   About: '关于',
@@ -67,16 +67,16 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   Worktrees: '工作树',
 
   // Category descriptions
-  'How Troupe looks, when it notifies you, where links open and how files save.':
-    '设置 Troupe 的外观、语言、通知时机、链接打开方式以及文件保存方式。',
+  'How Trellis looks, when it notifies you, where links open and how files save.':
+    '设置 Trellis 的外观、语言、通知时机、链接打开方式以及文件保存方式。',
   'How terminals draw text, and what new terminals start with.':
     '配置终端渲染文本的方式以及新建终端时的默认设置。',
   'Saved terminals with their own shell, arguments, folder and variables. Open one from the command palette.':
     '保存带有自定义 Shell、参数、起始目录和环境变量的终端配置，可从命令面板快速打开。',
   'The accounts that agent chats use, and how much of each limit is used.':
     '管理智能体对话使用的账号以及各配额的使用情况。',
-  'The agents Troupe can start, and how long their chats may run.':
-    '管理 Troupe 可启动的智能体及其对话运行时间限制。',
+  'The agents Trellis can start, and how long their chats may run.':
+    '管理 Trellis 可启动的智能体及其对话运行时间限制。',
   'Agents your chats can hand work to, and what each one runs with.':
     '配置对话可委派任务的子智能体及其运行参数。',
   'Skills in your home folder and in the open project. The slash menu uses this list.':
@@ -87,24 +87,24 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
     '设置智能体无需询问即可访问的网站，以及是否在对话间保留登录状态。',
   'Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.':
     '管理智能体可在本机操控的桌面应用、虚拟光标设置及系统权限。',
-  'Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Troupe. See which AI is connected and what it did.':
-    '允许其他 AI 应用（如 Claude Code、Cursor 或 ChatGPT）在 Troupe 中发起并查看对话，并追踪已连接的 AI 及其操作。',
+  'Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Trellis. See which AI is connected and what it did.':
+    '允许其他 AI 应用（如 Claude Code、Cursor 或 ChatGPT）在 Trellis 中发起并查看对话，并追踪已连接的 AI 及其操作。',
   'Select a shortcut, then press the new keys. Esc cancels.':
     '选择一个快捷键，然后按下新的组合键。按 Esc 取消。',
   'Early clients and features to try on this device.': '可在此设备上抢先体验的早期客户端与功能。',
   'Early clients and features to try on this device, such as the Rune client.':
     '可在此设备上抢先体验的早期客户端与功能（例如 Rune 客户端）。',
-  'Your version, how Troupe updates, logs for bug reports, and a full reset.':
+  'Your version, how Trellis updates, logs for bug reports, and a full reset.':
     '查看当前版本、更新方式、问题诊断日志以及重置所有设置。',
-  'This Troupe server, logs for bug reports, and a full reset.':
-    '管理此 Troupe 服务器、问题诊断日志以及重置所有设置。',
+  'This Trellis server, logs for bug reports, and a full reset.':
+    '管理此 Trellis 服务器、问题诊断日志以及重置所有设置。',
 
   // Preferences -> Appearance & Language
   Appearance: '外观',
   'Theme, interface zoom, and window chrome.': '主题、界面语言、缩放比例与窗口外观。',
   Language: '语言',
   'Display language': '界面语言',
-  'Choose the display language for the Troupe interface.': '选择 Troupe 界面的显示语言。',
+  'Choose the display language for the Trellis interface.': '选择 Trellis 界面的显示语言。',
   Theme: '主题',
   'Change theme': '更改主题',
   'Pick the colors for the whole app.': '为整个应用选择配色主题。',
@@ -119,7 +119,7 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
 
   // Preferences -> Notifications
   Notifications: '通知',
-  'Choose when Troupe alerts you in the background.': '选择 Troupe 在后台向你发送提醒的时机。',
+  'Choose when Trellis alerts you in the background.': '选择 Trellis 在后台向你发送提醒的时机。',
   'Notify when an agent chat needs you': '智能体对话需要你响应时通知',
   'An agent waits for your approval or an answer.': '当智能体等待你的批准或回答时提醒。',
   'Notify when an agent waits for your approval or an answer.':
@@ -140,7 +140,7 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Where links in chats, terminals, Markdown and files open.':
     '设置对话、终端、Markdown 和文件中链接的打开位置。',
   'Default browser': '默认浏览器',
-  'Troupe browser': 'Troupe 内置浏览器',
+  'Trellis browser': 'Trellis 内置浏览器',
 
   // Preferences -> Editor
   Editor: '编辑器',
@@ -408,8 +408,8 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'The Command Code account is not available right now': 'Command Code 账号当前不可用',
   'Command Code signs in through its own CLI. Run cmdc login on the host to change this account.':
     'Command Code 通过其自身 CLI 登录。请在主机上运行 cmdc login 以更改此账号。',
-  "Sign in opens the Command Code CLI's login window and your browser. Troupe updates the status when it finishes.":
-    '登录会打开 Command Code CLI 的登录窗口和浏览器。完成后 Troupe 会自动更新状态。',
+  "Sign in opens the Command Code CLI's login window and your browser. Trellis updates the status when it finishes.":
+    '登录会打开 Command Code CLI 的登录窗口和浏览器。完成后 Trellis 会自动更新状态。',
   'Waiting for the browser…': '正在等待浏览器确认…',
   'Sign out': '退出登录',
   Rename: '重命名',
@@ -422,9 +422,9 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Antigravity accounts are not available right now.': 'Antigravity 账号当前不可用。',
   'Other providers get their own group here when they support accounts.':
     '其他服务商支持账号管理后，将在此处显示独立分组。',
-  'Give it a short name. Troupe shows this name, never the email.':
-    '起一个简短的名称。Troupe 只会显示此名称，不会展示邮箱地址。',
-  'Troupe shows this name instead of the email address.': 'Troupe 将显示此名称而非邮箱地址。',
+  'Give it a short name. Trellis shows this name, never the email.':
+    '起一个简短的名称。Trellis 只会显示此名称，不会展示邮箱地址。',
+  'Trellis shows this name instead of the email address.': 'Trellis 将显示此名称而非邮箱地址。',
   'Paste the code': '粘贴验证码',
   'Code from the Claude page': '来自 Claude 页面的验证码',
   'Paste the code from the Claude page.': '粘贴来自 Claude 页面的验证码。',
@@ -461,8 +461,8 @@ export const ZH_CN_SETTINGS: Record<string, string> = {
   'Paste the redirect address': '粘贴重定向地址',
   'Paste the failed localhost address your browser landed on (http://localhost or 127.0.0.1).':
     '粘贴浏览器跳转失败后的本地地址（http://localhost 或 127.0.0.1）。',
-  'A browser on the same machine as Troupe finishes by itself, and this dialog closes.':
-    '如果浏览器与 Troupe 在同一台电脑上，登录会自动完成并关闭此对话框。',
+  'A browser on the same machine as Trellis finishes by itself, and this dialog closes.':
+    '如果浏览器与 Trellis 在同一台电脑上，登录会自动完成并关闭此对话框。',
   'Redirect delivered — finishing sign-in.': '已收到重定向，正在完成登录。',
   'Delivering…': '正在提交…',
   'Completing…': '正在完成…',

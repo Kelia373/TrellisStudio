@@ -395,7 +395,7 @@ fn details(s: &State, t: &'static Tokens, p: &Object, all: &[Object], agent_name
                 .gap(6.0)
                 .items_start()
                 .child(rune::icon(glyph("AlertTriangle"), 14.0).color(c.warning).a11y_hidden())
-                .child(text("Troupe answers every permission prompt with Allow, except mode switches. Runs stay in their own worktree.").font(sans(12.0, 400.0, 19.5)).color(c.warning).wrap().grow(1.0).min_w(0.0)),
+                .child(text("Trellis answers every permission prompt with Allow, except mode switches. Runs stay in their own worktree.").font(sans(12.0, 400.0, 19.5)).color(c.warning).wrap().grow(1.0).min_w(0.0)),
         );
     }
     body = body.child(field_row(t, "approvals-row", "Approvals", approvals));

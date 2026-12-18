@@ -144,7 +144,7 @@ function Get-MenuItems {
 function Show-Menu {
     Write-Host ""
     Write-Menu "=============================================="
-    Write-Menu "  TrellisStudio 常用命令"
+    Write-Menu "  Trellis 常用命令"
     Write-Menu "=============================================="
     foreach ($item in Get-MenuItems) {
         if ($item.Section) {

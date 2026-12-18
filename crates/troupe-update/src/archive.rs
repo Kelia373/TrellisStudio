@@ -20,7 +20,7 @@ use crate::signature::verify_signature;
 
 /// The manifest beside the nightly release's Rune archives.
 pub const MANIFEST_URL: &str =
-    "https://github.com/gnoviawan/troupe/releases/download/nightly/rune-nightly.json";
+    "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/rune-nightly.json";
 /// The marker the install writes last; a version folder without it is not installed.
 pub const INSTALLED_MARKER: &str = ".installed";
 /// The largest archive the install downloads (a nightly Linux archive is about 120 MB).

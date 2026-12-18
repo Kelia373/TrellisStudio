@@ -32,7 +32,7 @@ fn asset_for(version: &str, bytes: &[u8], signature: &str, ext: &str) -> Asset {
     let platform = troupe_update::platform_key().unwrap_or("linux-x64");
     Asset {
         file: format!("troupe-rune-{version}-{platform}.{ext}"),
-        url: format!("https://github.com/gnoviawan/troupe/releases/download/nightly/troupe-rune-{version}-{platform}.{ext}"),
+        url: format!("https://github.com/Kelia373/TrellisStudio/releases/download/nightly/troupe-rune-{version}-{platform}.{ext}"),
         sha256: Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect(),
         size: bytes.len() as u64,
         signature: signature.to_owned(),

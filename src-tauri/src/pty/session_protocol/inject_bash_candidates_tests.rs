@@ -20,7 +20,7 @@ fn functions() -> String {
     ))
     .unwrap();
     source
-        .split("# Original Troupe session protocol helpers.")
+        .split("# Original Trellis session protocol helpers.")
         .nth(1)
         .unwrap()
         .split("# Install at script scope:")

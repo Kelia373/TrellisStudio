@@ -22,12 +22,12 @@ use crate::acp::host_mcp::child::ChildConfig;
 /// the server `instructions` to the model, and upstream's descriptions call
 /// the editor "FigCraft", so without this an agent cannot tell that
 /// `create_node` or `run_command` draw on the project's canvas.
-pub const DESCRIPTION_TAG: &str = "Troupe Canvas (this project's design canvas, a .figcraft \
+pub const DESCRIPTION_TAG: &str = "Trellis Canvas (this project's design canvas, a .figcraft \
 document; change it only through these tools, never by editing files): ";
 
 /// The canvas section of the session `instructions`, followed by figcraft's
 /// own guide to its tools.
-const CANVAS_GUIDE: &str = "Design canvas (Troupe Canvas, a Figma-class editor on design.figcraft): \
+const CANVAS_GUIDE: &str = "Design canvas (Trellis Canvas, a Figma-class editor on design.figcraft): \
 for designs, mockups, wireframes or screens \"on the canvas\", use create_node, set_properties, \
 list_commands, run_command, batch, list_issues, inspect_document, get_node, select, screenshot, \
 export, undo and redo (pointer, key, type_text and inspect_ui need the canvas on screen). \
@@ -35,7 +35,7 @@ wait_for_changes returns new comment events only (up to `timeoutMs`, 20 s defaul
 pass `cursor` as `after`). save_file saves the document (path ignored). Do not create or edit \
 .figcraft, .pen or .op files on disk, do not call open_file, and do not look for other design tools: \
 these tools are the canvas. On CANVAS_CLOSED, ask the user to open it with the Canvas button in \
-Troupe's left rail, then retry. Before your first canvas edit, call read_canvas_guide (no topic, \
+Trellis's left rail, then retry. Before your first canvas edit, call read_canvas_guide (no topic, \
 then canvas-basics, working-protocol and the matching domain guide); with no brand, call \
 get_canvas_style, run its apply batch and name the style. FigCraft's own guide follows.";
 
@@ -45,22 +45,22 @@ pub fn instructions() -> String {
     format!("{CANVAS_GUIDE}\n\n{}", figcraft_mcp::INSTRUCTIONS)
 }
 
-/// What figcraft's `export` description says about `path`, and what Troupe
+/// What figcraft's `export` description says about `path`, and what Trellis
 /// does with it instead.
 const EXPORT_PATH_UPSTREAM: &str = "(absolute path recommended)";
 const EXPORT_PATH_TERMUL: &str =
-    "(a path relative to the project; Troupe writes only inside the project and may replace a file there)";
+    "(a path relative to the project; Trellis writes only inside the project and may replace a file there)";
 
-/// Troupe's canvas holds one document, so the multi-document `document`
+/// Trellis's canvas holds one document, so the multi-document `document`
 /// argument is neither advertised nor forwarded: an agent that copies
 /// `inspect_document`'s `name` into it would get "no open document".
 const DOCUMENT_ARGUMENT: &str = "document";
 
 /// figcraft's tools as rmcp definitions, each description prefixed with
 /// [`DESCRIPTION_TAG`]. figcraft marks `export` read-only, but with a `path`
-/// Troupe writes (and may replace) a project file, so it is advertised as
+/// Trellis writes (and may replace) a project file, so it is advertised as
 /// destructive, and its description no longer asks for an absolute path,
-/// which Troupe refuses.
+/// which Trellis refuses.
 #[must_use]
 pub fn tools() -> Vec<Tool> {
     figcraft_mcp::tool_definitions()

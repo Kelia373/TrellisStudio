@@ -1,14 +1,11 @@
 name: Docker Image
 
+# Docker is manual-only for now: the Windows x64 release channel publishes no
+# Linux troupe-server assets, so the default image build from the latest Linux
+# release fails. Keep the workflow for a future Linux release; dispatch it by
+# hand once those assets exist.
 on:
-  pull_request:
-    branches: [main, develop, dev]
-    paths:
-      - Dockerfile
-      - .dockerignore
-      - docker-compose.yml
-      - src-tauri/tauri.conf.json
-      - .github/workflows/docker.yml
+  workflow_dispatch:
 
 permissions:
   contents: read

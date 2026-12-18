@@ -125,7 +125,7 @@ impl ComuBackend for FakeComuBackend {
             if troupe_comu_engine::resolve_driver_tool_name(&name).is_none() {
                 return ComuCallOutput::error_text(
                     "unknown_tool",
-                    format!("unknown Troupe Comu tool `{name}`"),
+                    format!("unknown Trellis Comu tool `{name}`"),
                 );
             }
             calls.fetch_add(1, Ordering::SeqCst);
@@ -206,8 +206,8 @@ fn sample_windows() -> Vec<WindowOwnerInfo> {
         WindowOwnerInfo {
             window_id: 100,
             pid: i64::from(OWN_PID),
-            app_name: "Troupe".to_string(),
-            bundle_id: Some("com.termul-manager.app".to_string()),
+            app_name: "Trellis".to_string(),
+            bundle_id: Some("com.trellis-studio.app".to_string()),
             bounds: Some([10.0, 10.0, 800.0, 600.0]),
         },
         WindowOwnerInfo {
@@ -274,14 +274,14 @@ async fn self_guard_blocks_own_pid_window_desktop_click_and_run_steps() {
     assert!(!out.ok);
     assert_eq!(refusal_code(&out), Some("self_target_blocked"));
 
-    // 3. Desktop click landing inside Troupe window bounds [10, 10, 800, 600]
+    // 3. Desktop click landing inside Trellis window bounds [10, 10, 800, 600]
     let out = host
         .execute("s1", "a1", "comu_click", json!({ "x": 200.0, "y": 200.0 }))
         .await;
     assert!(!out.ok);
     assert_eq!(refusal_code(&out), Some("self_target_blocked"));
 
-    // 4. Nested comu_run_steps targeting Troupe window
+    // 4. Nested comu_run_steps targeting Trellis window
     let out = host
         .execute(
             "s1",
@@ -793,7 +793,7 @@ async fn screen_indicator_respects_the_policy_toggle() {
 }
 
 /// The indicator covers every monitor and is click-through, so a desktop
-/// click under it must not count as clicking Troupe. Troupe's main window and
+/// click under it must not count as clicking Trellis. Trellis's main window and
 /// targeting the indicator directly stay blocked.
 #[tokio::test]
 async fn self_guard_hit_test_skips_the_screen_indicator_window() {
@@ -802,8 +802,8 @@ async fn self_guard_hit_test_skips_the_screen_indicator_window() {
     windows.push(WindowOwnerInfo {
         window_id: OVERLAY_ID,
         pid: i64::from(OWN_PID),
-        app_name: "Troupe".to_string(),
-        bundle_id: Some("com.termul-manager.app".to_string()),
+        app_name: "Trellis".to_string(),
+        bundle_id: Some("com.trellis-studio.app".to_string()),
         bounds: Some([0.0, 0.0, 3000.0, 2000.0]),
     });
     let desktop_click = json!({ "x": 1500.0, "y": 900.0 });
@@ -880,6 +880,48 @@ async fn screen_indicator_ignores_read_only_batches() {
         *indicator.calls.lock(),
         vec!["show:Claude is using this computer"]
     );
+}
+
+#[test]
+fn self_guard_blocks_trellis_identifiers() {
+    for candidate in [
+        "trellis-studio",
+        "trellis-studio.exe",
+        "Trellis.exe",
+        "com.trellis-studio.app",
+        "com.trellis-studio.app.dev",
+    ] {
+        let args = json!({ "name": candidate });
+        assert!(
+            super::self_guard::check_not_self_target(OWN_PID, "comu_launch_app", &args, &[], &[])
+                .is_err(),
+            "{candidate} must be recognised as Trellis itself"
+        );
+    }
+    assert!(
+        super::self_guard::check_not_self_target(
+            OWN_PID,
+            "comu_launch_app",
+            &json!({ "name": "Calculator" }),
+            &[],
+            &[]
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn allowed_apps_rejects_trellis_studio_identifiers() {
+    for candidate in [
+        "trellis-studio",
+        "trellis-studio.exe",
+        "com.trellis-studio.app",
+    ] {
+        assert!(
+            super::policy::model::normalize_app_entry(candidate).is_err(),
+            "{candidate} must not be addable to Allowed Apps"
+        );
+    }
 }
 
 mod review;

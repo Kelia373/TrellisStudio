@@ -139,9 +139,9 @@ fn strip(t: &Tokens, key: &str, glyph: &'static rune::Icon, ink: rune::Color, wo
 /// `CanvasConflictBar`: a deleted document can only be kept (recreated).
 fn conflict_bar<S: 'static>(t: &'static Tokens, lens: Lens<S>, project_id: &str, deleted: bool, resolving: bool) -> El {
     let words = if deleted {
-        "This document was deleted outside Troupe. Keep your version to recreate it."
+        "This document was deleted outside Trellis. Keep your version to recreate it."
     } else {
-        "This document changed outside Troupe while you had unsaved changes. Autosave is paused."
+        "This document changed outside Trellis while you had unsaved changes. Autosave is paused."
     };
     let mut bar = strip(t, "canvas-conflict", &i::ALERT_TRIANGLE, t.colors.warning, words.into());
     let choices = [(Choice::KeepMine, "Keep mine", true), (Choice::TakeDisk, "Take disk", false), (Choice::SaveCopy, "Save a copy", false)];

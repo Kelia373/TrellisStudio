@@ -1,4 +1,4 @@
-//! Troupe's chat Markdown (`components/chat/chat-agent-prose.tsx` and its `chat-markdown-*`
+//! Trellis's chat Markdown (`components/chat/chat-agent-prose.tsx` and its `chat-markdown-*`
 //! plugins) on rune-kit's streaming [`Markdown`]: prose in the chat's type, code fences in a
 //! framed card with Download and Copy, GFM tables in a framed card with Copy, Download and a
 //! full-window view, images from the app's cache, bare file paths that open the file, and
@@ -180,7 +180,7 @@ pub(crate) fn stream_reveal(t: &Tokens, md: Markdown, live: Live) -> Markdown {
     if live.fade && !crate::base::shimmer_text::reduced_motion() { md.reveal(t.numbers.stream_fade / 1000.0) } else { md }
 }
 
-/// The rune-kit `Markdown` for one prose run, with Troupe's hooks.
+/// The rune-kit `Markdown` for one prose run, with Trellis's hooks.
 pub(crate) fn markdown<S: 'static>(t: &'static Tokens, src: String, streaming: bool, hooks: &Hooks<S>) -> Markdown {
     let link = hooks.on_link.clone();
     let images = hooks.images.clone();

@@ -1,4 +1,4 @@
-//! Troupe's base components for the Rune client: one module per file of the web client's
+//! Trellis's base components for the Rune client: one module per file of the web client's
 //! `src/renderer/components/ui/` that needs no overlay layer, with the same names, variants,
 //! sizes and states. Metrics come from the browser's computed styles
 //! (`apps/rune/tools/dump-registry.ts`), not from Tailwind class names.

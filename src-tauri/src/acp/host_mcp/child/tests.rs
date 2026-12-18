@@ -223,7 +223,7 @@ async fn legacy_initialize_still_lists_tools() {
 
 /// The `initialize` result must carry `instructions` advertising the chat
 /// renderer's markdown affordances and the design canvas: this is the channel
-/// that tells agents images embed inline, file links open in Troupe's editor,
+/// that tells agents images embed inline, file links open in Trellis's editor,
 /// and the canvas tools draw on the project's canvas.
 #[tokio::test]
 async fn initialize_advertises_the_chat_and_canvas_instructions() {
@@ -262,7 +262,7 @@ async fn initialize_advertises_the_chat_and_canvas_instructions() {
             "Do not create or edit .figcraft, .pen or .op files",
             "do not look for other design tools",
             "CANVAS_CLOSED",
-            "Canvas button in Troupe's left rail",
+            "Canvas button in Trellis's left rail",
             "read_canvas_guide",
             "get_canvas_style",
             "This looks repeatable. Want me to turn it into a scheduled background automation?",
@@ -272,7 +272,7 @@ async fn initialize_advertises_the_chat_and_canvas_instructions() {
             "call `set_session_title` once",
             "ask with the `ask_user` tool or your client's own question tool",
             "load its definition (for example with tool search)",
-            "Delegate long work through Troupe",
+            "Delegate long work through Trellis",
             "`subagent_list_agents`, `subagent_start` an allowed agent",
             "`subagent_send`",
             "Use your client's built-in subagent tool for short lookups",
@@ -293,7 +293,7 @@ async fn initialize_advertises_the_chat_and_canvas_instructions() {
 }
 
 /// Claude Code keeps only the first `CLAUDE_INSTRUCTIONS_BUDGET` UTF-16 code
-/// units of a server's instructions. Everything Troupe writes must survive
+/// units of a server's instructions. Everything Trellis writes must survive
 /// that cut; only figcraft's guide, last, may be clipped.
 #[test]
 fn termul_instructions_fit_claude_codes_budget() {
@@ -304,7 +304,7 @@ fn termul_instructions_fit_claude_codes_budget() {
     let units = termul_owned.encode_utf16().count();
     assert!(
         units <= crate::acp::host_mcp::CLAUDE_INSTRUCTIONS_BUDGET,
-        "Troupe-owned instructions are {units} UTF-16 code units, over the budget"
+        "Trellis-owned instructions are {units} UTF-16 code units, over the budget"
     );
 }
 
@@ -839,13 +839,13 @@ async fn tools_list_carries_figcraft_tools_by_name_with_the_canvas_tag() {
             .expect("export is listed");
         assert_eq!(
             export["annotations"]["readOnlyHint"], false,
-            "Troupe's export writes files"
+            "Trellis's export writes files"
         );
         assert_eq!(export["annotations"]["destructiveHint"], true);
         let description = export["description"].as_str().unwrap_or_default();
         assert!(
             !description.contains("absolute path"),
-            "Troupe refuses absolute paths: {description}"
+            "Trellis refuses absolute paths: {description}"
         );
         assert!(
             description.contains("relative to the project"),
@@ -1027,7 +1027,7 @@ fn create_node_over_stdio_reaches_the_renderer_and_returns_its_result() {
     );
 }
 
-/// Troupe's canvas holds one document, so a `document` argument (an agent
+/// Trellis's canvas holds one document, so a `document` argument (an agent
 /// copying `inspect_document`'s `name`) is dropped at the gateway rather than
 /// sent to the engine, which would look for an open file by that id or path.
 #[test]

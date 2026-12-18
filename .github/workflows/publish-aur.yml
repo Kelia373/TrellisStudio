@@ -1,9 +1,9 @@
 name: Publish AUR
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # Manual only: the Windows x64 release channel ships no Linux release assets
+  # for AUR packages to point at. Dispatch this by hand with a version once a
+  # Linux release is published.
   workflow_dispatch:
     inputs:
       version:
@@ -22,7 +22,7 @@ jobs:
   publish:
     name: Update ${{ matrix.package }} on AUR
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: github.event_name == 'workflow_dispatch'
     # 0.5.0 renamed the package to troupe (replaces termul-manager). The old
     # package keeps getting bumps until it is merged into troupe on the AUR, so
     # existing installs keep upgrading in the meantime.

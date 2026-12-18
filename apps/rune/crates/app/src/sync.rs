@@ -103,7 +103,7 @@ pub(crate) enum Pending {
     Payload(Box<model::acp::Effect>),
     /// The agent configs (`acp/agents`).
     ReadAgents,
-    /// Troupe's agent-logo/name/brand overlay (`get_acp_agent_overlay`).
+    /// Trellis's agent-logo/name/brand overlay (`get_acp_agent_overlay`).
     ReadAgentOverlay,
     /// The launcher's last agent (`agents/last-selected`).
     ReadLastAgent,

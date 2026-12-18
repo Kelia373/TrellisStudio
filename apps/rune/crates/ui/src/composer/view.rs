@@ -233,7 +233,7 @@ pub struct Spec<'a> {
 pub const PLACEHOLDER: &str = "Ask anything… (/ for commands, @ for files and chats)";
 pub const PHONE_PLACEHOLDER: &str = "Ask anything…";
 
-/// A Troupe tool's glyph (`TERMUL_TOOL_ICONS`).
+/// A Trellis tool's glyph (`TERMUL_TOOL_ICONS`).
 pub fn tool_icon(id: &str) -> &'static rune::Icon {
     match id {
         "browser" => &i::GLOBE,
@@ -376,7 +376,7 @@ fn add_button<S: 'static>(t: &'static Tokens, spec: &Spec, hooks: &Hooks<S>, lay
         .item(MenuItem::new("Slash commands").icon(&i::TERMINAL).shortcut("/").on_select_tx(pick("/")))
         .separator()
         .item(
-            MenuItem::new("Troupe tools")
+            MenuItem::new("Trellis tools")
                 .disabled(spec.disabled)
                 .submenu(tools)
                 .on_select_tx(pick("tools")),

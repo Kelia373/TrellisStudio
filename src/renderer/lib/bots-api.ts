@@ -146,7 +146,7 @@ export const BOT_FILE_TARGETS = {
 } as const
 
 export const MEMORY_MODE_LABEL: Record<MemoryMode, string> = {
-  trellis: 'Troupe memory',
+  trellis: 'Trellis memory',
   native: 'The engine’s own memory',
   off: 'No memory'
 }

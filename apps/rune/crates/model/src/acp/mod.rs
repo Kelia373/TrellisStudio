@@ -217,7 +217,7 @@ pub struct State {
     /// The agent's MCP install requests, by request id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_mcp_installs: BTreeMap<String, Value>,
-    /// Per server id, what Troupe's own probe reached.
+    /// Per server id, what Trellis's own probe reached.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp_probe_status: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -15,7 +15,7 @@ fn resolves_registry_icon_name_and_brand() {
     );
     assert_eq!(got.display_name, "Claude Agent");
     assert!(got.svg.as_deref().is_some_and(|icon| icon.contains("<svg")));
-    let brand = got.brand_color.expect("the Troupe overlay brands Claude");
+    let brand = got.brand_color.expect("the Trellis overlay brands Claude");
     assert_eq!(brand.dark, "#D97757");
 }
 

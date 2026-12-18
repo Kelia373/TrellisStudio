@@ -8,7 +8,7 @@ use serde_json::Value;
 /// The app setting that holds the channel.
 pub const CHANNEL_KEY: &str = "rune.updateChannel";
 /// Rune's nightly manifest, beside the nightly release's Rune archives.
-pub const NIGHTLY_MANIFEST: &str = "https://github.com/gnoviawan/troupe/releases/download/nightly/rune-nightly.json";
+pub const NIGHTLY_MANIFEST: &str = "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/rune-nightly.json";
 /// Why Stable cannot be picked yet.
 pub const STABLE_HINT: &str = "Stable Rune builds are not published yet";
 
@@ -35,7 +35,7 @@ pub struct ChannelRow {
 pub const CHANNELS: [ChannelRow; 3] = [
     ChannelRow { channel: Channel::Stable, value: "stable", label: "Stable", description: "Production releases. Most reliable.", manifest: None },
     ChannelRow { channel: Channel::Nightly, value: "nightly", label: "Nightly", description: "Automated main-branch builds.", manifest: Some(NIGHTLY_MANIFEST) },
-    ChannelRow { channel: Channel::Off, value: "none", label: "Don't check for updates", description: "Troupe does not check for a new version.", manifest: None },
+    ChannelRow { channel: Channel::Off, value: "none", label: "Don't check for updates", description: "Trellis does not check for a new version.", manifest: None },
 ];
 
 /// The notice under the group on Nightly (the classic text, signed in-app variant).
@@ -134,7 +134,7 @@ pub struct Button {
     pub primary: bool,
 }
 
-/// The version card in one phase: the dot and line under "Troupe vX", the button, and the
+/// The version card in one phase: the dot and line under "Trellis vX", the button, and the
 /// band of lines under the row (`danger` washes it red).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -151,9 +151,9 @@ pub struct Card {
 /// `ERROR_COPY`.
 pub fn error_copy(step: Step) -> &'static str {
     match step {
-        Step::Check => "Troupe could not check for updates. Check your connection, then try again.",
-        Step::Download => "Troupe could not download the update. Check your connection, then try again.",
-        Step::Install => "Troupe could not install the update. Try again, or download it from the release page.",
+        Step::Check => "Trellis could not check for updates. Check your connection, then try again.",
+        Step::Download => "Trellis could not download the update. Check your connection, then try again.",
+        Step::Install => "Trellis could not install the update. Try again, or download it from the release page.",
     }
 }
 
@@ -193,7 +193,7 @@ pub fn card(updater: &Updater, channel: Channel, checked: Option<&str>) -> Card 
             dot: Some(Dot::Success),
             line: format!("Version {version} is downloaded."),
             button: button("Install and restart", Action::Install, true),
-            band: vec!["Troupe restarts to install it, and running terminal sessions close.".to_owned()],
+            band: vec!["Trellis restarts to install it, and running terminal sessions close.".to_owned()],
             ..base
         },
         Phase::Downloading { version, percent } => Card {
@@ -232,7 +232,7 @@ pub fn percent(received: u64, total: u64) -> u8 {
 /// What Help > Check for Updates says when its check ends: the toast's title and detail.
 pub fn menu_answer(phase: &Phase) -> Option<(&'static str, String)> {
     match phase {
-        Phase::UpToDate => Some(("Troupe is up to date", format!("You have the newest {} build.", Channel::Nightly.row().label))),
+        Phase::UpToDate => Some(("Trellis is up to date", format!("You have the newest {} build.", Channel::Nightly.row().label))),
         Phase::Available { version } => Some(("Update available", format!("Version {version} is available. Download it in Settings, About."))),
         Phase::Failed { step, .. } => Some((error_status(*step), error_copy(*step).to_owned())),
         _ => None,

@@ -735,4 +735,18 @@ describe('updater-store', () => {
       expect(tauriUpdaterApi.checkForUpdates).not.toHaveBeenCalled()
     })
   })
+
+  describe('dev desktop build isolation', () => {
+    it('skips update checks and periodic checks in a Tauri dev build', async () => {
+      const w = window as unknown as Record<string, unknown>
+      w.__TAURI_INTERNALS__ = {}
+      try {
+        await useUpdaterStore.getState().initializeUpdater({ autoCheck: true })
+        await useUpdaterStore.getState().checkForUpdates()
+        expect(tauriUpdaterApi.checkForUpdates).not.toHaveBeenCalled()
+      } finally {
+        delete w.__TAURI_INTERNALS__
+      }
+    })
+  })
 })

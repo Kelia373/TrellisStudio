@@ -38,7 +38,7 @@ fn asset_for(version: &str, bytes: &[u8], signature: &str, ext: &str) -> Asset {
     let platform = platform();
     Asset {
         file: format!("troupe-rune-{version}-{platform}.{ext}"),
-        url: format!("https://github.com/gnoviawan/troupe/releases/download/nightly/troupe-rune-{version}-{platform}.{ext}"),
+        url: format!("https://github.com/Kelia373/TrellisStudio/releases/download/nightly/troupe-rune-{version}-{platform}.{ext}"),
         sha256: Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect(),
         size: bytes.len() as u64,
         signature: signature.to_owned(),
@@ -227,12 +227,12 @@ fn versions_are_plain_semver() {
 #[test]
 fn only_project_origins_are_accepted() {
     assert!(crate::validate_binary_url(
-        "https://github.com/gnoviawan/troupe/releases/download/nightly/a.tar.gz"
+        "https://github.com/Kelia373/TrellisStudio/releases/download/nightly/a.tar.gz"
     )
     .is_ok());
     assert!(crate::validate_binary_url("https://example.com/a.tar.gz").is_err());
     assert!(
-        crate::validate_binary_url("https://github.com/gnoviawan/troupe/../evil/a.tar.gz").is_err()
+        crate::validate_binary_url("https://github.com/Kelia373/TrellisStudio/../evil/a.tar.gz").is_err()
     );
 }
 

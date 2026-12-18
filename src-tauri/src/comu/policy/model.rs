@@ -1,4 +1,4 @@
-//! Data model, validation, and wire views for Troupe Comu policy.
+//! Data model, validation, and wire views for Trellis Comu policy.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -109,8 +109,8 @@ impl ComuPolicyRefusal {
             Self::RevisionConflict { current } => {
                 format!("policy changed on another surface (current revision {current})")
             }
-            Self::PolicyReadOnly => "this policy file was written by a newer Troupe version".to_string(),
-            Self::StoreUnavailable => "Computer Use policy is only available on the Troupe desktop app".to_string(),
+            Self::PolicyReadOnly => "this policy file was written by a newer Trellis version".to_string(),
+            Self::StoreUnavailable => "Computer Use policy is only available on the Trellis desktop app".to_string(),
             Self::StorageFailed(msg) => msg.clone(),
         };
         format!("{}: {detail}", self.reason())
@@ -147,11 +147,17 @@ pub fn normalize_app_entry(raw: &str) -> Result<String, ComuPolicyRefusal> {
     }
     let lowered = trimmed.to_ascii_lowercase();
     if lowered == "troupe"
+        || lowered == "trellis"
+        || lowered == "trellisstudio"
         || lowered == "termul-manager"
         || lowered == "com.termul-manager.app"
+        || lowered == "trellis-studio"
+        || lowered == "trellis-studio.exe"
+        || lowered == "com.trellis-studio.app"
+        || lowered == "com.trellis-studio.app.dev"
     {
         return Err(ComuPolicyRefusal::InvalidAppId(
-            "Troupe itself cannot be added to Allowed Apps",
+            "Trellis itself cannot be added to Allowed Apps",
         ));
     }
     Ok(trimmed.to_string())

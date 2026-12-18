@@ -78,7 +78,7 @@ pub struct RemoteAuth {
 impl RemoteAuth {
     fn open(dir: PathBuf, normalized_dir: PathBuf) -> Result<Arc<Self>> {
         crate::web::host_secrets::protect_auth_dir(&dir);
-        let host = HostIdentity::load_or_create(&dir, "Troupe")?;
+        let host = HostIdentity::load_or_create(&dir, "Trellis")?;
         let registry = DeviceRegistry::load(&dir)?;
         Ok(Arc::new(Self {
             dir: normalized_dir,

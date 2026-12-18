@@ -35,8 +35,8 @@ const TAURI_BIN =
   process.env.TERMUL_TAURI_BIN ??
   path.join(REPO_DIR, 'src-tauri/target/release/troupe')
 /** The identifiers of the release and the dev config: the app data dir each build reads. */
-const IDENTIFIERS = ['com.termul-manager.app', 'com.termul-manager.app.dev']
-const WINDOW_TITLE = 'Troupe'
+const IDENTIFIERS = ['com.trellis-studio.app', 'com.trellis-studio.app.dev']
+const WINDOW_TITLE = 'Trellis'
 /** Room around the window, so the whole window is on screen wherever the app first maps it. */
 const SCREEN_MARGIN = 64
 const READY_TIMEOUT_MS = 90_000

@@ -217,7 +217,7 @@ fn a_read_only_policy_says_so_and_locks_its_controls() {
     tap(&mut rt, "clear-agent-profile");
     assert!(rt.state.policies.sent.is_empty());
     assert!(!rt.state.overlays.is_open(CLEAR_CONFIRM));
-    assert!(words(&rt).iter().any(|w| w.starts_with("These rules were saved by a newer version of Troupe, or their file is damaged.")));
+    assert!(words(&rt).iter().any(|w| w.starts_with("These rules were saved by a newer version of Trellis, or their file is damaged.")));
 }
 
 #[test]

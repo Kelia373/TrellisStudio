@@ -70,7 +70,7 @@ fn desktop_about_names_the_build_version_not_the_crate_placeholder() {
     crate::settings_about::set_build_version("9.8.7");
     let rt = about((1280.0, 800.0), false);
     let label = label_of(&rt, "check-updates").expect("the version card");
-    assert_eq!(label, "Troupe v9.8.7");
+    assert_eq!(label, "Trellis v9.8.7");
     assert!(!shows(&rt, "0.0.1"), "the troupe-app crate placeholder is never shown");
     assert!(!rt.state.about.sent.iter().any(|(tag, _)| *tag == AboutFetch::ServerConfig), "the desktop reads no server settings");
     assert!(!present(&rt, "server-card"));

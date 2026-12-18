@@ -22,7 +22,7 @@ pub async fn mcp_import_preview(
     Ok(mcp_import::preview(&scan, &existing))
 }
 
-/// Copy the picked servers into Troupe, moving their credentials into the vault.
+/// Copy the picked servers into Trellis, moving their credentials into the vault.
 #[tauri::command]
 pub async fn mcp_import_commit(
     shared_live_data: tauri::State<'_, crate::remote::SharedLiveData>,

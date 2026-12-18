@@ -284,7 +284,7 @@ impl State {
                 Some(model::working_copies::ActiveCopy::Resolved(path)) => path,
                 Some(model::working_copies::ActiveCopy::Unresolved) => {
                     log::warn!("[git] Git sheet not opened: the working copy is no longer listed");
-                    self.toast_error("This worktree is no longer available", "Troupe is refreshing the worktree list.");
+                    self.toast_error("This worktree is no longer available", "Trellis is refreshing the worktree list.");
                     return;
                 }
                 None => return,

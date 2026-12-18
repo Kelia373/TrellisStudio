@@ -149,16 +149,20 @@ EOF
   grep -Fq 'GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}' "$homebrew_workflow"
   grep -Fq 'contents: write' "${release_workflow}"
   grep -Fq 'source scripts/release/homebrew.sh' "$release_workflow"
-  grep -Fq 'otool -L "$executable"' "$release_workflow"
-  grep -Fq 'LC_RPATH' "$release_workflow"
-  local macos_verification_section
-  macos_verification_section="$(sed -n '/Verify macOS bundle library portability and signing/,/Collect platform release assets/p' "$release_workflow")"
-  [ -n "$macos_verification_section" ]
-  ! grep -q 'mapfile' <<<"$macos_verification_section"
-  ! grep -Fq 'env.APPLE_CERTIFICATE' "$release_workflow"
-  grep -Fq 'security import "$p12"' "$release_workflow"
-  grep -Fq 'secrets.APPLE_SIGNING_IDENTITY' "$release_workflow"
-  grep -Fq 'secrets.APPLE_TEAM_ID' "$release_workflow"
+  # The Windows x64 preview release builds only windows-x64, keeps the updater
+  # signing secrets and publishes a non-prerelease so /releases/latest resolves;
+  # macOS/standalone-server/Homebrew/container/docs jobs and every APPLE_* or
+  # HOMEBREW_TAP_TOKEN reference are gone.
+  grep -Fq 'platform: windows-x64' "$release_workflow"
+  grep -Fq -- '--platforms windows-x64' "$release_workflow"
+  grep -Fq 'Trellis ${tagName} (Preview)' "$release_workflow"
+  grep -Fq 'prerelease: false' "$release_workflow"
+  grep -Fq 'TAURI_SIGNING_PUBLIC_KEY' "$release_workflow"
+  grep -Fq 'TAURI_SIGNING_PRIVATE_KEY' "$release_workflow"
+  grep -Fq 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD' "$release_workflow"
+  ! grep -Fq 'APPLE_' "$release_workflow"
+  ! grep -Fq 'HOMEBREW_TAP_TOKEN' "$release_workflow"
+  ! grep -Eq 'linux-x64|macos-aarch64|macos-x64|standalone-server|publish_homebrew|container_image|refresh_docs' "$release_workflow"
 }
 
 @test "generate_sha256sums writes bare-name entries and skips signatures and manifests" {

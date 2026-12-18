@@ -1,4 +1,4 @@
-//! Troupe Comu (`comu_*` + `comu_guide`) agent surface in the host `troupe` MCP child.
+//! Trellis Comu (`comu_*` + `comu_guide`) agent surface in the host `troupe` MCP child.
 //!
 //! Tool definitions are fetched from the parent via `FrameKind::DescribeComu` so
 //! the desktop serves the live platform driver schemas while headless
@@ -33,7 +33,7 @@ pub const COMU_ROUND_TRIP: std::time::Duration =
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct ReadComuGuideInput {
     /// Optional guide topic (`overview`, `workflow`, `macos`, `windows`, `linux`,
-    /// or `troubleshooting`). Omit to read the top-level Troupe Comu index and topic list.
+    /// or `troubleshooting`). Omit to read the top-level Trellis Comu index and topic list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
 }
@@ -142,12 +142,12 @@ pub async fn call_tool(config: ChildConfig, name: String, arguments: Value) -> C
         tokio::time::timeout(COMU_ROUND_TRIP, exchange_comu_frame(&config, request)).await;
     match exchange {
         Err(_) => CallToolResult::error(vec![ContentBlock::text(
-            "the Troupe Comu call timed out waiting for the host",
+            "the Trellis Comu call timed out waiting for the host",
         )]),
         Ok(Err(error)) => {
             eprintln!("[host-mcp-child] {name}: {error}");
             CallToolResult::error(vec![ContentBlock::text(format!(
-                "the Troupe host is unreachable: {error}"
+                "the Trellis host is unreachable: {error}"
             ))])
         }
         Ok(Ok(reply)) => decode_comu_reply(reply),

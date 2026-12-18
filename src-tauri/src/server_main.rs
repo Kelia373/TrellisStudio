@@ -65,7 +65,7 @@ fn main() -> ExitCode {
         .first()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
-        println!("troupe-server {} (Troupe)", env!("CARGO_PKG_VERSION"));
+        println!("troupe-server {} (Trellis)", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
 
@@ -107,7 +107,7 @@ fn main() -> ExitCode {
     if termul_manager_lib::host_mcp::is_child_invocation() {
         return ExitCode::from(termul_manager_lib::host_mcp::child::run() as u8);
     }
-    // `--troupe-mcp <file>`: the Troupe MCP helper Rune desktop's launcher
+    // `--troupe-mcp <file>`: the Trellis MCP helper Rune desktop's launcher
     // runs; relays stdio MCP to this host's local `/mcp`.
     {
         let args: Vec<String> = std::env::args().collect();
@@ -140,7 +140,7 @@ fn main() -> ExitCode {
     }
 
     // Local-only Antigravity Account commands (`troupe-server antigravity
-    // account ...`). Same pre-bind path. Google sign-in runs in the Troupe UI.
+    // account ...`). Same pre-bind path. Google sign-in runs in the Trellis UI.
     if raw_args.first().is_some_and(|arg| arg == "antigravity") {
         init_tracing();
         return termul_manager_lib::antigravity_admin::run(&raw_args[1..]);
@@ -200,7 +200,7 @@ fn main() -> ExitCode {
     // AD-14: one host per durable path. Lock the state dir and every store
     // path (sessions, projects, workspace manifests, acp catalog, store file)
     // BEFORE anything opens or writes them — including the web-auth token
-    // file below. A held lock means another Troupe host (desktop app or
+    // file below. A held lock means another Trellis host (desktop app or
     // troupe-server) owns the path: refuse to start, never share it. The
     // locks live until `main` returns.
     let data_paths = StandalonePaths::resolve(&cfg);
@@ -603,7 +603,7 @@ fn main() -> ExitCode {
             &tokio::runtime::Handle::current(),
         );
         // Rune desktop (`--desktop`) is a desktop host: like the Tauri app it
-        // serves Troupe MCP on its own fixed loopback port when it is on.
+        // serves Trellis MCP on its own fixed loopback port when it is on.
         termul_manager_lib::web::troupe_mcp::control::install(
             &cfg.service_account_state_dir(),
             launch.desktop,
@@ -1154,7 +1154,7 @@ fn spawn_periodic_update_loop(state_dir: &Path) {
 }
 
 fn usage() -> &'static str {
-    r#"troupe-server — standalone headless Troupe server (ACP over HTTP and WebSocket)
+    r#"troupe-server — standalone headless Trellis server (ACP over HTTP and WebSocket)
 
 USAGE:
     troupe-server [OPTIONS]

@@ -175,7 +175,7 @@ pub enum AccountsCall {
     CommandCodeLogin,
     /// `list_commandcode_usage`, the selected Account's plan and credits.
     CommandCodeUsage,
-    /// `rename_commandcode_account`, Troupe's display name only.
+    /// `rename_commandcode_account`, Trellis's display name only.
     CommandCodeRename(String),
     /// `set_default_commandcode_account`, the Account the CLI runs on.
     CommandCodeDefault(String),

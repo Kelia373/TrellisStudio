@@ -337,8 +337,8 @@ impl State {
             Some("OAUTH_UNKNOWN_STATE") => None,
             Some("OAUTH_BAD_REDIRECT") => Some((format!("That address does not belong to this sign-in. Paste the full address that starts with {redirect}."), false)),
             Some("OAUTH_DENIED") => Some((format!("Sign-in was not allowed ({detail}). Dismiss, then press Connect to try again."), true)),
-            Some("OAUTH_EXCHANGE_FAILED") => Some((format!("Troupe could not finish signing in ({detail}). Dismiss, then press Connect to try again."), true)),
-            _ => Some((if detail.is_empty() { "Could not reach Troupe. Try again.".to_owned() } else { detail.clone() }, false)),
+            Some("OAUTH_EXCHANGE_FAILED") => Some((format!("Trellis could not finish signing in ({detail}). Dismiss, then press Connect to try again."), true)),
+            _ => Some((if detail.is_empty() { "Could not reach Trellis. Try again.".to_owned() } else { detail.clone() }, false)),
         };
     }
 
@@ -388,7 +388,7 @@ fn kind_picker(t: &Tokens, kind: Kind, phone: bool) -> El {
     let c = &t.colors;
     let options = [
         (Kind::Remote, "On the internet", "The server is hosted for you. You paste a link and sign in.", "https://mcp.linear.app/mcp"),
-        (Kind::Local, "On this computer", "Troupe starts the server with a command, like npx or uvx.", "npx -y @modelcontextprotocol/server-github"),
+        (Kind::Local, "On this computer", "Trellis starts the server with a command, like npx or uvx.", "npx -y @modelcontextprotocol/server-github"),
     ];
     let mut group = if phone { col() } else { row() }.key("kind").role("radiogroup").label("Where the server runs").w_full().gap(12.0).items_stretch();
     for (value, title, description, example) in options {
@@ -596,7 +596,7 @@ fn local_fields(t: &'static Tokens, d: &ServerDialog, errors: &[(Field, String)]
                 Some(label(t, "Command")),
                 Some(command),
                 field_error(t, errors, Field::CommandLine),
-                Some(hint(t, "What you would type in a terminal to start the server. Troupe runs it on the computer that hosts this workspace.")),
+                Some(hint(t, "What you would type in a terminal to start the server. Trellis runs it on the computer that hosts this workspace.")),
                 Some(starters),
             ],
         ),
@@ -606,7 +606,7 @@ fn local_fields(t: &'static Tokens, d: &ServerDialog, errors: &[(Field, String)]
                 Some(label(t, "Environment variables")),
                 Some(rows(t, &d.env, "env-rows", "Environment variable", ("NAME", "value"), env_of)),
                 field_error(t, errors, Field::Env),
-                Some(hint(t, "API keys and settings the server reads. Values stay in Troupe's app data. Write $VARIABLE to read one from your shell instead.")),
+                Some(hint(t, "API keys and settings the server reads. Values stay in Trellis's app data. Write $VARIABLE to read one from your shell instead.")),
             ],
         ),
     ]
@@ -646,7 +646,7 @@ pub fn server_dialog(s: &State, t: &'static Tokens, phone: bool, height: f32, la
     body = body.child(toned_notice(t, "secrets", Tone::Warning, "Environment values and headers are saved in app data unless you select Encrypt, which keeps the value in the encrypted vault and leaves ${NAME} in the config."));
     let adding = d.editing.is_none();
     if adding {
-        body = body.child(hint(t, "Only add servers from developers you trust. A server's tools can read and change things on your behalf, and Troupe can't check what they do."));
+        body = body.child(hint(t, "Only add servers from developers you trust. A server's tools can read and change things on your behalf, and Trellis can't check what they do."));
     }
     let cancel = Button::new("Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).disabled(d.saving).build(t).key("cancel").on_press(|s: &mut State| s.close_mcp_dialog());
     let save_label = match (d.saving, adding) {
@@ -663,7 +663,7 @@ pub fn server_dialog(s: &State, t: &'static Tokens, phone: bool, height: f32, la
         .on_press(|s: &mut State| s.mcp_show_json());
     let save = Button::new(save_label).size(ButtonSize::Sm).disabled(d.saving).build(t).key("save").on_press(|s: &mut State| s.save_mcp_dialog());
     Dialog::new("mcp-server-dialog", if adding { "Add MCP server" } else { "Edit MCP server" })
-        .description(if adding { "Where does this server run? The setup page or README usually tells you." } else { "Change how Troupe reaches this server." })
+        .description(if adding { "Where does this server run? The setup page or README usually tells you." } else { "Change how Trellis reaches this server." })
         .width(576.0)
         .child(col().key("mcp-form-scroll").w_full().max_h((height * 0.9 - DIALOG_CHROME).max(160.0)).child(body).scroll(rune::ScrollSpec { stick_bottom: false }))
         .footer(json_link)
@@ -713,7 +713,7 @@ pub fn paste_dialog(s: &State, t: &'static Tokens, layer: &mut Vec<El>) {
         .gap(16.0)
         .items_stretch()
         .child(link)
-        .child(block("address-field", vec![Some(text("Paste the redirect address").font(sans(12.0, 500.0, 16.0)).color(c.foreground)), Some(input), Some(hint(t, "A browser on the same machine as Troupe finishes by itself, and this dialog closes."))]));
+        .child(block("address-field", vec![Some(text("Paste the redirect address").font(sans(12.0, 500.0, 16.0)).color(c.foreground)), Some(input), Some(hint(t, "A browser on the same machine as Trellis finishes by itself, and this dialog closes."))]));
     if let Some((message, _)) = &paste.error {
         body = body.child(toned_notice(t, "paste-error", Tone::Danger, message));
     }

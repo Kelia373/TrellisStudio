@@ -66,7 +66,7 @@ async fn rejects_troupe_self_entry_and_checks_project_allowlist() {
         .apply_app(
             &ComuCallerScope::App,
             0,
-            &json!({ "op": "add_app", "app": "Troupe" }),
+            &json!({ "op": "add_app", "app": "Trellis" }),
         )
         .await
         .unwrap_err();

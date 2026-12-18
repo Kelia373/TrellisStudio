@@ -1,5 +1,5 @@
 name: Feature Request
-description: Suggest an improvement or new capability for Troupe
+description: Suggest an improvement or new capability for Trellis
 labels:
   - enhancement
 body:
@@ -34,7 +34,7 @@ body:
     attributes:
       label: Proposed Solution
       description: Describe the behavior or capability you want.
-      placeholder: It would help if Troupe could...
+      placeholder: It would help if Trellis could...
     validations:
       required: true
 

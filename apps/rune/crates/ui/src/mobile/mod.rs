@@ -26,7 +26,7 @@ pub fn icon_button(t: &Tokens, glyph: &'static Icon, label: &str) -> El {
         .child(icon(glyph, 16.0).color(c.foreground))
 }
 
-/// The header's title block: "Troupe" over the project line with its chevron, which opens
+/// The header's title block: "Trellis" over the project line with its chevron, which opens
 /// the project sheet.
 pub fn header_title(t: &Tokens, title: &str, subtitle: El) -> El {
     col()

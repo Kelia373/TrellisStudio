@@ -1,6 +1,6 @@
-//! The desktop's own Troupe MCP listener: `/mcp` alone on `127.0.0.1`, on a
+//! The desktop's own Trellis MCP listener: `/mcp` alone on `127.0.0.1`, on a
 //! port that stays the same across restarts, so an AI tool on this computer
-//! keeps one saved address. It runs whenever Troupe MCP is on, independent of
+//! keeps one saved address. It runs whenever Trellis MCP is on, independent of
 //! shared-live, and always asks for the desktop's access token (the same
 //! `web-auth-token` file shared-live uses, created on first use).
 
@@ -45,7 +45,7 @@ impl LocalError {
                 "Ports {first} to {last} are all in use. Pick another port or close the app using it."
             ),
             Self::Discovery(reason) => format!(
-                "Troupe MCP could not save where it listens, so the troupe helper can't connect: {reason}"
+                "Trellis MCP could not save where it listens, so the troupe helper can't connect: {reason}"
             ),
         }
     }
@@ -60,7 +60,7 @@ struct Running {
     shutdown: oneshot::Sender<()>,
 }
 
-/// The desktop's listener, started and stopped as Troupe MCP turns on and off.
+/// The desktop's listener, started and stopped as Trellis MCP turns on and off.
 #[derive(Default)]
 pub struct LocalListener {
     running: Mutex<Option<Running>>,

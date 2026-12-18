@@ -44,7 +44,7 @@ export const commandCodeAccountsApi = {
     }
   },
 
-  /** Troupe's display name for one Account; the CLI's auth is untouched. */
+  /** Trellis's display name for one Account; the CLI's auth is untouched. */
   rename: async (accountId: string, name: string): Promise<void> => {
     try {
       await getAcpTransport().renameCommandCodeAccount(accountId, name)
@@ -84,7 +84,7 @@ export const commandCodeAccountsApi = {
     }
   },
 
-  /** Signs one Account out; Troupe's display name stays. */
+  /** Signs one Account out; Trellis's display name stays. */
   logout: async (accountId: string): Promise<void> => {
     try {
       await getAcpTransport().logoutCommandCodeAccount(accountId)

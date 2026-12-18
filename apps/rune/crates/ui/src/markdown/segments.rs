@@ -188,7 +188,7 @@ fn written_definition(label: &str, dest: &str, title: Option<&str>) -> String {
 }
 
 /// The space a code run and the prose beside it would have had as one document: the toolkit
-/// collapses a block's margins only inside one `Markdown`, and Troupe's code blocks have none
+/// collapses a block's margins only inside one `Markdown`, and Trellis's code blocks have none
 /// of their own (`code_margin(0, 0)`; the card carries its `my-4`), so the seam takes the
 /// prose's last bottom margin above a fence, or its first top margin below one.
 pub(super) fn seam_margin(prev: Option<&Segment>, part: &Segment) -> f32 {
@@ -203,7 +203,7 @@ pub(super) fn seam_margin(prev: Option<&Segment>, part: &Segment) -> f32 {
 enum Node {
     Para,
     Heading(u8),
-    /// Code, an HTML block or a table: Troupe gives code and tables no margins
+    /// Code, an HTML block or a table: Trellis gives code and tables no margins
     /// (`code_margin(0, 0)`, `table_margin(0, 0)`).
     Flush,
     Rule,
@@ -334,7 +334,7 @@ fn own_margins(b: &Node, i: usize, in_item: bool) -> (f32, f32) {
     }
 }
 
-/// The toolkit's list item gap (`MarkdownStyle::list_gap`; Troupe keeps the default).
+/// The toolkit's list item gap (`MarkdownStyle::list_gap`; Trellis keeps the default).
 const LIST_GAP: f32 = 4.0;
 
 /// rune-kit's margin (`markdown::render::collapsed`) at the top or bottom edge of a prose run:

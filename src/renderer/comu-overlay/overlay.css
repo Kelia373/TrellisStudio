@@ -2,7 +2,7 @@
  * Computer Use screen-edge indicator (comu-overlay.html).
  *
  * The page has no app theme: it sits over any wallpaper or app, so the tokens
- * are fixed to the Troupe dark values (docs/design/colors.md, "Computer Use
+ * are fixed to the Trellis dark values (docs/design/colors.md, "Computer Use
  * indicator"). Only opacity and transform animate.
  */
 :root {

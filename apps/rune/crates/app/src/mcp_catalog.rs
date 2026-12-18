@@ -400,7 +400,7 @@ fn source_card(s: &State, t: &'static Tokens) -> El {
     let line = |words: String| text(words).font(sans(12.0, 400.0, 16.0)).color(c.muted_foreground).wrap();
     match &s.mcp_ui.catalog.status {
         CatalogStatus::Loading => card(t, "catalog-source", vec![row().key("loading").px(16.0).py(12.0).child(line("Loading…".into()))]),
-        CatalogStatus::Unavailable => line("Troupe couldn't check where the catalog comes from.".into()).key("catalog-source"),
+        CatalogStatus::Unavailable => line("Trellis couldn't check where the catalog comes from.".into()).key("catalog-source"),
         CatalogStatus::Ready { catalog, requested } => {
             let registry = rules::REGISTRY_URL;
             let link = row()
@@ -488,7 +488,7 @@ pub fn browser(s: &State, t: &'static Tokens, phone: bool) -> El {
     match &catalog.search {
         Search::TooManyTerms => content.push(toned_notice(t, "too-many", ui::settings::Tone::Warning, &format!("Search with {} words or fewer.", rules::MAX_QUERY_TERMS))),
         Search::Failed => content.push(
-            col().key("failed").w_full().gap(8.0).items_start().child(toned_notice(t, "failed-notice", ui::settings::Tone::Danger, "Troupe couldn't load the MCP catalog.")).child(
+            col().key("failed").w_full().gap(8.0).items_start().child(toned_notice(t, "failed-notice", ui::settings::Tone::Danger, "Trellis couldn't load the MCP catalog.")).child(
                 Button::new("Try again").variant(ButtonVariant::Secondary).size(ButtonSize::Xs).build(t).key("retry-catalog").on_press(|s: &mut State| s.catalog_search()),
             ),
         ),

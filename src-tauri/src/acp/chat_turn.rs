@@ -1,7 +1,7 @@
 //! Host-side helpers to drive a persisted chat with no client connected:
 //! find the live agent that holds it, and start a text turn on it. Shared by
 //! worker chats (`start_chat` / `send_to_chat`) and the external thread
-//! control service behind Troupe MCP.
+//! control service behind Trellis MCP.
 
 use std::sync::Arc;
 

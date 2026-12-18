@@ -40,7 +40,7 @@ if ($null -eq (Get-Command "cmake" -ErrorAction SilentlyContinue)) {
 }
 
 function Write-Info([string]$Message) {
-    Write-Host "[TrellisStudio] $Message" -ForegroundColor Cyan
+    Write-Host "[Trellis] $Message" -ForegroundColor Cyan
 }
 
 function Write-Ok([string]$Message) {
@@ -264,7 +264,7 @@ function Show-Check {
 
 function Show-Help {
     @"
-TrellisStudio (Troupe) Startup Script
+Trellis Startup Script
 
 Usage:
   .\start.ps1 [Mode] [-Port <number>] [-SkipInstall] [-NoOpen] [-AllowMissingCanvas] [-NoBundle]

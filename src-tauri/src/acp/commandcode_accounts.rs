@@ -1,7 +1,7 @@
 //! Command Code Accounts: several Command Code logins for the CLI on one host.
 //!
 //! The CLI keeps one global login in `~/.commandcode/auth.json` and has no
-//! home/config-dir override. Troupe therefore stores each added Account's own
+//! home/config-dir override. Trellis therefore stores each added Account's own
 //! `auth.json` under `~/.commandcode/troupe-accounts/<id>/` and, when it spawns
 //! the Command Code agent, injects that Account's key as
 //! `COMMAND_CODE_API_KEY` (the CLI reads that variable before its auth file).
@@ -72,7 +72,7 @@ struct StoreFile {
     accounts: Vec<StoredAccount>,
     #[serde(default)]
     default_account_id: Option<String>,
-    /// Troupe's display name for the built-in Account.
+    /// Trellis's display name for the built-in Account.
     #[serde(default)]
     builtin_name: Option<String>,
 }

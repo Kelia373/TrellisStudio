@@ -41,7 +41,7 @@ pub enum Pill {
     Context { text: String, language: Option<String> },
     /// Another chat, by title and session id.
     Conversation { title: String, session_id: String },
-    /// A Troupe tool (`browser`, `canvas`, `automations`, `orchestrate`).
+    /// A Trellis tool (`browser`, `canvas`, `automations`, `orchestrate`).
     Tool { id: String },
     /// A thread note, by its display title and id (`termul-note`).
     Note { title: String, note_id: String },
