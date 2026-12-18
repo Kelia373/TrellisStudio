@@ -1,6 +1,19 @@
 name: Publish Container Image
 
+# Manual only: called by the manually dispatched nightly workflow, or dispatched
+# directly here. The Windows x64 stable release does not publish container
+# images or Linux server assets.
 on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub release tag whose troupe-server assets go into the image (v0.5.0, nightly)
+        required: true
+        type: string
+      image_tags:
+        description: Newline-separated tags to push to ghcr.io/<owner>/troupe-server and the legacy ghcr.io/<owner>/termul-server
+        required: true
+        type: string
   workflow_call:
     inputs:
       release_tag:
