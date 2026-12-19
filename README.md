@@ -1,22 +1,22 @@
 <div align="center">
 
-# 🖥️ Troupe
+# 🖥️ Trellis
 
 **Run every coding agent from one desktop app**
 
-Troupe is a free, open-source desktop app for AI coding agents. Plan, review and ship with Claude Code, Codex, Gemini CLI and more, from your desk or phone. Each project gets its own terminals, agent chats, and Git and worktree tools.
+Trellis is a free, open-source desktop app for AI coding agents, based on [Troupe](https://github.com/gnoviawan/troupe). Plan, review and ship with Claude Code, Codex, Gemini CLI and more, from your desk or phone. Each project gets its own terminals, agent chats, and Git and worktree tools.
 
 [![GitHub Stars](https://img.shields.io/github/stars/gnoviawan/troupe?style=social)](https://github.com/gnoviawan/troupe/stargazers)
 [![GitHub Issues](https://img.shields.io/github/issues/gnoviawan/troupe)](https://github.com/gnoviawan/troupe/issues)
 [![License](https://img.shields.io/github/license/gnoviawan/troupe)](LICENSE)
-[![Latest Release](https://img.shields.io/github/v/release/gnoviawan/troupe?include_prereleases)](https://github.com/gnoviawan/troupe/releases)
+[![Latest Release](https://img.shields.io/github/v/release/Kelia373/TrellisStudio)](https://github.com/Kelia373/TrellisStudio/releases/latest)
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/gnoviawan/troupe)
+[![Installer](https://img.shields.io/badge/Installer-Windows%20x64-blue)](https://github.com/Kelia373/TrellisStudio/releases/latest)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
-[Getting Started](#-getting-started) · [Features](#-features) · [Documentation](#-documentation) · [Contributing](CONTRIBUTING.md) · [Report Bug](https://github.com/gnoviawan/troupe/issues/new?template=bug_report.md) · [Request Feature](https://github.com/gnoviawan/troupe/issues/new?template=feature_request.md)
+[Download for Windows x64](https://github.com/Kelia373/TrellisStudio/releases/latest) · [Getting Started](#-getting-started) · [Features](#-features) · [Documentation](#-documentation) · [Contributing](CONTRIBUTING.md) · [Report a Bug or Request a Feature](https://github.com/Kelia373/TrellisStudio/issues/new/choose)
 
 </div>
 
@@ -168,20 +168,11 @@ Troupe is a free, open-source desktop app for AI coding agents. Plan, review and
 
 ## 📦 Install
 
-### Homebrew (macOS)
+Open the [latest Trellis release](https://github.com/Kelia373/TrellisStudio/releases/latest) and choose the Windows x64 `-setup.exe` or `.msi` under **Assets**. Both install Trellis.
 
-```bash
-brew tap gnoviawan/termul
-brew install --cask termul
-```
+Trellis v0.6.1 is a separate install and does not automatically migrate data from upstream Troupe.
 
-### curl (macOS/Linux)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/gnoviawan/troupe/main/scripts/install.sh | bash
-```
-
-Windows users should install the `.exe` or `.msi` from [GitHub Releases](https://github.com/gnoviawan/troupe/releases). Manual DMG downloads in a browser may still hit Gatekeeper, so macOS users should prefer Homebrew or curl.
+Trellis currently publishes installers for Windows x64 only. The macOS and Linux installer instructions for [upstream Troupe](https://github.com/gnoviawan/troupe) install a different app. The build-from-source instructions below are separate from the published installers.
 
 ## 🚀 Getting Started
 
@@ -252,8 +243,8 @@ rustc --version && cargo --version
 
 ```bash
 # Clone the repository
-git clone https://github.com/gnoviawan/troupe.git
-cd troupe
+git clone https://github.com/Kelia373/TrellisStudio.git
+cd TrellisStudio
 
 # Install dependencies
 bun install
@@ -420,6 +411,7 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
 
 ## 🙏 Acknowledgments
 
+- [Troupe](https://github.com/gnoviawan/troupe) — the upstream project that Trellis is based on.
 - [Windows Terminal](https://github.com/microsoft/terminal) — Tab bar UX inspiration
 - [Hyper](https://github.com/vercel/hyper) — Extensible terminal design inspiration
 - [xterm.js](https://github.com/xtermjs/xterm.js) — Terminal rendering
