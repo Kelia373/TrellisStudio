@@ -170,6 +170,8 @@ Trellis is a free, open-source desktop app for AI coding agents, based on [Troup
 
 Open the [latest Trellis release](https://github.com/Kelia373/TrellisStudio/releases/latest) and choose the Windows x64 `-setup.exe` or `.msi` under **Assets**. Both install Trellis.
 
+Trellis v0.6.1 is a separate install and does not automatically migrate data from upstream Troupe.
+
 Trellis currently publishes installers for Windows x64 only. The macOS and Linux installer instructions for [upstream Troupe](https://github.com/gnoviawan/troupe) install a different app. The build-from-source instructions below are separate from the published installers.
 
 ## 🚀 Getting Started
