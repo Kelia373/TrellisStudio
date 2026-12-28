@@ -169,6 +169,11 @@ mod tests {
             "codex-acp"
         });
         std::fs::write(&adapter, "adapter fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let found = probe_with_runtime_path(&only_cli).expect("codex-acp is found");
         assert_eq!(found.path, adapter);
         let _ = std::fs::remove_dir_all(&root);

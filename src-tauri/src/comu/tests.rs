@@ -1331,12 +1331,14 @@ fn allowed_apps_rejects_trellis_studio_identifiers() {
 }
 
 /// Minimal native fast-engine fake for host-level routing/consent/self-guard tests.
+#[cfg(windows)]
 struct HostFastOps {
     windows: Mutex<Vec<super::fast_engine::FastWindowInfo>>,
     elements: Mutex<Vec<super::fast_engine::FastElement>>,
     calls: Mutex<Vec<String>>,
 }
 
+#[cfg(windows)]
 impl HostFastOps {
     fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -1374,6 +1376,7 @@ impl HostFastOps {
     }
 }
 
+#[cfg(windows)]
 impl super::fast_engine::FastNativeOps for HostFastOps {
     fn list_windows(&self) -> Vec<super::fast_engine::FastWindowInfo> {
         self.windows.lock().clone()
@@ -1667,6 +1670,8 @@ async fn non_full_access_session_still_prompts_and_caches_grants() {
 /// Task 2: with turbo_mode=true the host advertises/routes the 3 native fast
 /// tools (old tools stay compatible), honours full access, self_guard, and Stop,
 /// while turbo_mode=false keeps the classic tool set and rejects fast tools.
+/// The native fast engine is Windows-only.
+#[cfg(windows)]
 #[tokio::test]
 async fn turbo_mode_routes_fast_tools_and_keeps_isolation_consent_and_guards() {
     use super::fast_engine::FastEngine;

@@ -3350,7 +3350,7 @@ async fn a_failed_resume_keeps_the_old_token_and_evicts_the_new_one() {
 }
 
 #[tokio::test]
-async fn a_successful_resume_replaces_the_old_token_with_the_new_one() {
+async fn a_successful_resume_keeps_and_reuses_the_live_token_for_the_new_agent() {
     let (manager, old_token) = manager_with_live_plan_token("sess-ok");
     let agent = AgentId("agent-ok".to_string());
     manager.install_test_agent_with_resume(agent.clone(), [].into_iter().collect());
@@ -3367,8 +3367,11 @@ async fn a_successful_resume_replaces_the_old_token_with_the_new_one() {
         .expect("the fixture accepts session/resume");
 
     let bound = manager.host_plan_server.tokens_bound_to("sess-ok");
-    assert_eq!(bound.len(), 1, "exactly the new token remains: {bound:?}");
-    assert_ne!(bound[0], old_token, "the old token is dropped");
+    assert_eq!(
+        bound,
+        vec![old_token],
+        "the live session's existing token is reused across agents"
+    );
 }
 
 /// The driver answered the reopen without the agent (it already holds the
@@ -3531,10 +3534,10 @@ async fn a_reopen_after_a_successful_reopen_on_the_same_agent_sends_the_same_lis
 
     assert_eq!(next_mcp_list(&mut sent).await, first);
     let bound = manager.host_plan_server.tokens_bound_to("sess-moved");
-    assert_eq!(bound.len(), 1, "{bound:?}");
-    assert_ne!(
+    assert_eq!(bound, vec![other_agents_token.clone()], "{bound:?}");
+    assert_eq!(
         bound[0], other_agents_token,
-        "another agent's token is never reused"
+        "the live session's token is reused across agents"
     );
 }
 

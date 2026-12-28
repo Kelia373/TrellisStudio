@@ -241,9 +241,17 @@ fn local_writable_ws_is_refused_without_side_effects_and_desktop_ipc_passes() {
         None,
     );
     assert!(!reply.ok, "{reply:?}");
-    assert_ne!(code(&reply), "forbidden", "{reply:?}");
-    let error = reply.err.expect("empty-key error");
-    assert!(error.message.contains("Enter a Command Code API key."));
+    if cfg!(target_os = "windows") {
+        assert_ne!(code(&reply), "forbidden", "{reply:?}");
+        let error = reply.err.expect("empty-key error");
+        assert!(error.message.contains("Enter a Command Code API key."));
+    } else {
+        assert_eq!(
+            code(&reply),
+            "forbidden",
+            "the API-key branch is restricted to the Windows desktop IPC carrier: {reply:?}"
+        );
+    }
     assert!(
         std::fs::read_dir(state.path()).unwrap().next().is_none(),
         "the empty-key IPC branch must not write account state or open a console"

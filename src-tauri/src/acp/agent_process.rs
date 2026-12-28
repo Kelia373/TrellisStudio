@@ -118,6 +118,9 @@ pub(super) fn apply_stdio_env(
     if strip_claude {
         command.env_remove(claude_marker_name);
         for name in crate::acp::claude_agent::STRIPPED_CLAUDE_CREDENTIALS {
+            if keep_claude_api_key && *name == "ANTHROPIC_API_KEY" {
+                continue;
+            }
             command.env_remove(*name);
         }
     }

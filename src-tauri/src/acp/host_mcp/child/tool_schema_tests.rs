@@ -152,7 +152,7 @@ fn a_bot_bound_session_lists_the_memory_tools_and_a_plain_one_does_not() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     for (bot_memory, bot_items, expected_memory, expected_items) in [
         (true, false, 2_usize, 0_usize),
-        (false, true, 0, 9),
+        (false, true, 0, 10),
         (false, false, 0, 0),
     ] {
         let tools = runtime.block_on(list_tools(ChildConfig {

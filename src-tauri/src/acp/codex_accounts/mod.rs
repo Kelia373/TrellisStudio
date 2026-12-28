@@ -647,6 +647,14 @@ impl CodexAccountStore {
         let Some(dir) = self.account_dir(&id) else {
             return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
         };
+        // Repair links that a manual cleanup or a new shared entry left out.
+        // This runs under the store lock on the resolve paths.
+        if let Err(error) = links::ensure_links(&self.shared_dir, &dir) {
+            log::warn!(
+                "[codex-accounts] could not repair shared links: {:?}",
+                error.kind()
+            );
+        }
         AccountResolution {
             account_id: id,
             account_name: name,
@@ -680,6 +688,12 @@ impl CodexAccountStore {
         let Some(dir) = self.account_dir(&id) else {
             return self.builtin_resolution(BUILTIN_ACCOUNT_NAME);
         };
+        if let Err(error) = links::ensure_links(&self.shared_dir, &dir) {
+            log::warn!(
+                "[codex-accounts] could not repair shared links: {:?}",
+                error.kind()
+            );
+        }
         AccountResolution {
             account_id: id,
             account_name: name,

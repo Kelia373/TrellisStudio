@@ -81,7 +81,9 @@ for line in sys.stdin:
         sid = str(uuid.uuid4()) if ids == "unique" else "mock-%d" % sessions if ids == "1" else "mock-1"
         send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
     elif method == "session/prompt":
-        text = msg["params"]["prompt"][0].get("text", "")
+        # A bot session prepends its standing-instructions preamble as a
+        # separate block; the user's prompt is the last block.
+        text = msg["params"]["prompt"][-1].get("text", "")
         if text == "ok":
             chunk("hello")
             send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})

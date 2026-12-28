@@ -2,6 +2,32 @@ use super::*;
 use crate::acp::session_persistence::{MAX_DURABLE_SUBAGENT_TEXT_CHARS, SESSION_SCHEMA_VERSION};
 use serde_json::json;
 
+/// Compare JSON by value rather than object-key order: `serde_json` keeps
+/// insertion order when the `preserve_order` feature is unified into a build.
+/// Bot tool results are persisted as JSON text, so canonicalize nested JSON
+/// strings too.
+fn canonical_json(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|left, right| left.0.cmp(right.0));
+            let mut sorted = serde_json::Map::new();
+            for (key, child) in entries {
+                sorted.insert(key.clone(), canonical_json(child));
+            }
+            Value::Object(sorted)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical_json).collect()),
+        Value::String(text) if text.starts_with('{') || text.starts_with('[') => {
+            match serde_json::from_str::<Value>(text) {
+                Ok(parsed) => Value::String(canonical_json(&parsed).to_string()),
+                Err(_) => value.clone(),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
 fn metadata() -> SessionMetadata {
     SessionMetadata {
         bot_slug: None,
@@ -938,8 +964,8 @@ fn bot_collaboration_tools_restore_as_cards_with_input_and_result() {
     ];
     let value = serde_json::to_value(materialize_session_payload(&metadata(), &records)).unwrap();
     assert_eq!(
-        value["toolCalls"],
-        json!([
+        canonical_json(&value["toolCalls"]),
+        canonical_json(&json!([
             {
                 "toolCallId": "send-1",
                 "kind": "other",
@@ -989,7 +1015,7 @@ fn bot_collaboration_tools_restore_as_cards_with_input_and_result() {
                 }],
                 "restoredSummary": false
             }
-        ])
+        ]))
     );
 }
 

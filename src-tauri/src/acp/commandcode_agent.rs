@@ -88,7 +88,6 @@ fn resolve_installed_command_from_path(path: &str) -> Option<std::path::PathBuf>
                         continue;
                     }
                 }
-                #[cfg(not(unix))]
                 return Some(candidate);
             }
         }
