@@ -44,7 +44,7 @@ const fn page(
 /// The web client's About description: it updates with its server.
 pub const WEB_ABOUT: &str = "This Trellis server, logs for bug reports, and a full reset.";
 
-pub const APP_PAGES: [Page; 14] = [
+pub const APP_PAGES: [Page; 13] = [
     page(
         "preferences",
         "Preferences",
@@ -56,17 +56,9 @@ pub const APP_PAGES: [Page; 14] = [
     page(
         "terminal",
         "Terminal",
-        Some("Terminal"),
+        None,
         "Terminal",
-        "How terminals draw text, and what new terminals start with.",
-        Owner::Here,
-    ),
-    page(
-        "terminal-profiles",
-        "Profiles",
-        Some("Terminal"),
-        "Bookmark",
-        "Saved terminals with their own shell, arguments, folder and variables. Open one from the command palette.",
+        "How terminals draw text, default shell, saved profiles, and advanced options.",
         Owner::Here,
     ),
     page(
@@ -103,34 +95,34 @@ pub const APP_PAGES: [Page; 14] = [
     ),
     page(
         "mcp-servers",
-        "MCP servers",
+        "MCP tools",
         Some("Agents"),
         "Network",
-        "Servers that new agent chats can use. Each enabled server is offered when a chat starts.",
+        "External MCP servers and tools that new agent chats can call.",
         Owner::Here,
     ),
     page(
-        "browser",
-        "Browser",
+        "controls",
+        "Controls & permissions",
         Some("Agents"),
-        "Globe",
-        "Which sites agents may browse without asking, and whether they keep logins between chats.",
+        "ShieldCheck",
+        "Browser and desktop control rules, allowed sites and apps, and approval prompts.",
         Owner::Here,
     ),
     page(
-        "comu",
-        "Computer Use",
+        "usage",
+        "Usage",
         Some("Agents"),
-        "Monitor",
-        "Which desktop apps agents may operate on this machine, virtual cursor settings, and OS permissions.",
-        Owner::Here,
+        "BarChart3",
+        "Historical token consumption, cache efficiency, and estimated cost across accounts.",
+        Owner::Later("the Usage Analytics unit"),
     ),
     page(
         "troupe-mcp",
-        "Trellis MCP",
+        "External MCP access",
         Some("App"),
         "Plug",
-        "Let other AI apps, such as Claude Code, Cursor or ChatGPT, start and watch chats in Trellis. See which AI is connected and what it did.",
+        "Expose Trellis as an MCP server so external AI apps like Claude Code, Cursor, or ChatGPT can connect and drive chats.",
         Owner::Here,
     ),
     page(
@@ -205,12 +197,15 @@ pub const PROJECT_PAGES: [Page; 7] = [
 ];
 
 /// Old App Preferences ids still open the page that holds their settings (`APP_PAGE_ALIASES`).
-const ALIASES: [(&str, &str); 9] = [
+const ALIASES: [(&str, &str); 12] = [
     ("interface", "preferences"),
     ("notifications", "preferences"),
     ("editor", "preferences"),
     ("appearance", "terminal"),
     ("shell", "terminal"),
+    ("terminal-profiles", "terminal"),
+    ("browser", "controls"),
+    ("comu", "controls"),
     ("updates", "about"),
     ("server", "about"),
     ("diagnostics", "about"),

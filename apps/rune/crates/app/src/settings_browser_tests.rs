@@ -62,8 +62,8 @@ fn words(rt: &rune::Runtime<crate::State>) -> Vec<String> {
 fn app_page() -> rune::Runtime<crate::State> {
     let mut rt = runtime_with(loaded(), (1280.0, 800.0));
     tap(&mut rt, "rail-settings");
-    tap(&mut rt, "page-browser");
-    assert_eq!(rt.state.policies.sent.last().map(|(p, _)| p.as_str()), Some("/host/browser-policy/app"));
+    tap(&mut rt, "page-controls");
+    assert!(rt.state.policies.sent.iter().any(|(p, _)| p == "/host/browser-policy/app"));
     rt.state.policy_fetched(read(Which::App, None, 1, false), Ok(app_policy(2)));
     redraw(&mut rt);
     rt
@@ -73,7 +73,7 @@ fn app_page() -> rune::Runtime<crate::State> {
 fn the_app_page_reads_then_draws_reacts_groups() {
     let mut rt = runtime_with(loaded(), (1280.0, 800.0));
     tap(&mut rt, "rail-settings");
-    tap(&mut rt, "page-browser");
+    tap(&mut rt, "page-controls");
     assert!(words(&rt).iter().any(|w| w == "Loading browser rules…"));
     rt.state.policy_fetched(read(Which::App, None, 1, false), Ok(app_policy(2)));
     redraw(&mut rt);
@@ -207,7 +207,7 @@ fn a_reply_for_another_project_is_dropped() {
 fn a_read_only_policy_says_so_and_locks_its_controls() {
     let mut rt = runtime_with(loaded(), (1280.0, 800.0));
     tap(&mut rt, "rail-settings");
-    tap(&mut rt, "page-browser");
+    tap(&mut rt, "page-controls");
     let mut locked = app_policy(2);
     locked["readOnly"] = json!(true);
     rt.state.policy_fetched(read(Which::App, None, 1, false), Ok(locked));
