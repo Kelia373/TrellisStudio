@@ -17,7 +17,11 @@
 use std::fmt;
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+#[cfg(test)]
+use std::cell::RefCell;
+use std::sync::Arc;
+#[cfg(not(test))]
+use std::sync::RwLock;
 
 /// The official app's stable credential namespace. Do not derive this from a
 /// release version: upgrades must keep reading the same production entries.
@@ -35,7 +39,17 @@ pub(crate) const DOMAIN_CODEX: &str = "codex";
 pub(crate) const DOMAIN_CLAUDE: &str = "claude";
 pub(crate) const DOMAIN_ANTIGRAVITY: &str = "antigravity";
 
+#[cfg(not(test))]
 static NAMESPACE: RwLock<Option<String>> = RwLock::new(None);
+
+// Tests run in parallel on separate OS threads. Keeping the test namespace
+// and backend thread-local isolates each test's installed credentials from
+// every other test, including tests that use the default empty backend and
+// background driver threads.
+#[cfg(test)]
+thread_local! {
+    static NAMESPACE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
 
 /// Why a host credential operation failed. `Entry` is an unusable system
 /// credential-store entry/backend (for example the mock backend); `Operation`
@@ -74,24 +88,35 @@ pub fn install_namespace(identifier: &str) -> Result<(), String> {
     {
         return Err("invalid credential namespace".to_string());
     }
-    let mut slot = NAMESPACE.write().unwrap_or_else(|error| error.into_inner());
-    if let Some(existing) = slot.as_deref() {
-        if existing == namespace {
-            return Ok(());
+    fn apply(slot: &mut Option<String>, namespace: &str) {
+        if let Some(existing) = slot.as_deref() {
+            if existing != namespace {
+                log::warn!("[credentials] namespace is already installed; keeping the first one");
+            }
+            return;
         }
-        log::warn!("[credentials] namespace is already installed; keeping the first one");
-        return Ok(());
+        *slot = Some(namespace.to_string());
     }
-    *slot = Some(namespace.to_string());
+
+    #[cfg(not(test))]
+    {
+        let mut slot = NAMESPACE.write().unwrap_or_else(|error| error.into_inner());
+        apply(&mut slot, namespace);
+    }
+    #[cfg(test)]
+    NAMESPACE.with(|cell| apply(&mut cell.borrow_mut(), namespace));
     Ok(())
 }
 
 fn namespace() -> String {
-    NAMESPACE
+    #[cfg(not(test))]
+    let stored = NAMESPACE
         .read()
         .unwrap_or_else(|error| error.into_inner())
-        .clone()
-        .unwrap_or_else(|| PRODUCTION_NAMESPACE.to_string())
+        .clone();
+    #[cfg(test)]
+    let stored = NAMESPACE.with(|cell| cell.borrow().clone());
+    stored.unwrap_or_else(|| PRODUCTION_NAMESPACE.to_string())
 }
 
 /// The single service name shared by all host credential domains.
@@ -111,22 +136,22 @@ fn coordinates(domain: &str, key: &str) -> (String, String) {
 fn backend() -> Arc<dyn CredentialBackend> {
     #[cfg(test)]
     {
-        if let Some(backend) = TEST_BACKEND
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-        {
+        if let Some(backend) = TEST_BACKEND.with(|cell| cell.borrow().clone()) {
             return backend;
         }
         // Tests never touch the real Windows Credential Manager (or another
         // host keychain) by accident: without an explicitly installed test
-        // backend they get an isolated empty in-memory backend. Production
-        // always uses the OS credential store.
-        static DEFAULT_TEST_BACKEND: std::sync::OnceLock<Arc<dyn CredentialBackend>> =
-            std::sync::OnceLock::new();
-        DEFAULT_TEST_BACKEND
-            .get_or_init(|| Arc::new(MockBackend::new()))
-            .clone()
+        // backend they get an isolated empty in-memory backend per thread.
+        // Production always uses the OS credential store.
+        DEFAULT_TEST_BACKEND.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if let Some(backend) = slot.as_ref() {
+                return Arc::clone(backend);
+            }
+            let backend: Arc<dyn CredentialBackend> = Arc::new(MockBackend::new());
+            *slot = Some(Arc::clone(&backend));
+            backend
+        })
     }
     #[cfg(not(test))]
     {
@@ -135,7 +160,12 @@ fn backend() -> Arc<dyn CredentialBackend> {
 }
 
 #[cfg(test)]
-static TEST_BACKEND: RwLock<Option<Arc<dyn CredentialBackend>>> = RwLock::new(None);
+thread_local! {
+    static TEST_BACKEND: RefCell<Option<Arc<dyn CredentialBackend>>> =
+        const { RefCell::new(None) };
+    static DEFAULT_TEST_BACKEND: RefCell<Option<Arc<dyn CredentialBackend>>> =
+        const { RefCell::new(None) };
+}
 
 pub(crate) fn get(domain: &str, key: &str) -> Result<Option<String>, CredentialError> {
     let (service, account) = coordinates(domain, key);
@@ -312,10 +342,8 @@ pub(crate) struct TestGuard {
 #[cfg(test)]
 impl Drop for TestGuard {
     fn drop(&mut self) {
-        *NAMESPACE.write().unwrap_or_else(|error| error.into_inner()) = None;
-        *TEST_BACKEND
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = None;
+        NAMESPACE.with(|cell| *cell.borrow_mut() = None);
+        TEST_BACKEND.with(|cell| *cell.borrow_mut() = None);
     }
 }
 
@@ -324,12 +352,13 @@ pub(crate) fn install_test_backend(
     namespace: &str,
     backend: Arc<dyn CredentialBackend>,
 ) -> TestGuard {
+    // All tests installing an explicit backend still share one process-wide
+    // gate so their credential setup/verification is never interleaved on the
+    // same test thread (and Tokio's default current-thread runtime).
     static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let gate = GATE.lock().unwrap_or_else(|error| error.into_inner());
-    *NAMESPACE.write().unwrap_or_else(|error| error.into_inner()) = Some(namespace.to_string());
-    *TEST_BACKEND
-        .write()
-        .unwrap_or_else(|error| error.into_inner()) = Some(backend);
+    NAMESPACE.with(|cell| *cell.borrow_mut() = Some(namespace.to_string()));
+    TEST_BACKEND.with(|cell| *cell.borrow_mut() = Some(backend));
     TestGuard { _gate: gate }
 }
 
