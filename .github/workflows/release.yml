@@ -283,6 +283,72 @@ jobs:
             --artifacts tauri-artifact-paths.json \
             --output collected
 
+      # Package the unpack-and-run Windows build next to the installers. Kept out
+      # of `collected/` so prepare-platform-artifacts.mjs and the updater manifest
+      # never treat the zip as a Tauri updater asset. Layout: Trellis/trellis-studio.exe
+      # + Trellis/rg.exe.
+      - name: Build Windows portable archive
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.changelog.outputs.normalized_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseDir = 'src-tauri/target/x86_64-pc-windows-msvc/release'
+          $files = @{
+            'trellis-studio.exe' = (Join-Path $releaseDir 'trellis-studio.exe')
+            'rg.exe'             = (Join-Path $releaseDir 'rg.exe')
+          }
+          if ($env:VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Invalid release version for portable archive: $env:VERSION"
+          }
+          foreach ($entry in $files.GetEnumerator()) {
+            if (-not (Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
+              throw "Missing required portable binary: $($entry.Value)"
+            }
+            if ((Get-Item -LiteralPath $entry.Value).Length -le 0) {
+              throw "Required portable binary is empty: $($entry.Value)"
+            }
+          }
+
+          $stageRoot = Join-Path $env:RUNNER_TEMP 'portable-stage'
+          $stageDir = Join-Path $stageRoot 'Trellis'
+          if (Test-Path -LiteralPath $stageRoot) {
+            Remove-Item -Recurse -Force -LiteralPath $stageRoot
+          }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -LiteralPath $files['trellis-studio.exe'] -Destination $stageDir
+          Copy-Item -LiteralPath $files['rg.exe'] -Destination $stageDir
+
+          $outDir = Join-Path 'collected-portable' 'release-portable-windows-x64'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $archive = Join-Path (Resolve-Path -LiteralPath $outDir) "Trellis_$($env:VERSION)_x64-portable.zip"
+          if (Test-Path -LiteralPath $archive) {
+            Remove-Item -Force -LiteralPath $archive
+          }
+          Compress-Archive -Path $stageDir -DestinationPath $archive -CompressionLevel Optimal
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $actual = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' } | Sort-Object)
+            $expected = @('Trellis/rg.exe', 'Trellis/trellis-studio.exe') | Sort-Object
+            if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual) {
+              throw "Unexpected portable archive entries: $($actual -join ', ')"
+            }
+          }
+          finally {
+            $zip.Dispose()
+          }
+          Write-Output "Created portable archive: $archive"
+
+      - name: Upload Windows portable workflow artifact
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: release-portable-windows-x64
+          path: collected-portable/release-portable-windows-x64/
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Upload platform workflow artifact
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
         with:
@@ -322,7 +388,12 @@ jobs:
           expected=(windows-x64)
           manifests=()
           mkdir -p release-assets
-          printf '%s' "$RELEASE_BODY" > release-notes.md
+          {
+            printf '%s\n\n' "$RELEASE_BODY"
+            printf '### Installation (Windows x64)\n\n'
+            printf 'Download the Windows x64 installer (`.exe` / `.msi`) from the **Assets** section below. Auto-updater signatures (`.sig`) and stable update manifests (`latest.json`, `latest-stable.json`) are included.\n\n'
+            printf '> - **Portable (no installer)**: Download `Trellis_%s_x64-portable.zip`, extract the `Trellis/` folder, and run `trellis-studio.exe` directly (includes `rg.exe`; requires Windows 10/11 WebView2 runtime).\n' "$VERSION"
+          } > release-notes.md
 
           for platform in "${expected[@]}"; do
             root="release-inputs/release-$platform"
@@ -353,6 +424,28 @@ jobs:
           # resolving for stable users.
           cp latest-stable.json latest.json
 
+          # The portable archive travels in its own artifact and is validated
+          # after the updater manifests are merged, so it never becomes an
+          # updater asset.
+          portable_root="release-inputs/release-portable-windows-x64"
+          portable_zip="$portable_root/Trellis_${VERSION}_x64-portable.zip"
+          if [[ ! -s "$portable_zip" ]]; then
+            echo "Missing collected portable Windows asset: $portable_zip" >&2
+            exit 1
+          fi
+          if ! unzip -tqq "$portable_zip" >/dev/null; then
+            echo "Corrupt portable Windows archive: $portable_zip" >&2
+            exit 1
+          fi
+          portable_entries="$(unzip -Z1 "$portable_zip" | tr '\\' '/' | sed '/^$/d' | sort)"
+          expected_portable_entries=$'Trellis/rg.exe\nTrellis/trellis-studio.exe'
+          if [[ "$portable_entries" != "$expected_portable_entries" ]]; then
+            echo "Unexpected portable Windows archive entries in $portable_zip:" >&2
+            printf '%s\n' "$portable_entries" >&2
+            exit 1
+          fi
+          cp "$portable_zip" "release-assets/$(basename "$portable_zip")"
+
           release_file_count=0
           while IFS= read -r -d '' _release_file; do
             release_file_count=$((release_file_count + 1))
@@ -377,19 +470,20 @@ jobs:
       - name: Publish draft release
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
-          RELEASE_BODY: ${{ needs.changelog.outputs.changelog }}
           RELEASE_ID: ${{ needs.create_release.outputs.release_id }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
+            const fs = require('node:fs')
             const tagName = context.ref.replace('refs/tags/', '')
+            const body = fs.readFileSync('release-notes.md', 'utf8')
             await github.rest.repos.updateRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
               release_id: Number(process.env.RELEASE_ID),
               tag_name: tagName,
               name: `Trellis ${tagName}`,
-              body: process.env.RELEASE_BODY || '',
+              body,
               draft: false,
               prerelease: false,
             })

@@ -161,6 +161,10 @@ EOF
   grep -Fq 'TAURI_SIGNING_PUBLIC_KEY' "$release_workflow"
   grep -Fq 'TAURI_SIGNING_PRIVATE_KEY' "$release_workflow"
   grep -Fq 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD' "$release_workflow"
+  # The Windows portable archive rides in its own artifact so the updater
+  # manifest never treats the zip as a Tauri asset.
+  grep -Fq 'name: release-portable-windows-x64' "$release_workflow"
+  grep -Fq 'Trellis_${VERSION}_x64-portable.zip' "$release_workflow"
   ! grep -Fq 'APPLE_' "$release_workflow"
   ! grep -Fq 'HOMEBREW_TAP_TOKEN' "$release_workflow"
   ! grep -Eq 'linux-x64|macos-aarch64|macos-x64|standalone-server|publish_homebrew|container_image|refresh_docs' "$release_workflow"
