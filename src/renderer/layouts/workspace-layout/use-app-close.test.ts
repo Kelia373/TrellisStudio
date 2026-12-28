@@ -1,5 +1,5 @@
 import { PersistenceKeys } from '@shared/types/persistence.types'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWindowState } from '@/hooks/use-window-state'
 import { CLOSE_WRITE_TIMEOUT_MS } from '@/lib/close-flush'
@@ -103,6 +103,48 @@ const mockSaveTerminalLayout = vi.hoisted(() => vi.fn(async (_projectId: string)
 vi.mock('@/hooks/useTerminalAutoSave', () => ({
   saveTerminalLayout: mockSaveTerminalLayout
 }))
+
+// Every describe shares these module-level mocks and refs. Random test seeds
+// reorder the describes, so reset implementations (including queued *Once
+// calls) and mutable state before each case and flush unmount writes before
+// the next case can observe them.
+function resetSharedState() {
+  dirtyCountRef.current = 0
+  runtimeMock.isTauri = true
+  tauriEventHandlers.clear()
+  persistenceMock.read.mockReset().mockResolvedValue({ success: false, data: null })
+  persistenceMock.write.mockReset().mockResolvedValue({ success: true })
+  persistenceMock.writeDebounced.mockReset().mockResolvedValue({ success: true })
+  persistenceMock.flushPendingWrites.mockReset().mockResolvedValue({ success: true })
+  unmountCanvases.mockReset().mockResolvedValue(true)
+  flushEditorPersistence.mockReset().mockResolvedValue(undefined)
+  cancelAllAutoSaves.mockReset()
+  saveAllDirty.mockReset().mockImplementation(async () => {
+    dirtyCountRef.current = 0
+  })
+  mockSaveTerminalLayout.mockReset().mockResolvedValue(undefined)
+  windowMock.show.mockReset().mockResolvedValue(undefined)
+  windowMock.unminimize.mockReset().mockResolvedValue(undefined)
+  windowMock.setFocus.mockReset().mockResolvedValue(undefined)
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  vi.useRealTimers()
+  resetSharedState()
+  const { useProjectStore } = await import('@/stores/project-store')
+  useProjectStore.setState({ activeProjectId: '' })
+})
+
+afterEach(async () => {
+  vi.useRealTimers()
+  cleanup()
+  // Let the unmount's window-state write settle while this case's mocks are
+  // still installed instead of leaking into the next case.
+  await act(async () => {})
+  dirtyCountRef.current = 0
+  tauriEventHandlers.clear()
+})
 
 async function mountApp() {
   const rendered = renderHook(() => {
